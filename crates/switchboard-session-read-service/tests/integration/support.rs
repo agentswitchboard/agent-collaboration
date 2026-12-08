@@ -150,6 +150,8 @@ pub struct Rig {
     pub disclosure: Arc<MapDisclosure>,
     pub service: SessionReadService,
     stop: CancellationToken,
+    /// The writer's task; a restart waits for it to end before closing the old log.
+    writer_task: Option<tokio::task::JoinHandle<()>>,
     _folder: Arc<tempfile::TempDir>,
 }
 
@@ -200,7 +202,7 @@ impl Rig {
             writer.run_startup_recovery().await.expect("repair");
         }
         let stop = CancellationToken::new();
-        tokio::spawn(task.run(stop.clone()));
+        let writer_task = tokio::spawn(task.run(stop.clone()));
         let gate = Arc::new(RevocationGate::default());
         let service = SessionReadService::new(ReadServiceParts {
             writer: Arc::clone(&writer),
@@ -220,18 +222,32 @@ impl Rig {
             disclosure,
             service,
             stop,
+            writer_task: Some(writer_task),
             _folder: folder,
         }
     }
 
     /// The same log, directory and disclosure after a Router restart: a new run, a new
     /// writer that repairs open work, and a read service with no pins or result sets.
-    pub async fn restart(self, repaired: bool) -> Self {
+    ///
+    /// The old run ends first, as a stopped process's does: its writer task stops, and when
+    /// nothing else still holds its writer the log's connection is closed and the close waited
+    /// for. A connection merely dropped closes later on its own thread, and its closing
+    /// checkpoint can hold the file while the new writer opens it (`SQLITE_BUSY`).
+    pub async fn restart(mut self, repaired: bool) -> Self {
         self.stop.cancel();
+        if let Some(writer_task) = self.writer_task.take() {
+            writer_task.await.expect("the old writer task ended");
+        }
         let folder = Arc::clone(&self._folder);
         let directory = Arc::clone(&self.directory);
         let disclosure = Arc::clone(&self.disclosure);
+        let old_writer = Arc::clone(&self.writer);
         drop(self);
+        old_writer
+            .close_when_last()
+            .await
+            .expect("the old run's log closes");
         Self::start(
             folder,
             directory,

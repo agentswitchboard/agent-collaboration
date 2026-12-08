@@ -525,6 +525,16 @@ impl SessionLogStore {
         .map_err(SessionLogStoreError::from_sqlx)
     }
 
+    /// Test support: closes the writer connection and waits until SQLite has released the
+    /// file, its closing checkpoint included, as a stopped Router's file is released before
+    /// the next run opens it. A connection merely dropped closes later, on its own thread.
+    #[cfg(feature = "test-support")]
+    pub async fn close(self) -> Result<(), SessionLogStoreError> {
+        sqlx::Connection::close(self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)
+    }
+
     /// Installs the probe every later save calls at its fault points.
     #[cfg(feature = "test-support")]
     #[must_use]

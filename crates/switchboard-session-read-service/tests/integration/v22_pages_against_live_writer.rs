@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use hegel::generators as gs;
+use router_clock::{ClockInstant, RuntimeClock};
 use switchboard_session_calls::{
     AuthorizedSessionEnding, FollowEnd, FollowFrame, FollowRequest, FollowStart, PageBody,
     PageEdge, PageRequest, PageResponse, PageSelector, ReadContractVersion, SessionCallResponse,
@@ -20,11 +20,9 @@ use switchboard_session_ports::{FollowFrames, SessionReadPort, VerifiedReadPrinc
 use switchboard_session_read_service::{ReadConnection, ReadFollow};
 
 use crate::support::{
-    Rig, TestSession, body_of, finished, limit, newest_page, next_stepping_clock, person, reply,
-    text_of, ticket_reader, workspace,
+    Rig, TestSession, body_of, finished, limit, newest_page, person, reply, text_of, ticket_reader,
+    workspace,
 };
-
-const STEP: Duration = Duration::from_millis(100);
 
 /// The independent saved-event log of the session's current history: each event's number,
 /// place and text.
@@ -117,15 +115,24 @@ pub(crate) async fn follow_from(
         .await
 }
 
+/// The next frame of a follow, waiting on the stream alone. No injected time passes while
+/// waiting: saved events and endings never wait on the clock, so how long the host takes to
+/// write and read SQLite cannot age a pin or a deadline.
+pub(crate) async fn next_frame_without_time(follow: &mut ReadFollow) -> FollowFrame {
+    follow
+        .next_frame()
+        .await
+        .expect("a frame before the stream ended")
+}
+
 /// The saved events a follow sends up to `through`, skipping live text frames.
 pub(crate) async fn saved_events_through(
-    rig: &Rig,
     follow: &mut ReadFollow,
     through: u64,
 ) -> Vec<(u64, String)> {
     let mut seen = Vec::new();
     while seen.last().is_none_or(|(number, _)| *number < through) {
-        match next_stepping_clock(follow, &rig.clock, STEP).await {
+        match next_frame_without_time(follow).await {
             FollowFrame::Event {
                 position: SessionPosition::SavedHistory { event, .. },
                 record,
@@ -387,6 +394,13 @@ impl Schedule {
         let mut acted = 0;
         for step in &steps {
             schedule.act(*step).await;
+            // No injected time passes in a schedule: a pin's lifetime and a call's deadline
+            // never depend on how fast the host writes and reads SQLite.
+            assert_eq!(
+                schedule.rig().clock.monotonic_now(),
+                ClockInstant::ZERO,
+                "{step:?} moved the injected clock"
+            );
             acted += 1;
         }
         assert_eq!(
@@ -506,15 +520,12 @@ impl Schedule {
     /// very next saved event: nothing repeated past the last expected one.
     async fn expect_exactly(&mut self, follow: &mut ReadFollow, expected: Vec<(u64, String)>) {
         if let Some((through, _)) = expected.last() {
-            assert_eq!(
-                saved_events_through(self.rig(), follow, *through).await,
-                expected
-            );
+            assert_eq!(saved_events_through(follow, *through).await, expected);
         }
         let sentinel = self.save_finished("sentinel").await;
         let text = self.model.after(sentinel - 1);
         assert_eq!(
-            saved_events_through(self.rig(), follow, sentinel).await,
+            saved_events_through(follow, sentinel).await,
             text,
             "the next saved event after the expected ones is the sentinel, once"
         );
@@ -774,7 +785,7 @@ impl Schedule {
             1 << 22,
         )
         .await;
-        match next_stepping_clock(&mut follow, &self.rig().clock, STEP).await {
+        match next_frame_without_time(&mut follow).await {
             FollowFrame::Baseline { as_of, items, .. } => {
                 assert_eq!(as_of.get(), self.model.head());
                 assert_eq!(page_view(&items), self.model.as_of(self.model.head()));
@@ -799,8 +810,7 @@ impl Schedule {
             "{applied_count} applied of {offered}"
         );
         let mut first = self.follow_pin(index, self.after_pin(index)).await;
-        let offered_events =
-            saved_events_through(self.rig(), &mut first, expected[offered - 1].0).await;
+        let offered_events = saved_events_through(&mut first, expected[offered - 1].0).await;
         assert_eq!(offered_events, expected[..offered]);
         // The link drops; the reader's screen holds only what it applied.
         drop(first);

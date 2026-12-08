@@ -309,7 +309,7 @@ async fn release_barrier_matrix(advance: Advance) {
         );
         let later_b = rig.save(&in_b, finished("b4", 4, "still flowing")).await;
         assert_eq!(
-            saved_events_through(&rig, &mut follow_b, later_b).await,
+            saved_events_through(&mut follow_b, later_b).await,
             vec![(later_b, "still flowing".to_owned())],
             "{advance:?}: the same person's B follow is uninterrupted"
         );
@@ -715,7 +715,7 @@ async fn an_advance_between_a_follows_admission_and_its_stream_ends_it_at_once()
     );
     let later_b = rig.save(&in_b, finished("b2", 2, "control")).await;
     assert_eq!(
-        saved_events_through(&rig, &mut control_b, later_b).await,
+        saved_events_through(&mut control_b, later_b).await,
         vec![(later_b, "control".to_owned())],
         "the still-authorized B reader stays open"
     );

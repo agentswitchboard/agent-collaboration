@@ -235,6 +235,25 @@ impl SessionLogWriter {
         Ok(writer)
     }
 
+    /// Test support: ends this writer as a stopped Router's ends. When this is the last handle
+    /// to the writer, its task included, the log's connection is closed and the close waited
+    /// for, so the next run's open never meets the old connection's closing checkpoint. A
+    /// writer still held elsewhere is left open.
+    ///
+    /// # Errors
+    ///
+    /// The close's own failure.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn close_when_last(self: Arc<Self>) -> Result<(), SessionLogStoreError> {
+        let Ok(writer) = Arc::try_unwrap(self) else {
+            return Ok(());
+        };
+        let Ok(store) = Arc::try_unwrap(writer.store) else {
+            return Ok(());
+        };
+        store.into_inner().close().await
+    }
+
     /// Wraps an opened store; the test harnesses use this to install a store probe.
     #[must_use]
     pub fn with_store(

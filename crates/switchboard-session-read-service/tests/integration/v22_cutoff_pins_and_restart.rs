@@ -48,7 +48,7 @@ async fn a_slow_reader_is_cut_off_while_the_writer_and_a_fast_reader_carry_on() 
             )
             .await;
     }
-    let fast_saw = saved_events_through(&rig, &mut fast, last).await;
+    let fast_saw = saved_events_through(&mut fast, last).await;
     assert_eq!(
         fast_saw.len(),
         40,
@@ -86,7 +86,7 @@ async fn a_slow_reader_is_cut_off_while_the_writer_and_a_fast_reader_carry_on() 
         1 << 22,
     )
     .await;
-    let rest = saved_events_through(&rig, &mut resumed, last).await;
+    let rest = saved_events_through(&mut resumed, last).await;
     assert_eq!(rest.first().map(|event| event.0), Some(applied + 1));
     assert_eq!(rest.last().map(|event| event.0), Some(last));
 }
@@ -209,7 +209,7 @@ async fn a_restart_honours_saved_positions_and_starts_in_memory_and_unknown_ones
     )
     .await;
     assert_eq!(
-        saved_events_through(&rig, &mut saved, 2).await,
+        saved_events_through(&mut saved, 2).await,
         vec![(2, "two".to_owned())],
         "a saved position outlives the restart"
     );
