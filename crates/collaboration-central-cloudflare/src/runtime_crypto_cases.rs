@@ -13,6 +13,9 @@ use collaboration_central_conformance::{
         verify_foreign_ticket_transcript_signature,
     },
     crypto_port_vectors as vectors,
+    ticket_v1_conformance::{
+        run_ticket_v1_conformance, sign_pinned_ticket_token, verify_foreign_ticket_token,
+    },
 };
 use fleet_runtime_ports::{
     MlDsa65Seed, MlDsa65Signature, MlDsa65Signing, MlDsa65SigningKey, MlDsa65Verification,
@@ -26,6 +29,8 @@ use zeroize::Zeroizing;
 const KNOWN_ANSWERS: &str = "/test-support/runtime-crypto/known-answers";
 const SIGN_TICKET_TRANSCRIPT: &str = "/test-support/runtime-crypto/sign-ticket-transcript";
 const VERIFY_TICKET_TRANSCRIPT: &str = "/test-support/runtime-crypto/verify-ticket-transcript";
+const SIGN_TICKET_TOKEN: &str = "/test-support/runtime-crypto/sign-ticket-token";
+const VERIFY_TICKET_TOKEN: &str = "/test-support/runtime-crypto/verify-ticket-token";
 
 #[derive(Serialize)]
 struct SignedTranscript {
@@ -35,6 +40,11 @@ struct SignedTranscript {
 #[derive(Deserialize)]
 struct ForeignSignature {
     signature: Vec<u8>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct TicketTokenPayload {
+    token: String,
 }
 
 #[derive(Serialize)]
@@ -68,6 +78,17 @@ pub(crate) async fn route(
             };
             worker::Response::from_json(&ForeignVerdict { failure }).map(Ok)
         }
+        (worker::Method::Get, SIGN_TICKET_TOKEN) => {
+            match sign_pinned_ticket_token(&WorkerMlDsa65).await {
+                Ok(token) => worker::Response::from_json(&TicketTokenPayload { token }).map(Ok),
+                Err(failure) => worker::Response::error(failure, 500).map(Ok),
+            }
+        }
+        (worker::Method::Post, VERIFY_TICKET_TOKEN) => {
+            let foreign: TicketTokenPayload = request.json().await?;
+            let failure = verify_foreign_ticket_token(&WorkerMlDsa65, &foreign.token).await;
+            worker::Response::from_json(&ForeignVerdict { failure }).map(Ok)
+        }
         _ => Ok(Err(request)),
     }
 }
@@ -79,6 +100,7 @@ async fn known_answer_report() -> WorkerKnownAnswerReport {
         hmac_sha512: run_hmac_sha512_known_answers(&WorkerHmacSha512).await,
         seed_key_wrap: run_seed_key_wrap_known_answers(&WorkerSeedKeyWrap).await,
         worker_custody: worker_custody_outcomes().await,
+        ticket_v1: run_ticket_v1_conformance(&WorkerMlDsa65, &WorkerMlDsa65).await,
     }
 }
 

@@ -40,6 +40,7 @@ export const testSupportMarkers: readonly string[] = [
   // ids, not their route paths: the compiled route match keeps no path string.
   "worker-custody.",
   "seed-key-wrap.fixed-nonce-seal",
+  "ticket-v1.",
   "DriverScenarioObject",
   "StorageCaseObject",
   "x-case-migrator",

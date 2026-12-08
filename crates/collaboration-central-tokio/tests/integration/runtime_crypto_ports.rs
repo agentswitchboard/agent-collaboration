@@ -11,6 +11,7 @@ use collaboration_central_conformance::{
         run_seed_key_wrap_known_answers,
     },
     crypto_port_vectors as vectors,
+    ticket_v1_conformance::{TICKET_V1_CONFORMANCE_CASES, run_ticket_v1_conformance},
 };
 use collaboration_central_tokio::{NativeHmacSha512, NativeMlDsa65, NativeSeedKeyWrap};
 
@@ -56,4 +57,13 @@ fn the_fixed_seed_derives_the_pinned_spki_and_seed_form_pkcs8_on_aws_lc_rs() {
         pkcs8.as_ref(),
         vectors::ML_DSA_65_FIXED_SEED_PKCS8_SEED_FORM
     );
+}
+
+#[tokio::test]
+async fn ticket_v1_conformance_passes_on_tokio_aws_lc_rs() {
+    let outcomes = run_ticket_v1_conformance(&NativeMlDsa65, &NativeMlDsa65).await;
+
+    if let Err(problems) = require_every_case_passed(TICKET_V1_CONFORMANCE_CASES, &outcomes) {
+        panic!("Tokio ticket v1 conformance failed:\n{problems}");
+    }
 }

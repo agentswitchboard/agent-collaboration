@@ -106,6 +106,7 @@ pub struct WorkerKnownAnswerReport {
     pub hmac_sha512: Vec<CryptoCaseOutcome>,
     pub seed_key_wrap: Vec<CryptoCaseOutcome>,
     pub worker_custody: Vec<CryptoCaseOutcome>,
+    pub ticket_v1: Vec<CryptoCaseOutcome>,
 }
 
 /// Fails when the outcomes are not exactly `expected`, each once and each

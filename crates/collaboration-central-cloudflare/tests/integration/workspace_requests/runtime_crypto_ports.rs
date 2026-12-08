@@ -4,10 +4,19 @@
 //! `webcrypto_modern_algorithms` flag is off.
 use super::support::HeldClock;
 use super::workerd_host::{WorkerdHost, workerd_control_http_client};
-use collaboration_central_conformance::crypto_port_known_answers::{
-    HMAC_SHA512_CASES, ML_DSA_65_CASES, SEED_KEY_WRAP_CASES, WORKER_CUSTODY_CASES,
-    WorkerKnownAnswerReport, require_every_case_passed,
+use collaboration_central_conformance::{
+    crypto_port_known_answers::{
+        HMAC_SHA512_CASES, ML_DSA_65_CASES, SEED_KEY_WRAP_CASES, WORKER_CUSTODY_CASES,
+        WorkerKnownAnswerReport, require_every_case_passed, sign_ticket_transcript_with_fixed_seed,
+        verify_foreign_ticket_transcript_signature,
+    },
+    ticket_v1_conformance::{
+        TICKET_V1_CONFORMANCE_CASES, sign_pinned_ticket_token, verify_foreign_ticket_token,
+    },
 };
+use collaboration_central_tokio::NativeMlDsa65;
+use fleet_runtime_ports::MlDsa65Signature;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 use std::{
     path::Path,
@@ -15,6 +24,25 @@ use std::{
 };
 
 const KNOWN_ANSWERS: &str = "/test-support/runtime-crypto/known-answers";
+const SIGN_TICKET_TRANSCRIPT: &str = "/test-support/runtime-crypto/sign-ticket-transcript";
+const VERIFY_TICKET_TRANSCRIPT: &str = "/test-support/runtime-crypto/verify-ticket-transcript";
+const SIGN_TICKET_TOKEN: &str = "/test-support/runtime-crypto/sign-ticket-token";
+const VERIFY_TICKET_TOKEN: &str = "/test-support/runtime-crypto/verify-ticket-token";
+
+#[derive(Deserialize, Serialize)]
+struct SignaturePayload {
+    signature: Vec<u8>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct TicketTokenPayload {
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct ForeignVerdict {
+    failure: Option<String>,
+}
 
 /// Names the exact compiled test bundle the run loaded (F3, F11).
 fn test_bundle_sha512() -> String {
@@ -69,6 +97,7 @@ async fn worker_webcrypto_adapters_meet_every_pinned_known_answer() {
             WORKER_CUSTODY_CASES,
             &report.worker_custody,
         ),
+        ("ticket-v1", TICKET_V1_CONFORMANCE_CASES, &report.ticket_v1),
     ] {
         if let Err(failure) = require_every_case_passed(expected, outcomes) {
             problems.push(format!("{suite}:\n{failure}"));
@@ -115,4 +144,136 @@ async fn worker_without_the_modern_webcrypto_flag_fails_at_ml_dsa_65() {
         .expect("HMAC still runs without the flag");
     require_every_case_passed(SEED_KEY_WRAP_CASES, &report.seed_key_wrap)
         .expect("AES-GCM still runs without the flag");
+}
+
+/// Live bidirectional dual-host conformance (V1, F3):
+/// - Tokio (`NativeMlDsa65`) signs → compiled `workerd` (`WorkerMlDsa65`) verifies;
+/// - compiled `workerd` (`WorkerMlDsa65`, non-extractable handle) signs → Tokio verifies;
+/// for both the raw ticket transcript and the full encoded v1 ticket token through
+/// `workspace-capability-ticket`.
+#[tokio::test]
+async fn tokio_and_workerd_cross_verify_ml_dsa_65_signatures_and_v1_tickets_in_both_directions() {
+    let clock = Arc::new(HeldClock(AtomicI64::new(1_861_920_000_000)));
+    let host = WorkerdHost::open(clock).await.unwrap();
+    let client = workerd_control_http_client();
+
+    // 1. Raw transcript: Tokio signs -> workerd verifies.
+    let tokio_sig = sign_ticket_transcript_with_fixed_seed(&NativeMlDsa65)
+        .await
+        .expect("Tokio signs pinned ticket transcript");
+    let worker_verdict: ForeignVerdict = client
+        .post(format!(
+            "{}{VERIFY_TICKET_TRANSCRIPT}",
+            host.public_origin()
+        ))
+        .json(&SignaturePayload {
+            signature: tokio_sig.to_vec(),
+        })
+        .send()
+        .await
+        .expect("workerd verify-ticket-transcript request")
+        .error_for_status()
+        .expect("workerd verify-ticket-transcript status")
+        .json()
+        .await
+        .expect("workerd verify-ticket-transcript body");
+    assert_eq!(
+        worker_verdict.failure, None,
+        "workerd must accept Tokio's ML-DSA-65 signature"
+    );
+
+    // 2. Raw transcript: workerd signs -> Tokio verifies.
+    let worker_sig_payload: SignaturePayload = client
+        .get(format!("{}{SIGN_TICKET_TRANSCRIPT}", host.public_origin()))
+        .send()
+        .await
+        .expect("workerd sign-ticket-transcript request")
+        .error_for_status()
+        .expect("workerd sign-ticket-transcript status")
+        .json()
+        .await
+        .expect("workerd sign-ticket-transcript body");
+    let worker_sig = MlDsa65Signature::try_from(worker_sig_payload.signature.as_slice())
+        .expect("workerd returns a 3,309-byte ML-DSA-65 signature");
+    assert_eq!(
+        verify_foreign_ticket_transcript_signature(&NativeMlDsa65, &worker_sig).await,
+        None,
+        "Tokio must accept workerd's ML-DSA-65 signature"
+    );
+
+    // 3. Full v1 ticket token: Tokio signs -> workerd verifies through workspace-capability-ticket.
+    let tokio_token = sign_pinned_ticket_token(&NativeMlDsa65)
+        .await
+        .expect("Tokio signs canonical v1 ticket token");
+    let worker_token_verdict: ForeignVerdict = client
+        .post(format!("{}{VERIFY_TICKET_TOKEN}", host.public_origin()))
+        .json(&TicketTokenPayload {
+            token: tokio_token.clone(),
+        })
+        .send()
+        .await
+        .expect("workerd verify-ticket-token request")
+        .error_for_status()
+        .expect("workerd verify-ticket-token status")
+        .json()
+        .await
+        .expect("workerd verify-ticket-token body");
+    assert_eq!(
+        worker_token_verdict.failure, None,
+        "workerd must verify Tokio's v1 ticket token through workspace-capability-ticket"
+    );
+
+    // 4. Full v1 ticket token: workerd signs -> Tokio verifies through workspace-capability-ticket.
+    let worker_token_payload: TicketTokenPayload = client
+        .get(format!("{}{SIGN_TICKET_TOKEN}", host.public_origin()))
+        .send()
+        .await
+        .expect("workerd sign-ticket-token request")
+        .error_for_status()
+        .expect("workerd sign-ticket-token status")
+        .json()
+        .await
+        .expect("workerd sign-ticket-token body");
+    assert_eq!(
+        verify_foreign_ticket_token(&NativeMlDsa65, &worker_token_payload.token).await,
+        None,
+        "Tokio must verify workerd's v1 ticket token through workspace-capability-ticket"
+    );
+
+    // 5. Negative cross-host control: tamper one signature bit (keeping canonical base64url)
+    //    and confirm the other host's verifier refuses it.
+    let tamper_signature_bit = |token: &str| {
+        use base64::Engine as _;
+        let mut wire = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(token)
+            .expect("valid base64url token");
+        *wire.last_mut().expect("non-empty wire") ^= 0x01;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(wire)
+    };
+    let tampered_worker_token = tamper_signature_bit(&worker_token_payload.token);
+    assert!(
+        verify_foreign_ticket_token(&NativeMlDsa65, &tampered_worker_token)
+            .await
+            .is_some(),
+        "Tokio must reject a signature-tampered workerd ticket token"
+    );
+    let tampered_tokio_verdict: ForeignVerdict = client
+        .post(format!("{}{VERIFY_TICKET_TOKEN}", host.public_origin()))
+        .json(&TicketTokenPayload {
+            token: tamper_signature_bit(&tokio_token),
+        })
+        .send()
+        .await
+        .expect("workerd tampered verify-ticket-token request")
+        .error_for_status()
+        .expect("workerd tampered verify-ticket-token status")
+        .json()
+        .await
+        .expect("workerd tampered verify-ticket-token body");
+    assert!(
+        tampered_tokio_verdict.failure.is_some(),
+        "workerd must reject a signature-tampered Tokio ticket token"
+    );
+
+    host.close().await;
 }

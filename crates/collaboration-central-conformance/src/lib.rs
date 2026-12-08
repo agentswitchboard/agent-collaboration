@@ -56,6 +56,8 @@ pub mod session_link_scenarios;
 pub mod session_recipient_timer_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod session_send_end_scenario;
+#[cfg(feature = "crypto-port-vectors")]
+pub mod ticket_v1_conformance;
 #[cfg(feature = "session-link-test-support")]
 pub mod wake_delivery_scenarios;
 #[cfg(all(
