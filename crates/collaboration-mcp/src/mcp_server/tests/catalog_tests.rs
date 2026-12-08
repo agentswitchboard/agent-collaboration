@@ -168,12 +168,12 @@ const RETIRED_AUTOMATION_TOOLS: [&str; 25] = [
     "wake_wait_until_first_fire",
 ];
 
-const RETIRED_MAIL_AND_INTERACTION_TOOLS: [&str; 7] = [
+/// `approval_list` and `approval_decide` left this list under `approvals/R48`: they are served
+/// again on `/mcp/coordination` as the parent-session approval tools, over Central.
+const RETIRED_MAIL_AND_INTERACTION_TOOLS: [&str; 5] = [
     "message_reply",
     "message_history",
     "router_show",
-    "approval_list",
-    "approval_decide",
     "question_list",
     "question_answer",
 ];
@@ -256,18 +256,19 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
 #[test]
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     let tools = CollaborationMcpServer::every_endpoint_tools();
-    assert_eq!(tools.len(), 93);
+    assert_eq!(tools.len(), 99);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 93);
+    assert_eq!(names.len(), 99);
     for (name, description) in switchboard_coordination_ports::wake_tools::WAKE_TOOLS
         .into_iter()
         .chain(switchboard_coordination_ports::schedule_tools::SCHEDULE_TOOLS)
         .chain(switchboard_coordination_ports::keep_warm_tools::KEEP_WARM_TOOLS)
+        .chain(switchboard_coordination_ports::approval_tools::APPROVAL_TOOLS)
     {
         let tool = tools
             .iter()
@@ -304,6 +305,7 @@ fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     }
     assert!(names.contains(&"message_send"));
     assert!(names.contains(&"message_status"));
+    assert!(names.contains(&"message_address"));
     assert!(names.contains(&"message_inbox"));
     assert!(names.contains(&"thread_show"));
     assert!(names.contains(&"project_show"));

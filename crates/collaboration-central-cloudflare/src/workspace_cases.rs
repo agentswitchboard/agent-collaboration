@@ -10,6 +10,8 @@ use worker::{Headers, Method, RequestInit, js_sys};
 mod engine_due_migration_fixture;
 #[path = "workspace_fixture_admission.rs"]
 mod fixture_admission;
+#[path = "workspace_store_crash_cut_cases.rs"]
+mod store_crash_cut_cases;
 #[path = "workspace_store_cases.rs"]
 mod workspace_store_cases;
 #[path = "workspace_turn_cases.rs"]
@@ -28,6 +30,7 @@ pub(crate) struct Controls {
     pub(super) workspace_page_reads: std::sync::Arc<std::sync::Mutex<Option<Vec<u64>>>>,
     pub(super) retired_page_reads: std::sync::Arc<std::sync::Mutex<Option<Vec<u64>>>>,
     pub(super) direct_mark_guard_reads: std::sync::Arc<std::sync::Mutex<Option<Vec<u64>>>>,
+    pub(super) store_crash_cut: statement_store::crash_cut::StoreCrashCutSlot,
     observations: RefCell<BTreeMap<workspace_ids::WorkspaceId, HeldPause>>,
     holds: RefCell<BTreeMap<(workspace_ids::WorkspaceId, Point), HeldPause>>,
     central_holds: RefCell<BTreeMap<Point, HeldPause>>,
@@ -43,6 +46,7 @@ pub(crate) struct Controls {
 enum Point {
     AfterReads,
     AfterStoreApplied,
+    BeforeStoreCommit,
     BeforeWorkspaceRequestApplying,
     BeforeCentralMailApplying,
     AfterWorkspaceExecute,
@@ -101,6 +105,7 @@ impl From<Point> for PausePoint {
         match point {
             Point::AfterReads => Self::AfterReads,
             Point::AfterStoreApplied => Self::AfterStoreApplied,
+            Point::BeforeStoreCommit => Self::BeforeStoreCommit,
             Point::BeforeWorkspaceRequestApplying => Self::BeforeWorkspaceRequestApplying,
             Point::BeforeCentralMailApplying => Self::BeforeCentralMailApplying,
             Point::AfterWorkspaceExecute => Self::AfterWorkspaceExecute,
@@ -256,6 +261,9 @@ pub(super) async fn control(
             .json::<central_link_protocol::CorrelationId>()
             .await?;
         return Response::from_json(&object.pending_mac_calls.is_waiting(&correlation));
+    }
+    if path == "/test/approval-crash-cut" {
+        return store_crash_cut_cases::arm(object, request).await;
     }
     if path == "/test/drop-approval-before-write" {
         return Response::from_json(&object.pending_mac_calls.drop_approval_before_write());

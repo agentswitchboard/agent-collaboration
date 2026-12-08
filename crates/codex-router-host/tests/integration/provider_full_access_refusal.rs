@@ -1,7 +1,7 @@
-//! Full access is refused until session authentication exists (D1 R19,
-//! V34): a start or a mode change into Claude's bypassPermissions is refused
-//! through the real client → API → supervisor path, naming the reason, and
-//! nothing reaches the agent.
+//! Full access without the Mac owner's approval is refused (D1 R19, V34, as
+//! approval-gated by D119 P1): a start or a mode change into Claude's
+//! bypassPermissions is refused through the real client → API → supervisor
+//! path, naming the approval it needs, and nothing reaches the agent.
 
 #![expect(
     clippy::expect_used,
@@ -18,7 +18,7 @@ use collaboration_protocol::{
 };
 use std::path::Path;
 
-const REFUSAL: &str = "session authentication";
+const REFUSAL: &str = "the Mac owner's approval";
 
 fn claude_recording(receipt: &Path) -> ExternalProviderLaunchBinding {
     ExternalProviderLaunchBinding::claude(
@@ -34,9 +34,10 @@ fn claude_recording(receipt: &Path) -> ExternalProviderLaunchBinding {
     .expect("Claude binding")
 }
 
-/// Oracle: D1 R19 and V34, "start ... with each full-access mode: refused,
-/// naming session authentication; nothing starts": a Claude start naming
-/// bypassPermissions is refused, and the agent never sees session/new.
+/// Oracle: D1 R19 and V34, "start ... with each full-access mode: refused ...;
+/// nothing starts", with D119 P1 naming the Mac owner's approval as what it
+/// needs: a Claude start naming bypassPermissions without one is refused, and
+/// the agent never sees session/new.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_in_bypass_permissions_is_refused_and_nothing_starts() {
     // Arrange
@@ -68,6 +69,7 @@ async fn a_start_in_bypass_permissions_is_refused_and_nothing_starts() {
             },
 
             target_machine_id: None,
+            full_access_approval_id: None,
         },
     )
     .await;
@@ -79,7 +81,7 @@ async fn a_start_in_bypass_permissions_is_refused_and_nothing_starts() {
     assert!(refused.is_err(), "the start is refused: {refusal}");
     assert!(
         refusal.contains("authenticationRequired") && refusal.contains(REFUSAL),
-        "the refusal names session authentication: {refusal}"
+        "the refusal names the owner approval it needs: {refusal}"
     );
     assert_eq!(session_news, 0, "nothing starts at the agent");
 }
@@ -191,6 +193,7 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
             },
 
             target_machine_id: None,
+            full_access_approval_id: None,
         },
     )
     .await
@@ -242,6 +245,7 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
                 target: target.clone(),
                 actor: stranger_human.clone(),
                 setting: ProviderSettingName::Mode,
+                full_access_approval_id: None,
                 value: "acceptEdits".to_owned(),
             })
             .await,
@@ -253,6 +257,7 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
                 target: target.clone(),
                 actor: stranger_session.clone(),
                 setting: ProviderSettingName::Mode,
+                full_access_approval_id: None,
                 value: "acceptEdits".to_owned(),
             })
             .await,
@@ -265,6 +270,7 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
             target: target.clone(),
             actor: parent_actor.clone(),
             setting: ProviderSettingName::Mode,
+            full_access_approval_id: None,
             value: "acceptEdits".to_owned(),
         })
         .await
@@ -279,14 +285,16 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
                 target: target.clone(),
                 actor: parent_actor,
                 setting: ProviderSettingName::Mode,
+                full_access_approval_id: None,
                 value: "bypassPermissions".to_owned(),
             })
             .await,
         "parent bypassPermissions",
     );
-    assert!(
-        parent_bypass.message.contains("Owner-only"),
-        "parent bypass refusal must name Owner-only: {parent_bypass:?}"
+    assert_eq!(
+        parent_bypass.message,
+        collaboration_contracts::OWNER_ONLY_FULL_ACCESS_REFUSAL,
+        "parent bypass refusal must name the Owner or the owner approval: {parent_bypass:?}"
     );
 
     // 3. Delegate (self) may change safe mode (`plan`), but is refused on `bypassPermissions`.
@@ -295,6 +303,7 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
             target: target.clone(),
             actor: delegate_actor.clone(),
             setting: ProviderSettingName::Mode,
+            full_access_approval_id: None,
             value: "plan".to_owned(),
         })
         .await
@@ -309,14 +318,16 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
                 target: target.clone(),
                 actor: delegate_actor,
                 setting: ProviderSettingName::Mode,
+                full_access_approval_id: None,
                 value: "bypassPermissions".to_owned(),
             })
             .await,
         "delegate bypassPermissions",
     );
-    assert!(
-        delegate_bypass.message.contains("Owner-only"),
-        "delegate bypass refusal must name Owner-only: {delegate_bypass:?}"
+    assert_eq!(
+        delegate_bypass.message,
+        collaboration_contracts::OWNER_ONLY_FULL_ACCESS_REFUSAL,
+        "delegate bypass refusal must name the Owner or the owner approval: {delegate_bypass:?}"
     );
 
     // Verify ZERO bypassPermissions requests reached the agent before Owner asked.
@@ -411,6 +422,7 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
             },
 
             target_machine_id: None,
+            full_access_approval_id: None,
         },
     )
     .await
@@ -440,6 +452,7 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
                 target: other_target,
                 actor: other_creator,
                 setting: ProviderSettingName::Mode,
+                full_access_approval_id: None,
                 value: "bypassPermissions".to_owned(),
             })
             .await,
@@ -466,6 +479,7 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
             target,
             actor: owner_actor,
             setting: ProviderSettingName::Mode,
+            full_access_approval_id: None,
             value: "bypassPermissions".to_owned(),
         })
         .await

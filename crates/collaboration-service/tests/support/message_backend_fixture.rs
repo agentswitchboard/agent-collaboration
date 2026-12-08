@@ -32,10 +32,31 @@ pub struct MessageScenario {
     pub steps: Vec<NativeStep>,
 }
 type FixtureError = Box<dyn std::error::Error + Send + Sync>;
+type FixtureOutcome = (Result<DeliveryReceipt, DeliveryContractError>, Vec<Value>);
 
-pub async fn exercise(
+/// How the scenario's one message enters the route.
+enum RouteEntry {
+    /// A prepared push line that ends in its own router link.
+    PreparedPush,
+    /// Host-composed text, such as an inbox notice, that names no pushed message.
+    HostText(&'static str),
+}
+
+pub async fn exercise(scenario: MessageScenario) -> Result<FixtureOutcome, FixtureError> {
+    exercise_entry(scenario, RouteEntry::PreparedPush).await
+}
+
+pub async fn exercise_host_text(
     scenario: MessageScenario,
-) -> Result<(Result<DeliveryReceipt, DeliveryContractError>, Vec<Value>), FixtureError> {
+    text: &'static str,
+) -> Result<FixtureOutcome, FixtureError> {
+    exercise_entry(scenario, RouteEntry::HostText(text)).await
+}
+
+async fn exercise_entry(
+    scenario: MessageScenario,
+    entry: RouteEntry,
+) -> Result<FixtureOutcome, FixtureError> {
     // The fixture owns its native socket.
     let directory = tempfile::Builder::new().prefix("mf-").tempdir()?;
     let root = directory.path().to_path_buf();
@@ -170,26 +191,44 @@ pub async fn exercise(
     });
 
     let id = uuid::Uuid::now_v7().to_string();
-    let request = DeliveryRequest {
-        payload: PreparedPush {
-            push_id: id.clone().try_into()?,
-            line: format!("Fixture message · router://{service_id}/push/{id}").try_into()?,
-            load_policy: LoadPolicy::MayLoad,
-        },
-        target,
-        mode,
-        precondition: DeliveryPrecondition::EndpointGeneration {
-            expected: generation,
-        },
-        correlation: id.try_into()?,
-        attempt: agent_automation::AttemptId::generate(),
+    let delivered = match entry {
+        RouteEntry::PreparedPush => {
+            let request = DeliveryRequest {
+                payload: PreparedPush {
+                    push_id: id.clone().try_into()?,
+                    line: format!("Fixture message · router://{service_id}/push/{id}")
+                        .try_into()?,
+                    load_policy: LoadPolicy::MayLoad,
+                },
+                target,
+                mode,
+                precondition: DeliveryPrecondition::EndpointGeneration {
+                    expected: generation,
+                },
+                correlation: id.try_into()?,
+                attempt: agent_automation::AttemptId::generate(),
+            };
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                route.deliver(request, &UnstoredAttemptEvidenceSink),
+            )
+            .await?
+        }
+        RouteEntry::HostText(text) => {
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                route.deliver_host_text(
+                    target,
+                    text.to_owned().try_into()?,
+                    mode,
+                    id.clone().try_into()?,
+                    id.try_into()?,
+                ),
+            )
+            .await?
+        }
     };
-    let result = tokio::time::timeout(
-        Duration::from_secs(3),
-        route.deliver(request, &UnstoredAttemptEvidenceSink),
-    )
-    .await?
-    .map(|result| result.into_receipt());
+    let result = delivered.map(|result| result.into_receipt());
     let requests = backend.await??;
     Ok((result, requests))
 }

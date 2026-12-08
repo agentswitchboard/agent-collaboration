@@ -10,7 +10,10 @@ autotests = false
 workspace = true
 
 [features]
-test-support = ["switchboard-machine-enrollment-store/test-support"]
+test-support = [
+    "switchboard-central-link/driver-waits",
+    "switchboard-machine-enrollment-store/test-support",
+]
 
 [dependencies]
 central-link-protocol.workspace = true
@@ -41,6 +44,7 @@ tempfile = "3.27.0"
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 runtime-primitives.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
 
 [[test]]
 name = "integration"

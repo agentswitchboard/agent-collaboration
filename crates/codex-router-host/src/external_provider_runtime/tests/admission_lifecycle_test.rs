@@ -645,21 +645,26 @@ async fn managed_permission_refuses_once_without_payload_retention() {
         .await
         .expect("prompt settles after permission cancellation");
     assert_eq!(outcome.stop_reason, ProviderPromptStopReason::EndTurn);
-    assert_eq!(
-        outcome.permission_refusal_reason,
-        Some(ExternalProviderApprovalRefusalReason::Managed(
-            session_event_model::managed_interaction_refusal::ManagedInteractionRefusal::ApprovalsUnavailableOnBuild,
-        ))
-    );
+    // The fixture's request names no kind, title or allow-once option, and a
+    // session without a scratch folder has no in-folder grant.
+    let refused = ExternalProviderApprovalRefusalReason::Managed {
+        refusal: session_event_model::managed_interaction_refusal::ManagedInteractionRefusal::ApprovalsUnavailableOnBuild,
+        permission_denial: Some(session_event_model::PermissionDenialDetail::new(
+            session_event_model::PermissionDenialReason::NoInFolderGrant,
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )),
+    };
+    assert_eq!(outcome.permission_refusal_reason, Some(refused.clone()));
     assert_eq!(
         runtime.approval_refusal_warnings(),
         vec![ExternalProviderApprovalRefusalWarning {
             endpoint: "cursor-local".to_owned(),
             provider_session_id: "fixture-session".to_owned(),
             method: "session/request_permission",
-            reason_code: ExternalProviderApprovalRefusalReason::Managed(
-            session_event_model::managed_interaction_refusal::ManagedInteractionRefusal::ApprovalsUnavailableOnBuild,
-        ),
+            reason_code: refused,
         }]
     );
     assert_eq!(

@@ -5,11 +5,9 @@ use crate::{
     approval_dispatch::{ApprovalApplyingClock, ApprovalApplyingIds, ApprovalStore},
     approval_transaction::commit_approval,
 };
-use approval_request_protocol::{Answer, SessionCallDecision};
+use approval_request_protocol::{Answer, OfferedOptionId};
 use central_storage::{ReadOutcome, Statement, StoreFailure};
-use collaboration_central_core::{
-    FixtureApprovalAnswer, FixtureApprovalDecision, LinkCallCompletion,
-};
+use collaboration_central_core::{FixtureApprovalDecision, LinkCallCompletion};
 use fleet_approvals::{
     ActorApprovalSessionFacts, AdmittedDecider, ApprovalActor, ApprovalCommitScope,
     ApprovalDecideInput, ApprovalDecisionReply, ApprovalEnrollmentScope,
@@ -124,14 +122,9 @@ where
                 ApprovalDecideInput {
                     request_id: decision.request_id,
                     operation_id: decision.operation_id,
-                    value: match decision.answer {
-                        FixtureApprovalAnswer::HeldStart => Answer::UnprovenCall {
-                            decision: SessionCallDecision::Allow,
-                        },
-                        FixtureApprovalAnswer::ProviderApproval => Answer::Approval {
-                            option_id: approval_request_protocol::OfferedOptionId::new(1)
-                                .map_err(|_| corrupt("approval_fixture.option"))?,
-                        },
+                    value: Answer::Approval {
+                        option_id: OfferedOptionId::new(1)
+                            .map_err(|_| corrupt("approval_fixture.option"))?,
                     },
                 },
             )

@@ -7,8 +7,8 @@ use central_link_protocol::{
     LinkCallRefusal,
     keep_warm_rpc::{
         CentralSessionId, EffectiveKeepWarmView, HarnessKind, KeepWarmAnswer, KeepWarmCallRequest,
-        KeepWarmCommandReply, KeepWarmCommandRpc, KeepWarmOperation, KeepWarmResult,
-        KeepWarmScopeWire,
+        KeepWarmCommandReply, KeepWarmCommandRpc, KeepWarmModelWire, KeepWarmOperation,
+        KeepWarmResult, KeepWarmScopeWire,
     },
 };
 use router_clock::RuntimeClock;
@@ -38,6 +38,10 @@ pub struct KeepWarmChangeNotice {
 /// Callback notified on this Mac whenever a local keep-warm mutation commits.
 pub type KeepWarmChangeHook = Arc<dyn Fn(&KeepWarmChangeNotice) + Send + Sync>;
 
+/// Names the model a local session runs, when the Router has seen it confirmed.
+pub type KeepWarmSessionModelSource =
+    Arc<dyn Fn(&AdmittedLocalSession) -> Option<KeepWarmModelWire> + Send + Sync>;
+
 /// Coordinates authenticated MCP/CLI keep-warm calls on the enrolled Mac's work link.
 #[derive(Clone)]
 pub struct KeepWarmCoordinator {
@@ -45,6 +49,7 @@ pub struct KeepWarmCoordinator {
     proof_provider: Arc<dyn LocalSessionProofProvider>,
     clock: Arc<dyn RuntimeClock>,
     on_policy_changed: Option<KeepWarmChangeHook>,
+    session_model: Option<KeepWarmSessionModelSource>,
 }
 
 impl KeepWarmCoordinator {
@@ -59,6 +64,7 @@ impl KeepWarmCoordinator {
             proof_provider,
             clock,
             on_policy_changed: None,
+            session_model: None,
         }
     }
 
@@ -68,18 +74,28 @@ impl KeepWarmCoordinator {
         self
     }
 
+    /// A self-toggle that names no model is sent for the model this source
+    /// reports the caller runs, so Central answers with the policy the
+    /// caller's own warm lookup resolves.
+    #[must_use]
+    pub fn with_session_model_source(mut self, source: KeepWarmSessionModelSource) -> Self {
+        self.session_model = Some(source);
+        self
+    }
+
     /// Resolves the effective policy for one registered session using a pinned `RegisteredWorkLink`.
     pub async fn resolve_for_session_on(
         &self,
         registered: &RegisteredWorkLink,
         session_id: CentralSessionId,
+        model: Option<KeepWarmModelWire>,
         budget: Duration,
     ) -> Result<EffectiveKeepWarmView, KeepWarmToolRefusal> {
         resolve_for_session_with_link(
             &self.link,
             self.clock.as_ref(),
             registered,
-            session_id,
+            (session_id, model),
             budget,
         )
         .await
@@ -111,17 +127,20 @@ impl KeepWarmRuntimePolicyClient {
         self.link.current_local_enrollment().await
     }
 
+    /// Resolves the effective policy for one registered session, naming the
+    /// model it runs when the Host knows it.
     pub async fn resolve_for_session_on(
         &self,
         registered: &RegisteredWorkLink,
         session_id: CentralSessionId,
+        model: Option<KeepWarmModelWire>,
         budget: Duration,
     ) -> Result<EffectiveKeepWarmView, KeepWarmToolRefusal> {
         resolve_for_session_with_link(
             &self.link,
             self.clock.as_ref(),
             registered,
-            session_id,
+            (session_id, model),
             budget,
         )
         .await
@@ -132,7 +151,7 @@ async fn resolve_for_session_with_link(
     link: &CentralWorkPort,
     clock: &dyn RuntimeClock,
     registered: &RegisteredWorkLink,
-    session_id: CentralSessionId,
+    (session_id, model): (CentralSessionId, Option<KeepWarmModelWire>),
     budget: Duration,
 ) -> Result<EffectiveKeepWarmView, KeepWarmToolRefusal> {
     let deadline = clock.monotonic_now().after(budget);
@@ -140,7 +159,7 @@ async fn resolve_for_session_with_link(
         .call_on::<KeepWarmCommandRpc>(
             registered,
             registered.enrollment().organization_id.clone(),
-            KeepWarmCallRequest::ResolveForRegisteredSession { session_id },
+            KeepWarmCallRequest::ResolveForRegisteredSession { session_id, model },
             deadline,
         )
         .await;
@@ -191,14 +210,48 @@ impl KeepWarmCoordinationPort for KeepWarmCoordinator {
             if proof.organization_id != enrollment.organization_id {
                 return Err(KeepWarmToolRefusal::SessionProofRequired {});
             }
+            let request = match request {
+                KeepWarmRequest::SetSessionToggle {
+                    enabled,
+                    model: None,
+                } => KeepWarmRequest::SetSessionToggle {
+                    enabled,
+                    model: self
+                        .session_model
+                        .as_ref()
+                        .and_then(|source| source(caller)),
+                },
+                other @ (KeepWarmRequest::Set { .. }
+                | KeepWarmRequest::Clear { .. }
+                | KeepWarmRequest::List { .. }
+                | KeepWarmRequest::ResolveEffective { .. }
+                | KeepWarmRequest::SetSessionToggle { .. }) => other,
+            };
             let is_write = request.is_write();
-            let change_notice = match &request {
+            let change_notices = match &request {
                 KeepWarmRequest::Set { scope, harness, .. }
-                | KeepWarmRequest::Clear { scope, harness } => Some(KeepWarmChangeNotice {
+                | KeepWarmRequest::Clear { scope, harness, .. } => vec![KeepWarmChangeNotice {
                     scope: resolve_scope(scope.clone(), enrollment),
                     harness: harness.clone(),
-                }),
-                KeepWarmRequest::List { .. } | KeepWarmRequest::ResolveEffective { .. } => None,
+                }],
+                // The caller's own toggle reaches only its own session, whatever its harness.
+                KeepWarmRequest::SetSessionToggle { .. } => [
+                    HarnessKind::Claude,
+                    HarnessKind::Codex,
+                    HarnessKind::Cursor,
+                    HarnessKind::Antigravity,
+                ]
+                .into_iter()
+                .map(|harness| KeepWarmChangeNotice {
+                    scope: KeepWarmScopeWire::Session {
+                        id: proof.central_session_id.clone(),
+                    },
+                    harness,
+                })
+                .collect(),
+                KeepWarmRequest::List { .. } | KeepWarmRequest::ResolveEffective { .. } => {
+                    Vec::new()
+                }
             };
             let operation = resolve_operation(request, enrollment);
             let deadline = self.clock.monotonic_now().after(KEEP_WARM_COMMAND_BUDGET);
@@ -207,7 +260,7 @@ impl KeepWarmCoordinationPort for KeepWarmCoordinator {
             // Drop still invalidates affected local warm cells so stale policy cannot persist.
             let mut drop_guard = WriteInvalidationGuard {
                 hook: self.on_policy_changed.as_ref(),
-                notice: change_notice,
+                notices: change_notices,
                 armed: is_write,
             };
             let outcome = self
@@ -231,15 +284,18 @@ impl KeepWarmCoordinationPort for KeepWarmCoordinator {
             );
             match keep_warm_reply(outcome, is_write) {
                 Ok(KeepWarmResult::Answered { answer }) => {
-                    if let KeepWarmAnswer::Effective { ref effective } = answer
+                    if let KeepWarmAnswer::Effective { ref effective }
+                    | KeepWarmAnswer::SessionToggle { ref effective, .. } = answer
                         && effective.subject.organization_id != enrollment.organization_id
                     {
-                        drop_guard.disarm();
+                        drop_guard.fire_now();
                         return Err(KeepWarmToolRefusal::UnexpectedReply {});
                     }
                     if matches!(
                         answer,
-                        KeepWarmAnswer::Set { .. } | KeepWarmAnswer::Cleared { cleared: true }
+                        KeepWarmAnswer::Set { .. }
+                            | KeepWarmAnswer::Cleared { cleared: true }
+                            | KeepWarmAnswer::SessionToggle { .. }
                     ) {
                         drop_guard.fire_now();
                     } else {
@@ -272,7 +328,7 @@ impl KeepWarmCoordinationPort for KeepWarmCoordinator {
 
 struct WriteInvalidationGuard<'a> {
     hook: Option<&'a KeepWarmChangeHook>,
-    notice: Option<KeepWarmChangeNotice>,
+    notices: Vec<KeepWarmChangeNotice>,
     armed: bool,
 }
 
@@ -284,8 +340,10 @@ impl WriteInvalidationGuard<'_> {
     fn fire_now(&mut self) {
         if self.armed {
             self.armed = false;
-            if let (Some(hook), Some(notice)) = (self.hook, self.notice.as_ref()) {
-                hook(notice);
+            if let Some(hook) = self.hook {
+                for notice in &self.notices {
+                    hook(notice);
+                }
             }
         }
     }
@@ -318,19 +376,29 @@ fn resolve_operation(
         KeepWarmRequest::Set {
             scope,
             harness,
+            model,
             policy,
         } => KeepWarmOperation::Set {
             scope: resolve_scope(scope, enrollment),
             harness,
+            model,
             policy,
         },
-        KeepWarmRequest::Clear { scope, harness } => KeepWarmOperation::Clear {
+        KeepWarmRequest::Clear {
+            scope,
+            harness,
+            model,
+        } => KeepWarmOperation::Clear {
             scope: resolve_scope(scope, enrollment),
             harness,
+            model,
         },
         KeepWarmRequest::List { after, limit } => KeepWarmOperation::List { after, limit },
-        KeepWarmRequest::ResolveEffective { session_id } => {
-            KeepWarmOperation::ResolveEffective { session_id }
+        KeepWarmRequest::ResolveEffective { session_id, model } => {
+            KeepWarmOperation::ResolveEffective { session_id, model }
+        }
+        KeepWarmRequest::SetSessionToggle { enabled, model } => {
+            KeepWarmOperation::SetSessionToggle { enabled, model }
         }
     }
 }

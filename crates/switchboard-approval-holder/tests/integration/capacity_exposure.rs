@@ -1,6 +1,6 @@
 use approval_request_protocol::{
-    CallStopCause, CancelReason, HolderStopCause, ProviderStopCause, Raise, RaiseReply,
-    RegisterRunReply, StopReceiptEnding, StopReply, StopRequest,
+    CancelReason, HolderStopCause, ProviderStopCause, Raise, RaiseReply, RegisterRunReply,
+    StopReceiptEnding, StopReply, StopRequest,
 };
 use state_machine_core::{StateMachine, TransitionError};
 use switchboard_approval_holder::waiting_request::{
@@ -10,8 +10,8 @@ use switchboard_approval_holder::waiting_request::{
 use switchboard_run_gate::CallAttempt;
 
 use super::fixtures::{
-    Mac, RESPONDER, RequestEffect, RequestEvent, RequestMachine, authority, call, call_raise,
-    raise, try_publish,
+    Mac, RESPONDER, RequestEffect, RequestEvent, RequestMachine, authority, call, raise,
+    try_publish,
 };
 
 const CAPACITY: RaiseReply = RaiseReply::TooManyOutstanding {};
@@ -117,22 +117,8 @@ fn provider_stop(raise: &Raise, cause: ProviderStopCause) -> StopRequest {
     }
 }
 
-fn call_stop(raise: &Raise, cause: CallStopCause) -> StopRequest {
-    StopRequest::UnprovenCall {
-        request_id: raise.request_id().clone(),
-        router_run: raise.router_run().clone(),
-        contents_digest: raise.contents_digest().unwrap(),
-        cause,
-    }
-}
-
 fn cleanup_stop(raise: &Raise) -> StopRequest {
-    match raise {
-        Raise::ProviderApproval { .. } | Raise::ProviderQuestion { .. } => {
-            provider_stop(raise, ProviderStopCause::HolderRefusedLocally)
-        }
-        Raise::UnprovenCall { .. } => call_stop(raise, CallStopCause::HolderRefusedLocally),
-    }
+    provider_stop(raise, ProviderStopCause::HolderRefusedLocally)
 }
 
 fn stop_effect(request: StopRequest, connection: u8, attempt: u64) -> RequestEffect {
@@ -160,7 +146,7 @@ fn refusal_selection_owes_cleanup_even_if_the_pipe_breaks_before_start() {
             },
         ),
         (
-            call_raise(),
+            raise(),
             RequestEvent::CapabilityWithdrawn {
                 responder: RESPONDER,
             },
@@ -215,61 +201,59 @@ fn refusal_selection_owes_cleanup_even_if_the_pipe_breaks_before_start() {
 
 #[test]
 fn failed_or_completed_writer_keeps_one_frozen_cleanup_stop_across_reconnect() {
-    for request in [raise(), call_raise()] {
-        for outcome in [
-            WriterOutcome::NotSubmitted,
-            WriterOutcome::OutcomeUnknown,
-            WriterOutcome::WriteReturned,
-        ] {
-            let mut mac = pending_retry(&request);
-            select_capacity_negative(&mut mac);
-            start_negative(&mut mac);
-            let stop = cleanup_stop(&request);
-            assert_eq!(mac.publish(), [stop_effect(stop.clone(), 2, 3)]);
-            finish_negative(&mut mac, outcome);
-            mac.lose_answer(2, 3);
-            assert_eq!(
-                try_publish(&mac.wait, &mac.gate, CallAttempt::new(3)),
-                Err(TransitionError::Stale),
-                "a settled Stop key cannot publish again"
-            );
-            mac.lose_connection(2);
-            register(&mut mac, 3);
-            assert_eq!(mac.publish(), [stop_effect(stop, 3, 4)]);
-            assert_no_publication(&mac);
-            assert_eq!(
-                RequestMachine::transition(&mac.wait, answer_stop(2, 3, StopReply::NotVisible {})),
-                Err(TransitionError::Stale)
-            );
-            assert_eq!(
-                RequestMachine::transition(
-                    &mac.wait,
-                    RequestEvent::AttemptSettled {
-                        call: call(1, 1),
-                        disposition: LinkAttemptDisposition::Answered(LinkCallAnswer::Raise(
-                            RaiseReply::AlreadyStopped {}
-                        )),
-                    }
-                ),
-                Err(TransitionError::Stale)
-            );
-            assert!(!mac.wait.may_be_forgotten());
-            assert_eq!(
-                mac.wait_event(answer_stop(3, 4, StopReply::NotVisible {})),
-                [RequestEffect::StopNotVisible {
-                    request_id: request.request_id().clone(),
-                    contents_digest: request.contents_digest().unwrap(),
-                },]
-            );
-            assert!(mac.wait.may_be_forgotten());
-        }
+    let request = raise();
+    for outcome in [
+        WriterOutcome::NotSubmitted,
+        WriterOutcome::OutcomeUnknown,
+        WriterOutcome::WriteReturned,
+    ] {
+        let mut mac = pending_retry(&request);
+        select_capacity_negative(&mut mac);
+        start_negative(&mut mac);
+        let stop = cleanup_stop(&request);
+        assert_eq!(mac.publish(), [stop_effect(stop.clone(), 2, 3)]);
+        finish_negative(&mut mac, outcome);
+        mac.lose_answer(2, 3);
+        assert_eq!(
+            try_publish(&mac.wait, &mac.gate, CallAttempt::new(3)),
+            Err(TransitionError::Stale),
+            "a settled Stop key cannot publish again"
+        );
+        mac.lose_connection(2);
+        register(&mut mac, 3);
+        assert_eq!(mac.publish(), [stop_effect(stop, 3, 4)]);
+        assert_no_publication(&mac);
+        assert_eq!(
+            RequestMachine::transition(&mac.wait, answer_stop(2, 3, StopReply::NotVisible {})),
+            Err(TransitionError::Stale)
+        );
+        assert_eq!(
+            RequestMachine::transition(
+                &mac.wait,
+                RequestEvent::AttemptSettled {
+                    call: call(1, 1),
+                    disposition: LinkAttemptDisposition::Answered(LinkCallAnswer::Raise(
+                        RaiseReply::AlreadyStopped {}
+                    )),
+                }
+            ),
+            Err(TransitionError::Stale)
+        );
+        assert!(!mac.wait.may_be_forgotten());
+        assert_eq!(
+            mac.wait_event(answer_stop(3, 4, StopReply::NotVisible {})),
+            [RequestEffect::StopNotVisible {
+                request_id: request.request_id().clone(),
+                contents_digest: request.contents_digest().unwrap(),
+            },]
+        );
+        assert!(mac.wait.may_be_forgotten());
     }
 }
 
 #[test]
 fn connection_loss_or_take_back_before_selection_preserves_its_own_cause() {
     let provider = raise();
-    let parked = call_raise();
     for (request, local_stop, expected) in [
         (
             &provider,
@@ -284,13 +268,6 @@ fn connection_loss_or_take_back_before_selection_preserves_its_own_cause() {
                 responder: RESPONDER,
             },
             provider_stop(&provider, ProviderStopCause::AskWithdrawn),
-        ),
-        (
-            &parked,
-            RequestEvent::LocalStop {
-                cause: HolderStopCause::CallWithdrawn,
-            },
-            call_stop(&parked, CallStopCause::CallWithdrawn),
         ),
     ] {
         let mut mac = pending_retry(request);
@@ -319,35 +296,32 @@ fn connection_loss_or_take_back_before_selection_preserves_its_own_cause() {
 
 #[test]
 fn first_capacity_refusal_completes_without_an_owed_stop() {
-    for request in [raise(), call_raise()] {
-        let mut mac = Mac::with_raise(request.clone());
-        register(&mut mac, 1);
-        assert_raise(&mut mac, &request, 1, 1);
-        assert!(mac.wait_event(capacity_reply(1, 1)).is_empty());
-        assert_no_publication(&mac);
-        start_negative(&mut mac);
-        finish_negative(&mut mac, WriterOutcome::WriteReturned);
-        assert!(mac.wait.may_be_forgotten());
-        assert_no_publication(&mac);
-    }
+    let request = raise();
+    let mut mac = Mac::with_raise(request.clone());
+    register(&mut mac, 1);
+    assert_raise(&mut mac, &request, 1, 1);
+    assert!(mac.wait_event(capacity_reply(1, 1)).is_empty());
+    assert_no_publication(&mac);
+    start_negative(&mut mac);
+    finish_negative(&mut mac, WriterOutcome::WriteReturned);
+    assert!(mac.wait.may_be_forgotten());
+    assert_no_publication(&mac);
 }
 
 #[test]
 fn outside_local_stop_cannot_assert_holder_refused_locally() {
-    for request in [raise(), call_raise()] {
-        let mut mac = pending_retry(&request);
-        let outside = RequestEvent::LocalStop {
-            cause: HolderStopCause::HolderRefusedLocally,
-        };
-        let refusal = Err(TransitionError::Domain(
-            WaitRefusal::HolderRefusedLocallyRequiresRefusalSelection,
-        ));
-        assert_eq!(
-            RequestMachine::transition(&mac.wait, outside.clone()),
-            refusal
-        );
-        select_capacity_negative(&mut mac);
-        assert_eq!(RequestMachine::transition(&mac.wait, outside), refusal);
-        assert_eq!(mac.wait.claimed_reply(), Some((&RESPONDER, &NEGATIVE)));
-    }
+    let mut mac = pending_retry(&raise());
+    let outside = RequestEvent::LocalStop {
+        cause: HolderStopCause::HolderRefusedLocally,
+    };
+    let refusal = Err(TransitionError::Domain(
+        WaitRefusal::HolderRefusedLocallyRequiresRefusalSelection,
+    ));
+    assert_eq!(
+        RequestMachine::transition(&mac.wait, outside.clone()),
+        refusal
+    );
+    select_capacity_negative(&mut mac);
+    assert_eq!(RequestMachine::transition(&mac.wait, outside), refusal);
+    assert_eq!(mac.wait.claimed_reply(), Some((&RESPONDER, &NEGATIVE)));
 }

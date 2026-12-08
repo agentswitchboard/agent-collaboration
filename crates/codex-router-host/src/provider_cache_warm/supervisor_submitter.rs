@@ -1,12 +1,14 @@
-//! The real warm-prompt path: the supervisor's prompt admission, refusing a busy session
-//! or a prompt fenced by a concurrent policy disable/change.
+//! The real warm-prompt path: the supervisor's prompt admission, refusing a busy session,
+//! a prompt fenced by a concurrent policy disable/change, or one authorized for a model
+//! the session's owner no longer confirms.
 use crate::{
     ExternalProviderSupervisor, ProviderPromptContentsRequest,
     external_provider_supervisor::PromptBusyPolicy, session_owner_calls::InputAcceptance,
 };
 use collaboration_protocol::{OperationId, SessionRef};
 use collaboration_runtime::provider_cache_warm::{
-    WARM_PROMPT_TEXT, WarmPromptFuture, WarmPromptRefused, WarmPromptSubmitter, WarmRun,
+    WARM_PROMPT_TEXT, WarmModelFence, WarmPromptFuture, WarmPromptRefused, WarmPromptSubmitter,
+    WarmRun,
 };
 use session_event_model::InputId;
 use std::sync::{Arc, Weak};
@@ -41,6 +43,7 @@ impl WarmPromptSubmitter for SupervisorWarmPromptSubmitter {
         run: WarmRun,
         input_id: InputId,
         fence: CancellationToken,
+        model: WarmModelFence,
     ) -> WarmPromptFuture<'_> {
         Box::pin(async move {
             if fence.is_cancelled() {
@@ -80,7 +83,7 @@ impl WarmPromptSubmitter for SupervisorWarmPromptSubmitter {
                 return Err(WarmPromptRefused);
             }
             match supervisor
-                .submit_warm_owner_prompt(request, run, fence)
+                .submit_warm_owner_prompt(request, run, fence, model)
                 .await
             {
                 Ok(InputAcceptance::Started) => Ok(()),

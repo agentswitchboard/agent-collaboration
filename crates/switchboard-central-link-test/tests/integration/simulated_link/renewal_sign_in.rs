@@ -38,6 +38,15 @@ pub(super) enum SignInStep {
     Answer,
     /// Answer 503 `temporarily_unavailable`, with no effect on the family.
     Unavailable { retry_after: Option<u64> },
+    /// Answer a transient status (429 or a 5xx) with a gateway page instead
+    /// of a JSON refusal, with no effect on the family.
+    Transient {
+        status: u16,
+        retry_after: Option<u64>,
+        page: GatewayPage,
+    },
+    /// Answer a non-transient reply, with no effect on the family.
+    Terminal(TerminalAnswer),
     /// Cut the connection after reading the request, with no effect: to the
     /// Mac this is the network failing mid-request.
     CutBeforeEffect,
@@ -45,6 +54,52 @@ pub(super) enum SignInStep {
     CommitThenCut,
     /// Apply the family rule, then hold the answer until the Mac gives up.
     CommitThenStall,
+}
+
+/// The body a gateway or overloaded Sign-in puts behind a transient status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GatewayPage {
+    Empty,
+    Html,
+    /// 70 KiB of HTML, above the Mac's 64 KiB answer cap.
+    OversizedHtml,
+}
+
+/// A non-transient reply the Mac must not treat as a reason to retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TerminalAnswer {
+    InvalidClient,
+    MalformedGrant,
+    /// A 200 whose body exceeds the Mac's 64 KiB answer cap.
+    OversizedGrant,
+    NotImplemented,
+}
+
+const OVERSIZED_BYTES: usize = 70 * 1024;
+
+impl GatewayPage {
+    fn body(self) -> String {
+        match self {
+            Self::Empty => String::new(),
+            Self::Html => "<html><body><h1>Upstream unavailable</h1></body></html>".to_owned(),
+            Self::OversizedHtml => "<p>upstream unavailable</p>"
+                .chars()
+                .cycle()
+                .take(OVERSIZED_BYTES)
+                .collect(),
+        }
+    }
+}
+
+impl TerminalAnswer {
+    fn reply(self) -> (u16, String) {
+        match self {
+            Self::InvalidClient => (400, r#"{"error":"invalid_client"}"#.to_owned()),
+            Self::MalformedGrant => (200, "<html>not a token grant</html>".to_owned()),
+            Self::OversizedGrant => (200, " ".repeat(OVERSIZED_BYTES)),
+            Self::NotImplemented => (501, r#"{"error":"temporarily_unavailable"}"#.to_owned()),
+        }
+    }
 }
 
 /// What one request did to the refresh-token family.
@@ -263,6 +318,23 @@ async fn serve_exchange(endpoint: Arc<Endpoint>, mut socket: TcpStream) {
             write_answer(&mut socket, 503, retry_after, body).await;
             record(FamilyEffect::None, Delivery::Unavailable);
         }
+        // These record before answering, so a case sees the exchange before
+        // the Mac can arm anything in reaction to it.
+        SignInStep::Transient {
+            status,
+            retry_after,
+            page,
+        } => {
+            drop(state);
+            record(FamilyEffect::None, Delivery::Unavailable);
+            write_answer(&mut socket, status, retry_after, &page.body()).await;
+        }
+        SignInStep::Terminal(answer) => {
+            drop(state);
+            record(FamilyEffect::None, Delivery::Answered);
+            let (status, body) = answer.reply();
+            write_answer(&mut socket, status, None, &body).await;
+        }
         SignInStep::CutBeforeEffect => {
             drop(state);
             drop(socket);
@@ -390,6 +462,11 @@ async fn write_answer(socket: &mut TcpStream, status: u16, retry_after: Option<u
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        504 => "Gateway Timeout",
         _ => "Service Unavailable",
     };
     let mut answer = format!(

@@ -1,8 +1,20 @@
 # Central runtime
 
-For central-storage-reset D1, use [D1 central mail](d1-central-mail.md). Its three-Router/two-project topology and Push controls are not supplied by the historical recipes below. The partial Tokio driver has bounded intermediate observations; no final D1 or newly pinned live result is implied.
+For central-storage-reset D1, use [D1 central mail](d1-central-mail.md). Its three-Router/two-project topology and Push controls are not supplied by the historical recipes below. Historical partial Tokio observations do not supply a current D1 driver or a newly pinned result.
 
-This mapping is pinned to Central `ad34f727f28d1e573fd7be74e8366cf88eb382e3`. Fleet owns sessions, admission, lease state and mail outbox custody; Copy owns project storage. Legacy test/selector names and logical envelope facets may retain `registry`, but there is no separate object or store for that role. Typed Submitter and D1 mail expiry/retention await their combined pin.
+The historical mapping in this reference is pinned to Central `ad34f727f28d1e573fd7be74e8366cf88eb382e3`; the current source routes table below reads this tree instead. Fleet owns sessions, admission, lease state and mail outbox custody; Copy owns project storage. Legacy test/selector names and logical envelope facets may retain `registry`, but there is no separate object or store for that role. Typed Submitter and D1 mail expiry/retention await their combined pin.
+
+## Current source routes
+
+These entries are available in source, not newly observed. Match the claim to a registered case, report the exact selection and nonzero counts, and keep owning readback and lifecycle obligations open unless the case actually reaches them.
+
+| Claim at the current boundary | Case and existing entry |
+| --- | --- |
+| Tokio storage batch guards and alarm selection | The `integration` target with `test-support` registers [`central_object_batches`](../../../../crates/collaboration-central-tokio/tests/integration/central_object_batches.rs). Its cases include rollback on a later guard failure and the batch's `SetFromQuery` alarm update/clear. Use the documented `cargo nextest run --profile ci -p collaboration-central-tokio --features test-support` entry in the [Tokio test runbook](../../../../crates/collaboration-central-tokio/tests/README.md). This is not the retired process-reopen or Fleet mail suite. |
+| workerd storage batch guards, alarm selection and integer edges | [`workerd-central-storage.test.ts`](../../../../verification/targets/workerd-central-storage.test.ts) drives the corresponding storage boundary in a Durable Object, including rollback, alarm update/clear and exact safe integers. The Worker bundle job in [CI](../../../../.github/workflows/ci.yml) builds the test bundles before `pnpm --dir verification run test:workerd`. |
+| Compiled Worker link hibernation | The `collaboration-central-cloudflare` `integration` target with `test-support` registers the single and batch cases under [`workspace_requests::machine_link`](../../../../crates/collaboration-central-cloudflare/tests/integration/workspace_requests/machine_link.rs). The [local Worker test runbook](../../../../crates/collaboration-central-cloudflare/tests/README.md) gives `cargo nextest run -p collaboration-central-cloudflare --features test-support --test integration` after bundle setup; CI archives this same target. Use the declared [C2 entries](durable-object-hibernation.md#compiled-centralobject-c2-entries) for the exact semantic receipts. This is not natural-idle, hosted or general one-core proof. |
+
+The former wrapper flags (`--source-archive`, `--purpose`, `--test-target`, `--test-name`, `--workerd-mode`) have no current Central wrapper. The former `collaboration-service` cost/count, directory-refusal and registration target recipes cannot run as printed; that crate now declares only `integration`. The old Fleet mail module selections are not registered by the current Tokio aggregate. Keep their expected results and the other unmapped one-core cases open; neither a current component pass nor a different mail test replaces them.
 
 ## Historical native and local workerd commands
 
@@ -45,6 +57,11 @@ decision 515 keeps dev conformance separate from production Worker builds. The
 commission must supply those artifacts when they are absent from this checkout.
 SO53/SO56/SO57 session cases also consume the consumer-fit VD at the declared
 agent-fleet-sync revision. Take expectations from those sources, not test output.
+
+<details>
+<summary>Historical wrapper instructions, scenario oracles and receipt format (do not run on this tree)</summary>
+
+The preflight, flags, target names and commands in this section describe past runs. They are not a current recipe or authority to build or drive a target. Preserve the deciding observations and failure controls when reading historical evidence.
 
 ## Preflight and target
 
@@ -837,9 +854,9 @@ runtime behavior to the newer harness commit. Then build and run the declared
 target normally. A successful Worker cutover observation does not establish
 native capability integration or full response parity across runtime applications.
 
-## What the checks decide
+## What the historical checks decided
 
-| Adopted outcome | Existing route and deciding readback | Remaining obligation |
+| Adopted outcome | Historical route and deciding readback | Remaining obligation |
 | --- | --- | --- |
 | Commit and rollback | `composed-transactions`, `fleet-receipt`; real owning stores and reopen | G18 panic rollback and store usability are not established by the retired hook |
 | Exact scalar transport | `composed-numeric`; literal i64 extremes, 2^53 and 2^53+1, REAL 1.0, snapshot and receipt replay after restart | NULL, text/blob, wide rowid, other boundaries and corrupt stored-value refusal are not inferred |
@@ -892,3 +909,5 @@ receipts, logs and qualified artifact hashes outside build output. Return each
 outcome as supported, unsupported or unknown with its route and source identity.
 A build failure is setup evidence, not a product
 scenario failure. Missing or zero-test execution is never green.
+
+</details>

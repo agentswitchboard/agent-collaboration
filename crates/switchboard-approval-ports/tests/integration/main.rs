@@ -1,9 +1,8 @@
-use approval_request_protocol::{ParkedCallEnding, PrivateEnding, ProviderStopCause};
+use approval_request_protocol::{HolderEnding, PrivateEnding, ProviderStopCause};
 use switchboard_approval_ports::{
-    InvalidApprovalTurnId, InvalidProviderAskEnding, LocalApprovalRefusal, MacWaitCause,
-    ProviderAskEnding, ProviderAskOffer, ReplyHandoverKind, ReplyKind, ReplySubmissionKind,
-    ReplyableStopCause, TerminalRaiseRefusal, UncarriableAsk, UncarriableShape, WaitReleaseKind,
-    approval_value_builders,
+    InvalidApprovalTurnId, LocalApprovalRefusal, MacWaitCause, ProviderAskEnding, ProviderAskOffer,
+    ReplyHandoverKind, ReplyKind, ReplySubmissionKind, ReplyableStopCause, TerminalRaiseRefusal,
+    UncarriableAsk, UncarriableShape, WaitReleaseKind, approval_value_builders,
 };
 
 mod session_binding;
@@ -43,14 +42,29 @@ fn read_reply(reply: ReplyKind) {
 }
 
 #[test]
-fn custody_rejects_a_held_session_call_ending() {
+fn custody_carries_each_private_ending_as_the_same_provider_ending() {
+    // Arrange
     let (_, custody, _) = approval_value_builders();
-    let held_call = PrivateEnding::UnprovenCall {
-        ending: ParkedCallEnding::TimedOut {},
-    };
+    let timed_out = HolderEnding::TimedOut {};
+
+    // Act
+    let approval = custody.central_reply_kind(PrivateEnding::ProviderApproval {
+        ending: timed_out.clone(),
+    });
+    let question = custody.central_reply_kind(PrivateEnding::ProviderQuestion {
+        ending: HolderEnding::TimedOut {},
+    });
+
+    // Assert
     assert_eq!(
-        custody.central_reply_kind(held_call),
-        Err(InvalidProviderAskEnding::HeldSessionCall)
+        approval,
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval { ending: timed_out })
+    );
+    assert_eq!(
+        question,
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
+            ending: HolderEnding::TimedOut {}
+        })
     );
 }
 

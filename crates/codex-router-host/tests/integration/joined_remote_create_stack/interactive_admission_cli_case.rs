@@ -11,6 +11,7 @@ use central_storage::{SqlValue, Statement};
 use switchboard_session_registration::InteractiveAdmissionInput;
 
 use super::fixture::TwoMacRemoteCreateStack;
+use super::fixture_admissions::admit_approved;
 
 const CURSOR_CHAT: &str = "cli-cursor-chat";
 const OPERATION_ID: &str = "019a0000-0000-7000-8000-000000003301";
@@ -27,15 +28,18 @@ async fn the_compiled_cli_starts_a_delegate_on_another_mac_from_an_admitted_curs
     let stack = TwoMacRemoteCreateStack::start().await;
     let mac_a = &stack.mac_a;
     let mac_b = &stack.mac_b;
-    let admitted = mac_a
-        .admission_beside_service_directory()
-        .admit(InteractiveAdmissionInput {
+    let admitted = admit_approved(
+        &stack.central,
+        &mac_a.admission_beside_service_directory(),
+        InteractiveAdmissionInput {
             session_id: CURSOR_CHAT.to_owned(),
             workspace_id: stack.workspace_a.as_str().to_owned(),
             harness: Some("cursor".to_owned()),
-        })
-        .await
-        .unwrap();
+            approval_id: None,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
         std::fs::metadata(&admitted.token_file)
             .unwrap()

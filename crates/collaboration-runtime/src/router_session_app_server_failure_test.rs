@@ -47,6 +47,7 @@ async fn native_app_server_keeps_its_existing_restore_and_steer_errors() {
             target: None,
             endpoint: None,
             availability: None,
+            permission_denial: None,
         })
     };
     let thread = thread_alias(&backend.session);

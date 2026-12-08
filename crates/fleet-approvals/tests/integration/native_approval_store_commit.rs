@@ -17,6 +17,7 @@ pub(super) struct NativeApprovalCommit<'fixture, Command> {
     pub(super) fixture: &'fixture NativeApprovalStoreFixture,
     pub(super) fail_after_write: Option<usize>,
     pub(super) read_fault: Option<ReadCellFault>,
+    pub(super) crash_cut: Option<CrashCut>,
     pub(super) run_command: Command,
     pub(super) evidence: &'fixture mut ApprovalTransactionEvidence,
 }
@@ -55,7 +56,16 @@ where
                 "the applying command must reach the faulted read"
             );
             if result.is_ok() {
+                if let Some(CrashCut::BeforeCommit) = self.crash_cut {
+                    // Every write is applied inside the open BEGIN IMMEDIATE; only
+                    // the owning process's SIGKILL ends it.
+                    CrashCut::BeforeCommit.hold_until_killed().await;
+                }
                 transaction.transaction.commit().await.unwrap();
+                if let Some(CrashCut::AfterCommit) = self.crash_cut {
+                    // Committed, and the reply and effects are never released.
+                    CrashCut::AfterCommit.hold_until_killed().await;
+                }
             } else {
                 transaction.transaction.rollback().await.unwrap();
             }

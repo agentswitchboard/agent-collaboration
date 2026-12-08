@@ -233,6 +233,15 @@ impl TokioWorkspaceHost {
         }
         Ok(host)
     }
+    /// The open owning store of one Workspace, so a crash-cut case can hold its batch.
+    #[cfg(feature = "test-support")]
+    pub async fn fixture_workspace_storage(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<Arc<ObjectStorage>, StoreFailure> {
+        self.stores.store(workspace).await
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn with_fixture_link_calls(mut self) -> Self {
         self.fixture_link_calls = true;

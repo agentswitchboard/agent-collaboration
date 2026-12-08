@@ -6,6 +6,10 @@ license.workspace = true
 publish = false
 autotests = false
 
+[features]
+# What the client knows of its heartbeat, for a socket owner that publishes its waits.
+driver-waits = []
+
 [dependencies]
 central-link-protocol.workspace = true
 workspace-ids.workspace = true

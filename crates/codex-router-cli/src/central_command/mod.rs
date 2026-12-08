@@ -9,6 +9,7 @@ mod real_central_fixture_test;
 mod root_lock;
 mod serve_configuration;
 mod workspace_directory;
+mod workspace_members;
 
 pub use approvals::ApprovalExit;
 pub(crate) use arguments::CentralCommand;
@@ -18,6 +19,7 @@ pub use collaborations::CollaborationExit;
 pub use machines::MachineAllowanceExit;
 use std::{io::Write, sync::Arc};
 pub use workspace_directory::WorkspaceCreateExit;
+pub use workspace_members::WorkspaceMembershipExit;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CentralCommandError {
@@ -70,11 +72,27 @@ pub enum CentralCommandError {
     CollaborationOutcome(CollaborationExit),
     #[error("{0}")]
     BotOutcome(BotExit),
+    #[error("{0}")]
+    MembershipOutcome(WorkspaceMembershipExit),
 }
 
 impl CentralCommandError {
     fn before_decide(error: Self) -> Self {
         Self::DecisionPreparation(Box::new(error))
+    }
+
+    /// The process exit code of a Central command that ran and answered
+    /// something other than success; `None` for every other failure.
+    pub(crate) fn outcome_exit_code(&self) -> Option<i32> {
+        match self {
+            Self::ApprovalOutcome(status) => Some(status.code()),
+            Self::WorkspaceOutcome(status) => Some(status.code()),
+            Self::MachineAllowanceOutcome(status) => Some(status.code()),
+            Self::CollaborationOutcome(status) => Some(status.code()),
+            Self::BotOutcome(status) => Some(status.code()),
+            Self::MembershipOutcome(status) => Some(status.code()),
+            _ => None,
+        }
     }
 }
 
@@ -99,6 +117,16 @@ pub(crate) async fn run_central_command(
             let status = workspace_directory::create(&target, &arguments, stdout).await?;
             if status != WorkspaceCreateExit::Created {
                 return Err(CentralCommandError::WorkspaceOutcome(status));
+            }
+        }
+        CentralCommand::Workspace(arguments::WorkspaceCommand::Membership(command)) => {
+            let target = command.fleet().resolve_target()?;
+            let clock = Arc::new(router_clock::SystemRuntimeClock::new());
+            let mut client = person_connection::build_person_client(&target, clock.clone()).await?;
+            let status =
+                workspace_members::run(command, &mut client, clock.as_ref(), stdout).await?;
+            if status != WorkspaceMembershipExit::Done {
+                return Err(CentralCommandError::MembershipOutcome(status));
             }
         }
         CentralCommand::Machines(arguments) => {

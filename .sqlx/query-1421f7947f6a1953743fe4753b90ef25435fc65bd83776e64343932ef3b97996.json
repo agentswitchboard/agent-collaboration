@@ -1,0 +1,194 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.approval_request_id,\n       r.bot_id,\n       r.bot_session_id,\n       p.origin_kind,\n       p.workspace_id,\n       p.machine_id,\n       r.summary,\n       r.state,\n       p.created_at,\n       p.updated_at,\n       a.actor_kind AS bot_actor_kind,\n       b.workspace_id AS bot_workspace_id,\n       s.bot_session_id AS joined_session_id,\n       s.bot_id AS joined_session_bot_id,\n       s.workspace_id AS joined_session_workspace_id\nFROM workspace_bot_approval_requests r\nLEFT JOIN approval_requests p ON p.approval_row_id = r.approval_request_id\nLEFT JOIN actor_workspace_bots b ON b.bot_id = r.bot_id\nLEFT JOIN actor_identities a ON a.actor_id = b.bot_id\nLEFT JOIN workspace_bot_internal_sessions s ON s.bot_session_id = r.bot_session_id\nWHERE (?1 IS NULL OR r.bot_id = ?1)\n  AND (?2 IS NULL OR p.workspace_id = ?2 OR b.workspace_id = ?2 OR s.workspace_id = ?2)\n  AND (?3 IS NULL OR r.approval_request_id > ?3)\n  -- A person sees only approvals of bots in their workspaces, chosen before the limit.\n  AND (?5 IS NULL OR b.workspace_id IN (SELECT value FROM json_each(?5)))\nORDER BY r.approval_request_id ASC\nLIMIT ?4\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "approval_request_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_approval_requests",
+            "name": "approval_request_id"
+          }
+        }
+      },
+      {
+        "name": "bot_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_approval_requests",
+            "name": "bot_id"
+          }
+        }
+      },
+      {
+        "name": "bot_session_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_approval_requests",
+            "name": "bot_session_id"
+          }
+        }
+      },
+      {
+        "name": "origin_kind",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_requests",
+            "name": "origin_kind"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_requests",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "machine_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_requests",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "name": "summary",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_approval_requests",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_approval_requests",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_requests",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_requests",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "bot_actor_kind",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_identities",
+            "name": "actor_kind"
+          }
+        }
+      },
+      {
+        "name": "bot_workspace_id",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_workspace_bots",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "joined_session_id",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_internal_sessions",
+            "name": "bot_session_id"
+          }
+        }
+      },
+      {
+        "name": "joined_session_bot_id",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_internal_sessions",
+            "name": "bot_id"
+          }
+        }
+      },
+      {
+        "name": "joined_session_workspace_id",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_internal_sessions",
+            "name": "workspace_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "1421f7947f6a1953743fe4753b90ef25435fc65bd83776e64343932ef3b97996"
+}

@@ -73,14 +73,14 @@ async fn check_advertisement_and_status(link: &SimulatedLink, previous: Option<u
         matches!(
             ordinary.as_slice(),
             [LinkFrame::Data(DataFrame::Welcome { .. }),
-             LinkFrame::Data(DataFrame::MacCapabilities(MacCapabilities { handled_calls })),
              LinkFrame::Data(DataFrame::CallCentral { .. }),
              LinkFrame::Data(DataFrame::CentralCallReply { .. }),
+             LinkFrame::Data(DataFrame::MacCapabilities(MacCapabilities { handled_calls })),
              LinkFrame::Data(DataFrame::RequestStatus { .. }),
              LinkFrame::Data(DataFrame::RequestStatusReply { .. })]
                 if handled_calls == &HandledMacCalls::default()
         ),
-        "expected Welcome, one empty advertisement, registration and an ordinary request/reply on the same socket: {ordinary:?}"
+        "expected Welcome, registration and its reply, one empty advertisement, then an ordinary request/reply on the same socket: {ordinary:?}"
     );
     request.connection_port
 }

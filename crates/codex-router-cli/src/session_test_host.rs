@@ -1,0 +1,111 @@
+//! A scripted stand-in for the running Host's `host.sock`, for the CLI's
+//! session tests: it answers one operator exchange after another from a
+//! script, records each request, and leaves time to the test's own clock.
+use codex_router_host::{
+    AppServerCondition, ExecutableRelation, HostCoordinationPaths, HostPhase, HostSnapshot,
+    HostSnapshotDimensions, HostTerminalResponse, OperatorFrame, OperatorRequest, RecoveryBudget,
+    RemoteControlCondition, RouterCondition, SessionApprovalAction, SessionApprovalStanding,
+    SessionApprovalSummary, TerminalClassification, decode_operator_request, encode_operator_frame,
+};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+pub(crate) const WORKSPACE: &str = "019f0000-0000-7000-8000-000000000701";
+pub(crate) const APPROVAL: &str = "019f0000-0000-7000-8000-000000000a01";
+
+/// One scripted Host answer to the request it received.
+pub(crate) type ScriptedAnswer = Box<dyn FnOnce(OperatorRequest) -> HostTerminalResponse + Send>;
+
+pub(crate) fn snapshot() -> HostSnapshot {
+    HostSnapshot::new(HostSnapshotDimensions {
+        phase: HostPhase::Steady,
+        router: RouterCondition::ExternalReachable,
+        app_server: AppServerCondition::Absent,
+        remote_control: RemoteControlCondition::Unavailable,
+        remote_control_identity: None,
+        executable_relation: ExecutableRelation::Unknown,
+        router_executable_relation: codex_router_host::RouterExecutableRelation::Unknown {
+            reason: "fixture".to_owned(),
+        },
+        recovery_budget: RecoveryBudget::Available,
+        last_lifecycle_outcome: None,
+    })
+}
+
+/// Answers one exchange per scripted answer on `<root>/host.sock`, in order,
+/// and returns every request received.
+pub(crate) fn serve_script(
+    root: &std::path::Path,
+    script: Vec<ScriptedAnswer>,
+) -> tokio::task::JoinHandle<Vec<OperatorRequest>> {
+    let paths = HostCoordinationPaths::for_router_root(root);
+    let listener = tokio::net::UnixListener::bind(paths.operator_socket()).unwrap();
+    tokio::spawn(async move {
+        let mut received = Vec::new();
+        for answer in script {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).await.unwrap();
+            let request = decode_operator_request(&bytes).unwrap();
+            let frame = OperatorFrame::terminal(answer(request.clone()));
+            stream
+                .write_all(&encode_operator_frame(&frame).unwrap())
+                .await
+                .unwrap();
+            stream.shutdown().await.unwrap();
+            received.push(request);
+        }
+        received
+    })
+}
+
+/// A succeeded answer that carries `approval`.
+pub(crate) fn answer_approval(approval: SessionApprovalSummary) -> ScriptedAnswer {
+    Box::new(move |request| {
+        HostTerminalResponse::new(
+            request,
+            TerminalClassification::Succeeded,
+            snapshot(),
+            "session approval".to_owned(),
+        )
+        .with_session_approval(approval)
+    })
+}
+
+/// The approval [`APPROVAL`] of `action`, standing as `standing`.
+pub(crate) fn approval(
+    action: SessionApprovalAction,
+    standing: SessionApprovalStanding,
+) -> SessionApprovalSummary {
+    SessionApprovalSummary {
+        approval_id: APPROVAL.to_owned(),
+        action,
+        standing,
+        workspace_id: WORKSPACE.to_owned(),
+        expires_at: "2030-03-17T18:01:40.000Z".to_owned(),
+    }
+}
+
+/// A clock that only moves when the test moves it.
+pub(crate) fn manual_clock() -> router_clock::ManualClock {
+    router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)
+}
+
+/// Runs `waiting` while moving `clock` one poll interval at a time, so each
+/// wait between reads ends only when this test advances the clock.
+pub(crate) async fn with_clock_driven<Output>(
+    clock: &router_clock::ManualClock,
+    waiting: impl Future<Output = Output>,
+) -> Output {
+    let driving = async {
+        loop {
+            tokio::task::yield_now().await;
+            clock
+                .advance(crate::session_approval_wait::APPROVAL_POLL_INTERVAL)
+                .unwrap();
+        }
+    };
+    tokio::select! {
+        output = waiting => output,
+        () = driving => panic!("the clock driver never ends"),
+    }
+}

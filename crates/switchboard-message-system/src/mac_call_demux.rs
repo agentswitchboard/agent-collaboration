@@ -1,43 +1,56 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! Demultiplexes Central-to-Mac `MacCall` traffic across approval endings, schedule runs,
-//! and remote session creation without blocking any lane on another.
+//! Demultiplexes Central-to-Mac `MacCall` traffic across approval endings, approval notices,
+//! schedule runs, and remote session creation without blocking any lane on another. Every
+//! call it takes is answered or handed on: a lane that cannot take one hands it back, and it
+//! is refused `UnknownCall` on the live link instead of being dropped (which would close it).
 
 use central_link_protocol::{LinkCallRefusal, MacCallKind};
 use switchboard_central_link::{
-    link_lane::{ConnectionAttempt, MacCallHandle, RegisteredConnection},
+    link_lane::{ConnectionAttempt, IncomingMacCall, MacCallHandle, RegisteredConnection},
     mac_call_lane::MacCallFeeder,
 };
 use tokio::sync::watch;
 
 pub(crate) struct MacCallDemuxFeeders {
     pub(crate) approvals: Option<MacCallFeeder>,
+    pub(crate) approval_notices: Option<MacCallFeeder>,
     pub(crate) schedules: Option<MacCallFeeder>,
     pub(crate) remote_create: Option<MacCallFeeder>,
 }
 
 impl MacCallDemuxFeeders {
+    fn each(&self) -> impl Iterator<Item = &MacCallFeeder> {
+        [
+            &self.approvals,
+            &self.approval_notices,
+            &self.schedules,
+            &self.remote_create,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     fn open_connection(&self, connection: &ConnectionAttempt) {
-        if let Some(feeder) = &self.approvals {
-            feeder.open_connection(connection.clone());
-        }
-        if let Some(feeder) = &self.schedules {
-            feeder.open_connection(connection.clone());
-        }
-        if let Some(feeder) = &self.remote_create {
+        for feeder in self.each() {
             feeder.open_connection(connection.clone());
         }
     }
 
     fn close_connection(&self, connection: &ConnectionAttempt) {
-        if let Some(feeder) = &self.approvals {
+        for feeder in self.each() {
             feeder.close_connection(connection);
         }
-        if let Some(feeder) = &self.schedules {
-            feeder.close_connection(connection);
-        }
-        if let Some(feeder) = &self.remote_create {
-            feeder.close_connection(connection);
+    }
+
+    /// The one lane that serves `kind`, when this Mac serves it.
+    fn lane_for(&self, kind: Option<MacCallKind>) -> Option<&MacCallFeeder> {
+        match kind {
+            Some(MacCallKind::DeliverEnding) => self.approvals.as_ref(),
+            Some(MacCallKind::ApprovalNotice) => self.approval_notices.as_ref(),
+            Some(MacCallKind::StartScheduleRun) => self.schedules.as_ref(),
+            Some(MacCallKind::CreateSession) => self.remote_create.as_ref(),
+            None => None,
         }
     }
 }
@@ -84,24 +97,21 @@ pub(crate) async fn run_mac_call_demux(
                     }
                     return;
                 };
-                let target_feeder = match call.request.announceable_kind() {
-                    Some(MacCallKind::DeliverEnding) => feeders.approvals.as_ref(),
-                    Some(MacCallKind::StartScheduleRun) => feeders.schedules.as_ref(),
-                    Some(MacCallKind::CreateSession) => feeders.remote_create.as_ref(),
-                    Some(MacCallKind::ApprovalNotice) | None => None,
-                };
-                match target_feeder {
-                    Some(feeder) => {
-                        if !feeder.forward(call) {
-                            tracing::debug!("dropped MacCall because downstream feeder closed");
-                        }
-                    }
-                    None => {
-                        let _ = call.answer.refuse(LinkCallRefusal::UnknownCall);
-                    }
-                }
+                route(&feeders, call);
             }
         }
+    }
+}
+
+/// Hands `call` to its lane, or settles it.
+fn route(feeders: &MacCallDemuxFeeders, call: IncomingMacCall) {
+    let Some(feeder) = feeders.lane_for(call.request.announceable_kind()) else {
+        let _ = call.answer.refuse(LinkCallRefusal::UnknownCall);
+        return;
+    };
+    if let Err(refused) = feeder.forward(call) {
+        tracing::debug!("refused MacCall because its lane could not take it");
+        let _ = refused.answer.refuse(LinkCallRefusal::UnknownCall);
     }
 }
 

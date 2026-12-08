@@ -200,6 +200,22 @@ impl<Binding: Clone + Eq> RunRegistration<Binding> {
         }
     }
 
+    /// When a refused or failed registration on the welcomed socket is retried, while it waits.
+    #[cfg(feature = "driver-waits")]
+    pub(super) fn pending_retry_at(&self) -> Option<ClockInstant> {
+        match &self.exchange {
+            Exchange::Due {
+                retry: Some((at, _)),
+                ..
+            } => Some(*at),
+            Exchange::Due { retry: None, .. }
+            | Exchange::AwaitingWelcome
+            | Exchange::Writing { .. }
+            | Exchange::AwaitingReply { .. }
+            | Exchange::Ready => None,
+        }
+    }
+
     pub(super) fn write_due(&self, now: ClockInstant) -> bool {
         matches!(self.exchange, Exchange::Due { .. })
             && self.next_deadline().is_some_and(|deadline| now >= deadline)

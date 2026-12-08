@@ -11,6 +11,11 @@ pub const MAX_OPEN_MAC_CALLS: usize = 64;
 /// Maximum distinct Central-to-Mac call correlation IDs seen on one connection before reconnecting.
 pub const MAX_SEEN_MAC_CALLS: usize = 4096;
 
+/// Maximum `ApprovalNotice` calls open at once on one connection (`approvals/R51`). A notice past
+/// this is refused `CentralFault` at admission, so notices never hold more than 8 of the
+/// `MAX_OPEN_MAC_CALLS` slots and the other 56 stay free for every other call kind.
+pub const MAX_OPEN_APPROVAL_NOTICES: usize = 8;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MacCallPhase {
     Unseen,
@@ -43,6 +48,9 @@ pub enum MacCallEvent {
     RefuseByLink,
     HandOver,
     BeginWrite,
+    /// The write was given up before the transport accepted any of its bytes: the answer
+    /// waits to be written again.
+    WriteUntouched,
     FlushCompleted,
     WriteNotFlushed,
     AnswerDropped,
@@ -55,6 +63,7 @@ impl EventTag for MacCallEvent {
             Self::RefuseByLink => "refuse_by_link",
             Self::HandOver => "hand_over",
             Self::BeginWrite => "begin_write",
+            Self::WriteUntouched => "write_untouched",
             Self::FlushCompleted => "flush_completed",
             Self::WriteNotFlushed => "write_not_flushed",
             Self::AnswerDropped => "answer_dropped",
@@ -103,6 +112,7 @@ impl StateMachine for MacCallPolicy {
                 Ok((Phase::Ended, vec![Effect::CloseConnection]))
             }
             (Phase::HandedOver, Event::ConnectionEnded) => Ok((Phase::Ended, vec![])),
+            (Phase::Writing, Event::WriteUntouched) => Ok((Phase::HandedOver, vec![])),
             (Phase::Writing, Event::FlushCompleted) => Ok((Phase::Written, vec![])),
             (Phase::Writing, Event::WriteNotFlushed) => {
                 Ok((Phase::Ended, vec![Effect::CloseConnection]))
@@ -113,6 +123,7 @@ impl StateMachine for MacCallPolicy {
             (
                 Phase::Unseen,
                 Event::BeginWrite
+                | Event::WriteUntouched
                 | Event::FlushCompleted
                 | Event::WriteNotFlushed
                 | Event::AnswerDropped
@@ -123,6 +134,7 @@ impl StateMachine for MacCallPolicy {
                 Event::RefuseByLink
                 | Event::HandOver
                 | Event::BeginWrite
+                | Event::WriteUntouched
                 | Event::FlushCompleted
                 | Event::WriteNotFlushed
                 | Event::AnswerDropped,
@@ -131,6 +143,7 @@ impl StateMachine for MacCallPolicy {
                 Phase::HandedOver,
                 Event::RefuseByLink
                 | Event::HandOver
+                | Event::WriteUntouched
                 | Event::FlushCompleted
                 | Event::WriteNotFlushed,
             )
@@ -148,6 +161,7 @@ impl StateMachine for MacCallPolicy {
             edge("handed_over", "begin_write", "writing", false),
             edge("handed_over", "answer_dropped", "ended", true),
             edge("handed_over", "connection_ended", "ended", true),
+            edge("writing", "write_untouched", "handed_over", false),
             edge("writing", "flush_completed", "written", false),
             edge("writing", "write_not_flushed", "ended", true),
             edge("writing", "connection_ended", "ended", true),

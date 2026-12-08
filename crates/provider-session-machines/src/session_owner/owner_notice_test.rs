@@ -92,6 +92,90 @@ fn direct_when_idle_rejects_loading_and_uses_the_prompt_take_of_an_exact_idle_ru
     assert!(taken.contains(&OwnerEffect::PromptTaken(notice)));
 }
 
+/// `approvals/DEL-15` M4: a confirmed mode change waits for its store receipt with the turn
+/// idle and the confirmed mode already published. The owner refuses an idle-only notice
+/// until the receipt is recorded, and the snapshot shows it: the receipt alone, with no other
+/// event, changes the snapshot a waiting notice watcher reads.
+#[test]
+fn a_recorded_mode_write_alone_changes_the_snapshot_a_waiting_notice_reads() {
+    // Arrange: an explicit mode change, confirmed by the provider, waits for its store write.
+    let mut state = fresh();
+    let run = restore_live(&mut state, 1);
+    let setting = OwnerSetting {
+        change: RunAttempt {
+            generation: run.generation,
+            attempt: SettingApplication(uuid(30)),
+        },
+        kind: ProviderSettingKind::Mode,
+    };
+    let plan = SettingValueId("plan".to_owned());
+    let key = authorization(&command(
+        &mut state,
+        SessionOwnerCommand::Set {
+            input: input(run.generation, 2).input,
+            setting,
+            value: plan.clone(),
+            expected_model: None,
+        },
+    ));
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::Taken(key.clone())),
+    );
+    let confirmed = apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::SettingFinished {
+            authorization: key,
+            observation: SettingObservation::Applied(plan.clone()),
+        }),
+    );
+    assert!(confirmed.contains(&OwnerEffect::Store(
+        SessionStoreRequest::RecordConfirmedSetting {
+            setting,
+            value: plan
+        }
+    )));
+    let before = state.snapshot();
+    let notice = || {
+        OwnerEvent::Command(SessionOwnerCommand::Prompt {
+            input: input(run.generation, 3),
+            admission: PromptAdmission::DirectWhenIdle,
+        })
+    };
+    assert_eq!(before.turn, SessionTurn::Idle);
+    assert!(before.queue.is_empty());
+    assert!(before.setting_in_progress);
+    assert!(matches!(
+        decide(&state, notice()),
+        Err(SessionOwnerRejection::Refused(
+            SessionOwnerRefusal::EffectInProgress(EffectInProgress::SettingChange)
+        ))
+    ));
+
+    // Act: only the store receipt arrives.
+    apply(
+        &mut state,
+        OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
+            setting,
+            outcome: EffectOutcome::Applied,
+        }),
+    );
+
+    // Assert: the snapshot changed, and only by the setting's end: without that field the
+    // two would be equal and a watcher waiting for a change would never wake.
+    let after = state.snapshot();
+    assert!(!after.setting_in_progress);
+    assert_ne!(before, after);
+    assert_eq!(
+        SessionSnapshot {
+            setting_in_progress: true,
+            ..after
+        },
+        before
+    );
+    assert!(decide(&state, notice()).is_ok());
+}
+
 #[test]
 fn pr329_limit_a_notice_offered_but_not_taken_refuses_direct_until_settling_changes_it() {
     let mut state = fresh();

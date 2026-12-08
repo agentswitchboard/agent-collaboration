@@ -22,8 +22,8 @@ fn compare_step(
     expected
 }
 
-pub(super) fn check(call_wait: bool, withdrew: bool) {
-    let (mut actual, mut facts) = registered_history(call_wait);
+pub(super) fn check(withdrew: bool) {
+    let (mut actual, mut facts) = registered_history();
     for input in [
         WaitInput::Publish(CallAttempt::new(2)),
         WaitInput::AnswerLost(call(1, 2)),
@@ -70,12 +70,14 @@ pub(super) fn check(call_wait: bool, withdrew: bool) {
         .is_some()
     );
     if withdrew {
-        let input = if call_wait {
-            WaitInput::LocalStop(HolderStopCause::CallWithdrawn)
-        } else {
-            WaitInput::ProviderWithdrew(RESPONDER)
-        };
-        assert!(compare_step(&mut actual, &mut facts, input).is_some());
+        assert!(
+            compare_step(
+                &mut actual,
+                &mut facts,
+                WaitInput::ProviderWithdrew(RESPONDER)
+            )
+            .is_some()
+        );
     } else {
         for input in [
             WaitInput::Start {

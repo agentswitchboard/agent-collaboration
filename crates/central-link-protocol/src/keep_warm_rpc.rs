@@ -2,16 +2,24 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Prompt-cache keep-warm RPC on the authenticated organization machine link.
 //!
-//! Central owns the compiled provider defaults and sparse `keep_warm_overrides` rows.
-//! External callers prove their live session identity (`KeepWarmCallRequest::Session`),
-//! while enrolled Mac runtimes perform read-only effective lookups for sessions registered
-//! on their own machine (`KeepWarmCallRequest::ResolveForRegisteredSession`).
+//! Central owns the compiled provider defaults, sparse harness-wide and
+//! model-specific overrides, and each session's own on/off toggle. External
+//! callers prove their live session identity (`KeepWarmCallRequest::Session`),
+//! while enrolled Mac runtimes perform read-only effective lookups for sessions
+//! registered on their own machine (`KeepWarmCallRequest::ResolveForRegisteredSession`).
 pub use fleet_identity_protocol::{HarnessKind, OrganizationId, SessionSecret};
-use fleet_rpc::{CorrelatedRpc, Rpc};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt::{self, Debug};
 pub use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
 pub use workspace_model::Timestamp;
+
+#[path = "keep_warm_rpc_model.rs"]
+mod model;
+#[path = "keep_warm_rpc_reply.rs"]
+mod reply;
+
+pub use model::{KEEP_WARM_MODEL_MAX_CHARS, KeepWarmModelWire, KeepWarmModelWireRefusal};
+pub use reply::{KeepWarmCommandRpc, KeepWarmReplyContext, KeepWarmReplyMismatch};
 
 /// Maximum overrides returned in one listed page (matches `fleet_wakes::KEEP_WARM_PAGE_MAX`).
 pub const KEEP_WARM_PAGE_MAX: u16 = 100;
@@ -117,18 +125,26 @@ impl<'de> Deserialize<'de> for KeepWarmPolicyWire {
     }
 }
 
-/// Keyset cursor for deterministic `List` pagination.
+/// Keyset cursor for deterministic `List` pagination: scope, harness, then
+/// model, a harness-wide override (no model) before its model-specific ones.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeepWarmOverrideKeyWire {
     pub scope: KeepWarmScopeWire,
     pub harness: HarnessKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<KeepWarmModelWire>,
 }
 
 impl KeepWarmOverrideKeyWire {
-    fn sort_key(&self) -> (&'static str, &str, &'static str) {
+    fn sort_key(&self) -> (&'static str, &str, &'static str, &str) {
         let (kind, scope_id) = self.scope.sort_key();
-        (kind, scope_id, harness_wire_str(&self.harness))
+        (
+            kind,
+            scope_id,
+            harness_wire_str(&self.harness),
+            self.model.as_ref().map_or("", KeepWarmModelWire::as_str),
+        )
     }
 }
 
@@ -148,11 +164,14 @@ impl<'de> Deserialize<'de> for KeepWarmOverrideKeyWire {
         struct NamedKey {
             scope: KeepWarmScopeWire,
             harness: HarnessKind,
+            #[serde(default)]
+            model: Option<KeepWarmModelWire>,
         }
         let fields: NamedKey = crate::link_typed_calls::named_map(input)?;
         Ok(Self {
             scope: fields.scope,
             harness: fields.harness,
+            model: fields.model,
         })
     }
 }
@@ -164,6 +183,8 @@ pub struct KeepWarmOverrideView {
     pub override_id: String,
     pub scope: KeepWarmScopeWire,
     pub harness: HarnessKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<KeepWarmModelWire>,
     pub policy: KeepWarmPolicyWire,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -175,6 +196,7 @@ impl KeepWarmOverrideView {
         KeepWarmOverrideKeyWire {
             scope: self.scope.clone(),
             harness: self.harness.clone(),
+            model: self.model.clone(),
         }
     }
 }
@@ -187,6 +209,8 @@ impl<'de> Deserialize<'de> for KeepWarmOverrideView {
             override_id: String,
             scope: KeepWarmScopeWire,
             harness: HarnessKind,
+            #[serde(default)]
+            model: Option<KeepWarmModelWire>,
             policy: KeepWarmPolicyWire,
             created_at: Timestamp,
             updated_at: Timestamp,
@@ -196,6 +220,7 @@ impl<'de> Deserialize<'de> for KeepWarmOverrideView {
             override_id: fields.override_id,
             scope: fields.scope,
             harness: fields.harness,
+            model: fields.model,
             policy: fields.policy,
             created_at: fields.created_at,
             updated_at: fields.updated_at,
@@ -216,6 +241,14 @@ pub enum KeepWarmSourceWire {
     Override {
         scope: KeepWarmScopeWire,
         override_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<KeepWarmModelWire>,
+    },
+    /// The session turned itself off; the inherited cadence is what turning
+    /// it back on restores.
+    SessionToggleOff {
+        inherited_every_minutes: u16,
+        inherited_for_hours: u16,
     },
 }
 
@@ -233,16 +266,38 @@ impl<'de> Deserialize<'de> for KeepWarmSourceWire {
             Override {
                 scope: KeepWarmScopeWire,
                 override_id: String,
+                #[serde(default)]
+                model: Option<KeepWarmModelWire>,
+            },
+            SessionToggleOff {
+                inherited_every_minutes: u16,
+                inherited_for_hours: u16,
             },
         }
         Ok(match crate::link_typed_calls::named_map(input)? {
             NamedSource::CompiledDefault {} => Self::CompiledDefault {},
-            NamedSource::Override { scope, override_id } => Self::Override { scope, override_id },
+            NamedSource::Override {
+                scope,
+                override_id,
+                model,
+            } => Self::Override {
+                scope,
+                override_id,
+                model,
+            },
+            NamedSource::SessionToggleOff {
+                inherited_every_minutes,
+                inherited_for_hours,
+            } => Self::SessionToggleOff {
+                inherited_every_minutes,
+                inherited_for_hours,
+            },
         })
     }
 }
 
-/// Authoritative subject tuple for which Central resolved an effective keep-warm policy.
+/// Authoritative subject tuple for which Central resolved an effective
+/// keep-warm policy, with the model the lookup named, if any.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeepWarmSubjectView {
@@ -251,6 +306,8 @@ pub struct KeepWarmSubjectView {
     pub machine_id: MachineId,
     pub session_id: CentralSessionId,
     pub harness: HarnessKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<KeepWarmModelWire>,
 }
 
 impl<'de> Deserialize<'de> for KeepWarmSubjectView {
@@ -263,6 +320,8 @@ impl<'de> Deserialize<'de> for KeepWarmSubjectView {
             machine_id: MachineId,
             session_id: CentralSessionId,
             harness: HarnessKind,
+            #[serde(default)]
+            model: Option<KeepWarmModelWire>,
         }
         let fields: NamedSubject = crate::link_typed_calls::named_map(input)?;
         Ok(Self {
@@ -271,17 +330,20 @@ impl<'de> Deserialize<'de> for KeepWarmSubjectView {
             machine_id: fields.machine_id,
             session_id: fields.session_id,
             harness: fields.harness,
+            model: fields.model,
         })
     }
 }
 
-/// Resolved effective policy for one registered session.
+/// Resolved effective policy for one registered session, and the session's
+/// own toggle (on when it never turned itself off).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EffectiveKeepWarmView {
     pub subject: KeepWarmSubjectView,
     pub policy: KeepWarmPolicyWire,
     pub source: KeepWarmSourceWire,
+    pub session_toggle_enabled: bool,
 }
 
 impl<'de> Deserialize<'de> for EffectiveKeepWarmView {
@@ -292,17 +354,20 @@ impl<'de> Deserialize<'de> for EffectiveKeepWarmView {
             subject: KeepWarmSubjectView,
             policy: KeepWarmPolicyWire,
             source: KeepWarmSourceWire,
+            session_toggle_enabled: bool,
         }
         let fields: NamedEffective = crate::link_typed_calls::named_map(input)?;
         Ok(Self {
             subject: fields.subject,
             policy: fields.policy,
             source: fields.source,
+            session_toggle_enabled: fields.session_toggle_enabled,
         })
     }
 }
 
 /// One keep-warm operation requested by an authenticated live session.
+/// `SetSessionToggle` applies to the calling session itself.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(
     tag = "operation",
@@ -314,11 +379,15 @@ pub enum KeepWarmOperation {
     Set {
         scope: KeepWarmScopeWire,
         harness: HarnessKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<KeepWarmModelWire>,
         policy: KeepWarmPolicyWire,
     },
     Clear {
         scope: KeepWarmScopeWire,
         harness: HarnessKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<KeepWarmModelWire>,
     },
     List {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -328,6 +397,15 @@ pub enum KeepWarmOperation {
     },
     ResolveEffective {
         session_id: CentralSessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<KeepWarmModelWire>,
+    },
+    /// The caller's own toggle. `model` is the model the session runs, so the
+    /// answer reports the same policy the Mac's own lookup resolves.
+    SetSessionToggle {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<KeepWarmModelWire>,
     },
 }
 
@@ -344,11 +422,15 @@ impl<'de> Deserialize<'de> for KeepWarmOperation {
             Set {
                 scope: KeepWarmScopeWire,
                 harness: HarnessKind,
+                #[serde(default)]
+                model: Option<KeepWarmModelWire>,
                 policy: KeepWarmPolicyWire,
             },
             Clear {
                 scope: KeepWarmScopeWire,
                 harness: HarnessKind,
+                #[serde(default)]
+                model: Option<KeepWarmModelWire>,
             },
             List {
                 #[serde(default)]
@@ -358,22 +440,42 @@ impl<'de> Deserialize<'de> for KeepWarmOperation {
             },
             ResolveEffective {
                 session_id: CentralSessionId,
+                #[serde(default)]
+                model: Option<KeepWarmModelWire>,
+            },
+            SetSessionToggle {
+                enabled: bool,
+                #[serde(default)]
+                model: Option<KeepWarmModelWire>,
             },
         }
         Ok(match crate::link_typed_calls::named_map(input)? {
             NamedOperation::Set {
                 scope,
                 harness,
+                model,
                 policy,
             } => Self::Set {
                 scope,
                 harness,
+                model,
                 policy,
             },
-            NamedOperation::Clear { scope, harness } => Self::Clear { scope, harness },
+            NamedOperation::Clear {
+                scope,
+                harness,
+                model,
+            } => Self::Clear {
+                scope,
+                harness,
+                model,
+            },
             NamedOperation::List { after, limit } => Self::List { after, limit },
-            NamedOperation::ResolveEffective { session_id } => {
-                Self::ResolveEffective { session_id }
+            NamedOperation::ResolveEffective { session_id, model } => {
+                Self::ResolveEffective { session_id, model }
+            }
+            NamedOperation::SetSessionToggle { enabled, model } => {
+                Self::SetSessionToggle { enabled, model }
             }
         })
     }
@@ -395,8 +497,13 @@ pub enum KeepWarmCallRequest {
         operation: KeepWarmOperation,
     },
     /// Read-only effective lookup issued by the Router runtime for a session registered on
-    /// this enrolled machine. Never authorizes mutations or list queries.
-    ResolveForRegisteredSession { session_id: CentralSessionId },
+    /// this enrolled machine, naming the model the session runs when the Mac knows it.
+    /// Never authorizes mutations or list queries.
+    ResolveForRegisteredSession {
+        session_id: CentralSessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<KeepWarmModelWire>,
+    },
 }
 
 impl Debug for KeepWarmCallRequest {
@@ -411,9 +518,10 @@ impl Debug for KeepWarmCallRequest {
                 .field("session_id", session_id)
                 .field("operation", operation)
                 .finish_non_exhaustive(),
-            Self::ResolveForRegisteredSession { session_id } => formatter
+            Self::ResolveForRegisteredSession { session_id, model } => formatter
                 .debug_struct("KeepWarmCallRequest::ResolveForRegisteredSession")
                 .field("session_id", session_id)
+                .field("model", model)
                 .finish(),
         }
     }
@@ -436,6 +544,8 @@ impl<'de> Deserialize<'de> for KeepWarmCallRequest {
             },
             ResolveForRegisteredSession {
                 session_id: CentralSessionId,
+                #[serde(default)]
+                model: Option<KeepWarmModelWire>,
             },
         }
         Ok(match crate::link_typed_calls::named_map(input)? {
@@ -448,8 +558,8 @@ impl<'de> Deserialize<'de> for KeepWarmCallRequest {
                 secret,
                 operation,
             },
-            NamedCall::ResolveForRegisteredSession { session_id } => {
-                Self::ResolveForRegisteredSession { session_id }
+            NamedCall::ResolveForRegisteredSession { session_id, model } => {
+                Self::ResolveForRegisteredSession { session_id, model }
             }
         })
     }
@@ -479,6 +589,12 @@ pub enum KeepWarmAnswer {
     Effective {
         effective: EffectiveKeepWarmView,
     },
+    /// The calling session's toggle as now stored, and what it now resolves to.
+    SessionToggle {
+        session_id: CentralSessionId,
+        enabled: bool,
+        effective: EffectiveKeepWarmView,
+    },
 }
 
 impl<'de> Deserialize<'de> for KeepWarmAnswer {
@@ -506,12 +622,26 @@ impl<'de> Deserialize<'de> for KeepWarmAnswer {
             Effective {
                 effective: EffectiveKeepWarmView,
             },
+            SessionToggle {
+                session_id: CentralSessionId,
+                enabled: bool,
+                effective: EffectiveKeepWarmView,
+            },
         }
         Ok(match crate::link_typed_calls::named_map(input)? {
             NamedAnswer::Set { override_row } => Self::Set { override_row },
             NamedAnswer::Cleared { cleared } => Self::Cleared { cleared },
             NamedAnswer::Listed { overrides, next } => Self::Listed { overrides, next },
             NamedAnswer::Effective { effective } => Self::Effective { effective },
+            NamedAnswer::SessionToggle {
+                session_id,
+                enabled,
+                effective,
+            } => Self::SessionToggle {
+                session_id,
+                enabled,
+                effective,
+            },
         })
     }
 }
@@ -526,9 +656,18 @@ pub enum KeepWarmRefusalCode {
     InvalidPageSize,
     InvalidIdentifier,
     TimeOutOfRange,
+    /// A model-specific override was asked for at a session scope.
+    InvalidModel,
 }
 
 /// Result of one keep-warm command.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    expect(
+        clippy::large_enum_variant,
+        reason = "one result is built, checked and sent once per call; the refusal is a small marker of this wire shape"
+    )
+)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(
     tag = "kind",
@@ -548,6 +687,13 @@ pub enum KeepWarmResult {
 
 impl<'de> Deserialize<'de> for KeepWarmResult {
     fn deserialize<Input: Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        #[cfg_attr(
+            not(target_arch = "wasm32"),
+            expect(
+                clippy::large_enum_variant,
+                reason = "the decoder mirror of the wire result, built once per reply"
+            )
+        )]
         #[derive(Deserialize)]
         #[serde(
             tag = "kind",
@@ -589,178 +735,6 @@ impl<'de> Deserialize<'de> for KeepWarmCommandReply {
         Ok(Self {
             result: fields.result,
         })
-    }
-}
-
-/// Request facts remembered so the reply is accepted only when it correlates strictly.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum KeepWarmReplyContext {
-    Set {
-        scope: KeepWarmScopeWire,
-        harness: HarnessKind,
-        policy: KeepWarmPolicyWire,
-    },
-    Clear,
-    List {
-        after: Option<KeepWarmOverrideKeyWire>,
-        limit: usize,
-    },
-    ResolveEffective {
-        session_id: CentralSessionId,
-    },
-}
-
-/// A keep-warm reply did not match the correlated request it claimed to answer.
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("keep-warm reply did not match the correlated request")]
-pub struct KeepWarmReplyMismatch;
-
-fn is_canonical_uuid_v7(value: &str) -> bool {
-    uuid::Uuid::parse_str(value).is_ok_and(|id| {
-        id.get_version() == Some(uuid::Version::SortRand)
-            && id.get_variant() == uuid::Variant::RFC4122
-            && id.hyphenated().to_string() == value
-    })
-}
-
-/// Correlated RPC for prompt-cache keep-warm commands on the machine link.
-pub struct KeepWarmCommandRpc;
-
-impl Rpc for KeepWarmCommandRpc {
-    type Target = OrganizationId;
-    type Request = KeepWarmCallRequest;
-    type Reply = KeepWarmCommandReply;
-}
-
-impl CorrelatedRpc for KeepWarmCommandRpc {
-    type ReplyContext = KeepWarmReplyContext;
-    type CheckedReply = KeepWarmCommandReply;
-    type InvalidReply = KeepWarmReplyMismatch;
-
-    fn reply_context(request: &Self::Request) -> Self::ReplyContext {
-        match request {
-            KeepWarmCallRequest::Session { operation, .. } => match operation {
-                KeepWarmOperation::Set {
-                    scope,
-                    harness,
-                    policy,
-                } => KeepWarmReplyContext::Set {
-                    scope: scope.clone(),
-                    harness: harness.clone(),
-                    policy: *policy,
-                },
-                KeepWarmOperation::Clear { .. } => KeepWarmReplyContext::Clear,
-                KeepWarmOperation::List { after, limit } => KeepWarmReplyContext::List {
-                    after: after.clone(),
-                    limit: usize::from(limit.unwrap_or(KEEP_WARM_DEFAULT_PAGE_SIZE)),
-                },
-                KeepWarmOperation::ResolveEffective { session_id } => {
-                    KeepWarmReplyContext::ResolveEffective {
-                        session_id: session_id.clone(),
-                    }
-                }
-            },
-            KeepWarmCallRequest::ResolveForRegisteredSession { session_id } => {
-                KeepWarmReplyContext::ResolveEffective {
-                    session_id: session_id.clone(),
-                }
-            }
-        }
-    }
-
-    fn check_reply(
-        context: Self::ReplyContext,
-        reply: Self::Reply,
-    ) -> Result<Self::CheckedReply, Self::InvalidReply> {
-        let KeepWarmResult::Answered { ref answer } = reply.result else {
-            return Ok(reply);
-        };
-        let matched = match (context, answer) {
-            (
-                KeepWarmReplyContext::Set {
-                    scope,
-                    harness,
-                    policy,
-                },
-                KeepWarmAnswer::Set { override_row },
-            ) => {
-                is_canonical_uuid_v7(&override_row.override_id)
-                    && override_row.scope == scope
-                    && override_row.harness == harness
-                    && override_row.policy == policy
-                    && override_row.policy.cadence_valid()
-            }
-            (KeepWarmReplyContext::Clear, KeepWarmAnswer::Cleared { .. }) => true,
-            (
-                KeepWarmReplyContext::List { after, limit },
-                KeepWarmAnswer::Listed { overrides, next },
-            ) => {
-                let within_limit =
-                    overrides.len() <= limit && limit <= usize::from(KEEP_WARM_PAGE_MAX);
-                let mut previous = after.as_ref().map(KeepWarmOverrideKeyWire::sort_key);
-                let rows_valid = overrides.iter().all(|row| {
-                    let (kind, scope_id) = row.scope.sort_key();
-                    let current = (kind, scope_id, harness_wire_str(&row.harness));
-                    let strictly_after = previous.is_none_or(|prev| current > prev);
-                    previous = Some(current);
-                    strictly_after
-                        && is_canonical_uuid_v7(&row.override_id)
-                        && row.policy.cadence_valid()
-                });
-                let cursor_valid = match next {
-                    None => true,
-                    Some(cursor) => {
-                        overrides.len() == limit
-                            && overrides.last().is_some_and(|last| last.key() == *cursor)
-                    }
-                };
-                within_limit && rows_valid && cursor_valid
-            }
-            (
-                KeepWarmReplyContext::ResolveEffective { session_id },
-                KeepWarmAnswer::Effective { effective },
-            ) => {
-                let subject_matches = effective.subject.session_id == session_id;
-                let source_valid = match &effective.source {
-                    KeepWarmSourceWire::CompiledDefault {} => true,
-                    KeepWarmSourceWire::Override { scope, override_id } => {
-                        let scope_matches = match scope {
-                            KeepWarmScopeWire::Org { id } => {
-                                *id == effective.subject.organization_id
-                            }
-                            KeepWarmScopeWire::Workspace { id } => {
-                                *id == effective.subject.workspace_id
-                            }
-                            KeepWarmScopeWire::Machine { id } => {
-                                *id == effective.subject.machine_id
-                            }
-                            KeepWarmScopeWire::Session { id } => *id == session_id,
-                        };
-                        scope_matches && is_canonical_uuid_v7(override_id)
-                    }
-                };
-                subject_matches && source_valid && effective.policy.cadence_valid()
-            }
-            (
-                KeepWarmReplyContext::Set { .. }
-                | KeepWarmReplyContext::Clear
-                | KeepWarmReplyContext::List { .. }
-                | KeepWarmReplyContext::ResolveEffective { .. },
-                KeepWarmAnswer::Set { .. }
-                | KeepWarmAnswer::Cleared { .. }
-                | KeepWarmAnswer::Listed { .. }
-                | KeepWarmAnswer::Effective { .. },
-            ) => false,
-        };
-        if matched {
-            Ok(reply)
-        } else {
-            Err(KeepWarmReplyMismatch)
-        }
-    }
-
-    fn into_wire(checked: Self::CheckedReply) -> Self::Reply {
-        checked
     }
 }
 

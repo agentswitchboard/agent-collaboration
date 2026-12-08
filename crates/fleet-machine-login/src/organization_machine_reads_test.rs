@@ -146,9 +146,15 @@ async fn a_page_reads_its_machines_then_all_their_allowances_in_one_batch() {
     let after: MachineId = id(0).parse().unwrap();
 
     // Act
-    let page = read_organization_machine_page(&host, Some(&after), 2, MachineListFilter::All)
-        .await
-        .unwrap();
+    let page = read_organization_machine_page(
+        &host,
+        Some(&after),
+        2,
+        MachineListFilter::All,
+        &MachineWorkspaceScope::Every,
+    )
+    .await
+    .unwrap();
 
     // Assert
     assert_eq!(host.unanswered(), 0, "a page is exactly two reads");
@@ -193,9 +199,10 @@ async fn an_empty_page_reads_no_allowances_and_each_filter_binds_its_stored_stat
         let host = ReadSequence::new(vec![(PAGE, outcome(&MACHINE_COLUMNS, Vec::new()))]);
 
         // Act
-        let page = read_organization_machine_page(&host, None, 100, filter)
-            .await
-            .unwrap();
+        let page =
+            read_organization_machine_page(&host, None, 100, filter, &MachineWorkspaceScope::Every)
+                .await
+                .unwrap();
 
         // Assert
         assert!(page.machines.is_empty());
@@ -228,7 +235,14 @@ async fn corrupt_machine_rows_are_refused_rather_than_coerced() {
         let host = ReadSequence::new(vec![(PAGE, outcome(&MACHINE_COLUMNS, vec![row.clone()]))]);
 
         // Act
-        let result = read_organization_machine_page(&host, None, 100, MachineListFilter::All).await;
+        let result = read_organization_machine_page(
+            &host,
+            None,
+            100,
+            MachineListFilter::All,
+            &MachineWorkspaceScope::Every,
+        )
+        .await;
 
         // Assert
         assert!(

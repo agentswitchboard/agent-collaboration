@@ -29,6 +29,8 @@ const LAYER_POLICY: [(&str, &[&str]); 60] = [
     (
         "switchboard-coordination-ports",
         &[
+            // The parent-session approval tools return Central's approval replies unchanged.
+            "approval-request-protocol",
             "central-link-protocol",
             "central-tool-port",
             "workspace-ids",
@@ -324,6 +326,8 @@ const LAYER_POLICY: [(&str, &[&str]); 60] = [
             "fleet-runtime-ports",
             "fleet-signin",
             "workspace-ids",
+            // Membership codes decoded at reattachment (DEL-04).
+            "workspace-model",
         ],
     ),
     (

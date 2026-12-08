@@ -21,6 +21,7 @@ use provider_session_machines::{
     session_turn_machine::TurnId,
     tool_ownership::{ToolObservation, ToolOwnershipEffect},
 };
+use session_event_model::{PermissionDenialDetail, PermissionDenialReason};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroUsize,
@@ -340,25 +341,34 @@ impl<Frame> AcpTransport<Frame> {
         session: &str,
         tool: &str,
         (run, turn): (TransportRun, TurnId),
-        permission: InFolderPermission,
+        permission: Result<InFolderPermission, PermissionDenialDetail>,
         auto: crate::AutoPermissionMode,
-    ) -> Option<PermissionOptionId> {
+    ) -> Result<PermissionOptionId, PermissionDenialDetail> {
         let state = self.state();
-        let route = state.routes.get(&run)?;
-        if state.ledger.check_takes_requests(run).is_err()
-            || state.route_for_session(session) != Some(run)
-            || state.ledger.current_turn(run) != Some(turn)
-            || !state
-                .claims
-                .allows_explicit_tool_request(session, run, tool, Some(turn))
-        {
-            return None;
+        let route = state.routes.get(&run);
+        let grant = route
+            .filter(|_| {
+                state.ledger.check_takes_requests(run).is_ok()
+                    && state.route_for_session(session) == Some(run)
+                    && state.ledger.current_turn(run) == Some(turn)
+                    && state
+                        .claims
+                        .allows_explicit_tool_request(session, run, tool, Some(turn))
+            })
+            .filter(|route| {
+                route.settings.as_ref().is_some_and(|settings| {
+                    crate::provider_setting_application::current_mode_grants_auto(settings, auto)
+                })
+            })
+            .and_then(|route| route.folders.as_ref());
+        match (grant, permission) {
+            (Some(grant), Ok(permission)) => grant.select(permission),
+            (Some(grant), Err(denial)) => Err(grant.refuse(denial)),
+            (None, Ok(permission)) => {
+                Err(permission.denial(PermissionDenialReason::NoInFolderGrant))
+            }
+            (None, Err(denial)) => Err(denial.with_reason(PermissionDenialReason::NoInFolderGrant)),
         }
-        let settings = route.settings.as_ref()?;
-        if !crate::provider_setting_application::current_mode_grants_auto(settings, auto) {
-            return None;
-        }
-        route.folders.as_ref()?.select(permission)
     }
 
     #[cfg(any(test, feature = "test-support"))]

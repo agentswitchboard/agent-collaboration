@@ -3,6 +3,7 @@
 //! The creator is admitted first, in R5's order; then the kind and parent;
 //! then the workspace (R48, R49); only then is the address read and the
 //! session machine asked.
+use super::session_admission_approval::{AdmissionApprovalUse, UsableAdmissionApproval};
 use super::{
     SessionCallOutcome, SessionLookupScope, SessionSecretSource, SessionService,
     SessionServiceError,
@@ -30,24 +31,32 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
-use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
+use workspace_ids::{CentralSessionId, MachineId, PersonId, WorkspaceId};
 
 /// Who asked for the session, once admitted.
 enum AdmittedCreator {
     Operator,
     /// A live session of this machine that presented its own secret.
     Session(Box<RegisteredSession>),
-    /// A single-use central grant issued for a remote Owner create.
-    CentralOwnerGrant(PendingGrantSettlementRecorder),
+    /// A single-use central grant issued for a signed-in Owner's remote
+    /// create, whose witness was rechecked inside the registration transaction.
+    CentralOwnerGrant(PersonId, PendingGrantSettlementRecorder),
     /// A single-use central grant issued for a remote Parent create, carrying
     /// the parent session rechecked inside the registration transaction.
     CentralParentGrant(Box<RegisteredSession>, PendingGrantSettlementRecorder),
+    /// The Mac owner's `session_admission` approval, rechecked in this
+    /// transaction and used only by a register that writes the session.
+    AdmissionApproval(Box<UsableAdmissionApproval>),
 }
 
 impl AdmittedCreator {
     fn identity(&self) -> RecordedSessionCreator {
         match self {
-            Self::Operator | Self::CentralOwnerGrant(_) => RecordedSessionCreator::Operator,
+            Self::Operator => RecordedSessionCreator::Operator,
+            Self::CentralOwnerGrant(person, _) => RecordedSessionCreator::Person(person.clone()),
+            Self::AdmissionApproval(usable) => {
+                RecordedSessionCreator::Person(usable.approver.clone())
+            }
             Self::Session(session) | Self::CentralParentGrant(session, _) => {
                 RecordedSessionCreator::Session(session.launch.session_id.clone())
             }
@@ -64,7 +73,10 @@ impl AdmittedCreator {
                 Err(RegisterSessionRefusal::CreatorNotAllowed {})
             }
             (
-                Self::Operator | Self::Session(_) | Self::CentralOwnerGrant(_),
+                Self::Operator
+                | Self::Session(_)
+                | Self::CentralOwnerGrant(..)
+                | Self::AdmissionApproval(_),
                 SessionKind::Ordinary {},
             ) => Ok(()),
             (
@@ -74,8 +86,9 @@ impl AdmittedCreator {
             (
                 Self::Operator
                 | Self::Session(_)
-                | Self::CentralOwnerGrant(_)
-                | Self::CentralParentGrant(..),
+                | Self::CentralOwnerGrant(..)
+                | Self::CentralParentGrant(..)
+                | Self::AdmissionApproval(_),
                 SessionKind::Ordinary {} | SessionKind::Delegate { .. },
             ) => Err(RegisterSessionRefusal::ParentNotValid {}),
         }
@@ -168,7 +181,9 @@ where
             ) => Some(parent.launch.workspace_id.clone()),
             (
                 SessionKind::Delegate { .. },
-                AdmittedCreator::Operator | AdmittedCreator::CentralOwnerGrant(_),
+                AdmittedCreator::Operator
+                | AdmittedCreator::CentralOwnerGrant(..)
+                | AdmittedCreator::AdmissionApproval(_),
             )
             | (SessionKind::Ordinary {}, _) => None,
         };
@@ -218,13 +233,23 @@ where
                 self.confirm_secret(*creator, context).await?;
                 None
             }
+            // A recovery leaves its already used approval as it is.
+            (
+                RegisterFleetSessionReply::Registered { .. },
+                AdmittedCreator::AdmissionApproval(usable),
+            ) if usable.usage == AdmissionApprovalUse::Consume => {
+                let event_id = context.ids.next_id().to_string();
+                self.consume_admission_approval(&usable, &event_id, context.now)
+                    .await?;
+                None
+            }
             (
                 RegisterFleetSessionReply::Registered {
                     central_session_id,
                     address,
                     ..
                 },
-                AdmittedCreator::CentralOwnerGrant(recorder)
+                AdmittedCreator::CentralOwnerGrant(_, recorder)
                 | AdmittedCreator::CentralParentGrant(_, recorder),
             ) => Some(PendingGrantCommit::new(
                 recorder,
@@ -303,18 +328,7 @@ where
         }))
     }
 
-    /// Check that an Owner-selected workspace is active and allowed on `target_machine_id`
-    /// before Central mints an Owner remote-create grant.
-    pub async fn authorize_owner_remote_create_workspace(
-        &mut self,
-        target_machine_id: &MachineId,
-        workspace_id: &WorkspaceId,
-    ) -> Result<Result<(), RemoteCreateAuthorizationRefusal>, StoreFailure> {
-        self.check_target_workspace(target_machine_id, None, workspace_id)
-            .await
-    }
-
-    async fn check_target_workspace(
+    pub(super) async fn check_target_workspace(
         &mut self,
         target_machine_id: &MachineId,
         parent_workspace: Option<&WorkspaceId>,
@@ -372,6 +386,22 @@ where
                 return self
                     .admit_central_grant(connection, caller, request, grant, now, grants)
                     .await;
+            }
+            SessionCreator::SessionAdmissionApproval { approval_id } => {
+                let organization = connection.organization_id();
+                return Ok(
+                    match self
+                        .usable_admission_approval(organization, caller, request, approval_id, now)
+                        .await?
+                    {
+                        Ok(usable) => CreatorAdmission::Admitted(
+                            AdmittedCreator::AdmissionApproval(Box::new(usable)),
+                        ),
+                        Err(reason) => {
+                            CreatorAdmission::Answer(RegisterFleetSessionReply::Refused { reason })
+                        }
+                    },
+                );
             }
         };
         match self
@@ -434,9 +464,25 @@ where
         }
         let settlement = consumed.settlement;
         match consumed.authority {
-            CentralCreateGrantAuthority::Owner => Ok(CreatorAdmission::Admitted(
-                AdmittedCreator::CentralOwnerGrant(settlement),
-            )),
+            CentralCreateGrantAuthority::Owner(witness) => {
+                if let Some(reason) = self
+                    .owner_witness_refusal(
+                        connection.organization_id(),
+                        &witness,
+                        &caller.machine_id,
+                        &consumed.workspace_id,
+                        now,
+                    )
+                    .await?
+                {
+                    return Ok(CreatorAdmission::Answer(
+                        RegisterFleetSessionReply::Refused { reason },
+                    ));
+                }
+                Ok(CreatorAdmission::Admitted(
+                    AdmittedCreator::CentralOwnerGrant(witness.person_id, settlement),
+                ))
+            }
             CentralCreateGrantAuthority::ParentSession {
                 parent_central_session_id,
                 parent_attachment,
@@ -513,56 +559,5 @@ where
                 ))
             }
         }
-    }
-
-    /// An ordinary session names its workspace; `parent_workspace` is set only
-    /// for a delegate. A delegate works in its parent's workspace unless it
-    /// names another, which needs the machine's allowance and the two
-    /// workspaces working together (R49).
-    async fn resolve_workspace(
-        &mut self,
-        caller: &SessionLookupScope,
-        parent_workspace: Option<WorkspaceId>,
-        requested: Option<WorkspaceId>,
-    ) -> Result<Result<WorkspaceId, RegisterSessionRefusal>, StoreFailure> {
-        let (workspace, needs_collaboration) = match (requested, parent_workspace) {
-            (None, None) => return Ok(Err(RegisterSessionRefusal::WorkspaceRequired {})),
-            (Some(requested), None) => (requested, None),
-            (None, Some(parent)) => (parent, None),
-            (Some(requested), Some(parent)) => {
-                let crosses = (requested != parent).then_some(parent);
-                (requested, crosses)
-            }
-        };
-        let refusal = match read_session_workspace_standing(
-            self.repository.tx,
-            &caller.machine_id,
-            &workspace,
-        )
-        .await?
-        {
-            SessionWorkspaceStanding::Allowed => None,
-            SessionWorkspaceStanding::Missing => Some(RegisterSessionRefusal::WorkspaceNotFound {}),
-            SessionWorkspaceStanding::NotActive => {
-                Some(RegisterSessionRefusal::WorkspaceNotActive {})
-            }
-            SessionWorkspaceStanding::NotAllowed => {
-                Some(RegisterSessionRefusal::WorkspaceNotAllowed {})
-            }
-        };
-        if let Some(refusal) = refusal {
-            return Ok(Err(refusal));
-        }
-        if let Some(parent) = needs_collaboration
-            && !self
-                .repository
-                .workspaces_collaborate(&parent, &workspace)
-                .await?
-        {
-            return Ok(Err(
-                RegisterSessionRefusal::WorkspaceCollaborationRequired {},
-            ));
-        }
-        Ok(Ok(workspace))
     }
 }

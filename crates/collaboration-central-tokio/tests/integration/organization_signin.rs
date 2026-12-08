@@ -5,6 +5,7 @@ mod floors;
 mod issuer_order;
 mod linearization;
 mod machine_login;
+mod membership_upgrade;
 mod observations;
 mod person_approval_routes;
 mod person_link_edges;

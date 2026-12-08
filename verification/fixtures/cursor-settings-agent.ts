@@ -143,8 +143,9 @@ async function serveSharedSettings(peer: {
 //   advertise-close: initialize advertises session/close.
 //   advertise-steering: initialize advertises steering; _session/steering is
 //     answered injected while a held-open turn runs, promptRequired otherwise.
-//   prompt-directives: "ask-permission" asks for a fetch, expects the refusal,
-//     and waits for session/cancel before ending its turn; one whose text is
+//   prompt-directives: "ask-permission" asks for a fetch, and
+//     "ask-search-permission <path>" for a search naming <path>; each expects
+//     the refusal and waits for session/cancel before ending its turn; one whose text is
 //     "unknown-stop" ends with the stop reason "future_reason"; one whose
 //     text is "hold-open" stays running, as hold-first-prompt-open, until a
 //     session/cancel ends it.
@@ -383,7 +384,9 @@ async function answerDirectedPrompt(
   request: Record<string, unknown>,
 ): Promise<Record<string, unknown> | undefined> {
   const text = peer.behaviours.has("prompt-directives") ? promptText(request) : undefined;
-  if (text === "ask-permission") {
+  const searchPrefix = "ask-search-permission ";
+  const searched = text?.startsWith(searchPrefix) ? text.slice(searchPrefix.length) : undefined;
+  if (text === "ask-permission" || searched !== undefined) {
     permissionRequests += 1;
     const callbackId = `permission-${permissionRequests}`;
     peer.send({
@@ -392,11 +395,15 @@ async function answerDirectedPrompt(
       method: "session/request_permission",
       params: {
         sessionId: requestParameters(request).sessionId,
-        toolCall: {
-          toolCallId: `fetch-${permissionRequests}`,
-          title: "Fetch a page",
-          kind: "fetch",
-        },
+        toolCall:
+          searched === undefined
+            ? { toolCallId: `fetch-${permissionRequests}`, title: "Fetch a page", kind: "fetch" }
+            : {
+                toolCallId: `search-${permissionRequests}`,
+                title: "Search a folder",
+                kind: "search",
+                locations: [{ path: searched }],
+              },
         options: [
           { optionId: "allow", name: "Allow", kind: "allow_once" },
           { optionId: "reject", name: "Reject", kind: "reject_once" },

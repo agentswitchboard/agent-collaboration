@@ -62,6 +62,7 @@ async fn provider_create_projects_effective_partial_and_invalid_settings() -> Te
                     requested_policy: policy(),
 
                     target_machine_id: None,
+                    full_access_approval_id: None,
                 })
                 .await,
         )?;
@@ -141,6 +142,7 @@ async fn provider_create_projects_effective_partial_and_invalid_settings() -> Te
                         target: target.clone(),
                         actor: (wrong_actor).into(),
                         setting: ProviderSettingName::Model,
+                        full_access_approval_id: None,
                         value: "b".into(),
                     })
                     .await
@@ -290,6 +292,7 @@ async fn create_failure_causes_preserve_the_partial_settlement_and_both_invalid_
                     requested_policy: policy(),
 
                     target_machine_id: None,
+                    full_access_approval_id: None,
                 })
                 .await,
         )?;

@@ -26,6 +26,8 @@ pub mod test_support;
 #[cfg(test)]
 mod api_test_harness;
 #[cfg(test)]
+mod approval_tools_http_tests;
+#[cfg(test)]
 mod carrier_response_loss_http_tests;
 #[cfg(test)]
 mod codex_conversation_cancel_http_tests;

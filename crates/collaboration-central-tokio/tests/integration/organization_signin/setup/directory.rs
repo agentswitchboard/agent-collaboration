@@ -144,9 +144,13 @@ async fn generic_create_defaults_description_and_shares_admin_name_uniqueness_an
             == actors_before,
         "existing callers' name refusals changed actor mappings"
     );
+    // The generic create enrolled nobody, so the Owner sees it by discovering
+    // every workspace (DA-E1, DA-R1).
+    let mut discoverer = signed::Person::owner(A, signed::NOW_SECONDS)?;
+    discoverer.permissions.push("workspace:discover".to_owned());
     let lookup = f
         .person_answer(
-            &owner,
+            &discoverer,
             "lookupOrganizationWorkspace",
             json!({"workspaceId":workspace.workspace_id}),
         )

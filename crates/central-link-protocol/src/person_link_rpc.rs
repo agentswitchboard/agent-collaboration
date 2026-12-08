@@ -1,11 +1,26 @@
 //! Read organization data over an admitted person link.
 
 mod change_records;
+#[cfg(test)]
+mod closed_wire_test_support;
 mod machine_management;
 mod machine_revocation;
+mod org_workspace_settings;
+pub(crate) mod person_wire_codec;
+mod session_approvals;
 #[cfg(test)]
 #[path = "person_link_rpc_test.rs"]
 mod tests;
+mod workspace_directory_list;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "person_link_rpc/workspace_governance_typescript_compile_test.rs"]
+mod workspace_governance_typescript_compile_tests;
+#[cfg(all(test, feature = "wire-export", not(target_arch = "wasm32")))]
+#[path = "person_link_rpc/workspace_governance_typescript_test.rs"]
+mod workspace_governance_typescript_tests;
+mod workspace_join_requests;
+mod workspace_membership;
 pub use change_records::{
     AuditChangeKind, AuditChangeOrigin, AuditRecord, ChangeRecordPageLimit, MachineAllowanceState,
     ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult,
@@ -24,6 +39,30 @@ pub use machine_revocation::{
     RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentRefusal,
     RevokeOrganizationMachineEnrollmentResult, RevokeOrganizationMachineEnrollmentRpc,
 };
+pub use org_workspace_settings::{
+    FieldPatch, OrgWorkspaceTargetState, UpdateOrgWorkspaceSettings,
+    UpdateOrgWorkspaceSettingsRefusal, UpdateOrgWorkspaceSettingsReply,
+    UpdateOrgWorkspaceSettingsRpc,
+};
+pub use session_approvals::{
+    FULL_ACCESS_TARGET_TEXT_MAX_BYTES, FullAccessTargetText, InvalidFullAccessTargetText,
+    PersonSessionApprovalOp, PersonSessionApprovalRefusal, PersonSessionApprovalReply,
+    PersonSessionApprovalRpc, SessionActionApprovalRecord, SessionApprovalCursor,
+    SessionApprovalKind, SessionApprovalOutcomeError, SessionApprovalSubject,
+    SessionFullAccessTarget,
+};
+pub use workspace_directory_list::{
+    CallerWorkspaceMembership, OrganizationWorkspaceListEntry, OrganizationWorkspacePage,
+};
+pub use workspace_join_requests::{
+    JoinRequestDecision, MyJoinRequestCursor, MyJoinRequestRecord, WorkspaceJoinRequestCursor,
+    WorkspaceJoinRequestOp, WorkspaceJoinRequestRecord, WorkspaceJoinRequestRefusal,
+    WorkspaceJoinRequestReply, WorkspaceJoinRequestRpc,
+};
+pub use workspace_membership::{
+    MembershipCursor, WorkspaceMemberRecord, WorkspaceMembershipRefusal, WorkspaceMembershipReply,
+    WorkspaceMembershipRequest, WorkspaceMembershipRpc,
+};
 
 use approval_request_protocol::ApprovalRequestId;
 use fleet_identity_protocol::OrganizationId;
@@ -32,6 +71,11 @@ use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use workspace_ids::{RequestId, WorkspaceId};
 use workspace_model::Description;
+/// The approval states, resolutions and notes the session approval and join
+/// request records carry, so a reader of those records needs only this crate.
+pub use workspace_model::workspace_membership::{
+    JoinNote, JoinRequestResolution, JoinRequestState,
+};
 pub use workspace_model::{PostText, ResourceName};
 
 pub const PERSON_WORKSPACE_PAGE_LIMIT: u16 = 100;
@@ -78,6 +122,10 @@ impl<'de> Deserialize<'de> for ListOrganizationWorkspaces {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(try_from = "u16", into = "u16")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct PersonWorkspacePageLimit(
     #[schemars(range(min = 1, max = PERSON_WORKSPACE_PAGE_LIMIT))] u16,
 );
@@ -105,14 +153,10 @@ impl From<PersonWorkspacePageLimit> for u16 {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OrganizationWorkspacePage {
-    pub workspaces: Vec<OrganizationWorkspace>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub next: Option<WorkspaceId>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct OrganizationWorkspace {
     pub workspace_id: WorkspaceId,
     pub name: ResourceName,
@@ -122,6 +166,10 @@ pub struct OrganizationWorkspace {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum OrganizationWorkspaceState {
     Active,
     Archiving,
@@ -170,6 +218,10 @@ impl<'de> Deserialize<'de> for CreateOrganizationWorkspace {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct WorkspaceCreateName(ResourceName);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -196,6 +248,10 @@ impl From<WorkspaceCreateName> for String {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct WorkspaceCreateDescription(String);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]

@@ -13,7 +13,7 @@ use central_link_protocol::{
 };
 use central_storage::{SqlValue, Statement};
 use collaboration_central_conformance::signin_fixtures::{
-    ORGANIZATION, Person,
+    ORGANIZATION, OWNER, Person,
     person_link::{LinkRoute, client_link_bearer},
 };
 use collaboration_contracts::{
@@ -225,7 +225,8 @@ async fn remote_created_sessions_enforce_d76_settings_authority_and_reject_missi
         session_id: SessionId::try_from(owner_target.session_id.as_str().to_owned()).unwrap(),
     };
     assert_eq!(owner_session_ref.endpoint, stack.mac_b.endpoint);
-    // F3: Mac B must persist its real configured Owner HumanId on remote Owner creates.
+    // DA-R5: Mac B records the verified Sign-in Person as creator and approver, never
+    // its own configured Owner, although it has one.
     let stored_owner_session = stack
         .mac_b
         .store
@@ -235,9 +236,13 @@ async fn remote_created_sessions_enforce_d76_settings_authority_and_reject_missi
         .await
         .unwrap()
         .expect("stored remote Owner session record on Mac B");
-    let expected_owner = ProviderIdentity::try_human(MAC_B_OWNER_HUMAN_ID.to_owned()).unwrap();
-    assert_eq!(stored_owner_session.created_by, expected_owner);
-    assert_eq!(stored_owner_session.approver, expected_owner);
+    let person_label = format!("central-person:{OWNER}");
+    let expected_person = ProviderIdentity::try_human(person_label.clone()).unwrap();
+    let mac_b_owner = ProviderIdentity::try_human(MAC_B_OWNER_HUMAN_ID.to_owned()).unwrap();
+    assert_eq!(stored_owner_session.created_by, expected_person);
+    assert_eq!(stored_owner_session.approver, expected_person);
+    assert_ne!(stored_owner_session.created_by, mac_b_owner);
+    assert_ne!(stored_owner_session.approver, mac_b_owner);
 
     let owner_session_bearer =
         captured_token_for(&stack.mac_b.capture_path, owner_target.session_id.as_str());
@@ -245,7 +250,7 @@ async fn remote_created_sessions_enforce_d76_settings_authority_and_reject_missi
         stack.mac_b.mcp_addr,
         &owner_session_ref,
         &owner_session_bearer,
-        MAC_B_OWNER_HUMAN_ID,
+        &person_label,
     )
     .await;
 
@@ -348,7 +353,8 @@ async fn originating_person_ws_disconnect_frees_unconsumed_grant_before_mac_b_re
 
     // Open a raw Owner CLI Person WebSocket so we can cleanly disconnect it mid-flight.
     let now = stack.clock.utc_now().timestamp();
-    let mut person = Person::owner(ORGANIZATION, now).unwrap();
+    // Owner CreateSession requires the Owner-only `workspace:joinAny` (DEL-04).
+    let mut person = Person::witnessing_owner(ORGANIZATION, now).unwrap();
     person.second_factor_at = Some(now - 30);
     let bearer = client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap();
     let mut ws_req = format!(
@@ -500,6 +506,7 @@ async fn parent_ended_before_target_register_fences_in_flight_remote_create_gran
                     }),
                     work_roots: Vec::new(),
                     target_machine_id: Some(mac_b_machine_id),
+                    full_access_approval_id: None,
                 },
                 parent_creator,
                 None,

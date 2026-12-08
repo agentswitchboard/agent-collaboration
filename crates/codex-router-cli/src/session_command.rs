@@ -8,27 +8,15 @@ use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 use codex_router_host::{
     AdmittedSessionSummary, HostCoordinationPaths, OperatorFrame, OperatorRequest,
-    TerminalClassification,
+    PendingSessionAdmissionSummary, TerminalClassification,
 };
 
 use crate::host_command::operator_client::{OperatorClientError, send_operator_request_streaming};
+use crate::session_command_contract::SWITCHBOARD_SESSION_VARIABLE;
+pub(crate) use crate::session_command_contract::{SESSION_ADMIT_HELP, SessionCommandError};
 
 /// Two Central exchanges plus Keychain access, with room to spare.
 const ADMIT_REQUEST_DEADLINE: Duration = Duration::from_secs(60);
-
-pub(crate) const SESSION_ADMIT_HELP: &str = "\
-codex-router session admit --workspace <workspace-id> [--session <session-id>]
-                           [--harness antigravity|claude|codex|cursor]
-                           [--router-root <path>] [--json]
-
-Admit a chat you opened directly (Antigravity, Claude Code, Codex or Cursor) so it can use
-Central-backed collaboration (board, messages, wakes) and start delegate sessions.
-
-Without --session, the chat is found from SWITCHBOARD_SESSION_ID, or from exactly one of
-ANTIGRAVITY_CONVERSATION_ID, CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or
-CURSOR_CONVERSATION_ID, which also names the harness. Admitting an admitted chat again
-keeps its credential and token.
-";
 
 /// The environment variable each harness exports into its tool processes.
 const HARNESS_VARIABLES: [(&str, &str); 4] = [
@@ -37,12 +25,12 @@ const HARNESS_VARIABLES: [(&str, &str); 4] = [
     ("CODEX_THREAD_ID", "codex"),
     ("CURSOR_CONVERSATION_ID", "cursor"),
 ];
-const SWITCHBOARD_SESSION_VARIABLE: &str = "SWITCHBOARD_SESSION_ID";
 
 /// `codex-router session ...`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SessionCommand {
     Admit(SessionAdmitArguments),
+    RequestFullAccess(crate::session_full_access_command::FullAccessRequestArguments),
     Help,
 }
 
@@ -52,6 +40,9 @@ pub(crate) struct SessionAdmitArguments {
     pub(crate) workspace_id: String,
     pub(crate) session_id: Option<String>,
     pub(crate) harness: Option<String>,
+    pub(crate) approval_id: Option<String>,
+    /// Stay until the owner decides, then finish the admission.
+    pub(crate) wait: bool,
     pub(crate) router_root: Option<PathBuf>,
     pub(crate) json: bool,
 }
@@ -61,32 +52,6 @@ pub(crate) struct SessionAdmitArguments {
 pub(crate) struct ResolvedAdmission {
     pub(crate) session_id: String,
     pub(crate) harness: String,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum SessionCommandError {
-    #[error("{0}\n\n{SESSION_ADMIT_HELP}")]
-    Usage(String),
-    #[error(
-        "no session to admit: pass --session, or run inside a chat that sets {SWITCHBOARD_SESSION_VARIABLE} or one of ANTIGRAVITY_CONVERSATION_ID, CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, CURSOR_CONVERSATION_ID"
-    )]
-    SessionMissing,
-    #[error("several harness variables are set ({0}); pass --session and --harness")]
-    SessionAmbiguous(String),
-    #[error(
-        "cannot tell which harness this chat runs in; pass --harness antigravity|claude|codex|cursor"
-    )]
-    HarnessMissing,
-    #[error("unknown harness {0:?}: use antigravity, claude, codex or cursor")]
-    HarnessUnknown(String),
-    #[error(transparent)]
-    Operator(#[from] OperatorClientError),
-    #[error("session not admitted: {0}")]
-    Refused(String),
-    #[error("the Host reported success without the admitted session")]
-    MissingAdmittedSession,
-    #[error("writing the admission result failed: {0}")]
-    Output(#[source] std::io::Error),
 }
 
 impl SessionCommand {
@@ -118,6 +83,12 @@ impl SessionCommand {
                         "--harness" if parsed.harness.is_none() => {
                             parsed.harness = Some(value("--harness")?);
                         }
+                        "--approval-id" if parsed.approval_id.is_none() && !parsed.wait => {
+                            parsed.approval_id = Some(value("--approval-id")?);
+                        }
+                        "--wait" if !parsed.wait && parsed.approval_id.is_none() => {
+                            parsed.wait = true;
+                        }
                         "--router-root" if parsed.router_root.is_none() => {
                             parsed.router_root = Some(PathBuf::from(value("--router-root")?));
                         }
@@ -133,6 +104,13 @@ impl SessionCommand {
                     SessionCommandError::Usage("--workspace is required".to_owned())
                 })?;
                 Ok(Self::Admit(parsed))
+            }
+            Some("request-full-access") => {
+                let rest = arguments.collect::<Result<Vec<_>, _>>()?;
+                Ok(
+                    crate::session_full_access_command::FullAccessRequestArguments::parse(rest)?
+                        .map_or(Self::Help, Self::RequestFullAccess),
+                )
             }
             Some(other) => Err(SessionCommandError::Usage(format!(
                 "unknown session command {other:?}"
@@ -188,38 +166,175 @@ pub(crate) fn resolve_admission<'env>(
     })
 }
 
+/// Runs one `codex-router session` command. The clock made here is the one
+/// clock `--wait` reads between approval checks.
+pub(crate) async fn run_session_command<W: std::io::Write>(
+    command: SessionCommand,
+    context: &crate::CliContext,
+    stdout: &mut W,
+) -> Result<(), crate::CliError> {
+    let clock = router_clock::SystemRuntimeClock::new();
+    match command {
+        SessionCommand::Admit(arguments) => {
+            run_session_admit(arguments, context, &clock, stdout).await
+        }
+        SessionCommand::RequestFullAccess(arguments) => {
+            crate::session_full_access_command::run_request_full_access(arguments, &clock, stdout)
+                .await
+        }
+        SessionCommand::Help => {
+            write!(stdout, "{SESSION_ADMIT_HELP}").map_err(crate::CliError::Stdout)
+        }
+    }
+}
+
+/// What one `AdmitSession` exchange answered.
+enum AdmitAnswer {
+    Pending(PendingSessionAdmissionSummary),
+    Admitted(AdmittedSessionSummary),
+}
+
+async fn admit_over_socket(
+    socket: &std::path::Path,
+    resolved: &ResolvedAdmission,
+    workspace_id: &str,
+    approval_id: Option<String>,
+) -> Result<AdmitAnswer, SessionCommandError> {
+    let frames = send_operator_request_streaming(
+        socket,
+        OperatorRequest::AdmitSession {
+            session_id: resolved.session_id.clone(),
+            workspace_id: workspace_id.to_owned(),
+            harness: Some(resolved.harness.clone()),
+            approval_id,
+        },
+        ADMIT_REQUEST_DEADLINE,
+        |_| {},
+    )
+    .await?;
+    let Some(OperatorFrame::Terminal(terminal)) = frames.last() else {
+        return Err(SessionCommandError::Operator(
+            OperatorClientError::MissingTerminal,
+        ));
+    };
+    if terminal.classification() != TerminalClassification::Succeeded {
+        return Err(SessionCommandError::Refused(terminal.message().to_owned()));
+    }
+    if let Some(pending) = terminal.pending_session_admission() {
+        return Ok(AdmitAnswer::Pending(pending.clone()));
+    }
+    terminal
+        .admitted_session()
+        .cloned()
+        .map(AdmitAnswer::Admitted)
+        .ok_or(SessionCommandError::MissingAdmittedSession)
+}
+
 /// Asks the running Host to admit the resolved chat and prints the result.
+/// With `--wait`, a pending approval is read on `clock`'s schedule until the
+/// Mac owner decides, and an approved one finishes the admission.
 pub(crate) async fn run_session_admit<W: std::io::Write>(
     arguments: SessionAdmitArguments,
     context: &crate::CliContext,
+    clock: &dyn router_clock::RuntimeClock,
     stdout: &mut W,
 ) -> Result<(), crate::CliError> {
     let resolved = resolve_admission(&arguments, |name| context.env_var(name))?;
     let router_root = crate::router_root_or_default(arguments.router_root.clone())?;
     let paths = HostCoordinationPaths::for_router_root(&router_root);
-    let frames = send_operator_request_streaming(
-        paths.operator_socket(),
-        OperatorRequest::AdmitSession {
-            session_id: resolved.session_id,
-            workspace_id: arguments.workspace_id,
-            harness: Some(resolved.harness),
-        },
-        ADMIT_REQUEST_DEADLINE,
-        |_| {},
+    let socket = paths.operator_socket();
+    let pending = match admit_over_socket(
+        socket,
+        &resolved,
+        &arguments.workspace_id,
+        arguments.approval_id.clone(),
     )
-    .await
-    .map_err(SessionCommandError::from)?;
-    let Some(OperatorFrame::Terminal(terminal)) = frames.last() else {
-        return Err(SessionCommandError::Operator(OperatorClientError::MissingTerminal).into());
+    .await?
+    {
+        AdmitAnswer::Admitted(admitted) => {
+            write_admission(stdout, &admitted, arguments.json)
+                .map_err(SessionCommandError::Output)?;
+            return Ok(());
+        }
+        AdmitAnswer::Pending(pending) => pending,
     };
-    if terminal.classification() != TerminalClassification::Succeeded {
-        return Err(SessionCommandError::Refused(terminal.message().to_owned()).into());
+    write_pending_admission(stdout, &pending, arguments.json, arguments.wait)
+        .map_err(SessionCommandError::Output)?;
+    if !arguments.wait {
+        return Ok(());
     }
-    let admitted = terminal
-        .admitted_session()
-        .ok_or(SessionCommandError::MissingAdmittedSession)?;
-    write_admission(stdout, admitted, arguments.json).map_err(SessionCommandError::Output)?;
-    Ok(())
+    let settled =
+        crate::session_approval_wait::wait_for_owner(clock, &pending.approval_id, async |budget| {
+            crate::session_approval_wait::session_approval_over_socket(
+                socket,
+                OperatorRequest::CheckSessionApproval {
+                    approval_id: pending.approval_id.clone(),
+                },
+                budget,
+            )
+            .await
+        })
+        .await?;
+    let approval_id = crate::session_approval_wait::approved(settled)?;
+    match admit_over_socket(
+        socket,
+        &resolved,
+        &arguments.workspace_id,
+        Some(approval_id),
+    )
+    .await?
+    {
+        AdmitAnswer::Admitted(admitted) => {
+            write_admission(stdout, &admitted, arguments.json)
+                .map_err(SessionCommandError::Output)?;
+            Ok(())
+        }
+        // An approved id never raises another approval.
+        AdmitAnswer::Pending(_) => Err(SessionCommandError::MissingAdmittedSession.into()),
+    }
+}
+
+/// A new chat waits for its Mac owner: print the approval, the owner's
+/// Switchboard link, and the exact next command (or that this one waits).
+fn write_pending_admission<W: std::io::Write>(
+    stdout: &mut W,
+    pending: &PendingSessionAdmissionSummary,
+    json: bool,
+    waiting: bool,
+) -> std::io::Result<()> {
+    if json {
+        serde_json::to_writer(&mut *stdout, pending)?;
+        return writeln!(stdout);
+    }
+    writeln!(
+        stdout,
+        "Session {} needs this Mac's owner to approve it.",
+        pending.session_id
+    )?;
+    writeln!(stdout, "  approval id:        {}", pending.approval_id)?;
+    writeln!(
+        stdout,
+        "  approve in Switchboard: {}",
+        crate::session_approval_wait::approval_link(&pending.approval_id)
+    )?;
+    writeln!(
+        stdout,
+        "  harness:            {} ({})",
+        pending.harness, pending.endpoint_id
+    )?;
+    writeln!(stdout, "  workspace:          {}", pending.workspace_id)?;
+    writeln!(stdout, "  expires at:         {}", pending.expires_at)?;
+    if waiting {
+        return writeln!(
+            stdout,
+            "Waiting for the owner's decision; the admission finishes here once it is approved."
+        );
+    }
+    writeln!(
+        stdout,
+        "Approve the session admission card in Switchboard, then run:\n  codex-router session admit --workspace {} --session {} --harness {} --approval-id {}",
+        pending.workspace_id, pending.session_id, pending.harness, pending.approval_id
+    )
 }
 
 fn write_admission<W: std::io::Write>(
@@ -251,6 +366,20 @@ fn write_admission<W: std::io::Write>(
         "  central session:    {}",
         admitted.central_session_id
     )?;
+    if let Some(machine_id) = &admitted.machine_id {
+        writeln!(stdout, "  machine:            {machine_id}")?;
+    }
+    match &admitted.dm_address {
+        Some(address) => writeln!(
+            stdout,
+            "  dm address:         {}",
+            serde_json::to_string(address).map_err(std::io::Error::other)?
+        )?,
+        None => writeln!(
+            stdout,
+            "  dm address:         unavailable (the running Host predates this field; run `agent-collaboration whoami` in the chat)"
+        )?,
+    }
     writeln!(
         stdout,
         "  token file (0600):  {}",
@@ -265,3 +394,7 @@ fn write_admission<W: std::io::Write>(
 #[cfg(test)]
 #[path = "session_command_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session_admit_wait_test.rs"]
+mod admit_wait_tests;

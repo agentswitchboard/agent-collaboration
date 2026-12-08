@@ -25,6 +25,7 @@ use crate::{
     EndedApproval, PendingApprovalReply,
     approval_decision_log::retained_answer_matches,
     approval_store_reads::{ApprovalReadRecord, read_people_approval_request},
+    approval_workspace_scope::ApprovalWorkspaceScope,
 };
 
 impl<Transaction, Sessions> ApprovalApplyingStore<'_, Transaction, Sessions>
@@ -41,10 +42,14 @@ where
             return Ok(None);
         }
         let at = self.sample_applying_time()?;
+        // A retained-only retry still needs today's ApproveToolCalls membership: after a
+        // removal the request is no longer visible and the link refuses the retry.
+        let scope = ApprovalWorkspaceScope::for_person(self.transaction, retry.person()).await?;
         let record = read_people_approval_request(
             self.transaction,
             &request.organization,
             &request.request_id,
+            &scope,
             at,
         )
         .await?;
@@ -89,10 +94,15 @@ where
             .map_err(|_| corrupt("runtime_request_log.approval_intent"))?;
         let address = reply_address(admission);
         let at = self.sample_applying_time()?;
+        // Visibility is decided before the retained-decision lookup, so a removed member's
+        // replay is NotVisible and writes nothing.
+        let scope =
+            ApprovalWorkspaceScope::for_person(self.transaction, admission.person()).await?;
         let record = read_people_approval_request(
             self.transaction,
             admission.organization(),
             &request.request_id,
+            &scope,
             at,
         )
         .await?;
@@ -309,7 +319,6 @@ fn invalid_reply(reason: InvalidApprovalEnding) -> ApprovalDecideReply {
 fn ended_reply(closed: &EndedApproval) -> ApprovalDecideReply {
     let by = match closed.ending.clone().into_ending() {
         Ending::Decided { by, .. } => by,
-        Ending::UnprovenCallDecided { person_id, .. } => DecidedBy::Person { person_id },
         Ending::Cancelled { .. } | Ending::TimedOut {} => return ApprovalDecideReply::TooLate {},
     };
     ApprovalDecideReply::AlreadyDecided {

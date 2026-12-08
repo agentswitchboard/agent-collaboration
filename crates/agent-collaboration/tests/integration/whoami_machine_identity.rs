@@ -12,7 +12,7 @@ const SERVICE_EPOCH: &str = "018f47d2-24d5-7a68-b9ec-6f759c39458f";
 use agent_session_inventory::test_support::fake_api_support;
 
 #[tokio::test]
-async fn whoami_displays_service_id_and_machine_label_in_text_and_json() {
+async fn whoami_displays_service_id_apart_from_machine_id_in_text_and_json() {
     let root = tempfile::tempdir().expect("temporary service directory");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private service directory");
@@ -38,15 +38,31 @@ async fn whoami_displays_service_id_and_machine_label_in_text_and_json() {
         .expect("text whoami process");
     assert!(text_output.status.success());
     let text = String::from_utf8(text_output.stdout).expect("UTF-8 text whoami output");
-    assert!(text.contains(&format!("machine: {SERVICE_ID} · Sunbook-Pro-M4")));
+    // A Router without a message link has no enrolled machine id; the serviceId is never
+    // printed as the machine id (initiative/D124).
+    assert!(
+        text.contains("machine: unavailable · Sunbook-Pro-M4"),
+        "{text}"
+    );
+    assert!(text.contains(&format!("service: {SERVICE_ID}")), "{text}");
     assert!(text.contains(&format!("peer: {}", peer.as_str())));
+    assert!(
+        text.contains("dm address: unavailable: This Router has no message link."),
+        "{text}"
+    );
 
     let json_output = run_whoami(root.path(), true)
         .await
         .expect("JSON whoami process");
     assert!(json_output.status.success());
     let json: Value = serde_json::from_slice(&json_output.stdout).expect("JSON whoami output");
-    assert_eq!(json["result"]["record"]["machineId"], SERVICE_ID);
+    assert!(json["result"]["record"]["machineId"].is_null(), "{json}");
+    assert_eq!(json["result"]["record"]["serviceId"], SERVICE_ID);
+    assert!(json["result"]["record"]["dmAddress"].is_null(), "{json}");
+    assert_eq!(
+        json["result"]["record"]["dmAddressUnavailable"]["refusal"]["kind"],
+        "noMessageLink"
+    );
     assert_eq!(json["result"]["record"]["machineLabel"], "Sunbook-Pro-M4");
     assert_eq!(json["result"]["record"]["peerId"], peer.as_str());
 

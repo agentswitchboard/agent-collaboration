@@ -49,9 +49,10 @@ pub async fn check_workspace_list_refusal(
         &workspace,
         WORKSPACE_NAME,
     )?;
-    let page = json!({"workspaces":[{
+    // The creator is the workspace's first manager.
+    let page = json!({"workspaces":[{"workspace":{
         "workspaceId":workspace,"name":WORKSPACE_NAME,"description":"","state":"active",
-    }],"next":null});
+    },"callerMembership":"activeManager"}],"next":null});
     expect_call(
         &mut socket,
         2,

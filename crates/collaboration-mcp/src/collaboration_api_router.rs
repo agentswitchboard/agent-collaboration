@@ -352,8 +352,10 @@ fn overloaded_http_response() -> Response {
 }
 
 /// Verifies any presented Hop 1 `Authorization: Bearer <token>` header before request
-/// admission or tool dispatch. Duplicate, unknown, pending-bind, revoked, or non-Bearer
-/// headers fail closed with HTTP `401 Unauthorized`. Absent headers proceed as `Unproven`.
+/// admission or tool dispatch. Duplicate, unknown, revoked, or non-Bearer headers fail closed
+/// with HTTP `401 Unauthorized`. A token whose creation has not settled holds the request,
+/// outside admission, until it is bound (the call proceeds as that session) or revoked (401).
+/// Absent headers proceed as `Unproven`.
 async fn authenticate_mcp_caller(
     State(authenticator): State<Option<Arc<dyn SessionMcpTokenAuthenticator>>>,
     mut request: Request,
@@ -376,11 +378,18 @@ async fn authenticate_mcp_caller(
             else {
                 return unauthorized_http_response();
             };
-            match authenticator.as_ref().map(|auth| auth.authenticate(token)) {
-                Some(McpTokenAuthOutcome::Authenticated(session)) => {
+            let Some(authenticator) = authenticator.as_ref() else {
+                return unauthorized_http_response();
+            };
+            let outcome = match authenticator.authenticate(token) {
+                McpTokenAuthOutcome::AwaitingBind(wait) => wait.settle().await,
+                settled => settled,
+            };
+            match outcome {
+                McpTokenAuthOutcome::Authenticated(session) => {
                     McpAuthenticatedCaller::Session(session)
                 }
-                Some(McpTokenAuthOutcome::Rejected) | None => {
+                McpTokenAuthOutcome::Rejected | McpTokenAuthOutcome::AwaitingBind(_) => {
                     return unauthorized_http_response();
                 }
             }

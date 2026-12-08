@@ -39,6 +39,12 @@ pub struct ProviderSessionInspectResult {
     /// it holds none, for example after a restart before the session loads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<crate::FastState>,
+    /// Effective work roots for this session (working folder, scratch folder
+    /// when present, configured Host work roots, project `tmp/`, and
+    /// caller-named roots), each an existing folder in canonical form,
+    /// deduplicated in order. Absent when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work_roots: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]

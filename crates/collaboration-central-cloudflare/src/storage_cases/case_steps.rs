@@ -123,6 +123,7 @@ pub(crate) enum CaseStoreCall {
 pub(crate) enum CasePausePoint {
     AfterReads,
     AfterStoreApplied,
+    BeforeStoreCommit,
     BeforeWorkspaceRequestApplying,
     BeforeCentralMailApplying,
     AfterWorkspaceExecute,
@@ -184,6 +185,7 @@ impl From<CasePausePoint> for PausePoint {
         match point {
             CasePausePoint::AfterReads => Self::AfterReads,
             CasePausePoint::AfterStoreApplied => Self::AfterStoreApplied,
+            CasePausePoint::BeforeStoreCommit => Self::BeforeStoreCommit,
             CasePausePoint::BeforeWorkspaceRequestApplying => Self::BeforeWorkspaceRequestApplying,
             CasePausePoint::BeforeCentralMailApplying => Self::BeforeCentralMailApplying,
             CasePausePoint::AfterWorkspaceExecute => Self::AfterWorkspaceExecute,
@@ -256,6 +258,7 @@ impl From<PausePoint> for CasePausePoint {
         match point {
             PausePoint::AfterReads => Self::AfterReads,
             PausePoint::AfterStoreApplied => Self::AfterStoreApplied,
+            PausePoint::BeforeStoreCommit => Self::BeforeStoreCommit,
             PausePoint::BeforeWorkspaceRequestApplying => Self::BeforeWorkspaceRequestApplying,
             PausePoint::BeforeCentralMailApplying => Self::BeforeCentralMailApplying,
             PausePoint::AfterWorkspaceExecute => Self::AfterWorkspaceExecute,

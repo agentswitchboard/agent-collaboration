@@ -11,6 +11,12 @@ lifecycle and transport, prompt boundaries and output, settings and history
 ordering, permissions, questions, cancellation, input and idle events. Library
 unit tests remain colocated.
 
+`integration/managed_permission_denial.rs` drives the owner-permission fixture
+of `owner_permission_modes.rs` over a real ACP peer and pins why a managed
+refusal refused: the exact `PermissionDenialDetail` for a path outside the
+folders and for a session with no in-folder grant, and a Search taking the
+file rule.
+
 `integration/simulated_races.rs` holds the client-level race scenarios on Turmoil's
 deterministic runtime (design note §11.8): the real client over a duplex pair to
 the in-process `simulated_races/scripted_line_agent.rs`. They use the crate's

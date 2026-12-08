@@ -7,7 +7,7 @@
 
 use crate::{AttachmentGeneration, HarnessKind, SessionCreateGrant, SessionSecret, SessionTime};
 use serde::{Deserialize, Deserializer, de::value::StrDeserializer};
-use workspace_ids::{CentralSessionId, SessionId, SessionRef, WorkspaceId};
+use workspace_ids::{CentralSessionId, SessionApprovalId, SessionId, SessionRef, WorkspaceId};
 
 /// The ordered reasons a session proof may be refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,6 +100,14 @@ named_wire_record! {
         CentralGrant {
             grant: SessionCreateGrant,
         },
+        /// A directly opened interactive chat its Mac's owner approved
+        /// (`session_admission`, D119). An initial registration uses the
+        /// approval once, in the registration's own transaction; a
+        /// crash-recovery registration (D95) of the session it created may
+        /// name it again to rotate a never-confirmed secret.
+        SessionAdmissionApproval {
+            approval_id: SessionApprovalId,
+        },
     }
 }
 
@@ -158,6 +166,10 @@ named_wire_record! {
         WorkspaceCollaborationRequired {},
         CreatorNotAllowed {},
         ParentNotValid {},
+        /// The admission approval is missing, not approved, already used,
+        /// expired, or for another machine, enrollment, chat, workspace or
+        /// harness. Nothing was registered.
+        AdmissionApprovalNotUsable {},
     }
 }
 

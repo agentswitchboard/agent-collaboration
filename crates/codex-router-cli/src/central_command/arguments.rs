@@ -1,7 +1,11 @@
+use super::workspace_members::{
+    MemberArguments, MemberRoleArguments, MembersArguments, WorkspaceMembershipCommand,
+    WorkspaceWriteArguments,
+};
 use central_person_link_client::{
     approvals::{
         Answer, ApprovalListFilter, ApprovalRequestId, OfferedOptionId, OwnerDecisionRequest,
-        RequestId, SessionCallDecision, WorkLogEntryId,
+        RequestId, WorkLogEntryId,
     },
     machines::{MachineAllowanceState, MachineId, OrganizationMachineStateFilter, WorkspaceId},
     workspaces::{WorkspaceCreateDescription, WorkspaceCreateName},
@@ -170,6 +174,7 @@ pub(crate) struct WorkspacesListArguments {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum WorkspaceCommand {
     Create(WorkspaceCreateArguments),
+    Membership(WorkspaceMembershipCommand),
 }
 
 #[derive(Args, Clone, Debug, Eq, PartialEq)]
@@ -191,12 +196,39 @@ pub(crate) struct WorkspaceCreateArguments {
 enum WorkspaceAction {
     /// Create an organization workspace through Sign-in.
     Create(WorkspaceCreateArguments),
+    /// Add a person to the workspace (Workspace Manager, recent second factor).
+    AddMember(MemberRoleArguments),
+    /// Change a member's workspace role (Workspace Manager, recent second factor).
+    UpdateMemberRole(MemberRoleArguments),
+    /// Remove a member from the workspace (Workspace Manager, recent second factor).
+    RemoveMember(MemberArguments),
+    /// Leave the workspace.
+    Leave(WorkspaceWriteArguments),
+    /// Join the workspace as its manager (Org Owner, recent second factor).
+    JoinAsOwner(WorkspaceWriteArguments),
+    /// List the workspace's members (active members only).
+    Members(MembersArguments),
 }
 
 impl WorkspaceAction {
     fn into_command(self) -> WorkspaceCommand {
+        let membership = WorkspaceCommand::Membership;
         match self {
             Self::Create(arguments) => WorkspaceCommand::Create(arguments),
+            Self::AddMember(arguments) => {
+                membership(WorkspaceMembershipCommand::AddMember(arguments))
+            }
+            Self::UpdateMemberRole(arguments) => {
+                membership(WorkspaceMembershipCommand::UpdateMemberRole(arguments))
+            }
+            Self::RemoveMember(arguments) => {
+                membership(WorkspaceMembershipCommand::RemoveMember(arguments))
+            }
+            Self::Leave(arguments) => membership(WorkspaceMembershipCommand::Leave(arguments)),
+            Self::JoinAsOwner(arguments) => {
+                membership(WorkspaceMembershipCommand::JoinAsOwner(arguments))
+            }
+            Self::Members(arguments) => membership(WorkspaceMembershipCommand::Members(arguments)),
         }
     }
 }
@@ -281,7 +313,7 @@ fn parse_machine_id(value: &str) -> Result<MachineId, String> {
         .map_err(|_| "use a UUIDv7 machine ID".to_owned())
 }
 
-fn parse_workspace_id(value: &str) -> Result<WorkspaceId, String> {
+pub(super) fn parse_workspace_id(value: &str) -> Result<WorkspaceId, String> {
     value
         .parse()
         .map_err(|_| "use a UUIDv7 workspace ID".to_owned())
@@ -330,28 +362,14 @@ pub(crate) struct ApprovalDecisionArguments {
     pub output: ApprovalOutput,
     pub request_id: ApprovalRequestId,
     pub operation_id: Option<RequestId>,
-    pub decision: ApprovalChoice,
+    /// The provider approval option the person chooses.
+    pub option_id: OfferedOptionId,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum ApprovalChoice {
-    Option(OfferedOptionId),
-    Allow,
-    Decline,
-}
-
-impl ApprovalChoice {
+impl ApprovalDecisionArguments {
     pub(super) fn answer(&self) -> Answer {
-        match self {
-            Self::Option(option_id) => Answer::Approval {
-                option_id: option_id.clone(),
-            },
-            Self::Allow => Answer::UnprovenCall {
-                decision: SessionCallDecision::Allow,
-            },
-            Self::Decline => Answer::UnprovenCall {
-                decision: SessionCallDecision::Decline,
-            },
+        Answer::Approval {
+            option_id: self.option_id.clone(),
         }
     }
 }
@@ -384,13 +402,14 @@ enum ApprovalAction {
         output: ApprovalOutput,
         entry_id: WorkLogEntryId,
     },
-    /// Answer a provider approval or an unproven call.
+    /// Answer a provider approval with one of its offered options.
     Decide {
         #[command(flatten)]
         output: ApprovalOutput,
         request_id: ApprovalRequestId,
-        #[command(flatten)]
-        choice: ApprovalChoiceFlags,
+        /// Select one of the provider approval's offered option IDs.
+        #[arg(long = "option", value_parser = parse_option, value_name = "OPTION_ID")]
+        option_id: OfferedOptionId,
         /// Reuse this operation ID to recover a decide whose outcome is unknown.
         #[arg(long = "operation", value_name = "OPERATION_ID")]
         operation_id: Option<RequestId>,
@@ -420,42 +439,15 @@ impl ApprovalAction {
             Self::Decide {
                 output,
                 request_id,
-                choice,
+                option_id,
                 operation_id,
             } => ApprovalCommand::Decide(ApprovalDecisionArguments {
                 output,
                 request_id,
                 operation_id,
-                decision: choice.into_choice()?,
+                option_id,
             }),
         })
-    }
-}
-
-#[derive(Args)]
-#[group(required = true, multiple = false)]
-struct ApprovalChoiceFlags {
-    /// Select one of the provider approval's offered option IDs.
-    #[arg(long, value_parser = parse_option, value_name = "OPTION_ID")]
-    option: Option<OfferedOptionId>,
-    /// Allow an unproven call.
-    #[arg(long)]
-    allow: bool,
-    /// Decline an unproven call.
-    #[arg(long)]
-    decline: bool,
-}
-
-impl ApprovalChoiceFlags {
-    fn into_choice(self) -> Result<ApprovalChoice, super::CentralCommandError> {
-        match (self.option, self.allow, self.decline) {
-            (Some(option), false, false) => Ok(ApprovalChoice::Option(option)),
-            (None, true, false) => Ok(ApprovalChoice::Allow),
-            (None, false, true) => Ok(ApprovalChoice::Decline),
-            _ => Err(super::CentralCommandError::InvalidInput(
-                "choose exactly one of --option, --allow or --decline",
-            )),
-        }
     }
 }
 

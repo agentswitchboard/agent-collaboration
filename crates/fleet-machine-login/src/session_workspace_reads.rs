@@ -1,5 +1,6 @@
 //! Machine Login's projection of one workspace for a session on one machine:
-//! whether the workspace exists, is active, and is one the machine may use now.
+//! whether the workspace exists, is active, and is one the machine may use now,
+//! and which incarnation of that allowance is live.
 
 use central_storage::StoreFailure;
 use fleet_lent_transaction::CentralTransaction;
@@ -53,6 +54,74 @@ where
     .await
     .map_err(lent_read_failure)?;
     stored.decode()
+}
+
+/// The incarnation of one machine's allowance into one workspace. Every
+/// withdraw and re-allow advances it, so a grant minted under one allowance
+/// never outlives it (`workspace-collaboration/D8`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AllowanceGeneration(i64);
+
+impl AllowanceGeneration {
+    /// A stored generation; generations start at 1.
+    #[must_use]
+    pub const fn from_stored(stored: i64) -> Option<Self> {
+        if stored >= 1 {
+            Some(Self(stored))
+        } else {
+            None
+        }
+    }
+}
+
+/// The generation of the machine's allowance into the workspace while it is
+/// active; `None` when there is none or it was withdrawn.
+pub async fn read_active_allowance_generation<Transaction: CentralTransaction>(
+    tx: &mut Transaction,
+    machine_id: &MachineId,
+    workspace_id: &WorkspaceId,
+) -> Result<Option<AllowanceGeneration>, StoreFailure>
+where
+    <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
+    String: Type<Transaction::Database>
+        + for<'q> Encode<'q, Transaction::Database>
+        + for<'r> Decode<'r, Transaction::Database>,
+    i64: Type<Transaction::Database> + for<'r> Decode<'r, Transaction::Database>,
+    for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
+{
+    let machine = machine_id.as_str();
+    let workspace = workspace_id.as_str();
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    let _ = sqlx::query_file_as!(
+        StoredAllowanceGenerationRow,
+        "src/queries/read_machine_allowance_generation.sql",
+        machine,
+        workspace
+    );
+    let stored = query_as::<_, StoredAllowanceGenerationRow>(include_str!(
+        "queries/read_machine_allowance_generation.sql"
+    ))
+    .bind(machine.to_owned())
+    .bind(workspace.to_owned())
+    .fetch_optional(tx.executor())
+    .await
+    .map_err(lent_read_failure)?;
+    let Some(row) = stored else {
+        return Ok(None);
+    };
+    let generation = AllowanceGeneration::from_stored(row.allowance_generation)
+        .ok_or_else(|| corrupt("login_machine_allowances.allowance_generation"))?;
+    match row.state.as_str() {
+        "active" => Ok(Some(generation)),
+        "withdrawn" => Ok(None),
+        _ => Err(corrupt("login_machine_allowances.state")),
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredAllowanceGenerationRow {
+    state: String,
+    allowance_generation: i64,
 }
 
 #[derive(sqlx::FromRow)]

@@ -18,7 +18,7 @@ use super::{
 
 /// Accepts one connection on `instance`'s operator socket and answers it exactly as the
 /// running Host does, with `interactive_admission` as the collaboration runtime's admission.
-pub(crate) async fn serve_one_operator_exchange(
+pub async fn serve_one_operator_exchange(
     instance: &crate::HostInstance,
     root: &std::path::Path,
     interactive_admission: Option<

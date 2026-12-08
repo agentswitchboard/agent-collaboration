@@ -1,8 +1,11 @@
 # Local Worker conformance obligations
 
-This page records historical Worker commands, qualification evidence and coverage obligations. The wrapper retired in 0.1.102. C1 removed the Tokio `conformance` feature and the example binaries listed below. See [central runtime](central-runtime.md) for the related native record.
+This page records historical Worker commands, qualification evidence and coverage obligations. The wrapper retired in 0.1.102. Its flags, examples and Native selectors below are historical only; do not run them on this tree. See [current Central routes](central-runtime.md#current-source-routes) for the mapped Worker cases. Unmapped obligations remain open.
 
 D1 source mapping: Central `ad34f727f28d1e573fd7be74e8366cf88eb382e3` (including the retirement removal at `381326da8`), with Fleet mail expiry built at `77957e00d828ea70ff22a603669630513777188f`. Fleet owns machine sessions, admission, lease state and mail outbox custody; Copy owns project storage. Historical selector names such as `owner-registry` do not name another physical object. Typed Submitter and D1 retention remain pending their combined library/Central pin; retained pre-cutover results do not qualify them.
+
+<details>
+<summary>Historical selectors and scenario oracles (do not run on this tree)</summary>
 
 The wrapper defaulted to `composed-transactions` plus `composed-numeric`.
 Repeated `--workerd-mode` flags selected other modes.
@@ -347,3 +350,5 @@ production guard to exit 0, and scan JS/Wasm for `importedUnheld`,
 diagnostics (no matches); keep image hashes and the scan. Restore the dev image
 before conformance scenarios. Neither owner mode proves D1b HTTP import, a new
 physical process restart, the A restack, G3/OB8 or whole PR readiness.
+
+</details>

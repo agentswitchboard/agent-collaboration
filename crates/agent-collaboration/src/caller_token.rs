@@ -28,14 +28,25 @@ pub(crate) struct CallerTokenError {
     refusal: TokenFileError,
 }
 
-/// The calling session's bearer token, when its harness names an admitted session.
+/// A per-session shell's own Hop 1 bearer token, provisioned outside the Router
+/// (`approvals/DEL-15`). When set it is presented as is; the Router checks it.
+const MCP_BEARER_TOKEN_VARIABLE: &str = "SWITCHBOARD_MCP_BEARER_TOKEN";
+
+/// The calling session's bearer token: the shell's `SWITCHBOARD_MCP_BEARER_TOKEN` when set,
+/// otherwise the token file of the admitted session its harness names.
 ///
-/// `Ok(None)` when no single caller session resolves, the service directory is not the
-/// standard `<router_root>/agent-communication`, or no token file exists.
+/// `Ok(None)` when neither applies: no variable, no single caller session, a service
+/// directory that is not the standard `<router_root>/agent-communication`, or no token file.
 pub(crate) fn caller_bearer_token(
     service_directory: &Path,
     read_variable: impl Fn(&str) -> Option<OsString>,
 ) -> Result<Option<Zeroizing<String>>, CallerTokenError> {
+    if let Some(token) = read_variable(MCP_BEARER_TOKEN_VARIABLE)
+        .and_then(|value| value.into_string().ok())
+        .filter(|token| !token.is_empty())
+    {
+        return Ok(Some(Zeroizing::new(token)));
+    }
     let Ok(caller) = resolve_caller_session_identity(read_variable) else {
         return Ok(None);
     };

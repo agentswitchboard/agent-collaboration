@@ -46,6 +46,7 @@ async fn create_test_session(
             work_roots: Vec::new(),
 
             target_machine_id: None,
+            full_access_approval_id: None,
         })
         .await
         .expect("admit fixture create");
@@ -300,6 +301,7 @@ async fn a_fenced_setting_uses_the_setting_in_progress_answer() {
         target: rig.target.clone(),
         actor: requester().into(),
         setting: ProviderSettingName::Effort,
+        full_access_approval_id: None,
         value: "high".into(),
     };
     let first = rig.supervisor.settings_set(request.clone());

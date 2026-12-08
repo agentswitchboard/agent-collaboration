@@ -1,4 +1,4 @@
-use approval_request_protocol::{CentralTime, Raise, RequestContentsDigest};
+use approval_request_protocol::{CentralTime, RequestContentsDigest};
 use central_engine_model::{Context, InstanceKey};
 use central_storage::{GuardedStatement, RowExpectation, SafeInteger, Statement, StoreFailure};
 use fleet_engine::{
@@ -95,16 +95,15 @@ pub(crate) fn plan_approval_state_change(
                     saved.window.raised_at(),
                 ),
             ];
-            match (saved.raise.requesting_session(), workspace) {
-                (Some(_), Some(workspace)) => writes.push(plan_machine_provenance(
-                    row_id,
-                    scope,
-                    workspace,
-                    saved.window.raised_at(),
-                )),
-                (None, None) => {}
-                _ => return Err(corrupt("approval_requests.workspace_id")),
-            }
+            // Every first save writes its authoritative `machine_session`
+            // provenance; a missing workspace is corrupt (`initiative/D120`).
+            let workspace = workspace.ok_or_else(|| corrupt("approval_requests.workspace_id"))?;
+            writes.push(plan_machine_provenance(
+                row_id,
+                scope,
+                workspace,
+                saved.window.raised_at(),
+            ));
             Ok(writes)
         }
         (ApprovalState::Waiting { saved }, ApprovalState::Waiting { saved: next }) => {
@@ -215,10 +214,8 @@ fn plan_first_save(
     scope: &ApprovalHolderScope,
     saved: &RetainedApproval,
 ) -> Result<GuardedStatement, StoreFailure> {
-    let invocation = match &saved.raise {
-        Raise::UnprovenCall { invocation, .. } => Some(invocation.as_str().to_owned()),
-        Raise::ProviderApproval { .. } | Raise::ProviderQuestion { .. } => None,
-    };
+    // The held-call invocation digest column stays empty since `initiative/D120`.
+    let invocation: Option<String> = None;
     Ok(expect_one(checked_engine_statement!(
         query_file,
         [],
@@ -231,10 +228,7 @@ fn plan_first_save(
         request_id = saved.key.request_id.as_str().to_owned(),
         digest = saved.contents_digest.as_str().to_owned(),
         request_kind = request_kind_tag(saved.raise.kind()).to_owned(),
-        holder_session_id = saved
-            .raise
-            .requesting_session()
-            .map(|id| id.as_str().to_owned()),
+        holder_session_id = Some(saved.raise.requesting_session().as_str().to_owned()),
         offer = encode_stored_json(&saved.raise.offer_view(), "approval_requests.offer_json")?,
         invocation_digest = invocation,
         first_saved_at = format_utc_millis(saved.window.raised_at()),

@@ -316,6 +316,7 @@ impl ConversationOperations {
             target,
             endpoint: Some(endpoint.clone()),
             availability,
+            permission_denial: None,
         })
     }
 
@@ -541,6 +542,7 @@ fn local_failure(
         target,
         endpoint: None,
         availability: None,
+        permission_denial: None,
     })
 }
 

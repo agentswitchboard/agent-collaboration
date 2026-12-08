@@ -195,13 +195,6 @@ pub(crate) fn retained_answer_matches(
         Ending::Decided { answer, by } => {
             &by == recipient && &Answer::from(answer) == expected_answer
         }
-        Ending::UnprovenCallDecided {
-            decision,
-            person_id,
-        } => {
-            recipient == &(DecidedBy::Person { person_id })
-                && expected_answer == &(Answer::UnprovenCall { decision })
-        }
         Ending::Cancelled { .. } | Ending::TimedOut {} => false,
     }
 }

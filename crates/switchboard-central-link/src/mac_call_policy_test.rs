@@ -16,6 +16,7 @@ fn mac_call_policy_matches_every_declared_transition() {
         MacCallEvent::RefuseByLink,
         MacCallEvent::HandOver,
         MacCallEvent::BeginWrite,
+        MacCallEvent::WriteUntouched,
         MacCallEvent::FlushCompleted,
         MacCallEvent::WriteNotFlushed,
         MacCallEvent::AnswerDropped,
@@ -39,6 +40,11 @@ fn dropped_answer_and_unflushed_write_require_closing_the_connection() {
     assert_eq!(phase, MacCallPhase::Ended);
     assert_eq!(effects, vec![MacCallEffect::CloseConnection]);
 
+    // A write given up before any byte keeps the connection: the answer waits again.
+    assert_eq!(
+        MacCallPolicy::transition(&MacCallPhase::Writing, MacCallEvent::WriteUntouched),
+        Ok((MacCallPhase::HandedOver, vec![]))
+    );
     assert_eq!(
         MacCallPolicy::transition(&MacCallPhase::Refused, MacCallEvent::BeginWrite),
         Err(TransitionError::Domain(MacCallPhaseRefusal::WrongPhase))

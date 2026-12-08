@@ -42,5 +42,6 @@ pub fn conversation(message: &str) -> Option<ConversationOperationFailure> {
         target: None,
         endpoint: None,
         availability: None,
+        permission_denial: None,
     })
 }

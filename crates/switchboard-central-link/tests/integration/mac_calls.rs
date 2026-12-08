@@ -22,7 +22,7 @@ use workspace_ids::RouterRunId;
 use super::{
     Fixture,
     admitted_commands::{mail_write, send_answer},
-    machine, registration_request, text, tick, welcome_before_registration_expecting,
+    machine, registration_request, text, tick, welcome_before_registration,
     welcome_expecting_capabilities,
 };
 
@@ -375,12 +375,14 @@ async fn unannounced_unknown_and_wrong_target_calls_are_refused_and_repeats_igno
 }
 
 #[tokio::test]
-async fn announced_call_before_registration_closes_without_reply_or_handoff() {
+async fn a_call_before_registration_closes_without_capabilities_reply_or_handoff() {
     let fixture = Fixture::with_handled_calls(handled_endings(), None).await;
     let lane = fixture.inbox_events.lane.clone();
     let mac_calls = lane.mac_calls();
     let mut socket = fixture.accept().await;
-    welcome_before_registration_expecting(&mut socket, handled_endings()).await;
+    // The unregistered socket has announced no capabilities: its only frame is its
+    // registration, so a call Central sends anyway closes it.
+    welcome_before_registration(&mut socket).await;
     let (_, _, run_id) = registration_request(&mut socket).await;
     assert!(lane.watch_registered().borrow().is_none());
 

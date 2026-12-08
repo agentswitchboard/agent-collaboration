@@ -94,6 +94,10 @@ central-tool-port.workspace = true
 central-person-link-client = { workspace = true, features = ["test-support"] }
 collaboration-central-conformance = { workspace = true, features = ["session-link-test-support", "signin-test-support"] }
 collaboration-central-tokio = { workspace = true, features = ["test-support"] }
+# Central's pause points and a raw holder machine socket, for the joined parent-approval
+# cases (approvals/DEL-15).
+fleet-runtime.workspace = true
+reqwest-websocket = "=0.5.1"
 central-link-client.workspace = true
 switchboard-central-link = { workspace = true, features = ["test-support"] }
 switchboard-link-lease.workspace = true

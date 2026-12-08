@@ -13,27 +13,22 @@ pub(super) const ROWS: [RowScope; 5] = [
     RowScope {
         run: 0,
         delegate: true,
-        parked: false,
     },
     RowScope {
         run: 0,
         delegate: false,
-        parked: false,
     },
     RowScope {
         run: 1,
         delegate: true,
-        parked: false,
     },
     RowScope {
         run: 2,
         delegate: false,
-        parked: false,
     },
     RowScope {
         run: 0,
         delegate: false,
-        parked: true,
     },
 ];
 pub(super) const RUN_ENROLLMENTS: [usize; 3] = [0, 0, 1];
@@ -42,7 +37,6 @@ pub(super) const RUN_ENROLLMENTS: [usize; 3] = [0, 0, 1];
 pub(super) struct RowScope {
     pub run: usize,
     pub delegate: bool,
-    pub parked: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -285,7 +279,7 @@ impl Ledger {
                 RaiseResult::ContentsDiffer
             };
         }
-        if !scope.parked && self.ended_requesters.contains(&RUN_ENROLLMENTS[scope.run]) {
+        if self.ended_requesters.contains(&RUN_ENROLLMENTS[scope.run]) {
             return RaiseResult::SessionEnded;
         }
         self.rows[row].first_save = Some((changed, sampled));
@@ -312,13 +306,13 @@ impl Ledger {
             }
             if self.rows[row].waiting() {
                 let ending = self.finish(row, Ending::Stopped, Delivery::Closed, sampled, effects);
-                return StopResult::Stands(standing(row, ending));
+                return StopResult::Stands(standing(ending));
             }
             let (ending, at, delivery) = self.rows[row].ending.unwrap();
             if delivery == Delivery::Unpaid {
                 self.rows[row].ending = Some((ending, at, Delivery::Closed));
             }
-            return StopResult::Stands(standing(row, ending));
+            return StopResult::Stands(standing(ending));
         }
 
         if self.rows[row]
@@ -328,7 +322,7 @@ impl Ledger {
             return StopResult::NotVisible;
         }
         self.rows[row].marker = Some(changed);
-        StopResult::Stands(standing(row, Ending::Stopped))
+        StopResult::Stands(standing(Ending::Stopped))
     }
 
     fn decide(
@@ -346,11 +340,7 @@ impl Ledger {
         if !self.visible(row, actor) {
             return Decision::NotVisible;
         }
-        let answer_fits = if ROWS[row].parked {
-            choice <= 2 && actor.person()
-        } else {
-            choice <= 2 || (choice <= 5 && actor.person())
-        };
+        let answer_fits = choice <= 2 || (choice <= 5 && actor.person());
         if let Some((Ending::TimedOut, ..)) = self.rows[row].ending {
             Decision::TooLate
         } else if let Some((ending, ..)) = self.rows[row].ending {
@@ -499,18 +489,14 @@ impl Ledger {
     }
 }
 
-fn standing(row: usize, ending: Ending) -> StopReceiptEnding {
+fn standing(ending: Ending) -> StopReceiptEnding {
     use approval_request_protocol::{CancelReason, HolderStopCause};
     match ending {
         Ending::Decided { .. } => StopReceiptEnding::DecidedEarlier {},
         Ending::TimedOut => StopReceiptEnding::TimedOut {},
         Ending::Stopped => StopReceiptEnding::Cancelled {
             reason: CancelReason::Stopped {
-                cause: if ROWS[row].parked {
-                    HolderStopCause::CallWithdrawn
-                } else {
-                    HolderStopCause::AskReplaced
-                },
+                cause: HolderStopCause::AskReplaced,
             },
         },
         Ending::SessionEnded => StopReceiptEnding::Cancelled {

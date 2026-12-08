@@ -1,9 +1,12 @@
 use super::*;
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use provider_session_machines::session_owner::{
-    ConnectionEpoch, CreateOutcome, CreateProgress, OwnerIncarnation, PublicationBatch,
-    PublicationResult, PublicationStatus, RemoteEffect, SessionWireRequest,
+    ConnectionEpoch, CreateOutcome, CreateProgress, CreatedSessionFacts, OwnerIncarnation,
+    PublicationBatch, PublicationResult, PublicationStatus, RemoteEffect, SessionWireRequest,
 };
+
+#[path = "session_owner_task_model_fence_test.rs"]
+mod model_fence;
 use router_clock::ManualClock;
 use std::time::Duration;
 use uuid::Uuid;
@@ -319,6 +322,14 @@ fn successful_create_replies_with_live_snapshot_visible() {
 }
 
 fn unpublished_live_owner() -> (SessionOwnerTask, SessionOwnerHandle, OwnerAddress) {
+    unpublished_live_owner_created_with(&CreatedSessionFacts::default())
+}
+
+/// A live owner whose creation reported `facts` (its settings, among them the
+/// model it confirms), committed without publishing the snapshot watch.
+fn unpublished_live_owner_created_with(
+    facts: &CreatedSessionFacts,
+) -> (SessionOwnerTask, SessionOwnerHandle, OwnerAddress) {
     let address = OwnerAddress {
         incarnation: OwnerIncarnation(Uuid::now_v7()),
         connection_epoch: ConnectionEpoch(Uuid::now_v7()),
@@ -335,11 +346,11 @@ fn unpublished_live_owner() -> (SessionOwnerTask, SessionOwnerHandle, OwnerAddre
         }),
         OwnerEvent::Create(CreateProgress::Configured {
             operation,
-            facts: Box::default(),
+            facts: Box::new(facts.clone()),
         }),
         OwnerEvent::Create(CreateProgress::Activated {
             operation,
-            facts: Box::default(),
+            facts: Box::new(facts.clone()),
         }),
     ] {
         task.machine
@@ -663,7 +674,10 @@ async fn fenced_warm_prompt_cancelled_after_mailbox_enqueue_is_rejected_without_
                 input: session_event_model::InputId::new("warm-fenced").expect("id"),
                 turn: provider_session_machines::session_turn_machine::TurnId(Uuid::now_v7()),
             }),
-            fence.clone(),
+            SubmissionFence {
+                cancelled: fence.clone(),
+                model: ModelAuthorization::AnyModel,
+            },
         )
         .expect("enqueue fenced warm prompt");
 

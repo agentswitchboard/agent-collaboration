@@ -8,6 +8,9 @@ autotests = false
 
 [features]
 test-support = []
+# Publishes what the link driver waits for, for journeys on a manual clock; never the
+# loopback test constructor `test-support` gates.
+driver-waits = ["central-link-client/driver-waits"]
 
 [dependencies]
 futures-util.workspace = true

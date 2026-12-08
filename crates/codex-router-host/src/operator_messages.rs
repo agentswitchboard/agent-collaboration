@@ -14,7 +14,9 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::HostSnapshot;
-use switchboard_session_registration::AdmittedSessionSummary;
+use switchboard_session_registration::{
+    AdmittedSessionSummary, PendingSessionAdmissionSummary, SessionApprovalSummary,
+};
 
 /// Current private operator protocol version.
 pub const OPERATOR_PROTOCOL_VERSION: u16 = 1;
@@ -42,13 +44,47 @@ pub enum OperatorRequest {
     UpdateCodex,
     /// Restart the retained router child.
     RestartRouter,
-    /// Admit a directly opened interactive chat: register it with Central and give it a
-    /// persistent Hop 1 bearer token. Not a lifecycle mutation.
+    /// Admit a directly opened interactive chat. Without `approval_id` a new chat raises its
+    /// Mac owner's `session_admission` approval and stores nothing; with the approved id it
+    /// is registered with Central and given a persistent Hop 1 bearer token. Not a
+    /// lifecycle mutation.
     AdmitSession {
         session_id: String,
         workspace_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         harness: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_id: Option<String>,
+    },
+    /// Read one of this Mac's session approvals as Central has it now, so the
+    /// operator can wait for the Mac owner's decision (D119, D122). Not a
+    /// lifecycle mutation.
+    CheckSessionApproval { approval_id: String },
+    /// Ask this Mac's owner to allow one exact full-access create or elevation
+    /// (`session_full_access`, D119 P1). Nothing is stored; the create or
+    /// settings change that names the approved id uses it once. Not a
+    /// lifecycle mutation.
+    RequestFullAccess {
+        workspace_id: String,
+        /// The agent the target runs under: `claude`, `cursor` or `antigravity`.
+        harness: String,
+        target: FullAccessTargetRequest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+}
+
+/// The one create or elevation a full-access request names.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FullAccessTargetRequest {
+    /// The Router start whose create operation id is `operation_id`.
+    Create { operation_id: String },
+    /// The running Router-started session registered as `central_session_id`,
+    /// whose chat id is `session_id`.
+    Elevate {
+        central_session_id: String,
+        session_id: String,
     },
 }
 
@@ -130,6 +166,13 @@ pub struct HostTerminalResponse {
     /// The admitted session, on a successful `AdmitSession` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     admitted_session: Option<Box<AdmittedSessionSummary>>,
+    /// The approval a new chat is waiting for, on an `AdmitSession` that raised one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_session_admission: Option<Box<PendingSessionAdmissionSummary>>,
+    /// The approval raised or read, on a `RequestFullAccess` or
+    /// `CheckSessionApproval` that Central answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_approval: Option<Box<SessionApprovalSummary>>,
 }
 
 impl HostTerminalResponse {
@@ -147,7 +190,40 @@ impl HostTerminalResponse {
             snapshot: Box::new(snapshot),
             message,
             admitted_session: None,
+            pending_session_admission: None,
+            session_approval: None,
         }
+    }
+
+    /// Attaches the session approval a `RequestFullAccess` raised or a
+    /// `CheckSessionApproval` read.
+    #[must_use]
+    pub fn with_session_approval(mut self, approval: SessionApprovalSummary) -> Self {
+        self.session_approval = Some(Box::new(approval));
+        self
+    }
+
+    /// The session approval a `RequestFullAccess` raised or a
+    /// `CheckSessionApproval` read.
+    #[must_use]
+    pub fn session_approval(&self) -> Option<&SessionApprovalSummary> {
+        self.session_approval.as_deref()
+    }
+
+    /// Attaches the approval an `AdmitSession` raised for a new chat.
+    #[must_use]
+    pub fn with_pending_session_admission(
+        mut self,
+        pending: PendingSessionAdmissionSummary,
+    ) -> Self {
+        self.pending_session_admission = Some(Box::new(pending));
+        self
+    }
+
+    /// The approval an `AdmitSession` raised for a new chat.
+    #[must_use]
+    pub fn pending_session_admission(&self) -> Option<&PendingSessionAdmissionSummary> {
+        self.pending_session_admission.as_deref()
     }
 
     /// Attaches the session a successful `AdmitSession` admitted.
@@ -214,6 +290,8 @@ impl OperatorFrame {
             snapshot: Box::new(snapshot),
             message,
             admitted_session: None,
+            pending_session_admission: None,
+            session_approval: None,
         })
     }
 }

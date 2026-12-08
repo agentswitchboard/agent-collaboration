@@ -29,6 +29,7 @@ use switchboard_session_registration::{
 };
 
 use super::fixture::{MacNode, TwoMacRemoteCreateStack};
+use super::fixture_admissions::{admit_approved, admitted, raise_admission_approval};
 
 /// Every yield gives the spawned admission a turn; nothing here waits on time.
 const YIELDS_BEFORE_GIVING_UP: usize = 10_000;
@@ -59,6 +60,32 @@ fn admit_input(
         session_id: session_id.to_owned(),
         workspace_id: stack.workspace_a.as_str().to_owned(),
         harness: Some(harness.to_owned()),
+        approval_id: None,
+    }
+}
+
+/// `session_id`'s admission input carrying its owner's approval, raised and approved at
+/// Central before any bearerless call below begins.
+async fn approved_input(
+    stack: &TwoMacRemoteCreateStack,
+    session_id: &str,
+    harness: &str,
+) -> InteractiveAdmissionInput {
+    let input = admit_input(stack, session_id, harness);
+    let Ok(approval_id) = raise_admission_approval(&stack.mac_a.interactive, input.clone())
+        .await
+        .unwrap()
+    else {
+        panic!("{session_id} was already admitted");
+    };
+    stack
+        .central
+        .approve_session_as_owner(&approval_id)
+        .await
+        .unwrap();
+    InteractiveAdmissionInput {
+        approval_id: Some(approval_id),
+        ..input
     }
 }
 
@@ -91,6 +118,7 @@ async fn a_bearerless_call_running_before_admission_holds_the_credential_commit_
     let chat = "race-cursor-chat";
     let session = chat_ref(mac_a, "cursor", chat);
     let token_file = InteractiveSessionTokenFiles::new(&mac_a.router_root).path_for(chat);
+    let input = approved_input(&stack, chat, "cursor").await;
     let running_call = mac_a
         .mcp_tokens
         .begin_bearerless_call(&session.session_id)
@@ -99,7 +127,6 @@ async fn a_bearerless_call_running_before_admission_holds_the_credential_commit_
     // Act: the chat is admitted while that call is still running.
     let admitting = tokio::spawn({
         let interactive = mac_a.interactive.clone();
-        let input = admit_input(&stack, chat, "cursor");
         async move { interactive.admit(input).await }
     });
     until_marked(&mac_a.mcp_tokens, &session).await;
@@ -115,11 +142,13 @@ async fn a_bearerless_call_running_before_admission_holds_the_credential_commit_
 
     // Meanwhile a whole admission of another chat, through its own service and Central,
     // runs to the end: the paused admission had every chance to commit.
-    mac_a
-        .restarted_admission(mac_a.interactive_sessions.clone(), mac_a.mcp_tokens.clone())
-        .admit(admit_input(&stack, "race-witness-chat", "claude"))
-        .await
-        .unwrap();
+    admit_approved(
+        &stack.central,
+        &mac_a.restarted_admission(mac_a.interactive_sessions.clone(), mac_a.mcp_tokens.clone()),
+        admit_input(&stack, "race-witness-chat", "claude"),
+    )
+    .await
+    .unwrap();
     for _ in 0..YIELDS_BEFORE_GIVING_UP {
         tokio::task::yield_now().await;
     }
@@ -136,7 +165,7 @@ async fn a_bearerless_call_running_before_admission_holds_the_credential_commit_
     assert!(!token_file.exists());
     assert!(!admitting.is_finished());
     drop(running_call);
-    let admitted = admitting.await.unwrap().unwrap();
+    let admitted = admitted(admitting.await.unwrap().unwrap()).unwrap();
     assert_eq!(admitted.session, session);
     assert!(holds_any_credential(mac_a, chat).await);
     let token = std::fs::read_to_string(&token_file).unwrap();
@@ -160,10 +189,11 @@ async fn a_retired_admission_service_writes_no_token_file_and_binds_nothing() {
     let tokens = mac_a.mcp_tokens.clone();
     let retiring =
         Arc::new(mac_a.restarted_admission(mac_a.interactive_sessions.clone(), tokens.clone()));
+    let input = approved_input(&stack, chat, "claude").await;
     let running_call = tokens.begin_bearerless_call(&session.session_id).unwrap();
     let admitting = tokio::spawn({
         let retiring = retiring.clone();
-        let input = admit_input(&stack, chat, "claude");
+        let input = input.clone();
         async move { retiring.admit(input).await }
     });
     until_marked(&tokens, &session).await;
@@ -171,7 +201,7 @@ async fn a_retired_admission_service_writes_no_token_file_and_binds_nothing() {
     // Act: the runtime shuts down and retires the service.
     retiring.retire().await;
     let paused = admitting.await.unwrap();
-    let after = retiring.admit(admit_input(&stack, chat, "claude")).await;
+    let after = retiring.admit(input).await;
     drop(running_call);
 
     // Assert: neither admission wrote a file, bound a token or stored a credential.
@@ -197,11 +227,13 @@ async fn an_unreadable_credentials_store_keeps_every_interactive_proof_refused_u
     let mac_a = &stack.mac_a;
     let (healthy, damaged) = ("gate-claude-chat", "gate-codex-chat");
     for (chat, harness) in [(healthy, "claude"), (damaged, "codex")] {
-        mac_a
-            .interactive
-            .admit(admit_input(&stack, chat, harness))
-            .await
-            .unwrap();
+        admit_approved(
+            &stack.central,
+            &mac_a.interactive,
+            admit_input(&stack, chat, harness),
+        )
+        .await
+        .unwrap();
     }
     let set_workspace: &'static str =
         "UPDATE session_credentials SET workspace_id = ? WHERE agent_session_id = ?";
@@ -244,10 +276,13 @@ async fn an_unreadable_credentials_store_keeps_every_interactive_proof_refused_u
     mac_a
         .alter_credentials(set_workspace, [stack.workspace_a.as_str(), damaged])
         .await;
-    let readmitted = restarted
-        .admit(admit_input(&stack, healthy, "claude"))
-        .await
-        .unwrap();
+    let readmitted = admitted(
+        restarted
+            .admit(admit_input(&stack, healthy, "claude"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
 
     // Assert: every stored chat is bearer-required again before any proof answers.
     assert_eq!(
@@ -267,11 +302,13 @@ async fn a_credential_from_an_earlier_enrollment_gets_no_token_and_is_no_sightin
     let mac_a = &stack.mac_a;
     let (current, earlier) = ("enrolled-cursor-chat", "earlier-cursor-chat");
     for chat in [current, earlier] {
-        mac_a
-            .interactive
-            .admit(admit_input(&stack, chat, "cursor"))
-            .await
-            .unwrap();
+        admit_approved(
+            &stack.central,
+            &mac_a.interactive,
+            admit_input(&stack, chat, "cursor"),
+        )
+        .await
+        .unwrap();
     }
     let files = InteractiveSessionTokenFiles::new(&mac_a.router_root);
     let current_token = std::fs::read_to_string(files.path_for(current)).unwrap();
@@ -319,11 +356,13 @@ async fn a_bearerless_call_running_during_reload_holds_interactive_proofs_closed
     let mac_a = &stack.mac_a;
     let chat = "reload-drain-cursor-chat";
     let session = chat_ref(mac_a, "cursor", chat);
-    mac_a
-        .interactive
-        .admit(admit_input(&stack, chat, "cursor"))
-        .await
-        .unwrap();
+    admit_approved(
+        &stack.central,
+        &mac_a.interactive,
+        admit_input(&stack, chat, "cursor"),
+    )
+    .await
+    .unwrap();
 
     // Restart with a fresh bearer registry that already has an in-flight bearerless call.
     let credentials = mac_a.restarted_credentials();

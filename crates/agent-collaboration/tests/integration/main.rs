@@ -5,9 +5,11 @@ mod proof_context;
 
 mod acp_bridge_command;
 mod admission_overload_cli;
+mod approval_unreadable_reply_cli;
 mod automation_argument_errors;
 mod caller_session_token_cli;
 mod claude_background_cli;
+mod conversation_argument_errors;
 mod conversation_carriers;
 mod conversation_create_target_machine_cli;
 mod conversation_fault_entry_paths;
@@ -40,4 +42,5 @@ mod served_schedule_commands;
 mod served_thread_commands;
 mod served_wake_commands;
 mod skill_cli_contract;
+mod whoami_dm_address;
 mod whoami_machine_identity;

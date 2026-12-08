@@ -11,7 +11,7 @@ use collaboration_client::{
     switchboard_coordination_ports::keep_warm_tools::{
         KeepWarmSetOutput, KeepWarmToolRefusal, KeepWarmToolResult, MessageCallerRefusal,
         SessionId, keep_warm_clear_text, keep_warm_effective_text, keep_warm_list_text,
-        keep_warm_set_text,
+        keep_warm_set_text, keep_warm_toggle_text,
     },
 };
 use serde::Serialize;
@@ -88,6 +88,10 @@ pub fn run_keep_warm_command(arguments: Vec<OsString>) -> i32 {
             },
             KeepWarmCall::Effective(input) => match client.keep_warm_effective(input).await {
                 Ok(result) => report(&result, keep_warm_effective_text(&result), args.json, 3),
+                Err(error) => report_client_error(&error, is_write, args.json),
+            },
+            KeepWarmCall::Toggle(input) => match client.keep_warm_toggle(input).await {
+                Ok(result) => report(&result, keep_warm_toggle_text(&result), args.json, 3),
                 Err(error) => report_client_error(&error, is_write, args.json),
             },
         }

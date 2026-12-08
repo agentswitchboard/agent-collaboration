@@ -302,6 +302,8 @@ use collaboration_api_serving::{BoundCollaborationApi, ServedCollaborationApi};
 mod lifecycle;
 #[path = "collaboration_runtime/native_backend.rs"]
 mod native_backend;
+#[path = "collaboration_runtime/provider_session_faces.rs"]
+mod provider_session_faces;
 #[path = "collaboration_runtime/schema_bundle_retention.rs"]
 mod schema_bundle_retention;
 #[path = "collaboration_runtime/startup_composition.rs"]

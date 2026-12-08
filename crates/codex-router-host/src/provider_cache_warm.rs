@@ -14,23 +14,26 @@ pub(crate) use central_policy_resolver::CentralKeepWarmPolicyResolver;
 #[cfg(test)]
 pub(crate) use collaboration_runtime::provider_cache_warm::WARM_PROMPT_TEXT;
 pub(crate) use collaboration_runtime::provider_cache_warm::{
-    WarmPolicyResolver, WarmPromptSubmitter, WarmRun,
+    SessionModelLedger, WarmPolicyResolver, WarmPromptSubmitter, WarmRun,
 };
 pub(crate) use supervisor_submitter::SupervisorWarmPromptSubmitter;
 
 use crate::provider_settings_section::CacheWarmSetting;
 use collaboration_protocol::{EndpointRef, ProviderKind};
 use collaboration_runtime::provider_cache_warm::{
-    CLAUDE_DEFAULT_POLICY_CADENCE, ProviderCacheWarmRuntime, WarmChangeNotice, WarmChangeScope,
-    WarmHarness,
+    ANTIGRAVITY_DEFAULT_POLICY_CADENCE, CLAUDE_DEFAULT_POLICY_CADENCE, ProviderCacheWarmRuntime,
+    WarmChangeNotice, WarmChangeScope, WarmHarness,
 };
 use provider_session_machines::{
     cache_warm_machine::WarmCadence, cache_warm_policy::PolicyWarmCadence,
+    session_setting_machine::SettingValueId,
 };
 use router_clock::RuntimeClock;
 use session_event_model::{SessionEvent, SessionState};
 use std::{sync::Arc, time::Duration};
-use switchboard_coordination_ports::keep_warm_tools::{HarnessKind, KeepWarmScopeWire};
+use switchboard_coordination_ports::keep_warm_tools::{
+    HarnessKind, KeepWarmModelWire, KeepWarmScopeWire,
+};
 use switchboard_message_system::keep_warm_tool_port::KeepWarmChangeNotice;
 
 /// Host adapter wrapping `ProviderCacheWarmRuntime` for one provider endpoint.
@@ -38,11 +41,17 @@ pub(crate) struct ProviderCacheWarm {
     runtime: Arc<ProviderCacheWarmRuntime>,
 }
 
+/// The wire name of a model the owner confirmed; a model the wire cannot
+/// name (blank, too long, inner whitespace) is sent as unknown.
+pub(crate) fn wire_model(confirmed: &SettingValueId) -> Option<KeepWarmModelWire> {
+    KeepWarmModelWire::normalize(&confirmed.0).ok()
+}
+
 fn harness_for_provider(provider: ProviderKind) -> Option<WarmHarness> {
     match provider {
         ProviderKind::ClaudeCode => Some(WarmHarness::Claude),
         ProviderKind::Cursor => Some(WarmHarness::Cursor),
-        ProviderKind::Antigravity => None,
+        ProviderKind::Antigravity => Some(WarmHarness::Antigravity),
     }
 }
 
@@ -51,7 +60,7 @@ fn warm_harness_from_wire(harness: &HarnessKind) -> Option<WarmHarness> {
         HarnessKind::Claude => Some(WarmHarness::Claude),
         HarnessKind::Codex => Some(WarmHarness::Codex),
         HarnessKind::Cursor => Some(WarmHarness::Cursor),
-        HarnessKind::Antigravity => None,
+        HarnessKind::Antigravity => Some(WarmHarness::Antigravity),
     }
 }
 
@@ -80,45 +89,54 @@ fn policy_cadence_from_setting(setting: CacheWarmSetting) -> Option<PolicyWarmCa
     })
 }
 
+/// The cadence a managed session warms at until Central first answers: its
+/// local setting, else Central's compiled default for the harness.
+fn managed_fallback(
+    harness: WarmHarness,
+    setting: Option<CacheWarmSetting>,
+) -> Option<PolicyWarmCadence> {
+    match (setting, harness) {
+        (Some(setting), _) => policy_cadence_from_setting(setting),
+        (None, WarmHarness::Claude) => Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        (None, WarmHarness::Antigravity) => Some(ANTIGRAVITY_DEFAULT_POLICY_CADENCE),
+        (None, WarmHarness::Cursor | WarmHarness::Codex) => None,
+    }
+}
+
 impl ProviderCacheWarm {
-    /// Standalone adapter for a Claude endpoint whose local setting is on.
+    /// Standalone adapter for a Claude, Cursor or Antigravity endpoint whose
+    /// local setting is on.
     pub(crate) fn for_provider(
         provider: ProviderKind,
         setting: Option<CacheWarmSetting>,
         endpoint: EndpointRef,
         clock: Arc<dyn RuntimeClock>,
         submitter: Arc<dyn WarmPromptSubmitter>,
+        models: Arc<SessionModelLedger>,
     ) -> Option<Arc<Self>> {
         let cadence = setting.and_then(standalone_cadence_from_setting)?;
-        if provider != ProviderKind::ClaudeCode {
-            return None;
-        }
+        let harness = harness_for_provider(provider)?;
         Some(Arc::new(Self {
             runtime: ProviderCacheWarmRuntime::for_standalone(
-                WarmHarness::Claude,
-                cadence,
-                endpoint,
-                clock,
-                submitter,
+                harness, cadence, endpoint, clock, submitter, models,
             ),
         }))
     }
 
-    /// Central-managed adapter for any provider with a keep-warm harness (`ClaudeCode` or `Cursor`).
+    /// Central-managed adapter for any provider with a keep-warm harness. With no
+    /// local setting, the offline fallback is Central's compiled default: Claude
+    /// 55m / 4h, Antigravity 25m / 4h, Cursor off.
     pub(crate) fn for_managed_provider(
         provider: ProviderKind,
         fallback_setting: Option<CacheWarmSetting>,
         endpoint: EndpointRef,
         clock: Arc<dyn RuntimeClock>,
         submitter: Arc<dyn WarmPromptSubmitter>,
+        models: Arc<SessionModelLedger>,
     ) -> Option<Arc<Self>> {
         let harness = harness_for_provider(provider)?;
         let standalone_cadence = fallback_setting.and_then(standalone_cadence_from_setting);
-        let managed_fallback = match fallback_setting {
-            Some(setting) => policy_cadence_from_setting(setting),
-            None if harness == WarmHarness::Claude => Some(CLAUDE_DEFAULT_POLICY_CADENCE),
-            None => None,
-        };
+        let managed_fallback = managed_fallback(harness, fallback_setting);
         Some(Arc::new(Self {
             runtime: ProviderCacheWarmRuntime::for_managed(
                 harness,
@@ -127,8 +145,15 @@ impl ProviderCacheWarm {
                 endpoint,
                 clock,
                 submitter,
+                models,
             ),
         }))
+    }
+
+    /// The session-model ledger shared by every endpoint's runtime, for a
+    /// session's self-toggle to name its confirmed model.
+    pub(crate) fn model_ledger(&self) -> Arc<SessionModelLedger> {
+        self.runtime.session_models()
     }
 
     /// Installs the Central policy resolver once `MessageSystem` starts.
@@ -167,6 +192,7 @@ pub(crate) fn compose_provider_cache_warms(
         return Vec::new();
     };
     let mut warms = Vec::new();
+    let models = Arc::new(SessionModelLedger::default());
     for (provider, endpoint, setting) in endpoints {
         let submitter = Arc::new(SupervisorWarmPromptSubmitter::new(
             Arc::clone(supervisor),
@@ -179,6 +205,7 @@ pub(crate) fn compose_provider_cache_warms(
                 endpoint.clone(),
                 clock.clone(),
                 submitter,
+                Arc::clone(&models),
             )
         } else {
             ProviderCacheWarm::for_provider(
@@ -187,6 +214,7 @@ pub(crate) fn compose_provider_cache_warms(
                 endpoint.clone(),
                 clock.clone(),
                 submitter,
+                Arc::clone(&models),
             )
         };
         if let Some(warm) = warm
@@ -208,6 +236,7 @@ impl crate::session_owner_door::SessionOwnerSnapshotObserver for ProviderCacheWa
         use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 
         let SessionLifecycle::Live { generation } = current.lifecycle else {
+            self.runtime.forget_session_model(session);
             if let SessionLifecycle::Live { generation } = previous.lifecycle {
                 self.runtime.observe_live_event(
                     session,
@@ -226,6 +255,11 @@ impl crate::session_owner_door::SessionOwnerSnapshotObserver for ProviderCacheWa
             owner: current.owner,
             generation,
         };
+        // Before any turn event, so the lookup a turn end starts names the model.
+        if previous.settings != current.settings || previous.lifecycle != current.lifecycle {
+            self.runtime
+                .observe_session_settings(session, run, &current.settings);
+        }
         if previous.last_live_turn != current.last_live_turn
             && let Some(last) = &current.last_live_turn
         {

@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT workspace_id, role, state, membership_generation, added_via, removed_at, removed_by_person_id\nFROM workspace_members INDEXED BY workspace_members_by_person\nWHERE person_id = ?1\nORDER BY workspace_id\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "workspace_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "role",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "membership_generation",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "membership_generation"
+          }
+        }
+      },
+      {
+        "name": "added_via",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "added_via"
+          }
+        }
+      },
+      {
+        "name": "removed_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "removed_at"
+          }
+        }
+      },
+      {
+        "name": "removed_by_person_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "removed_by_person_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "07c5f24d6490074e830f1f50525ad944ab7d9711d6b2bc4e70fb74fa7becb00c"
+}

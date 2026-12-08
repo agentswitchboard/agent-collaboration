@@ -160,9 +160,21 @@ export type RegisterSessionRefusal =
  *  A delegate's workspace differs from its parent's and the two
  *  workspaces do not work together.
  */
-{ kind: "workspaceCollaborationRequired" } | { kind: "creatorNotAllowed" } | { kind: "parentNotValid" };
+{ kind: "workspaceCollaborationRequired" } | { kind: "creatorNotAllowed" } | { kind: "parentNotValid" } |
+/**
+ *  The admission approval is missing, not approved, already used,
+ *  expired, or for another machine, enrollment, chat, workspace or
+ *  harness. Nothing was registered.
+ */
+{ kind: "admissionApprovalNotUsable" };
 
 export type RouterEndCause = { kind: "endedForGood" } | { kind: "givenUp" };
+
+/**
+ *  One session admission or full-access durable action approval: its
+ *  approval id (`initiative/D119`).
+ */
+export type SessionApprovalId = string;
 
 /**
  *  A single-use 32-byte central grant authorizing one remote session creation
@@ -170,7 +182,15 @@ export type RouterEndCause = { kind: "endedForGood" } | { kind: "givenUp" };
  */
 export type SessionCreateGrant = string;
 
-export type SessionCreator = { kind: "session"; sessionId: CentralSessionId; presented: PresentedSessionSecret } | { kind: "routerOperator" } | { kind: "centralGrant"; grant: SessionCreateGrant };
+export type SessionCreator = { kind: "session"; sessionId: CentralSessionId; presented: PresentedSessionSecret } | { kind: "routerOperator" } | { kind: "centralGrant"; grant: SessionCreateGrant } |
+/**
+ *  A directly opened interactive chat its Mac's owner approved
+ *  (`session_admission`, D119). An initial registration uses the
+ *  approval once, in the registration's own transaction; a
+ *  crash-recovery registration (D95) of the session it created may
+ *  name it again to rotate a never-confirmed secret.
+ */
+{ kind: "sessionAdmissionApproval"; approvalId: SessionApprovalId };
 
 /**
  *  One agent conversation, as its provider (Claude Code, Codex) minted it:

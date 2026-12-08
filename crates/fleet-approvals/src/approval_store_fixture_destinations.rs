@@ -62,8 +62,13 @@ where
             organization: organization.clone(),
             person: person_id.clone(),
         };
+        // The fixture person stands in for an approver in every workspace.
+        let scope = crate::approval_workspace_scope::ApprovalWorkspaceScope::every_workspace(
+            self.transaction,
+        )
+        .await?;
         let applied = self
-            .read_person_approval(organization, person_id, request_id)
+            .read_person_approval(organization, person_id, request_id, &scope)
             .await?;
         Ok(self.stage_reply(address, applied))
     }

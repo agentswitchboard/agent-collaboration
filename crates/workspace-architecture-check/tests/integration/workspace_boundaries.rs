@@ -59,6 +59,8 @@ pub(super) const APPROVALS_LAYER: (&str, &[&str]) = (
         "fleet-runtime-ports",
         LENT_TRANSACTION,
         "workspace-ids",
+        // Person approval visibility resolves workspace roles through D123's one resolver.
+        "workspace-model",
     ],
 );
 pub(super) const LENT_TRANSACTION: &str = "fleet-lent-transaction";
@@ -210,6 +212,8 @@ const PURE_CRATES: [(&str, &[&str]); 11] = [
     (
         "switchboard-coordination-ports",
         &[
+            // The parent-session approval tools return Central's approval replies unchanged.
+            "approval-request-protocol",
             "central-link-protocol",
             "central-tool-port",
             "workspace-ids",

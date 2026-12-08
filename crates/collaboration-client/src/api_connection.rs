@@ -59,6 +59,11 @@ impl ApiConnection {
         }
     }
 
+    /// The clock this connection's deadlines and minted ids read.
+    pub(crate) fn clock(&self) -> &dyn router_clock::RuntimeClock {
+        self.config.clock.as_ref()
+    }
+
     /// Presents `token` as `Authorization: Bearer` on every later call.
     pub(crate) fn set_bearer_token(&mut self, token: Zeroizing<String>) {
         self.config = Arc::new(ApiConnectionConfig {
@@ -257,6 +262,12 @@ pub(crate) fn rejection_from_tool_failure(mut failure: Value) -> ClientError {
     }
 }
 
+/// The HTTP layer refused the request before any tool ran.
+pub(crate) const REQUEST_REFUSED: &str = "API refused the request";
+/// The Hop 1 bearer gate refused the token before any tool ran.
+pub(crate) const BEARER_REFUSED: &str =
+    "API refused the session bearer token; re-run `codex-router session admit`";
+
 /// The code under which the Router publishes typed operation failures.
 pub(crate) const OPERATION_FAILED: i64 = -32050;
 
@@ -276,12 +287,29 @@ fn transport_failure(
         StreamableHttpError::Client(source) => {
             ClientError::Transport(std::io::Error::other(source.to_string()))
         }
-        StreamableHttpError::UnexpectedServerResponse(_) => {
-            ClientError::Protocol("API refused the request")
+        // rmcp reports a non-2xx answer and an unreadable 2xx body through the same variant.
+        // Only a 4xx other than 408 proves the request was refused before any tool ran.
+        StreamableHttpError::UnexpectedServerResponse(detail)
+            if refused_before_any_tool(detail) =>
+        {
+            ClientError::Protocol(REQUEST_REFUSED)
         }
-        StreamableHttpError::AuthRequired(_) => ClientError::Protocol(
-            "API refused the session bearer token; re-run `codex-router session admit`",
-        ),
+        StreamableHttpError::UnexpectedServerResponse(_) => ClientError::Protocol(REPLY_UNREADABLE),
+        StreamableHttpError::AuthRequired(_) => ClientError::Protocol(BEARER_REFUSED),
         _ => ClientError::Protocol("API transport failed"),
     }
+}
+
+/// The request reached the API, which answered something this client could not read: a
+/// server error, a timeout status, or a malformed success. A write may have taken effect.
+pub(crate) const REPLY_UNREADABLE: &str = "API reply could not be read";
+
+/// Whether rmcp's `HTTP {status}: {body}` detail names a client-error status that the API
+/// answers before any tool runs: any 4xx except 408 Request Timeout.
+fn refused_before_any_tool(detail: &str) -> bool {
+    detail
+        .strip_prefix("HTTP ")
+        .and_then(|rest| rest.get(..3))
+        .and_then(|code| code.parse::<u16>().ok())
+        .is_some_and(|status| (400..=499).contains(&status) && status != 408)
 }

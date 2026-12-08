@@ -3,8 +3,8 @@
 //! Host-supplied delivery ports for a message system.
 
 use crate::{
-    approval_link::ApprovalLinkBridge, remote_create_port::RemoteCreateExecutionPort,
-    schedule_run_port::ScheduleRunExecutionPort,
+    approval_link::ApprovalLinkBridge, approval_notice_driver::ApprovalNoticeDeliveryPort,
+    remote_create_port::RemoteCreateExecutionPort, schedule_run_port::ScheduleRunExecutionPort,
 };
 use std::sync::Arc;
 use switchboard_machine_enrollment::MachineId;
@@ -25,6 +25,7 @@ pub struct MessageSystemEvents {
     pub(crate) schedule_executor: Option<Arc<dyn ScheduleRunExecutionPort>>,
     pub(crate) approval_link: Option<ApprovalLinkBridge>,
     pub(crate) remote_create_executor: Option<Arc<dyn RemoteCreateExecutionPort>>,
+    pub(crate) approval_notice_delivery: Option<Arc<dyn ApprovalNoticeDeliveryPort>>,
     #[cfg(all(feature = "test-support", debug_assertions))]
     pub(crate) status_publication_hold: Option<crate::status::StatusPublicationHold>,
 }
@@ -40,6 +41,7 @@ impl MessageSystemEvents {
             schedule_executor: None,
             approval_link: None,
             remote_create_executor: None,
+            approval_notice_delivery: None,
             #[cfg(all(feature = "test-support", debug_assertions))]
             status_publication_hold: None,
         }
@@ -100,6 +102,17 @@ impl MessageSystemEvents {
         executor: Arc<dyn RemoteCreateExecutionPort>,
     ) -> Self {
         self.remote_create_executor = Some(executor);
+        self
+    }
+
+    /// Serve Central's `ApprovalNotice` calls on each generation's link: the Mac announces the
+    /// kind and hands each fenced notice to `port` (`approvals/R51`).
+    #[must_use]
+    pub fn with_approval_notice_delivery(
+        mut self,
+        port: Arc<dyn ApprovalNoticeDeliveryPort>,
+    ) -> Self {
+        self.approval_notice_delivery = Some(port);
         self
     }
 }

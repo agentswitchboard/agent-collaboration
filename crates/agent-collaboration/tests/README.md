@@ -17,14 +17,17 @@ cargo nextest run --locked --profile ci -p agent-collaboration --features quota-
   on the destination's service before any call. The successful compiled run
   through two Macs and Central is the Host's ignored
   `joined_remote_create_stack::interactive_admission_cli_case`.
-- `e2e/main.rs` gathers the eight real local Host/central/CLI/MCP journey roots:
-  board records, central, takeover, installation directory, messaging rules,
-  local mail, reconciliation and retirement. CI prepares the CLI and
-  `board-debug-runtime` artifacts, then sets `CODEX_ROUTER_E2E_HOST_BINARY` and
-  `CODEX_ROUTER_E2E_PARENT` before running this target serially. These cases
-  remain excluded from the main workspace test job.
-- The central journey root retains BC01–BC04 and BC06. BC05 and its legacy-import
-  fixture helpers were removed with the board-import command.
+  `whoami_dm_address` serves the real message application and checks that
+  `whoami` prints the enrolled `machineId`, the `serviceId` and the `dmAddress`
+  a `message send` then accepts, reports a typed reason (enrollment state,
+  unknown session, outdated Router) with exit 0 when the address is
+  unavailable, and that a `--to` naming this Router's serviceId or a
+  non-address is refused before the outbox.
+- `e2e/main.rs` registers `owned_host` for local debug Host setup and
+  `owned_host_startup_proofs` for startup, listener validation and shutdown.
+  CI prepares the CLI and `board-debug-runtime` artifacts, then sets
+  `CODEX_ROUTER_E2E_HOST_BINARY` and `CODEX_ROUTER_E2E_PARENT` before running this
+  target serially. These cases remain excluded from the main workspace test job.
 - Other directories hold case expansions and reusable fixtures. An aggregate
   declares each shared helper implementation once. Colocated `*_test.rs`
   files retain helper unit cases; test-only namespace modules preserve every

@@ -19,10 +19,10 @@ use central_person_link_client::{
 };
 use collaboration_central_conformance::{
     approval_link_scenarios::{
-        ROUTER_RUN, announce_mac_calls, held_start, raise, receive_frame, register_run,
-        require_receipt,
+        ROUTER_RUN, announce_mac_calls, raise, receive_frame, register_run, require_receipt,
     },
     approval_provider_scenarios::{ProviderAsk, create_bound, provider_raise},
+    session_link_scenarios::session_workspace_member_batch,
     signin_fixtures::{
         ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, SESSION, fresh_request_id,
         person_link::{LinkRoute, client_link_bearer},
@@ -81,6 +81,13 @@ impl Fixture {
                 .await
                 .unwrap();
         }
+        // The Owner approves only in a workspace they joined (`initiative/D123`).
+        runtime
+            .runtime()
+            .statement_host()
+            .run_batch(session_workspace_member_batch(OWNER))
+            .await
+            .unwrap();
         let signin = ApprovalSignIn::start(clock, central.origin(), PERSON, move |now, _| {
             let mut person = Person::owner(ORGANIZATION, now).unwrap();
             person.second_factor_at = None;
@@ -131,8 +138,17 @@ impl Fixture {
             ]);
         let approval = serde_json::from_value(approval).unwrap();
         let question = provider_raise(&target, &session, 3, ProviderAsk::Question).unwrap();
-        let held = held_start(&target.router_run, 4).unwrap();
-        for request in [&approval, &question, &held] {
+        let mut second = serde_json::to_value(
+            provider_raise(&target, &session, 4, ProviderAsk::Approval).unwrap(),
+        )
+        .unwrap();
+        second
+            .pointer_mut("/offer/options")
+            .and_then(Value::as_array_mut)
+            .unwrap()
+            .push(json!({"id":2, "label":"Decline", "effect":"decline", "lasts":{"kind":"thisRequest"}}));
+        let second = serde_json::from_value(second).unwrap();
+        for request in [&approval, &question, &second] {
             require_receipt(
                 raise(&mut holder, &target.organization_id, request.clone())
                     .await
@@ -143,7 +159,7 @@ impl Fixture {
         Offers {
             approval: approval.request_id().clone(),
             question: question.request_id().clone(),
-            held: held.request_id().clone(),
+            second: second.request_id().clone(),
         }
     }
 
@@ -160,10 +176,11 @@ impl Fixture {
     }
 }
 
+/// The seeded provider asks: a five-option approval, a question and a two-option approval.
 struct Offers {
     approval: ApprovalRequestId,
     question: ApprovalRequestId,
-    held: ApprovalRequestId,
+    second: ApprovalRequestId,
 }
 
 #[derive(Debug)]
@@ -217,7 +234,7 @@ async fn capture(fixture: &Fixture, client: &mut PersonLinkClient, action: &[&st
 }
 
 #[tokio::test]
-async fn commands_list_and_read_options_questions_and_held_calls_on_real_central() {
+async fn commands_list_and_read_options_and_questions_on_real_central() {
     let fixture = Fixture::start().await;
     let offers = fixture.seed().await;
     let mut client = fixture.signin.client();
@@ -233,9 +250,9 @@ async fn commands_list_and_read_options_questions_and_held_calls_on_real_central
             .map(|item| item.request_id)
             .collect::<Vec<_>>(),
         [
+            offers.second.clone(),
             offers.question.clone(),
             offers.approval.clone(),
-            offers.held.clone()
         ]
     );
 
@@ -265,8 +282,12 @@ async fn commands_list_and_read_options_questions_and_held_calls_on_real_central
     );
     let question = capture(&fixture, &mut client, &["read", offers.question.as_str()]).await;
     assert!(question.text().contains("Field 1\n"));
-    let held = capture(&fixture, &mut client, &["read", offers.held.as_str()]).await;
-    assert!(held.text().contains("Start Claude in /fixture"));
+    let second = capture(&fixture, &mut client, &["read", offers.second.as_str()]).await;
+    assert!(
+        second
+            .text()
+            .contains("Option 2  Decline  (effect decline, this request, kept nowhere)\n")
+    );
 
     let decided = capture(
         &fixture,
@@ -310,24 +331,24 @@ async fn decide_preserves_wire_replies_and_distinguishes_exit_classes_on_real_ce
             "invalid",
         ),
         (
-            offers.held.as_str(),
-            &["--allow"][..],
+            offers.second.as_str(),
+            &["--option", "1"][..],
             operation.clone(),
             0,
             "Decision saved.",
             "savedDecision",
         ),
         (
-            offers.held.as_str(),
-            &["--decline"][..],
+            offers.second.as_str(),
+            &["--option", "2"][..],
             operation.clone(),
             7,
             "already bound",
             "operationConflict",
         ),
         (
-            offers.held.as_str(),
-            &["--allow"][..],
+            offers.second.as_str(),
+            &["--option", "1"][..],
             fixture.operation(),
             3,
             "Already decided by person",
@@ -335,7 +356,7 @@ async fn decide_preserves_wire_replies_and_distinguishes_exit_classes_on_real_ce
         ),
         (
             missing,
-            &["--allow"][..],
+            &["--option", "1"][..],
             fixture.operation(),
             6,
             "Request is not visible.",
@@ -439,7 +460,7 @@ async fn generated_operation_is_flushed_before_a_lost_reply_and_recovers_over_th
     let mut stderr = ObservedStderr::default();
     let observe = stderr.clone();
     let run_decide = run(
-        command(&["decide", offers.held.as_str(), "--allow", "--json"]).unwrap(),
+        command(&["decide", offers.second.as_str(), "--option", "1", "--json"]).unwrap(),
         Path::new(TARGET),
         &mut client,
         fixture.central.clock.as_ref(),
@@ -480,7 +501,7 @@ async fn generated_operation_is_flushed_before_a_lost_reply_and_recovers_over_th
         json!({
             "kind":"unknown", "operationId":operation,
             "cause": PersonLinkError::Socket.to_string(),
-            "retryCommand": format!("codex-router central approvals decide --target='fixture'\\''s target.json' {} --allow --operation {operation} --json", offers.held),
+            "retryCommand": format!("codex-router central approvals decide --target='fixture'\\''s target.json' {} --option 1 --operation {operation} --json", offers.second),
         })
     );
     assert_eq!(
@@ -500,8 +521,9 @@ async fn generated_operation_is_flushed_before_a_lost_reply_and_recovers_over_th
         &mut client,
         &[
             "decide",
-            offers.held.as_str(),
-            "--allow",
+            offers.second.as_str(),
+            "--option",
+            "1",
             "--operation",
             operation.as_str(),
             "--json",

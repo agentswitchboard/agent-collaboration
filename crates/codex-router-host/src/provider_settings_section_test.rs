@@ -82,7 +82,7 @@ fn a_relative_work_root_is_refused_naming_it() {
 }
 
 #[test]
-fn existing_file_without_cache_warm_loads_with_claude_on_at_55_and_8() {
+fn existing_file_without_cache_warm_loads_with_claude_on_at_55_and_4() {
     let providers = load_providers(CLAUDE_WITHOUT_CACHE_WARM, CURSOR_WITHOUT_CACHE_WARM)
         .expect("a file written before the setting existed stays valid");
 
@@ -91,10 +91,30 @@ fn existing_file_without_cache_warm_loads_with_claude_on_at_55_and_8() {
         CacheWarmSetting {
             enabled: true,
             every_minutes: 55,
-            for_hours: 8,
+            for_hours: 4,
         }
     );
     assert_eq!(providers.cursor().cache_warm, None);
+}
+
+#[test]
+fn an_antigravity_entry_without_cache_warm_runs_at_25_and_4() {
+    let providers = load_providers_with_antigravity(
+        r#"{"enabled":true,"executable":null,"arguments":["acp"]}"#,
+    )
+    .expect("antigravity entry");
+
+    assert_eq!(
+        providers
+            .antigravity()
+            .expect("opted in")
+            .effective_antigravity_cache_warm(),
+        CacheWarmSetting {
+            enabled: true,
+            every_minutes: 25,
+            for_hours: 4,
+        }
+    );
 }
 
 #[test]
@@ -114,15 +134,32 @@ fn explicit_cache_warm_on_the_claude_entry_is_read() {
 }
 
 #[test]
-fn cache_warm_on_the_cursor_entry_is_refused_naming_the_field() {
-    let cursor = r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":55,"forHours":8}}"#;
+fn cache_warm_on_the_cursor_entry_is_accepted_as_written() {
+    let cursor = r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":20,"forHours":2}}"#;
+
+    let providers =
+        load_providers(CLAUDE_WITHOUT_CACHE_WARM, cursor).expect("Cursor may keep a cache warm");
+
+    assert_eq!(
+        providers.cursor().cache_warm,
+        Some(CacheWarmSetting {
+            enabled: true,
+            every_minutes: 20,
+            for_hours: 2,
+        })
+    );
+}
+
+#[test]
+fn a_zero_cadence_on_the_cursor_entry_is_refused_naming_the_entry() {
+    let cursor = r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":0,"forHours":2}}"#;
 
     let error = load_providers(CLAUDE_WITHOUT_CACHE_WARM, cursor)
-        .expect_err("Cursor has no cache to keep warm")
+        .expect_err("zero minutes would send continuously")
         .to_string();
 
-    assert!(error.contains("cacheWarm"), "{error}");
     assert!(error.contains("cursor"), "{error}");
+    assert!(error.contains("everyMinutes"), "{error}");
 }
 
 #[test]
@@ -198,13 +235,117 @@ fn an_antigravity_entry_is_read_as_written() {
 }
 
 #[test]
-fn cache_warm_on_the_antigravity_entry_is_refused_naming_the_field() {
-    let error = load_providers_with_antigravity(
-        r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":55,"forHours":8}}"#,
+fn cache_warm_on_the_antigravity_entry_is_accepted_as_written() {
+    let providers = load_providers_with_antigravity(
+        r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":25,"forHours":4}}"#,
     )
-    .expect_err("Antigravity has no cache to keep warm")
+    .expect("Antigravity may keep a cache warm");
+
+    assert_eq!(
+        providers.antigravity().and_then(|entry| entry.cache_warm),
+        Some(CacheWarmSetting {
+            enabled: true,
+            every_minutes: 25,
+            for_hours: 4,
+        })
+    );
+}
+
+#[test]
+fn a_zero_window_on_the_antigravity_entry_is_refused_naming_the_entry() {
+    let error = load_providers_with_antigravity(
+        r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":25,"forHours":0}}"#,
+    )
+    .expect_err("zero hours would never warm")
     .to_string();
 
-    assert!(error.contains("cacheWarm"), "{error}");
     assert!(error.contains("antigravity"), "{error}");
+    assert!(error.contains("forHours"), "{error}");
+}
+
+/// Loads a providers section whose top level also carries `extra`, a JSON
+/// fragment such as `"extraWorkRoots":[...]`.
+fn load_providers_with_section_fields(
+    extra: &str,
+) -> Result<ProviderConfigurationEntries, crate::RouterSettingsError> {
+    let root = router_root_with_section_fields(extra);
+    load_or_create_provider_settings(root.path())
+}
+
+fn router_root_with_section_fields(extra: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("router root");
+    std::fs::write(
+        router_settings_path(root.path()),
+        format!(
+            r#"{{"providers": {{"version":1,"providers":{{"claude":{CLAUDE_WITHOUT_CACHE_WARM},"cursor":{CURSOR_WITHOUT_CACHE_WARM}}},{extra}}}}}"#
+        ),
+    )
+    .expect("settings fixture");
+    root
+}
+
+fn expanded_roots(providers: &ProviderConfigurationEntries) -> Vec<String> {
+    providers
+        .work_roots(Path::new("/Users/owner"), Path::new("/var/folders/t"))
+        .iter()
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Oracle: design 2.4, `extraWorkRoots` appends to the default list without
+/// replacing it, expands `~/`, `$TMPDIR/` and absolute entries, and drops an
+/// entry the list already holds.
+#[test]
+fn extra_work_roots_append_to_the_defaults_once_each() {
+    // Arrange
+    let providers = load_providers_with_section_fields(
+        r#""extraWorkRoots":["~/work/extra","$TMPDIR/agent-cache","/opt/shared","~/code/projects","/opt/shared"]"#,
+    )
+    .expect("extra roots are valid");
+
+    // Act
+    let roots = expanded_roots(&providers);
+
+    // Assert
+    let defaults = expanded_roots(&ProviderConfigurationEntries::default());
+    assert_eq!(roots[..defaults.len()], defaults[..]);
+    assert_eq!(
+        roots[defaults.len()..],
+        [
+            "/Users/owner/work/extra",
+            "/var/folders/t/agent-cache",
+            "/opt/shared"
+        ]
+    );
+}
+
+/// Oracle: design 2.4, `extraWorkRoots` follows an explicit `workRoots`
+/// list too, and an entry in both appears once, where `workRoots` put it.
+#[test]
+fn extra_work_roots_follow_an_explicit_work_roots_list() {
+    // Arrange
+    let providers = load_providers_with_section_fields(
+        r#""workRoots":["/srv/a","$TMPDIR"],"extraWorkRoots":["/srv/b","/srv/a"]"#,
+    )
+    .expect("both lists are valid");
+
+    // Act
+    let roots = expanded_roots(&providers);
+
+    // Assert
+    assert_eq!(roots, ["/srv/a", "/var/folders/t", "/srv/b"]);
+}
+
+/// Oracle: design 2.4, a relative `extraWorkRoots` entry is refused with an
+/// error naming the field and the entry.
+#[test]
+fn a_relative_extra_work_root_is_refused_naming_the_field() {
+    // Act
+    let error = load_providers_with_section_fields(r#""extraWorkRoots":["/srv/ok","scratch/x"]"#)
+        .expect_err("a relative extra root is refused")
+        .to_string();
+
+    // Assert
+    assert!(error.contains("\"extraWorkRoots\""), "{error}");
+    assert!(error.contains("scratch/x"), "{error}");
 }

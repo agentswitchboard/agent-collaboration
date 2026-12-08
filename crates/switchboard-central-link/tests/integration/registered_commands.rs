@@ -4,7 +4,8 @@ use central_link_client::{
     ImmediateRequestCommand, LinkLaneDisposition, LinkLaneEvent, ReadyLinkLane, UntouchedCommand,
 };
 use central_link_protocol::{
-    DataFrame, FrameDirection, LinkFrame, ReplyPayload, approval_rpc::RegisterRunReply, decode_text,
+    DataFrame, FrameDirection, HandledMacCalls, LinkFrame, ReplyPayload,
+    approval_rpc::RegisterRunReply, decode_text,
 };
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -82,6 +83,7 @@ async fn exact_admitted_connection_refuses_work_until_registered() {
         RegisterRunReply::Registered {},
     )
     .await;
+    super::expect_capabilities(&mut socket, HandledMacCalls::default()).await;
     registered.wait_for(Option::is_some).await.unwrap();
     let mut result = lane.submit_immediate_request(command.clone());
     let outbound = tokio::select! {

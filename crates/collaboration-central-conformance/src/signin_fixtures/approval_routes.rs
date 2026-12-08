@@ -11,12 +11,14 @@ pub use super::{approval_harness::PersonApprovalHarness, approval_rows::AnswerCl
 mod base_decision_replay;
 mod expanded_coverage;
 mod holder_delivery;
+mod membership_cases;
 mod request;
 mod retained_cases;
 mod retention_page;
 mod socket_cases;
 use super::approval_socket::SocketApprovalReply;
 pub use expanded_coverage::ExpandedCase;
+pub use membership_cases::MembershipCase;
 use request::{decide, list, read};
 pub use retained_cases::RetainedCase;
 
@@ -43,6 +45,7 @@ pub enum Case {
     Replay(ReplayCase),
     Expanded(ExpandedCase),
     Retained(RetainedCase),
+    Membership(MembershipCase),
     Admission(AdmissionCase),
     SocketRoundTrip,
     SocketAuthority,
@@ -387,6 +390,7 @@ pub async fn check(host: &impl PersonApprovalHarness, case: Case) -> Conformance
         Case::Admission(case) => socket_cases::admission(host, owner, case).await?,
         Case::Expanded(case) => expanded_coverage::check_expanded(host, owner, case).await?,
         Case::Retained(case) => retained_cases::run_retained_case(host, &owner, case).await?,
+        Case::Membership(case) => membership_cases::check_membership(host, owner, case).await?,
         Case::SocketRoundTrip => socket_cases::one_connection(host).await?,
         Case::SocketAuthority => socket_cases::scoped_authority(host).await?,
         Case::SocketRetainedAnswer => socket_cases::shared_retained_answer(host).await?,

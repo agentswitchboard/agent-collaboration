@@ -26,12 +26,11 @@ pub(super) fn authenticated_caller(
 /// Owner-socket-only keep-warm management tools. On `LoopbackTcp`, these are
 /// refused unconditionally with `ownerSocketRequired` before caller admission;
 /// on the `0600` owner Unix socket, the local owner CLI invokes them without an
-/// agent's Hop 1 bearer token.
+/// agent's Hop 1 bearer token. `keep_warm_toggle` is not one of them: a live
+/// session turns its own keep-warm on or off under ordinary caller binding.
 fn is_owner_socket_keep_warm_tool(tool_name: &str) -> bool {
-    matches!(
-        tool_name,
-        "keep_warm_set" | "keep_warm_clear" | "keep_warm_list" | "keep_warm_effective"
-    )
+    switchboard_coordination_ports::keep_warm_tools::KEEP_WARM_OWNER_SOCKET_TOOLS
+        .contains(&tool_name)
 }
 
 /// Enforces caller binding on coordination and workspace tools:
@@ -90,6 +89,26 @@ pub(super) fn enforce_bound_caller_session_id(
             Ok(None)
         }
         Some(_) => Err(Box::new(caller_mismatch_error())),
+    }
+}
+
+/// The parent-session approval tools act with the caller session's sealed Central secret, so
+/// they fail closed on every listener (the owner socket included) unless the HTTP middleware
+/// verified a Hop 1 bearer for a session. This runs before caller admission, before the local
+/// proof lookup and before any Central call.
+pub(super) fn require_verified_session_caller(
+    caller: &McpAuthenticatedCaller,
+) -> Result<(), Box<CallToolResult>> {
+    match caller {
+        McpAuthenticatedCaller::Session(_) => Ok(()),
+        McpAuthenticatedCaller::Unproven => {
+            Err(Box::new(structured_tool_error(serde_json::json!({
+                "kind": "authenticationRequired",
+                "stage": "authentication",
+                "effect": "none",
+                "message": "approval tools require the calling session's own Hop 1 bearer token",
+            }))))
+        }
     }
 }
 

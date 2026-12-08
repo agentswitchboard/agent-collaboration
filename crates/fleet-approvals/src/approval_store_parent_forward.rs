@@ -143,9 +143,6 @@ where
                     Ending::Cancelled { .. } | Ending::TimedOut {} => {
                         PassOnApprovalReply::TooLate {}
                     }
-                    Ending::UnprovenCallDecided { .. } => {
-                        return Err(corrupt("approval_requests.pass_on_ending").into());
-                    }
                 })
             }
             ApprovalState::Unraised | ApprovalState::StoppedBeforeRaise { .. } => {

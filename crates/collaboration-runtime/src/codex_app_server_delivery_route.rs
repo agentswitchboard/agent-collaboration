@@ -22,7 +22,7 @@ use collaboration_contracts::RouteUnavailableReason;
 use collaboration_contracts::SessionDeliveryRoute;
 use collaboration_protocol::{
     ChannelDescription, DeliveryCorrelationId, DeliveryRejectionReason, MachineId, MessageDelivery,
-    NativeSendAcceptance, RouterLink, SessionReachability, SessionRef, UuidIdentity,
+    MessageText, NativeSendAcceptance, RouterLink, SessionReachability, SessionRef, UuidIdentity,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -57,6 +57,32 @@ impl CodexAppServerDeliveryRoute {
             backend,
             holder,
         }
+    }
+
+    /// Writes Host-composed text (an inbox notice or a wake line) into a Codex thread.
+    /// It keeps every native admission, held-thread and outcome rule of `deliver`, and
+    /// skips only the prepared-push link check because this text names no pushed message.
+    /// Nothing durable records the attempt: the inbox claim that asked for it does.
+    pub async fn deliver_host_text(
+        &self,
+        target: SessionRef,
+        text: MessageText,
+        mode: MessageDelivery,
+        correlation: DeliveryCorrelationId,
+        attempt: agent_automation::AttemptId,
+    ) -> Result<collaboration_contracts::NativeDeliveryResult, DeliveryContractError> {
+        self.deliver_native(
+            NativeRouteDeliveryRequest {
+                target,
+                body: NativeMessageBody::PreparedPush(text),
+                mode,
+                precondition: DeliveryPrecondition::Unpinned,
+                correlation,
+                attempt,
+            },
+            &collaboration_contracts::UnstoredAttemptEvidenceSink,
+        )
+        .await
     }
 
     async fn deliver_native(

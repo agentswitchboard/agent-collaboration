@@ -50,8 +50,14 @@ async fn declared_oversized_reply_is_invalid_before_collecting_the_body() {
             request.push(stream.read_u8().await.expect("HTTP request"));
         }
         assert!(request.starts_with(b"GET /.well-known/fleet-login HTTP/1.1\r\n"));
-        stream.write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 65537\r\nRetry-After: 60\r\nConnection: close\r\n\r\npartial")
-            .await.expect("raw response headers");
+        // A transient status never reaches the cap (`sign_in_client_test.rs`); a
+        // non-transient one does.
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 65537\r\nConnection: close\r\n\r\npartial",
+            )
+            .await
+            .expect("raw response headers");
         stream.shutdown().await.expect("close truncated response");
     });
     let answer = client.discover().await;

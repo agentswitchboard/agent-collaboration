@@ -1,8 +1,8 @@
 //! The list projection carries lifecycle information without the offer.
 
 use crate::{
-    ApprovalRequestId, CentralTime, DestinationEnding, ParkedCallEndingView, ParkedCallStateView,
-    RequestKind, RequestStateView, RequestView, StandingEnding,
+    ApprovalRequestId, CentralTime, DestinationEnding, RequestKind, RequestStateView, RequestView,
+    StandingEnding,
     approval_request_views::RequestViewFields,
     approval_wire_codec::{approval_wire_record, approval_wire_union},
 };
@@ -56,9 +56,6 @@ impl From<&RequestView> for RequestSummary {
                 RequestKind::ProviderQuestion,
                 summarize_provider_state(state),
             ),
-            RequestViewFields::UnprovenCall { state, .. } => {
-                (RequestKind::UnprovenCall, summarize_call_state(state))
-            }
         };
         Self {
             request_id: view.request_id().clone(),
@@ -82,20 +79,6 @@ fn summarize_provider_state<Answer, Cancellation>(
                 StandingEnding::Cancelled { .. } => ApprovalSummaryEnding::Cancelled,
                 StandingEnding::TimedOut {} => ApprovalSummaryEnding::TimedOut,
             },
-        },
-    };
-    ApprovalSummaryState::Ended { ending }
-}
-
-fn summarize_call_state(state: &ParkedCallStateView) -> ApprovalSummaryState {
-    let ending = match state {
-        ParkedCallStateView::Waiting {} => return ApprovalSummaryState::Waiting {},
-        ParkedCallStateView::Ended { ending, .. } => match ending {
-            ParkedCallEndingView::Decided { .. } | ParkedCallEndingView::Giver { .. } => {
-                ApprovalSummaryEnding::Decided
-            }
-            ParkedCallEndingView::Cancelled { .. } => ApprovalSummaryEnding::Cancelled,
-            ParkedCallEndingView::TimedOut {} => ApprovalSummaryEnding::TimedOut,
         },
     };
     ApprovalSummaryState::Ended { ending }

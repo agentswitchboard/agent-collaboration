@@ -145,6 +145,9 @@ mod call_lifecycle;
 #[path = "collaboration_api_router_tests/endpoint_routing.rs"]
 mod endpoint_routing;
 
+#[path = "collaboration_api_router_tests/keep_warm_toggle_tcp.rs"]
+mod keep_warm_toggle_tcp;
+
 #[tokio::test]
 async fn a_foreign_browser_origin_is_refused_before_dispatch() {
     // Arrange: the default listener, with no proxy authority configured.
@@ -391,6 +394,9 @@ async fn keep_warm_tools_require_owner_only_unix_socket_and_reject_tcp() {
             "{tool} on owner-only Unix socket must pass the owner-socket gate"
         );
     }
+
+    // A session's own toggle is not owner-socket-only; its successful TCP
+    // dispatch is proven in `keep_warm_toggle_tcp`.
 
     tcp.stop().await;
     unix.stop().await;

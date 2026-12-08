@@ -21,6 +21,8 @@ pub(super) enum MigrationCommand {
     SeedMain,
     SeedOldFixture,
     SeedBeforeAllowanceAudit,
+    /// 0001..=0027 with two workspaces and no membership (DEL-04 V6).
+    SeedBeforeWorkspaceMembers,
     SeedDueViews,
     UpgradeDueViews,
     SeedCurrent,
@@ -46,6 +48,9 @@ pub(super) async fn run(
         MigrationCommand::SeedBeforeAllowanceAudit
         | MigrationCommand::SeedDueViews
         | MigrationCommand::UpgradeDueViews => Some(7),
+        MigrationCommand::SeedBeforeWorkspaceMembers => {
+            Some(fleet_storage_schema::workspace_migrations::LAST_VERSION_BEFORE_MEMBERS)
+        }
         MigrationCommand::SeedCurrent => Some(i64::MAX),
         MigrationCommand::Inspect | MigrationCommand::Reset => None,
     };
@@ -74,17 +79,21 @@ pub(super) async fn run(
             command,
             MigrationCommand::UpgradeDueViews | MigrationCommand::SeedCurrent
         ) {
-            let seed_statements: &[&'static str] = match command {
-                MigrationCommand::SeedBeforeAllowanceAudit => &[LEGACY_AUDIT],
-                _ => &[STAMP, WAKE],
+            let seed_statements: &[(&'static str, u64)] = match command {
+                MigrationCommand::SeedBeforeAllowanceAudit => &[(LEGACY_AUDIT, 1)],
+                MigrationCommand::SeedBeforeWorkspaceMembers => &[(
+                    fleet_storage_schema::workspace_migrations::SEED_WORKSPACES_BEFORE_MEMBERS,
+                    2,
+                )],
+                _ => &[(STAMP, 1), (WAKE, 1)],
             };
             let batch = StatementBatch {
                 statements: seed_statements
                     .iter()
                     .copied()
-                    .map(|sql| GuardedStatement {
+                    .map(|(sql, rows)| GuardedStatement {
                         statement: Statement { sql, args: vec![] },
-                        expect: RowExpectation::Exactly(1),
+                        expect: RowExpectation::Exactly(rows),
                     })
                     .collect(),
                 alarm: AlarmUpdate::Unchanged,

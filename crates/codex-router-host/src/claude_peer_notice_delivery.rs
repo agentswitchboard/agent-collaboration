@@ -1,0 +1,232 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! Hands inbox notices and wakes to an open Claude Code terminal over its peer socket.
+
+use std::{future::Future, pin::Pin, sync::Arc};
+
+use claude_code_peer_messaging::{
+    ClaudeCodePeerSocket, ClaudeCodeSessionRegistry, PeerSessionLookup, PeerSessionRecord,
+    PeerSocketWriteOutcome,
+};
+use collaboration_protocol::{MachineLabel, SessionId};
+use router_clock::RuntimeClock;
+use switchboard_message_custody::{
+    handover::{NoticePreTakeRefusal, NoticeUncertainty, NoticeWriteOutcome},
+    handover_notice::{
+        ClaimedNotice, MachineId, ManagedNoticePort, ManagedNoticeRun, NoticeDeferred,
+        NoticeFuture, SessionRef as MailSessionRef,
+    },
+    wake_handover::{
+        MessageDelivery, MessageRefusal, WakeDeliveryRequest, WakeHandoverOutcome,
+        WakeHandoverUncertain,
+    },
+};
+
+use crate::{
+    claude_code_peer_delivery_route::PeerLookupFailure,
+    composite_wake_delivery::{WakeDeliveryTier, WakeTierFuture, WakeTierOutcome},
+    wake_notice::render_wake_notice,
+};
+
+pub(crate) type PeerWriteFuture<'call> =
+    Pin<Box<dyn Future<Output = PeerSocketWriteOutcome> + Send + 'call>>;
+
+/// Writes one user message into an open Claude Code terminal.
+pub(crate) trait ClaudePeerMessageWriter: Send + Sync {
+    fn write_user_message<'call>(
+        &'call self,
+        peer: &'call PeerSessionRecord,
+        message: &'call str,
+    ) -> PeerWriteFuture<'call>;
+}
+
+impl ClaudePeerMessageWriter for ClaudeCodePeerSocket {
+    fn write_user_message<'call>(
+        &'call self,
+        peer: &'call PeerSessionRecord,
+        message: &'call str,
+    ) -> PeerWriteFuture<'call> {
+        Box::pin(ClaudeCodePeerSocket::write_user_message(
+            self, peer, message,
+        ))
+    }
+}
+
+/// The Claude Code terminals of this machine and the writer that reaches them.
+#[derive(Clone)]
+pub(crate) struct ClaudePeerTerminals {
+    pub(crate) machine: MachineId,
+    pub(crate) registry: Arc<ClaudeCodeSessionRegistry>,
+    pub(crate) writer: Arc<dyn ClaudePeerMessageWriter>,
+    pub(crate) clock: Arc<dyn RuntimeClock>,
+}
+
+impl ClaudePeerTerminals {
+    /// `None` for another machine or a session id no Claude Code terminal can hold.
+    async fn lookup(
+        &self,
+        target: &MailSessionRef,
+    ) -> Option<Result<PeerSessionLookup, PeerLookupFailure>> {
+        if target.machine_id != self.machine {
+            return None;
+        }
+        let session_id = SessionId::try_from(target.session_id.as_str().to_owned()).ok()?;
+        let registry = Arc::clone(&self.registry);
+        Some(
+            match tokio::task::spawn_blocking(move || registry.lookup(&session_id)).await {
+                Ok(Ok(lookup)) => Ok(lookup),
+                Ok(Err(error)) => Err(error.into()),
+                Err(error) => Err(error.into()),
+            },
+        )
+    }
+}
+
+/// The Claude Code peer tier of notice handover.
+pub(crate) struct ClaudePeerNoticeAdapter {
+    terminals: ClaudePeerTerminals,
+}
+
+impl ClaudePeerNoticeAdapter {
+    pub(crate) fn new(terminals: ClaudePeerTerminals) -> Self {
+        Self { terminals }
+    }
+}
+
+impl ManagedNoticePort for ClaudePeerNoticeAdapter {
+    fn ready<'a>(
+        &'a self,
+        target: &'a MailSessionRef,
+    ) -> NoticeFuture<'a, Result<Box<dyn ManagedNoticeRun>, NoticeDeferred>> {
+        Box::pin(async move {
+            match self.terminals.lookup(target).await {
+                Some(Ok(PeerSessionLookup::Writable(peer))) => Ok(Box::new(ClaudePeerNoticeRun {
+                    terminals: self.terminals.clone(),
+                    target: target.clone(),
+                    peer,
+                })
+                    as Box<dyn ManagedNoticeRun>),
+                Some(Ok(PeerSessionLookup::Absent)) => Err(NoticeDeferred::NotOpen),
+                None
+                | Some(
+                    Ok(
+                        PeerSessionLookup::Ambiguous { .. }
+                        | PeerSessionLookup::LiveUnsupported { .. },
+                    )
+                    | Err(_),
+                ) => Err(NoticeDeferred::UnprovedRecipient),
+            }
+        })
+    }
+}
+
+struct ClaudePeerNoticeRun {
+    terminals: ClaudePeerTerminals,
+    target: MailSessionRef,
+    peer: PeerSessionRecord,
+}
+
+impl ManagedNoticeRun for ClaudePeerNoticeRun {
+    fn offer(self: Box<Self>, notice: ClaimedNotice) -> NoticeFuture<'static, NoticeWriteOutcome> {
+        Box::pin(async move {
+            use NoticePreTakeRefusal::{Expired, RejectedBeforeTake, RunChanged};
+            if notice.target() != &self.target {
+                return NoticeWriteOutcome::DefinitelyNotWritten(RunChanged);
+            }
+            let clock = self.terminals.clock.as_ref();
+            let taken_at = clock.utc_now();
+            if !notice.can_take_at(clock, taken_at) {
+                return NoticeWriteOutcome::DefinitelyNotWritten(Expired);
+            }
+            if notice.while_live(|| ()).is_none() {
+                return NoticeWriteOutcome::DefinitelyNotWritten(RunChanged);
+            }
+            match self
+                .terminals
+                .writer
+                .write_user_message(&self.peer, &notice.text())
+                .await
+            {
+                PeerSocketWriteOutcome::Written => NoticeWriteOutcome::Written { taken_at },
+                PeerSocketWriteOutcome::NotSubmitted { .. } => {
+                    NoticeWriteOutcome::DefinitelyNotWritten(RejectedBeforeTake)
+                }
+                PeerSocketWriteOutcome::Unknown { .. } => {
+                    NoticeWriteOutcome::NotKnown(NoticeUncertainty::WriterOutcomeLost)
+                }
+            }
+        })
+    }
+}
+
+/// The Claude Code peer tier of wake handover. A terminal has one way in, a user
+/// message, so `Auto` and `Steer` both write the wake and `Queue` waits.
+pub(crate) struct ClaudePeerWakeAdapter {
+    terminals: ClaudePeerTerminals,
+    machine_label: MachineLabel,
+}
+
+impl ClaudePeerWakeAdapter {
+    pub(crate) fn new(terminals: ClaudePeerTerminals, machine_label: MachineLabel) -> Self {
+        Self {
+            terminals,
+            machine_label,
+        }
+    }
+
+    async fn write_wake(
+        &self,
+        request: &WakeDeliveryRequest,
+        peer: &PeerSessionRecord,
+    ) -> Result<WakeHandoverOutcome, WakeHandoverUncertain> {
+        match request.delivery {
+            MessageDelivery::Auto | MessageDelivery::Steer => {}
+            // The peer socket cannot queue behind a running turn.
+            MessageDelivery::Queue => return Ok(WakeHandoverOutcome::Deferred),
+        }
+        let Some(rendered) =
+            render_wake_notice(&self.terminals.machine, &self.machine_label, request)
+        else {
+            return Ok(WakeHandoverOutcome::Deferred);
+        };
+        match self
+            .terminals
+            .writer
+            .write_user_message(peer, &rendered)
+            .await
+        {
+            PeerSocketWriteOutcome::Written => Ok(WakeHandoverOutcome::Accepted {
+                accepted_at: self.terminals.clock.utc_now(),
+            }),
+            PeerSocketWriteOutcome::NotSubmitted { .. } => Ok(WakeHandoverOutcome::Deferred),
+            PeerSocketWriteOutcome::Unknown { .. } => Err(WakeHandoverUncertain),
+        }
+    }
+}
+
+impl WakeDeliveryTier for ClaudePeerWakeAdapter {
+    fn offer_wake<'call>(
+        &'call self,
+        request: &'call WakeDeliveryRequest,
+    ) -> WakeTierFuture<'call> {
+        Box::pin(async move {
+            let outcome = match self.terminals.lookup(&request.target).await {
+                None | Some(Ok(PeerSessionLookup::Absent)) => return WakeTierOutcome::NotMine,
+                Some(Ok(PeerSessionLookup::Writable(peer))) => {
+                    self.write_wake(request, &peer).await
+                }
+                Some(Ok(PeerSessionLookup::Ambiguous { .. })) => Ok(WakeHandoverOutcome::Refused(
+                    MessageRefusal::AmbiguousSession,
+                )),
+                Some(Ok(PeerSessionLookup::LiveUnsupported { .. }) | Err(_)) => {
+                    Ok(WakeHandoverOutcome::Deferred)
+                }
+            };
+            WakeTierOutcome::Handled(outcome)
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "claude_peer_notice_delivery_test.rs"]
+mod tests;

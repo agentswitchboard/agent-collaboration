@@ -84,8 +84,8 @@ async fn doctor_reports_invalid_ports_and_provider_settings_as_invalid() {
             r#"{"providers":{"version":99,"providers":{"claude":{"enabled":true,"executable":null,"arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"]}}}}"#,
         ),
         (
-            "cacheWarm on cursor",
-            r#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"executable":null,"arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":30,"forHours":2}}}}}"#,
+            "zero-minute cacheWarm on cursor",
+            r#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"executable":null,"arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":0,"forHours":2}}}}}"#,
         ),
     ] {
         let temp = tempfile::tempdir().expect("temp dir");

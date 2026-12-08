@@ -255,6 +255,7 @@ impl ComposedHost {
                 },
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             },
         )
         .await
@@ -355,6 +356,7 @@ impl ComposedHost {
             target: target.clone(),
             actor: actor.clone(),
             setting: ProviderSettingName::Effort,
+            full_access_approval_id: None,
             value: "high".to_owned(),
         };
         tokio::spawn(async move {
