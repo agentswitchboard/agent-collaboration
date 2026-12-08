@@ -174,6 +174,10 @@ fn adapt_fact(fact: PublicationFact, hub: &mut Vec<HubPublicationFact>) {
             hub.push(HubPublicationFact::Skills(view));
             return;
         }
+        PublicationFact::ReplayItem { fact, .. } | PublicationFact::StreamItem { fact, .. } => {
+            hub.push(HubPublicationFact::Item(fact));
+            return;
+        }
         PublicationFact::Replay { event, .. } => {
             hub.push(HubPublicationFact::ReplayedEvent(event));
             return;

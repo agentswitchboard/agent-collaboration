@@ -57,11 +57,11 @@ fn tool_request_words(call: &switchboard_session_payloads::ToolCall) -> String {
         ToolAction::NotReported | ToolAction::Other { .. } => {}
         ToolAction::Shell { command, folder } => {
             words.push(command.text().to_owned());
-            words.extend(folder.iter().cloned());
+            words.extend(folder.iter().map(|folder| folder.text().to_owned()));
         }
-        ToolAction::FileChange { changes } => {
+        ToolAction::FileChange { changes, .. } => {
             for change in changes {
-                words.push(change.path.clone());
+                words.push(change.path.text().to_owned());
                 if let FileChangeKind::Moved { from } = &change.change {
                     words.push(from.clone());
                 }

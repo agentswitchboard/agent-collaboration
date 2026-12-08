@@ -8,7 +8,7 @@ use crate::session_lifecycle_machine::{CloseAttempt, LoadAttempt};
 use crate::session_setting_machine::SettingValueId;
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
 use session_event_model::{
-    CapabilityReport, SessionEvent, SessionItem, SessionSettings, SkillView,
+    CapabilityReport, SessionEvent, SessionItem, SessionSettings, SkillView, TypedItemFact,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -57,6 +57,19 @@ pub enum OwnerEvent {
         expected_turn: Option<TurnId>,
         event: SessionEvent,
     },
+    /// A typed item change a harness callback reported, admitted like `Stream`.
+    StreamItem {
+        run: SessionGeneration,
+        expected_turn: Option<TurnId>,
+        fact: TypedItemFact,
+    },
+    /// What a stream reader observed for one harness update, in order: admitted against
+    /// the run and turn once and published as one batch. Each event keeps its own rule.
+    StreamFlush {
+        run: SessionGeneration,
+        expected_turn: Option<TurnId>,
+        observations: Vec<SessionObservation>,
+    },
     CatalogueObserved {
         run: SessionGeneration,
         update: ProviderSettingsUpdate,
@@ -67,7 +80,7 @@ pub enum OwnerEvent {
     },
     Replay {
         run: RunAttempt<LoadAttempt>,
-        events: Vec<SessionEvent>,
+        history: Vec<SessionObservation>,
     },
     SkillView {
         run: SessionGeneration,
@@ -85,6 +98,11 @@ pub enum OwnerEvent {
 }
 
 pub use switchboard_harness_contracts::{AuthorizationTarget, DispatchAuthorization};
+
+/// An event or a typed item change, as the owner holds a load's history until activation
+/// and receives a stream reader's flush: in the order the harness made them.
+pub type SessionObservation =
+    switchboard_harness_contracts::SessionObservation<SessionEvent, TypedItemFact>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AuthorizedWork {

@@ -60,28 +60,29 @@ pub(crate) fn replay_queued_session_updates(
             continue;
         };
         apply_settings_update(settings_catalog, &notification.update, behavior.as_ref());
-        let user_message = matches!(notification.update, SessionUpdate::UserMessageChunk(_));
-        if user_message && (historical_turn.is_none() || saw_agent_output) {
-            end_historical_turn(
-                &mut historical_turn,
-                &mut projection,
-                &event_sink,
-                &session_id,
-            )?;
-            let turn_id = uuid::Uuid::now_v7().to_string();
-            event_sink
-                .publish(
+        match replayed_update_role(&notification.update) {
+            ReplayedUpdateRole::UserInput if historical_turn.is_none() || saw_agent_output => {
+                end_historical_turn(
+                    &mut historical_turn,
+                    &mut projection,
+                    &event_sink,
                     &session_id,
-                    SessionEvent::TurnStarted {
-                        turn_id: turn_id.clone(),
-                        input_id: InputId::generate(),
-                    },
-                )
-                .map_err(|_| ExternalProviderRuntimeError::SinkClosed)?;
-            historical_turn = Some(turn_id);
-            saw_agent_output = false;
-        } else if !user_message {
-            saw_agent_output = true;
+                )?;
+                let turn_id = uuid::Uuid::now_v7().to_string();
+                event_sink
+                    .publish(
+                        &session_id,
+                        SessionEvent::TurnStarted {
+                            turn_id: turn_id.clone(),
+                            input_id: InputId::generate(),
+                        },
+                    )
+                    .map_err(|_| ExternalProviderRuntimeError::SinkClosed)?;
+                historical_turn = Some(turn_id);
+                saw_agent_output = false;
+            }
+            ReplayedUpdateRole::AgentOutput => saw_agent_output = true,
+            ReplayedUpdateRole::UserInput | ReplayedUpdateRole::SessionMetadata => {}
         }
         projection
             .observe(&notification.update, params.get("update"))
@@ -98,6 +99,32 @@ pub(crate) fn replay_queued_session_updates(
             ReplayCompleteness::Incomplete { skipped_updates }
         });
     Ok((projection, completeness))
+}
+
+/// What a replayed update is to the turn it arrives in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReplayedUpdateRole {
+    /// The user's message; after the agent's output it starts the next turn.
+    UserInput,
+    /// The agent answering the user's input: once seen, the next user message is a new turn.
+    AgentOutput,
+    /// The session's mode, commands, options, details or usage changed. It can arrive at
+    /// any point, between two chunks of one user message too, and ends no one's input.
+    SessionMetadata,
+}
+
+fn replayed_update_role(update: &SessionUpdate) -> ReplayedUpdateRole {
+    match update {
+        SessionUpdate::UserMessageChunk(_) => ReplayedUpdateRole::UserInput,
+        SessionUpdate::AvailableCommandsUpdate(_)
+        | SessionUpdate::CurrentModeUpdate(_)
+        | SessionUpdate::ConfigOptionUpdate(_)
+        | SessionUpdate::SessionInfoUpdate(_)
+        | SessionUpdate::UsageUpdate(_) => ReplayedUpdateRole::SessionMetadata,
+        // Message and thought chunks, tool calls and their updates, plans, and any kind
+        // this build does not name: the agent's own output, as before.
+        _ => ReplayedUpdateRole::AgentOutput,
+    }
 }
 
 fn end_historical_turn(

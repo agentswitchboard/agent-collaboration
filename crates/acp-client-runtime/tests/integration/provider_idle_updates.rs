@@ -73,6 +73,14 @@ impl SessionEventSink for CaptureEventSink {
     fn begin_history_replay(&self, _session_id: &str) -> HistoryReplayFuture<'_> {
         Box::pin(async { Ok(()) })
     }
+    fn publish_typed_item(
+        &self,
+        _: &str,
+        _: session_event_model::TypedItemFact,
+    ) -> Result<(), EventSinkClosed> {
+        Ok(())
+    }
+
     fn publish(&self, _session_id: &str, event: SessionEvent) -> Result<(), EventSinkClosed> {
         self.0.send(event).map_err(|_| EventSinkClosed)
     }

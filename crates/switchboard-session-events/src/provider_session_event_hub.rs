@@ -31,6 +31,13 @@ use inventory_metadata::SessionInventoryMetadata;
 #[path = "provider_session_event_hub_inbox.rs"]
 pub mod owner_inbox;
 
+#[path = "provider_session_typed_items.rs"]
+mod typed_items;
+use typed_items::TypedItemView;
+pub use typed_items::{
+    ITEM_LIMIT_BYTES, TypedItemChange, TypedItemsAttachment, TypedItemsSnapshot,
+};
+
 pub struct ProviderSessionEventHub {
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn RuntimeClock>,
@@ -48,6 +55,8 @@ struct SessionHistory {
     next_sequence: u64,
     events: BTreeMap<u64, HubEvent>,
     items: BTreeMap<String, RetainedItem>,
+    /// Typed items at their fixed places, beside the chronological history (D11).
+    typed: TypedItemView,
     sender: broadcast::Sender<HubEvent>,
     subscriber_capacity: usize,
     state: SessionState,
@@ -85,6 +94,7 @@ impl SessionHistory {
             next_sequence: 1,
             events: BTreeMap::new(),
             items: BTreeMap::new(),
+            typed: TypedItemView::new(subscriber_capacity),
             sender,
             subscriber_capacity,
             state: SessionState::Unloaded,
@@ -110,6 +120,7 @@ impl SessionHistory {
         if let SessionEvent::ItemStarted { item } | SessionEvent::ItemUpdated { item } = event {
             self.inventory_metadata.observe_item(item);
         }
+        self.typed.observe_event(event);
         match event {
             SessionEvent::TurnStarted { .. } => {
                 self.turn_running = true;
@@ -212,6 +223,7 @@ impl SessionHistory {
         self.sender = sender;
         self.events.clear();
         self.items.clear();
+        self.typed.reset(replay_epoch, true);
         self.pending.clear();
         self.turn_running = false;
         self.state = SessionState::Unloaded;
@@ -387,6 +399,7 @@ impl ProviderSessionEventHub {
             history.sender = sender;
             history.events.clear();
             history.items.clear();
+            history.typed.reset(replay_epoch, true);
             history.next_sequence = 1;
             history.replay_epoch = replay_epoch;
         }
@@ -444,6 +457,7 @@ impl ProviderSessionEventHub {
         history.sender = sender;
         history.events.clear();
         history.items.clear();
+        history.typed.reset(replay_epoch, true);
         history.pending.clear();
         history.turn_running = false;
         history.state = SessionState::Unloaded;
@@ -451,6 +465,52 @@ impl ProviderSessionEventHub {
         history.next_sequence = 1;
         history.replay_epoch = replay_epoch;
         Ok(replay_epoch)
+    }
+
+    /// The session's typed items in their fixed first-seen order (R24), under its history
+    /// number. The chronological `attach` is a separate view and is unchanged by this one.
+    pub async fn typed_items_snapshot(
+        &self,
+        session: SessionRef,
+    ) -> Result<TypedItemsSnapshot, SessionEventHubError> {
+        let history = self.visible_history(&session).await?;
+        let history = history.lock().await;
+        Ok(history.typed.snapshot(history.replay_epoch))
+    }
+
+    /// The typed items now and every later change, taken together so none is missed.
+    pub async fn subscribe_typed_items(
+        &self,
+        session: SessionRef,
+    ) -> Result<TypedItemsAttachment, SessionEventHubError> {
+        let history = self.visible_history(&session).await?;
+        let history = history.lock().await;
+        Ok(history.typed.attach(history.replay_epoch))
+    }
+
+    /// The agent's own identity kept beside a placed item's Router id (R25), such as the
+    /// tool-call id an approval must be answered under.
+    pub async fn typed_item_correlation(
+        &self,
+        session: SessionRef,
+        item: &switchboard_session_payloads::ItemId,
+    ) -> Result<Option<session_event_model::ItemCorrelation>, SessionEventHubError> {
+        let history = self.visible_history(&session).await?;
+        let history = history.lock().await;
+        Ok(history.typed.correlation_of(item))
+    }
+
+    async fn visible_history(
+        &self,
+        session: &SessionRef,
+    ) -> Result<Arc<Mutex<SessionHistory>>, SessionEventHubError> {
+        self.check_managed_visibility(session).await?;
+        self.histories
+            .lock()
+            .await
+            .get(session)
+            .cloned()
+            .ok_or(SessionEventHubError::SessionNotFound)
     }
 }
 

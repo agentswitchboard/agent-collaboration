@@ -29,6 +29,7 @@ pub fn lasting_log_facts(facts: &[HubPublicationFact]) -> Vec<SessionLogEventPay
             }
             HubPublicationFact::Event(_)
             | HubPublicationFact::ReplayedEvent(_)
+            | HubPublicationFact::Item(_)
             | HubPublicationFact::Skills(_)
             | HubPublicationFact::ReplayBoundary
             | HubPublicationFact::HistoryUnavailable

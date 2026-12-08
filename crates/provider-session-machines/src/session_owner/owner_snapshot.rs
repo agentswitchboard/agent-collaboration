@@ -13,7 +13,7 @@ use crate::session_lifecycle_machine::LoadAttempt;
 use crate::session_setting_machine::SettingValueId;
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
 use session_event_model::{
-    CapabilityReport, SessionEvent, SessionSettings, SessionState, SkillView,
+    CapabilityReport, SessionEvent, SessionSettings, SessionState, SkillView, TypedItemFact,
 };
 use std::collections::BTreeMap;
 
@@ -166,6 +166,10 @@ pub enum PublicationFact {
         run: RunAttempt<LoadAttempt>,
         event: SessionEvent,
     },
+    ReplayItem {
+        run: RunAttempt<LoadAttempt>,
+        fact: TypedItemFact,
+    },
     Capabilities {
         run: SessionGeneration,
         report: CapabilityReport,
@@ -180,6 +184,10 @@ pub enum PublicationFact {
     Stream {
         run: SessionGeneration,
         event: SessionEvent,
+    },
+    StreamItem {
+        run: SessionGeneration,
+        fact: TypedItemFact,
     },
     Skills {
         run: SessionGeneration,

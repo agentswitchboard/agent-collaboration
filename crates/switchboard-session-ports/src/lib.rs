@@ -1,0 +1,14 @@
+//! The session read seams: the verified read principal, the authority it was admitted under,
+//! and the read and load ports. Types only; the Router's read service implements the ports.
+
+pub mod authority_mint;
+mod read_principal;
+mod session_read_port;
+#[cfg(feature = "test-support")]
+pub mod test_support;
+
+pub use read_principal::{
+    AuthorizedWorkspaceGrant, ReadReach, RevocationFenceSnapshot, TicketAuthorityFloors,
+    VerifiedReadPrincipal, WorkspaceFence, WorkspaceSessionPermission, WorkspaceTicketAuthority,
+};
+pub use session_read_port::{FollowFrames, SessionLoadPort, SessionReadPort};

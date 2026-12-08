@@ -35,6 +35,8 @@ use uuid::Uuid;
 mod recovery;
 #[path = "session_owner_scripted_harness_test_support.rs"]
 mod script;
+#[path = "session_owner_typed_items_composed_test.rs"]
+mod typed_items_composed;
 use script::{
     LIVE_TEXT, REPLAY_TEXTS, ReplayCapture, SCRIPTED_SESSION, ScriptObservation, ScriptedHarness,
 };
@@ -331,12 +333,29 @@ struct ScriptedRestore {
 
 impl ScriptedRestore {
     async fn start(replay: ReplayCapture) -> Self {
+        Self::start_with_controls(replay, script::ScriptControls::default())
+            .await
+            .0
+    }
+
+    async fn start_with_controls(
+        replay: ReplayCapture,
+        controls: script::ScriptControls,
+    ) -> (Self, Arc<ScriptedHarness>) {
         let fixture = StoreFixture::new().await;
         let target = fixture.record_session(SCRIPTED_SESSION).await;
         let board = ProviderIdentity::session_to_board(&target).expect("board session identity");
         let tasks = TaskTracker::new();
         let stop = CancellationToken::new();
-        let (script, journal) = ScriptedHarness::new(tasks.clone(), replay);
+        // A projected ACP stream commits one batch per fact; the hub inbox holds a burst of
+        // them so no batch is refused (a refusal rebases and drops the refused facts).
+        let inbox_capacity = NonZeroUsize::new(if controls.acp_turns.is_some() {
+            1024
+        } else {
+            16
+        })
+        .expect("positive inbox capacity");
+        let (script, journal) = ScriptedHarness::with_controls(tasks.clone(), replay, controls);
         let address = OwnerAddress {
             incarnation: OwnerIncarnation(Uuid::now_v7()),
             connection_epoch: ConnectionEpoch(Uuid::now_v7()),
@@ -361,7 +380,7 @@ impl ScriptedRestore {
             fixture.store.clone(),
             fixture.clock.clone(),
         ));
-        let (inbox, inbox_task) = hub.owner_inbox(board.clone(), capacity);
+        let (inbox, inbox_task) = hub.owner_inbox(board.clone(), inbox_capacity);
         inbox
             .install_incarnation(None, address.incarnation.0)
             .expect("publish for the exact owner");
@@ -382,19 +401,22 @@ impl ScriptedRestore {
         );
 
         let owner = tasks.spawn(owner_task.run(execution, stop.clone()));
-        Self {
-            fixture,
-            target,
-            board,
-            tasks,
-            stop,
-            journal,
-            address,
-            owner,
-            handle,
-            hub,
-            calls,
-        }
+        (
+            Self {
+                fixture,
+                target,
+                board,
+                tasks,
+                stop,
+                journal,
+                address,
+                owner,
+                handle,
+                hub,
+                calls,
+            },
+            script,
+        )
     }
 
     async fn restore(&self) -> (LoadAttempt, OwnedSettlement) {

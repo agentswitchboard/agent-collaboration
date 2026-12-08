@@ -37,6 +37,9 @@ pub mod acp_owner_fixture {
     pub use crate::fixture_legacy_client::FixtureClient;
     pub use crate::policy_fixture_client::PolicyFixtureClient;
 }
+#[cfg(feature = "test-support")]
+#[path = "test_support/acp_projection_fixture.rs"]
+pub mod acp_projection_fixture;
 mod acp_protocol_version;
 pub mod acp_transport;
 mod agent_session_client;
@@ -59,6 +62,7 @@ mod fixture_policy;
 pub mod handover_test_control;
 mod in_folder_allowance;
 mod interaction_port;
+mod item_size_bounds;
 pub mod owner_acp_binding;
 mod owner_callback_routing;
 #[cfg(any(test, feature = "test-observation"))]
@@ -83,6 +87,7 @@ mod provider_capability_report;
 mod provider_client_contract;
 mod provider_cursor_plan_items;
 mod provider_frame_observation;
+mod provider_item_drafts;
 mod provider_item_projection;
 mod provider_model_picker;
 mod provider_persistence_target;
@@ -135,6 +140,7 @@ pub use provider_behavior::*;
 pub use provider_capability_report::ProviderCapabilityReport;
 pub use provider_client_contract::ProviderPromptDispatchObservation;
 pub use provider_client_contract::{ProviderSessionActivity, ProviderSteeringOutcome};
+pub use provider_item_drafts::DEBUG_DROP_TOOL_INPUT_ENV;
 pub use provider_model_picker::ProviderModelPicker;
 pub use provider_persistence_target::ProviderPersistenceTarget;
 pub use provider_restore_failure::{RestoreFailure, RestorePhase};

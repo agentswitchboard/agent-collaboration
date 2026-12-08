@@ -11,8 +11,9 @@ use crate::object_reader::{deserialize_object, wire_enum, wire_object, wire_stri
 
 wire_object! {
     pub struct ToolCall {
+        /// The agent's own name for the tool, cut to its cap with its full size.
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub source_name: Option<String>,
+        pub source_name: Option<BoundedText>,
         pub kind: ToolKind,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub title: Option<BoundedText>,
@@ -46,9 +47,15 @@ wire_enum! {
         Shell {
             command: BoundedText,
             #[serde(skip_serializing_if = "Option::is_none")]
-            folder: Option<String>,
+            folder: Option<BoundedText>,
         },
-        FileChange { changes: Vec<FileChange> },
+        FileChange {
+            /// The changed files kept, in the agent's order, while they fit the item's budget.
+            changes: Vec<FileChange>,
+            /// How many further changed files the agent reported that did not fit.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            omitted_changes: Option<DecimalCount>,
+        },
         FileRead {
             path: String,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,7 +160,8 @@ wire_string_enum! {
 
 wire_object! {
     pub struct FileChange {
-        pub path: String,
+        /// The file's path, cut to its cap with its full size.
+        pub path: BoundedText,
         pub change: FileChangeKind,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub diff: Option<FileDiff>,

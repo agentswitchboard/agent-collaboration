@@ -4,7 +4,7 @@ use super::{HubEvent, ProviderSessionEventHub, SessionHistory};
 use crate::session_log_writer::SessionLogDurableCut;
 use message_board::SessionRef;
 use session_event_model::{
-    CapabilityReport, SessionEvent, SessionSettings, SessionState, SkillView,
+    CapabilityReport, SessionEvent, SessionSettings, SessionState, SkillView, TypedItemFact,
 };
 use std::{
     collections::VecDeque,
@@ -34,6 +34,8 @@ pub enum HubPublicationFact {
     /// An event the agent replayed from its own history on load; projected like `Event`, but
     /// never saved to the session log as a new fact (R40 refill owns replays).
     ReplayedEvent(SessionEvent),
+    /// A typed item change the owner admitted; the hub gives it its id and place.
+    Item(TypedItemFact),
     PreviousTurnEnded {
         turn_id: String,
         outcome: session_event_model::TurnOutcome,
@@ -370,7 +372,10 @@ impl HubInboxTask {
             let _receiver_gone = entered.send(());
             let _test_stopped = release.recv();
         }
-        let result = apply_publication(history, &mut state, entry.publication);
+        // Typed items are first seen when the hub applies them, on its injected clock.
+        let observed_at_ms =
+            u64::try_from(self.hub.clock.utc_now().timestamp_millis()).unwrap_or(0);
+        let result = apply_publication(history, &mut state, entry.publication, observed_at_ms);
         let _reader_gone = entry.reply.send(result);
         self.inbox.inner.capacity_returned.send_replace(());
         if !state.pending.is_empty() {
@@ -393,6 +398,7 @@ fn apply_publication(
     history: &mut SessionHistory,
     state: &mut InboxState,
     publication: HubPublication,
+    observed_at_ms: u64,
 ) -> Result<HubPublicationStamp, HubPublicationRefusal> {
     let prior = state.last_applied;
     let next = prior.and_then(|sequence| sequence.checked_add(1));
@@ -405,7 +411,7 @@ fn apply_publication(
             let (owner_facts, durable): (Vec<_>, Vec<_>) = facts
                 .into_iter()
                 .partition(|fact| !matches!(fact, HubPublicationFact::Durable(_)));
-            history.apply_owner_facts(owner_facts, observed_at_seconds)?;
+            history.apply_owner_facts(owner_facts, observed_at_seconds, observed_at_ms)?;
             install_durable_events(
                 history,
                 state,
@@ -501,6 +507,7 @@ impl SessionHistory {
         &mut self,
         facts: Vec<HubPublicationFact>,
         observed_at_seconds: i64,
+        observed_at_ms: u64,
     ) -> Result<(), HubPublicationRefusal> {
         // Validate projection against a disposable view, then apply all facts
         // while attach and any other publisher are excluded. A rejected batch
@@ -520,6 +527,10 @@ impl SessionHistory {
                 HubPublicationFact::Event(event) | HubPublicationFact::ReplayedEvent(event) => {
                     self.commit_owner_event(event)?;
                 }
+                HubPublicationFact::Item(fact) => self
+                    .typed
+                    .apply(fact, observed_at_ms)
+                    .map_err(|_| HubPublicationRefusal::Projection)?,
                 HubPublicationFact::PreviousTurnEnded { turn_id, outcome } => {
                     self.retain_owner_event(SessionEvent::TurnEnded { turn_id, outcome })?;
                 }
@@ -554,7 +565,9 @@ impl SessionHistory {
             HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable => {
                 self.reset_owner_history(true)?;
             }
-            HubPublicationFact::Skills(_) | HubPublicationFact::Durable(_) => {}
+            HubPublicationFact::Skills(_)
+            | HubPublicationFact::Item(_)
+            | HubPublicationFact::Durable(_) => {}
         }
         Ok(())
     }
@@ -614,6 +627,7 @@ impl SessionHistory {
         self.turn_running = false;
         self.state = SessionState::Unloaded;
         self.settings = None;
+        self.typed.reset(replay_epoch, replace_history);
         if replace_history {
             self.events.clear();
             self.items.clear();

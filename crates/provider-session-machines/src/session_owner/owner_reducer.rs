@@ -119,13 +119,23 @@ impl OwnerTransition {
                 expected_turn,
                 event,
             } => self.observe_stream(run, expected_turn, event),
+            OwnerEvent::StreamItem {
+                run,
+                expected_turn,
+                fact,
+            } => self.observe_stream_item(run, expected_turn, fact),
+            OwnerEvent::StreamFlush {
+                run,
+                expected_turn,
+                observations,
+            } => self.observe_stream_flush(run, expected_turn, observations),
             OwnerEvent::CatalogueObserved { run, update } => {
                 self.observe_live_catalogue(run, update)
             }
             OwnerEvent::SubmittedInput { input, item } => {
                 self.observe_submitted_input(&input, item)
             }
-            OwnerEvent::Replay { run, events } => self.observe_replay(run, events),
+            OwnerEvent::Replay { run, history } => self.observe_replay(run, history),
             OwnerEvent::SkillView { run, view } => self.observe_skill_view(run, view),
             OwnerEvent::ObservedTurnEnded { run, turn, outcome } => {
                 self.observed_turn_ended(run, turn, outcome)
