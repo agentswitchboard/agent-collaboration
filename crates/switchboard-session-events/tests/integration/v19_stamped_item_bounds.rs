@@ -141,7 +141,7 @@ async fn items_at_their_caps_fit_once_stamped() {
 async fn an_item_over_the_limit_after_every_cut_is_a_notice_at_its_place() {
     // Arrange: plan text has no part cap; 520 KiB of it cannot fit.
     let mut stand = HubStand::start().await;
-    let plan = DraftItemBody::Assistant(AssistantBody::Plan {
+    let plan = AssistantBody::Plan {
         entries: (0..65)
             .map(|index| PlanEntry {
                 text: format!("{index}{}", "p".repeat(8 * KIB)),
@@ -149,11 +149,14 @@ async fn an_item_over_the_limit_after_every_cut_is_a_notice_at_its_place() {
                 priority: None,
             })
             .collect(),
-    });
+    };
     stand
         .commit(vec![
             turn_started(),
-            drafted(handle(ItemFamily::Plan, 0), plan.clone()),
+            drafted(
+                handle(ItemFamily::Plan, 0),
+                DraftItemBody::Assistant(plan.clone()),
+            ),
             drafted(
                 named(ItemFamily::AgentMessage, "after"),
                 DraftItemBody::Assistant(AssistantBody::Message {
@@ -180,8 +183,26 @@ async fn an_item_over_the_limit_after_every_cut_is_a_notice_at_its_place() {
     else {
         panic!("expected the oversized notice, got {:?}", notice.body);
     };
+    // The full size is the exact encoding of the item the notice replaced: the same id,
+    // turn, place and first-seen time, the plan in the group the next message joined
+    // (a plan is not a tool call, so the message stays in its group).
+    let ItemBody::Assistant { group, .. } = &message.body else {
+        panic!("expected the message, got {:?}", message.body);
+    };
+    let replaced = Item {
+        body: ItemBody::Assistant {
+            group: group.clone(),
+            body: plan,
+        },
+        ..notice.clone()
+    };
+    let replaced_bytes = u64::try_from(encoded_len(&replaced)).expect("size");
     assert_eq!(original_kind, "plan");
-    assert!(full_bytes.get() > ITEM_LIMIT_BYTES as u64);
+    assert!(
+        replaced_bytes > ITEM_LIMIT_BYTES as u64,
+        "the case is over the limit"
+    );
+    assert_eq!(full_bytes.get(), replaced_bytes);
     assert!(notice.order < message.order);
     assert!(encoded_len(notice) <= ITEM_LIMIT_BYTES);
 }

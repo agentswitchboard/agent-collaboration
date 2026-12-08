@@ -15,7 +15,8 @@ use session_event_model::{
 };
 use switchboard_session_events::TypedItemsSnapshot;
 use switchboard_session_payloads::{
-    AssistantBody, BoundedText, FileDiff, Item, ItemBody, SessionBody, ToolAction, ToolState,
+    AssistantBody, BoundedText, DecimalCount, FileChange, FileChangeKind, FileDiff, Item, ItemBody,
+    PlanEntry, PlanEntryPriority, PlanEntryState, SessionBody, ToolAction, ToolState,
 };
 
 const ITEM_LIMIT_BYTES: usize = 384 * 1024;
@@ -399,24 +400,29 @@ async fn a_close_and_reload_keep_named_ids_and_raise_the_history_number() {
 }
 
 /// V19 composed: built-to-size ACP updates projected, admitted and stamped by the hub;
-/// every stamped item encodes within 384 KiB and the over-limit plan is a notice.
+/// every stamped item encodes within 384 KiB, the five-file edit is exact file by file,
+/// and the over-limit plan is a notice carrying the exact size of the item it replaced.
 #[tokio::test]
 async fn every_stamped_item_from_oversized_acp_updates_fits_one_frame() {
     // Arrange
     let reply_chunk = format!("{}\n", "r\"é".repeat(25 * 1024));
     let thought_chunk = format!("{}\n", "t\\é".repeat(25 * 1024));
     let running_output = format!("BEGIN{}END", "out \"x\"\n".repeat(5 * 1024));
-    let diffs = (0..5)
-        .map(|index| {
-            json!({"type": "diff", "path": format!("/repo/file_{index}.rs"), "oldText": "old",
-                   "newText": format!("{index}{}", "+x\n".repeat(20 * 1024))})
+    let files = five_file_edit();
+    let diffs = files
+        .iter()
+        .map(|file| match &file.old {
+            Some(old) => json!({"type": "diff", "path": file.path, "oldText": old,
+                                "newText": file.new}),
+            None => json!({"type": "diff", "path": file.path, "newText": file.new}),
         })
         .collect::<Vec<_>>();
-    let plan_entries = (0..65)
-        .map(|index| {
-            json!({"content": format!("{index}{}", "p".repeat(8 * 1024)),
-                   "priority": "medium", "status": "pending"})
-        })
+    let plan_texts = (0..65)
+        .map(|index| format!("{index}{}", "p".repeat(8 * 1024)))
+        .collect::<Vec<_>>();
+    let plan_entries = plan_texts
+        .iter()
+        .map(|text| json!({"content": text, "priority": "medium", "status": "pending"}))
         .collect::<Vec<_>>();
     let mut live = vec![message("big", &format!("START{reply_chunk}"))];
     live.extend((0..3).map(|_| message("big", &reply_chunk)));
@@ -463,14 +469,163 @@ async fn every_stamped_item_from_oversized_acp_updates_fits_one_frame() {
     };
     assert!(latest.is_cut() && latest.text().ends_with("END"));
     assert!(serde_json::to_string(latest.text()).expect("encode").len() - 2 <= 16 * 1024);
+    // Assert: every file listed in the agent's order with its path and change kind; the
+    // first three diffs whole, the fourth (the first over the 192 KiB diff budget) and the
+    // small fifth after it kept only as their full size.
     let ToolAction::FileChange { changes } = &tool_call(edit).expect("edit").action else {
         panic!("the five-file edit");
     };
-    assert_eq!(changes.len(), 5);
-    assert!(matches!(changes[0].diff, Some(FileDiff::Texts { .. })));
-    assert!(matches!(changes[4].diff, Some(FileDiff::Cut { .. })));
-    assert!(matches!(&plan.body,
+    let expected_changes = files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| FileChange {
+            path: file.path.to_owned(),
+            change: if file.old.is_some() {
+                FileChangeKind::Changed
+            } else {
+                FileChangeKind::Added
+            },
+            diff: Some(if index < 3 {
+                FileDiff::Texts {
+                    old: file.old.clone(),
+                    new: file.new.clone(),
+                }
+            } else {
+                FileDiff::Cut {
+                    bytes: DecimalCount::from(file.full_bytes()),
+                }
+            }),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        changes.iter().map(change_summary).collect::<Vec<_>>(),
+        expected_changes
+            .iter()
+            .map(change_summary)
+            .collect::<Vec<_>>(),
+        "path, change kind and kept text or full size, file by file in the agent's order"
+    );
+    assert!(
+        *changes == expected_changes,
+        "the kept diff texts are the agent's own"
+    );
+
+    // Assert: the plan is a notice whose full size is the exact encoding of the item it
+    // replaced: its id, turn, place and first-seen time, in the edit's group (a plan after
+    // a tool call joins the open group).
+    let ItemBody::Assistant { group, .. } = &edit.body else {
+        panic!("the edit is an assistant item");
+    };
+    let replaced = Item {
+        body: ItemBody::Assistant {
+            group: group.clone(),
+            body: AssistantBody::Plan {
+                entries: plan_texts
+                    .into_iter()
+                    .map(|text| PlanEntry {
+                        text,
+                        state: PlanEntryState::Pending,
+                        priority: Some(PlanEntryPriority::Medium),
+                    })
+                    .collect(),
+            },
+        },
+        ..plan.clone()
+    };
+    let replaced_bytes = serde_json::to_vec(&replaced).expect("encode").len() as u64;
+    assert!(
+        replaced_bytes > ITEM_LIMIT_BYTES as u64,
+        "the plan case is over the limit"
+    );
+    assert!(
+        matches!(&plan.body,
         ItemBody::Session { body: SessionBody::OversizedNotice { original_kind, full_bytes } }
-            if original_kind == "plan" && full_bytes.get() > ITEM_LIMIT_BYTES as u64));
+            if original_kind == "plan" && full_bytes.get() == replaced_bytes),
+        "{:?} should carry {replaced_bytes} bytes",
+        plan.body
+    );
     test.shutdown().await;
+}
+
+/// A file change without its diff text: path, change kind, and the kept text's sizes or
+/// the cut diff's full size, so a failure names the file without printing its diff.
+fn change_summary(change: &FileChange) -> String {
+    let diff = match &change.diff {
+        Some(FileDiff::Texts { old, new }) => format!(
+            "whole(old {:?} bytes, new {} bytes)",
+            old.as_ref().map(String::len),
+            new.len()
+        ),
+        Some(FileDiff::UnifiedPatch { patch }) => format!("patch({} bytes)", patch.len()),
+        Some(FileDiff::Cut { bytes }) => format!("cut({} bytes)", bytes.get()),
+        None => "no diff".to_owned(),
+    };
+    format!("{} {:?} {diff}", change.path, change.change)
+}
+
+/// One file of the five-file edit, as the agent reports it.
+struct EditedFile {
+    path: &'static str,
+    old: Option<String>,
+    new: String,
+}
+
+impl EditedFile {
+    /// The size a cut diff keeps: the old and new text, unencoded.
+    fn full_bytes(&self) -> u64 {
+        (self.old.as_ref().map_or(0, String::len) + self.new.len()) as u64
+    }
+
+    /// The diff's size against the item's diff budget, measured on its encoding.
+    fn encoded_bytes(&self) -> usize {
+        let encoded = |text: &str| serde_json::to_string(text).expect("encode").len() - 2;
+        self.old.as_deref().map_or(0, encoded) + encoded(&self.new)
+    }
+}
+
+/// Five files, changed and added, whose encoded diffs fit the 192 KiB budget through the
+/// third and overflow at the fourth; the fifth is small and must still be cut, because
+/// every diff after the first that does not fit is cut.
+fn five_file_edit() -> Vec<EditedFile> {
+    let lines = |count: usize| "+x\n".repeat(count);
+    let files = vec![
+        EditedFile {
+            path: "/repo/src/a.rs",
+            old: Some("fn a() {}\n".to_owned()),
+            new: lines(10 * 1024),
+        },
+        EditedFile {
+            path: "/repo/src/new_b.rs",
+            old: None,
+            new: lines(15 * 1024),
+        },
+        EditedFile {
+            path: "/repo/src/c.rs",
+            old: Some("fn c() {}\n".to_owned()),
+            new: lines(20 * 1024),
+        },
+        EditedFile {
+            path: "/repo/src/d.rs",
+            old: Some("fn d() {}\n".to_owned()),
+            new: lines(5 * 1024),
+        },
+        EditedFile {
+            path: "/repo/src/new_e.rs",
+            old: None,
+            new: "e\n".to_owned(),
+        },
+    ];
+    let within_budget = |count: usize| {
+        files
+            .iter()
+            .take(count)
+            .map(EditedFile::encoded_bytes)
+            .sum::<usize>()
+            <= 192 * 1024
+    };
+    assert!(
+        within_budget(3) && !within_budget(4),
+        "the case is sized to overflow at the fourth file"
+    );
+    files
 }
