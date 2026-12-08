@@ -156,6 +156,9 @@ enum BridgeReply {
     ExternalTimeSet {
         set_time_ms: SafeInteger,
     },
+    CrashCutContinued {
+        held: usize,
+    },
     Refused {
         error: String,
     },
@@ -321,6 +324,19 @@ impl WorkerdHost {
             .await?
         {
             BridgeReply::C2Witness { events } => Ok(events),
+            _ => Err(StoreFailure::Unavailable),
+        }
+    }
+    /// Lets a batch held at a statement crash cut continue its commit; returns
+    /// how many held batches the bridge answered.
+    pub(in crate::workspace_requests) async fn continue_crash_cut(
+        &self,
+    ) -> Result<usize, StoreFailure> {
+        match self
+            .c2_control(serde_json::json!({"crashCutContinue": true}))
+            .await?
+        {
+            BridgeReply::CrashCutContinued { held } => Ok(held),
             _ => Err(StoreFailure::Unavailable),
         }
     }

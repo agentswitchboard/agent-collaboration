@@ -3,6 +3,9 @@ use rmcp::{handler::server::tool::schema_for_type, model::ContentBlock, schemars
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use switchboard_coordination_ports::message_tools::{
+    MESSAGE_ADDRESS_DESCRIPTION, MessageAddress, MessageAddressArguments, message_address_text,
+};
+use switchboard_coordination_ports::message_tools::{
     MESSAGE_INBOX_DESCRIPTION, MessageInboxArguments, MessageInboxPage, message_inbox_text,
 };
 use switchboard_coordination_ports::message_tools::{
@@ -74,6 +77,22 @@ impl CollaborationMcpServer {
         .into();
         message_result(&result, message_status_text(&result))
     }
+
+    #[tool(name = "message_address", description = MESSAGE_ADDRESS_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<MessageToolResult<MessageAddress>>>())]
+    async fn message_address(
+        &self,
+        Parameters(input): Parameters<DecodedMessageInput<MessageAddressArguments>>,
+    ) -> CallToolResult {
+        let result = async {
+            let input = input.0?;
+            let operations = self.application.messages();
+            let caller = operations.admit_caller(input.caller_session_id).await?;
+            Ok(operations.address(&caller))
+        }
+        .await
+        .into();
+        message_result(&result, message_address_text(&result))
+    }
 }
 
 fn message_result<T: Serialize>(value: &MessageToolResult<T>, text: String) -> CallToolResult {
@@ -141,6 +160,12 @@ impl MessageArguments for MessageSendArguments {
         {
             return MessageToolRefusal::InvalidRequestId;
         }
+        invalid_caller_or_arguments(value)
+    }
+}
+
+impl MessageArguments for MessageAddressArguments {
+    fn explain_invalid(value: &Value) -> MessageToolRefusal {
         invalid_caller_or_arguments(value)
     }
 }

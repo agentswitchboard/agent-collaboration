@@ -46,7 +46,7 @@ Check against `AGENTS.md` ("Rust Test Layout" and "Test Ownership And Proof"):
   - Code shared by two or more crates lives in a `*-test-support` crate (`publish = false`) or behind the owning crate's non-default `test-support` feature.
   - Never `#[path]` into another crate.
   - **Named `*-test-support` crates (`publish = false`)** may appear only in `[dev-dependencies]` or inside another crate whose own name ends in `-test-support` (`AGENTS.md`, `test_support_policy.rs`; a general debug-apparatus crate such as `codex-router-debug-hosts` does not qualify for a normal or optional dependency on a named `*-test-support` crate).
-  - **Opt-in test features** (`runtime-test-support`, `signin-test-support`, `test-support`) may be selected on ordinary dependencies inside an isolated debug-apparatus graph (e.g., `crates/codex-router-debug-hosts/Cargo.toml`), while shipping/production dependency graphs (`codex-router-cli`, `agent-collaboration`, production Central binaries/Worker bundles) forbid both `-test-support` crates and `test-support` features. Never widen a production API with `pub` solely for a test.
+  - See the [test-feature rules and exception in REVIEW.md](../../../../REVIEW.md#core-blocking-invariants). Never widen a production API with `pub` solely for a test.
 - **Self-reexec & process cleanup.**
   - Self-reexec child test selectors derive from `module_path!`, and relaunched child tests fail loudly when their selector matches nothing using the child's actual success signal.
   - `Checks, SQLx and E2E` (`Run deterministic local process journeys` covering `agent-collaboration` `e2e` and `codex-router-debug-hosts` `signin-test-support` `e2e`) and `Central Worker workerd` integration runs must report zero `LEAK` lines.

@@ -264,16 +264,13 @@ pub(crate) async fn compose_provider_startup(
                                 auto_realization: Some(auto_realization),
                             }],
                         };
-                        if matches!(
+                        // Every provider has a keep-warm harness; whether it warms
+                        // is Central's policy, or its local setting without Central.
+                        cache_warm_endpoints.push((
                             binding.provider,
-                            ProviderKind::ClaudeCode | ProviderKind::Cursor
-                        ) {
-                            cache_warm_endpoints.push((
-                                binding.provider,
-                                description.endpoint.clone(),
-                                binding.cache_warm,
-                            ));
-                        }
+                            description.endpoint.clone(),
+                            binding.cache_warm,
+                        ));
                         // Claude's sessions in auto need the work-roots hook,
                         // whatever the roots list holds: their working, scratch
                         // and project tmp/ folders still bound them (D1 R18).

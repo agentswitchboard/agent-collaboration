@@ -18,8 +18,9 @@ use std::{
     sync::Arc,
 };
 use switchboard_coordination_ports::message_tools::{
-    MessageInboxArguments, MessageInboxPage, MessageSendArguments, MessageSendOutcome,
-    MessageStatusArguments, MessageToolResult, MessageWriteStatus,
+    MessageAddress, MessageAddressArguments, MessageInboxArguments, MessageInboxPage,
+    MessageSendArguments, MessageSendOutcome, MessageStatusArguments, MessageToolResult,
+    MessageWriteStatus,
 };
 use tokio::net::UnixStream;
 use zeroize::Zeroizing;
@@ -125,6 +126,24 @@ impl CollaborationClient {
         arguments: MessageStatusArguments,
     ) -> Result<MessageToolResult<MessageWriteStatus>, ClientError> {
         self.message_call("message_status", &arguments).await
+    }
+
+    /// Reads the calling session's direct-message address, as the message system stamps it.
+    pub async fn message_address(
+        &self,
+        arguments: MessageAddressArguments,
+    ) -> Result<MessageToolResult<MessageAddress>, ClientError> {
+        match self.message_call("message_address", &arguments).await {
+            // rmcp reports an absent tool as invalid_params with no data. The tool decodes any
+            // input into a typed refusal, so a present tool never answers this way.
+            Err(ClientError::Rejected {
+                code: -32602,
+                data: None,
+            }) => Err(ClientError::UnsupportedCapability(
+                "unknown tool message_address on the running Router",
+            )),
+            result => result,
+        }
     }
 
     /// Reads the admitted session's current inbox and optionally acknowledges a prior page.
@@ -482,6 +501,8 @@ pub(crate) fn read_manifest(directory: &Path) -> Result<ServiceManifest, ClientE
 #[path = "collaboration_client_link_calls.rs"]
 mod link_calls;
 
+#[path = "collaboration_client_approval_calls.rs"]
+mod approval_calls;
 #[path = "collaboration_client_keep_warm_calls.rs"]
 mod keep_warm_calls;
 #[path = "collaboration_client_schedule_calls.rs"]

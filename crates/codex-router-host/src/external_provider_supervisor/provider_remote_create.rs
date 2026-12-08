@@ -80,9 +80,6 @@ impl ExternalProviderSupervisor {
                     switchboard_session_registration::RemoteCreateRuntimeTarget {
                         registrar,
                         endpoint,
-                        owner_human_id: lookup_supervisor
-                            .owner_human_id()
-                            .map(|id| id.as_str().to_owned()),
                     },
                 )
             }),

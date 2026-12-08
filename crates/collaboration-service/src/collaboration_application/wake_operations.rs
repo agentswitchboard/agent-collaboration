@@ -212,6 +212,7 @@ fn admission_refusal(refusal: MessageToolRefusal) -> WakeToolRefusal {
         | MessageToolRefusal::InboxUnavailable
         | MessageToolRefusal::ReadAnswerLost => WakeToolRefusal::TransportUnavailable,
         MessageToolRefusal::InvalidAddress
+        | MessageToolRefusal::RouterServiceIdAddress
         | MessageToolRefusal::InvalidBody
         | MessageToolRefusal::InvalidRequestId
         | MessageToolRefusal::InvalidArguments

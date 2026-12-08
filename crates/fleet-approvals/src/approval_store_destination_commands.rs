@@ -19,6 +19,7 @@ use crate::{
     approval_lifecycle_admission::is_destination,
     approval_store_reads::{ApprovalReadRecord, read_people_approval_request},
     approval_store_transaction::ApprovalStoreTransaction,
+    approval_workspace_scope::ApprovalWorkspaceScope,
 };
 #[cfg(feature = "test-support")]
 use crate::{
@@ -54,10 +55,12 @@ where
         let at = self.sample_applying_time()?;
         let record = match &actor {
             ApprovalActor::Person(_) => {
+                let scope = ApprovalWorkspaceScope::every_workspace(self.transaction).await?;
                 read_people_approval_request(
                     self.transaction,
                     organization,
                     &request.request_id,
+                    &scope,
                     at,
                 )
                 .await?
@@ -273,13 +276,15 @@ where
         organization: &OrganizationId,
         person_id: &PersonId,
         request_id: &ApprovalRequestId,
+        scope: &ApprovalWorkspaceScope,
     ) -> Result<ApprovalTransitionOutput<Option<RequestView>>, ApprovalApplyFailure> {
         if organization != self.transaction.organization_id() {
             return Ok(ApprovalTransitionOutput::with_reply(None));
         }
         let at = self.sample_applying_time()?;
         let record =
-            read_people_approval_request(self.transaction, organization, request_id, at).await?;
+            read_people_approval_request(self.transaction, organization, request_id, scope, at)
+                .await?;
         let Some(record) = record else {
             return Ok(ApprovalTransitionOutput::with_reply(None));
         };

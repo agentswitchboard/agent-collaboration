@@ -5,6 +5,9 @@ use super::*;
 use std::collections::HashMap as StdHashMap;
 use tokio::sync::{Notify, oneshot};
 
+#[path = "provider_cache_warm_model_fence_test.rs"]
+mod model_fence_tests;
+
 struct ScriptedPolicyResolver {
     policy: StdMutex<Option<Option<PolicyWarmCadence>>>,
     scopes: StdMutex<StdHashMap<String, WarmSessionScope>>,
@@ -38,6 +41,7 @@ impl WarmPolicyResolver for ScriptedPolicyResolver {
         &'a self,
         target: SessionRef,
         harness: WarmHarness,
+        _confirmed_model: Option<SettingValueId>,
     ) -> WarmPolicyResolveFuture<'a> {
         let local_id = String::from(target.session_id);
         lock(&self.observed_calls).push((local_id.clone(), harness));
@@ -75,6 +79,7 @@ fn managed_harness(
         endpoint(),
         clock.clone(),
         submitter.clone(),
+        Arc::default(),
     );
     warm.install_policy_resolver(resolver);
     Harness {
@@ -528,6 +533,7 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
             _run: WarmRun,
             _input_id: InputId,
             fence: CancellationToken,
+            _model: WarmModelFence,
         ) -> WarmPromptFuture<'_> {
             let n = self.call_num.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
@@ -575,6 +581,7 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
         endpoint(),
         clock.clone(),
         submitter.clone(),
+        Arc::default(),
     );
     warm.install_policy_resolver(resolver);
 
@@ -665,6 +672,7 @@ async fn cancelled_timer_drops_out_before_consuming_a_lookup_permit() {
             &'a self,
             target: SessionRef,
             _harness: WarmHarness,
+            _confirmed_model: Option<SettingValueId>,
         ) -> WarmPolicyResolveFuture<'a> {
             let id = String::from(target.session_id);
             lock(&self.calls).push(id);
@@ -705,6 +713,7 @@ async fn cancelled_timer_drops_out_before_consuming_a_lookup_permit() {
         endpoint(),
         clock.clone(),
         submitter,
+        Arc::default(),
     );
     warm.install_policy_resolver(resolver.clone());
 

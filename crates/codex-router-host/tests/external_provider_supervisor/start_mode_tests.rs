@@ -75,6 +75,7 @@ impl ModeFixture {
             requested_policy: policy(),
 
             target_machine_id: None,
+            full_access_approval_id: None,
         })
     }
 
@@ -315,6 +316,7 @@ impl ModeFixture {
                 target: target.clone(),
                 actor: self.creator.clone().into(),
                 setting: ProviderSettingName::Mode,
+                full_access_approval_id: None,
                 value: mode.into(),
             })
             .await

@@ -16,7 +16,13 @@ pub mod approval_erasure_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod approval_link_scenarios;
 #[cfg(feature = "session-link-test-support")]
+pub mod approval_machine_provenance_scenarios;
+#[cfg(feature = "session-link-test-support")]
 pub mod approval_provider_scenarios;
+#[cfg(feature = "session-link-test-support")]
+pub mod approval_seed;
+#[cfg(feature = "session-link-test-support")]
+pub mod d99_keep_warm_amendment_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod d99_keep_warm_rpc_scenarios;
 mod machine_allowance_fixture;
@@ -39,6 +45,8 @@ pub mod session_actor_history_scenario;
 #[cfg(feature = "session-link-test-support")]
 pub mod session_admission_scenarios;
 #[cfg(feature = "session-link-test-support")]
+pub mod session_approval_scenarios;
+#[cfg(feature = "session-link-test-support")]
 pub mod session_link_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod session_recipient_timer_scenarios;
@@ -55,6 +63,14 @@ pub mod workspace_bot_session_scenario;
 pub use machine_allowance_fixture::REPLACE_FIXTURE_ALLOWANCES_SQL;
 #[cfg(all(feature = "signin-test-support", not(target_arch = "wasm32")))]
 pub mod signin_fixtures;
+#[cfg(feature = "signin-test-support")]
+pub mod workspace_membership_schema_fixture;
+#[cfg(all(
+    feature = "signin-test-support",
+    feature = "session-link-test-support",
+    not(target_arch = "wasm32")
+))]
+pub mod workspace_membership_upgrade_scenario;
 #[cfg(feature = "signin-test-support")]
 pub mod workspace_schema_fixture;
 

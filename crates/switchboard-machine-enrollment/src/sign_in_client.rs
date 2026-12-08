@@ -17,7 +17,7 @@ use crate::{
     CredentialStore, DeviceAuthorization, DiscoveryAnswer, EnrollmentContext, OrganizationId,
     PollAnswer, RefreshAnswer, RefreshCredential, RefreshOwner, RefreshSource, RouterClientId,
     SecretValue, SignInDeployment, SignInFailure, decode_device_authorization, decode_discovery,
-    decode_poll, decode_refresh, decode_start_failure,
+    decode_poll, decode_refresh, decode_start_failure, sign_in_answers::is_transient_status,
 };
 
 const DEVICE_CODE_PATH: &str = "/api/auth/device/code";
@@ -300,6 +300,11 @@ impl SignInClient {
                 .get(RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| retry_delay(value, self.date_anchor, self.clock.monotonic_now()));
+            // A transient status is classified from its headers alone. Its body
+            // (often a proxy's HTML page) is never read, sized or decoded.
+            if is_transient_status(status.as_u16()) {
+                return Err(SignInFailure::Unavailable { retry_after });
+            }
             let oversized = || SignInFailure::Invalid {
                 reason: crate::InvalidReason::OversizedAnswer,
             };
@@ -377,3 +382,8 @@ fn retry_delay(
             .saturating_sub(now.saturating_duration_since(elapsed)),
     )
 }
+
+// The package's own dev-dependency enables `test-support` for its unit tests.
+#[cfg(test)]
+#[path = "sign_in_client_test.rs"]
+mod tests;

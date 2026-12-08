@@ -302,6 +302,16 @@ impl<'fence> AdmittedSocketLane<'fence> {
         });
     }
 
+    /// Refuses `UnknownCall` every admitted call this connection still has waiting in the
+    /// intake, untaken by any handler, so the stop's flush writes those refusals on the live
+    /// link. Later arrivals are handed back to their feeder. Dropping the lane does it again,
+    /// harmlessly.
+    pub(super) fn close_mac_call_intake(&self) {
+        if let Some(admitted) = self.state.admitted() {
+            self.mac_call_intake.close_connection(&admitted.connection);
+        }
+    }
+
     pub(super) fn registration_answered_as(&self, correlation: &CorrelationId) -> bool {
         self.registration_correlation.as_ref() == Some(correlation)
     }

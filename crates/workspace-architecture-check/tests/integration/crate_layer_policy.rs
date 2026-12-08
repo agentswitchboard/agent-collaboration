@@ -29,6 +29,8 @@ const LAYER_POLICY: [(&str, &[&str]); 61] = [
     (
         "switchboard-coordination-ports",
         &[
+            // The parent-session approval tools return Central's approval replies unchanged.
+            "approval-request-protocol",
             "central-link-protocol",
             "central-tool-port",
             "workspace-ids",
@@ -324,6 +326,8 @@ const LAYER_POLICY: [(&str, &[&str]); 61] = [
             "fleet-runtime-ports",
             "fleet-signin",
             "workspace-ids",
+            // Membership codes decoded at reattachment (DEL-04).
+            "workspace-model",
         ],
     ),
     (
@@ -396,6 +400,8 @@ const LAYER_POLICY: [(&str, &[&str]); 61] = [
             "state-machine-core",
             "provider-session-machines",
             "router-clock",
+            // The ACP projection fills the read contract's item body (session-stream/DEL-12).
+            "switchboard-session-payloads",
             workspace_boundaries::HARNESS_CONTRACTS.0,
             workspace_boundaries::HARNESS_SHARED_MECHANICS.0,
         ],

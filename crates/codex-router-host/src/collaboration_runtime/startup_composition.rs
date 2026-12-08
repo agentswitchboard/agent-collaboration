@@ -4,8 +4,7 @@ use super::{
     BackendPublication, BoundCollaborationApi, CancellationToken, CollaborationRuntime,
     CollaborationRuntimeInputs, EndpointId, EndpointRef, HostCollaborationInputs, JoinSet,
     NativeRelayListener, NonEmptyText, RemoteControlServerName, RouterExecutableRelation,
-    SchemaDigest, SocketAddr, create_private_socket_directory, io, load_installation_peer,
-    load_service_identity, new_service_uuid,
+    SchemaDigest, SocketAddr, io, load_installation_peer, load_service_identity, new_service_uuid,
 };
 
 #[cfg(test)]
@@ -333,6 +332,7 @@ impl CollaborationRuntime {
                 },
             )?;
         let provider_delivery_route = message_routes.provider_route;
+        let host_text_routes = message_routes.host_text_routes;
         let session_delivery_router = Some(message_routes.router);
         let codex_recorder = crate::codex_conversation_recording_composition::recording_for_store(
             provider_store.as_ref(),
@@ -365,7 +365,7 @@ impl CollaborationRuntime {
             inputs.codex_home.clone(),
             String::from(service_id.clone()),
         ));
-        let mut acp = collaboration_runtime::AcpChannelListener::bind(
+        let acp = collaboration_runtime::AcpChannelListener::bind(
             &inputs.directory.join("codex-acp.sock"),
             service_id.clone(),
             publication.admission_gate(),
@@ -376,7 +376,6 @@ impl CollaborationRuntime {
                 as std::sync::Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
         )?
         .with_connection_budget(permits);
-        let mut provider_app_servers = Vec::new();
         if !provider_face_endpoints.is_empty() && external_provider_supervisor.is_some() {
             owner_human_id =
                 crate::owner_identity_resolution::resolve_face_owner_human_id(owner_human_id).await;
@@ -384,77 +383,21 @@ impl CollaborationRuntime {
         if let (Some(supervisor), Some(owner)) = (&external_provider_supervisor, &owner_human_id) {
             supervisor.set_owner_human_id(owner.clone());
         }
-        if let (Some(supervisor), Some(delivery), Some(hub), Some(store)) = (
-            &external_provider_supervisor,
-            &provider_delivery_route,
-            &provider_session_hub,
-            &provider_store,
-        ) {
-            let commands: std::sync::Arc<dyn collaboration_contracts::SessionCommandPort> =
-                std::sync::Arc::new(crate::HostSessionCommandPort::new(
-                    std::sync::Arc::clone(supervisor),
-                    std::sync::Arc::clone(delivery),
-                    std::sync::Arc::clone(hub),
-                    std::sync::Arc::clone(store),
-                    std::sync::Arc::clone(&worker_clock),
-                ));
-            let events: std::sync::Arc<dyn collaboration_contracts::SessionEventHub> =
-                std::sync::Arc::clone(hub) as _;
-            let socket_directory = inputs.directory.join("router-sessions");
-            if owner_human_id.is_some() {
-                create_private_socket_directory(&socket_directory)?;
-            }
-            for description in provider_face_endpoints {
-                if !supervisor.has_binding(&description.endpoint) {
-                    continue;
-                }
-                let endpoint = message_board::SessionEndpointRef {
-                    service_id: message_board::ServiceId::try_from(String::from(
-                        description.endpoint.service_id.clone(),
-                    ))
-                    .map_err(io::Error::other)?,
-                    endpoint_id: message_board::EndpointId::try_from(String::from(
-                        description.endpoint.endpoint_id.clone(),
-                    ))
-                    .map_err(io::Error::other)?,
-                };
-                acp = acp.with_provider_session_backend(
-                    endpoint.clone(),
-                    std::sync::Arc::clone(&commands),
-                    std::sync::Arc::clone(&events),
-                    std::sync::Arc::clone(&worker_clock),
-                );
-                let Some(owner_human_id) = owner_human_id.as_ref() else {
-                    continue;
-                };
-                let context = collaboration_runtime::RouterSessionAppServerContext::new(
-                    endpoint,
-                    message_board::Identity::Human {
-                        human_id: owner_human_id.clone(),
-                    },
-                    std::sync::Arc::clone(&commands),
-                    std::sync::Arc::clone(&events),
-                    std::sync::Arc::new(
-                        crate::provider_model_catalog_adapter::SupervisorModelCatalog::new(
-                            std::sync::Arc::clone(supervisor),
-                        ),
-                    ),
-                )
-                .with_project_trust(std::sync::Arc::new(
-                    codex_native_integration::CodexHomeProjectTrust::new(inputs.codex_home.clone()),
-                ));
-                let socket_path = socket_directory.join(format!(
-                    "{}.sock",
-                    String::from(description.endpoint.endpoint_id.clone())
-                ));
-                provider_app_servers.push(
-                    collaboration_runtime::RouterSessionAppServerListener::bind(
-                        &socket_path,
-                        std::sync::Arc::new(context),
-                    )?,
-                );
-            }
-        }
+        let (acp, provider_app_servers) =
+            super::provider_session_faces::bind_provider_session_faces(
+                acp,
+                provider_face_endpoints,
+                &super::provider_session_faces::ProviderSessionFaceInputs {
+                    supervisor: external_provider_supervisor.as_ref(),
+                    delivery: provider_delivery_route.as_ref(),
+                    hub: provider_session_hub.as_ref(),
+                    store: provider_store.as_ref(),
+                    owner_human_id: owner_human_id.as_ref(),
+                    clock: &worker_clock,
+                    service_directory: &inputs.directory,
+                    codex_home: &inputs.codex_home,
+                },
+            )?;
         #[cfg(feature = "runtime-test-support")]
         let provider_test_hub = provider_session_hub.as_ref().map(std::sync::Arc::downgrade);
         let schedule_executor = super::message_startup::provider_schedule_executor(
@@ -496,6 +439,7 @@ impl CollaborationRuntime {
                 provider_cache_warms: provider_cache_warms.clone(),
                 schedule_executor,
                 claude_code_sessions,
+                host_text_routes,
                 antigravity_conversations_directory,
                 mcp_tokens: std::sync::Arc::clone(&mcp_tokens),
                 session_log,
@@ -510,7 +454,8 @@ impl CollaborationRuntime {
             .with_link_tools(message_services.link_tools)
             .with_wakes(message_services.wakes)
             .with_schedules(message_services.schedules)
-            .with_keep_warm(message_services.keep_warm);
+            .with_keep_warm(message_services.keep_warm)
+            .with_approvals(message_services.approvals);
         #[cfg(any(test, feature = "test-support"))]
         if !enforce_mcp_session_auth && let Some(supervisor) = &external_provider_supervisor {
             supervisor.enable_unregistered_create_for_test();

@@ -5,6 +5,7 @@
 mod due_queries;
 mod finish;
 mod keep_warm;
+mod keep_warm_model;
 mod keep_warm_service;
 mod keep_warm_store;
 mod request_plan;
@@ -35,9 +36,10 @@ pub use finish::{WakeFinish, wake_finish_store};
 pub use keep_warm::{
     EffectiveKeepWarm, KEEP_WARM_EVERY_MINUTES, KEEP_WARM_FOR_HOURS, KeepWarmCadence,
     KeepWarmCadenceRefusal, KeepWarmConflict, KeepWarmIdRefusal, KeepWarmOverride,
-    KeepWarmOverrideId, KeepWarmPolicy, KeepWarmScope, KeepWarmScopeKind, KeepWarmSource,
-    KeepWarmSubject, compiled_keep_warm_default, resolve_keep_warm,
+    KeepWarmOverrideId, KeepWarmPolicy, KeepWarmScope, KeepWarmScopeKind, KeepWarmSessionToggle,
+    KeepWarmSource, KeepWarmSubject, compiled_keep_warm_default, resolve_keep_warm,
 };
+pub use keep_warm_model::{KEEP_WARM_MODEL_KEY_MAX_CHARS, KeepWarmModelKey, KeepWarmModelRefusal};
 pub use keep_warm_service::{
     KEEP_WARM_PAGE_MAX, KeepWarmChange, KeepWarmCleared, KeepWarmOverrideKey, KeepWarmOverridePage,
     KeepWarmPageSize, KeepWarmService, KeepWarmServiceError,

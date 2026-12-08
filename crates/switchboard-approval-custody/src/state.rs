@@ -276,7 +276,7 @@ pub(crate) fn reply_kind_from_provider_reply(
     local_refusal_override: Option<LocalApprovalRefusal>,
 ) -> Option<ReplyKind> {
     match reply {
-        ProviderReply::CentralEnding(ending) => values.central_reply_kind(ending).ok(),
+        ProviderReply::CentralEnding(ending) => Some(values.central_reply_kind(ending)),
         ProviderReply::LocalNegative(negative) => {
             if let (LocalNegative::SessionNotBound, Some(override_refusal)) =
                 (&negative, local_refusal_override)

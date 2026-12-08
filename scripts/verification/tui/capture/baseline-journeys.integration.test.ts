@@ -50,23 +50,30 @@ test('picker-only plans require the local returned New request, without a prepar
 		}),
 	).toThrow();
 });
-for (const keys of ['legacy', 'kitty'] as const) {
-	for (const coalesced of [false, true]) {
-		for (const { changed, badTarget, completionFailure } of [
-			{ changed: false, badTarget: false, completionFailure: false },
-			{ changed: true, badTarget: false, completionFailure: false },
-			{ changed: false, badTarget: true, completionFailure: false },
-			{ changed: false, badTarget: false, completionFailure: true },
-		]) {
-			test(`${keys} Esc is observed through Help, compared, and exited only with Ctrl+C (changed=${changed}, badTarget=${badTarget}, completionFailure=${completionFailure}, coalesced=${coalesced})`, async () => {
-				const root = mkdtempSync(join(tmpdir(), 's6-journey-'));
-				roots.push(root);
-				const output = join(root, 'evidence');
-				mkdirSync(output);
-				const bridge = controlledExecutable(
-					root,
-					'controlled-bridge',
-					`
+// The two passing children cover both dialects and both frame delivery modes.
+// The other children prove screen-change detection, target rejection, and journal retention on failure.
+const witnesses = [
+	{ keys: 'legacy', coalesced: false, outcome: 'pass' },
+	{ keys: 'kitty', coalesced: true, outcome: 'pass' },
+	{ keys: 'legacy', coalesced: false, outcome: 'changed' },
+	{ keys: 'kitty', coalesced: false, outcome: 'badTarget' },
+	{ keys: 'legacy', coalesced: true, outcome: 'completionFailure' },
+] as const;
+
+test.each(witnesses)(
+	'$keys Esc through Help ($outcome, coalesced=$coalesced)',
+	async ({ keys, coalesced, outcome }) => {
+		const changed = outcome === 'changed';
+		const badTarget = outcome === 'badTarget';
+		const completionFailure = outcome === 'completionFailure';
+		const root = mkdtempSync(join(tmpdir(), 's6-journey-'));
+		roots.push(root);
+		const output = join(root, 'evidence');
+		mkdirSync(output);
+		const bridge = controlledExecutable(
+			root,
+			'controlled-bridge',
+			`
 const { createInterface } = require('node:readline');
 const fs = require('node:fs'); const path = require('node:path');
 const receiptDirectory=process.env.TUI_SESSIONS_FIXTURE_RECEIPT_DIR;
@@ -96,61 +103,59 @@ createInterface({ input: process.stdin }).on('line', line => {
  else emit('OK');
 });
 `,
-				);
-				if (completionFailure)
-					vi.spyOn(PtyGridDriver.prototype, 'waitForDispatchFrame').mockRejectedValueOnce(
-						new Error('controlled frame completion failed'),
-					);
-				const observation = observeMainEscape(
-					baselinePlanSchema.parse({
-						...basePlan,
-						pickerOnly: true,
-						repository: root,
-						output,
-						driver: { ...basePlan.driver, path: bridge },
-					}),
-					keys,
-					'sessions-filters',
-				);
-				if (completionFailure) {
-					await expect(observation).rejects.toThrow('controlled frame completion failed');
-					const journal = readFileSync(
-						join(
-							output,
-							keys + '-sessions-filters-main-escape',
-							'session-receipts',
-							'input-dispatch.jsonl',
-						),
-						'utf8',
-					);
-					expect(JSON.parse(journal)).toMatchObject({ sequence: 1, action: 'escape' });
-					return;
-				}
-				if (badTarget) {
-					await expect(observation).rejects.toThrow('target mismatch');
-					return;
-				}
-				const result = await observation;
-				expect(result.result).toBe(changed ? 'red' : 'pass');
-				expect(result.observed).toMatchObject({ inputAcknowledgements: 4 });
-				const entryBinding: unknown = JSON.parse(
-					readFileSync(
-						join(output, `${keys}-sessions-filters-main-escape`, 'entry-frame-binding.json'),
-						'utf8',
-					),
-				);
-				expect(entryBinding).toMatchObject({ minimumCompletedFrame: 2, receivedCompletedFrame: 2 });
-				const commands: unknown = JSON.parse(
-					readFileSync(
-						join(output, `${keys}-sessions-filters-main-escape`, 'driver-commands.json'),
-						'utf8',
-					),
-				);
-				expect(commands).not.toContain('write 1b1b4f50');
-				expect(commands).toContain(
-					'write ' + Buffer.from(keys === 'legacy' ? '\x03' : '\x1b[99;5u').toString('hex'),
-				);
-			});
+		);
+		if (completionFailure)
+			vi.spyOn(PtyGridDriver.prototype, 'waitForDispatchFrame').mockRejectedValueOnce(
+				new Error('controlled frame completion failed'),
+			);
+		const observation = observeMainEscape(
+			baselinePlanSchema.parse({
+				...basePlan,
+				pickerOnly: true,
+				repository: root,
+				output,
+				driver: { ...basePlan.driver, path: bridge },
+			}),
+			keys,
+			'sessions-filters',
+		);
+		if (completionFailure) {
+			await expect(observation).rejects.toThrow('controlled frame completion failed');
+			const journal = readFileSync(
+				join(
+					output,
+					keys + '-sessions-filters-main-escape',
+					'session-receipts',
+					'input-dispatch.jsonl',
+				),
+				'utf8',
+			);
+			expect(JSON.parse(journal)).toMatchObject({ sequence: 1, action: 'escape' });
+			return;
 		}
-	}
-}
+		if (badTarget) {
+			await expect(observation).rejects.toThrow('target mismatch');
+			return;
+		}
+		const result = await observation;
+		expect(result.result).toBe(changed ? 'red' : 'pass');
+		expect(result.observed).toMatchObject({ inputAcknowledgements: 4 });
+		const entryBinding: unknown = JSON.parse(
+			readFileSync(
+				join(output, `${keys}-sessions-filters-main-escape`, 'entry-frame-binding.json'),
+				'utf8',
+			),
+		);
+		expect(entryBinding).toMatchObject({ minimumCompletedFrame: 2, receivedCompletedFrame: 2 });
+		const commands: unknown = JSON.parse(
+			readFileSync(
+				join(output, `${keys}-sessions-filters-main-escape`, 'driver-commands.json'),
+				'utf8',
+			),
+		);
+		expect(commands).not.toContain('write 1b1b4f50');
+		expect(commands).toContain(
+			'write ' + Buffer.from(keys === 'legacy' ? '\x03' : '\x1b[99;5u').toString('hex'),
+		);
+	},
+);

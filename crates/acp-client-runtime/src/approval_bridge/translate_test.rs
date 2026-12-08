@@ -472,7 +472,7 @@ fn endpoint_scoped_attachments_isolate_duplicate_provider_session_ids() {
 }
 
 #[test]
-fn permission_translation_refuses_oversized_reviewed_title_description_and_subject() {
+fn permission_translation_refuses_oversized_fields_and_never_carries_provider_tool_call_id() {
     use approval_request_protocol::{
         DESCRIPTION_MAX_CHARACTERS, SUBJECT_MAX_CHARACTERS, TITLE_MAX_CHARACTERS,
     };
@@ -532,22 +532,52 @@ fn permission_translation_refuses_oversized_reviewed_title_description_and_subje
         ))
     );
 
-    // 3. Oversized reviewed subject (from long tool_call_id) must be refused, never truncated.
-    let over_id = "s".repeat(SUBJECT_MAX_CHARACTERS + 1);
-    let subject_req = RequestPermissionRequest::new(
+    // 3. R13: the subject is built from kind and title only, so an oversized subject can only
+    // come from an oversized title, which is refused; an oversized provider tool_call_id no longer
+    // reaches the subject at all, and is never carried in any offer field.
+    let over_id = format!("provider-call-{}", "s".repeat(SUBJECT_MAX_CHARACTERS));
+    let over_title_req = RequestPermissionRequest::new(
         SessionId::new("s-subj"),
         ToolCallUpdate::new(
-            ToolCallId::new(over_id),
+            ToolCallId::new(over_id.clone()),
             ToolCallUpdateFields::new()
-                .title("Run command")
+                .title("T".repeat(TITLE_MAX_CHARACTERS + 1))
                 .kind(ToolKind::Execute),
         ),
         base_options(),
     );
     assert_eq!(
-        translate_permission_request(&subject_req),
+        translate_permission_request(&over_title_req),
         Err(UncarriableAsk::InvalidOffer(
             UncarriableShape::UnsupportedShape
         ))
     );
+
+    let max_title = "T".repeat(TITLE_MAX_CHARACTERS);
+    let id_req = RequestPermissionRequest::new(
+        SessionId::new("s-subj"),
+        ToolCallUpdate::new(
+            ToolCallId::new(over_id),
+            ToolCallUpdateFields::new()
+                .title(max_title.clone())
+                .kind(ToolKind::Execute)
+                .raw_input(json!({"command": "ls"}))
+                .content(vec![ToolCallContent::Content(Content::new(
+                    ContentBlock::Text(TextContent::new("List directory")),
+                ))]),
+        ),
+        base_options(),
+    );
+    let (offer, _table) = translate_permission_request(&id_req).expect("id is not carried");
+    let ProviderAskOffer::ProviderApproval { offer } = offer else {
+        panic!("expected ProviderApproval");
+    };
+    let subject = offer.subject.as_ref().expect("subject").as_str();
+    assert_eq!(subject, format!("Execute: {max_title}"));
+    let description = offer.description.as_ref().expect("description").as_str();
+    let mut carried = vec![offer.title.as_str(), description, subject];
+    carried.extend(offer.options.as_slice().iter().map(|o| o.label.as_str()));
+    for text in carried {
+        assert!(!text.contains("provider-call-"), "tool_call_id in {text}");
+    }
 }

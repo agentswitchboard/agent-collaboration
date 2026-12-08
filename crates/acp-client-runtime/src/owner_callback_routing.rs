@@ -55,8 +55,11 @@ impl OwnerCallbackRouting {
         session: &str,
         tool: &str,
         scope: (TransportRun, TurnId),
-        permission: InFolderPermission,
-    ) -> Option<agent_client_protocol::schema::v1::PermissionOptionId> {
+        permission: Result<InFolderPermission, session_event_model::PermissionDenialDetail>,
+    ) -> Result<
+        agent_client_protocol::schema::v1::PermissionOptionId,
+        session_event_model::PermissionDenialDetail,
+    > {
         self.wire
             .select_in_folder_permission(session, tool, scope, permission)
     }

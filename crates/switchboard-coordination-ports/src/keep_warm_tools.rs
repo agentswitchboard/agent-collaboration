@@ -8,36 +8,69 @@ use std::{future::Future, pin::Pin};
 pub use central_link_protocol::keep_warm_rpc::{
     CentralSessionId, EffectiveKeepWarmView, HarnessKind, KEEP_WARM_DEFAULT_PAGE_SIZE,
     KEEP_WARM_EVERY_MINUTES, KEEP_WARM_FOR_HOURS, KEEP_WARM_PAGE_MAX, KeepWarmAnswer,
-    KeepWarmCallRequest, KeepWarmOperation, KeepWarmOverrideKeyWire, KeepWarmOverrideView,
-    KeepWarmPolicyWire, KeepWarmRefusalCode, KeepWarmScopeWire, KeepWarmSourceWire,
-    KeepWarmSubjectView, MachineId, OrganizationId, Timestamp, WorkspaceId,
+    KeepWarmCallRequest, KeepWarmModelWire, KeepWarmOperation, KeepWarmOverrideKeyWire,
+    KeepWarmOverrideView, KeepWarmPolicyWire, KeepWarmRefusalCode, KeepWarmScopeWire,
+    KeepWarmSourceWire, KeepWarmSubjectView, MachineId, OrganizationId, Timestamp, WorkspaceId,
 };
 pub use central_tool_port::MessageCallerRefusal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use workspace_ids::{AdmittedLocalSession, SessionId};
 
-pub const KEEP_WARM_SET_DESCRIPTION: &str = "Set or update a Central prompt-cache keep-warm override for a scope (org, workspace, machine, or session) and harness (claude, codex, cursor). Narrower scopes override broader ones and compiled defaults.";
-pub const KEEP_WARM_CLEAR_DESCRIPTION: &str = "Clear a stored Central prompt-cache keep-warm override for a scope and harness, reverting to the next broader override or compiled provider default.";
-pub const KEEP_WARM_LIST_DESCRIPTION: &str = "List stored Central prompt-cache keep-warm overrides in deterministic scope and harness order with keyset pagination.";
-pub const KEEP_WARM_EFFECTIVE_DESCRIPTION: &str = "Resolve the effective prompt-cache keep-warm policy (session -> machine -> workspace -> org -> compiled default) and its source for a registered session.";
+#[path = "keep_warm_tool_text.rs"]
+mod keep_warm_tool_text;
+pub use keep_warm_tool_text::{
+    keep_warm_clear_text, keep_warm_effective_text, keep_warm_list_text, keep_warm_set_text,
+    keep_warm_toggle_text,
+};
 
-pub const KEEP_WARM_TOOLS: [(&str, &str); 4] = [
+pub const KEEP_WARM_SET_DESCRIPTION: &str = "Set or update a Central prompt-cache keep-warm override for a scope (org, workspace, machine, or session), harness (claude, codex, cursor, antigravity) and optionally one model (org, workspace or machine only). Narrower scopes override broader ones, a model override outranks its scope's harness-wide one, and both override compiled defaults.";
+pub const KEEP_WARM_CLEAR_DESCRIPTION: &str = "Clear a stored Central prompt-cache keep-warm override for a scope, harness and optional model, reverting to the next override or compiled provider default.";
+pub const KEEP_WARM_LIST_DESCRIPTION: &str = "List stored Central prompt-cache keep-warm overrides (harness-wide and model-specific) in deterministic scope, harness and model order with keyset pagination.";
+pub const KEEP_WARM_EFFECTIVE_DESCRIPTION: &str = "Resolve the effective prompt-cache keep-warm policy (session -> machine (model) -> machine -> workspace (model) -> workspace -> org (model) -> org -> compiled default, then the session's own toggle) and its source for a registered session, optionally for one model.";
+pub const KEEP_WARM_TOGGLE_DESCRIPTION: &str = "Turn prompt-cache keep-warm on or off for the calling session itself. Off pauses the inherited policy without changing it; on restores it. On never enables a policy the owner or the compiled default disabled.";
+
+pub const KEEP_WARM_TOOLS: [(&str, &str); 5] = [
     ("keep_warm_set", KEEP_WARM_SET_DESCRIPTION),
     ("keep_warm_clear", KEEP_WARM_CLEAR_DESCRIPTION),
     ("keep_warm_list", KEEP_WARM_LIST_DESCRIPTION),
     ("keep_warm_effective", KEEP_WARM_EFFECTIVE_DESCRIPTION),
+    ("keep_warm_toggle", KEEP_WARM_TOGGLE_DESCRIPTION),
+];
+
+/// Tools only the owner's local socket may call. `keep_warm_toggle` is not
+/// one: a live session turns its own keep-warm on or off.
+pub const KEEP_WARM_OWNER_SOCKET_TOOLS: [&str; 4] = [
+    "keep_warm_set",
+    "keep_warm_clear",
+    "keep_warm_list",
+    "keep_warm_effective",
 ];
 
 pub const KEEP_WARM_CLI_HELP: &str = "\
-Manage Central prompt-cache keep-warm overrides
+Manage Central prompt-cache keep-warm overrides and this session's own keep-warm
 
 Usage:
-  agent-collaboration keep-warm set --scope <org|workspace|machine|session> [--scope-id <ID>] --harness <claude|codex|cursor> (--every-minutes <1..1440> --for-hours <1..168> | --disabled) [--json]
-  agent-collaboration keep-warm clear --scope <org|workspace|machine|session> [--scope-id <ID>] --harness <claude|codex|cursor> [--json]
-  agent-collaboration keep-warm list [--limit <1..100>] [--after-scope <SCOPE> --after-scope-id <ID> --after-harness <HARNESS>] [--json]
-  agent-collaboration keep-warm effective --session-id <CENTRAL_SESSION_ID> [--json]
+  agent-collaboration keep-warm set --scope <org|workspace|machine|session> [--scope-id <ID>] --harness <claude|codex|cursor|antigravity> [--model <MODEL>] (--every-minutes <1..1440> --for-hours <1..168> | --disabled) [--json]
+  agent-collaboration keep-warm clear --scope <org|workspace|machine|session> [--scope-id <ID>] --harness <claude|codex|cursor|antigravity> [--model <MODEL>] [--json]
+  agent-collaboration keep-warm list [--limit <1..100>] [--after-scope <SCOPE> --after-scope-id <ID> --after-harness <HARNESS> [--after-model <MODEL>]] [--json]
+  agent-collaboration keep-warm effective --session-id <CENTRAL_SESSION_ID> [--model <MODEL>] [--json]
+  agent-collaboration keep-warm toggle <on|off> [--model <MODEL>] [--json]
 ";
+
+/// The normalized model a caller named, refused when it cannot be one.
+pub fn normalize_model_argument(
+    raw: Option<String>,
+) -> Result<Option<KeepWarmModelWire>, KeepWarmToolRefusal> {
+    raw.map(|raw| {
+        KeepWarmModelWire::normalize(&raw).map_err(|refusal| {
+            KeepWarmToolRefusal::InvalidArguments {
+                detail: format!("model: {refusal}"),
+            }
+        })
+    })
+    .transpose()
+}
 
 /// Scope target accepted by `keep_warm_set` and `keep_warm_clear`.
 /// `org` and `machine` default to the enrolled Mac's current organization or machine when `id` is omitted.
@@ -85,6 +118,10 @@ pub struct KeepWarmSetArguments {
     pub caller_session_id: SessionId,
     pub scope: KeepWarmScopeInput,
     pub harness: HarnessKind,
+    /// One model the override is specific to, as the harness names it; it is
+    /// trimmed and lower-cased. Org, workspace or machine scope only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub policy: KeepWarmPolicyInput,
 }
 
@@ -95,6 +132,21 @@ pub struct KeepWarmClearArguments {
     pub caller_session_id: SessionId,
     pub scope: KeepWarmScopeInput,
     pub harness: HarnessKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Tool arguments for `keep_warm_toggle`: turn the calling session's own
+/// keep-warm on or off.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeepWarmToggleArguments {
+    pub caller_session_id: SessionId,
+    pub enabled: bool,
+    /// The model the session runs, as the harness names it. Omitted, the
+    /// Router names the model it last saw the session confirm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// Tool arguments for `keep_warm_list`.
@@ -115,6 +167,8 @@ pub struct KeepWarmListArguments {
 pub struct KeepWarmEffectiveArguments {
     pub caller_session_id: SessionId,
     pub session_id: CentralSessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// Dedicated success payload for `keep_warm_set`.
@@ -148,17 +202,28 @@ pub struct KeepWarmEffectiveOutput {
     pub effective: EffectiveKeepWarmView,
 }
 
+/// Dedicated success payload for `keep_warm_toggle`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeepWarmToggleOutput {
+    pub session_id: CentralSessionId,
+    pub enabled: bool,
+    pub effective: EffectiveKeepWarmView,
+}
+
 /// Validated keep-warm request handed to [`KeepWarmCoordinationPort`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KeepWarmRequest {
     Set {
         scope: KeepWarmScopeInput,
         harness: HarnessKind,
+        model: Option<KeepWarmModelWire>,
         policy: KeepWarmPolicyWire,
     },
     Clear {
         scope: KeepWarmScopeInput,
         harness: HarnessKind,
+        model: Option<KeepWarmModelWire>,
     },
     List {
         after: Option<KeepWarmOverrideKeyWire>,
@@ -166,13 +231,22 @@ pub enum KeepWarmRequest {
     },
     ResolveEffective {
         session_id: CentralSessionId,
+        model: Option<KeepWarmModelWire>,
+    },
+    /// The calling session's own toggle, for the model it runs when known.
+    SetSessionToggle {
+        enabled: bool,
+        model: Option<KeepWarmModelWire>,
     },
 }
 
 impl KeepWarmRequest {
     #[must_use]
     pub const fn is_write(&self) -> bool {
-        matches!(self, Self::Set { .. } | Self::Clear { .. })
+        matches!(
+            self,
+            Self::Set { .. } | Self::Clear { .. } | Self::SetSessionToggle { .. }
+        )
     }
 }
 
@@ -197,21 +271,45 @@ impl KeepWarmSetArguments {
                 wire
             }
         };
+        let model = normalize_model_argument(self.model)?;
+        if model.is_some() && matches!(self.scope, KeepWarmScopeInput::Session { .. }) {
+            return Err(model_at_session_scope());
+        }
         Ok(KeepWarmRequest::Set {
             scope: self.scope,
             harness: self.harness,
+            model,
             policy,
         })
     }
 }
 
+fn model_at_session_scope() -> KeepWarmToolRefusal {
+    KeepWarmToolRefusal::InvalidArguments {
+        detail: "model overrides apply to org, workspace or machine scope, not session".to_owned(),
+    }
+}
+
 impl KeepWarmClearArguments {
-    #[must_use]
-    pub fn into_request(self) -> KeepWarmRequest {
-        KeepWarmRequest::Clear {
+    pub fn into_request(self) -> Result<KeepWarmRequest, KeepWarmToolRefusal> {
+        let model = normalize_model_argument(self.model)?;
+        if model.is_some() && matches!(self.scope, KeepWarmScopeInput::Session { .. }) {
+            return Err(model_at_session_scope());
+        }
+        Ok(KeepWarmRequest::Clear {
             scope: self.scope,
             harness: self.harness,
-        }
+            model,
+        })
+    }
+}
+
+impl KeepWarmToggleArguments {
+    pub fn into_request(self) -> Result<KeepWarmRequest, KeepWarmToolRefusal> {
+        Ok(KeepWarmRequest::SetSessionToggle {
+            enabled: self.enabled,
+            model: normalize_model_argument(self.model)?,
+        })
     }
 }
 
@@ -232,11 +330,11 @@ impl KeepWarmListArguments {
 }
 
 impl KeepWarmEffectiveArguments {
-    #[must_use]
-    pub fn into_request(self) -> KeepWarmRequest {
-        KeepWarmRequest::ResolveEffective {
+    pub fn into_request(self) -> Result<KeepWarmRequest, KeepWarmToolRefusal> {
+        Ok(KeepWarmRequest::ResolveEffective {
             session_id: self.session_id,
-        }
+            model: normalize_model_argument(self.model)?,
+        })
     }
 }
 
@@ -300,148 +398,6 @@ pub trait KeepWarmCoordinationPort: Send + Sync {
         caller: &'call AdmittedLocalSession,
         request: KeepWarmRequest,
     ) -> KeepWarmOperationFuture<'call, KeepWarmAnswer>;
-}
-
-/// Human-readable formatting for `keep_warm_set` output.
-#[must_use]
-pub fn keep_warm_set_text(result: &KeepWarmToolResult<KeepWarmSetOutput>) -> String {
-    match result {
-        KeepWarmToolResult::Returned(out) => format!(
-            "Keep-warm override saved: {} {} -> {} (id {})",
-            format_scope(&out.override_row.scope),
-            format_harness(&out.override_row.harness),
-            format_policy(out.override_row.policy),
-            out.override_row.override_id
-        ),
-        KeepWarmToolResult::Refused(refusal) => format_refusal(refusal),
-    }
-}
-
-/// Human-readable formatting for `keep_warm_clear` output.
-#[must_use]
-pub fn keep_warm_clear_text(result: &KeepWarmToolResult<KeepWarmClearOutput>) -> String {
-    match result {
-        KeepWarmToolResult::Returned(out) if out.cleared => {
-            "Keep-warm override cleared.".to_owned()
-        }
-        KeepWarmToolResult::Returned(_) => {
-            "No keep-warm override was stored for that scope and harness.".to_owned()
-        }
-        KeepWarmToolResult::Refused(refusal) => format_refusal(refusal),
-    }
-}
-
-/// Human-readable formatting for `keep_warm_list` output.
-#[must_use]
-pub fn keep_warm_list_text(result: &KeepWarmToolResult<KeepWarmListOutput>) -> String {
-    match result {
-        KeepWarmToolResult::Returned(out) => {
-            if out.overrides.is_empty() {
-                return "No Central keep-warm overrides are stored.".to_owned();
-            }
-            let mut lines = Vec::with_capacity(out.overrides.len() + 1);
-            for row in &out.overrides {
-                lines.push(format!(
-                    "- {} {} -> {} (id {})",
-                    format_scope(&row.scope),
-                    format_harness(&row.harness),
-                    format_policy(row.policy),
-                    row.override_id
-                ));
-            }
-            if let Some(cursor) = &out.next {
-                lines.push(format!(
-                    "Next cursor: {} {}",
-                    format_scope(&cursor.scope),
-                    format_harness(&cursor.harness)
-                ));
-            }
-            lines.join("\n")
-        }
-        KeepWarmToolResult::Refused(refusal) => format_refusal(refusal),
-    }
-}
-
-/// Human-readable formatting for `keep_warm_effective` output.
-#[must_use]
-pub fn keep_warm_effective_text(result: &KeepWarmToolResult<KeepWarmEffectiveOutput>) -> String {
-    match result {
-        KeepWarmToolResult::Returned(out) => {
-            let source = match &out.effective.source {
-                KeepWarmSourceWire::CompiledDefault {} => "compiled default".to_owned(),
-                KeepWarmSourceWire::Override { scope, override_id } => {
-                    format!("override {} (id {override_id})", format_scope(scope))
-                }
-            };
-            format!(
-                "Effective keep-warm policy: {} (source: {source})",
-                format_policy(out.effective.policy)
-            )
-        }
-        KeepWarmToolResult::Refused(refusal) => format_refusal(refusal),
-    }
-}
-
-fn format_refusal(refusal: &KeepWarmToolRefusal) -> String {
-    match refusal {
-        KeepWarmToolRefusal::OwnerSocketRequired {} => {
-            "Keep-warm operations are only accepted over the local owner-only control socket."
-                .to_owned()
-        }
-        KeepWarmToolRefusal::Caller { reason } => format!("Keep-warm caller refused: {reason:?}"),
-        KeepWarmToolRefusal::InvalidArguments { detail } => {
-            format!("Invalid keep-warm arguments: {detail}")
-        }
-        KeepWarmToolRefusal::NoCentralLink {} => {
-            "Keep-warm is unavailable without an enrolled Central machine link.".to_owned()
-        }
-        KeepWarmToolRefusal::SessionProofRequired {} => {
-            "Keep-warm is unavailable without a live registered Central session proof.".to_owned()
-        }
-        KeepWarmToolRefusal::AnswerLost {
-            operation_may_have_committed: true,
-        } => "Keep-warm write timed out or lost its reply; the change may have committed on Central. Inspect with keep-warm list before retrying.".to_owned(),
-        KeepWarmToolRefusal::AnswerLost {
-            operation_may_have_committed: false,
-        } => "Keep-warm read lost its reply before settling.".to_owned(),
-        KeepWarmToolRefusal::TransportUnavailable {} => {
-            "Keep-warm request could not reach Central.".to_owned()
-        }
-        KeepWarmToolRefusal::UnexpectedReply {} => {
-            "Central returned an unexpected keep-warm reply.".to_owned()
-        }
-        KeepWarmToolRefusal::CentralRefused { code, message } => {
-            format!("Central refused keep-warm request ({code:?}): {message}")
-        }
-    }
-}
-
-fn format_scope(scope: &KeepWarmScopeWire) -> String {
-    match scope {
-        KeepWarmScopeWire::Org { id } => format!("org:{}", id.as_str()),
-        KeepWarmScopeWire::Workspace { id } => format!("workspace:{id}"),
-        KeepWarmScopeWire::Machine { id } => format!("machine:{id}"),
-        KeepWarmScopeWire::Session { id } => format!("session:{id}"),
-    }
-}
-
-fn format_harness(harness: &HarnessKind) -> &'static str {
-    match harness {
-        HarnessKind::Claude => "claude",
-        HarnessKind::Codex => "codex",
-        HarnessKind::Cursor => "cursor",
-        HarnessKind::Antigravity => "antigravity",
-    }
-}
-
-fn format_policy(policy: KeepWarmPolicyWire) -> String {
-    match policy {
-        KeepWarmPolicyWire::Disabled {} => "disabled".to_owned(),
-        KeepWarmPolicyWire::Enabled {
-            every_minutes,
-            for_hours,
-        } => format!("enabled (every {every_minutes}m for {for_hours}h)"),
-    }
 }
 
 #[cfg(test)]

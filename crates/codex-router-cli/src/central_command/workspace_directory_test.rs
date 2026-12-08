@@ -161,6 +161,8 @@ async fn workspaces_list_prints_id_name_state_and_json_on_real_central() {
     assert!(text.contains("Workspace ID: "), "{text}");
     assert!(text.contains("Name: Engineering\n"), "{text}");
     assert!(text.contains("State: active\n"), "{text}");
+    // The creator is the workspace's first manager.
+    assert!(text.contains("Membership: manager\n"), "{text}");
     assert!(text.contains("Description: Core engineering\n"), "{text}");
     assert!(
         !text.contains("Press Return to refresh"),
@@ -179,9 +181,10 @@ async fn workspaces_list_prints_id_name_state_and_json_on_real_central() {
     let workspaces = payload["workspaces"].as_array().unwrap();
     assert!(
         workspaces.iter().any(|entry| {
-            entry["name"] == "Engineering"
-                && entry["state"] == "active"
-                && entry["workspaceId"].as_str().is_some()
+            entry["workspace"]["name"] == "Engineering"
+                && entry["workspace"]["state"] == "active"
+                && entry["workspace"]["workspaceId"].as_str().is_some()
+                && entry["callerMembership"] == "activeManager"
         }),
         "{payload}"
     );

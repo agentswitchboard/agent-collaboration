@@ -1,6 +1,8 @@
 //! Supervision and composition for one Router's message system.
 
 pub mod approval_link;
+pub mod approval_notice_driver;
+pub mod approval_tool_port;
 mod central_tool_port;
 mod central_work_port;
 mod interpreter;

@@ -13,9 +13,7 @@ use central_link_protocol::{
     },
 };
 use central_storage::{SqlValue, Statement};
-use collaboration_central_tokio::test_support::{
-    CallFailure, FixtureApprovalAnswer, FixtureApprovalDecision,
-};
+use collaboration_central_tokio::test_support::{CallFailure, FixtureApprovalDecision};
 use router_clock::RuntimeClock;
 use serde_json::json;
 use switchboard_central_link::central_call_lane::{CallSettlement, CentralCallSubmission};
@@ -68,6 +66,16 @@ async fn wait_registered_run(link: &SimulatedLink) -> RouterRunId {
         .clone()
 }
 
+/// The registered run, once Central has read the socket's capabilities. The Mac announces
+/// them after its registration reply, and Central refuses a call kind a socket has not
+/// announced; Central reads one socket's frames in order, so its answer to a request
+/// written after the announcement shows that it has read the capabilities.
+async fn wait_announced_run(link: &SimulatedLink, corr_hex: &str) -> RouterRunId {
+    let run = wait_registered_run(link).await;
+    ordinary_status_exchange(link, corr_hex).await;
+    run
+}
+
 async fn ordinary_status_exchange(link: &SimulatedLink, corr_hex: &str) {
     let correlation_id: CorrelationId = corr_hex.parse().unwrap();
     let address = SessionRef {
@@ -105,7 +113,7 @@ async fn ordinary_status_exchange(link: &SimulatedLink, corr_hex: &str) {
 #[test]
 fn real_central_delivers_ending_and_mac_answers_on_registered_link() {
     run_link_case_with_handled_calls(handled_endings(), |link| async move {
-        let run = wait_registered_run(&link).await;
+        let run = wait_announced_run(&link, "01890f2e-7b4c-7cc0-98c4-0000000000b1").await;
         let machine: MachineId = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
         let target = holder_target(&link, &run);
         let request = serde_json::from_value(ending_envelope_value(
@@ -154,7 +162,7 @@ fn real_central_delivers_ending_and_mac_answers_on_registered_link() {
 #[test]
 fn cut_after_handler_acted_reports_answer_lost_and_writes_no_late_reply_on_replacement() {
     run_link_case_with_handled_calls(handled_endings(), |mut link| async move {
-        let first_run = wait_registered_run(&link).await;
+        let first_run = wait_announced_run(&link, "01890f2e-7b4c-7cc0-98c4-0000000000b2").await;
         let machine: MachineId = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
         let target = holder_target(&link, &first_run);
         let request = serde_json::from_value(ending_envelope_value(
@@ -312,20 +320,27 @@ fn owed_ending_reoffered_after_cut_and_settled_once() {
         let request_id_str = "01890f2e-7b4c-7cc0-98c4-0000000000d1";
         let request_id: ApprovalRequestId = request_id_str.parse().unwrap();
 
-        // 1. Seed a real waiting approval request owned by this registered Router run.
+        // 1. Seed a real waiting provider approval a bound session raised on this registered
+        //    Router run (`initiative/D120`).
+        let provider = crate::registered_session_fixture::registered_fixture_session(
+            &link.central,
+            &SessionRef {
+                machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
+                session_id: "fixture-approval-provider".parse().unwrap(),
+            },
+        )
+        .await
+        .central_session_id;
         let raise = serde_json::from_value(json!({
-            "kind": "unprovenCall",
+            "kind": "providerApproval",
             "requestId": request_id_str,
-            "holder": {"routerRun": first_run.as_str()},
-            "invocation": DIGEST,
+            "holder": {"routerRun": first_run.as_str(), "sessionId": provider},
             "offer": {
-                "operation": {
-                    "kind": "startSession",
-                    "agentProgram": "claude",
-                    "workingFolder": "/fixture",
-                    "mode": "default",
-                    "workFolders": []
-                }
+                "title": "Approve the fixture request",
+                "description": null,
+                "subject": null,
+                "options": [{"id": 1, "label": "Allow", "effect": "allow",
+                    "lasts": {"kind": "thisRequest"}}]
             }
         }))
         .unwrap();
@@ -357,7 +372,6 @@ fn owed_ending_reoffered_after_cut_and_settled_once() {
             .fixture_decide_approval(
                 &link.central.organization_id,
                 FixtureApprovalDecision {
-                    answer: FixtureApprovalAnswer::HeldStart,
                     request_id: request_id.clone(),
                     operation_id: "01890f2e-7b4c-7cc0-98c4-0000000000d2".parse().unwrap(),
                     person_id: "01890f2e-7b4c-7cc0-98c4-0000000000d3".parse().unwrap(),

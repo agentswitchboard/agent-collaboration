@@ -216,6 +216,40 @@ impl CompositionStore {
     }
 }
 
+/// The Owner who asks Central to create sessions: live floors and an active
+/// manager membership in the fixture workspace (`workspace-collaboration/DEL-04`).
+pub(crate) const OWNER: &str = "019ac19f-aa00-7000-8000-00000000a1e0";
+const OWNER_STANDING_SEED: &str = "
+INSERT INTO signin_authorization_floors
+VALUES ('019ac19f-aa00-7000-8000-00000000a100', 3, 'active', 'fixture-policy', 0, 0, 0);
+INSERT INTO signin_person_authorization_floors
+VALUES ('019ac19f-aa00-7000-8000-00000000a1e1', '019ac19f-aa00-7000-8000-00000000a100',
+    '019ac19f-aa00-7000-8000-00000000a1e0', 4, 'active', 0, 0);
+INSERT INTO workspace_members (
+    membership_id, workspace_id, person_id, role, state, membership_generation, added_via,
+    added_by_person_id, removed_at, removed_by_person_id, created_at, updated_at
+) VALUES (
+    '019ac19f-aa00-7000-8000-00000000a1e2', '019ac19f-aa00-7000-8000-00000000a1f0',
+    '019ac19f-aa00-7000-8000-00000000a1e0', 'workspace_manager', 'active', 1,
+    'owner_self_join', '019ac19f-aa00-7000-8000-00000000a1e0', NULL, NULL,
+    '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z'
+);";
+
+impl CompositionStore {
+    /// Seeds the Owner's floors and membership; the fixture workspace must exist.
+    pub(crate) async fn seed_owner_member(&self) {
+        sqlx::raw_sql(OWNER_STANDING_SEED)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    /// Runs one fixture statement on the committed store.
+    pub(crate) async fn execute(&self, sql: &'static str) {
+        sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
+    }
+}
+
 /// The workspace fixture sessions live in, allowed to the seeded machine.
 const WORKSPACE: &str = "019ac19f-aa00-7000-8000-00000000a1f0";
 const WORKSPACE_SEED: &str = "

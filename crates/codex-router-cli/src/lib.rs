@@ -41,7 +41,12 @@ pub mod profile;
 pub mod quota;
 mod quota_reset;
 mod secret_store_factory;
+mod session_approval_wait;
 mod session_command;
+mod session_command_contract;
+mod session_full_access_command;
+#[cfg(test)]
+mod session_test_host;
 mod telemetry;
 pub mod token;
 
@@ -180,23 +185,10 @@ pub async fn run_async() -> i32 {
     .await
     {
         #[cfg(unix)]
-        match error {
-            CliError::Central(central_command::CentralCommandError::ApprovalOutcome(s)) => {
-                return s.code();
-            }
-            CliError::Central(central_command::CentralCommandError::WorkspaceOutcome(s)) => {
-                return s.code();
-            }
-            CliError::Central(central_command::CentralCommandError::MachineAllowanceOutcome(s)) => {
-                return s.code();
-            }
-            CliError::Central(central_command::CentralCommandError::CollaborationOutcome(s)) => {
-                return s.code();
-            }
-            CliError::Central(central_command::CentralCommandError::BotOutcome(s)) => {
-                return s.code();
-            }
-            _ => {}
+        if let CliError::Central(central) = &error
+            && let Some(code) = central.outcome_exit_code()
+        {
+            return code;
         }
         let _ = writeln!(stderr, "{error}");
         return 2;
@@ -316,12 +308,8 @@ where
             doctor_command::run_doctor_command(&router_root, command.json, context, stdout).await?;
             stderr.flush().map_err(CliError::Stderr)
         }
-        CliCommand::Session(session_command::SessionCommand::Admit(arguments)) => {
-            session_command::run_session_admit(arguments, context, stdout).await?;
-            stderr.flush().map_err(CliError::Stderr)
-        }
-        CliCommand::Session(session_command::SessionCommand::Help) => {
-            write!(stdout, "{}", session_command::SESSION_ADMIT_HELP).map_err(CliError::Stdout)?;
+        CliCommand::Session(command) => {
+            session_command::run_session_command(command, context, stdout).await?;
             stderr.flush().map_err(CliError::Stderr)
         }
         _ => run_with_io(args, context, stdout, stderr),

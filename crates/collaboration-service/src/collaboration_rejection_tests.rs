@@ -56,6 +56,7 @@ fn conversation_failures_map_only_overload() {
             target: None,
             endpoint: None,
             availability: None,
+            permission_denial: None,
         })
     };
     let settings = |kind| ProviderSettingsFailure {

@@ -46,6 +46,10 @@ test("bridge names every absent public or private artifact before readiness", as
       join(repository, "verification/targets/workerd-storage.ts"),
       join(fixture, "verification/targets/workerd-storage.ts"),
     );
+    await copyFile(
+      join(repository, "verification/targets/workerd-statement-crash-cut.ts"),
+      join(fixture, "verification/targets/workerd-statement-crash-cut.ts"),
+    );
     await symlink(
       join(repository, "verification/node_modules"),
       join(fixture, "verification/node_modules"),
@@ -357,6 +361,7 @@ async function createBridgeControlFixture(): Promise<string> {
     bridgeRelativePath,
     emptyObservationPath,
     "verification/targets/workerd-storage.ts",
+    "verification/targets/workerd-statement-crash-cut.ts",
     "verification/test-support/miniflare-signal-shutdown.ts",
     "verification/observations/central/c2-witness.ts",
     "verification/observations/central/c2-ordinary-accept-probe.ts",

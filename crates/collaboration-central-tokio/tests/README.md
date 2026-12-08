@@ -187,6 +187,36 @@ organization and machine boundaries. People dial the public `/ws/web` and
 sign-in socket answers 404 for every WebSocket route (`/person-link` included),
 that a public person link creates a workspace, and that shutdown closes it.
 
+`workspace_link::approval_writer_crash_cuts` is the V12 physical crash-cut
+proof for the governance-side writers: R45 Workspace Bot raise, R46
+collaboration accept and R47 recorded owner decision. A re-executed child
+(selector from `module_path!`) opens the parent's released root through
+`test_support::RootOwner`, holds the writer's owning store before `COMMIT`
+or after it with the reply withheld, and is killed with `SIGKILL`. The first
+read is a `sqlite3 .dump` under `PRAGMA query_only = ON` of every owner (Central
+and each Workspace), accepted only without an `ERROR:` or `/**** ERROR:` line
+and with `COMMIT;` as its last non-empty line. It is the first logical SQLite snapshot before any product reopen or
+retry, not proof that the crash's file and WAL bytes stay untouched (`sqlite3`
+may checkpoint the WAL). It is compared with an uncut control imaged at the same cut on a byte
+copy; R47 compares Central and the Workspace as separate owners, because its
+atomic boundary is the Workspace batch. A retry reaches the control's final
+image and a replay writes nothing but its connection's admission row.
+
+`workspace_link::approval_calls::approval_governance_oracle` is the V12
+independent Hegel state-and-effects oracle for R45–R47. Generated histories
+mix machine raises on the machine link, Workspace Bot raises with and
+without an internal session, collaboration propose/accept/revoke, and the
+owner's RecordOwnerDecision over the Person link with no fault, a Workspace
+tag-write abort or a lost first reply, plus replays of the last admitted
+write. `approval_governance_model` keeps the expected `approval_requests`
+provenance, collaboration pair states and decision effect; independent SQL
+projections must equal it after every step, and every replay, aborted or
+repeated record leaves the owners' read-only images unchanged. Because the
+five-column provenance projection cannot see a same-value rewrite,
+`approval_governance_write_witness` installs fixture triggers that count every
+insert, update and delete on Central's `approval_requests`; each collaboration
+step must add no write.
+
 `codex-router central serve --config FILE` starts the same link and a private
 `signin.sock`. In the JSONC file, `listen` is the TCP address and port the
 carrier should reach. Configure a private interface or loopback address for

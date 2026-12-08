@@ -235,6 +235,7 @@ async fn crash_child_records_durable_boundary() -> TestResult {
                 requested_policy: policy(),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await
             .map_err(|error| format!("create admission failed: {error:?}"))?;
@@ -452,6 +453,7 @@ async fn verify_dispatched_crash(mode: &str, expected_target: Option<SessionRef>
                 requested_policy: policy(),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await
     } else {
@@ -515,6 +517,7 @@ async fn verify_dispatched_crash(mode: &str, expected_target: Option<SessionRef>
                 requested_policy: policy(),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await
     } else {

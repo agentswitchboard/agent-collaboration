@@ -149,6 +149,217 @@ fn refresh_and_start_classify_their_own_failures() {
     );
 }
 
+/// The R46 transient set, written out independently of the decoder's own.
+const TRANSIENT: [u16; 5] = [429, 500, 502, 503, 504];
+
+fn transient_bodies() -> Vec<Vec<u8>> {
+    vec![
+        Vec::new(),
+        b"<html><body><h1>502 Bad Gateway</h1></body></html>".to_vec(),
+        b"upstream connect error or disconnect/reset before headers".to_vec(),
+        br#"{"error":"temporarily_unavailable"}"#.to_vec(),
+        // A JSON refusal that would retire the enrollment under a 400.
+        br#"{"error":"invalid_grant"}"#.to_vec(),
+        br#"{"error":"temporarily_unavailable","extra":"field"}"#.to_vec(),
+        "<p>busy</p>".repeat(7 * 1024).into_bytes(),
+    ]
+}
+
+#[test]
+fn transient_statuses_are_unavailable_whatever_the_body_carries() {
+    for status in TRANSIENT {
+        for body in transient_bodies() {
+            for retry in [None, Some(Duration::from_secs(17))] {
+                assert!(
+                    matches!(
+                        decode_poll(status, retry, &body),
+                        PollAnswer::Unavailable { retry_after } if retry_after == retry
+                    ),
+                    "poll {status} {retry:?} body of {} bytes",
+                    body.len()
+                );
+                assert!(
+                    matches!(
+                        decode_refresh(status, retry, &body),
+                        RefreshAnswer::Unavailable { retry_after } if retry_after == retry
+                    ),
+                    "refresh {status} {retry:?}"
+                );
+                assert_eq!(
+                    decode_start_failure(status, retry, &body),
+                    SignInFailure::Unavailable { retry_after: retry },
+                    "start {status} {retry:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn refusals_malformed_grants_and_excluded_statuses_stay_terminal() {
+    let retry = Some(Duration::from_secs(5));
+    for (body, reason) in [
+        (r#"{"error":"invalid_grant"}"#, InvalidReason::GrantRefused),
+        (
+            r#"{"error":"invalid_client"}"#,
+            InvalidReason::InvalidClient,
+        ),
+    ] {
+        assert!(matches!(
+            decode_poll(400, retry, body.as_bytes()),
+            PollAnswer::Invalid { reason: found } if found == reason
+        ));
+        assert!(matches!(
+            decode_refresh(400, retry, body.as_bytes()),
+            RefreshAnswer::Refused { reason: found } if found == reason
+        ));
+        assert_eq!(
+            decode_start_failure(400, retry, body.as_bytes()),
+            SignInFailure::Invalid { reason }
+        );
+    }
+    assert!(matches!(
+        decode_refresh(200, retry, b"<html>not a grant</html>"),
+        RefreshAnswer::Refused {
+            reason: InvalidReason::MalformedAnswer
+        }
+    ));
+    for status in [501, 505, 511, 401, 403, 404, 408, 302] {
+        for body in [
+            &br#"{"error":"temporarily_unavailable"}"#[..],
+            b"<html>gateway</html>",
+            b"",
+        ] {
+            assert!(
+                matches!(
+                    decode_poll(status, retry, body),
+                    PollAnswer::Invalid {
+                        reason: InvalidReason::UnexpectedStatus
+                    }
+                ),
+                "poll {status}"
+            );
+            assert!(
+                matches!(
+                    decode_refresh(status, retry, body),
+                    RefreshAnswer::Refused {
+                        reason: InvalidReason::UnexpectedStatus
+                    }
+                ),
+                "refresh {status}"
+            );
+            assert_eq!(
+                decode_start_failure(status, retry, body),
+                SignInFailure::Invalid {
+                    reason: InvalidReason::UnexpectedStatus
+                },
+                "start {status}"
+            );
+        }
+    }
+}
+
+/// What the generated campaign actually drew, counted across every case.
+#[derive(Debug, Default)]
+struct GeneratedReach {
+    /// Per entry of `TRANSIENT`, in order.
+    transient: [usize; 5],
+    non_transient: usize,
+    retry_named: usize,
+    retry_absent: usize,
+}
+
+/// Hegel draws adaptively rather than uniformly, so an unseeded campaign can
+/// miss one status. A pinned seed makes the reach asserted below the same on
+/// every run and machine.
+const CAMPAIGN_SEED: u64 = 0xde14;
+const CAMPAIGN_CASES: u64 = 300;
+
+#[test]
+fn generated_statuses_are_unavailable_exactly_for_the_transient_set() {
+    // Act
+    let mut reach = GeneratedReach::default();
+    hegel::Hegel::new(|case: hegel::TestCase| check_generated_status(&case, &mut reach))
+        .settings(
+            hegel::Settings::new()
+                .test_cases(CAMPAIGN_CASES)
+                .seed(Some(CAMPAIGN_SEED)),
+        )
+        .run();
+
+    // Assert: the campaign reached every transient status, a non-transient
+    // status, and both a named and an absent `Retry-After`.
+    eprintln!("generated decoder reach: {reach:?}");
+    assert!(reach.transient.iter().all(|count| *count > 0), "{reach:?}");
+    assert!(reach.non_transient > 0, "{reach:?}");
+    assert!(reach.retry_named > 0, "{reach:?}");
+    assert!(reach.retry_absent > 0, "{reach:?}");
+}
+
+fn check_generated_status(case: &hegel::TestCase, reach: &mut GeneratedReach) {
+    use hegel::generators as gs;
+
+    // Half the cases draw uniformly among the five transient statuses; the
+    // other half draw any status, which is almost always non-transient.
+    let status = if case.draw(gs::booleans()) {
+        case.draw(gs::sampled_from(TRANSIENT.to_vec()))
+    } else {
+        case.draw(gs::integers::<u16>().min_value(100).max_value(599))
+    };
+    let body = case.draw(gs::vecs(gs::integers::<u8>()).max_size(512));
+    let retry = case
+        .draw(gs::booleans())
+        .then(|| Duration::from_secs(case.draw(gs::integers::<u64>().max_value(86_400))));
+    let expected = TRANSIENT.contains(&status);
+    match TRANSIENT
+        .iter()
+        .zip(reach.transient.iter_mut())
+        .find(|(transient, _)| **transient == status)
+    {
+        Some((_, count)) => *count += 1,
+        None => reach.non_transient += 1,
+    }
+    if retry.is_some() {
+        reach.retry_named += 1;
+    } else {
+        reach.retry_absent += 1;
+    }
+
+    // A transient status is unavailable with exactly the named delay; any other
+    // status is never unavailable, whatever delay it would carry.
+    let poll = decode_poll(status, retry, &body);
+    let refresh = decode_refresh(status, retry, &body);
+    let start = decode_start_failure(status, retry, &body);
+    if expected {
+        assert!(
+            matches!(poll, PollAnswer::Unavailable { retry_after } if retry_after == retry),
+            "poll {status}: {poll:?}"
+        );
+        assert!(
+            matches!(refresh, RefreshAnswer::Unavailable { retry_after } if retry_after == retry),
+            "refresh {status}: {refresh:?}"
+        );
+        assert_eq!(
+            start,
+            SignInFailure::Unavailable { retry_after: retry },
+            "start {status}"
+        );
+    } else {
+        assert!(
+            !matches!(poll, PollAnswer::Unavailable { .. }),
+            "poll {status}: {poll:?}"
+        );
+        assert!(
+            !matches!(refresh, RefreshAnswer::Unavailable { .. }),
+            "refresh {status}: {refresh:?}"
+        );
+        assert!(
+            !matches!(start, SignInFailure::Unavailable { .. }),
+            "start {status}: {start:?}"
+        );
+    }
+}
+
 #[test]
 fn positional_arrays_are_rejected_at_every_response_object() {
     let discovery = br#"["019a0000-0000-7000-8000-000000000001","https://central.example/{organization_id}/link"]"#;

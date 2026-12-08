@@ -56,6 +56,7 @@ impl ProviderConversationBackend for RecordingBackend {
                 requested_mode: None,
                 mode_reason: None,
                 fast: None,
+                work_roots: Vec::new(),
             })
         })
     }

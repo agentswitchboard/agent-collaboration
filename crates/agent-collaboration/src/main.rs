@@ -31,6 +31,9 @@ fn main() {
     if agent_collaboration::is_keep_warm_command(&arguments) {
         std::process::exit(agent_collaboration::run_keep_warm_command(arguments));
     }
+    if agent_collaboration::is_approval_command(&arguments) {
+        std::process::exit(agent_collaboration::run_approval_command(arguments));
+    }
     if let Some(exit) = agent_collaboration::refuse_retired_command_group(&arguments) {
         std::process::exit(exit);
     }

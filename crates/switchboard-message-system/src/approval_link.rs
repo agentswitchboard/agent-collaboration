@@ -289,10 +289,11 @@ impl ApprovalLinkBridge {
                         self.handle_incoming_deliver_ending(call);
                     } else if matches!(call.request.as_ref(), MacCall::StartScheduleRun(_)) {
                         if let Some(feeder) = &schedule_feeder {
-                            if !feeder.forward(call) {
+                            if let Err(refused) = feeder.forward(call) {
                                 tracing::debug!(
-                                    "dropped StartScheduleRun because schedule feeder closed"
+                                    "refused StartScheduleRun because schedule feeder closed"
                                 );
+                                let _ = refused.answer.refuse(LinkCallRefusal::UnknownCall);
                             }
                         } else {
                             let _ = call.answer.refuse(LinkCallRefusal::UnknownCall);

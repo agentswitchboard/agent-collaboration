@@ -25,7 +25,8 @@ supervisor-level rig is in `direct_supervisor`),
 unknown earlier outcomes refusing a send), `provider_queued_api_lifecycle` (the
 line's bound, refusals, close interrupting a turn, cancel (by the queue and,
 in `conversation_cancel_door`, by conversation cancel), provider stop,
-retention, and in
+retention, in `permission_refusal` a queued and an unqueued permission
+refusal and the `permissionDenial` and message that say why, and in
 `restart_stages` the clean-shutdown and hard-stop restart stages, the latter
 through a relaunched child), `provider_acp_busy_prompt` (the Router's ACP socket
 steering, queueing and not-sent answers), `provider_cache_warm` (Claude's
@@ -34,7 +35,8 @@ idle cache warm on the Host's injected clock), `provider_full_access_refusal`
 `provider_work_roots` (work roots reaching Claude and Cursor sessions started
 in auto) and `provider_resumed_work_roots` (a session loaded after a Host
 restart gets back the work-root layer and requested mode its create
-recorded). Each is bounded by the runner
+recorded, with its root configured through `extraWorkRoots`, and inspect
+names its effective work roots). Each is bounded by the runner
 (`.config/nextest.toml`), never by a clock in test code.
 
 `joined_remote_create_stack::interactive_admission_cases` admits directly
@@ -64,6 +66,34 @@ the shipping runtime, is the library case
 `collaboration_runtime::message_startup_cases::interactive_admission_startup`;
 it also reads Central's answer to the admitted Cursor chat's direct message and
 its `workspace_list` on `/mcp/workspace`.
+
+The same two-Mac root holds the parent-approval cases (`approvals/DEL-15`). A
+live parent on Mac A is served by its real link, Hop 1 MCP listener, approval
+unit, notice lane and `ExternalProviderSupervisor`. Its delegate child sits on
+Central's own fixture machine socket (the child's Mac is not under test, so its
+delegate edge is seeded as Central's conformance seeds one). The scripted peer
+reports each prompt to a tap the case listens on, and holds the turn until the
+case releases it. `parent_approval_cases` (V13) checks the id-only notice, list
+and read, and a lost omitted-id decide or pass-on whose reply Central holds
+after commit; the minted UUIDv7 recovers the first answer while Central retains
+it and is evaluated afresh once it does not (the retained row is aged in
+Central's store, at 24h minus 1 ms, 24h and 24h plus 1 ms). It also checks every
+Hop 1 refusal with no Central row written, `notVisible`, `operationConflict`,
+and that no credential is echoed. `parent_notice_cases` (V15) checks that a busy
+parent drains one batched prompt of the first 64 of 105 notices, that
+`approval_list` pages all 105, and that after a reconnect only the unread
+request is offered again. `parent_notice_link_case` (V14) holds the Host port so
+eight notices stall on the shared link: the ninth is refused without closing
+it, and Central's `CreateSession` for Mac A still completes meanwhile. Notices
+are awaited on Central's count of answered offers.
+`parent_notice_setting_wait_case` (M4) holds a parent's explicit mode change at
+its record write, with the turn idle and the mode confirmed: notices are kept,
+a batch the owner refuses as busy with that change settles as a busy race, and
+the write's receipt alone wakes one accepted retry on the same run.
+`parent_approval_cli_case` is
+ignored by default and runs the compiled `agent-collaboration approval` CLI with
+an externally provisioned `SWITCHBOARD_MCP_BEARER_TOKEN`; run it as
+`interactive_admission_cli_case` above, filtering on `parent_approval_cli_case`.
 
 `joined_board_stack` (debug builds) runs the board tools over the real stack on
 one `ManualClock`. Its pieces are a native Tokio Central (`MachineLinkFixture`), one
@@ -204,8 +234,11 @@ The provider scenarios that hold the Host at a named point (design note
 §11.8) use the crate's `test-support` feature, which exposes only
 `ExternalProviderSupervisor::pause_terminal_write_of`,
 `ExternalProviderSupervisor::pause_explicit_mode_record_of`,
-`ExternalProviderSupervisor::notice_next_explicit_mode_wait` and
-`QUEUE_RETRY_DELAY`:
+`ExternalProviderSupervisor::notice_next_explicit_mode_wait`,
+`ExternalProviderSupervisor::owner_session_snapshot_for_test` (a read of the
+owner's published snapshot), `ExternalProviderSupervisor::wait_until_no_send_holds`
+(resolves, on the binding's eligibility revision, once no earlier send would refuse
+an approval notice's prompt) and `QUEUE_RETRY_DELAY`:
 `provider_queue_settlement` (a queued message commits only after the running
 prompt's settlement is written, on a ManualClock), `provider_persistence_overlay`
 (a settlement that fails to save answers its outcome and durable stage, through

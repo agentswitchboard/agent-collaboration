@@ -55,6 +55,13 @@ fn register_requests_cover_both_kinds_modes_creators_and_workspace_choices() {
             "initial",
             ("centralGrant", "delegate", true, "initial"),
         ),
+        (
+            json!({"kind":"sessionAdmissionApproval","approvalId":SESSION}),
+            json!({"kind":"ordinary"}),
+            json!(WORKSPACE),
+            "initial",
+            ("sessionAdmissionApproval", "ordinary", true, "initial"),
+        ),
     ] {
         let request: RegisterFleetSession =
             assert_case(register(creator, session_kind, workspace, mode));
@@ -77,6 +84,10 @@ fn register_requests_cover_both_kinds_modes_creators_and_workspace_choices() {
                 assert_eq!(grant.expose_secret(), SECRET);
                 assert!(!format!("{grant:?}").contains(SECRET));
                 "centralGrant"
+            }
+            SessionCreator::SessionAdmissionApproval { approval_id } => {
+                assert_eq!(approval_id.as_str(), SESSION);
+                "sessionAdmissionApproval"
             }
         };
         let kind = match request.session_kind {
@@ -153,6 +164,7 @@ fn register_replies_have_every_creator_admission_and_final_case() {
         "workspaceCollaborationRequired",
         "creatorNotAllowed",
         "parentNotValid",
+        "admissionApprovalNotUsable",
     ];
     let mut cases = vec![
         (
@@ -204,6 +216,9 @@ fn register_replies_have_every_creator_admission_and_final_case() {
                     }
                     RegisterSessionRefusal::CreatorNotAllowed {} => "creatorNotAllowed",
                     RegisterSessionRefusal::ParentNotValid {} => "parentNotValid",
+                    RegisterSessionRefusal::AdmissionApprovalNotUsable {} => {
+                        "admissionApprovalNotUsable"
+                    }
                 }
             ),
             RegisterFleetSessionReply::NoSecret {} => "noSecret".to_owned(),

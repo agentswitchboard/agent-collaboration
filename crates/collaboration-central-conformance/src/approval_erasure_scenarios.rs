@@ -11,7 +11,8 @@ use std::future::Future;
 use crate::{
     ConformanceResult as Result,
     approval_link_scenarios::{
-        ApprovalLinkFixture, held_start, raise, register_run, require_receipt, stop, stop_request,
+        ApprovalLinkFixture, bound_provider, provider_ask, raise, register_run, require_receipt,
+        stop, stop_request,
     },
 };
 
@@ -38,7 +39,8 @@ pub async fn missed_cleanup_is_recovered_by_the_next_mark(
         register_run(&mut socket, organization, &target.router_run).await?,
         RegisterRunReply::Registered {}
     );
-    let request = held_start(&target.router_run, 10)?;
+    let provider = bound_provider(&mut socket, organization).await?;
+    let request = provider_ask(&target.router_run, &provider, 10)?;
     let ending = raise_and_stop(&mut socket, organization, &request).await?;
     let marker = RaiseReply::AlreadyEnded {
         marker: ErasedApprovalMarker {
@@ -141,7 +143,8 @@ pub async fn cutoff_and_correlated_marker(fixture: &impl ApprovalLinkFixture) ->
         register_run(&mut socket, organization, &target.router_run).await?,
         RegisterRunReply::Registered {}
     );
-    let request = held_start(&target.router_run, 10)?;
+    let provider = bound_provider(&mut socket, organization).await?;
+    let request = provider_ask(&target.router_run, &provider, 10)?;
     let standing = raise_and_stop(&mut socket, organization, &request).await?;
     let matching_marker = RaiseReply::AlreadyEnded {
         marker: ErasedApprovalMarker {
@@ -234,7 +237,7 @@ pub async fn cutoff_and_correlated_marker(fixture: &impl ApprovalLinkFixture) ->
         raise(
             &mut socket,
             organization,
-            held_start(&target.router_run, 11)?,
+            provider_ask(&target.router_run, &provider, 11)?,
         )
         .await?,
     )?;
@@ -264,7 +267,14 @@ pub async fn cutoff_and_correlated_marker(fixture: &impl ApprovalLinkFixture) ->
         RegisterRunReply::Registered {},
     );
     // The retired marker must have the same effect as an absent record for a new run.
-    require_receipt(raise(&mut socket, organization, held_start(&replacement, 10)?).await?)?;
+    require_receipt(
+        raise(
+            &mut socket,
+            organization,
+            provider_ask(&replacement, &provider, 10)?,
+        )
+        .await?,
+    )?;
     socket.close(CloseCode::Normal, None).await?;
     Ok(())
 }
@@ -279,16 +289,19 @@ pub async fn erase_batches_isolate_corruption_and_retain_only_live_markers(
         register_run(&mut socket, organization, &target.router_run).await?,
         RegisterRunReply::Registered {}
     );
+    let provider = bound_provider(&mut socket, organization).await?;
     for ordinal in 1..=251 {
         raise_and_stop(
             &mut socket,
             organization,
-            &held_start(&target.router_run, ordinal)?,
+            &provider_ask(&target.router_run, &provider, ordinal)?,
         )
         .await?;
     }
     let cutoff = fixture.now_seconds() + RETENTION_SECONDS;
-    let corrupt_id = held_start(&target.router_run, 1)?.request_id().clone();
+    let corrupt_id = provider_ask(&target.router_run, &provider, 1)?
+        .request_id()
+        .clone();
     fixture
         .fixture_write(Statement {
             sql: "UPDATE approval_lifecycle_requests SET ending_json='broken ending' WHERE request_id=?",
@@ -373,7 +386,7 @@ pub async fn erase_batches_isolate_corruption_and_retain_only_live_markers(
         raise(
             &mut socket,
             organization,
-            held_start(&target.router_run, 2)?
+            provider_ask(&target.router_run, &provider, 2)?
         )
         .await?,
         RaiseReply::AuthorityRefused {
@@ -421,16 +434,13 @@ async fn raise_and_stop(
 }
 
 fn mismatched_stop(request: &Raise) -> Result<StopRequest> {
-    let StopRequest::UnprovenCall {
+    let StopRequest::Provider {
         request_id,
         router_run,
         cause,
         ..
-    } = stop_request(request)?
-    else {
-        return Err("retention fixture needs a parked call".into());
-    };
-    Ok(StopRequest::UnprovenCall {
+    } = stop_request(request)?;
+    Ok(StopRequest::Provider {
         request_id,
         router_run,
         contents_digest: approval_request_protocol::sha256_url(b"contents for another request")

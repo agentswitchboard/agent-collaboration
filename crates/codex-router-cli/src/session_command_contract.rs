@@ -1,0 +1,79 @@
+//! What every `codex-router session` command shares with its user: the help
+//! text and the reasons a command stops. A leaf module, so the admit,
+//! full-access and wait modules depend on it and never on each other's
+//! callers.
+
+use crate::host_command::operator_client::OperatorClientError;
+
+pub(crate) const SESSION_ADMIT_HELP: &str = "\
+codex-router session admit --workspace <workspace-id> [--session <session-id>]
+                           [--harness antigravity|claude|codex|cursor]
+                           [--approval-id <approval-id> | --wait]
+                           [--router-root <path>] [--json]
+codex-router session request-full-access --workspace <workspace-id>
+                           (--create <operation-id> | --elevate <central-session-id> --session <session-id>)
+                           [--harness claude] [--note <text>] [--wait]
+                           [--router-root <path>] [--json]
+
+admit: admit a chat you opened directly (Antigravity, Claude Code, Codex or Cursor) so it
+can use Central-backed collaboration (board, messages, wakes) and start delegate sessions.
+
+A new chat needs this Mac's owner to approve it. The first admit asks Central for that
+approval and prints its approval id and the Switchboard link where the owner approves it;
+nothing is stored and no token is issued. With --wait the command stays until the owner
+decides, then finishes the admission itself. Without it, run the same admit again with
+--approval-id <approval-id> once it is approved. If saving the credential fails, the same
+admit with the same --approval-id recovers it. Admitting an admitted chat again keeps its
+credential and token and needs no approval.
+
+Without --session, the chat is found from SWITCHBOARD_SESSION_ID, or from exactly one of
+ANTIGRAVITY_CONVERSATION_ID, CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or
+CURSOR_CONVERSATION_ID, which also names the harness.
+
+request-full-access: ask this Mac's owner to allow one full-access start (--create, the
+operation id the start will use) or one running Router session moving into full access
+(--elevate, its Central session id and chat id). Prints the approval id and its Switchboard
+link; --wait stays until the owner decides. Pass the approved id as fullAccessApprovalId on
+that exact conversation_create or conversation_settings_set; Central uses it once.
+";
+
+pub(crate) const SWITCHBOARD_SESSION_VARIABLE: &str = "SWITCHBOARD_SESSION_ID";
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionCommandError {
+    #[error("{0}\n\n{SESSION_ADMIT_HELP}")]
+    Usage(String),
+    #[error(
+        "no session to admit: pass --session, or run inside a chat that sets {SWITCHBOARD_SESSION_VARIABLE} or one of ANTIGRAVITY_CONVERSATION_ID, CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, CURSOR_CONVERSATION_ID"
+    )]
+    SessionMissing,
+    #[error("several harness variables are set ({0}); pass --session and --harness")]
+    SessionAmbiguous(String),
+    #[error(
+        "cannot tell which harness this chat runs in; pass --harness antigravity|claude|codex|cursor"
+    )]
+    HarnessMissing,
+    #[error("unknown harness {0:?}: use antigravity, claude, codex or cursor")]
+    HarnessUnknown(String),
+    #[error(transparent)]
+    Operator(#[from] OperatorClientError),
+    #[error("session not admitted: {0}")]
+    Refused(String),
+    #[error("the Host reported success without the admitted session")]
+    MissingAdmittedSession,
+    #[error("the session approval could not be raised or read: {0}")]
+    ApprovalCall(String),
+    #[error("the Host reported success without the session approval")]
+    MissingSessionApproval,
+    #[error(
+        "approval {0} is still waiting for the Mac owner; run the command again to keep waiting"
+    )]
+    StillPending(String),
+    #[error("approval {approval_id} is {standing:?}, not approved; nothing was done with it")]
+    NotApproved {
+        approval_id: String,
+        standing: codex_router_host::SessionApprovalStanding,
+    },
+    #[error("writing the admission result failed: {0}")]
+    Output(#[source] std::io::Error),
+}

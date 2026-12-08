@@ -22,6 +22,8 @@ pub enum SessionReplyMismatch {
     WorkspaceRequiredUnexpected,
     #[error("only a delegate naming its own workspace can need a collaboration")]
     CollaborationUnexpected,
+    #[error("only an admission-approval register can be refused for its approval")]
+    AdmissionApprovalUnexpected,
     #[error("the end answer names a different central session than the request")]
     EndedOtherSession,
     #[error("the new settlement must carry the request's cause")]
@@ -45,6 +47,7 @@ enum RegisterCaller {
     SessionWithSecret,
     SessionWithoutSecret,
     CentralGrant,
+    AdmissionApproval,
 }
 
 /// The facts needed to check a register answer, without keeping the secret.
@@ -73,6 +76,7 @@ impl RegisterReplyContext {
                 PresentedSessionSecret::Nothing {} => RegisterCaller::SessionWithoutSecret,
             },
             SessionCreator::CentralGrant { .. } => RegisterCaller::CentralGrant,
+            SessionCreator::SessionAdmissionApproval { .. } => RegisterCaller::AdmissionApproval,
         };
         Self {
             agent_session_id: request.agent_session_id.clone(),
@@ -106,9 +110,17 @@ impl RegisterReplyContext {
                 Err(SessionReplyMismatch::AgentSessionMismatch)
             }
             Reply::NoSuchSession {} | Reply::SessionEnded {} | Reply::WrongSecret {}
-                if matches!(self.caller, RegisterCaller::Operator) =>
+                if matches!(
+                    self.caller,
+                    RegisterCaller::Operator | RegisterCaller::AdmissionApproval
+                ) =>
             {
                 Err(SessionReplyMismatch::CreatorAnswerForOperator)
+            }
+            Reply::Refused {
+                reason: RegisterSessionRefusal::AdmissionApprovalNotUsable {},
+            } if !matches!(self.caller, RegisterCaller::AdmissionApproval) => {
+                Err(SessionReplyMismatch::AdmissionApprovalUnexpected)
             }
             Reply::Refused {
                 reason: RegisterSessionRefusal::ParentNotValid {},

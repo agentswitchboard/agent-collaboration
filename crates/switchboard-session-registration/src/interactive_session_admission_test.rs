@@ -82,6 +82,7 @@ fn input(session_id: &str, workspace_id: &str, harness: Option<&str>) -> Interac
         session_id: session_id.to_owned(),
         workspace_id: workspace_id.to_owned(),
         harness: harness.map(str::to_owned),
+        approval_id: None,
     }
 }
 
@@ -101,10 +102,18 @@ async fn malformed_requests_are_refused_before_any_bearer_or_credential_work() {
             "unknown harness",
         ),
         (input("", WORKSPACE, Some("claude")), "session"),
+        (
+            InteractiveAdmissionInput {
+                approval_id: Some("not-an-approval".to_owned()),
+                ..input("chat-1", WORKSPACE, Some("claude"))
+            },
+            "approval",
+        ),
     ] {
         let refused = admission.admit(request).await.unwrap_err();
         let matched = match expected {
             "workspace" => matches!(refused, InteractiveAdmissionRefusal::InvalidWorkspaceId(_)),
+            "approval" => matches!(refused, InteractiveAdmissionRefusal::InvalidApprovalId(_)),
             "harness required" => matches!(refused, InteractiveAdmissionRefusal::HarnessRequired),
             "unknown harness" => matches!(refused, InteractiveAdmissionRefusal::UnknownHarness(_)),
             _ => matches!(refused, InteractiveAdmissionRefusal::InvalidSessionId(_)),

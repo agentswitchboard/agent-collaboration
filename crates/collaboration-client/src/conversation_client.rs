@@ -53,6 +53,10 @@ pub struct ConversationCreateInput {
     /// started in auto, on top of the Router's list (D1 R18).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_roots: Vec<PathBuf>,
+    /// The Mac owner's approved `session_full_access` (D119, P1) for a start
+    /// in a full-access mode; the Host uses it once at Central before launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_access_approval_id: Option<workspace_ids::SessionApprovalId>,
 }
 
 impl ConversationCreateInput {
@@ -464,6 +468,13 @@ impl ConversationClient {
                         "omit work roots for a Codex create",
                     ));
                 }
+                if input.full_access_approval_id.is_some() {
+                    return Err(unsupported(
+                        &input.endpoint,
+                        "fullAccessApprovalId",
+                        "omit the full-access approval for a Codex create",
+                    ));
+                }
                 let request = crate::ConversationCreateRequest {
                     operation_id: operation_id.clone(),
                     endpoint: input.endpoint,
@@ -547,6 +558,7 @@ impl ConversationClient {
                     .collect::<Result<Vec<_>, _>>()?;
                 let request = collaboration_protocol::ConversationCreateRequest {
                     work_roots,
+                    full_access_approval_id: input.full_access_approval_id,
                     operation_id: operation_id.clone(),
                     endpoint: input.endpoint,
                     generation: input.generation,
@@ -661,6 +673,7 @@ impl ConversationClient {
                                 target: None,
                                 endpoint: None,
                                 availability: None,
+                                permission_denial: None,
                             },
                         )));
                     }

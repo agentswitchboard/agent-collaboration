@@ -6,8 +6,8 @@
 //! inner guard has a test that fails when that guard alone is removed
 //! (guard map G10, G13, G19, G22, G23, G24, G30).
 use approval_request_protocol::{
-    CallOffer, DeliverEndingReply, DeliverEndingRequest, InvocationDigest, ParkedCallHolder,
-    ProviderStopCause, Raise, RaiseReply, SessionCallOperation, StopReply, StopRequest,
+    DeliverEndingReply, DeliverEndingRequest, ProviderStopCause, Raise, RaiseReply, StopReply,
+    StopRequest,
 };
 use central_engine_model::{Context, Machine, TransitionError};
 use fleet_approvals::{
@@ -44,22 +44,6 @@ pub(super) fn raise_event(
         admission: RaiseAdmission {
             provider_session,
             outstanding: 0,
-        },
-    }
-}
-
-pub(super) fn unproven_call(key: &ApprovalRequestKey, run: &ApprovalRun) -> Raise {
-    let (_, _, target, _) = setup();
-    Raise::UnprovenCall {
-        request_id: key.request_id.clone(),
-        holder: ParkedCallHolder {
-            router_run: run.router_run.clone(),
-        },
-        invocation: InvocationDigest::from_bound_bytes(b"guard witness call"),
-        offer: CallOffer {
-            operation: SessionCallOperation::EndSessionForGood {
-                session_id: target.session_id,
-            },
         },
     }
 }
@@ -254,11 +238,11 @@ fn a_stop_for_another_request_or_run_is_not_visible_and_leaves_no_marker() {
 }
 
 #[test]
-fn an_unproven_call_routed_to_a_parent_is_an_invalid_initial_route() {
+fn a_raise_routed_to_its_own_requester_is_an_invalid_initial_route() {
     // Arrange
-    let (_, run, _, parent) = setup();
+    let (_, run, requester, _) = setup();
     let approval_key = key(&run, 1);
-    let raise = unproven_call(&approval_key, &run);
+    let raise = provider(&approval_key, &requester, "Self routed");
 
     // Act
     let result = transition(
@@ -266,8 +250,8 @@ fn an_unproven_call_routed_to_a_parent_is_an_invalid_initial_route() {
         raise_event(
             &approval_key,
             raise,
-            routing(Some(&parent)),
-            ProviderSessionAvailability::SessionFree,
+            routing(Some(&requester)),
+            ProviderSessionAvailability::Live,
         ),
         0,
     );
@@ -280,49 +264,8 @@ fn an_unproven_call_routed_to_a_parent_is_an_invalid_initial_route() {
                 ApprovalRefusal::InvalidInitialRoute
             ))
         ),
-        "an unproven call routed to a parent was admitted: {result:?}"
+        "a raise routed to its own requester was admitted: {result:?}"
     );
-}
-
-#[test]
-fn a_raise_whose_family_disagrees_with_its_session_availability_is_an_invalid_route() {
-    // Arrange
-    let (_, run, requester, _) = setup();
-    let approval_key = key(&run, 1);
-    let cases = [
-        (
-            unproven_call(&approval_key, &run),
-            ProviderSessionAvailability::Live,
-        ),
-        (
-            unproven_call(&approval_key, &run),
-            ProviderSessionAvailability::NotAvailable,
-        ),
-        (
-            provider(&approval_key, &requester, "No session"),
-            ProviderSessionAvailability::SessionFree,
-        ),
-    ];
-
-    for (raise, availability) in cases {
-        // Act
-        let result = transition(
-            &ApprovalState::Unraised,
-            raise_event(&approval_key, raise, routing(None), availability),
-            0,
-        );
-
-        // Assert
-        assert!(
-            matches!(
-                result,
-                Err(TransitionError::Domain(
-                    ApprovalRefusal::InvalidInitialRoute
-                ))
-            ),
-            "a raise family that disagrees with session availability {availability:?} was admitted: {result:?}"
-        );
-    }
 }
 
 /// Raises `raise` under `approval_key` at time 0 and times it out at its deadline, returning
@@ -354,47 +297,6 @@ pub(super) fn timed_out(
         })
         .expect("a timed-out ending is offered to the holder");
     (ended, frame)
-}
-
-#[test]
-fn a_provider_stop_cannot_close_an_owed_unproven_call_ending_with_the_same_digest() {
-    // Arrange
-    let (_, run, _, _) = setup();
-    let approval_key = key(&run, 1);
-    let raise = unproven_call(&approval_key, &run);
-    let digest = raise.contents_digest().unwrap();
-    let (ended, _) = timed_out(
-        &approval_key,
-        raise,
-        ProviderSessionAvailability::SessionFree,
-    );
-    let provider_family_stop = StopRequest::Provider {
-        request_id: approval_key.request_id.clone(),
-        router_run: run.router_run,
-        contents_digest: digest,
-        cause: ProviderStopCause::AskWithdrawn,
-    };
-
-    // Act
-    let (next, effects) = transition(
-        &ended,
-        ApprovalEvent::Stop {
-            key: approval_key,
-            request: provider_family_stop,
-        },
-        HOUR + 1,
-    )
-    .expect("a stop from the other family is a reply");
-
-    // Assert
-    assert_eq!(
-        next, ended,
-        "a provider-family stop closed an owed unproven-call ending"
-    );
-    assert_eq!(
-        reply_of(&effects),
-        &ApprovalReceipt::Stop(StopReply::NotVisible {})
-    );
 }
 
 #[test]
@@ -509,52 +411,5 @@ fn a_reoffer_before_the_deadline_leaves_a_waiting_request_alone() {
     assert!(
         matches!(result, Err(TransitionError::Stale)),
         "a reoffer before the deadline ended a waiting request: {result:?}"
-    );
-}
-
-#[test]
-fn a_provider_stop_cannot_end_a_waiting_unproven_call_with_the_same_digest() {
-    // Arrange
-    let (_, run, _, _) = setup();
-    let approval_key = key(&run, 1);
-    let raise = unproven_call(&approval_key, &run);
-    let digest = raise.contents_digest().unwrap();
-    let (waiting, _) = transition(
-        &ApprovalState::Unraised,
-        raise_event(
-            &approval_key,
-            raise,
-            routing(None),
-            ProviderSessionAvailability::SessionFree,
-        ),
-        0,
-    )
-    .expect("an owner-routed unproven call is admitted");
-    let provider_family_stop = StopRequest::Provider {
-        request_id: approval_key.request_id.clone(),
-        router_run: run.router_run,
-        contents_digest: digest,
-        cause: ProviderStopCause::AskWithdrawn,
-    };
-
-    // Act
-    let (next, effects) = transition(
-        &waiting,
-        ApprovalEvent::Stop {
-            key: approval_key,
-            request: provider_family_stop,
-        },
-        1,
-    )
-    .expect("a stop from the other family is a reply");
-
-    // Assert
-    assert_eq!(
-        next, waiting,
-        "a provider-family stop ended a waiting unproven call"
-    );
-    assert_eq!(
-        reply_of(&effects),
-        &ApprovalReceipt::Stop(StopReply::NotVisible {})
     );
 }

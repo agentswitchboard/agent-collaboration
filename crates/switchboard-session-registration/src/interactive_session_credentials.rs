@@ -1,116 +1,39 @@
 //! Central registration and session proof for interactive sessions the Router did not launch.
 //!
 //! An interactive chat (Antigravity, Claude Code, Codex or Cursor opened directly by the
-//! owner) has no row in `provider-operations.sqlite`. `codex-router session admit` registers
-//! it with Central as a `RouterOperator`-created ordinary session and keeps its sealed secret
-//! in `credentials.sqlite`. Every lookup here refuses a session that has a managed provider
-//! registration, so a Router-launched session keeps its own custody path.
+//! owner) has no row in `provider-operations.sqlite`. `codex-router session admit` first asks
+//! Central for the Mac owner's `session_admission` approval (D119, P1); only with an approved
+//! approval id does it register the chat as an ordinary session created by that approval and
+//! keep its sealed secret in `credentials.sqlite`. Every lookup here refuses a session that
+//! has a managed provider registration, so a Router-launched session keeps its own custody path.
 
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-use central_link_protocol::session_lifecycle_rpc::RegisterFleetSessionRpc;
 use codex_router_secret_store::{
     data_key_custody::KeychainDataKeyCustody,
     model::SecretStoreError,
     session_secret_sealer::{SessionSecret, SessionSecretContext, SessionSecretSealer},
 };
 use collaboration_protocol::SessionRef;
-use fleet_identity_protocol::{
-    HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode,
-    RegisterSessionRefusal, SessionCreator, SessionKind,
-};
+use fleet_identity_protocol::RegisterSessionRefusal;
 use router_clock::RuntimeClock;
 use switchboard_credentials_store::{
-    CredentialsStore, SessionCredentialStoreError, SessionCredentialWrite, StoredCredentialHarness,
-    StoredSessionCredential,
+    CredentialsStore, SessionCredentialStoreError, SessionCredentialWrite, StoredSessionCredential,
 };
-use switchboard_message_system::{
-    CentralWorkOutcome, CentralWorkPort, RegisteredWorkLink, WorkLinkEnrollment,
-};
+use switchboard_message_system::{CentralWorkPort, RegisteredWorkLink, WorkLinkEnrollment};
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
-use workspace_ids::{CentralSessionId, WorkspaceId};
+use workspace_ids::{CentralSessionId, MachineId, SessionApprovalId, WorkspaceId};
 
-use crate::CALL_BUDGET;
-
+mod interactive_admission_approval;
+mod interactive_harness;
 mod interactive_proof;
 
-/// The harnesses whose directly opened chats can be admitted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum InteractiveHarness {
-    Antigravity,
-    Claude,
-    Codex,
-    Cursor,
-}
-
-/// A harness name that is not one of the four admissible harnesses.
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("unknown harness {0:?}: use antigravity, claude, codex or cursor")]
-pub struct UnknownInteractiveHarness(pub String);
-
-impl InteractiveHarness {
-    pub const ALL: [Self; 4] = [Self::Antigravity, Self::Claude, Self::Codex, Self::Cursor];
-
-    pub fn parse(raw: &str) -> Result<Self, UnknownInteractiveHarness> {
-        Self::ALL
-            .into_iter()
-            .find(|harness| harness.as_str() == raw)
-            .ok_or_else(|| UnknownInteractiveHarness(raw.to_owned()))
-    }
-
-    /// The wire and CLI spelling.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Antigravity => "antigravity",
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Cursor => "cursor",
-        }
-    }
-
-    /// The Router endpoint the harness's sessions are addressed under.
-    #[must_use]
-    pub const fn endpoint_id(self) -> &'static str {
-        match self {
-            Self::Antigravity => "antigravity-local",
-            Self::Claude => "claude-local",
-            Self::Codex => "codex-local",
-            Self::Cursor => "cursor-local",
-        }
-    }
-
-    const fn harness_kind(self) -> HarnessKind {
-        match self {
-            Self::Antigravity => HarnessKind::Antigravity,
-            Self::Claude => HarnessKind::Claude,
-            Self::Codex => HarnessKind::Codex,
-            Self::Cursor => HarnessKind::Cursor,
-        }
-    }
-
-    const fn stored(self) -> StoredCredentialHarness {
-        match self {
-            Self::Antigravity => StoredCredentialHarness::Antigravity,
-            Self::Claude => StoredCredentialHarness::Claude,
-            Self::Codex => StoredCredentialHarness::Codex,
-            Self::Cursor => StoredCredentialHarness::Cursor,
-        }
-    }
-
-    const fn from_stored(stored: StoredCredentialHarness) -> Self {
-        match stored {
-            StoredCredentialHarness::Antigravity => Self::Antigravity,
-            StoredCredentialHarness::Claude => Self::Claude,
-            StoredCredentialHarness::Codex => Self::Codex,
-            StoredCredentialHarness::Cursor => Self::Cursor,
-        }
-    }
-}
+pub use interactive_admission_approval::{AdmissionApprovalRefused, PendingInteractiveAdmission};
+pub use interactive_harness::{InteractiveHarness, UnknownInteractiveHarness};
 
 /// One admission request after its fields were validated at the operator boundary.
 #[derive(Clone, Debug)]
@@ -118,6 +41,16 @@ pub struct InteractiveAdmissionRequest {
     pub session: SessionRef,
     pub workspace_id: WorkspaceId,
     pub harness: InteractiveHarness,
+    /// The Mac owner's approved `session_admission`; without one a new chat
+    /// only raises an approval.
+    pub approval_id: Option<SessionApprovalId>,
+}
+
+/// What one admission did: admitted the chat, or raised its approval.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InteractiveAdmissionStep {
+    Admitted(AdmittedInteractiveSession),
+    PendingApproval(PendingInteractiveAdmission),
 }
 
 /// Whether this admission registered the session or found it already admitted.
@@ -131,6 +64,9 @@ pub enum InteractiveAdmissionDisposition {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdmittedInteractiveSession {
     pub session: SessionRef,
+    /// The enrolled machine the credential was registered under: the session's message
+    /// address is this machine id with the session id.
+    pub machine_id: MachineId,
     pub central_session_id: CentralSessionId,
     pub workspace_id: WorkspaceId,
     pub harness: InteractiveHarness,
@@ -158,13 +94,17 @@ pub enum InteractiveAdmissionFailure {
     AddressEnded,
     #[error("Central refused the registration: {0:?}")]
     Refused(RegisterSessionRefusal),
+    #[error("{0}")]
+    ApprovalRefused(AdmissionApprovalRefused),
     #[error("Central refused the registration")]
     CentralRefused,
     #[error("the session key in the Keychain is unavailable")]
     KeyUnavailable,
     #[error("the stored session credential could not be opened")]
     CredentialUnreadable,
-    #[error("the session credential could not be saved; run the admission again")]
+    #[error(
+        "the session credential could not be saved; run the same admission again with the same --approval-id to recover it"
+    )]
     CredentialNotSaved,
     #[error("local session storage failed")]
     Store,
@@ -213,6 +153,25 @@ impl InteractiveSessionCredentials {
         }
     }
 
+    /// Ask the Mac owner to allow one full-access create or elevation (D119, P1).
+    pub(crate) async fn request_full_access(
+        &self,
+        input: &crate::FullAccessApprovalInput,
+    ) -> Result<crate::SessionApprovalSummary, crate::SessionApprovalCallRefusal> {
+        let deadline = self.clock.monotonic_now().after(crate::CALL_BUDGET);
+        crate::session_approval_status::request_full_access(&self.calls, deadline, input).await
+    }
+
+    /// Read one of this Mac's session approvals as it stands now.
+    pub(crate) async fn check_session_approval(
+        &self,
+        approval_id: &str,
+    ) -> Result<crate::SessionApprovalSummary, crate::SessionApprovalCallRefusal> {
+        let deadline = self.clock.monotonic_now().after(crate::CALL_BUDGET);
+        crate::session_approval_status::check_session_approval(&self.calls, deadline, approval_id)
+            .await
+    }
+
     /// Whether a reload has required a bearer for every stored interactive credential.
     #[must_use]
     pub fn interactive_proofs_open(&self) -> bool {
@@ -224,17 +183,18 @@ impl InteractiveSessionCredentials {
         self.proofs_open.store(true, Ordering::Release);
     }
 
-    /// Registers `request.session` with Central (or confirms it is already admitted) and
-    /// keeps its sealed secret in `credentials.sqlite`.
+    /// Confirms an already admitted `request.session`, raises the Mac owner's approval for
+    /// a new one, or, given an approved approval id, registers it with Central and keeps
+    /// its sealed secret in `credentials.sqlite`.
     ///
     /// The caller serializes admissions; [`crate::InteractiveSessionAdmissionService`] holds
     /// one lock across this and the token binding. A credential that already belongs to the
     /// enrollment stored for this Mac is confirmed without Central, so re-admission works
-    /// while the link is down; only a new registration needs the live link.
+    /// while the link is down; only a new admission needs the live link.
     pub(crate) async fn admit(
         &self,
         request: InteractiveAdmissionRequest,
-    ) -> Result<AdmittedInteractiveSession, InteractiveAdmissionFailure> {
+    ) -> Result<InteractiveAdmissionStep, InteractiveAdmissionFailure> {
         let agent_session_id =
             workspace_ids::SessionId::try_from(String::from(request.session.session_id.clone()))
                 .map_err(|_| InteractiveAdmissionFailure::InvalidSessionId)?;
@@ -252,7 +212,10 @@ impl InteractiveSessionCredentials {
             && let Some(enrollment) = self.active_enrollment().await?
             && credential_uses_enrollment(existing, &enrollment)
         {
-            return self.confirm_existing(&request, existing).await;
+            return self
+                .confirm_existing(&request, existing)
+                .await
+                .map(InteractiveAdmissionStep::Admitted);
         }
         let link = self
             .calls
@@ -260,7 +223,10 @@ impl InteractiveSessionCredentials {
             .map_err(|_| InteractiveAdmissionFailure::CentralUnavailable)?;
         if let Some(existing) = existing {
             if credential_uses_enrollment(&existing, link.enrollment()) {
-                return self.confirm_existing(&request, &existing).await;
+                return self
+                    .confirm_existing(&request, &existing)
+                    .await
+                    .map(InteractiveAdmissionStep::Admitted);
             }
             // A credential from an earlier enrollment can never prove anything again.
             let _deleted = self
@@ -270,11 +236,19 @@ impl InteractiveSessionCredentials {
                 .delete_session_credential(&existing.central_session_id)
                 .await;
         }
+        // A new chat needs its Mac owner's approval: without one, only ask for it.
+        let Some(approval_id) = request.approval_id.clone() else {
+            return self
+                .request_admission_approval(&link, &request, &agent_session_id)
+                .await
+                .map(InteractiveAdmissionStep::PendingApproval);
+        };
         let sealer = SessionSecretSealer::load(&self.custody)
             .await
             .map_err(|_| InteractiveAdmissionFailure::KeyUnavailable)?;
-        let (central_session_id, secret) =
-            self.register(&link, &request, &agent_session_id).await?;
+        let (central_session_id, secret) = self
+            .register_with_recovery(&link, &request, &agent_session_id, approval_id)
+            .await?;
         self.save_credential(
             &link,
             &request,
@@ -284,13 +258,16 @@ impl InteractiveSessionCredentials {
             &secret,
         )
         .await?;
-        Ok(AdmittedInteractiveSession {
-            session: request.session,
-            central_session_id,
-            workspace_id: request.workspace_id,
-            harness: request.harness,
-            disposition: InteractiveAdmissionDisposition::Registered,
-        })
+        Ok(InteractiveAdmissionStep::Admitted(
+            AdmittedInteractiveSession {
+                session: request.session,
+                machine_id: link.enrollment().machine_id.clone(),
+                central_session_id,
+                workspace_id: request.workspace_id,
+                harness: request.harness,
+                disposition: InteractiveAdmissionDisposition::Registered,
+            },
+        ))
     }
 
     /// Every stored interactive credential, split by whether it belongs to this Mac's
@@ -322,6 +299,7 @@ impl InteractiveSessionCredentials {
             {
                 stored.active.push(AdmittedInteractiveSession {
                     session,
+                    machine_id: row.machine_id,
                     central_session_id: row.central_session_id,
                     workspace_id: row.workspace_id,
                     harness: InteractiveHarness::from_stored(row.agent_program),
@@ -360,78 +338,12 @@ impl InteractiveSessionCredentials {
         }
         Ok(AdmittedInteractiveSession {
             session: request.session.clone(),
+            machine_id: existing.machine_id.clone(),
             central_session_id: existing.central_session_id.clone(),
             workspace_id: existing.workspace_id.clone(),
             harness: InteractiveHarness::from_stored(existing.agent_program),
             disposition: InteractiveAdmissionDisposition::AlreadyAdmitted,
         })
-    }
-
-    async fn register(
-        &self,
-        link: &RegisteredWorkLink,
-        request: &InteractiveAdmissionRequest,
-        agent_session_id: &workspace_ids::SessionId,
-    ) -> Result<
-        (CentralSessionId, fleet_identity_protocol::SessionSecret),
-        InteractiveAdmissionFailure,
-    > {
-        let mut mode = RegisterMode::Initial {};
-        loop {
-            let recovering = matches!(mode, RegisterMode::CrashRecovery {});
-            let outcome = self
-                .calls
-                .call_on::<RegisterFleetSessionRpc>(
-                    link,
-                    link.enrollment().organization_id.clone(),
-                    RegisterFleetSession {
-                        agent_session_id: agent_session_id.clone(),
-                        workspace_id: Some(request.workspace_id.clone()),
-                        agent_program: request.harness.harness_kind(),
-                        session_kind: SessionKind::Ordinary {},
-                        creator: SessionCreator::RouterOperator {},
-                        mode: mode.clone(),
-                    },
-                    self.clock.monotonic_now().after(CALL_BUDGET),
-                )
-                .await;
-            match outcome {
-                CentralWorkOutcome::Answered(RegisterFleetSessionReply::Registered {
-                    central_session_id,
-                    address,
-                    secret,
-                }) if address.machine_id == link.enrollment().machine_id
-                    && &address.session_id == agent_session_id =>
-                {
-                    return Ok((central_session_id, secret));
-                }
-                // An earlier admission that never saved its credential, or an answer that
-                // was lost, left an unused secret: Central rotates exactly that one (D95).
-                CentralWorkOutcome::Answered(RegisterFleetSessionReply::AlreadyRegistered {})
-                | CentralWorkOutcome::AnswerLost(_)
-                    if !recovering =>
-                {
-                    mode = RegisterMode::CrashRecovery {};
-                }
-                CentralWorkOutcome::Answered(RegisterFleetSessionReply::AlreadyRegistered {}) => {
-                    return Err(InteractiveAdmissionFailure::RegisteredWithoutLocalCredential);
-                }
-                CentralWorkOutcome::Answered(RegisterFleetSessionReply::AddressEnded {}) => {
-                    return Err(InteractiveAdmissionFailure::AddressEnded);
-                }
-                CentralWorkOutcome::Answered(RegisterFleetSessionReply::Refused { reason }) => {
-                    return Err(InteractiveAdmissionFailure::Refused(reason));
-                }
-                CentralWorkOutcome::Answered(_) | CentralWorkOutcome::RefusedByCentral(_) => {
-                    return Err(InteractiveAdmissionFailure::CentralRefused);
-                }
-                CentralWorkOutcome::AnswerLost(_)
-                | CentralWorkOutcome::RefusedByLink(_)
-                | CentralWorkOutcome::NotReached(_) => {
-                    return Err(InteractiveAdmissionFailure::CentralUnavailable);
-                }
-            }
-        }
     }
 
     async fn save_credential(

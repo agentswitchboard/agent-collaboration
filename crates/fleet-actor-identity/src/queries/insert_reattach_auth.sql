@@ -10,9 +10,10 @@ INSERT INTO actor_session_reattachment_authorizations (
     organization_revision,
     person_revision,
     valid_until_ms,
+    authorized_membership_generation,
     state,
     consumed_at,
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', NULL, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', NULL, ?, ?)

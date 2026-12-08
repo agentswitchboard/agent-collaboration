@@ -1,9 +1,14 @@
 use super::{PendingCreateGrantBinding, PendingRemoteCreateGrants};
-use crate::{CentralCreateGrantAuthority, CentralCreateGrantConsumer, ParentAttachmentFence};
+use crate::{
+    CentralCreateGrantAuthority, CentralCreateGrantConsumer, OwnerCreateWitness,
+    ParentAttachmentFence,
+};
 use central_engine_model::EngineTime;
 use fleet_identity_protocol::{EnrollmentId, HarnessKind, OrganizationId, SessionCreateGrant};
+use fleet_machine_login::AllowanceGeneration;
 use std::sync::Arc;
 use workspace_ids::{CentralSessionId, MachineId, SessionId, WorkspaceId};
+use workspace_model::workspace_membership::MembershipGeneration;
 
 fn org(suffix: &str) -> OrganizationId {
     OrganizationId::try_from(format!("01960000-0000-7000-8000-0000000000{suffix}")).unwrap()
@@ -27,6 +32,17 @@ fn central_session(suffix: &str) -> CentralSessionId {
 
 fn time(millis: i64) -> EngineTime {
     EngineTime::from_timestamp_millis(millis).unwrap()
+}
+
+fn owner() -> CentralCreateGrantAuthority {
+    CentralCreateGrantAuthority::Owner(OwnerCreateWitness {
+        person_id: "01960000-0000-7000-8000-000000000501".parse().unwrap(),
+        membership_generation: MembershipGeneration::from_stored(1).unwrap(),
+        organization_revision: 1,
+        person_revision: 1,
+        valid_until_ms: fleet_identity_protocol::UnixMillis::try_from(61_000_i64).unwrap(),
+        allowance_generation: AllowanceGeneration::from_stored(1).unwrap(),
+    })
 }
 
 #[test]
@@ -130,7 +146,7 @@ fn grant_expires_and_guard_drop_cleans_up_unconsumed_entry() {
             target_enrollment_id: enrollment("01"),
             workspace_id: workspace("01"),
             agent_program: HarnessKind::Cursor,
-            authority: CentralCreateGrantAuthority::Owner,
+            authority: owner(),
             now: time(1_000),
             expires_at: time(5_000),
         },
@@ -148,7 +164,7 @@ fn grant_expires_and_guard_drop_cleans_up_unconsumed_entry() {
             target_enrollment_id: enrollment("01"),
             workspace_id: workspace("01"),
             agent_program: HarnessKind::Cursor,
-            authority: CentralCreateGrantAuthority::Owner,
+            authority: owner(),
             now: time(1_000),
             expires_at: time(5_000),
         },
@@ -179,7 +195,7 @@ fn settlement_verification_requires_commit_and_exact_identity_match() {
             target_enrollment_id: enrollment("01"),
             workspace_id: workspace("01"),
             agent_program: HarnessKind::Claude,
-            authority: CentralCreateGrantAuthority::Owner,
+            authority: owner(),
             now: time(1_000),
             expires_at: time(61_000),
         },

@@ -36,9 +36,13 @@ use crate::{
 use super::super::super::control_write::{complete_registration, fresh_driver_with_lease};
 use super::super::{
     BufferedFixture, Control, GatedSocket, HeartbeatFixture, SinkGate, SocketAttemptTiming,
-    elapsed_tick, poll_driver, read_frame, send_welcome, start_attempt, test_settings,
+    WriteCheckpoint, elapsed_tick, poll_driver, read_frame, send_welcome, start_attempt,
+    test_settings,
 };
 use super::submit;
+
+#[path = "mac_call_stop_renewal_test.rs"]
+mod stop_at_renewal;
 
 const DIGEST: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -104,9 +108,9 @@ struct MacCallSocket {
     crossed: Arc<AtomicUsize>,
     write_polls: Arc<AtomicUsize>,
     transport_failed: Arc<AtomicBool>,
-    _gate: Arc<SinkGate>,
+    gate: Arc<SinkGate>,
     turns: mpsc::UnboundedSender<oneshot::Sender<bool>>,
-    _shutdown: watch::Sender<bool>,
+    shutdown: watch::Sender<bool>,
     _settings: watch::Sender<DriverSettings<u8>>,
     renewed_from: mpsc::UnboundedReceiver<LeaseVersion>,
     machine_id: String,
@@ -185,14 +189,14 @@ impl MacCallSocket {
             }
         });
         assert!(poll_driver(&turns).await);
+        complete_registration(&mut peer).await;
+        assert!(poll_driver(&turns).await);
         assert_eq!(
             read_frame(&mut peer).await,
             LinkFrame::Data(DataFrame::MacCapabilities(MacCapabilities {
                 handled_calls: handled_endings(),
             }))
         );
-        complete_registration(&mut peer).await;
-        assert!(poll_driver(&turns).await);
         assert!(lane.watch_registered().borrow().is_some());
         crossed.store(0, Ordering::Relaxed);
         Self {
@@ -203,9 +207,9 @@ impl MacCallSocket {
             crossed,
             write_polls,
             transport_failed: fail,
-            _gate: gate,
+            gate,
             turns,
-            _shutdown: shutdown,
+            shutdown,
             _settings: settings,
             renewed_from,
             machine_id,
@@ -514,6 +518,50 @@ async fn ready_answer_waits_for_held_lease_and_dropped_answer_closes_before_leas
         None | Some(None) | Some(Some(Err(_)))
     ));
     fixture2.stop().await;
+}
+
+#[tokio::test]
+async fn an_answer_whose_write_the_stop_interrupts_before_its_first_byte_is_flushed_once() {
+    // Arrange: a given answer's write waits on a sink that is not ready, before any byte.
+    let mut fixture = MacCallSocket::start(120, None).await;
+    let corr = correlation(40);
+    fixture.send_deliver_ending(&corr).await;
+    assert!(poll_driver(&fixture.turns).await);
+    let call = fixture.lane.mac_calls().try_next_call().unwrap();
+    fixture.gate.hold.set(WriteCheckpoint::Readiness).unwrap();
+    answer_ending(call);
+    assert!(poll_driver(&fixture.turns).await);
+    assert!(fixture.gate.observed.load(Ordering::Relaxed));
+    assert_eq!(fixture.crossed.load(Ordering::Relaxed), 0);
+    assert!(fixture.peer.next().now_or_never().is_none());
+
+    // Act: the stop interrupts that write; the sink is ready again for the stop's flush.
+    fixture.gate.released.store(true, Ordering::Relaxed);
+    fixture.shutdown.send_replace(true);
+    assert!(
+        !poll_driver(&fixture.turns).await,
+        "the stop ends the socket"
+    );
+
+    // Assert: the answer reached the live link, exactly once, before the socket closed.
+    let mut replies = Vec::new();
+    while let Some(Some(Ok(Message::Text(text)))) = fixture.peer.next().now_or_never() {
+        let frame =
+            central_link_protocol::decode_text(text.as_str(), FrameDirection::ToCentral).unwrap();
+        if matches!(frame, LinkFrame::Data(DataFrame::MacCallReply { .. })) {
+            replies.push(frame);
+        }
+    }
+    assert!(
+        matches!(
+            replies.as_slice(),
+            [LinkFrame::Data(DataFrame::MacCallReply { correlation_id, result })]
+                if *correlation_id == corr
+                    && matches!(**result, TypedCallResult::Answered { .. })
+        ),
+        "{replies:?}"
+    );
+    fixture.stop().await;
 }
 
 #[tokio::test]

@@ -186,8 +186,13 @@ export async function runCases(
 
 async function main(): Promise<number> {
   const [planPath, flag] = process.argv.slice(2);
+  const usage = "usage: run.ts PLAN.json [--check]\n";
+  if (planPath === "--help" || planPath === "-h") {
+    process.stdout.write(usage);
+    return 0;
+  }
   if (planPath === undefined || (flag !== undefined && flag !== "--check")) {
-    process.stderr.write("usage: run.ts PLAN.json [--check]\n");
+    process.stderr.write(usage);
     return 2;
   }
   const plan = controlPlanSchema.parse(decodeAuthoredJson(readFileSync(planPath, "utf8")));

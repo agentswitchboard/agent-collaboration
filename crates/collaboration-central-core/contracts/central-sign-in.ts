@@ -72,7 +72,7 @@ export type EnrollPermission = "machine:enroll";
 
 export type EnrollmentId = RecordId;
 
-export type FleetPermission = "workspace:create" | "workspaceAdmin:allowMachine" | "workspaceAdmin:withdrawMachine" | "workspaceAdmin:removeSession" | "machine:enroll" | "machine:revoke" | "machine:setTokenLifetime" | "organization:view" | "organization:readAudit" | "approval:decide" | "organization:repairWork";
+export type FleetPermission = "workspace:create" | "workspaceAdmin:allowMachine" | "workspaceAdmin:withdrawMachine" | "workspaceAdmin:removeSession" | "machine:enroll" | "machine:revoke" | "machine:setTokenLifetime" | "organization:view" | "organization:readAudit" | "approval:decide" | "organization:repairWork" | "workspace:joinAny" | "workspace:discover" | "workspace:manageOrgSettings";
 
 /**  The provider's opaque, nonempty signing key identifier. */
 export type IssuerKeyId = string;

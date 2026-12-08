@@ -28,6 +28,10 @@ pub(super) fn registered_session_json(record: RegisteredSessionRecord) -> Value 
             "kind": "session",
             "sessionId": session_id,
         }),
+        RecordedSessionCreator::Person(person_id) => json!({
+            "kind": "person",
+            "personId": person_id,
+        }),
     };
     let state = match record.state {
         RegisteredSessionState::Active {} => json!({ "state": "active" }),

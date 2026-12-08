@@ -11,7 +11,7 @@ use central_person_link_client::test_support::{
     fixture_authority::FixturePerson, fixture_signin::ApprovalSignIn,
 };
 use collaboration_central_conformance::{
-    session_link_scenarios::SESSION_WORKSPACE,
+    session_link_scenarios::{SESSION_WORKSPACE, session_workspace_member_batch},
     signin_fixtures::{
         ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, SESSION,
         person_link::{LinkRoute, client_link_bearer},
@@ -144,6 +144,13 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
             .await
             .expect("deliver revision");
     }
+    // The Owner approves only in a workspace they joined (`initiative/D123`).
+    runtime
+        .runtime()
+        .statement_host()
+        .run_batch(session_workspace_member_batch(OWNER))
+        .await
+        .expect("owner membership");
     let signin = ApprovalSignIn::start(
         clock.clone(),
         central.origin(),
@@ -296,6 +303,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
         work_roots: Vec::new(),
 
         target_machine_id: None,
+        full_access_approval_id: None,
     };
     let admitted = supervisor
         .inner

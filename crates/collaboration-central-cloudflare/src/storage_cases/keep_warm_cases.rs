@@ -245,6 +245,7 @@ async fn apply_command(
                     KeepWarmChange {
                         scope: scope.into(),
                         harness,
+                        model: None,
                         policy,
                     },
                     &mut Context { now, ids: &mut ids },
@@ -253,7 +254,7 @@ async fn apply_command(
                 .map(|row| override_json(&row))
         }
         KeepWarmCommand::Clear { scope, harness } => service
-            .clear_override(&scope.into(), &harness)
+            .clear_override(&scope.into(), &harness, None)
             .await
             .map(|cleared| match cleared {
                 KeepWarmCleared::Cleared => json!({ "result": "cleared" }),
@@ -266,6 +267,7 @@ async fn apply_command(
                 machine: subject.machine,
                 session: subject.session,
                 harness: subject.harness,
+                model: None,
             })
             .await
             .map(|effective| effective_json(&effective)),
@@ -275,6 +277,7 @@ async fn apply_command(
                 let after = after.map(|key| KeepWarmOverrideKey {
                     scope: key.scope.into(),
                     harness: key.harness,
+                    model: None,
                 });
                 service.list_overrides(after.as_ref(), size).await.map(|page| {
                     json!({
@@ -303,6 +306,9 @@ async fn apply_command(
         }
         Err(KeepWarmServiceError::InvalidPageSize) => Ok(json!({ "result": "invalidPageSize" })),
         Err(KeepWarmServiceError::TimeOutOfRange) => Ok(json!({ "result": "timeOutOfRange" })),
+        Err(KeepWarmServiceError::ModelOverrideAtSessionScope) => {
+            Ok(json!({ "result": "modelOverrideAtSessionScope" }))
+        }
         Err(failure @ KeepWarmServiceError::Store(_)) => Err(KeepWarmCaseError::Service(failure)),
     }
 }
@@ -363,10 +369,17 @@ fn override_json(row: &KeepWarmOverride) -> Value {
 fn effective_json(effective: &EffectiveKeepWarm) -> Value {
     let source = match &effective.source {
         KeepWarmSource::CompiledDefault => json!({ "kind": "compiledDefault" }),
-        KeepWarmSource::Override { scope, override_id } => json!({
+        KeepWarmSource::Override {
+            scope, override_id, ..
+        } => json!({
             "kind": "override",
             "scope": scope_json(scope),
             "overrideId": override_id.as_str(),
+        }),
+        KeepWarmSource::SessionToggleOff { inherited } => json!({
+            "kind": "sessionToggleOff",
+            "inheritedEveryMinutes": inherited.every_minutes(),
+            "inheritedForHours": inherited.for_hours(),
         }),
     };
     json!({ "policy": policy_json(effective.policy), "source": source })

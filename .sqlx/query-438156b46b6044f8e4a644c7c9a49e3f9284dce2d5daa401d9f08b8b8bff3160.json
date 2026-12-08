@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE durable_action_approvals\nSET detail_json = ?1, updated_at = ?2\nWHERE approval_id = ?3 AND kind = 'session_admission' AND state = 'approved' AND detail_json = ?4\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "438156b46b6044f8e4a644c7c9a49e3f9284dce2d5daa401d9f08b8b8bff3160"
+}

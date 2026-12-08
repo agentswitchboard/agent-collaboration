@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use approval_request_protocol::SessionCallDecision;
+use approval_request_protocol::OfferedOptionId;
 use central_link_protocol::{
     CentralCall, CentralLinkRpc, DataFrame, FrameDirection, LinkFrame, TypedCallResult,
     decode_text, encode_text, person_link_rpc::DecidePersonApprovalRpc,
@@ -80,8 +80,8 @@ async fn decide_with_failed_write(mode: ReadyReplies) -> (ApprovalDecisionOutcom
     });
     let request = "019f0000-0000-7000-8000-00000000c813".parse().unwrap();
     let operation_id: RequestId = "019f0000-0000-7000-8000-00000000c814".parse().unwrap();
-    let answer = Answer::UnprovenCall {
-        decision: SessionCallDecision::Allow,
+    let answer = Answer::Approval {
+        option_id: OfferedOptionId::new(1).unwrap(),
     };
     let outcome = client
         .decide_approval(request, operation_id.clone(), answer)

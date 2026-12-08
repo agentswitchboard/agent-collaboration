@@ -17,13 +17,10 @@ use approval_request_protocol::{
 use central_link_protocol::{
     LinkCallRefusal, TypedCallResult,
     approval_rpc::{ApprovalHolderTarget, RaiseApprovalRpc},
-    session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc},
+    session_lifecycle_rpc::EndFleetSessionRpc,
 };
 use central_storage::{SqlValue, Statement};
-use fleet_identity_protocol::{
-    EndFleetSessionReply, OrganizationId, PresentedSessionSecret, RegisterFleetSession,
-    RegisterFleetSessionReply, RegisterMode, SessionCreator, SessionKind, SessionSecret,
-};
+use fleet_identity_protocol::EndFleetSessionReply;
 use reqwest_websocket::WebSocket;
 use workspace_ids::CentralSessionId;
 
@@ -52,7 +49,7 @@ pub async fn provider_session_end_and_refusals(fixture: &impl ApprovalLinkFixtur
     let waiting = provider_raise(&target, &delegate, 5, ProviderAsk::Approval)?;
     for request in stopped.iter().chain([&question, &waiting]) {
         require_receipt(raise(&mut socket, organization, request.clone()).await?)?;
-        if request.requesting_session() == Some(&delegate) {
+        if request.requesting_session() == &delegate {
             crate::parent_approval_scenarios::acknowledge_notice(
                 &mut socket,
                 &target,
@@ -326,54 +323,7 @@ pub enum ProviderExpiryTrigger {
     Registration,
 }
 
-/// Registers a session on the socket's machine in [`SESSION_WORKSPACE`]: an
-/// ordinary one, or a delegate asked for by `parent` with its secret.
-pub async fn create_bound(
-    socket: &mut WebSocket,
-    organization: &OrganizationId,
-    ordinal: u16,
-    parent: Option<(&CentralSessionId, SessionSecret)>,
-) -> Result<(CentralSessionId, SessionSecret)> {
-    let (creator, session_kind, workspace_id) = match parent {
-        Some((session_id, secret)) => (
-            SessionCreator::Session {
-                session_id: session_id.clone(),
-                presented: PresentedSessionSecret::Secret { secret },
-            },
-            SessionKind::Delegate {
-                parent: session_id.clone(),
-            },
-            None,
-        ),
-        None => (
-            SessionCreator::RouterOperator {},
-            SessionKind::Ordinary {},
-            Some(SESSION_WORKSPACE.parse()?),
-        ),
-    };
-    let agent_session_id = format!("approval-provider-{ordinal}");
-    let registered = call::<RegisterFleetSessionRpc>(
-        socket,
-        organization,
-        RegisterFleetSession {
-            agent_session_id: agent_session_id.parse()?,
-            workspace_id,
-            agent_program: fleet_identity_protocol::HarnessKind::Codex,
-            session_kind,
-            creator,
-            mode: RegisterMode::Initial {},
-        },
-    )
-    .await?;
-    match answer::<RegisterFleetSessionRpc>(registered, organization)? {
-        RegisterFleetSessionReply::Registered {
-            central_session_id,
-            address,
-            secret,
-        } if address.session_id.as_str() == agent_session_id => Ok((central_session_id, secret)),
-        other => Err(format!("provider's Central session was not registered: {other:?}").into()),
-    }
-}
+pub use crate::approval_seed::create_bound;
 
 pub fn provider_raise(
     target: &ApprovalHolderTarget,

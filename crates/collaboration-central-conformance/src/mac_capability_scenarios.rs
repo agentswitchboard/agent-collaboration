@@ -1,10 +1,11 @@
 //! Real socket witnesses for the Central capability gate.
 
 use super::{
-    ApprovalLinkFixture, answer_ending, heartbeat, held_start, next_ending, observe_received,
-    raise, receive_frame, register_run, require_owed, require_receipt, send_frame,
+    ApprovalLinkFixture, answer_ending, heartbeat, next_ending, observe_received, raise,
+    receive_frame, register_run, require_owed, require_receipt, send_frame,
 };
 use crate::ConformanceResult as Result;
+use crate::approval_seed::{bound_provider, provider_ask};
 use crate::fixture_link_reader::read_fixture_frame;
 use approval_request_protocol::{DeliverEndingReply, RegisterRunReply};
 use central_link_protocol::{
@@ -57,7 +58,8 @@ pub async fn capability_ending_recovery(
         register_run(&mut seed, &target.organization_id, &target.router_run).await?,
         RegisterRunReply::Registered {}
     );
-    let approval = held_start(&target.router_run, 0)?;
+    let provider = bound_provider(&mut seed, &target.organization_id).await?;
+    let approval = provider_ask(&target.router_run, &provider, 0)?;
     let receipt =
         require_receipt(raise(&mut seed, &target.organization_id, approval.clone()).await?)?;
     seed.close(CloseCode::Normal, None).await?;

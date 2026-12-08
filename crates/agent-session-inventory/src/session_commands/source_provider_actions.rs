@@ -122,6 +122,7 @@ pub async fn execute_provider_action(
                     fast: None,
                     fork: None,
                     root_message_id: None,
+                    full_access_approval_id: None,
                 };
                 match conversation.create(input, Duration::from_secs(10)).await {
                     Ok(result) => SourceProviderActionResult::ManagedCreate {

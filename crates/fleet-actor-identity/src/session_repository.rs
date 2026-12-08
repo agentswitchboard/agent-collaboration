@@ -381,10 +381,15 @@ where
                 ("delegate".to_owned(), Some(parent.as_str().to_owned()))
             }
         };
-        let (creator_kind, creator) = match &launch.creator {
-            RecordedSessionCreator::Operator => ("operator".to_owned(), None),
-            RecordedSessionCreator::Session(creator) => {
-                ("session".to_owned(), Some(creator.as_str().to_owned()))
+        let (creator_kind, creator, creator_person) = match &launch.creator {
+            RecordedSessionCreator::Operator => ("operator".to_owned(), None, None),
+            RecordedSessionCreator::Session(creator) => (
+                "session".to_owned(),
+                Some(creator.as_str().to_owned()),
+                None,
+            ),
+            RecordedSessionCreator::Person(person) => {
+                ("person".to_owned(), None, Some(person.as_str().to_owned()))
             }
         };
         change_one!(
@@ -410,6 +415,7 @@ where
             kind,
             creator_kind,
             creator,
+            creator_person,
             session.secret_hash.stored(),
             format_utc_millis(session.registered_at),
             now.clone(),
@@ -456,6 +462,8 @@ pub(crate) fn store_error(error: sqlx_core::error::Error) -> StoreFailure {
     }
 }
 
+#[path = "session_admission_repository.rs"]
+pub(crate) mod session_admission_repository;
 #[path = "session_list_repository.rs"]
 mod session_list_repository;
 #[path = "session_reattach_repository.rs"]

@@ -1,6 +1,9 @@
 //! `codex-router session admit`: admit a directly opened interactive chat on this Mac.
 //!
-//! Admission registers the session with Central through [`InteractiveSessionCredentials`],
+//! A new chat is admitted only with its Mac owner's approved `session_admission` (D119,
+//! P1): the first admit raises the approval and stores nothing; the admit that names the
+//! approved id registers it. Admission registers the session with Central through
+//! [`InteractiveSessionCredentials`],
 //! keeps its sealed secret in `credentials.sqlite`, and gives the session a persistent Hop 1
 //! bearer token through an [`InteractiveSessionBearers`] port, bound to the exact
 //! `SessionRef` the MCP endpoints check.
@@ -27,11 +30,12 @@ use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, sync::OnceLock};
 use collaboration_protocol::{EndpointId, EndpointRef, SessionId, SessionRef, UuidIdentity};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use workspace_ids::{CentralSessionId, WorkspaceId};
+use workspace_ids::{CentralSessionId, MachineId, SessionApprovalId, WorkspaceId};
 
 use crate::{
     InteractiveAdmissionDisposition, InteractiveAdmissionFailure, InteractiveAdmissionRequest,
-    InteractiveHarness, InteractiveSessionCredentials, UnknownInteractiveHarness,
+    InteractiveAdmissionStep, InteractiveHarness, InteractiveSessionCredentials,
+    PendingInteractiveAdmission, UnknownInteractiveHarness,
 };
 
 /// Why an admitted session's token file could not be issued or reloaded, and what the
@@ -96,12 +100,52 @@ pub struct InteractiveAdmissionInput {
     pub session_id: String,
     pub workspace_id: String,
     pub harness: Option<String>,
+    /// The Mac owner's approved `session_admission` (D119, P1); without one a new chat
+    /// only raises an approval.
+    pub approval_id: Option<String>,
+}
+
+/// What one admission did: admitted the chat, or raised its owner approval.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InteractiveAdmissionOutcome {
+    Admitted(InteractiveAdmission),
+    PendingApproval(PendingInteractiveAdmission),
+}
+
+/// What `codex-router session admit` reports for a chat waiting for its Mac owner's
+/// approval: nothing was stored and no token was issued.
+#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PendingSessionAdmissionSummary {
+    pub approval_id: String,
+    pub session_id: String,
+    pub workspace_id: String,
+    pub harness: String,
+    pub endpoint_id: String,
+    pub expires_at: String,
+}
+
+impl From<PendingInteractiveAdmission> for PendingSessionAdmissionSummary {
+    fn from(pending: PendingInteractiveAdmission) -> Self {
+        Self {
+            approval_id: pending.approval_id.as_str().to_owned(),
+            session_id: String::from(pending.session.session_id),
+            workspace_id: pending.workspace_id.as_str().to_owned(),
+            harness: pending.harness.as_str().to_owned(),
+            endpoint_id: String::from(pending.session.endpoint.endpoint_id),
+            expires_at: pending
+                .expires_at
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        }
+    }
 }
 
 /// One admitted session, as the operator is told about it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InteractiveAdmission {
     pub session: SessionRef,
+    /// The enrolled machine id the session was admitted under.
+    pub machine_id: MachineId,
     pub central_session_id: CentralSessionId,
     pub workspace_id: WorkspaceId,
     pub harness: InteractiveHarness,
@@ -121,11 +165,29 @@ pub struct AdmittedSessionSummary {
     pub endpoint_id: String,
     pub token_file_path: PathBuf,
     pub already_admitted: bool,
+    /// The enrolled machine id. Optional because a CLI can read the answer of a running Host
+    /// that predates this field; that admission still succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    /// The session's message address: the enrolled machine id and the session id. Optional
+    /// for the same reason as `machine_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm_address: Option<workspace_ids::SessionRef>,
 }
 
 impl From<InteractiveAdmission> for AdmittedSessionSummary {
     fn from(admitted: InteractiveAdmission) -> Self {
+        // The session id was validated as a Fleet session id before admission.
+        let dm_address =
+            workspace_ids::SessionId::try_from(String::from(admitted.session.session_id.clone()))
+                .ok()
+                .map(|session_id| workspace_ids::SessionRef {
+                    machine_id: admitted.machine_id.clone(),
+                    session_id,
+                });
         Self {
+            machine_id: Some(admitted.machine_id.as_str().to_owned()),
+            dm_address,
             session_id: String::from(admitted.session.session_id),
             central_session_id: admitted.central_session_id.as_str().to_owned(),
             workspace_id: admitted.workspace_id.as_str().to_owned(),
@@ -145,6 +207,8 @@ pub enum InteractiveAdmissionRefusal {
     InvalidSessionId(String),
     #[error("invalid workspace ID {0:?}")]
     InvalidWorkspaceId(String),
+    #[error("invalid approval ID {0:?}")]
+    InvalidApprovalId(String),
     #[error("a harness is required: pass --harness antigravity, claude, codex or cursor")]
     HarnessRequired,
     #[error(transparent)]
@@ -213,6 +277,33 @@ impl InteractiveSessionAdmissionService {
         }
     }
 
+    /// Ask this Mac's owner to allow one exact full-access create or elevation
+    /// (D119, P1). Nothing is stored; the approval is used later by the create
+    /// or settings change that names its id.
+    pub async fn request_full_access(
+        &self,
+        input: &crate::FullAccessApprovalInput,
+    ) -> Result<crate::SessionApprovalSummary, crate::SessionApprovalCallRefusal> {
+        let credentials = self
+            .credentials
+            .get()
+            .ok_or(crate::FullAccessApprovalRefusal::CentralUnavailable)?;
+        credentials.request_full_access(input).await
+    }
+
+    /// Read one of this Mac's session approvals as it stands now, so the
+    /// operator can wait for the owner's decision.
+    pub async fn check_session_approval(
+        &self,
+        approval_id: &str,
+    ) -> Result<crate::SessionApprovalSummary, crate::SessionApprovalCallRefusal> {
+        let credentials = self
+            .credentials
+            .get()
+            .ok_or(crate::FullAccessApprovalRefusal::CentralUnavailable)?;
+        credentials.check_session_approval(approval_id).await
+    }
+
     /// Retires the service and waits for any admission's critical section to end. Once
     /// this resolves, no admission of this service writes a token file or binds a token.
     pub async fn retire(&self) {
@@ -220,16 +311,27 @@ impl InteractiveSessionAdmissionService {
         let _no_admission_running = self.admissions.lock().await;
     }
 
-    /// Admits one interactive session: registers it with Central when needed and binds its
-    /// persistent Hop 1 token. Re-admitting an admitted session keeps its credential and
-    /// token, and repairs a missing token file.
+    /// Admits one interactive session: re-admits one this Mac already holds, raises the Mac
+    /// owner's approval for a new one, or registers a new one with its approved approval id,
+    /// then binds its persistent Hop 1 token. Re-admitting an admitted session keeps its
+    /// credential and token, and repairs a missing token file. A pending approval stores
+    /// nothing and issues no token.
     pub async fn admit(
         &self,
         input: InteractiveAdmissionInput,
-    ) -> Result<InteractiveAdmission, InteractiveAdmissionRefusal> {
+    ) -> Result<InteractiveAdmissionOutcome, InteractiveAdmissionRefusal> {
         let workspace_id = input.workspace_id.parse::<WorkspaceId>().map_err(|_| {
             InteractiveAdmissionRefusal::InvalidWorkspaceId(input.workspace_id.clone())
         })?;
+        let approval_id = input
+            .approval_id
+            .as_deref()
+            .map(|approval| {
+                approval.parse::<SessionApprovalId>().map_err(|_| {
+                    InteractiveAdmissionRefusal::InvalidApprovalId(approval.to_owned())
+                })
+            })
+            .transpose()?;
         let harness = InteractiveHarness::parse(
             input
                 .harness
@@ -267,23 +369,31 @@ impl InteractiveSessionAdmissionService {
                 session: session.clone(),
                 workspace_id,
                 harness,
+                approval_id,
             }) => admitted,
         };
+        // Lift a requirement this attempt added only when no credential exists, so nothing
+        // can prove the session; a held credential stays bearer-protected.
+        let release_if_uncredentialed = async || {
+            if newly_required
+                && let Ok(agent_session_id) =
+                    workspace_ids::SessionId::try_from(input.session_id.clone())
+                && matches!(
+                    credentials.holds_credential(&agent_session_id).await,
+                    Ok(false)
+                )
+            {
+                self.bearers.release_bearer_requirement(&session);
+            }
+        };
         let admitted = match admitted {
-            Ok(admitted) => admitted,
+            Ok(InteractiveAdmissionStep::Admitted(admitted)) => admitted,
+            Ok(InteractiveAdmissionStep::PendingApproval(pending)) => {
+                release_if_uncredentialed().await;
+                return Ok(InteractiveAdmissionOutcome::PendingApproval(pending));
+            }
             Err(failure) => {
-                // Lift a requirement this attempt added only when no credential exists, so
-                // nothing can prove the session; a held credential stays bearer-protected.
-                if newly_required
-                    && let Ok(agent_session_id) =
-                        workspace_ids::SessionId::try_from(input.session_id.clone())
-                    && matches!(
-                        credentials.holds_credential(&agent_session_id).await,
-                        Ok(false)
-                    )
-                {
-                    self.bearers.release_bearer_requirement(&session);
-                }
+                release_if_uncredentialed().await;
                 return Err(failure.into());
             }
         };
@@ -296,14 +406,17 @@ impl InteractiveSessionAdmissionService {
             .bearers
             .issue(&session)
             .map_err(InteractiveAdmissionRefusal::BearerFile)?;
-        Ok(InteractiveAdmission {
-            session,
-            central_session_id: admitted.central_session_id,
-            workspace_id: admitted.workspace_id,
-            harness: admitted.harness,
-            token_file,
-            disposition: admitted.disposition,
-        })
+        Ok(InteractiveAdmissionOutcome::Admitted(
+            InteractiveAdmission {
+                session,
+                machine_id: admitted.machine_id,
+                central_session_id: admitted.central_session_id,
+                workspace_id: admitted.workspace_id,
+                harness: admitted.harness,
+                token_file,
+                disposition: admitted.disposition,
+            },
+        ))
     }
 
     /// Requires a bearer for every stored interactive credential, binds the token file of

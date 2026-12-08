@@ -34,14 +34,14 @@ use super::{
     serve_central,
 };
 
-const ROTATED_REFRESH: &str = "sim-refresh-1";
+pub(super) const ROTATED_REFRESH: &str = "sim-refresh-1";
 /// Longer than the Mac's 60-second retry after a stalled answer.
 const REPLAY_WINDOW_ABOVE_RETRY: Duration = Duration::from_secs(90);
 /// Shorter than that retry: the retry arrives after the family forgot it.
 const REPLAY_WINDOW_BELOW_RETRY: Duration = Duration::from_secs(45);
 const SWEEP_SEEDS: u64 = 16;
 
-fn run_renewal_case<Case, Running>(seed: u64, case: Case)
+pub(super) fn run_renewal_case<Case, Running>(seed: u64, case: Case)
 where
     Case: FnOnce(Arc<ManualClock>, Arc<MachineLinkFixture>) -> Running + 'static,
     Running: Future<Output = ()> + 'static,
@@ -78,7 +78,7 @@ where
     assert!(outcome.is_ok(), "seed {seed}: {outcome:?}");
 }
 
-fn config(replay_window: Duration, steps: Vec<SignInStep>) -> SignInConfig {
+pub(super) fn config(replay_window: Duration, steps: Vec<SignInStep>) -> SignInConfig {
     SignInConfig {
         replay_window,
         revoked: false,
@@ -86,7 +86,7 @@ fn config(replay_window: Duration, steps: Vec<SignInStep>) -> SignInConfig {
     }
 }
 
-fn assert_exchange(
+pub(super) fn assert_exchange(
     exchange: &SignInExchange,
     presented: &str,
     effect: FamilyEffect,
@@ -138,7 +138,7 @@ async fn outlast_stalled_answer(rig: &RenewalRig, stalled: &SignInExchange) {
     rig.advance_to(retry);
 }
 
-async fn assert_one_rotation_kept(rig: &mut RenewalRig) {
+pub(super) async fn assert_one_rotation_kept(rig: &mut RenewalRig) {
     rig.wait_connected().await;
     rig.assert_stored_refresh(2, ROTATED_REFRESH).await;
     assert_eq!(
@@ -156,7 +156,7 @@ async fn assert_one_rotation_kept(rig: &mut RenewalRig) {
 }
 
 /// The refused key is retired in SQLite and the driver never asks for it again.
-async fn assert_ended_and_never_redialed(rig: &mut RenewalRig) {
+pub(super) async fn assert_ended_and_never_redialed(rig: &mut RenewalRig) {
     assert_eq!(rig.wait_ended().await, EnrollmentEnd::LeaseRefused);
     assert_eq!(rig.wait_stored_ending().await, StoredEnding::RefreshRefused);
     let acquired = rig.acquisitions();

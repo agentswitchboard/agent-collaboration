@@ -1,30 +1,62 @@
 use super::*;
+use central_engine_test_support::reach::ReachTracker;
 use hegel::generators as gs;
+
+#[path = "keep_warm_toggle_test.rs"]
+mod toggle;
 
 fn id(number: u64) -> String {
     format!("019f0000-0000-7000-8000-{number:012x}")
 }
 
-fn subject(harness: HarnessKind) -> KeepWarmSubject {
+fn model(name: &str) -> KeepWarmModelKey {
+    KeepWarmModelKey::normalize(name).unwrap()
+}
+
+fn subject_running(harness: HarnessKind, running: Option<KeepWarmModelKey>) -> KeepWarmSubject {
     KeepWarmSubject {
         organization: id(1).try_into().unwrap(),
         workspace: id(2).parse().unwrap(),
         machine: id(3).parse().unwrap(),
         session: id(4).try_into().unwrap(),
         harness,
+        model: running,
     }
 }
 
+fn subject(harness: HarnessKind) -> KeepWarmSubject {
+    subject_running(harness, None)
+}
+
 fn harness(choice: u8) -> HarnessKind {
-    match choice % 3 {
+    match choice % 4 {
         0 => HarnessKind::Codex,
         1 => HarnessKind::Claude,
-        _ => HarnessKind::Cursor,
+        2 => HarnessKind::Cursor,
+        _ => HarnessKind::Antigravity,
     }
 }
 
 fn time() -> EngineTime {
     EngineTime::from_timestamp_millis(1_900_000_000_000).unwrap()
+}
+
+fn override_for(
+    scope: KeepWarmScope,
+    harness: HarnessKind,
+    for_model: Option<KeepWarmModelKey>,
+    policy: KeepWarmPolicy,
+    n: u64,
+) -> KeepWarmOverride {
+    KeepWarmOverride {
+        override_id: id(0x100 + n).parse().unwrap(),
+        scope,
+        harness,
+        model: for_model,
+        policy,
+        created_at: time(),
+        updated_at: time(),
+    }
 }
 
 fn override_at(
@@ -33,14 +65,7 @@ fn override_at(
     policy: KeepWarmPolicy,
     n: u64,
 ) -> KeepWarmOverride {
-    KeepWarmOverride {
-        override_id: id(0x100 + n).parse().unwrap(),
-        scope,
-        harness,
-        policy,
-        created_at: time(),
-        updated_at: time(),
-    }
+    override_for(scope, harness, None, policy, n)
 }
 
 fn draw_policy(case: &hegel::TestCase) -> KeepWarmPolicy {
@@ -68,98 +93,197 @@ fn foreign_scope(kind: KeepWarmScopeKind, n: u64) -> KeepWarmScope {
     }
 }
 
-#[hegel::test(test_cases = 400)]
-fn the_narrowest_covering_override_wins_and_nothing_else_matters(case: hegel::TestCase) {
-    // Arrange: some of the subject's own scopes carry an override, mixed with
-    // overrides for other entities and other harnesses, in any order.
-    let asking = subject(harness(case.draw(gs::integers::<u8>())));
+/// The precedence the design names, narrowest first: session, then
+/// machine(model) > machine > workspace(model) > workspace > org(model) > org.
+const PRECEDENCE: [(KeepWarmScopeKind, bool); 7] = [
+    (KeepWarmScopeKind::Session, false),
+    (KeepWarmScopeKind::Machine, true),
+    (KeepWarmScopeKind::Machine, false),
+    (KeepWarmScopeKind::Workspace, true),
+    (KeepWarmScopeKind::Workspace, false),
+    (KeepWarmScopeKind::Organization, true),
+    (KeepWarmScopeKind::Organization, false),
+];
+
+/// The receipt label for the precedence slot at the same index, then the
+/// compiled default when no slot applies.
+const PRECEDENCE_REACH: [&str; 8] = [
+    "session wins",
+    "machine(model) wins",
+    "machine wins",
+    "workspace(model) wins",
+    "workspace wins",
+    "org(model) wins",
+    "org wins",
+    "compiled default",
+];
+
+#[test]
+fn the_narrowest_covering_override_wins_with_a_model_override_ahead_of_its_scope() {
+    let mut reach = ReachTracker::new(&PRECEDENCE_REACH);
+    hegel::Hegel::new(|case| narrowest_covering_override_wins(&case, &mut reach))
+        .settings(hegel::Settings::new().test_cases(500))
+        .run();
+    eprintln!("keep-warm precedence reach: {reach:?}");
+    reach.assert_all_reached();
+}
+
+fn narrowest_covering_override_wins(case: &hegel::TestCase, reach: &mut ReachTracker) {
+    // Arrange: a subject that may or may not report its model. Its own
+    // precedence slots from a drawn narrowest one outward may carry an
+    // override (the narrowest always does; none when it is past the list),
+    // mixed with overrides for other entities, other harnesses and other
+    // models, in any order.
+    let running = case
+        .draw(gs::booleans())
+        .then(|| model(case.draw(gs::sampled_from(vec!["gpt-5", "composer-1"]))));
+    let asking = subject_running(harness(case.draw(gs::integers::<u8>())), running.clone());
+    let other_model = model("claude-opus-4.5");
+    let narrowest = case.draw(gs::integers::<usize>().max_value(PRECEDENCE.len()));
     let mut candidates = Vec::new();
-    let mut expected = None;
-    for (n, kind) in (0_u64..).zip(KeepWarmScopeKind::ALL) {
-        if case.draw(gs::integers::<u8>().max_value(1)) == 1 {
-            let covering = override_at(
+    let mut present = Vec::new();
+    for (n, (kind, model_specific)) in (0_u64..).zip(PRECEDENCE) {
+        let slot_model = if model_specific {
+            Some(running.clone().unwrap_or_else(|| model("gpt-5")))
+        } else {
+            None
+        };
+        let slot = usize::try_from(n).unwrap();
+        let own = match slot.cmp(&narrowest) {
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal => true,
+            std::cmp::Ordering::Greater => case.draw(gs::booleans()),
+        };
+        if own {
+            let covering = override_for(
                 asking.scope(kind),
                 asking.harness.clone(),
-                draw_policy(&case),
+                slot_model.clone(),
+                draw_policy(case),
                 n,
             );
-            expected = Some(covering.clone());
+            present.push(covering.clone());
             candidates.push(covering);
         }
-        if case.draw(gs::integers::<u8>().max_value(1)) == 1 {
-            candidates.push(override_at(
+        if case.draw(gs::booleans()) {
+            candidates.push(override_for(
                 foreign_scope(kind, n),
                 asking.harness.clone(),
-                draw_policy(&case),
+                slot_model.clone(),
+                draw_policy(case),
                 10 + n,
             ));
         }
         let other_harness = harness(case.draw(gs::integers::<u8>()));
-        if other_harness != asking.harness && case.draw(gs::integers::<u8>().max_value(1)) == 1 {
-            candidates.push(override_at(
+        if other_harness != asking.harness && case.draw(gs::booleans()) {
+            candidates.push(override_for(
                 asking.scope(kind),
                 other_harness,
-                draw_policy(&case),
+                slot_model.clone(),
+                draw_policy(case),
                 20 + n,
+            ));
+        }
+        if model_specific && case.draw(gs::booleans()) {
+            candidates.push(override_for(
+                asking.scope(kind),
+                asking.harness.clone(),
+                Some(other_model.clone()),
+                draw_policy(case),
+                30 + n,
             ));
         }
     }
     let count = candidates.len();
     let rotation = case.draw(gs::integers::<usize>().max_value(count));
     candidates.rotate_left(rotation.min(count));
-    if case.draw(gs::integers::<u8>().max_value(1)) == 1 {
+    if case.draw(gs::booleans()) {
         candidates.reverse();
     }
 
-    // Act
-    let resolved = resolve_keep_warm(&asking, &candidates).unwrap();
+    // Act: the session's toggle is on, so the inherited policy is effective.
+    let resolved = resolve_keep_warm(&asking, &candidates, true).unwrap();
 
-    // Assert: the oracle walks the subject's scopes narrowest first.
-    let oracle = match expected {
-        Some(chosen) => EffectiveKeepWarm {
+    // Assert: the oracle walks the precedence list; a model-specific slot
+    // applies only when the subject reports that very model.
+    let chosen = PRECEDENCE
+        .iter()
+        .enumerate()
+        .find_map(|(slot, (kind, model_specific))| {
+            present
+                .iter()
+                .find(|row| {
+                    row.scope.kind() == *kind
+                        && row.model.is_some() == *model_specific
+                        && row
+                            .model
+                            .as_ref()
+                            .is_none_or(|key| running.as_ref() == Some(key))
+                })
+                .map(|row| (slot, row))
+        });
+    let oracle = match chosen {
+        Some((_, chosen)) => EffectiveKeepWarm {
             policy: chosen.policy,
             source: KeepWarmSource::Override {
-                scope: chosen.scope,
-                override_id: chosen.override_id,
+                scope: chosen.scope.clone(),
+                override_id: chosen.override_id.clone(),
+                model: chosen.model.clone(),
             },
+            session_toggle_enabled: true,
         },
         None => EffectiveKeepWarm {
             policy: compiled_keep_warm_default(&asking.harness),
             source: KeepWarmSource::CompiledDefault,
+            session_toggle_enabled: true,
         },
     };
     assert_eq!(resolved, oracle);
     assert_eq!(
-        resolve_keep_warm(&asking, &candidates).unwrap(),
+        resolve_keep_warm(&asking, &candidates, true).unwrap(),
         resolved,
         "resolution is repeatable"
     );
+    let winner = chosen.map_or(PRECEDENCE.len(), |(slot, _)| slot);
+    reach.mark(PRECEDENCE_REACH[winner]);
 }
 
 #[hegel::test(test_cases = 200)]
-fn two_overrides_for_one_scope_and_harness_are_refused_wherever_they_sit(case: hegel::TestCase) {
-    let asking = subject(harness(case.draw(gs::integers::<u8>())));
-    let duplicated = KeepWarmScopeKind::ALL[case.draw(gs::integers::<usize>().max_value(3))];
+fn two_overrides_for_one_scope_harness_and_model_are_refused_wherever_they_sit(
+    case: hegel::TestCase,
+) {
+    let running = model("gpt-5");
+    let asking = subject_running(
+        harness(case.draw(gs::integers::<u8>())),
+        Some(running.clone()),
+    );
+    let (duplicated, model_specific) =
+        PRECEDENCE[case.draw(gs::integers::<usize>().max_value(PRECEDENCE.len() - 1))];
+    let slot_model = model_specific.then(|| running.clone());
     let mut candidates = vec![
-        override_at(
+        override_for(
             asking.scope(duplicated),
             asking.harness.clone(),
+            slot_model.clone(),
             draw_policy(&case),
             1,
         ),
-        override_at(
+        override_for(
             asking.scope(duplicated),
             asking.harness.clone(),
+            slot_model,
             draw_policy(&case),
             2,
         ),
     ];
     // A narrower override does not hide the corrupt pair.
-    for (n, kind) in (3_u64..).zip(KeepWarmScopeKind::ALL) {
-        if kind != duplicated && case.draw(gs::integers::<u8>().max_value(1)) == 1 {
-            candidates.push(override_at(
+    for (n, (kind, other_model_specific)) in (3_u64..).zip(PRECEDENCE) {
+        if (kind, other_model_specific) != (duplicated, model_specific) && case.draw(gs::booleans())
+        {
+            candidates.push(override_for(
                 asking.scope(kind),
                 asking.harness.clone(),
+                other_model_specific.then(|| running.clone()),
                 draw_policy(&case),
                 n,
             ));
@@ -170,8 +294,11 @@ fn two_overrides_for_one_scope_and_harness_are_refused_wherever_they_sit(case: h
     candidates.rotate_left(rotation.min(count));
 
     assert_eq!(
-        resolve_keep_warm(&asking, &candidates),
-        Err(KeepWarmConflict(duplicated))
+        resolve_keep_warm(&asking, &candidates, case.draw(gs::booleans())),
+        Err(KeepWarmConflict {
+            scope: duplicated,
+            model_specific
+        })
     );
 }
 
@@ -197,19 +324,60 @@ fn a_cadence_exists_exactly_inside_its_bounds(case: hegel::TestCase) {
 }
 
 #[test]
-fn compiled_defaults_keep_only_claude_warm_at_fifty_five_minutes_for_eight_hours() {
+fn compiled_defaults_warm_claude_and_antigravity_and_leave_cursor_and_codex_off() {
     assert_eq!(
         compiled_keep_warm_default(&HarnessKind::Claude),
-        KeepWarmPolicy::Enabled(KeepWarmCadence::new(55, 8).unwrap())
+        KeepWarmPolicy::Enabled(KeepWarmCadence::new(55, 4).unwrap())
     );
     assert_eq!(
-        compiled_keep_warm_default(&HarnessKind::Codex),
-        KeepWarmPolicy::Disabled
+        compiled_keep_warm_default(&HarnessKind::Antigravity),
+        KeepWarmPolicy::Enabled(KeepWarmCadence::new(25, 4).unwrap())
     );
     assert_eq!(
         compiled_keep_warm_default(&HarnessKind::Cursor),
         KeepWarmPolicy::Disabled
     );
+    assert_eq!(
+        compiled_keep_warm_default(&HarnessKind::Codex),
+        KeepWarmPolicy::Disabled
+    );
+}
+
+#[test]
+fn a_model_override_applies_only_to_a_session_reporting_that_model() {
+    let warm = KeepWarmPolicy::Enabled(KeepWarmCadence::new(20, 2).unwrap());
+    let cursor_on_gpt = subject_running(HarnessKind::Cursor, Some(model("gpt-5")));
+    let machine_gpt_on = override_for(
+        cursor_on_gpt.scope(KeepWarmScopeKind::Machine),
+        HarnessKind::Cursor,
+        Some(model("GPT-5")),
+        warm,
+        1,
+    );
+    let candidates = [machine_gpt_on.clone()];
+
+    let on_gpt = resolve_keep_warm(&cursor_on_gpt, &candidates, true).unwrap();
+    let on_other = resolve_keep_warm(
+        &subject_running(HarnessKind::Cursor, Some(model("composer-1"))),
+        &candidates,
+        true,
+    )
+    .unwrap();
+    let unknown = resolve_keep_warm(&subject(HarnessKind::Cursor), &candidates, true).unwrap();
+
+    assert_eq!(on_gpt.policy, warm);
+    assert_eq!(
+        on_gpt.source,
+        KeepWarmSource::Override {
+            scope: machine_gpt_on.scope,
+            override_id: machine_gpt_on.override_id,
+            model: Some(model("gpt-5")),
+        }
+    );
+    for other in [on_other, unknown] {
+        assert_eq!(other.policy, KeepWarmPolicy::Disabled);
+        assert_eq!(other.source, KeepWarmSource::CompiledDefault);
+    }
 }
 
 #[test]
@@ -229,7 +397,7 @@ fn a_narrower_disable_turns_off_a_broader_enable_and_the_reverse() {
         2,
     );
     assert_eq!(
-        resolve_keep_warm(&claude, &[org_on, session_off])
+        resolve_keep_warm(&claude, &[org_on, session_off], true)
             .unwrap()
             .policy,
         KeepWarmPolicy::Disabled
@@ -242,13 +410,14 @@ fn a_narrower_disable_turns_off_a_broader_enable_and_the_reverse() {
         warm,
         3,
     );
-    let resolved = resolve_keep_warm(&codex, std::slice::from_ref(&machine_on)).unwrap();
+    let resolved = resolve_keep_warm(&codex, std::slice::from_ref(&machine_on), true).unwrap();
     assert_eq!(resolved.policy, warm);
     assert_eq!(
         resolved.source,
         KeepWarmSource::Override {
             scope: machine_on.scope,
-            override_id: machine_on.override_id
+            override_id: machine_on.override_id,
+            model: None,
         }
     );
 }

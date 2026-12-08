@@ -3,10 +3,10 @@
 use provider_session_machines::{
     SessionGeneration,
     session_owner::{
-        OwnerAddress, OwnerDeadline, OwnerEffect, OwnerEvent, OwnerIncarnation, OwnerMailboxEvent,
-        OwnerOutbox, PublicationBatch, PublicationFact, SessionOwnerCommand, SessionOwnerMachine,
-        SessionOwnerRejection, SessionPublication, SessionSnapshot, SessionStoreRequest,
-        TurnDispatchMark,
+        ModelAuthorization, OwnerAddress, OwnerDeadline, OwnerEffect, OwnerEvent, OwnerIncarnation,
+        OwnerMailboxEvent, OwnerOutbox, PublicationBatch, PublicationFact, SessionOwnerCommand,
+        SessionOwnerMachine, SessionOwnerRefusal, SessionOwnerRejection, SessionPublication,
+        SessionSnapshot, SessionStoreRequest, TurnDispatchMark,
     },
 };
 use router_clock::{ClockInstant, RuntimeClock};
@@ -46,11 +46,20 @@ pub struct OwnerCommandRefusal {
     pub fenced: bool,
 }
 
+/// What a fenced submission must still hold when the owner takes it from its
+/// mailbox: an uncancelled fence, and the model it was authorized for still
+/// confirmed by this owner. Both are checked in the owner's own turn, so a
+/// model change the owner committed first refuses a submission queued behind it.
+pub struct SubmissionFence {
+    pub cancelled: CancellationToken,
+    pub model: ModelAuthorization,
+}
+
 struct Submission {
     address: OwnerAddress,
     command: SessionOwnerCommand,
     accepted: oneshot::Sender<Result<(), OwnerCommandRefusal>>,
-    fence: Option<CancellationToken>,
+    fence: Option<SubmissionFence>,
 }
 
 #[derive(Clone)]
@@ -73,7 +82,7 @@ impl SessionOwnerHandle {
         &self,
         address: OwnerAddress,
         command: SessionOwnerCommand,
-        fence: CancellationToken,
+        fence: SubmissionFence,
     ) -> Result<oneshot::Receiver<Result<(), OwnerCommandRefusal>>, OwnerMailboxUnavailable> {
         self.try_submit_with_fence(address, command, Some(fence))
     }
@@ -82,7 +91,7 @@ impl SessionOwnerHandle {
         &self,
         address: OwnerAddress,
         command: SessionOwnerCommand,
-        fence: Option<CancellationToken>,
+        fence: Option<SubmissionFence>,
     ) -> Result<oneshot::Receiver<Result<(), OwnerCommandRefusal>>, OwnerMailboxUnavailable> {
         let (accepted, decision) = oneshot::channel();
         self.commands
@@ -404,12 +413,8 @@ impl SessionOwnerTask {
                 }
                 submission = self.commands.recv(), if accepting_commands => {
                     if let Some(Submission { address, command, accepted, fence }) = submission {
-                        if fence.as_ref().is_some_and(CancellationToken::is_cancelled) {
-                            let _reader_gone = accepted.send(Err(OwnerCommandRefusal {
-                                rejection: SessionOwnerRejection::IgnoredLate,
-                                snapshot: Box::new(self.machine.snapshot()),
-                                fenced: true,
-                            }));
+                        if let Some(refusal) = fence.and_then(|fence| self.fence_refusal(&fence)) {
+                            let _reader_gone = accepted.send(Err(refusal));
                             continue;
                         }
                         self.process(OwnerMailboxEvent {
@@ -422,6 +427,28 @@ impl SessionOwnerTask {
                 }
             }
         }
+    }
+
+    /// Why a fenced submission taken from the mailbox may no longer be admitted:
+    /// its fence tripped, or this owner no longer confirms the model it was
+    /// authorized for.
+    fn fence_refusal(&self, fence: &SubmissionFence) -> Option<OwnerCommandRefusal> {
+        if fence.cancelled.is_cancelled() {
+            return Some(OwnerCommandRefusal {
+                rejection: SessionOwnerRejection::IgnoredLate,
+                snapshot: Box::new(self.machine.snapshot()),
+                fenced: true,
+            });
+        }
+        if matches!(fence.model, ModelAuthorization::AnyModel) {
+            return None;
+        }
+        let snapshot = self.machine.snapshot();
+        (!fence.model.admits(snapshot.confirmed_model())).then(|| OwnerCommandRefusal {
+            rejection: SessionOwnerRejection::Refused(SessionOwnerRefusal::SettingContextChanged),
+            snapshot: Box::new(snapshot),
+            fenced: false,
+        })
     }
 
     fn process(

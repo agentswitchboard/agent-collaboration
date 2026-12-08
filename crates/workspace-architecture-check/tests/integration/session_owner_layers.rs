@@ -20,7 +20,8 @@ pub(super) const SESSION_EVENTS: (&str, &[&str]) = (
         "session-event-model",
         // The session log's single writer forces each batch before the hub applies it.
         "switchboard-session-log",
-        // The writer turns owner turn facts into the log's typed turn ids.
+        // The writer turns owner turn facts into the log's typed turn ids, and the typed item
+        // view stamps the read contract's item (session-stream/DEL-12).
         "switchboard-session-payloads",
         "switchboard-session-store",
         // Central's registration binds the session log's workspace (D43).

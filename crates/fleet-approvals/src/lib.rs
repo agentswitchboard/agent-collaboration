@@ -20,6 +20,7 @@ mod approval_store_scope;
 mod approval_store_transaction;
 mod approval_store_writes;
 mod approval_stored_tags;
+mod approval_workspace_scope;
 
 pub use actor_approval_session_facts::ActorApprovalSessionFacts;
 pub use approval_applying_store::{

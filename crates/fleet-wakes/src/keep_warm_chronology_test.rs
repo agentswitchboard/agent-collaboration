@@ -8,10 +8,11 @@ const MACHINE_SCOPE: KeepWarmScopeKind = KeepWarmScopeKind::Machine;
 async fn stored(connection: &mut SqliteConnection) -> Option<KeepWarmOverride> {
     let mut tx = lent(connection);
     KeepWarmRepository { tx: &mut tx }
-        .find(
-            &subject(HarnessKind::Claude).scope(MACHINE_SCOPE),
-            &HarnessKind::Claude,
-        )
+        .find(KeepWarmKey {
+            scope: &subject(HarnessKind::Claude).scope(MACHINE_SCOPE),
+            harness: &HarnessKind::Claude,
+            model: None,
+        })
         .await
         .unwrap()
 }
@@ -110,6 +111,7 @@ async fn a_clock_outside_centrals_range_writes_nothing() {
                 KeepWarmChange {
                     scope: subject(HarnessKind::Claude).scope(MACHINE_SCOPE),
                     harness: HarnessKind::Claude,
+                    model: None,
                     policy: KeepWarmPolicy::Disabled,
                 },
                 &mut Context {

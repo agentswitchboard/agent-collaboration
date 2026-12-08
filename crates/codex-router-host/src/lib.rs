@@ -16,10 +16,19 @@ mod login_reload_outcome;
 pub use login_reload_outcome::LoginReloadOutcome;
 mod child_diagnostics;
 mod claude_code_peer_delivery_route;
+mod claude_peer_notice_delivery;
 mod claude_provider_launch_environment;
+mod codex_app_server_notice_delivery;
 mod codex_conversation_recording_composition;
+mod composite_notice_delivery;
+mod composite_wake_delivery;
 #[cfg(test)]
 mod host_manifest_publication_tests;
+mod host_push_delivery;
+#[cfg(test)]
+mod managed_owner_test_support;
+#[cfg(test)]
+mod push_delivery_test_support;
 pub use claude_code_peer_delivery_route::ClaudeCodePeerDeliveryRoute;
 mod codex_update_preparation;
 mod interactive_session_bearers;
@@ -85,6 +94,8 @@ pub use external_provider_runtime::{
     ExternalProviderRuntime, ExternalProviderRuntimeError,
 };
 mod external_provider_supervisor;
+#[cfg(any(test, feature = "test-support"))]
+pub use external_provider_supervisor::NoticeDeliveryPauses;
 pub use external_provider_supervisor::{
     ConnectionShutdown, ExternalProviderBinding, ExternalProviderSupervisor, HarnessConnection,
     ManagedAcpNoticeAdapter, PromptRefusal, PromptSelectionRefusal, ProviderPromptContentsRequest,
@@ -179,6 +190,10 @@ pub use lifecycle_owner::HostRuntime;
 pub use lifecycle_owner::ManagedChildLaunchPlans;
 pub use lifecycle_owner::ManagedUpdateInputs;
 pub use lifecycle_owner::PreExecTelemetry;
+/// One `host.sock` exchange through the lifecycle owner's real accept and
+/// dispatch path, for tests that drive the operator socket.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use lifecycle_owner::operator_exchange_test_support::serve_one_operator_exchange;
 pub use lifecycle_state::AppServerCondition;
 pub use lifecycle_state::ExecutableRelation;
 pub use lifecycle_state::HostOperation;
@@ -192,6 +207,7 @@ pub use lifecycle_state::RecoveryBudget;
 pub use lifecycle_state::RemoteControlCondition;
 pub use lifecycle_state::RemoteControlIdentity;
 pub use lifecycle_state::RouterCondition;
+pub use operator_messages::FullAccessTargetRequest;
 pub use operator_messages::HostProgress;
 pub use operator_messages::HostTerminalResponse;
 pub use operator_messages::MAX_OPERATOR_FRAME_BYTES;
@@ -224,7 +240,10 @@ pub use router_executable_observation::{
 pub use switchboard_message_system::{
     MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
 };
-pub use switchboard_session_registration::AdmittedSessionSummary;
+pub use switchboard_session_registration::{
+    AdmittedSessionSummary, PendingSessionAdmissionSummary, SessionApprovalAction,
+    SessionApprovalStanding, SessionApprovalSummary,
+};
 mod backend_publication;
 pub use backend_publication::BackendPublication;
 mod collaboration_runtime;

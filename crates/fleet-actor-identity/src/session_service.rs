@@ -462,13 +462,19 @@ pub(crate) fn ended_at(at_millis: i64) -> Result<EngineTime, StoreFailure> {
         .ok_or_else(|| corrupt("actor_machine_sessions.enrollment_end"))
 }
 
+#[path = "session_admission_approval.rs"]
+mod session_admission_approval;
 #[path = "session_end_service.rs"]
 mod session_end_service;
+#[path = "session_owner_create.rs"]
+mod session_owner_create;
 #[path = "session_read_and_revoke_service.rs"]
 mod session_read_and_revoke_service;
 #[path = "session_reattach_service.rs"]
 mod session_reattach_service;
 #[path = "session_register_service.rs"]
 mod session_register_service;
+#[path = "session_workspace_resolution.rs"]
+mod session_workspace_resolution;
 
 pub use session_reattach_service::{AppliedSessionReattach, OwnerReattachAuthority};

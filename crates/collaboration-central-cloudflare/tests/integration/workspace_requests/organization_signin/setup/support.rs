@@ -65,6 +65,8 @@ pub(super) async fn durable_effects(f: &Fixture) -> Vec<Vec<Vec<SqlValue>>> {
         collaboration_central_conformance::canonical_actor_readback!(
             "SELECT * FROM canonical_actors ORDER BY actor_identity_id"
         ),
+        "SELECT * FROM workspace_members ORDER BY membership_id",
+        "SELECT * FROM workspace_member_events ORDER BY event_id",
     ] {
         rows.push(f.read(sql).await.rows);
     }

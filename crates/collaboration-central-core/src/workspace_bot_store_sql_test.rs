@@ -96,6 +96,7 @@ pub(super) fn assert_workspace_bot_queries_match_central_schema() {
         opt_text,
         opt_text,
         opt_text,
-        limit
+        limit,
+        opt_text
     );
 }

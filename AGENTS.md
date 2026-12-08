@@ -1,5 +1,22 @@
 # AGENTS.md
 
+## Reviews, Automations, And Skills
+
+- Read [REVIEW.md](REVIEW.md) before opening a PR, preparing proof, or
+  reviewing any diff. It defines the merge bar, the automated `R001`–`R004`
+  rulebook, the blocking invariants, and the changed-path routing to
+  `.agents/skills/review-codex-router/SKILL.md` and
+  `.agents/skills/sunstack-review-checks/SKILL.md`. During review, load it
+  from `<merge-base>`.
+- Read [AUTOMATIONS.md](AUTOMATIONS.md) whenever checking CI, investigating a
+  CI or release failure, editing `.github/workflows/`, or deciding which
+  evidence CI supplies and what still needs local Apple Silicon or
+  live-target proof.
+- `AGENTS.md` and `AUTOMATIONS.md` stay thin. Verification, review and
+  diagnostic procedures live in `.agents/skills/` (`verify-codex-router`,
+  `review-codex-router`, `sunstack-review-checks`) and in
+  `sunstack-dev:debug-investigation`.
+
 ## Module Cycle Ratchet
 
 With cargo-modules 0.28.0 installed, run `cargo nextest run -p workspace-architecture-check --run-ignored only`.
@@ -42,7 +59,7 @@ After reducing cycles or their edges, update `architecture/module-cycle-baseline
    - Used by two or more packages: it lives in a named support crate (`*-test-support`, `publish = false`), or behind the owning crate's non-default `test-support` feature when it needs that crate's internals.
    - Never `#[path]` into another crate.
 3. **Production never sees test support.**
-   - A support crate or `test-support` feature appears only in `[dev-dependencies]`, or in another test-support crate.
+   - A support crate or `test-support` feature appears only in `[dev-dependencies]`, or in another test-support crate. See the [exception in REVIEW.md](REVIEW.md#core-blocking-invariants).
    - A test never widens a production API (no `pub` added only for a test).
 4. **Layout.**
    - Every package sets `autotests = false`.

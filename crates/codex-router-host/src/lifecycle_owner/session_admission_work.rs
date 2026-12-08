@@ -13,8 +13,26 @@ pub(super) async fn admit_interactive_session(
     snapshot: HostSnapshot,
     response: mpsc::Sender<OperatorFrame>,
 ) {
+    use switchboard_session_registration::{
+        InteractiveAdmissionOutcome, PendingSessionAdmissionSummary,
+    };
     let terminal = match admission.admit(input).await {
-        Ok(admitted) => {
+        // Nothing was stored and no token issued: the owner approves first.
+        Ok(InteractiveAdmissionOutcome::PendingApproval(pending)) => {
+            let pending = PendingSessionAdmissionSummary::from(pending);
+            let message = format!(
+                "session {} waits for its Mac owner's approval {}: approve the session admission in Switchboard, then run `codex-router session admit --workspace {} --approval-id {}` again",
+                pending.session_id, pending.approval_id, pending.workspace_id, pending.approval_id
+            );
+            HostTerminalResponse::new(
+                request,
+                TerminalClassification::Succeeded,
+                snapshot,
+                message,
+            )
+            .with_pending_session_admission(pending)
+        }
+        Ok(InteractiveAdmissionOutcome::Admitted(admitted)) => {
             let admitted = crate::AdmittedSessionSummary::from(admitted);
             let message = if admitted.already_admitted {
                 format!("session {} was already admitted", admitted.session_id)

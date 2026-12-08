@@ -376,14 +376,9 @@ pub(super) fn retained_prompt(
         _ if let Some(cause) = reported_prompt_failure(&settled.reply) => {
             Err(runtime_failure(operation, Some(target.clone()), cause))
         }
-        SessionOwnerReply::PromptCompleted { .. } if let Some(refusal) = refusal => Err(failure(
-            ConversationOperationFailureKind::PermissionRejected,
-            ConversationOperationFailureStage::Settlement,
-            ProviderOperationEffect::Applied,
-            refusal.message(),
-            operation,
-            Some(target.clone()),
-        )),
+        SessionOwnerReply::PromptCompleted { .. } if let Some(refusal) = refusal => Err(
+            permission_rejected_failure(&refusal, operation, target.clone()),
+        ),
         SessionOwnerReply::PromptCompleted { completion, .. } => {
             match optional_message_text(completion.response) {
                 Ok(response) => Ok(ConversationOperationSettlement::PromptCompleted {
@@ -481,6 +476,39 @@ pub(super) fn retained_prompt(
         target,
         saved: settled.saved,
     }
+}
+
+/// A prompt whose permission request the Router refused: the refusal, then
+/// why the in-folder allowance did not allow the request, cut to fit a
+/// failure message, with the full detail alongside.
+fn permission_rejected_failure(
+    refusal: &session_event_model::ExternalProviderApprovalRefusalReason,
+    operation: OperationId,
+    target: SessionRef,
+) -> ConversationOperationFailure {
+    let denial = refusal.permission_denial();
+    let message = match denial {
+        Some(denial) => format!("{}; {denial}", refusal.message()),
+        None => refusal.message().to_owned(),
+    };
+    let mut rejected = failure(
+        ConversationOperationFailureKind::PermissionRejected,
+        ConversationOperationFailureStage::Settlement,
+        ProviderOperationEffect::Applied,
+        within_failure_message_limit(&message),
+        operation,
+        Some(target),
+    );
+    rejected.permission_denial = denial.cloned();
+    rejected
+}
+
+/// The longest prefix of `message` a failure message holds, on a character
+/// boundary.
+fn within_failure_message_limit(message: &str) -> &str {
+    const MAX_FAILURE_MESSAGE_BYTES: usize = 4096;
+    let end = message.floor_char_boundary(MAX_FAILURE_MESSAGE_BYTES);
+    message.get(..end).unwrap_or(message)
 }
 
 fn reported_prompt_failure(reply: &SessionOwnerReply) -> Option<OperationFailureCause> {

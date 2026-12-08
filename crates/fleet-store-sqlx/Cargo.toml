@@ -10,6 +10,10 @@ description = "Stock SQLx execution of FleetRuntime statement batches"
 [lints]
 workspace = true
 
+[features]
+# A hold inside the open batch transaction, after every statement applied and before COMMIT.
+test-support = []
+
 [dependencies]
 central-storage.workspace = true
 fleet-runtime-ports.workspace = true

@@ -1,4 +1,4 @@
-use central_storage::{ReadOutcome, Statement, StoreFailure};
+use central_storage::{ReadOutcome, SqlValue, Statement, StoreFailure};
 use fleet_approvals::{
     ApprovalActor, ApprovalEnrollment, ApprovalEnrollmentScope, ApprovalEnrollmentStanding,
     ApprovalRouting, ApprovalSession, ApprovalSessionFacts, ApprovalStoreTransaction,
@@ -25,10 +25,41 @@ pub(super) struct WorkerApprovalTransaction {
     pub organization_id: OrganizationId,
     pub transaction: DoTransaction,
     pub fail_after_write: Option<usize>,
+    pub read_fault: Option<super::fixture_commands::WitnessReadFault>,
     pub evidence: Arc<Mutex<FixtureEvidence>>,
 }
 
 impl WorkerApprovalTransaction {
+    /// Applies the armed read fault to the first read of its query, once.
+    fn fault_read(&mut self, sql: &str, outcome: &mut ReadOutcome) -> Result<(), StoreFailure> {
+        if self
+            .read_fault
+            .as_ref()
+            .is_none_or(|fault| fault.query.sql() != sql)
+        {
+            return Ok(());
+        }
+        let Some(fault) = self.read_fault.take() else {
+            return Ok(());
+        };
+        let column = outcome
+            .columns
+            .iter()
+            .position(|name| *name == fault.column)
+            .ok_or_else(|| corrupt("fixture read fault column"))?;
+        let [row] = outcome.rows.as_mut_slice() else {
+            return Err(corrupt("fixture read fault requires one row"));
+        };
+        let cell = row
+            .get_mut(column)
+            .ok_or_else(|| corrupt("fixture read fault cell"))?;
+        if *cell == SqlValue::Null {
+            return Err(corrupt("fixture read fault must change the stored cell"));
+        }
+        *cell = SqlValue::Null;
+        Ok(())
+    }
+
     pub(super) async fn seed_session_workspace(
         &self,
         session: &super::fixture_commands::WitnessSession,
@@ -93,11 +124,14 @@ impl ApprovalStoreTransaction for WorkerApprovalTransaction {
         &mut self,
         statement: Statement,
     ) -> Result<ReadOutcome, StoreFailure> {
+        let sql = statement.sql;
         let rows = statement_store::bound(&OwnedStatement::from(statement))
             .fetch_all(&self.transaction)
             .await
             .map_err(sql_failure)?;
-        statement_store::read_outcome(&rows)
+        let mut outcome = statement_store::read_outcome(&rows)?;
+        self.fault_read(sql, &mut outcome)?;
+        Ok(outcome)
     }
 
     async fn execute_approval_statement(

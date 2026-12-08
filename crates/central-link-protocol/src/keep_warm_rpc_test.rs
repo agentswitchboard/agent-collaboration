@@ -3,6 +3,9 @@
 use super::*;
 use fleet_rpc::CorrelatedRpc;
 
+#[path = "keep_warm_rpc_amendment_test.rs"]
+mod amendment;
+
 fn sample_org() -> OrganizationId {
     OrganizationId::try_from("019f0000-0000-7000-8000-000000000001".to_owned()).expect("org")
 }
@@ -37,6 +40,16 @@ fn sample_time() -> Timestamp {
     "2026-12-03T12:00:00Z".parse().expect("timestamp")
 }
 
+fn check(request: &KeepWarmCallRequest, answer: KeepWarmAnswer) -> bool {
+    KeepWarmCommandRpc::check_reply(
+        KeepWarmCommandRpc::reply_context(request),
+        KeepWarmCommandReply {
+            result: KeepWarmResult::Answered { answer },
+        },
+    )
+    .is_ok()
+}
+
 #[test]
 fn debug_redacts_session_secret() {
     let request = KeepWarmCallRequest::Session {
@@ -65,146 +78,109 @@ fn set_reply_requires_exact_scope_harness_policy_and_uuidv7_id() {
         operation: KeepWarmOperation::Set {
             scope: scope.clone(),
             harness: HarnessKind::Claude,
+            model: None,
             policy,
         },
     };
-    let ok_reply = KeepWarmCommandReply {
-        result: KeepWarmResult::Answered {
-            answer: KeepWarmAnswer::Set {
-                override_row: KeepWarmOverrideView {
-                    override_id: sample_override_id("0101"),
-                    scope: scope.clone(),
-                    harness: HarnessKind::Claude,
-                    policy,
-                    created_at: sample_time(),
-                    updated_at: sample_time(),
-                },
-            },
-        },
+    let row = |policy| KeepWarmOverrideView {
+        override_id: sample_override_id("0101"),
+        scope: scope.clone(),
+        harness: HarnessKind::Claude,
+        model: None,
+        policy,
+        created_at: sample_time(),
+        updated_at: sample_time(),
     };
-    assert!(
-        KeepWarmCommandRpc::check_reply(KeepWarmCommandRpc::reply_context(&request), ok_reply)
-            .is_ok()
-    );
-
+    assert!(check(
+        &request,
+        KeepWarmAnswer::Set {
+            override_row: row(policy)
+        }
+    ));
     // Different policy in reply must be rejected!
-    let wrong_policy = KeepWarmCommandReply {
-        result: KeepWarmResult::Answered {
-            answer: KeepWarmAnswer::Set {
-                override_row: KeepWarmOverrideView {
-                    override_id: sample_override_id("0101"),
-                    scope,
-                    harness: HarnessKind::Claude,
-                    policy: KeepWarmPolicyWire::Disabled {},
-                    created_at: sample_time(),
-                    updated_at: sample_time(),
-                },
-            },
-        },
-    };
-    assert_eq!(
-        KeepWarmCommandRpc::check_reply(KeepWarmCommandRpc::reply_context(&request), wrong_policy),
-        Err(KeepWarmReplyMismatch)
-    );
+    assert!(!check(
+        &request,
+        KeepWarmAnswer::Set {
+            override_row: row(KeepWarmPolicyWire::Disabled {})
+        }
+    ));
 }
 
-#[test]
-fn list_reply_rejects_duplicate_or_unsorted_rows_and_bad_cursors() {
-    let row_a = KeepWarmOverrideView {
-        override_id: sample_override_id("0201"),
-        scope: KeepWarmScopeWire::Machine {
-            id: sample_machine(),
-        },
-        harness: HarnessKind::Cursor,
+fn listed_row(
+    suffix: &str,
+    scope: KeepWarmScopeWire,
+    harness: HarnessKind,
+) -> KeepWarmOverrideView {
+    KeepWarmOverrideView {
+        override_id: sample_override_id(suffix),
+        scope,
+        harness,
+        model: None,
         policy: KeepWarmPolicyWire::Enabled {
             every_minutes: 20,
             for_hours: 2,
         },
         created_at: sample_time(),
         updated_at: sample_time(),
-    };
-    let row_b = KeepWarmOverrideView {
-        override_id: sample_override_id("0202"),
-        scope: KeepWarmScopeWire::Org { id: sample_org() },
-        harness: HarnessKind::Claude,
-        policy: KeepWarmPolicyWire::Enabled {
-            every_minutes: 45,
-            for_hours: 6,
+    }
+}
+
+#[test]
+fn list_reply_rejects_duplicate_or_unsorted_rows_and_bad_cursors() {
+    let row_a = listed_row(
+        "0201",
+        KeepWarmScopeWire::Machine {
+            id: sample_machine(),
         },
-        created_at: sample_time(),
-        updated_at: sample_time(),
-    };
-    let req = KeepWarmCallRequest::Session {
+        HarnessKind::Cursor,
+    );
+    let row_b = listed_row(
+        "0202",
+        KeepWarmScopeWire::Org { id: sample_org() },
+        HarnessKind::Claude,
+    );
+    let list = |after| KeepWarmCallRequest::Session {
         session_id: sample_session(),
         secret: sample_secret(),
         operation: KeepWarmOperation::List {
-            after: None,
+            after,
             limit: Some(2),
         },
     };
+    let req = list(None);
 
     // Valid strictly ascending page with matching cursor passes.
-    let valid = KeepWarmCommandReply {
-        result: KeepWarmResult::Answered {
-            answer: KeepWarmAnswer::Listed {
-                overrides: vec![row_a.clone(), row_b.clone()],
-                next: Some(row_b.key()),
-            },
-        },
-    };
-    assert!(
-        KeepWarmCommandRpc::check_reply(KeepWarmCommandRpc::reply_context(&req), valid).is_ok()
-    );
-
+    assert!(check(
+        &req,
+        KeepWarmAnswer::Listed {
+            overrides: vec![row_a.clone(), row_b.clone()],
+            next: Some(row_b.key()),
+        }
+    ));
     // Duplicate row rejected.
-    let duplicate = KeepWarmCommandReply {
-        result: KeepWarmResult::Answered {
-            answer: KeepWarmAnswer::Listed {
-                overrides: vec![row_a.clone(), row_a.clone()],
-                next: None,
-            },
-        },
-    };
-    assert_eq!(
-        KeepWarmCommandRpc::check_reply(KeepWarmCommandRpc::reply_context(&req), duplicate),
-        Err(KeepWarmReplyMismatch)
-    );
-
+    assert!(!check(
+        &req,
+        KeepWarmAnswer::Listed {
+            overrides: vec![row_a.clone(), row_a.clone()],
+            next: None,
+        }
+    ));
     // Non-advancing cursor (row <= after) rejected.
-    let after_req = KeepWarmCallRequest::Session {
-        session_id: sample_session(),
-        secret: sample_secret(),
-        operation: KeepWarmOperation::List {
-            after: Some(row_b.key()),
-            limit: Some(2),
-        },
-    };
-    let stale_row = KeepWarmCommandReply {
-        result: KeepWarmResult::Answered {
-            answer: KeepWarmAnswer::Listed {
-                overrides: vec![row_b.clone()],
-                next: None,
-            },
-        },
-    };
-    assert_eq!(
-        KeepWarmCommandRpc::check_reply(KeepWarmCommandRpc::reply_context(&after_req), stale_row),
-        Err(KeepWarmReplyMismatch)
-    );
-
+    assert!(!check(
+        &list(Some(row_b.key())),
+        KeepWarmAnswer::Listed {
+            overrides: vec![row_b.clone()],
+            next: None,
+        }
+    ));
     // Cursor mismatch rejected.
-    let bad_cursor = KeepWarmCommandReply {
-        result: KeepWarmResult::Answered {
-            answer: KeepWarmAnswer::Listed {
-                overrides: vec![row_a.clone(), row_b],
-                next: Some(row_a.key()),
-            },
-        },
-    };
-    assert_eq!(
-        KeepWarmCommandRpc::check_reply(KeepWarmCommandRpc::reply_context(&req), bad_cursor),
-        Err(KeepWarmReplyMismatch)
-    );
+    assert!(!check(
+        &req,
+        KeepWarmAnswer::Listed {
+            overrides: vec![row_a.clone(), row_b],
+            next: Some(row_a.key()),
+        }
+    ));
 }
 
 fn sample_workspace() -> WorkspaceId {
@@ -236,6 +212,18 @@ fn sample_subject() -> KeepWarmSubjectView {
         machine_id: sample_machine(),
         session_id: sample_session(),
         harness: HarnessKind::Claude,
+        model: None,
+    }
+}
+
+fn effective(source: KeepWarmSourceWire) -> KeepWarmAnswer {
+    KeepWarmAnswer::Effective {
+        effective: EffectiveKeepWarmView {
+            subject: sample_subject(),
+            policy: KeepWarmPolicyWire::Disabled {},
+            source,
+            session_toggle_enabled: true,
+        },
     }
 }
 
@@ -243,6 +231,7 @@ fn sample_subject() -> KeepWarmSubjectView {
 fn effective_reply_rejects_unrelated_scopes_and_non_rfc4122_override_ids() {
     let req = KeepWarmCallRequest::ResolveForRegisteredSession {
         session_id: sample_session(),
+        model: None,
     };
     let bad_sources = [
         KeepWarmScopeWire::Session {
@@ -259,82 +248,48 @@ fn effective_reply_rejects_unrelated_scopes_and_non_rfc4122_override_ids() {
         },
     ];
     for scope in bad_sources {
-        let wrong = KeepWarmCommandReply {
-            result: KeepWarmResult::Answered {
-                answer: KeepWarmAnswer::Effective {
-                    effective: EffectiveKeepWarmView {
-                        subject: sample_subject(),
-                        policy: KeepWarmPolicyWire::Disabled {},
-                        source: KeepWarmSourceWire::Override {
-                            scope,
-                            override_id: sample_override_id("0301"),
-                        },
-                    },
-                },
-            },
-        };
-        assert_eq!(
-            KeepWarmCommandRpc::check_reply(KeepWarmCommandRpc::reply_context(&req), wrong),
-            Err(KeepWarmReplyMismatch)
-        );
+        assert!(!check(
+            &req,
+            effective(KeepWarmSourceWire::Override {
+                scope,
+                override_id: sample_override_id("0301"),
+                model: None,
+            })
+        ));
     }
 
     // Wrong subject session_id rejected even for CompiledDefault.
     let mut wrong_subject = sample_subject();
     wrong_subject.session_id = sample_other_session();
-    let wrong_subject_reply = KeepWarmCommandReply {
-        result: KeepWarmResult::Answered {
-            answer: KeepWarmAnswer::Effective {
-                effective: EffectiveKeepWarmView {
-                    subject: wrong_subject,
-                    policy: KeepWarmPolicyWire::Disabled {},
-                    source: KeepWarmSourceWire::CompiledDefault {},
-                },
+    assert!(!check(
+        &req,
+        KeepWarmAnswer::Effective {
+            effective: EffectiveKeepWarmView {
+                subject: wrong_subject,
+                policy: KeepWarmPolicyWire::Disabled {},
+                source: KeepWarmSourceWire::CompiledDefault {},
+                session_toggle_enabled: true,
             },
-        },
-    };
-    assert_eq!(
-        KeepWarmCommandRpc::check_reply(
-            KeepWarmCommandRpc::reply_context(&req),
-            wrong_subject_reply
-        ),
-        Err(KeepWarmReplyMismatch)
-    );
+        }
+    ));
 
     // Non-RFC4122 variant UUIDv7 (variant nibble `c` instead of `8..b`) rejected.
-    let bad_variant = KeepWarmCommandReply {
-        result: KeepWarmResult::Answered {
-            answer: KeepWarmAnswer::Effective {
-                effective: EffectiveKeepWarmView {
-                    subject: sample_subject(),
-                    policy: KeepWarmPolicyWire::Disabled {},
-                    source: KeepWarmSourceWire::Override {
-                        scope: KeepWarmScopeWire::Org { id: sample_org() },
-                        override_id: "019f0000-0000-7000-c000-000000000301".to_owned(),
-                    },
-                },
-            },
-        },
-    };
-    assert_eq!(
-        KeepWarmCommandRpc::check_reply(KeepWarmCommandRpc::reply_context(&req), bad_variant),
-        Err(KeepWarmReplyMismatch)
-    );
+    assert!(!check(
+        &req,
+        effective(KeepWarmSourceWire::Override {
+            scope: KeepWarmScopeWire::Org { id: sample_org() },
+            override_id: "019f0000-0000-7000-c000-000000000301".to_owned(),
+            model: None,
+        })
+    ));
 
     // Matching Org override with valid RFC4122 UUIDv7 accepted.
-    let ok = KeepWarmCommandReply {
-        result: KeepWarmResult::Answered {
-            answer: KeepWarmAnswer::Effective {
-                effective: EffectiveKeepWarmView {
-                    subject: sample_subject(),
-                    policy: KeepWarmPolicyWire::Disabled {},
-                    source: KeepWarmSourceWire::Override {
-                        scope: KeepWarmScopeWire::Org { id: sample_org() },
-                        override_id: sample_override_id("0301"),
-                    },
-                },
-            },
-        },
-    };
-    assert!(KeepWarmCommandRpc::check_reply(KeepWarmCommandRpc::reply_context(&req), ok).is_ok());
+    assert!(check(
+        &req,
+        effective(KeepWarmSourceWire::Override {
+            scope: KeepWarmScopeWire::Org { id: sample_org() },
+            override_id: sample_override_id("0301"),
+            model: None,
+        })
+    ));
 }

@@ -1,14 +1,13 @@
 //! A destination sees only the offer and ending for the request's own kind.
 use crate::approval_wire_codec::{approval_wire_record, approval_wire_union};
 use serde::{Deserialize, Serialize};
-use workspace_ids::{ApprovalRequestId, PersonId};
+use workspace_ids::ApprovalRequestId;
 
 use crate::{
-    AdmittedDestination, Answer, ApprovalOffer, ApprovalWindow, CallCancellation, CallOffer,
-    CentralTime, DecidedBy, DeliverEndingRequest, Delivery, DestinationProjection, HolderEnding,
-    InvalidApprovalEnding, OfferView, OfferedOptionId, ParkedCallEnding, PrivateEnding,
-    ProviderCancellation, QuestionAnswer, QuestionOffer, Raise, SessionCallDecision, WaitingStatus,
-    check_answer,
+    AdmittedDestination, Answer, ApprovalOffer, ApprovalWindow, CentralTime, DecidedBy,
+    DeliverEndingRequest, Delivery, DestinationProjection, HolderEnding, InvalidApprovalEnding,
+    OfferView, OfferedOptionId, PrivateEnding, ProviderCancellation, QuestionAnswer, QuestionOffer,
+    Raise, WaitingStatus, check_answer,
 };
 
 approval_wire_union! {
@@ -60,60 +59,6 @@ impl<AcceptedAnswer, Cancellation> DestinationEnding<AcceptedAnswer, Cancellatio
 }
 
 approval_wire_union! {
-#[derive(Clone, Debug, Eq, PartialEq, schemars::JsonSchema)]
-#[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
-pub enum ParkedCallEndingView {
-    Decided {
-        #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), specta(type = String))]
-        person_id: PersonId,
-    },
-    Giver {
-        decision: SessionCallDecision,
-        #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), specta(type = String))]
-        person_id: PersonId,
-    },
-    Cancelled { reason: CallCancellation },
-    TimedOut {},
-}
-}
-
-impl ParkedCallEndingView {
-    pub(crate) fn for_reader(ending: ParkedCallEnding, actor: &DecidedBy) -> Self {
-        match ending {
-            ParkedCallEnding::Decided {
-                decision,
-                person_id,
-            } if actor
-                == &(DecidedBy::Person {
-                    person_id: person_id.clone(),
-                }) =>
-            {
-                Self::Giver {
-                    decision,
-                    person_id,
-                }
-            }
-            ParkedCallEnding::Decided { person_id, .. } => Self::Decided { person_id },
-            ParkedCallEnding::Cancelled { reason } => Self::Cancelled { reason },
-            ParkedCallEnding::TimedOut {} => Self::TimedOut {},
-        }
-    }
-}
-
-approval_wire_union! {
-#[derive(Clone, Debug, Eq, PartialEq, schemars::JsonSchema)]
-#[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
-pub enum ParkedCallStateView {
-    Waiting {},
-    Ended {
-        ending: ParkedCallEndingView,
-        ended_at: CentralTime,
-        delivery: Delivery,
-    },
-}
-}
-
-approval_wire_union! {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(
     all(feature = "wire-export", not(target_arch = "wasm32")),
@@ -126,7 +71,6 @@ pub enum EndingViewWire {
     ProviderQuestion {
         ending: DestinationEnding<QuestionAnswer, ProviderCancellation>,
     },
-    UnprovenCall { ending: ParkedCallEndingView },
 }
 }
 
@@ -150,7 +94,6 @@ impl TryFrom<EndingView> for ProviderEndingView {
         match view.0 {
             EndingViewWire::ProviderApproval { ending } => Ok(Self::ProviderApproval { ending }),
             EndingViewWire::ProviderQuestion { ending } => Ok(Self::ProviderQuestion { ending }),
-            EndingViewWire::UnprovenCall { .. } => Err(InvalidApprovalEnding::BindingMismatch),
         }
     }
 }
@@ -178,9 +121,6 @@ impl EndingView {
             },
             PrivateEnding::ProviderQuestion { ending } => EndingViewWire::ProviderQuestion {
                 ending: DestinationEnding::project(ending, actor),
-            },
-            PrivateEnding::UnprovenCall { ending } => EndingViewWire::UnprovenCall {
-                ending: ParkedCallEndingView::for_reader(ending, actor),
             },
         };
         Ok(DestinationProjection {
@@ -262,12 +202,6 @@ pub(crate) enum RequestViewFields {
         state: RequestStateView<QuestionAnswer, ProviderCancellation>,
         window: ApprovalWindow,
     },
-    UnprovenCall {
-        request_id: ApprovalRequestId,
-        offer: CallOffer,
-        state: ParkedCallStateView,
-        window: ApprovalWindow,
-    },
 }
 }
 
@@ -305,15 +239,6 @@ impl RequestView {
                 offer: offer.clone(),
                 state: RequestStateView::Waiting { status },
                 window,
-            },
-            Raise::UnprovenCall { offer, .. } => match status {
-                WaitingStatus::Pending => RequestViewFields::UnprovenCall {
-                    request_id,
-                    offer: offer.clone(),
-                    state: ParkedCallStateView::Waiting {},
-                    window,
-                },
-                WaitingStatus::PassedOn => return Err(InvalidApprovalEnding::BindingMismatch),
             },
         };
         Ok(DestinationProjection {
@@ -359,30 +284,8 @@ impl RequestView {
                 },
                 window,
             },
-            (Raise::UnprovenCall { offer, .. }, EndingViewWire::UnprovenCall { ending }) => {
-                RequestViewFields::UnprovenCall {
-                    request_id,
-                    offer: offer.clone(),
-                    state: ParkedCallStateView::Ended {
-                        ending,
-                        ended_at,
-                        delivery,
-                    },
-                    window,
-                }
-            }
-            (
-                Raise::ProviderApproval { .. },
-                EndingViewWire::ProviderQuestion { .. } | EndingViewWire::UnprovenCall { .. },
-            )
-            | (
-                Raise::ProviderQuestion { .. },
-                EndingViewWire::ProviderApproval { .. } | EndingViewWire::UnprovenCall { .. },
-            )
-            | (
-                Raise::UnprovenCall { .. },
-                EndingViewWire::ProviderApproval { .. } | EndingViewWire::ProviderQuestion { .. },
-            ) => {
+            (Raise::ProviderApproval { .. }, EndingViewWire::ProviderQuestion { .. })
+            | (Raise::ProviderQuestion { .. }, EndingViewWire::ProviderApproval { .. }) => {
                 return Err(InvalidApprovalEnding::BindingMismatch);
             }
         };
@@ -396,8 +299,7 @@ impl RequestView {
     pub const fn request_id(&self) -> &ApprovalRequestId {
         match &self.0 {
             RequestViewFields::ProviderApproval { request_id, .. }
-            | RequestViewFields::ProviderQuestion { request_id, .. }
-            | RequestViewFields::UnprovenCall { request_id, .. } => request_id,
+            | RequestViewFields::ProviderQuestion { request_id, .. } => request_id,
         }
     }
 
@@ -405,8 +307,7 @@ impl RequestView {
     pub const fn window(&self) -> ApprovalWindow {
         match &self.0 {
             RequestViewFields::ProviderApproval { window, .. }
-            | RequestViewFields::ProviderQuestion { window, .. }
-            | RequestViewFields::UnprovenCall { window, .. } => *window,
+            | RequestViewFields::ProviderQuestion { window, .. } => *window,
         }
     }
 
@@ -422,15 +323,6 @@ impl RequestView {
     #[must_use]
     pub const fn provider_question_offer(&self) -> Option<&QuestionOffer> {
         if let RequestViewFields::ProviderQuestion { offer, .. } = &self.0 {
-            Some(offer)
-        } else {
-            None
-        }
-    }
-
-    #[must_use]
-    pub const fn unproven_call_offer(&self) -> Option<&CallOffer> {
-        if let RequestViewFields::UnprovenCall { offer, .. } = &self.0 {
             Some(offer)
         } else {
             None
@@ -471,24 +363,6 @@ impl TryFrom<RequestViewFields> for RequestView {
                     answer: answer.clone(),
                 },
             )?,
-            RequestViewFields::UnprovenCall {
-                state: ParkedCallStateView::Waiting {},
-                ..
-            } => {}
-            RequestViewFields::UnprovenCall {
-                state:
-                    ParkedCallStateView::Ended {
-                        ending, ended_at, ..
-                    },
-                window,
-                ..
-            } => {
-                check_ending_time(
-                    *window,
-                    *ended_at,
-                    matches!(ending, ParkedCallEndingView::TimedOut {}),
-                )?;
-            }
         }
         Ok(Self(view))
     }

@@ -85,6 +85,7 @@ async fn a_refused_create_activation_keeps_the_applied_session_for_public_restor
         work_roots: Vec::new(),
 
         target_machine_id: None,
+        full_access_approval_id: None,
     })
     .await
     .expect("the public create was admitted");

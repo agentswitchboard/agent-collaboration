@@ -22,7 +22,9 @@ use collaboration_protocol::{
     ConversationOperationWaitRequest, EndpointRef, OperationId, ProviderKind,
     ProviderRequestedPolicy, RouterAccess, SessionRef,
 };
+use collaboration_runtime::provider_cache_warm::{WarmModelFence, confirmed_session_model};
 use fleet_identity_protocol::{RegisterFleetSession, RegisterFleetSessionReply};
+use provider_session_machines::session_setting_machine::SettingValueId;
 use router_clock::{ManualClock, RuntimeClock};
 use serde_json::{Value, json};
 use session_event_model::{InputId, PromptContent, ProviderSubmission, ProviderTurnInput};
@@ -178,6 +180,7 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
     // 1b. Unknown caller on the owner-only Unix socket is also refused before Central.
     let unknown = client
         .keep_warm_set(KeepWarmSetArguments {
+            model: None,
             caller_session_id: "unknown-caller".parse().unwrap(),
             scope: KeepWarmScopeInput::Session {
                 id: central_id.clone(),
@@ -202,6 +205,7 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
         .keep_warm_effective(KeepWarmEffectiveArguments {
             caller_session_id: CURSOR_SESSION.parse().unwrap(),
             session_id: central_id.clone(),
+            model: None,
         })
         .await
         .unwrap();
@@ -212,6 +216,7 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
                 subject: _,
                 policy: KeepWarmPolicyWire::Disabled {},
                 source: KeepWarmSourceWire::CompiledDefault {},
+                session_toggle_enabled: true,
             },
         })
     ));
@@ -252,7 +257,7 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
         };
         let task = tokio::spawn(async move {
             sup_clone
-                .submit_warm_owner_prompt(req, run, fence_for_submit)
+                .submit_warm_owner_prompt(req, run, fence_for_submit, WarmModelFence::AnyModel)
                 .await
         });
         entered.await.unwrap();
@@ -279,9 +284,15 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
         }
     }
 
+    // 2c. A warm prompt Central authorized for another model is refused at the owner's own
+    //     admission: the owner confirms the fixture's model, read straight from its snapshot,
+    //     before any observer or ledger has to have seen it.
+    refuses_a_warm_prompt_authorized_for_another_model(supervisor, &session, &warm_wire).await;
+
     // 3. Enable Cursor keep-warm at 4m/2h through production owner-only control socket -> Central.
     let set = client
         .keep_warm_set(KeepWarmSetArguments {
+            model: None,
             caller_session_id: CURSOR_SESSION.parse().unwrap(),
             scope: KeepWarmScopeInput::Session { id: central_id },
             harness: HarnessKind::Cursor,
@@ -378,6 +389,85 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
 
     runtime.shutdown().await.unwrap();
     central.close().await.unwrap();
+}
+
+async fn refuses_a_warm_prompt_authorized_for_another_model(
+    supervisor: &Arc<crate::ExternalProviderSupervisor>,
+    session: &ProviderSessionRecord,
+    warm_wire: &Path,
+) {
+    // Arrange: the live owner confirms the fixture's starting model.
+    let owner = supervisor
+        .session_owner_for(&session.target)
+        .expect("loaded cursor owner");
+    let snapshot = owner.snapshots().borrow().clone();
+    let provider_session_machines::session_lifecycle_machine::SessionLifecycle::Live { generation } =
+        snapshot.lifecycle
+    else {
+        panic!("expected live cursor session");
+    };
+    assert_eq!(
+        confirmed_session_model(&snapshot.settings),
+        Some(SettingValueId("fixture-a".to_owned())),
+        "the owner confirms the fixture's starting model"
+    );
+    let request = ProviderPromptContentsRequest {
+        operation_id: OperationId::generate(),
+        input_id: InputId::generate(),
+        target: session.target.clone(),
+        requested_by: session.created_by.clone(),
+        approver: session.approver.clone(),
+        input: ProviderTurnInput::Prompt(ProviderSubmission::plain(vec![
+            PromptContent::text(WARM_PROMPT_TEXT.to_owned()).unwrap(),
+        ])),
+        busy: PromptBusyPolicy::RefuseBusy,
+    };
+
+    // Act: a prompt Central authorized for the other model.
+    let acceptance = supervisor
+        .submit_warm_owner_prompt(
+            request,
+            crate::provider_cache_warm::WarmRun {
+                owner: snapshot.owner,
+                generation,
+            },
+            tokio_util::sync::CancellationToken::new(),
+            WarmModelFence::Authorized(Some(SettingValueId("fixture-b".to_owned()))),
+        )
+        .await;
+
+    // Assert: unsent, and nothing reached the Cursor ACP process.
+    assert!(
+        matches!(
+            acceptance,
+            Ok(crate::session_owner_calls::InputAcceptance::Unsent { .. })
+        ),
+        "a warm prompt for a model the owner no longer confirms is unsent: {acceptance:?}"
+    );
+    assert_eq!(warm_prompts_on_wire(warm_wire).await, 0);
+}
+
+/// The warm prompts the Cursor ACP fixture has recorded so far.
+async fn warm_prompts_on_wire(warm_wire: &Path) -> usize {
+    let Ok(bytes) = tokio::fs::read(warm_wire).await else {
+        return 0;
+    };
+    let Ok(frames) = serde_json::from_slice::<Vec<Value>>(&bytes) else {
+        return 0;
+    };
+    frames
+        .iter()
+        .filter(|frame| {
+            frame
+                .pointer("/params/prompt")
+                .and_then(Value::as_array)
+                .is_some_and(|parts| {
+                    parts.iter().any(|part| {
+                        part.get("text").and_then(Value::as_str) == Some(WARM_PROMPT_TEXT)
+                    })
+                })
+        })
+        .count()
 }
 
 async fn enroll_mac(

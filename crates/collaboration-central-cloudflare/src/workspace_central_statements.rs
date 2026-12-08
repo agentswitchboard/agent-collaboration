@@ -19,6 +19,8 @@ pub(super) struct CentralStatements {
     pub(super) witness_env: SendWrapper<Env>,
     #[cfg(feature = "test-support")]
     pub(super) witnesses: workspace_link_witness::PendingWitnesses,
+    #[cfg(feature = "test-support")]
+    pub(super) crash_cut: statement_store::crash_cut::StoreCrashCutSlot,
     pub(super) connection: Arc<SendWrapper<DoConnection>>,
     pub(super) state: Arc<SendWrapper<State>>,
     pub(super) clock: WorkspaceClock,
@@ -51,12 +53,19 @@ impl CentralStore for CentralStatements {
                 decide_alarm,
                 &batch,
             );
-            let result = statement_store::run_batch(
+            let policy =
+                AlarmPolicy::Engine(self.state.storage(), self.clock.clone(), decide_alarm);
+            #[cfg(feature = "test-support")]
+            let result = statement_store::crash_cut::run_batch_at_armed_cut(
                 &self.connection,
                 batch.into(),
-                AlarmPolicy::Engine(self.state.storage(), self.clock.clone(), decide_alarm),
+                policy,
+                &self.crash_cut,
+                &self.witness_env,
             )
             .await;
+            #[cfg(not(feature = "test-support"))]
+            let result = statement_store::run_batch(&self.connection, batch.into(), policy).await;
             #[cfg(feature = "test-support")]
             if let (Some(capture), Ok(BatchOutcome::Applied { publication, .. })) =
                 (captured_alarm, &result)

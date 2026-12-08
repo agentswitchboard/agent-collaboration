@@ -45,6 +45,9 @@ pub fn command_help() -> String {
         collaboration_client::switchboard_coordination_ports::keep_warm_tools::KEEP_WARM_CLI_HELP,
     );
     help.push_str(
+        collaboration_client::switchboard_coordination_ports::approval_tools::APPROVAL_CLI_HELP,
+    );
+    help.push_str(
         collaboration_client::switchboard_workspace_ports::workspace_tools::WORKSPACE_CLI_HELP,
     );
     help
@@ -120,3 +123,5 @@ mod schedule_commands;
 pub use schedule_commands::{is_schedule_command, run_schedule_command};
 mod keep_warm_commands;
 pub use keep_warm_commands::{is_keep_warm_command, run_keep_warm_command};
+mod approval_commands;
+pub use approval_commands::{is_approval_command, run_approval_command};

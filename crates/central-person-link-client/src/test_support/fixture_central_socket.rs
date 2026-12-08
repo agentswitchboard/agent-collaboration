@@ -157,6 +157,8 @@ async fn relay(
                     assert_eq!(request.target.as_str(), signin.person.organization);
                 } else if let CentralCall::WorkspaceBot(request) = &*request {
                     assert_eq!(request.target.as_str(), signin.person.organization);
+                } else if let CentralCall::WorkspaceMembership(request) = &*request {
+                    assert_eq!(request.target.as_str(), signin.person.organization);
                 } else if let CentralCall::RecordOwnerDecision(request) = &*request {
                     assert_eq!(request.target.as_str(), signin.person.organization);
                 } else if let CentralCall::CreateSession(request) = &*request {

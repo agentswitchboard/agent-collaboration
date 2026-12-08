@@ -516,6 +516,11 @@ jobs:
           if has_package "fleet-contracts"; then
             cargo check --locked --offline -p fleet-contracts --features wire-export
           fi
+          for wire_export_crate in workspace-model fleet-engine fleet-signin; do
+            if has_package "$wire_export_crate"; then
+              cargo check --locked --offline -p "$wire_export_crate" --features wire-export
+            fi
+          done
           if has_package "collaboration-central-core"; then
             for wire_test in \
               signin_wire_export_test::central_signin_types_match_generated_serde_wire \
@@ -534,6 +539,11 @@ jobs:
           if has_package "central-link-protocol"; then
             cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=mac_call_capabilities::typescript_tests::mac_capabilities_typescript_matches_the_serde_wire)"
             cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=link_delivery::message_settlement_typescript_test::message_settlement_typescript_matches_the_serde_wire)"
+            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::workspace_governance_typescript_tests::workspace_governance_typescript_matches_the_serde_wire)"
+            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=request_status::typescript_tests::unavailable_status_typescript_matches_the_serde_wire)"
+          fi
+          if has_package "fleet-identity-protocol"; then
+            cargo nextest run --locked --offline -p fleet-identity-protocol --features wire-export --test integration --no-tests fail -E "test(=session_typescript::session_lifecycle_types_match_generated_typescript)"
           fi
           if has_package "fleet-actor-identity"; then
             cargo test --locked -p fleet-actor-identity --doc

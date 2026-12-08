@@ -16,4 +16,4 @@ pub use approval_scope::{
     ApprovalScope, ApprovalTurnId, InvalidApprovalTurnId, LocalSessionBindingId,
     SessionBindingCustodyPort, SessionOwnerApprovalValues, WaitingRequestId,
 };
-pub use provider_ask_payload::{InvalidProviderAskEnding, ProviderAskEnding, ProviderAskOffer};
+pub use provider_ask_payload::{ProviderAskEnding, ProviderAskOffer};

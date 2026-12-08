@@ -22,6 +22,10 @@ macro_rules! bounded_text {
             schemars::JsonSchema,
         )]
         #[serde(try_from = "String", into = "String")]
+        #[cfg_attr(
+            all(feature = "wire-export", not(target_arch = "wasm32")),
+            derive(specta::Type)
+        )]
         pub struct $name(String);
         impl TryFrom<String> for $name {
             type Error = ValueValidationError;

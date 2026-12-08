@@ -140,6 +140,29 @@ approval and organization admin paths at the private Sign-in entry. `machine_lin
 checks that a socket decision reaches the registered machine holder and settles
 once.
 
+`machine_link::approval_writer_crash_cuts` (V12) kills the workerd process that owns the
+store with OS `SIGKILL` for the three governance-side writers: R45 Workspace Bot raise,
+R46 collaboration accept, and R47 recorded owner decision. Each case first arranges the
+state through the real link and runtime over a persistence directory, then closes that
+workerd. A fresh workerd is started on the directory with the sign-in plan's
+`approvalCrashCut`, which binds the `TEST_APPROVAL_CRASH_CUT` barrier and has the bridge
+report the workerd PID and how that process exits. The test arms the writer's owning
+Durable Object through `/test/approval-crash-cut`: Central for R45 and R46, and for R47
+the decision's Workspace, because R47's atomic boundary is the Workspace batch. That
+object's next non-empty statement batch then holds on the barrier, either inside the open
+storage transaction with every statement applied, or after the transaction has
+committed. The test kills that PID.
+
+An uncut control is run on a byte copy of the directory. It is imaged with
+`sqlite3 .dump` under `PRAGMA query_only = ON` while held at the same cut, answered `204`
+so that it continues, and imaged again at its final state. Every dump must have no
+`ERROR:` or `/**** ERROR:` line and `COMMIT;` as its last non-empty line. The first read after the kill is taken before
+any workerd reopens the directory. It is the first logical SQLite snapshot, not proof
+that the crash's file and WAL bytes stay untouched. It must equal the control's at-cut image for every owner, and
+before commit the writer's owner must equal its pre-image byte for byte. A retry must
+then reach the control's final image, and a replay must write nothing. Each R47 Person
+connection adds exactly one `login_used_client_link_jtis` row.
+
 `workspace_requests::organization_signin::entry_boundaries` (M3) sends requests to an
 organization's object through the test-only `/test-support/front-door/unmarked/` probe,
 which drops `x-central-entry`: the object refuses each link route with an empty 403 and

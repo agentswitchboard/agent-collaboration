@@ -84,6 +84,7 @@ async fn resolve_effective_as_session(
         secret,
         KeepWarmOperation::ResolveEffective {
             session_id: session_id.clone(),
+            model: None,
         },
     )
     .await?
@@ -91,7 +92,8 @@ async fn resolve_effective_as_session(
         KeepWarmAnswer::Effective { effective } => Ok(effective),
         other @ (KeepWarmAnswer::Set { .. }
         | KeepWarmAnswer::Cleared { .. }
-        | KeepWarmAnswer::Listed { .. }) => {
+        | KeepWarmAnswer::Listed { .. }
+        | KeepWarmAnswer::SessionToggle { .. }) => {
             Err(format!("expected Effective answer, got {other:?}").into())
         }
     }
@@ -107,6 +109,7 @@ async fn resolve_effective_as_runtime(
         organization,
         KeepWarmCallRequest::ResolveForRegisteredSession {
             session_id: session_id.clone(),
+            model: None,
         },
     )
     .await?
@@ -118,7 +121,8 @@ async fn resolve_effective_as_runtime(
             answer:
                 KeepWarmAnswer::Set { .. }
                 | KeepWarmAnswer::Cleared { .. }
-                | KeepWarmAnswer::Listed { .. },
+                | KeepWarmAnswer::Listed { .. }
+                | KeepWarmAnswer::SessionToggle { .. },
         }
         | KeepWarmResult::Refused { .. }) => {
             Err(format!("expected runtime Effective answer, got {other:?}").into())
@@ -158,7 +162,7 @@ pub async fn keep_warm_precedence_and_clear_reversion(
     );
 
     // Determine the registered session's harness from its compiled default
-    // (Codex/Cursor -> Disabled, Claude -> Enabled(55, 8)).
+    // (Codex/Cursor -> Disabled, Claude -> Enabled(55, 4)).
     let registered_harness = match session_default.policy {
         KeepWarmPolicyWire::Enabled { .. } => HarnessKind::Claude,
         KeepWarmPolicyWire::Disabled {} => HarnessKind::Codex,
@@ -204,6 +208,7 @@ pub async fn keep_warm_precedence_and_clear_reversion(
             KeepWarmOperation::Set {
                 scope: scope.clone(),
                 harness: registered_harness.clone(),
+                model: None,
                 policy,
             },
         )
@@ -224,6 +229,7 @@ pub async fn keep_warm_precedence_and_clear_reversion(
             KeepWarmSourceWire::Override {
                 scope,
                 override_id: override_row.override_id,
+                model: None,
             }
         );
     }
@@ -237,6 +243,7 @@ pub async fn keep_warm_precedence_and_clear_reversion(
         KeepWarmOperation::Clear {
             scope: session_scope.clone(),
             harness: registered_harness.clone(),
+            model: None,
         },
     )
     .await?
@@ -253,6 +260,7 @@ pub async fn keep_warm_precedence_and_clear_reversion(
         KeepWarmOperation::Clear {
             scope: session_scope,
             harness: registered_harness.clone(),
+            model: None,
         },
     )
     .await?
@@ -279,6 +287,7 @@ pub async fn keep_warm_precedence_and_clear_reversion(
             KeepWarmOperation::Clear {
                 scope,
                 harness: registered_harness.clone(),
+                model: None,
             },
         )
         .await?
@@ -352,6 +361,7 @@ pub async fn keep_warm_list_pagination_and_validation(
             KeepWarmOperation::Set {
                 scope,
                 harness,
+                model: None,
                 policy,
             },
         )
@@ -383,6 +393,7 @@ pub async fn keep_warm_list_pagination_and_validation(
         KeepWarmOverrideKeyWire {
             scope: last.scope.clone(),
             harness: last.harness.clone(),
+            model: None,
         }
     );
 
@@ -435,6 +446,7 @@ pub async fn keep_warm_list_pagination_and_validation(
                     id: target.organization_id.clone(),
                 },
                 harness: HarnessKind::Claude,
+                model: None,
                 policy: invalid_policy,
             },
         )
@@ -451,9 +463,8 @@ pub async fn keep_warm_list_pagination_and_validation(
         );
     }
 
-    // Enabling keep-warm for Antigravity is refused because the Host does not support
-    // prompt-cache warming on Antigravity sessions.
-    let antigravity_refused = send_session_op(
+    // Enabling keep-warm for Antigravity is accepted like any other harness.
+    let antigravity_enabled = send_session_op(
         &mut socket,
         &target.organization_id,
         &central_session_id,
@@ -463,6 +474,7 @@ pub async fn keep_warm_list_pagination_and_validation(
                 id: target.organization_id.clone(),
             },
             harness: HarnessKind::Antigravity,
+            model: None,
             policy: KeepWarmPolicyWire::Enabled {
                 every_minutes: 30,
                 for_hours: 4,
@@ -472,13 +484,12 @@ pub async fn keep_warm_list_pagination_and_validation(
     .await?;
     assert!(
         matches!(
-            antigravity_refused,
-            KeepWarmResult::Refused {
-                code: KeepWarmRefusalCode::InvalidCadence,
-                ..
+            antigravity_enabled,
+            KeepWarmResult::Answered {
+                answer: KeepWarmAnswer::Set { .. }
             }
         ),
-        "enabled keep-warm for Antigravity must be refused: {antigravity_refused:?}"
+        "enabled keep-warm for Antigravity must be accepted: {antigravity_enabled:?}"
     );
 
     // Unknown workspace or session scope is refused with ScopeNotFound.
@@ -492,6 +503,7 @@ pub async fn keep_warm_list_pagination_and_validation(
                 id: UNKNOWN_WORKSPACE.parse()?,
             },
             harness: HarnessKind::Claude,
+            model: None,
             policy: KeepWarmPolicyWire::Disabled {},
         },
     )
@@ -509,6 +521,7 @@ pub async fn keep_warm_list_pagination_and_validation(
         &target.organization_id,
         KeepWarmCallRequest::ResolveForRegisteredSession {
             session_id: UNKNOWN_SESSION.parse()?,
+            model: None,
         },
     )
     .await?;
@@ -548,6 +561,7 @@ pub async fn keep_warm_cross_organization_scope_is_refused(
                     id: target.organization_id.clone(),
                 },
                 harness: HarnessKind::Claude,
+                model: None,
                 policy: KeepWarmPolicyWire::Disabled {},
             },
         },
@@ -590,6 +604,7 @@ pub async fn keep_warm_cross_organization_scope_is_refused(
         KeepWarmOperation::Set {
             scope: KeepWarmScopeWire::Org { id: foreign_org },
             harness: HarnessKind::Claude,
+            model: None,
             policy: KeepWarmPolicyWire::Disabled {},
         },
     )

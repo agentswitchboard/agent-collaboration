@@ -4,7 +4,8 @@
 //!
 //! Holds the provider operation store weakly and uses a hook-free `KeepWarmRuntimePolicyClient`,
 //! so Host shutdown leaves zero retained references or cycles. Pins the registration check and
-//! Central RPC submission to the exact same `RegisteredWorkLink`.
+//! Central RPC submission to the exact same `RegisteredWorkLink`, and names on the wire the
+//! model the runtime asked about.
 use std::{sync::Weak, time::Duration};
 
 use collaboration_protocol::SessionRef;
@@ -12,7 +13,9 @@ use collaboration_runtime::provider_cache_warm::{
     ResolvedSessionWarmPolicy, WarmHarness, WarmPolicyLookup, WarmPolicyResolveFuture,
     WarmPolicyResolver, WarmSessionScope,
 };
-use provider_session_machines::cache_warm_policy::PolicyWarmCadence;
+use provider_session_machines::{
+    cache_warm_policy::PolicyWarmCadence, session_setting_machine::SettingValueId,
+};
 use switchboard_coordination_ports::{
     keep_warm_tools::{HarnessKind, KeepWarmPolicyWire},
     wake_tools::SessionId as LocalSessionId,
@@ -89,11 +92,14 @@ impl WarmPolicyResolver for CentralKeepWarmPolicyResolver {
         &'a self,
         target: SessionRef,
         harness: WarmHarness,
+        confirmed_model: Option<SettingValueId>,
     ) -> WarmPolicyResolveFuture<'a> {
+        let model = confirmed_model.as_ref().and_then(super::wire_model);
         let expected_harness = match harness {
             WarmHarness::Claude => HarnessKind::Claude,
             WarmHarness::Codex => HarnessKind::Codex,
             WarmHarness::Cursor => HarnessKind::Cursor,
+            WarmHarness::Antigravity => HarnessKind::Antigravity,
         };
         Box::pin(async move {
             let Some(store_arc) = self.store.upgrade() else {
@@ -151,6 +157,7 @@ impl WarmPolicyResolver for CentralKeepWarmPolicyResolver {
                 .resolve_for_session_on(
                     &link,
                     registered.binding.central_session_id,
+                    model,
                     CENTRAL_KEEP_WARM_RESOLVE_BUDGET,
                 )
                 .await

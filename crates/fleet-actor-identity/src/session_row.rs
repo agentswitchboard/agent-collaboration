@@ -30,6 +30,7 @@ pub(crate) struct StoredSessionRow {
     pub(super) session_kind: String,
     pub(super) creator_kind: String,
     pub(super) creator_actor_id: Option<String>,
+    pub(super) created_by_person_id: Option<String>,
     pub(super) secret_hash: String,
     pub(super) secret_binding_state: String,
     pub(super) session_state: String,
@@ -41,12 +42,23 @@ pub(crate) struct StoredSessionRow {
 
 impl StoredSessionRow {
     pub(crate) fn decode(self) -> Result<SessionState, StoreFailure> {
-        let creator = match (self.creator_kind.as_str(), self.creator_actor_id.as_deref()) {
-            ("operator", None) => RecordedSessionCreator::Operator,
-            ("session", Some(actor_id)) => {
+        // Each creator kind carries exactly its own identity column; rows
+        // from before 0028 hold NULL in `created_by_person_id`.
+        let creator = match (
+            self.creator_kind.as_str(),
+            self.creator_actor_id.as_deref(),
+            self.created_by_person_id.as_deref(),
+        ) {
+            ("operator", None, None) => RecordedSessionCreator::Operator,
+            ("session", Some(actor_id), None) => {
                 RecordedSessionCreator::Session(parse(actor_id, "creator_actor_id")?)
             }
-            ("operator" | "session", _) => return Err(corrupt("creator_actor_id")),
+            ("person", None, Some(person_id)) => {
+                RecordedSessionCreator::Person(parse(person_id, "created_by_person_id")?)
+            }
+            ("operator" | "session" | "person", _, _) => {
+                return Err(corrupt("actor_machine_sessions.creator"));
+            }
             _ => return Err(unknown("creator_kind")),
         };
         let kind = match (

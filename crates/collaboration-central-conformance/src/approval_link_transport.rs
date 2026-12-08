@@ -8,7 +8,7 @@ use super::{
     FIXTURE_DECIDER, Future, LinkFrame, MacCall, MacLinkRpc, OrganizationId, Raise,
     RaiseApprovalRpc, RaiseReceipt, RaiseReply, RegisterRunReply, RegisterRunRequest,
     RegisterRunRpc, Result, RouterRunId, SqlValue, Statement, StopApprovalRpc, StopReply,
-    StopRequest, TokenRenewalResult, TypedCallResult, WebSocket, json,
+    StopRequest, TokenRenewalResult, TypedCallResult, WebSocket,
 };
 
 pub async fn registered_waiting_request(
@@ -20,7 +20,9 @@ pub async fn registered_waiting_request(
         register_run(&mut socket, &target.organization_id, &target.router_run).await?,
         RegisterRunReply::Registered {}
     );
-    let request = held_start(&target.router_run, 0)?;
+    let provider =
+        crate::approval_seed::bound_provider(&mut socket, &target.organization_id).await?;
+    let request = crate::approval_seed::provider_ask(&target.router_run, &provider, 0)?;
     require_receipt(raise(&mut socket, &target.organization_id, request.clone()).await?)?;
     assert_eq!(
         read_request(fixture, &request).await?,
@@ -48,10 +50,7 @@ pub async fn receive_fixture_decision(
         socket,
         target,
         request,
-        approval_request_protocol::Ending::UnprovenCallDecided {
-            decision: approval_request_protocol::SessionCallDecision::Allow,
-            person_id: FIXTURE_DECIDER.parse()?,
-        },
+        crate::approval_seed::seeded_decided(FIXTURE_DECIDER.parse()?)?,
     )
     .await
 }
@@ -109,16 +108,6 @@ pub(crate) async fn observe_received(
     Err("the owning transaction did not apply Received".into())
 }
 
-pub fn held_start(run: &RouterRunId, ordinal: u16) -> Result<Raise> {
-    Ok(serde_json::from_value(json!({
-        "kind":"unprovenCall",
-        "requestId":format!("019f0000-0000-7000-8000-{ordinal:012x}"),
-        "holder":{"routerRun":run},
-        "invocation": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        "offer":{"operation":{"kind":"startSession","agentProgram":"claude","workingFolder":"/fixture","mode":"default","workFolders":[]}},
-    }))?)
-}
-
 pub async fn register_run(
     socket: &mut WebSocket,
     organization: &OrganizationId,
@@ -160,22 +149,11 @@ pub(crate) async fn stop(
 }
 
 pub(crate) fn stop_request(raise: &Raise) -> Result<StopRequest> {
-    let request_id = raise.request_id().clone();
-    let router_run = raise.router_run().clone();
-    let contents_digest = raise.contents_digest()?;
-    Ok(match raise {
-        Raise::ProviderApproval { .. } | Raise::ProviderQuestion { .. } => StopRequest::Provider {
-            request_id,
-            router_run,
-            contents_digest,
-            cause: approval_request_protocol::ProviderStopCause::TurnStopped,
-        },
-        Raise::UnprovenCall { .. } => StopRequest::UnprovenCall {
-            request_id,
-            router_run,
-            contents_digest,
-            cause: approval_request_protocol::CallStopCause::CallWithdrawn,
-        },
+    Ok(StopRequest::Provider {
+        request_id: raise.request_id().clone(),
+        router_run: raise.router_run().clone(),
+        contents_digest: raise.contents_digest()?,
+        cause: approval_request_protocol::ProviderStopCause::TurnStopped,
     })
 }
 

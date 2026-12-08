@@ -1,0 +1,1 @@
+SELECT override_id,scope_kind,scope_id,harness_kind,model_key,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_model_overrides WHERE scope_kind=? AND scope_id=? AND harness_kind=? AND model_key=?

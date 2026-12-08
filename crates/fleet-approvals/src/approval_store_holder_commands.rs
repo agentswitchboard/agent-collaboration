@@ -227,11 +227,12 @@ where
                 let (routing, admission, workspace) = if record.is_none() {
                     self.resolve_first_raise(scope, &raise, at).await?
                 } else {
-                    // The reducer replays the frozen row with its original route and admission.
+                    // The reducer replays the frozen row with its original route and
+                    // admission; it reads neither for a request already saved.
                     (
                         ApprovalRouting::Owner,
                         RaiseAdmission {
-                            provider_session: ProviderSessionAvailability::SessionFree,
+                            provider_session: ProviderSessionAvailability::Live,
                             outstanding: 0,
                         },
                         None,
@@ -352,49 +353,41 @@ where
         raise: &Raise,
         at: approval_request_protocol::CentralTime,
     ) -> Result<(ApprovalRouting, RaiseAdmission, Option<WorkspaceId>), ApprovalApplyFailure> {
-        let (routing, provider_session, workspace) = match raise.requesting_session() {
-            None => (
-                ApprovalRouting::Owner,
-                ProviderSessionAvailability::SessionFree,
-                None,
-            ),
-            Some(session_id) => {
-                let requester = ApprovalSession {
-                    enrollment: scope.run.enrollment.clone(),
-                    session_id: session_id.clone(),
-                };
-                let route = self
-                    .sessions
-                    .session_initial_route(self.transaction, &requester)
-                    .await?;
-                let Some(route) = route else {
-                    return Ok(unavailable_requester());
-                };
-                let Some(workspace) = self
-                    .sessions
-                    .live_session_workspace(self.transaction, &requester)
-                    .await?
-                else {
-                    return Ok(unavailable_requester());
-                };
-                if let ApprovalRouting::Delegate { admitted_parent } = &route
-                    && admitted_parent.session_id == requester.session_id
-                {
-                    return Err(ApprovalApplyFailure::Lifecycle(
-                        ApprovalRefusal::InvalidInitialRoute,
-                    ));
-                }
-                (route, ProviderSessionAvailability::Live, Some(workspace))
-            }
+        // Every request comes from a live provider session, whose workspace
+        // becomes the request's authoritative provenance (`initiative/D120`).
+        let requester = ApprovalSession {
+            enrollment: scope.run.enrollment.clone(),
+            session_id: raise.requesting_session().clone(),
         };
+        let route = self
+            .sessions
+            .session_initial_route(self.transaction, &requester)
+            .await?;
+        let Some(routing) = route else {
+            return Ok(unavailable_requester());
+        };
+        let Some(workspace) = self
+            .sessions
+            .live_session_workspace(self.transaction, &requester)
+            .await?
+        else {
+            return Ok(unavailable_requester());
+        };
+        if let ApprovalRouting::Delegate { admitted_parent } = &routing
+            && admitted_parent.session_id == requester.session_id
+        {
+            return Err(ApprovalApplyFailure::Lifecycle(
+                ApprovalRefusal::InvalidInitialRoute,
+            ));
+        }
         let outstanding = count_outstanding_approvals(self.transaction, scope, at).await?;
         Ok((
             routing,
             RaiseAdmission {
-                provider_session,
+                provider_session: ProviderSessionAvailability::Live,
                 outstanding,
             },
-            workspace,
+            Some(workspace),
         ))
     }
 }

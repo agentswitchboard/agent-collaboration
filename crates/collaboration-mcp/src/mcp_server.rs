@@ -44,6 +44,7 @@ mod catalog_descriptions;
 mod conversation_operation_tools;
 mod conversation_tool_requests;
 mod conversation_tool_results;
+mod coordination_approval_tools;
 mod coordination_keep_warm_tools;
 mod coordination_schedule_tools;
 mod interaction_tools;
@@ -133,6 +134,7 @@ fn endpoint_tool_router(endpoint: McpEndpoint) -> ToolRouter<CollaborationMcpSer
                 + CollaborationMcpServer::wake_tool_router()
                 + CollaborationMcpServer::schedule_tool_router()
                 + CollaborationMcpServer::keep_warm_tool_router()
+                + CollaborationMcpServer::approval_tool_router()
         }
         McpEndpoint::Workspace => CollaborationMcpServer::link_tool_router(),
     }
@@ -418,6 +420,12 @@ impl ServerHandler for CollaborationMcpServer {
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
         let caller = context.ct.clone();
         let authenticated = caller_auth::authenticated_caller(&context);
+        if matches!(self.surface.endpoint, McpEndpoint::Coordination)
+            && coordination_approval_tools::is_approval_tool(request.name.as_ref())
+            && let Err(refused) = caller_auth::require_verified_session_caller(&authenticated)
+        {
+            return Ok(CallToolResponse::Complete(*refused));
+        }
         let bearerless_call = match caller_auth::enforce_bound_caller_session_id(
             self.surface.endpoint,
             self.owner_socket,

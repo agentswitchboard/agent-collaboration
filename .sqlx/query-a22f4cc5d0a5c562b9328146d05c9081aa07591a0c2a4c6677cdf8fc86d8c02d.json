@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO actor_machine_sessions (\n    central_session_id,\n    launch_machine_id,\n    launch_enrollment_id,\n    launch_agent_session_id,\n    current_machine_id,\n    current_enrollment_id,\n    current_agent_session_id,\n    attachment_generation,\n    workspace_id,\n    agent_program,\n    session_kind,\n    creator_kind,\n    creator_actor_id,\n    created_by_person_id,\n    secret_hash,\n    secret_binding_state,\n    session_state,\n    registered_at,\n    created_at,\n    updated_at\n)\nVALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 'unconfirmed', 'active', ?, ?, ?)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 17
+    },
+    "nullable": []
+  },
+  "hash": "a22f4cc5d0a5c562b9328146d05c9081aa07591a0c2a4c6677cdf8fc86d8c02d"
+}
