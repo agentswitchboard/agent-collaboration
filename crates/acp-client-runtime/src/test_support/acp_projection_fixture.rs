@@ -98,10 +98,6 @@ impl AcpProjectionFixture {
         run: SessionGeneration,
         turn: Option<TurnId>,
     ) -> Vec<SessionLifecycleFact> {
-        self.buffer
-            .take()
-            .into_iter()
-            .map(|fact| fact.into_live_fact(run, turn))
-            .collect()
+        crate::owner_wire::owner_session_stream::live_facts(self.buffer.take(), run, turn)
     }
 }

@@ -124,6 +124,11 @@ impl OwnerTransition {
                 expected_turn,
                 fact,
             } => self.observe_stream_item(run, expected_turn, fact),
+            OwnerEvent::StreamFlush {
+                run,
+                expected_turn,
+                observations,
+            } => self.observe_stream_flush(run, expected_turn, observations),
             OwnerEvent::CatalogueObserved { run, update } => {
                 self.observe_live_catalogue(run, update)
             }

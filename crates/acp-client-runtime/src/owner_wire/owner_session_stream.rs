@@ -24,7 +24,7 @@ use provider_session_machines::ProviderSettingsCatalog;
 #[cfg(feature = "test-support")]
 use provider_session_machines::harness_lifecycle::{EventPort, EventRefusal, EventSendFuture};
 use provider_session_machines::harness_lifecycle::{
-    ReplayedHistoryFact, SessionLifecycleFact, SessionLifecyclePort, StreamTurn,
+    SessionLifecycleFact, SessionLifecyclePort, SessionObservation, StreamTurn,
 };
 use provider_session_machines::provider_settings_catalog::ProviderSettingsUpdate;
 #[cfg(feature = "test-support")]
@@ -47,28 +47,41 @@ pub(crate) enum StreamFact {
     Skills(SkillView),
 }
 
-impl StreamFact {
-    /// The lifecycle fact a live reader reports for this observation of `run` in `turn`.
-    pub(crate) fn into_live_fact(
-        self,
-        run: provider_session_machines::SessionGeneration,
-        turn: Option<TurnId>,
-    ) -> SessionLifecycleFact {
-        match self {
-            Self::Event(event) => SessionLifecycleFact::Stream {
+/// The lifecycle facts a live reader reports for one flush of `run` in `turn`, in order.
+/// Each run of events and typed item changes goes as one stream flush, so the owner admits
+/// and publishes it as one batch; a catalogue or skills change keeps its place between them.
+pub(crate) fn live_facts(
+    facts: Vec<StreamFact>,
+    run: provider_session_machines::SessionGeneration,
+    turn: Option<TurnId>,
+) -> Vec<SessionLifecycleFact> {
+    let mut lifecycle = Vec::new();
+    let mut observations = Vec::new();
+    let flush = |observations: &mut Vec<SessionObservation>, lifecycle: &mut Vec<_>| {
+        if !observations.is_empty() {
+            lifecycle.push(SessionLifecycleFact::StreamFlush {
                 run,
                 turn: StreamTurn::Observed(turn),
-                event,
-            },
-            Self::Item(fact) => SessionLifecycleFact::StreamItem {
-                run,
-                turn: StreamTurn::Observed(turn),
-                fact,
-            },
-            Self::Catalogue(update) => SessionLifecycleFact::CatalogueObserved { run, update },
-            Self::Skills(view) => SessionLifecycleFact::SkillView { run, view },
+                observations: std::mem::take(observations),
+            });
+        }
+    };
+    for fact in facts {
+        match fact {
+            StreamFact::Event(event) => observations.push(SessionObservation::Event(event)),
+            StreamFact::Item(fact) => observations.push(SessionObservation::Item(fact)),
+            StreamFact::Catalogue(update) => {
+                flush(&mut observations, &mut lifecycle);
+                lifecycle.push(SessionLifecycleFact::CatalogueObserved { run, update });
+            }
+            StreamFact::Skills(view) => {
+                flush(&mut observations, &mut lifecycle);
+                lifecycle.push(SessionLifecycleFact::SkillView { run, view });
+            }
         }
     }
+    flush(&mut observations, &mut lifecycle);
+    lifecycle
 }
 
 #[derive(Default)]
@@ -110,7 +123,7 @@ impl SessionEventSink for ProjectionBuffer {
 pub struct ReplayedSessionFacts {
     /// The history's events and typed item changes, in the order the projection made
     /// them: an item's turn is the turn the events around it start and end.
-    pub history: Vec<ReplayedHistoryFact>,
+    pub history: Vec<SessionObservation>,
     pub skills: Option<SkillView>,
     pub completeness: switchboard_harness_contracts::ReplayCompleteness,
 }
@@ -129,8 +142,8 @@ impl ReplayedSessionFacts {
         };
         for fact in facts {
             match fact {
-                StreamFact::Event(event) => result.history.push(ReplayedHistoryFact::Event(event)),
-                StreamFact::Item(fact) => result.history.push(ReplayedHistoryFact::Item(fact)),
+                StreamFact::Event(event) => result.history.push(SessionObservation::Event(event)),
+                StreamFact::Item(fact) => result.history.push(SessionObservation::Item(fact)),
                 StreamFact::Skills(view) => result.skills = Some(view),
                 StreamFact::Catalogue(_) => {
                     return Err(ExternalProviderRuntimeError::HistoryReplayUnavailable);
@@ -208,8 +221,7 @@ impl OwnerStreamTarget {
     }
 
     async fn flush_facts(&self, buffer: &ProjectionBuffer, turn: Option<TurnId>) -> bool {
-        for fact in buffer.take() {
-            let fact = fact.into_live_fact(self.run.generation, turn);
+        for fact in live_facts(buffer.take(), self.run.generation, turn) {
             if !self.report(fact).await {
                 return false;
             }
@@ -236,24 +248,18 @@ impl EventPort<SessionLifecycleFact> for OwnerStreamCompletions {
                 SessionLifecycleFact::Replay { run, history } => {
                     OwnerEvent::Replay { run, history }
                 }
-                SessionLifecycleFact::Stream { run, turn, event } => {
+                SessionLifecycleFact::StreamFlush {
+                    run,
+                    turn,
+                    observations,
+                } => {
                     let StreamTurn::Observed(expected_turn) = turn else {
                         return Err(EventRefusal::Stopped);
                     };
-                    OwnerEvent::Stream {
+                    OwnerEvent::StreamFlush {
                         run,
                         expected_turn,
-                        event,
-                    }
-                }
-                SessionLifecycleFact::StreamItem { run, turn, fact } => {
-                    let StreamTurn::Observed(expected_turn) = turn else {
-                        return Err(EventRefusal::Stopped);
-                    };
-                    OwnerEvent::StreamItem {
-                        run,
-                        expected_turn,
-                        fact,
+                        observations,
                     }
                 }
                 SessionLifecycleFact::CatalogueObserved { run, update } => {

@@ -56,7 +56,7 @@ impl OwnerTransition {
                 self.next
                     .ports
                     .replay
-                    .push(crate::session_owner::ReplayedHistoryFact::Event(
+                    .push(crate::session_owner::SessionObservation::Event(
                         session_event_model::SessionEvent::ItemStarted { item },
                     ));
                 Ok(())

@@ -20,9 +20,9 @@ use provider_session_machines::{
         CreatedSetupReport, EventRefusal, ExactTurn, HarnessOwnerEvents, HarnessOwnerRecovery,
         HarnessProvider, HarnessSessionId, Held, LifecycleRefusal, LifecycleReply,
         ObservedTurnApprovalLeaseRefusal, OpenAttempt, OpenRequest, OpeningFact, OpeningFailure,
-        OwnerHarnessBinding, PermissionModeReport, ReplayCompleteness, ReplayedHistoryFact,
-        RestoreLoadReadback, RestoreSettingRefusal, RestoredOpening, RunRetirement,
-        SessionCreatedSetupFact, SessionLifecycleFact, SessionLifecyclePort, SettingAttempt,
+        OwnerHarnessBinding, PermissionModeReport, ReplayCompleteness, RestoreLoadReadback,
+        RestoreSettingRefusal, RestoredOpening, RunRetirement, SessionCreatedSetupFact,
+        SessionLifecycleFact, SessionLifecyclePort, SessionObservation, SettingAttempt,
         SettingFact, SetupReport, SlotEvidence, StreamTurn,
     },
     session_lifecycle_machine::{CloseAttempt, LoadAttempt, RestoreVia},
@@ -145,7 +145,7 @@ impl PausedReplay {
                 history: self
                     .captured
                     .into_iter()
-                    .map(ReplayedHistoryFact::Event)
+                    .map(SessionObservation::Event)
                     .collect(),
             })
             .await;
@@ -454,10 +454,10 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
                                     guard.projection = Some(projection);
                                     guard.sent_flat.extend(replayed.history.iter().filter_map(
                                         |step| match step {
-                                            ReplayedHistoryFact::Event(event) => {
+                                            SessionObservation::Event(event) => {
                                                 Some(event.clone())
                                             }
-                                            ReplayedHistoryFact::Item(_) => None,
+                                            SessionObservation::Item(_) => None,
                                         },
                                     ));
                                     replayed.history
@@ -465,7 +465,7 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
                                     match capture.capture() {
                                         Ok(replay) => replay
                                             .into_iter()
-                                            .map(ReplayedHistoryFact::Event)
+                                            .map(SessionObservation::Event)
                                             .collect(),
                                         Err(failure) => {
                                             record(&journal, ScriptObservation::ReplayLost(run));
@@ -607,24 +607,32 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
         }
         record(&self.journal, ScriptObservation::Activated(setup));
         // The live updates continue the projection the load opened, as the ACP reader does.
-        let live = self.controls.acp_turns.as_ref().map(|turns| {
-            let mut guard = lock(&self.state);
-            let mut projection = guard.projection.take().unwrap_or_else(acp_projection);
-            for update in &turns.live {
-                projection
-                    .observe(update)
-                    .expect("live ACP update projects");
-            }
-            projection.finish_turn().expect("live items finish");
-            let facts = projection.take_live(run, None);
-            for fact in &facts {
-                if let SessionLifecycleFact::Stream { event, .. } = fact {
-                    guard.sent_flat.push(event.clone());
+        let live =
+            self.controls.acp_turns.as_ref().map(|turns| {
+                let mut guard = lock(&self.state);
+                let mut projection = guard.projection.take().unwrap_or_else(acp_projection);
+                for update in &turns.live {
+                    projection
+                        .observe(update)
+                        .expect("live ACP update projects");
                 }
-            }
-            guard.projection = Some(projection);
-            facts
-        });
+                projection.finish_turn().expect("live items finish");
+                let facts = projection.take_live(run, None);
+                for fact in &facts {
+                    if let SessionLifecycleFact::StreamFlush { observations, .. } = fact {
+                        guard
+                            .sent_flat
+                            .extend(observations.iter().filter_map(
+                                |observation| match observation {
+                                    SessionObservation::Event(event) => Some(event.clone()),
+                                    SessionObservation::Item(_) => None,
+                                },
+                            ));
+                    }
+                }
+                guard.projection = Some(projection);
+                facts
+            });
         let journal = self.journal.clone();
         self.tasks.spawn(async move {
             let stream = async {
@@ -642,10 +650,10 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
                 record(&journal, ScriptObservation::SkillsReported);
                 let Some(live) = live else {
                     if events
-                        .send(SessionLifecycleFact::Stream {
+                        .send(SessionLifecycleFact::StreamFlush {
                             run,
                             turn: StreamTurn::Observed(None),
-                            event: item_event(LIVE_TEXT),
+                            observations: vec![SessionObservation::Event(item_event(LIVE_TEXT))],
                         })
                         .await
                         .is_ok()

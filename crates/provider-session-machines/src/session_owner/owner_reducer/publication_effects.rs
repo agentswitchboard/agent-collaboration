@@ -282,10 +282,10 @@ impl OwnerTransition {
             if *via == RestoreVia::Load {
                 // In harness order: the turn events around an item say which turn it is in.
                 facts.extend(replay.into_iter().map(|step| match step {
-                    crate::session_owner::ReplayedHistoryFact::Event(event) => {
+                    crate::session_owner::SessionObservation::Event(event) => {
                         PublicationFact::Replay { run: *run, event }
                     }
-                    crate::session_owner::ReplayedHistoryFact::Item(fact) => {
+                    crate::session_owner::SessionObservation::Item(fact) => {
                         PublicationFact::ReplayItem { run: *run, fact }
                     }
                 }));

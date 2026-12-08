@@ -24,6 +24,17 @@ fn committed_facts(effects: &[OwnerEffect]) -> Vec<PublicationFact> {
         .collect()
 }
 
+/// Each publication batch the effects commit, with its facts.
+fn committed_batches(effects: &[OwnerEffect]) -> Vec<Vec<PublicationFact>> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            OwnerEffect::Publish(PublicationBatch::Commit { facts, .. }) => Some(facts.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn flat_replayed(name: &str) -> session_event_model::SessionEvent {
     session_event_model::SessionEvent::ItemCompleted {
         item_id: name.to_owned(),
@@ -40,10 +51,10 @@ fn a_loads_replay_is_released_with_its_activation_in_harness_order() {
         OwnerEvent::Replay {
             run,
             history: vec![
-                ReplayedHistoryFact::Event(flat_replayed("turn-one")),
-                ReplayedHistoryFact::Item(finished("first")),
-                ReplayedHistoryFact::Event(flat_replayed("turn-two")),
-                ReplayedHistoryFact::Item(finished("second")),
+                SessionObservation::Event(flat_replayed("turn-one")),
+                SessionObservation::Item(finished("first")),
+                SessionObservation::Event(flat_replayed("turn-two")),
+                SessionObservation::Item(finished("second")),
             ],
         },
     );
@@ -101,7 +112,7 @@ fn a_retired_restores_typed_replay_is_never_published() {
         &mut state,
         OwnerEvent::Replay {
             run: retired_run,
-            history: vec![ReplayedHistoryFact::Item(finished("retired"))],
+            history: vec![SessionObservation::Item(finished("retired"))],
         },
     );
     deadline(&mut state, OwnerDeadline::RestoreWire(retired_run));
@@ -111,7 +122,7 @@ fn a_retired_restores_typed_replay_is_never_published() {
         &state,
         OwnerEvent::Replay {
             run: retired_run,
-            history: vec![ReplayedHistoryFact::Item(finished("late"))],
+            history: vec![SessionObservation::Item(finished("late"))],
         },
     );
     let newer = open_wire(&mut state, 2);
@@ -171,4 +182,127 @@ fn a_live_typed_item_is_admitted_only_for_the_current_run_and_turn() {
             fact: finished("current"),
         }]
     );
+}
+
+/// A reader's flush (one harness update's events and typed item changes) is one batch, in
+/// the order the harness made them. A build that publishes each fact alone makes four
+/// batches here; one that reorders them fails the order.
+#[test]
+fn a_stream_flush_is_published_as_one_batch_in_harness_order() {
+    // Arrange: a live run with a running turn.
+    let mut state = fresh();
+    let live = restore_live(&mut state, 1);
+    let prompt = input(live.generation, 2);
+    send_prompt(&mut state, &prompt);
+
+    // Act
+    let admitted = apply(
+        &mut state,
+        OwnerEvent::StreamFlush {
+            run: live.generation,
+            expected_turn: Some(prompt.turn),
+            observations: vec![
+                SessionObservation::Event(flat_replayed("note-started")),
+                SessionObservation::Item(finished("note")),
+                SessionObservation::Event(flat_replayed("note-completed")),
+                SessionObservation::Item(finished("tool")),
+            ],
+        },
+    );
+
+    // Assert
+    assert_eq!(
+        committed_batches(&admitted),
+        vec![vec![
+            PublicationFact::Stream {
+                run: live.generation,
+                event: flat_replayed("note-started"),
+            },
+            PublicationFact::StreamItem {
+                run: live.generation,
+                fact: finished("note"),
+            },
+            PublicationFact::Stream {
+                run: live.generation,
+                event: flat_replayed("note-completed"),
+            },
+            PublicationFact::StreamItem {
+                run: live.generation,
+                fact: finished("tool"),
+            },
+        ]]
+    );
+}
+
+/// An event in a flush that the owner does not take (a turn start the reader may not
+/// report, or a resolution for an interaction never requested) leaves out only itself:
+/// the rest of the flush is still published, as it was when each event went alone.
+#[test]
+fn an_event_the_owner_does_not_take_leaves_out_only_itself() {
+    // Arrange
+    let mut state = fresh();
+    let live = restore_live(&mut state, 1);
+    let prompt = input(live.generation, 2);
+    send_prompt(&mut state, &prompt);
+
+    // Act
+    let admitted = apply(
+        &mut state,
+        OwnerEvent::StreamFlush {
+            run: live.generation,
+            expected_turn: Some(prompt.turn),
+            observations: vec![
+                SessionObservation::Event(session_event_model::SessionEvent::TurnStarted {
+                    turn_id: "reader-turn".to_owned(),
+                    input_id: session_event_model::InputId::generate(),
+                }),
+                SessionObservation::Item(finished("kept")),
+                SessionObservation::Event(session_event_model::SessionEvent::InteractionResolved {
+                    request_id: "never-requested".to_owned(),
+                }),
+                SessionObservation::Event(flat_replayed("kept-event")),
+            ],
+        },
+    );
+
+    // Assert
+    assert_eq!(
+        committed_batches(&admitted),
+        vec![vec![
+            PublicationFact::StreamItem {
+                run: live.generation,
+                fact: finished("kept"),
+            },
+            PublicationFact::Stream {
+                run: live.generation,
+                event: flat_replayed("kept-event"),
+            },
+        ]]
+    );
+}
+
+/// A flush is admitted against the run and turn once: from an ended run or a stale turn,
+/// none of it is published.
+#[test]
+fn a_stream_flush_from_an_ended_run_or_stale_turn_is_refused_whole() {
+    // Arrange: an ended run and a newer live run with a running turn.
+    let mut state = fresh();
+    let ended = restore_live(&mut state, 1);
+    let close = start_close(&mut state, ended.generation, 2);
+    apply(&mut state, close_reply(close, WireOutcome::Confirmed(())));
+    let live = restore_live(&mut state, 3);
+    let prompt = input(live.generation, 4);
+    send_prompt(&mut state, &prompt);
+    let flush = |run, expected_turn| OwnerEvent::StreamFlush {
+        run,
+        expected_turn,
+        observations: vec![
+            SessionObservation::Event(flat_replayed("late-event")),
+            SessionObservation::Item(finished("late-item")),
+        ],
+    };
+
+    // Act / Assert
+    assert_late(&state, flush(ended.generation, None));
+    assert_late(&state, flush(live.generation, Some(TurnId(uuid(99_999)))));
 }

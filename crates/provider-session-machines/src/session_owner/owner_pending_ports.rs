@@ -7,7 +7,7 @@ use super::super::{
 use super::{
     AuthorizedWork, BatchId, DeliveryPlacement, DeliveryPlacementKind, DispatchAuthorization,
     HistoryAvailability, OwnerAddress, OwnerDeadline, PermissionModeReason, PublicationStatus,
-    ReplayedHistoryFact, RestoreResult, RevokeReason, SettingEvidence, TerminalWriteId,
+    RestoreResult, RevokeReason, SessionObservation, SettingEvidence, TerminalWriteId,
 };
 use crate::session_lifecycle_machine::{CloseAttempt, LoadAttempt};
 use crate::session_owner::owner_reducer::{
@@ -99,7 +99,7 @@ pub(in crate::session_owner) struct PendingPorts {
     pub last_restore: Option<RestoreResult>,
     /// The load's history, events and typed item changes in harness order, released at
     /// activation in that order.
-    pub replay: Vec<ReplayedHistoryFact>,
+    pub replay: Vec<SessionObservation>,
     pub replay_completeness: Option<switchboard_harness_contracts::ReplayCompleteness>,
     pub observed: BTreeMap<ProviderSettingKind, SettingEvidence>,
     pub settings_catalogue: Option<Arc<ProviderSettingsCatalog>>,

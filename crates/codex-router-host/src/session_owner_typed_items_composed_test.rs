@@ -6,7 +6,7 @@
 use super::*;
 use provider_session_machines::{
     SessionGeneration,
-    harness_lifecycle::{EventRefusal, SessionLifecycleFact, StreamTurn},
+    harness_lifecycle::{EventRefusal, SessionLifecycleFact, SessionObservation, StreamTurn},
 };
 use script::{AcpTurns, ScriptControls};
 use serde_json::{Value, json};
@@ -210,10 +210,10 @@ async fn live_and_replay_typed_items_reach_the_stamped_hub_and_flat_events_are_u
         .expect("the live run's event port");
     let other_run = SessionGeneration::from_number(generation.number() + 100);
     let refused = port
-        .send(SessionLifecycleFact::StreamItem {
+        .send(SessionLifecycleFact::StreamFlush {
             run: other_run,
             turn: StreamTurn::Observed(None),
-            fact: TypedItemFact::Drafted {
+            observations: vec![SessionObservation::Item(TypedItemFact::Drafted {
                 correlation: ItemCorrelation {
                     family: ItemFamily::AgentMessage,
                     source_key: SourceItemKey::AgentNamed("retired".to_owned()),
@@ -221,7 +221,7 @@ async fn live_and_replay_typed_items_reach_the_stamped_hub_and_flat_events_are_u
                 body: DraftItemBody::Assistant(AssistantBody::Message {
                     text: BoundedText::whole("must not publish"),
                 }),
-            },
+            })],
         })
         .await;
     assert_eq!(refused, Err(EventRefusal::Retired));
@@ -446,10 +446,10 @@ async fn a_close_and_reload_keep_named_ids_and_raise_the_history_number() {
     // Assert: the closed run's port was retired at close, so the Host refuses its fact
     // before the owner (the owner's own late-run check is its unit test's job).
     let stale = stale_port
-        .send(SessionLifecycleFact::StreamItem {
+        .send(SessionLifecycleFact::StreamFlush {
             run: first_run,
             turn: StreamTurn::Observed(None),
-            fact: TypedItemFact::Drafted {
+            observations: vec![SessionObservation::Item(TypedItemFact::Drafted {
                 correlation: ItemCorrelation {
                     family: ItemFamily::AgentMessage,
                     source_key: SourceItemKey::AgentNamed("stale".to_owned()),
@@ -457,7 +457,7 @@ async fn a_close_and_reload_keep_named_ids_and_raise_the_history_number() {
                 body: DraftItemBody::Assistant(AssistantBody::Message {
                     text: BoundedText::whole("from the closed run"),
                 }),
-            },
+            })],
         })
         .await;
     assert_eq!(stale, Err(EventRefusal::Retired));
@@ -465,10 +465,10 @@ async fn a_close_and_reload_keep_named_ids_and_raise_the_history_number() {
         .run_events(test.address.incarnation)
         .expect("the second run's event port");
     current_port
-        .send(SessionLifecycleFact::StreamItem {
+        .send(SessionLifecycleFact::StreamFlush {
             run: second_run,
             turn: StreamTurn::Observed(None),
-            fact: TypedItemFact::Drafted {
+            observations: vec![SessionObservation::Item(TypedItemFact::Drafted {
                 correlation: ItemCorrelation {
                     family: ItemFamily::AgentMessage,
                     source_key: SourceItemKey::AgentNamed("current".to_owned()),
@@ -476,7 +476,7 @@ async fn a_close_and_reload_keep_named_ids_and_raise_the_history_number() {
                 body: DraftItemBody::Assistant(AssistantBody::Message {
                     text: BoundedText::whole("from the live run"),
                 }),
-            },
+            })],
         })
         .await
         .expect("the live run admits its fact");

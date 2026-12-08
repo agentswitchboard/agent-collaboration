@@ -136,7 +136,7 @@ impl OwnerTransition {
     pub(super) fn observe_replay(
         &mut self,
         run: RunAttempt<LoadAttempt>,
-        history: Vec<crate::session_owner::ReplayedHistoryFact>,
+        history: Vec<crate::session_owner::SessionObservation>,
     ) -> OwnerResult {
         if self.next.lifecycle()
             != (SessionLifecycle::Loading {
@@ -188,8 +188,50 @@ impl OwnerTransition {
         if !self.admits_stream(run, expected_turn) {
             return Err(OwnerRejection::IgnoredLate);
         }
+        self.project_stream_event(&event)?;
+        self.offer_commit(vec![PublicationFact::Stream { run, event }]);
+        Ok(())
+    }
+
+    /// What one harness update showed on the live stream, in order, admitted against the
+    /// run and turn once and published as one batch. Each event keeps its own rule, and one
+    /// the owner does not take leaves out only itself; typed item changes go as they came.
+    pub(super) fn observe_stream_flush(
+        &mut self,
+        run: SessionGeneration,
+        expected_turn: Option<TurnId>,
+        observations: Vec<crate::session_owner::SessionObservation>,
+    ) -> OwnerResult {
+        use crate::session_owner::SessionObservation;
+
+        if !self.admits_stream(run, expected_turn) {
+            return Err(OwnerRejection::IgnoredLate);
+        }
+        let mut facts = Vec::with_capacity(observations.len());
+        for observation in observations {
+            match observation {
+                SessionObservation::Event(event) => {
+                    if self.project_stream_event(&event).is_ok() {
+                        facts.push(PublicationFact::Stream { run, event });
+                    }
+                }
+                SessionObservation::Item(fact) => {
+                    facts.push(PublicationFact::StreamItem { run, fact });
+                }
+            }
+        }
+        if facts.is_empty() {
+            return Err(OwnerRejection::IgnoredLate);
+        }
+        self.offer_commit(facts);
+        Ok(())
+    }
+
+    /// A live event's own rule for the owner's projection: what it records, or why the
+    /// owner does not take it. A rule that refuses leaves the owner as it was.
+    fn project_stream_event(&mut self, event: &SessionEvent) -> OwnerResult {
         let projection = &mut self.next.ports.projection;
-        match &event {
+        match event {
             SessionEvent::ItemStarted { .. }
             | SessionEvent::ItemUpdated { .. }
             | SessionEvent::ItemCompleted { .. } => {}
@@ -210,8 +252,14 @@ impl OwnerTransition {
                 projection.capabilities = Some(capabilities.clone());
             }
             SessionEvent::SettingsChanged { settings } => {
-                projection.settings = Some(settings.clone());
-                self.observe_catalogue_values(settings)?;
+                // Its setting moves can fail part way; keep the owner as it was if they do.
+                let (before, effects) = (self.next.clone(), self.effects.len());
+                if let Err(rejection) = self.observe_catalogue_values(settings) {
+                    self.next = before;
+                    self.effects.truncate(effects);
+                    return Err(rejection);
+                }
+                self.next.ports.projection.settings = Some(settings.clone());
             }
             SessionEvent::TurnStarted { .. }
             | SessionEvent::InputAccepted { .. }
@@ -219,7 +267,6 @@ impl OwnerTransition {
             | SessionEvent::StateChanged { .. }
             | SessionEvent::ResyncRequired { .. } => return Err(OwnerRejection::IgnoredLate),
         }
-        self.offer_commit(vec![PublicationFact::Stream { run, event }]);
         Ok(())
     }
 

@@ -14,11 +14,11 @@ pub type LifecycleReply<Fact> = Box<dyn ReservedReply<Fact>>;
 pub type LifecycleEventPort<Event, SkillView, TurnOutcome, ItemFact> =
     Arc<dyn EventPort<LifecycleFact<Event, SkillView, TurnOutcome, ItemFact>>>;
 
-/// One step of a load's history: a chronological event or a typed item change. The steps
-/// keep the order the harness made them in, because the events around an item (the turn
-/// started and ended) say which turn the item belongs to.
+/// One observation of a session: a chronological event or a typed item change. A
+/// sequence of them keeps the order the harness made them in, because the events around
+/// an item (the turn started and ended) say which turn the item belongs to.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ReplayedHistoryFact<Event, ItemFact> {
+pub enum SessionObservation<Event, ItemFact> {
     Event(Event),
     Item(ItemFact),
 }
@@ -29,18 +29,14 @@ pub enum LifecycleFact<Event, SkillView, TurnOutcome, ItemFact> {
     /// history is valid, and unavailable replay fails the open.
     Replay {
         run: RunAttempt<LoadAttempt>,
-        history: Vec<ReplayedHistoryFact<Event, ItemFact>>,
+        history: Vec<SessionObservation<Event, ItemFact>>,
     },
-    Stream {
+    /// What the live stream observed for one harness update, in order: its events and
+    /// typed item changes, admitted against the run and turn once and published together.
+    StreamFlush {
         run: SessionGeneration,
         turn: StreamTurn,
-        event: Event,
-    },
-    /// A typed item change observed on the live stream, admitted like `Stream`.
-    StreamItem {
-        run: SessionGeneration,
-        turn: StreamTurn,
-        fact: ItemFact,
+        observations: Vec<SessionObservation<Event, ItemFact>>,
     },
     CatalogueObserved {
         run: SessionGeneration,

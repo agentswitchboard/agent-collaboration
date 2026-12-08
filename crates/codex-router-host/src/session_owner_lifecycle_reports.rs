@@ -155,20 +155,15 @@ impl SessionRunLifecycleReports {
             };
         };
         match fact {
-            SessionLifecycleFact::Stream { run, turn, event } if run == generation => {
-                Ok(OwnerEvent::Stream {
-                    run,
-                    expected_turn: self.expected_turn(run, turn)?,
-                    event,
-                })
-            }
-            SessionLifecycleFact::StreamItem { run, turn, fact } if run == generation => {
-                Ok(OwnerEvent::StreamItem {
-                    run,
-                    expected_turn: self.expected_turn(run, turn)?,
-                    fact,
-                })
-            }
+            SessionLifecycleFact::StreamFlush {
+                run,
+                turn,
+                observations,
+            } if run == generation => Ok(OwnerEvent::StreamFlush {
+                run,
+                expected_turn: self.expected_turn(run, turn)?,
+                observations,
+            }),
             SessionLifecycleFact::CatalogueObserved { run, update } if run == generation => {
                 Ok(OwnerEvent::CatalogueObserved { run, update })
             }
