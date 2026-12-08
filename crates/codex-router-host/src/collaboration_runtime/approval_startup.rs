@@ -51,11 +51,23 @@ impl ApprovalLogEffects {
         self.custody.get().cloned()
     }
 
-    /// The clean stop: asks custody once more to hand the log every close it kept (a close
-    /// the log could not save waits otherwise for a custody step that may never come), then
-    /// waits for every force and close, including that retry.
+    /// A strong hold on custody for the Host's clean stop. The provider sessions and the
+    /// message system that otherwise own custody stop first; this keeps it alive until
+    /// [`Self::finish`] has asked it to retry.
+    pub(crate) fn keep_custody(&self) -> Option<Arc<dyn ApprovalWaitForceCallbacks>> {
+        self.custody().and_then(|custody| custody.upgrade())
+    }
+
+    /// The clean stop, in order:
+    /// 1. every force and close already started settles; one whose save fails now is kept by
+    ///    custody (it otherwise waits for a custody step that may never come);
+    /// 2. custody hands the log every close it keeps, once;
+    /// 3. that retry settles.
     pub async fn finish(&self) {
-        if let Some(custody) = self.custody().and_then(|custody| custody.upgrade()) {
+        self.tasks.close();
+        self.tasks.wait().await;
+        self.tasks.reopen();
+        if let Some(custody) = self.keep_custody() {
             custody.retry_unsaved_log_work();
         }
         self.tasks.close();

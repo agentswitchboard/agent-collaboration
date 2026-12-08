@@ -37,6 +37,14 @@ impl SessionLogLifecycle {
         self.approval_log_effects.clone()
     }
 
+    /// Keeps approval custody alive from the start of a clean stop until the log has stopped,
+    /// so the stop can still ask it for the closes it keeps.
+    pub(super) fn keep_approval_custody(
+        &self,
+    ) -> Option<std::sync::Arc<dyn switchboard_approval_custody::ApprovalWaitForceCallbacks>> {
+        self.approval_log_effects.keep_custody()
+    }
+
     /// Resolves only if the writer ends while the Host still runs.
     pub(super) async fn writer_stopped(&mut self) -> io::Error {
         match self.writer.join_next().await {
@@ -46,8 +54,8 @@ impl SessionLogLifecycle {
         }
     }
 
-    /// Retries every close custody kept, waits for every approval log effect, then stops the
-    /// writer and waits for it.
+    /// Waits for every approval log effect, retries every close custody kept and waits for
+    /// that retry, then stops the writer and waits for it.
     pub(super) async fn drain_then_stop(&mut self) -> io::Result<()> {
         self.approval_log_effects.finish().await;
         self.writer_stop.cancel();

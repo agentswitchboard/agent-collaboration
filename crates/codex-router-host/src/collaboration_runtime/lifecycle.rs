@@ -32,6 +32,9 @@ impl CollaborationRuntime {
         }
     }
     pub async fn shutdown(mut self) -> io::Result<()> {
+        // Held until this stop returns, after the session log has stopped: the provider
+        // sessions and the message system that own custody stop first.
+        let _approval_custody_until_the_log_stops = self.session_log.keep_approval_custody();
         self.manifest.take();
         self.shutdown.cancel();
         // Retired before the registry is revoked: once `retire` resolves, no admission of

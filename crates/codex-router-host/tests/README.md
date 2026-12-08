@@ -160,10 +160,17 @@ reaches the harness. Once the lock is gone, the writer's own probe recovers
 recording and the very next Prompt is admitted, with no other session saved.
 
 `collaboration_runtime::session_log_lifecycle` (library) checks the shutdown
-order: an approval log effect still in flight when shutdown begins is saved,
-and a close custody kept after a failed save, with no later custody step, is
-retried by the clean stop; each is read back through a separate connection
+order: an approval log effect still in flight when shutdown begins is saved;
+a close custody kept after a failed save, with no later custody step, is
+retried by the clean stop; and a close whose save fails during the stop's own
+drain is kept, then retried after the drain and saved, with only the stop's
+hold keeping custody alive. Each is read back through a separate connection
 before the writer stops.
+
+`collaboration_runtime::message_startup_cases::shipping_keep_warm_startup` (library) starts the
+shipping Host with a Cursor fixture agent. If the agent is not bound once its
+session is created, it fails at once with the availability the Host published
+for the endpoint (the startup or retirement reason), not later with `NotFound`.
 
 `collaboration_runtime::message_startup_cases` (library) starts the shipping
 Host composition. It checks that an unenrolled message front and a Router with
