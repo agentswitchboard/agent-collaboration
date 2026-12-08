@@ -246,14 +246,23 @@ export type RouterRunId = string;
 export type SearchBody = { hits: Array<SearchHit>; next: SearchNext; resultId: SearchResultId; truncated: boolean };
 
 /**
- * One hit: where it is and, when the caller may see it, a bounded snippet.
+ * One hit: where it is, its revision (in `hit`), the field that matched and, when the
+ * caller may see it, a bounded snippet.
  */
-export type SearchHit = { address: SessionReadAddress; hit: SearchHitRef; revision: IssuedPosition; snippet?: (BoundedText | null) };
+export type SearchHit = { address: SessionReadAddress; hit: SearchHitRef; matchedField: SearchMatchedField; snippet?: (BoundedText | null) };
 
 /**
- * One item a search returned: its history, stable id and fixed place.
+ * One item a search returned: its history, stable id, fixed place, and the saved event
+ * whose body matched. Choosing the hit sends this whole reference, so the page around it
+ * can say whether the item changed since that revision.
  */
-export type SearchHitRef = { historyId: HistoryId; itemId: ItemId; place: ItemOrder };
+export type SearchHitRef = { historyId: HistoryId; itemId: ItemId; place: ItemOrder; revision: IssuedPosition };
+
+/**
+ * Which searched field of the item matched (session-stream R55, D31). A tool's output is
+ * never searched.
+ */
+export type SearchMatchedField = ("userMessage" | "assistantText" | "toolRequest");
 
 /**
  * Whether the result set has more hits.

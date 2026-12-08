@@ -12,11 +12,14 @@ use crate::read_contract_version::ReadContractVersion;
 use crate::read_endings::SessionCallResponse;
 
 wire_object! {
-    /// One item a search returned: its history, stable id and fixed place.
+    /// One item a search returned: its history, stable id, fixed place, and the saved event
+    /// whose body matched. Choosing the hit sends this whole reference, so the page around it
+    /// can say whether the item changed since that revision.
     pub struct SearchHitRef {
         pub history_id: HistoryId,
         pub item_id: ItemId,
         pub place: ItemOrder,
+        pub revision: IssuedPosition,
     }
 }
 

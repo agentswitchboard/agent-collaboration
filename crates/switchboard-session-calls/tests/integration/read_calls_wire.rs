@@ -6,13 +6,13 @@ use super::{
 use switchboard_session_calls::{
     AuthorityWaitingList, HitMatch, InspectBody, InspectRequest, MachineReadEnding, ObservedWait,
     ObservedWaitRequest, PageBody, PageBodyError, PageEdge, PageRequest, PageSelector,
-    ReadContractVersion, ReadContractVersionError, SearchBody, SearchHit, SearchHitRef, SearchNext,
-    SearchRequest, SearchResponse, SearchSelector, SearchWords, SearchWordsError, SessionReadiness,
-    UnavailableReason, WaitingApprovalsBody, WaitingApprovalsRequest,
+    ReadContractVersion, ReadContractVersionError, SearchBody, SearchHit, SearchHitRef,
+    SearchMatchedField, SearchNext, SearchRequest, SearchResponse, SearchSelector, SearchWords,
+    SearchWordsError, SessionReadiness, UnavailableReason, WaitingApprovalsBody,
+    WaitingApprovalsRequest,
 };
 
-const HIT: &str =
-    r#"{"historyId":"01890f2e-7b4c-7cc0-98c4-000000000004","itemId":"item-a","place":"7"}"#;
+const HIT: &str = r#"{"historyId":"01890f2e-7b4c-7cc0-98c4-000000000004","itemId":"item-a","place":"7","revision":"40"}"#;
 const RESULT_ID: &str = "01890f2e-7b4c-7cc0-98c4-000000000006";
 const APPROVAL_ID: &str = "01890f2e-7b4c-7cc0-98c4-000000000007";
 
@@ -21,6 +21,7 @@ fn hit() -> SearchHitRef {
         history_id: HISTORY_ID.parse().unwrap(),
         item_id: "item-a".parse().unwrap(),
         place: 7.into(),
+        revision: 40.into(),
     }
 }
 
@@ -328,7 +329,7 @@ fn search_spans_one_machine_and_ends_without_naming_a_session() {
     );
 
     let ok = format!(
-        r#"{{"kind":"ok","body":{{"resultId":"{RESULT_ID}","hits":[{{"address":{ADDRESS},"hit":{HIT},"revision":"40","snippet":{{"text":"deploy failed","cut":false}}}}],"next":{{"kind":"more","fromHit":1}},"truncated":false}}}}"#
+        r#"{{"kind":"ok","body":{{"resultId":"{RESULT_ID}","hits":[{{"address":{ADDRESS},"hit":{HIT},"matchedField":"assistantText","snippet":{{"text":"deploy failed","cut":false}}}}],"next":{{"kind":"more","fromHit":1}},"truncated":false}}}}"#
     );
     let decoded: SearchResponse = serde_json::from_str(&ok).unwrap();
     assert_eq!(serde_json::to_string(&decoded).unwrap(), ok);
@@ -341,7 +342,7 @@ fn search_spans_one_machine_and_ends_without_naming_a_session() {
         [SearchHit {
             address: address(),
             hit: hit(),
-            revision: 40.into(),
+            matched_field: SearchMatchedField::AssistantText,
             snippet: Some(serde_json::from_str(r#"{"cut":false,"text":"deploy failed"}"#).unwrap()),
         }]
     );
@@ -367,6 +368,94 @@ fn search_spans_one_machine_and_ends_without_naming_a_session() {
         "startAgain",
         "unknown variant",
     );
+}
+
+/// R55: a hit names its session, history, item, place, revision and the field that matched,
+/// with an optional line of text.
+#[test]
+fn a_search_hit_names_its_revision_and_matched_field_with_or_without_a_snippet() {
+    let without_snippet = format!(
+        r#"{{"address":{ADDRESS},"hit":{HIT},"matchedField":"toolRequest","snippet":null}}"#
+    );
+    assert_literal(
+        &without_snippet,
+        &SearchHit {
+            address: address(),
+            hit: hit(),
+            matched_field: SearchMatchedField::ToolRequest,
+            snippet: None,
+        },
+    );
+    for (literal, field) in [
+        ("userMessage", SearchMatchedField::UserMessage),
+        ("assistantText", SearchMatchedField::AssistantText),
+        ("toolRequest", SearchMatchedField::ToolRequest),
+    ] {
+        assert_literal(&format!(r#""{literal}""#), &field);
+    }
+
+    // A tool's output is never searched, so it is never a matched field.
+    assert_wire_refused::<SearchHit>(
+        &without_snippet.replace("toolRequest", "toolOutput"),
+        "toolOutput",
+        "unknown variant",
+    );
+    assert_wire_refused::<SearchHit>(
+        &without_snippet.replace(r#","matchedField":"toolRequest""#, ""),
+        "matchedField",
+        "missing field",
+    );
+    // The revision lives in the hit reference, once.
+    assert_wire_refused::<SearchHit>(
+        &without_snippet.replace(r#""snippet":null"#, r#""revision":"40","snippet":null"#),
+        "revision",
+        "unknown field",
+    );
+    assert_wire_refused::<SearchHit>(
+        &without_snippet.replace(r#","revision":"40""#, ""),
+        "revision",
+        "missing field",
+    );
+}
+
+/// Choosing a hit carries the revision it matched at, so two selections of the same item at
+/// different revisions stay distinct on the wire and the page can say whether the item changed.
+#[test]
+fn page_around_carries_the_exact_revision_of_the_chosen_hit() {
+    let around = |revision: u64| PageRequest {
+        address: address(),
+        selector: PageSelector::Around {
+            target: SearchHitRef {
+                revision: revision.into(),
+                ..hit()
+            },
+        },
+        limit: 64.try_into().unwrap(),
+        max_bytes: 524_288.try_into().unwrap(),
+        read_version: ReadContractVersion::FIRST,
+    };
+    let at_40 = serde_json::to_string(&around(40)).unwrap();
+    let at_41 = serde_json::to_string(&around(41)).unwrap();
+    assert_ne!(at_40, at_41, "the two selections must differ on the wire");
+    assert_eq!(
+        at_40,
+        format!(
+            r#"{{"address":{ADDRESS},"selector":{{"kind":"around","target":{HIT}}},"limit":64,"maxBytes":524288,"readVersion":1}}"#
+        )
+    );
+    assert_eq!(
+        at_41,
+        at_40.replace(r#""revision":"40""#, r#""revision":"41""#)
+    );
+
+    for (wire, revision) in [(&at_40, 40), (&at_41, 41)] {
+        let decoded: PageRequest = serde_json::from_str(wire).unwrap();
+        let PageSelector::Around { target } = &decoded.selector else {
+            panic!("an around selection must read as around: {decoded:?}")
+        };
+        assert_eq!(target.revision.get(), revision);
+        assert_eq!(decoded, around(revision));
+    }
 }
 
 #[test]

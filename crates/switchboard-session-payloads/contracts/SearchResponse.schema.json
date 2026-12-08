@@ -178,7 +178,7 @@
     },
     "SearchHit": {
       "additionalProperties": false,
-      "description": "One hit: where it is and, when the caller may see it, a bounded snippet.",
+      "description": "One hit: where it is, its revision (in `hit`), the field that matched and, when the\ncaller may see it, a bounded snippet.",
       "properties": {
         "address": {
           "$ref": "#/$defs/SessionReadAddress"
@@ -186,9 +186,8 @@
         "hit": {
           "$ref": "#/$defs/SearchHitRef"
         },
-        "revision": {
-          "$ref": "#/$defs/IssuedPosition",
-          "description": "The saved event whose body matched."
+        "matchedField": {
+          "$ref": "#/$defs/SearchMatchedField"
         },
         "snippet": {
           "anyOf": [
@@ -204,13 +203,13 @@
       "required": [
         "address",
         "hit",
-        "revision"
+        "matchedField"
       ],
       "type": "object"
     },
     "SearchHitRef": {
       "additionalProperties": false,
-      "description": "One item a search returned: its history, stable id and fixed place.",
+      "description": "One item a search returned: its history, stable id, fixed place, and the saved event\nwhose body matched. Choosing the hit sends this whole reference, so the page around it\ncan say whether the item changed since that revision.",
       "properties": {
         "historyId": {
           "$ref": "#/$defs/HistoryId"
@@ -220,14 +219,38 @@
         },
         "place": {
           "$ref": "#/$defs/ItemOrder"
+        },
+        "revision": {
+          "$ref": "#/$defs/IssuedPosition"
         }
       },
       "required": [
         "historyId",
         "itemId",
-        "place"
+        "place",
+        "revision"
       ],
       "type": "object"
+    },
+    "SearchMatchedField": {
+      "description": "Which searched field of the item matched (session-stream R55, D31). A tool's output is\nnever searched.",
+      "oneOf": [
+        {
+          "const": "userMessage",
+          "description": "What the person typed.",
+          "type": "string"
+        },
+        {
+          "const": "assistantText",
+          "description": "The agent's replies.",
+          "type": "string"
+        },
+        {
+          "const": "toolRequest",
+          "description": "What a tool was asked to do.",
+          "type": "string"
+        }
+      ]
     },
     "SearchNext": {
       "description": "Whether the result set has more hits.",

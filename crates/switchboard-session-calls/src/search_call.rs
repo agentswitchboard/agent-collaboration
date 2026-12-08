@@ -7,9 +7,8 @@ use serde::{Deserialize, Serialize};
 use switchboard_session_payloads::BoundedText;
 use workspace_ids::{MachineId, SearchResultId, SessionReadAddress};
 
-use crate::object_reader::{wire_enum, wire_object};
+use crate::object_reader::{wire_enum, wire_object, wire_string_enum};
 use crate::page_call::SearchHitRef;
-use crate::position_number::IssuedPosition;
 use crate::read_contract_version::ReadContractVersion;
 use crate::read_endings::MachineReadEnding;
 
@@ -104,13 +103,26 @@ wire_object! {
     }
 }
 
+wire_string_enum! {
+    /// Which searched field of the item matched (session-stream R55, D31). A tool's output is
+    /// never searched.
+    pub enum SearchMatchedField {
+        /// What the person typed.
+        UserMessage,
+        /// The agent's replies.
+        AssistantText,
+        /// What a tool was asked to do.
+        ToolRequest,
+    }
+}
+
 wire_object! {
-    /// One hit: where it is and, when the caller may see it, a bounded snippet.
+    /// One hit: where it is, its revision (in `hit`), the field that matched and, when the
+    /// caller may see it, a bounded snippet.
     pub struct SearchHit {
         pub address: SessionReadAddress,
         pub hit: SearchHitRef,
-        /// The saved event whose body matched.
-        pub revision: IssuedPosition,
+        pub matched_field: SearchMatchedField,
         pub snippet: Option<BoundedText>,
     }
 }

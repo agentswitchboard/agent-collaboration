@@ -27,8 +27,8 @@ pub use read_endings::{
     SessionTargetError, StartAgainReason, UnavailableReason, WaitingPromptSummary,
 };
 pub use search_call::{
-    SearchBody, SearchHit, SearchNext, SearchRequest, SearchResponse, SearchSelector, SearchWords,
-    SearchWordsError,
+    SearchBody, SearchHit, SearchMatchedField, SearchNext, SearchRequest, SearchResponse,
+    SearchSelector, SearchWords, SearchWordsError,
 };
 pub use session_position::SessionPosition;
 pub use waiting_approvals_call::{

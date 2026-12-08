@@ -7,9 +7,9 @@ use switchboard_session_calls::{
     FollowStart, FrameOrdinal, HitMatch, InspectBody, InspectRequest, InspectResponse,
     LoadResponse, MachineReadEnding, ObservedWait, ObservedWaitRequest, PageBody, PageEdge,
     PageRequest, PageResponse, PageSelector, ReadContractVersion, SearchBody, SearchHit,
-    SearchHitRef, SearchNext, SearchRequest, SearchResponse, SearchSelector, SessionPosition,
-    SessionReadEnding, SessionReadiness, SessionTargetError, StartAgainReason, UnavailableReason,
-    WaitingApprovalsBody, WaitingApprovalsRequest, WaitingApprovalsResponse,
+    SearchHitRef, SearchMatchedField, SearchNext, SearchRequest, SearchResponse, SearchSelector,
+    SessionPosition, SessionReadEnding, SessionReadiness, SessionTargetError, StartAgainReason,
+    UnavailableReason, WaitingApprovalsBody, WaitingApprovalsRequest, WaitingApprovalsResponse,
 };
 use switchboard_session_payloads::{Item, LoadBody, LoadState, SessionEventRecord};
 
@@ -58,6 +58,7 @@ fn hit() -> SearchHitRef {
         history_id: HISTORY_ID.parse().unwrap(),
         item_id: "item-a".parse().unwrap(),
         place: 7.into(),
+        revision: 40.into(),
     }
 }
 
@@ -369,13 +370,28 @@ pub(super) fn search_examples() -> [RootExamples; 2] {
         hits: vec![SearchHit {
             address: address(),
             hit: hit(),
-            revision: 40.into(),
+            matched_field: SearchMatchedField::AssistantText,
             snippet: Some(
                 serde_json::from_value(json!({"cut": false, "text": "deploy failed"})).unwrap(),
             ),
         }],
         next: SearchNext::More { from_hit: 1 },
         truncated: false,
+    };
+    // R55: the field that matched is named even when the caller may see no snippet.
+    let without_snippet = SearchBody {
+        result_id: RESULT_ID.parse().unwrap(),
+        hits: vec![SearchHit {
+            address: address(),
+            hit: SearchHitRef {
+                revision: 41.into(),
+                ..hit()
+            },
+            matched_field: SearchMatchedField::ToolRequest,
+            snippet: None,
+        }],
+        next: SearchNext::Exhausted,
+        truncated: true,
     };
     [
         RootExamples {
@@ -400,6 +416,12 @@ pub(super) fn search_examples() -> [RootExamples; 2] {
             root: "SearchResponse",
             examples: examples(vec![
                 ("hits", SearchResponse::Ok { body }),
+                (
+                    "hit-without-snippet-truncated",
+                    SearchResponse::Ok {
+                        body: without_snippet,
+                    },
+                ),
                 (
                     "machine-unavailable",
                     SearchResponse::Ending {
