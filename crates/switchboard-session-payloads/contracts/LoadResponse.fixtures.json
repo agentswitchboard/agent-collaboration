@@ -3,4 +3,4 @@
 {"name":"loaded","value":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"body":{"operationId":"01890f2e-7b4c-7cc0-98c4-000000000002","state":"loaded"},"kind":"ok","waitingPrompts":[]}},
 {"name":"unavailable","value":{"ending":{"ending":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"kind":"unavailable","reason":"storeUnavailable"},"kind":"authorized"},"kind":"ending"}},
 {"name":"refused","value":{"ending":{"kind":"refused"},"kind":"ending"}}
-],"revision":"session-read-contract-v1-r3"}
+],"revision":"session-read-contract-v1-r4"}

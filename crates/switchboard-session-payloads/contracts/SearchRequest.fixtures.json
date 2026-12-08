@@ -1,4 +1,4 @@
 {"examples":[
 {"name":"words","value":{"limit":50,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","readVersion":1,"selector":{"kind":"words","words":"deploy failed"}}},
 {"name":"next-page","value":{"limit":50,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","readVersion":1,"selector":{"fromHit":50,"kind":"next","resultId":"01890f2e-7b4c-7cc0-98c4-000000000006"}}}
-],"revision":"session-read-contract-v1-r3"}
+],"revision":"session-read-contract-v1-r4"}

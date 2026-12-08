@@ -1,4 +1,4 @@
 {"examples":[
 {"name":"observed-at-pin","value":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"body":{"asOf":"41","authority":{"kind":"unavailable"},"historyId":"01890f2e-7b4c-7cc0-98c4-000000000004","observed":[{"openedAt":"39","request":{"approvalRequestId":"01890f2e-7b4c-7cc0-98c4-000000000007","kind":"visible"},"turn":"turn-a"},{"openedAt":"40","request":{"kind":"redacted"},"turn":null}],"pinId":"01890f2e-7b4c-7cc0-98c4-000000000005"},"kind":"ok","waitingPrompts":[]}},
 {"name":"refused","value":{"ending":{"kind":"refused"},"kind":"ending"}}
-],"revision":"session-read-contract-v1-r3"}
+],"revision":"session-read-contract-v1-r4"}

@@ -1,4 +1,4 @@
-// Generated from the published schemas of session-read-contract-v1-r3. Do not edit.
+// Generated from the published schemas of session-read-contract-v1-r4. Do not edit.
 // Regenerate with UPDATE_SESSION_READ_CONTRACT=1 and the switchboard-session-payloads tests.
 // Patterns, lengths and numeric ranges are schema rules a type cannot carry.
 
