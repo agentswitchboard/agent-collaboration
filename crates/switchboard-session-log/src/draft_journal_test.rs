@@ -1,4 +1,5 @@
 use hegel::{TestCase, generators as gs};
+use switchboard_session_payloads::{AssistantBody, DecimalCount, ItemBody};
 
 use crate::{
     DraftBounds, DraftLayout, DraftPart, DraftRefusal, DraftRowInput, SessionLogEventPayload,
@@ -287,6 +288,172 @@ async fn appends_past_the_row_bound_are_retired_into_one_replace_in_the_same_sav
     );
     assert_eq!(store.draft_row_count().await.expect("count"), 1);
     assert_eq!(text_so_far(&mut store, &key).await, "abcd");
+}
+
+/// The journal's stored rows: ordinal, layout, cut, full size, and kept bytes.
+async fn stored_rows(store: &mut SessionLogStore) -> Vec<(i64, String, i64, Option<i64>, i64)> {
+    sqlx::query_as(
+        "SELECT ordinal, layout, cut, full_byte_len, byte_len FROM session_drafts ORDER BY ordinal",
+    )
+    .fetch_all(&mut store.connection)
+    .await
+    .expect("rows")
+}
+
+fn size(text: &str) -> i64 {
+    i64::try_from(text.len()).expect("size")
+}
+
+/// 390 KiB of three-byte characters whose start and end differ, so a cut shows which it kept.
+fn over_limit_text() -> String {
+    "頭".repeat(100 * 1024) + &"尾".repeat(30 * 1024)
+}
+
+/// What R32 keeps of a text part with nothing to escape: the most whole characters from its
+/// start that fit 256 KiB, and from its end that fit 64 KiB.
+fn kept_start_and_end(text: &str) -> String {
+    let mut head = String::new();
+    for character in text.chars() {
+        if head.len() + character.len_utf8() > 256 * 1024 {
+            break;
+        }
+        head.push(character);
+    }
+    let mut tail_reversed = String::new();
+    for character in text.chars().rev() {
+        if tail_reversed.len() + character.len_utf8() > 64 * 1024 {
+            break;
+        }
+        tail_reversed.push(character);
+    }
+    head + &tail_reversed.chars().rev().collect::<String>()
+}
+
+#[tokio::test]
+async fn a_draft_over_the_item_limit_is_saved_cut_with_its_full_size_and_restart_recovers_the_cut()
+{
+    let (folder, mut store, key) = store_with_session("cut").await;
+    let journal = open_item(&mut store, &key).await;
+    let text = over_limit_text();
+    let full = size(&text);
+
+    save(
+        &mut store,
+        draft(&journal, 1, 1, DraftLayout::Replace, &text),
+    )
+    .await;
+    let rows_after_replace = stored_rows(&mut store).await;
+    // An Append onto a cut journal is saved as one Replace of the cut whole.
+    let appended = save(&mut store, draft(&journal, 1, 2, DraftLayout::Append, "!")).await;
+    let rows_after_append = stored_rows(&mut store).await;
+    let saved = store
+        .draft_texts(&key, "item-1")
+        .await
+        .expect("drafts")
+        .pop()
+        .expect("one part");
+    // Closed and waited for, as a stopped Router's file is, before the restart opens it.
+    sqlx::Connection::close(store.connection)
+        .await
+        .expect("close");
+    let mut restarted = SessionLogStore::open(&folder.path().join(crate::SESSION_LOG_FILE_NAME))
+        .await
+        .expect("reopen");
+    restarted.repair_open_work(AT_MS).await.expect("repair");
+    let head = restarted.head(&key).await.expect("head").expect("session");
+    let recovered = restarted
+        .events_after(&head.history_id, 0, 10)
+        .await
+        .expect("events")
+        .into_iter()
+        .find_map(|event| match event.record.payload {
+            SessionLogEventPayload::ItemInterrupted { item } => match item.body {
+                ItemBody::Assistant {
+                    body: AssistantBody::Message { text },
+                    ..
+                } => Some(text),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the interrupted reply");
+
+    let kept_once = kept_start_and_end(&text);
+    let kept_after_append = kept_start_and_end(&format!("{text}!"));
+    assert_eq!(
+        rows_after_replace,
+        [(1, "replace".to_owned(), 1, Some(full), size(&kept_once))]
+    );
+    assert!(
+        matches!(appended, SessionLogMemberOutcome::DraftSaved(saved) if saved.saved_layout == DraftLayout::Replace && saved.retired_rows == 1),
+        "{appended:?}"
+    );
+    assert_eq!(
+        rows_after_append,
+        [(
+            2,
+            "replace".to_owned(),
+            1,
+            Some(full + 1),
+            size(&kept_after_append)
+        )]
+    );
+    assert_eq!(saved.text, kept_after_append);
+    assert_eq!(
+        saved.full_bytes,
+        Some(u64::try_from(full + 1).expect("size"))
+    );
+    assert!(recovered.is_cut(), "the recovered text says it was cut");
+    assert_eq!(recovered.text(), kept_after_append);
+    assert_eq!(
+        recovered.full_bytes().map(DecimalCount::get),
+        Some(u64::try_from(full + 1).expect("size")),
+        "the recovered text keeps the full size"
+    );
+}
+
+#[tokio::test]
+async fn an_append_that_would_pass_the_item_limit_is_compacted_into_one_cut_replace() {
+    let (_folder, mut store, key) = store_with_session("cut-append").await;
+    let journal = open_item(&mut store, &key).await;
+    save(&mut store, draft(&journal, 1, 1, DraftLayout::Replace, "é")).await;
+    let addition = over_limit_text();
+
+    let appended = save(
+        &mut store,
+        draft(&journal, 1, 2, DraftLayout::Append, &addition),
+    )
+    .await;
+    let rows = stored_rows(&mut store).await;
+    let saved = store
+        .draft_texts(&key, "item-1")
+        .await
+        .expect("drafts")
+        .pop()
+        .expect("one part");
+
+    let whole = format!("é{addition}");
+    assert!(
+        matches!(appended, SessionLogMemberOutcome::DraftSaved(saved) if saved.saved_layout == DraftLayout::Replace && saved.retired_rows == 1),
+        "{appended:?}"
+    );
+    assert_eq!(
+        rows,
+        [(
+            2,
+            "replace".to_owned(),
+            1,
+            Some(size(&whole)),
+            size(&saved.text)
+        )]
+    );
+    assert!(saved.text.starts_with("é頭"), "the true start is kept");
+    assert!(saved.text.ends_with("尾尾"), "the true end is kept");
+    assert_eq!(
+        saved.full_bytes,
+        Some(u64::try_from(whole.len()).expect("size"))
+    );
+    assert!(saved.text.len() < whole.len());
 }
 
 #[hegel::test(test_cases = 40)]

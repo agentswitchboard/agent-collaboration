@@ -157,9 +157,11 @@ impl SessionOwnerExecution {
         let offered = match work {
             AuthorizedWork::Cancel(_) => return Err(OwnerTaskError::ExecutorStopped),
             AuthorizedWork::Prompt(input) => {
-                // R48 / D41: while recording is behind, no new turn reaches the harness. A
-                // running turn finishes, and the local stop path is never held by this.
-                if self.publisher.recording_is_behind() {
+                // The session log decides whether a new turn may start (R48, D41); a refused
+                // Prompt never reaches the harness. Steers, settings and stops are not asked.
+                if let switchboard_session_events::NewTurnAdmission::RefusedWhileBehind(_) =
+                    self.publisher.new_turn_admission()
+                {
                     return Ok(Some(definitely_unsent(authorization)));
                 }
                 let Some(content) = self.calls.content(&input.input) else {

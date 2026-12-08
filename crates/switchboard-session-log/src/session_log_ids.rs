@@ -4,6 +4,8 @@ use std::sync::{Mutex, PoisonError};
 
 use uuid::{ContextV7, Timestamp, Uuid};
 
+use crate::SessionLogStoreError;
+
 /// Mints time-ordered UUIDv7 ids. It never reads a clock; every id is minted at a time the
 /// writer took from the injected clock and passed in.
 pub struct SessionLogIdMint {
@@ -60,8 +62,9 @@ impl SessionLogEventId {
         &self.0
     }
 
-    pub(crate) fn from_stored(value: String) -> Self {
-        Self(value)
+    /// An event id read back from the log; anything but a hyphenated UUIDv7 is refused.
+    pub(crate) fn from_stored(value: String) -> Result<Self, SessionLogStoreError> {
+        stored_uuid_v7(value, "event_id").map(Self)
     }
 }
 
@@ -75,8 +78,27 @@ impl SessionLogHistoryId {
         &self.0
     }
 
-    pub(crate) fn from_stored(value: String) -> Self {
+    /// A history id read back from the log; anything but a hyphenated UUIDv7 is refused.
+    pub(crate) fn from_stored(value: String) -> Result<Self, SessionLogStoreError> {
+        stored_uuid_v7(value, "history_id").map(Self)
+    }
+
+    /// A history id minted by this log for a new history.
+    pub(crate) fn minted(value: String) -> Self {
         Self(value)
+    }
+}
+
+/// Checks a stored id is exactly the hyphenated UUIDv7 text this log mints.
+fn stored_uuid_v7(value: String, column: &'static str) -> Result<String, SessionLogStoreError> {
+    match Uuid::try_parse(&value) {
+        Ok(uuid)
+            if uuid.get_version() == Some(uuid::Version::SortRand)
+                && uuid.hyphenated().to_string() == value =>
+        {
+            Ok(value)
+        }
+        Ok(_) | Err(_) => Err(SessionLogStoreError::InvalidRow(column)),
     }
 }
 

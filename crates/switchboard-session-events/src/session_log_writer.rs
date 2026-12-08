@@ -11,7 +11,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
 };
 
 use router_clock::{ClockInstant, RuntimeClock};
@@ -27,70 +26,19 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
+use crate::recording_health::{
+    BUSY_RECOVERY_PROBE_INTERVAL, HealthState, NewTurnAdmission, RecordingBehindReason,
+    RecordingBudget, RecordingHealth,
+};
+
 /// How many requests one group may hold, so a group's work and bytes stay bounded; the rest
 /// ride the next group in arrival order.
 const MAX_GROUP_MEMBERS: usize = 256;
 /// How many requests may wait for the writer before a new one is refused as behind.
 const QUEUE_CAPACITY: usize = 4096;
 /// How many times a group that met another connection's lock is tried before it is reported
-/// busy; each try waits SQLite's own bounded busy wait (A19, unmeasured until A12).
-const BUSY_ATTEMPTS: u32 = 4;
-
-/// How old unforced work may get before recording shows as behind (A14: a measured budget,
-/// not a promise; this default stands until A12/A14 measure the real Router).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RecordingBudget {
-    pub behind_after: Duration,
-}
-
-impl Default for RecordingBudget {
-    fn default() -> Self {
-        Self {
-            behind_after: Duration::from_secs(1),
-        }
-    }
-}
-
-/// Whether a session's recording is keeping up (D41, R48).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RecordingHealth {
-    Current,
-    Behind(RecordingBehindReason),
-}
-
-impl RecordingHealth {
-    #[must_use]
-    pub const fn is_behind(self) -> bool {
-        matches!(self, Self::Behind(_))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RecordingBehindReason {
-    /// Startup repair has not finished.
-    Recovering,
-    /// The session's oldest unforced work is older than the budget.
-    Overdue,
-    /// The store stayed busy past the bounded retry (A19).
-    Busy,
-    /// The disk or the file's cap is full.
-    Full,
-    /// The file is damaged or is not a database.
-    Damaged,
-    /// Any other failure of the file.
-    Unavailable,
-}
-
-impl From<SessionLogTrouble> for RecordingBehindReason {
-    fn from(trouble: SessionLogTrouble) -> Self {
-        match trouble {
-            SessionLogTrouble::Busy => Self::Busy,
-            SessionLogTrouble::Full => Self::Full,
-            SessionLogTrouble::Damaged => Self::Damaged,
-            SessionLogTrouble::Io => Self::Unavailable,
-        }
-    }
-}
+/// busy; each try waits SQLite's own bounded busy wait, about 250 ms in all (A19).
+const BUSY_ATTEMPTS: u32 = switchboard_session_log::BUSY_ATTEMPTS_WITHIN_A19;
 
 /// Events saved by one forced group, with their durable numbers.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -193,12 +141,6 @@ impl WriterRequest {
     }
 }
 
-#[derive(Default)]
-struct HealthState {
-    store_trouble: Option<RecordingBehindReason>,
-    overdue_sessions: BTreeSet<SessionLogKey>,
-}
-
 /// The one writer of the Router's session log, shared by every session owner and custody.
 pub struct SessionLogWriter {
     requests: mpsc::Sender<WriterRequest>,
@@ -299,14 +241,17 @@ impl SessionLogWriter {
         if !*self.ready.borrow() {
             return RecordingHealth::Behind(RecordingBehindReason::Recovering);
         }
-        let health = self.health.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(trouble) = health.store_trouble {
-            return RecordingHealth::Behind(trouble);
-        }
-        if health.overdue_sessions.contains(session) {
-            return RecordingHealth::Behind(RecordingBehindReason::Overdue);
-        }
-        RecordingHealth::Current
+        self.health
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .of_session(session, self.clock.monotonic_now())
+    }
+
+    /// Whether `session` may start a new turn now. The session's owner asks this in its
+    /// serialized Prompt step, before any offer reaches the agent (R48, D41).
+    #[must_use]
+    pub fn admit_new_turn(&self, session: &SessionLogKey) -> NewTurnAdmission {
+        self.recording_health(session).into()
     }
 
     /// Gives a session its log if it has none; idempotent.
@@ -615,6 +560,7 @@ impl SessionLogWriterTask {
             () = shutdown.cancelled() => return,
             () = readiness.wait_ready() => {}
         }
+        let writer = Arc::clone(&self.writer);
         loop {
             let first = tokio::select! {
                 biased;
@@ -623,6 +569,10 @@ impl SessionLogWriterTask {
                     Some(request) => request,
                     None => return,
                 },
+                () = busy_recovery_probe_due(&writer) => {
+                    probe_busy_store(&writer).await;
+                    continue;
+                }
             };
             let mut group = vec![first];
             while group.len() < MAX_GROUP_MEMBERS {
@@ -640,6 +590,11 @@ impl SessionLogWriterTask {
     async fn force_group(&self, group: Vec<WriterRequest>) {
         let writer = &self.writer;
         let started = writer.clock.monotonic_now();
+        writer
+            .health
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .force_started(started);
         let overdue: BTreeSet<SessionLogKey> = group
             .iter()
             .filter(|request| {
@@ -731,6 +686,34 @@ impl SessionLogWriterTask {
     }
 }
 
+/// Resolves after one probe interval while recording is behind because the file was busy;
+/// never otherwise.
+async fn busy_recovery_probe_due(writer: &SessionLogWriter) {
+    let busy = writer
+        .health
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_busy();
+    if busy {
+        writer.clock.sleep_for(BUSY_RECOVERY_PROBE_INTERVAL).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Clears a busy store's trouble once a save could take the lock again; nothing is written,
+/// so no event, number or draft changes.
+async fn probe_busy_store(writer: &SessionLogWriter) {
+    let writable = writer.store.lock().await.probe_writable().await;
+    if writable.is_ok() {
+        writer
+            .health
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .busy_cleared();
+    }
+}
+
 enum GroupFailure {
     NotSaved(SessionLogGroupError),
     /// The commit was uncertain; each events member that is found saved by its exact ids is
@@ -788,15 +771,10 @@ impl SessionLogWriter {
         overdue: &BTreeSet<SessionLogKey>,
         group: &[WriterRequest],
     ) {
-        let mut health = self.health.lock().unwrap_or_else(PoisonError::into_inner);
-        health.store_trouble = trouble;
-        for request in group {
-            let session = request.session();
-            if trouble.is_none() && !overdue.contains(session) {
-                health.overdue_sessions.remove(session);
-            }
-        }
-        health.overdue_sessions.extend(overdue.iter().cloned());
+        self.health
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .force_ended(trouble, overdue, group.iter().map(WriterRequest::session));
     }
 }
 

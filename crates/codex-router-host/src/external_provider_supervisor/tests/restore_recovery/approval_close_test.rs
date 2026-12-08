@@ -225,6 +225,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
         clock.clone(),
         supervisor.approval_session_record(),
         session_log,
+        tokio_util::task::TaskTracker::new(),
     );
     supervisor.attach_approval_custody(
         core.acp_attachment.clone(),

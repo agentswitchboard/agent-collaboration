@@ -2,7 +2,8 @@
 
 Colocated unit tests cover publication and replay, owner inbox ordering and
 refusal, inventory metadata, the event hub's node-tap records, durable
-publication through the session log, the session-log writer's grouping,
+publication through the session log (facts the log refuses reach no reader and
+are never reported applied), the session-log writer's grouping,
 readiness and health, its settling of an uncertain commit by exact event ids,
 and the draft-journal writer's interval saves, including a late answer for a
 replaced history that must not touch the new history's text. They run with the
@@ -17,4 +18,8 @@ The session-log writer's public API against real SQLite files:
   behind with its reason, nothing is confirmed or numbered early, earlier
   events stay readable, and nothing is deleted or replaced. A log the writer
   cannot read answers readers "unavailable", never an empty history, and the
-  empty-success reader build fails.
+  empty-success reader build fails. An idle writer behind a busy file recovers
+  on its own once the lock is gone (its probe writes nothing), and a forced
+  save stalled past A19's allowance shows as behind while it is still stalled.
+  A save that only waited in the queue is not stalled once its own force
+  begins: a stall is measured from when the force began.

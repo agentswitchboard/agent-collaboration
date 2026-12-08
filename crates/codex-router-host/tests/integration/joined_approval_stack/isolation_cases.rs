@@ -323,6 +323,7 @@ async fn multi_endpoint_duplicate_session_id_and_replaced_holder_outstanding_wai
         clock.clone(),
         ApprovalSessionRecord::default(),
         session_log_2,
+        tokio_util::task::TaskTracker::new(),
     );
     let bridge_2 = core_2.link_bridge.clone();
     let mac_2 = enrolled

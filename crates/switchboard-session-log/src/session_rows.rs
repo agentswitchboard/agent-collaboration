@@ -77,3 +77,13 @@ pub(crate) async fn insert_history(
 pub(crate) fn stored_count(value: i64, column: &'static str) -> Result<u64, SessionLogStoreError> {
     u64::try_from(value).map_err(|_| SessionLogStoreError::InvalidRow(column))
 }
+
+/// A stored boolean, which is exactly `0` or `1`; any other value marks the row invalid and
+/// is never read as `false`.
+pub(crate) fn stored_flag(value: i64, column: &'static str) -> Result<bool, SessionLogStoreError> {
+    match value {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(SessionLogStoreError::InvalidRow(column)),
+    }
+}

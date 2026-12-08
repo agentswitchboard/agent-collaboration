@@ -186,7 +186,9 @@ fn split_into_single_events(
 }
 
 /// Wrong build: writes the newest `count` events of the one history again, straight into the
-/// table, as a repair that never checks what is already closed would.
+/// table, as a repair that never checks what is already closed would. Each copy gets its own
+/// UUIDv7 (the original's time, version and variant, a new last field), so the record, not the
+/// stored-id check, is what rejects this build.
 async fn write_last_events_again(path: &std::path::Path, count: u64) -> Result<(), sqlx::Error> {
     use sqlx::Connection as _;
     if count == 0 {
@@ -202,9 +204,10 @@ async fn write_last_events_again(path: &std::path::Path, count: u64) -> Result<(
     sqlx::query(
         "INSERT INTO session_events (event_id, history_id, event_number, format_version, encoding, \
          request_id, event_kind, item_id, turn_id, body, created_at, updated_at) \
-         SELECT event_id || '-again', history_id, event_number + ?, format_version, encoding, \
+         SELECT substr(event_id, 1, 24) || printf('%012x', event_number + ?1), history_id, \
+                event_number + ?1, format_version, encoding, \
                 request_id, event_kind, item_id, turn_id, body, created_at, updated_at \
-         FROM session_events WHERE history_id = ? AND event_number > ?",
+         FROM session_events WHERE history_id = ?2 AND event_number > ?3",
     )
     .bind(count)
     .bind(&history_id)

@@ -15,8 +15,9 @@ use switchboard_approval_ports::{
     approval_value_builders,
 };
 use switchboard_message_system::{ApprovalLinkBridge, WorkLinkEnrollment};
-use switchboard_session_events::{ApprovalWaitRecord, SessionLogWriter};
+use switchboard_session_events::{ApprovalWaitRecord, SessionLogCommitFailure, SessionLogWriter};
 use switchboard_session_registration::ApprovalSessionRecord;
+use tokio_util::task::TaskTracker;
 
 /// Composed handles handed once at startup to the message system and provider supervisor.
 pub struct ComposedApprovalCore {
@@ -29,11 +30,13 @@ pub struct ComposedApprovalCore {
 
 /// Constructs Mac approval custody, splitting builder tokens exclusively to their owners.
 /// Custody forces each wait's record into the Router's one session log before the link is
-/// offered the wait (R49).
+/// offered the wait (R49). Each force and close runs as a task of `log_effects`, which the
+/// Host drains before it stops the writer.
 pub fn compose_approval_core(
     clock: Arc<dyn RuntimeClock>,
     session_record: ApprovalSessionRecord,
     session_log: Arc<SessionLogWriter>,
+    log_effects: TaskTracker,
 ) -> ComposedApprovalCore {
     let (harness_values, custody_values, owner_values) = approval_value_builders();
     let harness_values = Arc::new(harness_values);
@@ -42,6 +45,7 @@ pub fn compose_approval_core(
     let id_mint = ClockApprovalIdMint::new(Arc::clone(&clock));
     let wait_log = Arc::new(SessionLogApprovalWaits {
         session_log,
+        log_effects,
         custody: OnceLock::new(),
     });
 
@@ -74,6 +78,8 @@ pub fn compose_approval_core(
 /// Wires custody's wait-log port to the session log's writer.
 struct SessionLogApprovalWaits {
     session_log: Arc<SessionLogWriter>,
+    /// Owns every force and close in flight; never a detached task.
+    log_effects: TaskTracker,
     custody: OnceLock<Weak<dyn ApprovalWaitForceCallbacks>>,
 }
 
@@ -82,7 +88,7 @@ impl ApprovalWaitLogPort<SessionRef> for SessionLogApprovalWaits {
         let session_log = Arc::clone(&self.session_log);
         let custody = self.custody.get().cloned();
         let board = collaboration_protocol::ProviderIdentity::session_to_board(&open.session);
-        tokio::spawn(async move {
+        self.log_effects.spawn(async move {
             let outcome = match board {
                 Ok(board) => session_log
                     .force_wait_open(
@@ -106,12 +112,26 @@ impl ApprovalWaitLogPort<SessionRef> for SessionLogApprovalWaits {
 
     fn record_wait_closed(&self, close: WaitLogClose) {
         let session_log = Arc::clone(&self.session_log);
-        tokio::spawn(async move {
-            if let Err(failure) = session_log
-                .record_wait_closed(wait_record(close.private_ref.to_string(), &close.link))
-                .await
-            {
-                tracing::warn!(%failure, "an approval wait's close was not saved to the session log");
+        let custody = self.custody.get().cloned();
+        self.log_effects.spawn(async move {
+            let record = wait_record(close.private_ref.to_string(), &close.link);
+            match session_log.record_wait_closed(record).await {
+                Ok(()) => {}
+                // Not saved (busy, full, still recovering): custody keeps the close and asks
+                // again with its next step. A retry after an uncertain save that did land is
+                // refused by the log as no longer open, so a close is never saved twice.
+                Err(SessionLogCommitFailure::NotSaved(reason)) => {
+                    match custody.and_then(|custody| custody.upgrade()) {
+                        Some(custody) => custody.on_wait_close_not_saved(close),
+                        None => tracing::warn!(
+                            ?reason,
+                            "an approval wait's close was not saved and custody has ended"
+                        ),
+                    }
+                }
+                Err(failure) => {
+                    tracing::warn!(%failure, "the session log refused an approval wait's close");
+                }
             }
         });
     }

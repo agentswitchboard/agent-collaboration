@@ -1,10 +1,18 @@
 # Session log tests
 
 Colocated unit tests (`src/*_test.rs`) cover the schema and its forced-write
-settings, the event codec, the search index's chosen words, the draft
-journal's refusals and compaction (with a property test against an
-independent fold), one forced group's atomicity, restart repair, and the
-approval view merger.
+settings, the refusal of a stored event or history id that is not a UUIDv7
+and of a stored boolean other than 0 or 1, the event codec, the search index's
+chosen words, the draft journal's refusals and compaction (with a property
+test against an independent fold), the R32/R46 cut of a draft over the item
+limit (its first 256 KiB and last 64 KiB of encoded text, its full size saved
+with the cut, with a property test of the cut), one forced group's atomicity,
+restart repair (which recovers a cut draft as cut, with its full size), and
+the approval view merger.
+
+The draft cut's marker and full size were added by their own migration
+(`20261208000000_session_log_draft_cut.sql`), so the kept version 1 log file
+below still opens with its recorded migration checksum.
 
 ## `integration` (`tests/integration/main.rs`)
 

@@ -7,7 +7,7 @@ use switchboard_session_payloads::{
 };
 
 use super::*;
-use crate::session_log_writer::{RecordingBehindReason, RecordingBudget, RecordingHealth};
+use crate::recording_health::{RecordingBehindReason, RecordingBudget, RecordingHealth};
 
 struct Rig {
     writer: Arc<SessionLogWriter>,

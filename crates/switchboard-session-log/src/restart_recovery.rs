@@ -7,7 +7,7 @@
 
 use sqlx::Row;
 use switchboard_session_payloads::{
-    AssistantBody, BoundedText, Item, ItemBody, ToolState, UserBody,
+    AssistantBody, BoundedText, DecimalCount, Item, ItemBody, ToolState, UserBody,
 };
 
 use crate::{
@@ -202,11 +202,12 @@ async fn repair_history(
 }
 
 /// The item as it reads after a restart: its last saved draft text in place of its body's
-/// text so far. Text sent live after that save is lost (R46).
+/// text so far, still marked cut with its full size when the draft was cut (R32, R46). Text
+/// sent live after that save is lost.
 #[must_use]
 pub fn with_saved_text(mut item: Item, drafts: &[DraftText]) -> Item {
     for draft in drafts {
-        let text = BoundedText::whole(draft.text.clone());
+        let text = saved_bounded_text(draft);
         match (&mut item.body, draft.part) {
             (
                 ItemBody::User {
@@ -240,6 +241,16 @@ pub fn with_saved_text(mut item: Item, drafts: &[DraftText]) -> Item {
         }
     }
     item
+}
+
+/// A saved draft's text as the item carries it. The journal's reader already refused any row
+/// whose full size is below the bytes it kept, so a cut draft always makes a cut text.
+fn saved_bounded_text(draft: &DraftText) -> BoundedText {
+    match draft.full_bytes {
+        Some(full_bytes) => BoundedText::cut(draft.text.clone(), DecimalCount::from(full_bytes))
+            .unwrap_or_else(|_| BoundedText::whole(draft.text.clone())),
+        None => BoundedText::whole(draft.text.clone()),
+    }
 }
 
 #[cfg(test)]

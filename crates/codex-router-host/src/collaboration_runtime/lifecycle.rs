@@ -17,6 +17,7 @@ impl CollaborationRuntime {
                     None => continue,
                 }),
                 failure = self.collaboration_api.failure() => CollaborationFailure::LocalListener(failure),
+                failure = self.session_log.writer_stopped() => CollaborationFailure::LocalListener(failure),
                 failure = async {
                     match &mut self.tailscale_exposure {
                         Some(exposure) => exposure.failure().await,
@@ -92,6 +93,11 @@ impl CollaborationRuntime {
                     ));
                 }
             }
+        }
+        // Provider sessions, the message system and every listener have drained; only now
+        // may the writer stop, after custody's last forces and closes are saved.
+        if let Err(error) = self.session_log.drain_then_stop().await {
+            failure.get_or_insert(error);
         }
         if let Some(task) = self.provider_retention.take()
             && task.await.is_err()

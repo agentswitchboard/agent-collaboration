@@ -163,6 +163,15 @@ where
     Connection: Clone + Eq,
     H: ApprovalHarnessPort,
 {
+    // A wait that ended while its open was being forced: a landed open is closed at once with
+    // the same link, and nothing about it reaches the link (R49).
+    if let Some(close) = state.ended_before_forced.remove(waiting_request) {
+        match outcome {
+            WaitForceOutcome::Forced { .. } => state.closes_due.push(close),
+            WaitForceOutcome::NotSaved => {}
+        }
+        return Vec::new();
+    }
     let pending = state
         .waits
         .get(waiting_request)

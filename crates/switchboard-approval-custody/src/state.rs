@@ -128,6 +128,9 @@ pub(crate) struct CustodyState<Enrollment, Connection, Association> {
     pub(crate) forces_due: Vec<DueWaitForce<Association>>,
     /// Forced waits that ended; their close is recorded once the lock is released.
     pub(crate) closes_due: Vec<WaitLogClose>,
+    /// Waits that ended while their open-force was still in flight. If the open lands, its
+    /// close is owed (R49); if it was not saved, nothing is.
+    pub(crate) ended_before_forced: HashMap<WaitingRequestId, WaitLogClose>,
 }
 
 impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
@@ -148,6 +151,7 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
             conflicts: VecDeque::new(),
             forces_due: Vec::new(),
             closes_due: Vec::new(),
+            ended_before_forced: HashMap::new(),
         }
     }
 
@@ -163,6 +167,7 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
             conflicts: VecDeque::new(),
             forces_due: Vec::new(),
             closes_due: Vec::new(),
+            ended_before_forced: HashMap::new(),
         }
     }
 
@@ -206,13 +211,20 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
         if should_remove && let Some(removed) = self.waits.remove(waiting_request) {
             if let Some(request_id) = removed.request_id {
                 self.by_request_id.remove(&request_id);
-                if matches!(removed.durability, WaitDurability::Forced { .. })
-                    && let Some(link) = removed.log_link
-                {
-                    self.closes_due.push(WaitLogClose {
+                if let Some(link) = removed.log_link {
+                    let close = WaitLogClose {
                         private_ref: request_id,
                         link,
-                    });
+                    };
+                    match removed.durability {
+                        WaitDurability::Forced { .. } => self.closes_due.push(close),
+                        // The open may still land; its answer decides whether a close is owed.
+                        WaitDurability::PendingForce => {
+                            self.ended_before_forced
+                                .insert(waiting_request.clone(), close);
+                        }
+                        WaitDurability::NeverForwarded => {}
+                    }
                 }
             }
             self.wait_order.retain(|id| id != waiting_request);

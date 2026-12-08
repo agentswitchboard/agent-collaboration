@@ -26,6 +26,15 @@ struct Fixture {
     _stop: tokio_util::sync::DropGuard,
 }
 
+/// A fixed UUIDv7 for fixture ids, never read from the wall clock.
+fn fixed_v7(seconds: u64) -> Uuid {
+    Uuid::new_v7(uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        1_765_000_000 + seconds,
+        0,
+    ))
+}
+
 async fn fixture(capacity: usize) -> Fixture {
     let root = tempfile::tempdir().expect("temporary store");
     let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
@@ -51,15 +60,15 @@ async fn fixture(capacity: usize) -> Fixture {
     let writer_stop = stop.child_token();
     let writer_task = tokio::spawn(writer_task.run(writer_stop.clone()));
     let session: SessionRef = serde_json::from_value(serde_json::json!({
-        "endpoint": {"serviceId": Uuid::now_v7(), "endpointId": "claude-local"},
-        "sessionId": Uuid::now_v7(),
+        "endpoint": {"serviceId": fixed_v7(1), "endpointId": "claude-local"},
+        "sessionId": fixed_v7(2),
     }))
     .expect("session");
     let (inbox, task) = hub.owner_inbox(
         session.clone(),
         NonZeroUsize::new(capacity).expect("capacity"),
     );
-    let incarnation = Uuid::now_v7();
+    let incarnation = fixed_v7(3);
     inbox
         .install_incarnation(None, incarnation)
         .expect("install owner");
@@ -470,7 +479,7 @@ async fn a_superseded_incarnation_stops_publishing_and_saved_events_stay_as_they
         .await;
     fixture
         .inbox
-        .install_incarnation(Some(fixture.incarnation), Uuid::now_v7())
+        .install_incarnation(Some(fixture.incarnation), fixed_v7(4))
         .expect("replacement owner");
 
     let outcome = publisher
@@ -504,21 +513,87 @@ async fn a_batch_the_log_could_not_save_reaches_no_reader() {
     assert!(durable_numbers(&fixture).await.is_empty());
 }
 
+/// Every event a subscriber has been sent so far, without waiting.
+fn emitted(
+    receiver: &mut tokio::sync::broadcast::Receiver<collaboration_contracts::HubEvent>,
+) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    while let Ok(event) = receiver.try_recv() {
+        events.push(event.event);
+    }
+    events
+}
+
 #[tokio::test]
-async fn facts_the_log_refuses_by_its_own_rules_still_reach_readers_with_nothing_durable() {
+async fn facts_the_log_refuses_by_its_own_rules_reach_no_reader_and_are_never_applied() {
+    use collaboration_contracts::SessionEventHub as _;
     let fixture = fixture(8).await;
     let publisher = publisher(&fixture);
     publisher
         .publish_rebase(stamp(&fixture, 1), baseline())
         .await;
+    let mut subscriber = fixture
+        .hub
+        .attach(fixture.session.clone())
+        .await
+        .expect("attach")
+        .receiver;
 
-    // A turn that never started in the log cannot end in it.
+    // A turn that never started in the log cannot end in it; the hub alone would take it.
     let outcome = publisher
         .publish_commit(stamp(&fixture, 2), vec![ended("never-started")], 0)
         .await;
+    let emitted_after_refusal = emitted(&mut subscriber);
+    let stamp_after_refusal = last_applied(&fixture);
+    // Control: once the owner rebases (which asks subscribers to attach again), a batch the log
+    // accepts reaches a subscriber attached the same way.
+    let rebased = publisher
+        .publish_rebase(stamp(&fixture, 3), baseline())
+        .await;
+    let mut subscriber = fixture
+        .hub
+        .attach(fixture.session.clone())
+        .await
+        .expect("attach again")
+        .receiver;
+    let accepted = publisher
+        .publish_commit(stamp(&fixture, 4), vec![started("turn-1")], 0)
+        .await;
+    let emitted_after_accepted = emitted(&mut subscriber);
 
-    assert_eq!(outcome, DurablePublicationOutcome::Applied);
-    assert_eq!(last_applied(&fixture), Some(2));
-    assert_eq!(saved_numbers(&fixture).await, 0);
-    assert!(durable_numbers(&fixture).await.is_empty());
+    assert_eq!(
+        outcome,
+        DurablePublicationOutcome::LogRefused(
+            switchboard_session_log::SessionLogEventRefusal::TurnNotOpen
+        )
+    );
+    assert!(
+        emitted_after_refusal.is_empty(),
+        "no lasting fact of the refused batch reached a subscriber: {emitted_after_refusal:?}"
+    );
+    assert_eq!(
+        stamp_after_refusal,
+        Some(1),
+        "the refused batch's stamp never applied"
+    );
+    assert_eq!(rebased, DurablePublicationOutcome::Applied);
+    assert_eq!(accepted, DurablePublicationOutcome::Applied);
+    assert!(
+        emitted_after_accepted
+            .iter()
+            .any(|event| matches!(event, SessionEvent::TurnStarted { turn_id, .. } if turn_id == "turn-1")),
+        "the subscriber does receive a batch the log accepts: {emitted_after_accepted:?}"
+    );
+    assert!(
+        !emitted_after_accepted
+            .iter()
+            .any(|event| matches!(event, SessionEvent::TurnEnded { .. })),
+        "the refused end never appears later either: {emitted_after_accepted:?}"
+    );
+    assert_eq!(
+        saved_numbers(&fixture).await,
+        1,
+        "only the accepted start was saved"
+    );
+    assert_eq!(durable_numbers(&fixture).await, [1]);
 }

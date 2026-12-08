@@ -244,13 +244,95 @@ async fn numbered_wait_events(
         .collect()
 }
 
+/// The wait's saved local state, read through a separate read-only connection.
+async fn saved_wait_state(log: &std::path::Path, private_ref: &str) -> Option<WaitLocalState> {
+    let mut reader =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(log).read_only(true))
+            .await
+            .unwrap();
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT local_state FROM approval_waits WHERE private_ref = ?")
+            .bind(private_ref)
+            .fetch_optional(&mut reader)
+            .await
+            .unwrap();
+    stored.map(|state| state.parse().unwrap())
+}
+
+/// Each Raise's private reference and its wait's saved state at the moment the real bridge
+/// handed the Raise to the live link, before Central could receive it.
+type RaisesAtBridge = Arc<std::sync::Mutex<Vec<(String, Option<WaitLocalState>)>>>;
+
+fn observe_raises_at_bridge(stack: &JoinedApprovalStack, log: &std::path::Path) -> RaisesAtBridge {
+    let at_bridge: RaisesAtBridge = Arc::default();
+    let observed = Arc::clone(&at_bridge);
+    let log = log.to_path_buf();
+    stack.core.link_bridge.observe_raises_at_bridge(Arc::new(
+        move |raise: &approval_request_protocol::Raise| {
+            let private_ref = raise.request_id().to_string();
+            let saved = tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(saved_wait_state(&log, &private_ref))
+            });
+            observed.lock().unwrap().push((private_ref, saved));
+        },
+    ));
+    at_bridge
+}
+
+/// How many quarter-second clock steps the Mac gets to redial once Central serves again.
+const REDIAL_STEPS: usize = 480;
+/// How many yields one bounded wait for the link spends before giving up.
+const LINK_YIELDS: usize = 20_000;
+
+/// Central's machine link goes down as an outage would; returns once the bridge has seen the
+/// live connection go (a lost connection, not an ended enrollment).
+async fn drop_link(stack: &mut JoinedApprovalStack) {
+    stack.central.interrupt_link().await.unwrap();
+    for _ in 0..LINK_YIELDS {
+        if stack.core.link_bridge.current_router_run().is_none() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        stack.core.link_bridge.current_router_run().is_none(),
+        "the bridge never saw the interrupted connection go"
+    );
+}
+
+/// Central serves the link again; the manual clock is stepped until the Mac has redialled and
+/// the bridge holds a live connection for the same Router run. Bounded by steps, never by time.
+async fn restore_link(stack: &mut JoinedApprovalStack, run_before: &workspace_ids::RouterRunId) {
+    stack.central.resume_link().await.unwrap();
+    let mut restored = None;
+    'steps: for _ in 0..REDIAL_STEPS {
+        for _ in 0..LINK_YIELDS / 10 {
+            restored = stack.core.link_bridge.current_router_run();
+            if restored.is_some() {
+                break 'steps;
+            }
+            tokio::task::yield_now().await;
+        }
+        stack
+            .clock
+            .advance(std::time::Duration::from_millis(250))
+            .unwrap();
+    }
+    assert_eq!(
+        restored.as_ref(),
+        Some(run_before),
+        "the Mac redials within {REDIAL_STEPS} clock steps and keeps the Router run"
+    );
+}
+
 async fn reply_to(stack: &mut JoinedApprovalStack, id: u64) -> Value {
     let reply = stack.agent.read().await;
     assert_eq!(reply["id"], id, "{reply}");
     reply
 }
 
-#[tokio::test]
+/// Multi-threaded so the bridge observer can read the log while the Raise is held at the bridge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn v26_approval_custody_a_wait_reaches_central_only_once_its_private_record_is_forced() {
     let mut stack = JoinedApprovalStack::start().await;
     let _central_session = stack.register_session_with_central(AGENT_SESSION).await;
@@ -261,6 +343,7 @@ async fn v26_approval_custody_a_wait_reaches_central_only_once_its_private_recor
         .expect("turn lease");
     announce_tool_call(&mut stack).await;
     let log = session_log_path(&stack);
+    let at_bridge = observe_raises_at_bridge(&stack, &log);
     let mut person = stack.signin.client();
 
     // 1. Another connection holds the log's write lock: the force cannot be saved.
@@ -297,6 +380,7 @@ async fn v26_approval_custody_a_wait_reaches_central_only_once_its_private_recor
     let refused = refused.unwrap();
     assert_eq!(refused["id"], 4001, "{refused}");
     let after_refusal = waiting_at_central(&mut person).await;
+    let crossed_while_unsaved = at_bridge.lock().unwrap().clone();
     sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
 
     assert!(
@@ -307,6 +391,10 @@ async fn v26_approval_custody_a_wait_reaches_central_only_once_its_private_recor
     assert!(
         after_refusal.is_empty(),
         "a wait whose record could not be saved never reaches Central"
+    );
+    assert!(
+        crossed_while_unsaved.is_empty(),
+        "no Raise crossed the bridge for a wait whose record could not be saved: {crossed_while_unsaved:?}"
     );
 
     // 2. With the log writable, the same ask is forced, then offered, then answered. The log is
@@ -321,6 +409,11 @@ async fn v26_approval_custody_a_wait_reaches_central_only_once_its_private_recor
         .unwrap();
     let request_id = waiting[0].request_id.clone();
     let private_ref = request_id.to_string();
+    assert_eq!(
+        at_bridge.lock().unwrap().clone(),
+        [(private_ref.clone(), Some(WaitLocalState::Open))],
+        "the wait's record was already saved open when its one Raise crossed the bridge"
+    );
     assert_eq!(
         open_waits.len(),
         1,
@@ -420,6 +513,206 @@ async fn v26_approval_custody_a_wait_reaches_central_only_once_its_private_recor
     stack.close().await;
 }
 
+/// F2 on the joined path: the agent withdraws its ask while the wait's open is still queued in
+/// the real writer. When the open lands late, custody saves one close naming the same turn and
+/// item, read back through a separate connection, and nothing about the wait crosses the bridge
+/// or reaches Central.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v26_approval_custody_an_ask_withdrawn_while_its_open_is_held_is_closed_once_the_open_lands()
+ {
+    let mut stack = JoinedApprovalStack::start_with_held_log().await;
+    let _central_session = stack.register_session_with_central(AGENT_SESSION).await;
+    let _lease = stack
+        .client
+        .owner_approval_bindings()
+        .install(AGENT_SESSION.to_owned(), stack.run, stack.turn, 1)
+        .expect("turn lease");
+    announce_tool_call(&mut stack).await;
+    let log = session_log_path(&stack);
+    let at_bridge = observe_raises_at_bridge(&stack, &log);
+    let mut person = stack.signin.client();
+
+    ask_permission(&mut stack, 4101).await;
+    stack.agent.sync().await;
+    stack
+        .agent
+        .send(
+            json!({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": 4101}}),
+        )
+        .await;
+    stack.agent.sync().await;
+    let saved_while_held = SessionLogStore::open(&log)
+        .await
+        .unwrap()
+        .approval_waits()
+        .await
+        .unwrap();
+
+    stack.release_session_log();
+    let closed = log_waits_until(&log, |waits| {
+        !waits.is_empty()
+            && waits
+                .iter()
+                .all(|wait| wait.local_state == WaitLocalState::Closed)
+    })
+    .await;
+    let events = numbered_wait_events(&stack, &log).await;
+    let waiting = waiting_at_central(&mut person).await;
+    let crossed = at_bridge.lock().unwrap().clone();
+
+    assert!(
+        saved_while_held.is_empty(),
+        "nothing is saved while the writer is held"
+    );
+    assert_eq!(
+        closed.len(),
+        1,
+        "one wait, opened late and closed: {closed:?}"
+    );
+    let private_ref = closed[0].private_ref.clone();
+    let turn = stack.turn.0.hyphenated().to_string();
+    assert_eq!(
+        events,
+        [
+            (
+                "approvalWaitOpened".to_owned(),
+                private_ref.clone(),
+                Some(turn.clone()),
+                Some(TOOL_CALL.to_owned()),
+                None,
+            ),
+            (
+                "approvalWaitClosed".to_owned(),
+                private_ref,
+                Some(turn),
+                Some(TOOL_CALL.to_owned()),
+                Some(WaitCloseState::Closed),
+            ),
+        ],
+        "the late open is followed by one close naming the same request, turn and item"
+    );
+    assert!(
+        crossed.is_empty(),
+        "no Raise crossed the bridge: {crossed:?}"
+    );
+    assert!(waiting.is_empty(), "nothing reached Central: {waiting:?}");
+
+    drop(person);
+    stack.close().await;
+}
+
+/// Reconnect over the real link, inside one running Router: Central's machine link has an
+/// outage and comes back, and the Mac redials (`ConnectionLost`, then a new live connection
+/// for the same run; never an ended enrollment). A wait raised before the outage is answered
+/// over the new connection; an ask made during the outage is forced, offered only once the link
+/// is back with its record already saved, and answered. Each Raise that crosses the bridge has
+/// its record saved open at that moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v26_approval_custody_waits_survive_a_link_outage_and_are_answered_over_the_new_connection()
+{
+    let mut stack = JoinedApprovalStack::start().await;
+    let _central_session = stack.register_session_with_central(AGENT_SESSION).await;
+    let run = JoinedApprovalStack::wait_ready_router_run(&stack.core.link_bridge).await;
+    let _lease = stack
+        .client
+        .owner_approval_bindings()
+        .install(AGENT_SESSION.to_owned(), stack.run, stack.turn, 1)
+        .expect("turn lease");
+    announce_tool_call(&mut stack).await;
+    let log = session_log_path(&stack);
+    let at_bridge = observe_raises_at_bridge(&stack, &log);
+    let mut person = stack.signin.client();
+
+    // 1. Raised before the outage.
+    ask_permission(&mut stack, 4201).await;
+    let first = JoinedApprovalStack::wait_pending_approvals(&mut person, 1).await[0]
+        .request_id
+        .clone();
+    drop(person);
+
+    // 2. The outage; an ask made while it lasts is forced but offered to no one.
+    drop_link(&mut stack).await;
+    ask_permission(&mut stack, 4202).await;
+    stack.agent.sync().await;
+    let opened_during_outage = log_waits_until(&log, |waits| waits.len() == 2).await;
+    let crossed_during_outage = at_bridge.lock().unwrap().clone();
+
+    // 3. The link comes back for the same run.
+    restore_link(&mut stack, &run).await;
+    let mut person = stack.signin.client();
+    let waiting = JoinedApprovalStack::wait_pending_approvals(&mut person, 2).await;
+    let second = waiting
+        .iter()
+        .map(|summary| summary.request_id.clone())
+        .find(|request| request != &first)
+        .expect("the ask made during the outage reached Central after the reconnect");
+
+    // 4. Both are decided and both answers reach the agent over the new connection.
+    for (request, decision) in [
+        (&first, "019f0000-0000-7000-8000-00000000e701"),
+        (&second, "019f0000-0000-7000-8000-00000000e702"),
+    ] {
+        let outcome = person
+            .decide_approval(
+                request.clone(),
+                decision.parse().unwrap(),
+                Answer::Approval {
+                    option_id: OfferedOptionId::new(1).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            ApprovalDecisionOutcome::Reply(ApprovalDecideReply::SavedDecision { .. })
+        ));
+        JoinedApprovalStack::wait_approval_received_by_holder(&mut person, request).await;
+    }
+    let mut answered = Vec::new();
+    for _ in 0..2 {
+        let reply = stack.agent.read().await;
+        answered.push((
+            reply["id"].as_u64().unwrap(),
+            reply["result"]["outcome"]["optionId"].clone(),
+        ));
+    }
+    answered.sort_by_key(|(id, _)| *id);
+    let crossed = at_bridge.lock().unwrap().clone();
+
+    assert_eq!(
+        opened_during_outage.len(),
+        2,
+        "the outage did not stop the force"
+    );
+    assert_eq!(
+        crossed_during_outage,
+        [(first.to_string(), Some(WaitLocalState::Open))],
+        "only the wait raised before the outage crossed the bridge; nothing crossed while it lasted"
+    );
+    assert!(
+        crossed
+            .iter()
+            .any(|(request, _)| request == &second.to_string()),
+        "the ask made during the outage crossed the bridge after the reconnect: {crossed:?}"
+    );
+    assert!(
+        crossed
+            .iter()
+            .all(|(request, saved)| (request == &first.to_string()
+                || request == &second.to_string())
+                && saved == &Some(WaitLocalState::Open)),
+        "every Raise that crossed the bridge, before or after the outage, had its record saved open: {crossed:?}"
+    );
+    assert_eq!(
+        answered,
+        [(4201, json!(OFFER_TEXT[0])), (4202, json!(OFFER_TEXT[0]))],
+        "both answers reached the agent over the new connection"
+    );
+
+    drop(person);
+    stack.close().await;
+}
+
 #[tokio::test]
 async fn v26_approval_custody_a_restart_closes_the_open_wait_and_raises_nothing_again() {
     let mut stack = JoinedApprovalStack::start().await;
@@ -490,6 +783,7 @@ async fn v26_approval_custody_a_restart_closes_the_open_wait_and_raises_nothing_
         stack.clock.clone(),
         ApprovalSessionRecord::default(),
         session_log_2,
+        tokio_util::task::TaskTracker::new(),
     );
     let bridge_2 = core_2.link_bridge.clone();
     let mac_2 = stack

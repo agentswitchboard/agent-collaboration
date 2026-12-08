@@ -359,6 +359,8 @@ pub struct ForcingWaitLog {
     pub opened_links: Arc<Mutex<Vec<WaitLogLink>>>,
     pub closed: Arc<Mutex<Vec<WaitLogClose>>>,
     held: Arc<std::sync::atomic::AtomicBool>,
+    /// While set, the log fails to save every close, as a busy file would.
+    closes_unsaved: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ForcingWaitLog {
@@ -369,6 +371,11 @@ impl ForcingWaitLog {
     /// Holds every later open-force unanswered until the test answers it.
     pub fn hold(&self) {
         self.held.store(true, Ordering::Release);
+    }
+
+    /// While `unsaved`, every close fails to save and is reported back to custody.
+    pub fn set_closes_unsaved(&self, unsaved: bool) {
+        self.closes_unsaved.store(unsaved, Ordering::Release);
     }
 
     pub fn answer(&self, waiting_request: &WaitingRequestId, outcome: WaitForceOutcome) {
@@ -400,6 +407,12 @@ impl<Association: Send + 'static> ApprovalWaitLogPort<Association> for ForcingWa
     }
 
     fn record_wait_closed(&self, close: WaitLogClose) {
+        if self.closes_unsaved.load(Ordering::Acquire) {
+            if let Some(callbacks) = self.callbacks.get().and_then(std::sync::Weak::upgrade) {
+                callbacks.on_wait_close_not_saved(close);
+            }
+            return;
+        }
         self.closed.lock().expect("lock").push(close);
     }
 }

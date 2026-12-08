@@ -15,8 +15,8 @@ use std::{
 
 use router_clock::RuntimeClock;
 use switchboard_session_log::{
-    PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventRecord, SessionLogKey,
-    SessionLogSessionInput, StoredSessionLogEvent,
+    PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventRecord, SessionLogEventRefusal,
+    SessionLogKey, SessionLogSessionInput, StoredSessionLogEvent,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -42,6 +42,18 @@ pub enum DurablePublicationOutcome {
     /// The batch did not reach readers as a whole. Its durable events, if saved, are installed
     /// stamp-neutrally where the inbox can take them; the owner's rebase restores the rest.
     Refused,
+    /// The log's own rules refused the batch's lasting facts (such as the end of a turn the
+    /// log never saw open), so nothing of it was saved and nothing of it reached readers
+    /// (R47). The owner's rebase restores its projection from what the log holds.
+    LogRefused(SessionLogEventRefusal),
+}
+
+/// Why a batch's save did not give it durable events to publish.
+enum BatchNotSaved {
+    /// The log refused the facts by its own rules; nothing was saved.
+    LogRefused(SessionLogEventRefusal),
+    /// The log could not save; nothing was confirmed.
+    Unsaved(String),
 }
 
 /// Publishes one session owner incarnation's batches through the log to its hub inbox.
@@ -180,13 +192,14 @@ impl DurablePublisher {
         &self.session.session_key
     }
 
-    /// Whether this session's recording keeps up; a new turn starts only while `Current`.
+    /// Whether this session may start a new turn now, as its recording health decides (R48,
+    /// D41). A hub composed without the log records nothing, so nothing holds its turns.
     #[must_use]
-    pub fn recording_health(&self) -> crate::RecordingHealth {
+    pub fn admit_new_turn(&self) -> crate::NewTurnAdmission {
         self.writer
             .as_ref()
-            .map_or(crate::RecordingHealth::Current, |writer| {
-                writer.recording_health(&self.session.session_key)
+            .map_or(crate::NewTurnAdmission::Admitted, |writer| {
+                writer.admit_new_turn(&self.session.session_key)
             })
     }
 
@@ -247,22 +260,26 @@ impl DurablePublisher {
                 Ok(Some((receipt, records))) => match receipt.await {
                     Ok(Ok(committed)) => Ok(Some(stored_events(&committed, records))),
                     Ok(Err(SessionLogCommitFailure::Refused(refusal))) => {
-                        // The log's own rules refused these facts (such as the end of a turn
-                        // a restart already closed); the batch still reaches readers, with
-                        // nothing durable claimed for it.
-                        tracing::warn!(%refusal, "the session log refused an owner batch's facts");
-                        Ok(None)
+                        Err(BatchNotSaved::LogRefused(refusal))
                     }
-                    Ok(Err(failure)) => Err(failure.to_string()),
-                    Err(_) => Err("the session log's writer stopped".to_owned()),
+                    Ok(Err(failure)) => Err(BatchNotSaved::Unsaved(failure.to_string())),
+                    Err(_) => Err(BatchNotSaved::Unsaved(
+                        "the session log's writer stopped".to_owned(),
+                    )),
                 },
-                Err(failure) => Err(failure.to_string()),
+                Err(failure) => Err(BatchNotSaved::Unsaved(failure.to_string())),
             };
             turn.wait().await;
+            // A batch whose lasting facts were not saved reaches no reader and is never
+            // reported applied, whether the log refused them or could not save (R47).
             let durable = match durable {
                 Ok(durable) => durable,
-                Err(reason) => {
-                    // Not saved: nothing is confirmed and nothing reaches readers (R47).
+                Err(BatchNotSaved::LogRefused(refusal)) => {
+                    tracing::warn!(%refusal, "the session log refused an owner batch's facts");
+                    let _next = turn.done.send(());
+                    return DurablePublicationOutcome::LogRefused(refusal);
+                }
+                Err(BatchNotSaved::Unsaved(reason)) => {
                     tracing::warn!(%reason, "an owner batch was not saved to the session log");
                     let _next = turn.done.send(());
                     return DurablePublicationOutcome::Refused;

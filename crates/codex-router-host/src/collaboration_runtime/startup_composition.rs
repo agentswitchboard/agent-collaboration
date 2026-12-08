@@ -249,11 +249,9 @@ impl CollaborationRuntime {
             .run_startup_recovery()
             .await
             .map_err(io::Error::other)?;
-        let session_log_shutdown = shutdown.clone();
-        tasks.spawn(async move {
-            session_log_task.run(session_log_shutdown).await;
-            Ok(())
-        });
+        // The writer outlives every listener and provider session: it stops last (lifecycle).
+        let session_log_lifecycle =
+            super::session_log_lifecycle::SessionLogLifecycle::start(session_log_task);
         let startup = crate::provider_startup_composition::compose_provider_startup(
             provider_launches,
             std::sync::Arc::clone(&session_log),
@@ -501,6 +499,7 @@ impl CollaborationRuntime {
                 antigravity_conversations_directory,
                 mcp_tokens: std::sync::Arc::clone(&mcp_tokens),
                 session_log,
+                approval_log_effects: session_log_lifecycle.approval_log_effects(),
             },
         )
         .await?;
@@ -581,6 +580,7 @@ impl CollaborationRuntime {
             shutdown,
             tasks,
             provider_retirement_tasks,
+            session_log: session_log_lifecycle,
             manifest: Some(manifest),
             collaboration_api,
             tailscale_exposure: None,

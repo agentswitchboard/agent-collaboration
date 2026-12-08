@@ -26,7 +26,10 @@ use crate::{
         CustodyObserver, NoopCustodyObserver,
     },
     state::{CustodyState, PendingWireCommand},
-    wait_log::{ApprovalWaitForceCallbacks, ApprovalWaitLogPort, WaitForceOutcome, WaitLogOpen},
+    wait_log::{
+        ApprovalWaitForceCallbacks, ApprovalWaitLogPort, WaitForceOutcome, WaitLogClose,
+        WaitLogOpen,
+    },
 };
 
 /// The session log as custody holds it, for one association type.
@@ -392,6 +395,11 @@ where
             wait_forced_locked(&mut state, waiting_request, outcome, &ctx)
         };
         self.dispatch_wire_commands(commands);
+    }
+
+    /// Keeps a close the log could not save; it is asked for again with custody's next step.
+    fn on_wait_close_not_saved(&self, close: WaitLogClose) {
+        self.lock().closes_due.push(close);
     }
 }
 

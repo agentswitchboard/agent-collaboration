@@ -40,6 +40,22 @@ async fn running_writer(store: SessionLogStore) -> (Arc<SessionLogWriter>, Cance
     (writer, stop)
 }
 
+/// A running writer and the one injected clock it reads.
+async fn running_writer_on_clock(
+    store: SessionLogStore,
+) -> (Arc<SessionLogWriter>, CancellationToken, Arc<ManualClock>) {
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (writer, task) = SessionLogWriter::with_store(
+        store,
+        Arc::clone(&clock) as Arc<dyn RuntimeClock>,
+        RecordingBudget::default(),
+    );
+    writer.run_startup_recovery().await.expect("repair");
+    let stop = CancellationToken::new();
+    tokio::spawn(task.run(stop.clone()));
+    (writer, stop, clock)
+}
+
 async fn start_turn(
     writer: &SessionLogWriter,
     turn: &str,
@@ -146,6 +162,184 @@ async fn a_lock_held_by_another_connection_delays_recording_and_numbers_nothing_
         [(1, "turnStarted".to_owned()), (2, "turnStarted".to_owned())],
         "nothing was confirmed or saved twice"
     );
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn an_idle_writer_behind_a_busy_file_recovers_by_itself_once_the_lock_is_gone() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder.path().join(SESSION_LOG_FILE_NAME);
+    let (writer, stop, clock) =
+        running_writer_on_clock(SessionLogStore::open(&path).await.expect("open")).await;
+    start_turn(&writer, "turn-1").await.expect("first save");
+    let mut holder = other_connection(&path).await;
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut holder)
+        .await
+        .expect("other connection takes the write lock");
+    let refused = start_turn(&writer, "turn-2").await;
+    sqlx::query("ROLLBACK")
+        .execute(&mut holder)
+        .await
+        .expect("lock released");
+    let behind_after_unlock = writer.recording_health(&session_input().session_key);
+
+    // Nothing else is saved: only the injected clock moves.
+    let mut health = behind_after_unlock;
+    let mut intervals = 0;
+    while health != RecordingHealth::Current && intervals < 2_000 {
+        clock
+            .advance(switchboard_session_events::BUSY_RECOVERY_PROBE_INTERVAL)
+            .expect("advance");
+        intervals += 1;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        health = writer.recording_health(&session_input().session_key);
+    }
+    let saved_while_recovering = saved_kinds(&writer).await;
+    let next = start_turn(&writer, "turn-2").await;
+
+    assert_eq!(
+        refused,
+        Err(SessionLogCommitFailure::NotSaved(
+            RecordingBehindReason::Busy
+        ))
+    );
+    assert_eq!(
+        behind_after_unlock,
+        RecordingHealth::Behind(RecordingBehindReason::Busy),
+        "unlocking alone changes nothing the writer knows"
+    );
+    assert_eq!(
+        health,
+        RecordingHealth::Current,
+        "the writer's own probe cleared the fault (after {intervals} intervals)"
+    );
+    assert_eq!(
+        saved_while_recovering,
+        [(1, "turnStarted".to_owned())],
+        "the probe wrote nothing"
+    );
+    assert_eq!(next, Ok(vec![2]));
+    stop.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forced_save_stalled_past_the_a19_allowance_shows_as_behind_while_it_is_stalled() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder.path().join(SESSION_LOG_FILE_NAME);
+    type Gate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+    let armed: Arc<std::sync::Mutex<Option<Gate>>> = Arc::default();
+    let probe_gate = Arc::clone(&armed);
+    let store = SessionLogStore::open(&path)
+        .await
+        .expect("open")
+        .with_probe(Box::new(move |point| {
+            if point == switchboard_session_log::SessionLogFaultPoint::BeforeCommit
+                && let Some((entered, release)) = probe_gate.lock().expect("gate").take()
+            {
+                let _sent = entered.send(());
+                let _released = release.recv();
+            }
+        }));
+    let (writer, stop, clock) = running_writer_on_clock(store).await;
+    start_turn(&writer, "turn-1").await.expect("first save");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *armed.lock().expect("gate") = Some((entered_tx, release_rx));
+
+    let stalled_save = tokio::spawn({
+        let writer = Arc::clone(&writer);
+        async move { start_turn(&writer, "turn-2").await }
+    });
+    tokio::task::spawn_blocking(move || entered_rx.recv())
+        .await
+        .expect("join")
+        .expect("the save reached its commit");
+    let when_held = writer.recording_health(&session_input().session_key);
+    clock
+        .advance(std::time::Duration::from_millis(300))
+        .expect("advance");
+    let while_stalled = writer.recording_health(&session_input().session_key);
+    release_tx.send(()).expect("release the commit");
+    let saved = stalled_save.await.expect("join");
+    let after = writer.recording_health(&session_input().session_key);
+
+    assert_eq!(when_held, RecordingHealth::Current);
+    assert_eq!(
+        while_stalled,
+        RecordingHealth::Behind(RecordingBehindReason::Stalled),
+        "a force in flight past 250 ms shows as behind before it ends"
+    );
+    assert_eq!(saved, Ok(vec![2]));
+    assert_eq!(after, RecordingHealth::Current);
+    stop.cancel();
+}
+
+/// A save that waited in the queue has not stalled: once its own force begins it is current
+/// until that force itself passes A19's allowance. Queue time is the recording budget's
+/// (`Overdue`), not a stall, so a clock that moves while work waits does not refuse a new turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_save_that_waited_in_the_queue_is_not_stalled_once_its_own_force_begins() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder.path().join(SESSION_LOG_FILE_NAME);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(Some((entered_tx, release_rx)));
+    let store = SessionLogStore::open(&path)
+        .await
+        .expect("open")
+        .with_probe(Box::new(move |point| {
+            if point == switchboard_session_log::SessionLogFaultPoint::BeforeCommit
+                && let Some((entered, release)) = gate.lock().expect("gate").take()
+            {
+                let _sent = entered.send(());
+                let _released = release.recv();
+            }
+        }));
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (writer, task) = SessionLogWriter::with_store(
+        store,
+        Arc::clone(&clock) as Arc<dyn RuntimeClock>,
+        RecordingBudget::default(),
+    );
+    writer.run_startup_recovery().await.expect("repair");
+
+    // The save is queued while the writer's task has not started, and waits there while the
+    // clock moves past A19's allowance (still within the recording budget).
+    let session = session_input();
+    let queued_save = writer
+        .submit_events(
+            session.session_key.clone(),
+            Some(session),
+            vec![writer.new_event(SessionLogEventPayload::TurnStarted {
+                turn_id: "turn-1".parse().expect("turn id"),
+            })],
+        )
+        .expect("queued");
+    clock
+        .advance(std::time::Duration::from_millis(300))
+        .expect("advance");
+    let stop = CancellationToken::new();
+    tokio::spawn(task.run(stop.clone()));
+    tokio::task::spawn_blocking(move || entered_rx.recv())
+        .await
+        .expect("join")
+        .expect("the queued save reached its own commit");
+    let when_its_force_began = writer.recording_health(&session_input().session_key);
+    release_tx.send(()).expect("release the commit");
+    let saved = queued_save
+        .await
+        .expect("answered")
+        .map(|committed| committed.durable_end());
+
+    assert_eq!(
+        when_its_force_began,
+        RecordingHealth::Current,
+        "waiting in the queue is not a stall"
+    );
+    assert_eq!(saved, Ok(Some(1)));
     stop.cancel();
 }
 

@@ -5,6 +5,7 @@
 //! follow. Clean start: the schema only ever applies to an empty store.
 
 mod approval_view;
+mod draft_cut;
 mod draft_journal;
 mod event_codec;
 mod restart_recovery;
@@ -32,8 +33,8 @@ pub use event_codec::{
 };
 pub use restart_recovery::{SessionLogRepairReport, with_saved_text};
 pub use schema::{
-    DraftEncoding, DraftLayout, DraftPart, ItemState, SearchSpeaker, SessionLogDurability,
-    TurnState, WaitLocalState,
+    BUSY_ATTEMPTS_WITHIN_A19, DraftEncoding, DraftLayout, DraftPart, ItemState, SearchSpeaker,
+    SessionLogDurability, TurnState, WaitLocalState,
 };
 pub use search_index::{SearchHit, SearchReadScope, searchable_words};
 pub use session_log_commit::{

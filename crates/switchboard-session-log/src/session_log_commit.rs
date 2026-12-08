@@ -294,7 +294,7 @@ impl MemberWriter<'_> {
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
         self.hit(SessionLogFaultPoint::HeadMoved);
-        Ok(Ok((SessionLogHistoryId::from_stored(history_id), saved)))
+        Ok(Ok((SessionLogHistoryId::from_stored(history_id)?, saved)))
     }
 
     /// Adds one event at `number` and the view, search and draft changes it brings.

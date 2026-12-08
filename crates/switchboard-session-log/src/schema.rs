@@ -11,9 +11,29 @@ use crate::session_log_error::{SessionLogStoreError, UnknownStoredKind};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
-/// How long one save waits on a lock held by another connection before it reports busy.
-/// A19's bounded retry belongs to the writer; this is one attempt's wait.
-const BUSY_WAIT: Duration = Duration::from_millis(250);
+/// A19's allowance for waiting on a lock held by another connection, about 250 ms in all
+/// (unmeasured until A12).
+const A19_LOCK_ALLOWANCE: Duration = Duration::from_millis(250);
+
+/// How many save attempts the writer makes against a busy file before it reports busy.
+pub const BUSY_ATTEMPTS_WITHIN_A19: u32 = 5;
+
+/// How long one save attempt waits on another connection's lock before it reports busy:
+/// [`BUSY_ATTEMPTS_WITHIN_A19`] attempts together stay within A19's allowance.
+const BUSY_WAIT: Duration = Duration::from_millis(50);
+/// [`BUSY_WAIT`] as the pragma that sets it on an open connection.
+const SET_SAVE_BUSY_WAIT: &str = "PRAGMA busy_timeout = 50";
+const _: () = assert!(
+    BUSY_WAIT.as_millis() == 50,
+    "SET_SAVE_BUSY_WAIT names BUSY_WAIT"
+);
+const _: () = assert!(
+    match BUSY_WAIT.checked_mul(BUSY_ATTEMPTS_WITHIN_A19) {
+        Some(total) => total.as_millis() <= A19_LOCK_ALLOWANCE.as_millis(),
+        None => false,
+    },
+    "the save attempts together stay within A19's allowance"
+);
 
 /// Opens (creating if absent) the log's one writer connection, forced on every commit and
 /// checkpoint: WAL, `synchronous = FULL`, `fullfsync` and `checkpoint_fullfsync` on.
@@ -28,7 +48,8 @@ pub(crate) async fn open_writer_connection(
         .synchronous(SqliteSynchronous::Full)
         .pragma("fullfsync", "ON")
         .pragma("checkpoint_fullfsync", "ON")
-        .busy_timeout(BUSY_WAIT);
+        // Opening applies the schema in one attempt, so it may wait A19's whole allowance.
+        .busy_timeout(A19_LOCK_ALLOWANCE);
     let mut connection = SqliteConnection::connect_with(&options)
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
@@ -44,6 +65,11 @@ pub(crate) async fn open_writer_connection(
         .map_err(SessionLogStoreError::from_migration)?;
     transaction
         .commit()
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+    // Every later save waits one attempt's share; the writer retries within A19.
+    sqlx::query(SET_SAVE_BUSY_WAIT)
+        .execute(&mut connection)
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
     Ok(connection)

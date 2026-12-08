@@ -16,7 +16,7 @@ use router_clock::RuntimeClock;
 use session_event_model::{SessionEvent, SessionState, TurnLostReason, TurnOutcome};
 use std::sync::Arc;
 use switchboard_session_events::{
-    DurablePublicationOutcome, DurablePublisher,
+    DurablePublicationOutcome, DurablePublisher, NewTurnAdmission,
     owner_inbox::{
         HubHistoryAvailability, HubPublicationBaseline, HubPublicationFact, HubPublicationStamp,
     },
@@ -42,9 +42,9 @@ impl SessionOwnerPublisher {
         }
     }
 
-    /// Whether this session's recording is behind, so no new turn may start (R48).
-    pub fn recording_is_behind(&self) -> bool {
-        self.publisher.recording_health().is_behind()
+    /// The session log's decision on whether a new turn may start now (R48, D41).
+    pub fn new_turn_admission(&self) -> NewTurnAdmission {
+        self.publisher.admit_new_turn()
     }
 
     pub fn publish(
@@ -85,7 +85,11 @@ impl SessionOwnerPublisher {
         self.tasks.spawn(async move {
             let result = match published.await {
                 DurablePublicationOutcome::Applied => PublicationResult::Applied(id),
-                DurablePublicationOutcome::Refused => PublicationResult::Refused(id),
+                // Either way the batch reached no reader; the owner's rebase restores its
+                // projection from what the log holds.
+                DurablePublicationOutcome::Refused | DurablePublicationOutcome::LogRefused(_) => {
+                    PublicationResult::Refused(id)
+                }
             };
             completion.send(OwnerEvent::Publication(result));
         });

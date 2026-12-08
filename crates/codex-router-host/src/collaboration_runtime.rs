@@ -203,6 +203,8 @@ pub struct CollaborationRuntime {
     shutdown: CancellationToken,
     tasks: JoinSet<io::Result<()>>,
     provider_retirement_tasks: JoinSet<io::Result<()>>,
+    /// The session-log writer and approval custody's log effects; stopped last.
+    session_log: session_log_lifecycle::SessionLogLifecycle,
     manifest: Option<collaboration_runtime::ManifestPublication>,
     collaboration_api: ServedCollaborationApi,
     tailscale_exposure: Option<crate::tailscale_exposure::TailscaleExposure>,
@@ -287,6 +289,8 @@ mod lifecycle;
 mod native_backend;
 #[path = "collaboration_runtime/schema_bundle_retention.rs"]
 mod schema_bundle_retention;
+#[path = "collaboration_runtime/session_log_lifecycle.rs"]
+mod session_log_lifecycle;
 #[path = "collaboration_runtime/startup_composition.rs"]
 mod startup_composition;
 
@@ -294,6 +298,7 @@ impl Drop for CollaborationRuntime {
     fn drop(&mut self) {
         self.manifest.take();
         self.shutdown.cancel();
+        self.session_log.stop_writer();
         let _retire = self.publication.admission_gate().retire();
     }
 }

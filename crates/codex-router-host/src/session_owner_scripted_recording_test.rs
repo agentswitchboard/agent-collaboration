@@ -1,7 +1,8 @@
 //! V25, Host half: while the session log is behind, the real owner's serialized Prompt arm
 //! refuses a new turn before the harness is offered it; the running turn still finishes and
 //! the existing local stop (`cancel_turn` → `begin_cancel` → `send_cancel`) is never held.
-//! Once a save succeeds again a new Prompt is admitted (R48, D41; D46 is M4's).
+//! Once the file can be written again the writer's own probe clears the fault, and the very
+//! next Prompt is admitted with no other save (R48, D41; D46 is M4's).
 
 use super::*;
 use provider_session_machines::session_owner::AuthorizationTarget;
@@ -93,6 +94,15 @@ async fn wait_turn_not_running(owner: &SessionOwnerAddress) {
     }
 }
 
+/// A fixed UUIDv7 turn id, never read from the wall clock.
+fn fixed_turn(seconds: u64) -> TurnId {
+    TurnId(Uuid::new_v7(uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        1_765_000_000 + seconds,
+        0,
+    )))
+}
+
 fn prompt(input: &OwnerInput) -> SessionOwnerCommand {
     SessionOwnerCommand::Prompt {
         input: input.clone(),
@@ -114,7 +124,7 @@ async fn v25_store_faults_a_behind_log_refuses_new_turns_before_the_harness_and_
     let session_key = switchboard_session_events::session_log_key(&board);
 
     // 1. A turn is running.
-    let running = setup.input(&owner, TurnId(Uuid::now_v7())).await;
+    let running = setup.input(&owner, fixed_turn(1)).await;
     let running_caller = start_delivery(&owner, running.clone(), prompt(&running)).await;
     assert_eq!(
         running_caller.accepted.await.expect("running prompt"),
@@ -180,7 +190,7 @@ async fn v25_store_faults_a_behind_log_refuses_new_turns_before_the_harness_and_
         .expect("the running prompt's reply");
     let _running_terminal = running_caller.terminal.await.expect("running terminal");
     wait_turn_not_running(&owner).await;
-    let refused = setup.input(&owner, TurnId(Uuid::now_v7())).await;
+    let refused = setup.input(&owner, fixed_turn(2)).await;
     let refused_caller = start_delivery(&owner, refused.clone(), prompt(&refused)).await;
     let refused_acceptance = refused_caller.accepted.await.expect("refused acceptance");
     assert!(log.recording_health(&session_key).is_behind());
@@ -197,14 +207,49 @@ async fn v25_store_faults_a_behind_log_refuses_new_turns_before_the_harness_and_
         );
     }
 
-    // 5. The fault clears: once a save succeeds, a new Prompt is offered and taken.
+    // 5. The fault clears with no synthetic save: only the one injected clock moves, and the
+    //    very next real Prompt is admitted. (The owner's own batches queued while the file was
+    //    locked may land first; the writer's probe alone is decided in v25_writer_faults.)
     sqlx::query("ROLLBACK")
         .execute(&mut holder)
         .await
         .expect("unlock the log");
-    probe_save(&log, "probe-2").await.expect("a save succeeds");
-    assert_eq!(log.recording_health(&session_key), RecordingHealth::Current);
-    let admitted = setup.input(&owner, TurnId(Uuid::now_v7())).await;
+    let mut recovered = log.recording_health(&session_key);
+    let right_after_unlock = recovered;
+    let mut advances = 0;
+    for _ in 0..200 {
+        if recovered == RecordingHealth::Current {
+            break;
+        }
+        advances += 1;
+        setup
+            .fixture
+            .clock
+            .advance(switchboard_session_events::BUSY_RECOVERY_PROBE_INTERVAL)
+            .expect("advance the injected clock");
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        recovered = log.recording_health(&session_key);
+    }
+    assert_eq!(
+        right_after_unlock,
+        RecordingHealth::Behind(RecordingBehindReason::Busy)
+    );
+    assert_eq!(
+        recovered,
+        RecordingHealth::Current,
+        "recording recovered with no synthetic save, after {advances} probe intervals"
+    );
+    assert_eq!(
+        log.head(&probe_session().session_key)
+            .await
+            .expect("head")
+            .map(|head| head.newest_event_number),
+        None,
+        "no save of any other session was needed: the only one was refused while locked"
+    );
+    let admitted = setup.input(&owner, fixed_turn(3)).await;
     let admitted_caller = start_delivery(&owner, admitted.clone(), prompt(&admitted)).await;
     assert_eq!(
         admitted_caller.accepted.await.expect("admitted prompt"),

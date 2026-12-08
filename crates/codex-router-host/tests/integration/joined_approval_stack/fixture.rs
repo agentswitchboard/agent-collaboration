@@ -97,10 +97,29 @@ pub(super) struct JoinedApprovalStack {
     pub(super) agent: ScriptedAgent,
     pub(super) run: TransportRun,
     pub(super) turn: TurnId,
+    /// The session-log writer's task while the test holds every save (`start_with_held_log`).
+    held_session_log: Option<switchboard_session_events::SessionLogWriterTask>,
 }
 
 impl JoinedApprovalStack {
     pub(super) async fn start() -> Self {
+        Self::start_with_log(false).await
+    }
+
+    /// The same stack, but the real session-log writer saves nothing until
+    /// [`Self::release_session_log`]: every force waits, queued, as a slow disk would hold it.
+    pub(super) async fn start_with_held_log() -> Self {
+        Self::start_with_log(true).await
+    }
+
+    /// Starts the held writer; the forces queued so far are saved in order.
+    pub(super) fn release_session_log(&mut self) {
+        if let Some(task) = self.held_session_log.take() {
+            tokio::spawn(task.run(CancellationToken::new()));
+        }
+    }
+
+    async fn start_with_log(hold_log: bool) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
         let central = start_session_link_fixture(clock.clone()).await.unwrap();
         let runtime = central
@@ -160,13 +179,26 @@ impl JoinedApprovalStack {
 
         let registrar_slot = Arc::new(OnceLock::<ProviderSessionRegistration>::new());
         let session_record = ApprovalSessionRecord::new(Arc::downgrade(&registrar_slot));
-        let session_log = switchboard_session_events::SessionLogWriter::open_running_for_test(
+        let (session_log, session_log_task) = switchboard_session_events::SessionLogWriter::open(
             &central.root_path().join("mac-session-log.sqlite"),
             clock.clone(),
+            switchboard_session_events::RecordingBudget::default(),
         )
         .await
         .unwrap();
-        let core = compose_approval_core(clock.clone(), session_record, session_log);
+        session_log.run_startup_recovery().await.unwrap();
+        let held_session_log = if hold_log {
+            Some(session_log_task)
+        } else {
+            tokio::spawn(session_log_task.run(CancellationToken::new()));
+            None
+        };
+        let core = compose_approval_core(
+            clock.clone(),
+            session_record,
+            session_log,
+            tokio_util::task::TaskTracker::new(),
+        );
 
         let dial = DialAddress::test_loopback(
             &central
@@ -250,6 +282,7 @@ impl JoinedApprovalStack {
             agent,
             run,
             turn,
+            held_session_log,
         }
     }
 

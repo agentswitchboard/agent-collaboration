@@ -8,7 +8,10 @@ use crate::{
 fn wait(private_ref: &str, local_state: WaitLocalState) -> StoredApprovalWait {
     StoredApprovalWait {
         private_ref: private_ref.to_owned(),
-        history_id: crate::SessionLogHistoryId::from_stored("history".to_owned()),
+        history_id: crate::SessionLogHistoryId::from_stored(
+            "01930000-0000-7000-8000-000000000001".to_owned(),
+        )
+        .expect("a UUIDv7 history id"),
         turn_id: None,
         item_id: None,
         router_run_id: "run".to_owned(),

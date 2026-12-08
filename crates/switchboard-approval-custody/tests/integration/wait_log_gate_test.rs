@@ -102,7 +102,8 @@ fn a_wait_whose_record_could_not_be_saved_is_never_forwarded_and_is_refused_loca
 }
 
 #[test]
-fn a_late_answer_for_a_wait_custody_no_longer_holds_offers_nothing() {
+fn a_wait_withdrawn_while_its_open_is_forced_is_closed_once_when_the_open_lands_and_offers_nothing()
+{
     let rig = TestRig::new(73);
     rig.wait_log.hold();
     rig.make_ready(1);
@@ -112,6 +113,7 @@ fn a_late_answer_for_a_wait_custody_no_longer_holds_offers_nothing() {
         wait.clone(),
         switchboard_approval_ports::MacWaitCause::AgentAskWithdrawn,
     ));
+    let closed_before_answer = rig.wait_log.closed.lock().expect("lock").len();
 
     rig.wait_log.answer(
         &wait,
@@ -119,7 +121,95 @@ fn a_late_answer_for_a_wait_custody_no_longer_holds_offers_nothing() {
             durable_ref: "late".to_owned(),
         },
     );
+    rig.wait_log.answer(
+        &wait,
+        WaitForceOutcome::Forced {
+            durable_ref: "late-again".to_owned(),
+        },
+    );
+    let opened = rig.wait_log.opened.lock().expect("lock").clone();
+    let opened_links = rig.wait_log.opened_links.lock().expect("lock").clone();
+    let closed = rig.wait_log.closed.lock().expect("lock").clone();
 
+    assert_eq!(
+        closed_before_answer, 0,
+        "nothing is closed before the open lands"
+    );
+    assert_eq!(
+        closed
+            .iter()
+            .map(|close| (close.private_ref.to_string(), close.link.clone()))
+            .collect::<Vec<_>>(),
+        opened
+            .iter()
+            .map(|(_, private_ref)| private_ref.clone())
+            .zip(opened_links)
+            .collect::<Vec<_>>(),
+        "one close naming the same request, turn and item as the open that landed"
+    );
+    assert!(rig.link.raises().is_empty());
+    assert!(rig.link.stops().is_empty());
+}
+
+#[test]
+fn a_close_the_log_could_not_save_is_kept_and_saved_with_custodys_next_step() {
+    let rig = TestRig::new(76);
+    rig.wait_log.hold();
+    rig.make_ready(1);
+    let (wait, ask) = rig.make_ask(rig.binding.clone(), "Closed while the log was busy");
+    rig.service.admit_ask(ask);
+    rig.service.wait_ended(rig.harness_values.wait_ended(
+        wait.clone(),
+        switchboard_approval_ports::MacWaitCause::AgentAskWithdrawn,
+    ));
+    rig.wait_log.set_closes_unsaved(true);
+
+    rig.wait_log.answer(
+        &wait,
+        WaitForceOutcome::Forced {
+            durable_ref: "landed".to_owned(),
+        },
+    );
+    rig.service.pump_due_calls();
+    let closed_while_busy = rig.wait_log.closed.lock().expect("lock").len();
+    rig.wait_log.set_closes_unsaved(false);
+    rig.service.pump_due_calls();
+    rig.service.pump_due_calls();
+    let closed = rig.wait_log.closed.lock().expect("lock").clone();
+    let opened = rig.wait_log.opened.lock().expect("lock").clone();
+
+    assert_eq!(
+        closed_while_busy, 0,
+        "no close was saved while the log was busy"
+    );
+    assert_eq!(
+        closed
+            .iter()
+            .map(|close| close.private_ref.to_string())
+            .collect::<Vec<_>>(),
+        opened
+            .iter()
+            .map(|(_, private_ref)| private_ref.clone())
+            .collect::<Vec<_>>(),
+        "custody kept the close and saved it once with its next step"
+    );
+}
+
+#[test]
+fn a_wait_withdrawn_while_its_open_is_forced_owes_no_close_when_the_open_was_not_saved() {
+    let rig = TestRig::new(75);
+    rig.wait_log.hold();
+    rig.make_ready(1);
+    let (wait, ask) = rig.make_ask(rig.binding.clone(), "Withdrawn, then not saved");
+    rig.service.admit_ask(ask);
+    rig.service.wait_ended(rig.harness_values.wait_ended(
+        wait.clone(),
+        switchboard_approval_ports::MacWaitCause::AgentAskWithdrawn,
+    ));
+
+    rig.wait_log.answer(&wait, WaitForceOutcome::NotSaved);
+
+    assert!(rig.wait_log.closed.lock().expect("lock").is_empty());
     assert!(rig.link.raises().is_empty());
     assert!(rig.link.stops().is_empty());
 }

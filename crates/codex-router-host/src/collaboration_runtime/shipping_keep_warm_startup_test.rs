@@ -330,7 +330,25 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
         .checked_add(Duration::from_secs(4 * 60))
         .unwrap();
     clock.not_due_check_now(warm_deadline).await;
-    clock.advance(Duration::from_secs(4 * 60)).unwrap();
+    // Simulated time moves in steps shorter than A19's stall allowance, each only after the
+    // session log has finished the force it had in flight (its store is free). One jump of
+    // four minutes across a real disk write would make that write read as stalled on the
+    // injected clock, and the warm prompt would rightly be refused while recording is behind.
+    let session_log = runtime
+        .provider_test_hub
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade)
+        .and_then(|hub| hub.session_log().cloned())
+        .expect("the Host's session log");
+    let idle_probe = switchboard_session_events::SessionLogKey::new("keep-warm-idle-probe");
+    let step = Duration::from_millis(200);
+    for _ in 0..(4 * 60 * 1000 / 200) {
+        session_log
+            .head(&idle_probe)
+            .await
+            .expect("the session log answers");
+        clock.advance(step).unwrap();
+    }
 
     // Wait for the real Cursor ACP fixture to record the warm prompt frame!
     loop {

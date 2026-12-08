@@ -4,6 +4,7 @@
 mod draft_journal_writer;
 mod durable_publication;
 mod provider_session_event_hub;
+mod recording_health;
 mod session_log_facts;
 mod session_log_writer;
 
@@ -18,10 +19,14 @@ pub use durable_publication::{
 pub use provider_session_event_hub::HeldSessionHistory;
 pub use provider_session_event_hub::owner_inbox;
 pub use provider_session_event_hub::{HubReceiveError, ProviderSessionEventHub, receive_hub_event};
+pub use recording_health::{
+    BUSY_RECOVERY_PROBE_INTERVAL, NewTurnAdmission, RecordingBehindReason, RecordingBudget,
+    RecordingHealth,
+};
 pub use session_log_facts::lasting_log_facts;
 pub use session_log_writer::{
-    ApprovalWaitRecord, DraftSaveFailure, RecordingBehindReason, RecordingBudget, RecordingHealth,
-    RecoveryReadinessGate, SessionLogCommitFailure, SessionLogCommitted, SessionLogDurableCut,
-    SessionLogReadError, SessionLogWriter, SessionLogWriterTask,
+    ApprovalWaitRecord, DraftSaveFailure, RecoveryReadinessGate, SessionLogCommitFailure,
+    SessionLogCommitted, SessionLogDurableCut, SessionLogReadError, SessionLogWriter,
+    SessionLogWriterTask,
 };
 pub use switchboard_session_log::{SESSION_LOG_FILE_NAME, SessionLogKey};

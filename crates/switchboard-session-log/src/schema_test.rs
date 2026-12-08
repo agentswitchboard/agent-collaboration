@@ -17,10 +17,19 @@ async fn an_empty_store_opens_with_every_table_and_forced_writes() {
     .await
     .expect("tables");
 
+    let save_busy_wait_ms: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+        .fetch_one(&mut store.connection)
+        .await
+        .expect("busy timeout");
+
     assert_eq!(durability.journal_mode, "wal");
     assert_eq!(durability.synchronous, 2, "synchronous = FULL");
     assert!(durability.fullfsync, "fullfsync on");
     assert!(durability.checkpoint_fullfsync, "checkpoint_fullfsync on");
+    assert_eq!(
+        save_busy_wait_ms, 50,
+        "after the schema is applied, each save waits one attempt's share of A19"
+    );
     assert_eq!(
         tables,
         [
@@ -93,6 +102,91 @@ async fn an_unknown_stored_state_is_refused_on_read_never_coerced() {
         "{read:?}"
     );
     assert_eq!("open".parse::<ItemState>().ok(), Some(ItemState::Open));
+}
+
+#[tokio::test]
+async fn a_stored_event_or_history_id_that_is_not_a_uuidv7_is_refused_on_read() {
+    let (_folder, mut store, key) = store_with_session("bad-ids").await;
+    let item = assistant_message("item-1", 1, "text");
+    store
+        .commit_group(
+            &[SessionLogGroupMember::Events {
+                session_key: key.clone(),
+                events: vec![event(&store, SessionLogEventPayload::ItemOpened { item })],
+            }],
+            AT_MS,
+        )
+        .await
+        .expect("commit");
+    let head = store.head(&key).await.expect("head").expect("session");
+    let readable = store.events_after(&head.history_id, 0, 10).await;
+    // Rows rewritten past their foreign keys, as a damaged file could hold.
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut store.connection)
+        .await
+        .expect("foreign keys off");
+    // A version 4 UUID where the log keeps only the UUIDv7s it minted.
+    sqlx::query("UPDATE session_events SET event_id = '0f8fad5b-d9cb-469f-a165-70867728950e'")
+        .execute(&mut store.connection)
+        .await
+        .expect("rewrite the event id");
+    let bad_event_id = store.events_after(&head.history_id, 0, 10).await;
+    // The history's own id, as upper-case text: still a UUIDv7, but not the text the log wrote.
+    let shouted = head.history_id.as_str().to_uppercase();
+    sqlx::query("UPDATE session_histories SET history_id = ? WHERE history_id = ?")
+        .bind(&shouted)
+        .bind(head.history_id.as_str())
+        .execute(&mut store.connection)
+        .await
+        .expect("rewrite the history id");
+    sqlx::query("UPDATE session_headers SET current_history_id = ?")
+        .bind(&shouted)
+        .execute(&mut store.connection)
+        .await
+        .expect("point the header at it");
+    let bad_history_id = store.head(&key).await;
+
+    assert_eq!(readable.map(|events| events.len()).ok(), Some(1));
+    assert!(
+        matches!(
+            bad_event_id,
+            Err(SessionLogStoreError::InvalidRow("event_id"))
+        ),
+        "{bad_event_id:?}"
+    );
+    assert!(
+        matches!(
+            bad_history_id,
+            Err(SessionLogStoreError::InvalidRow("history_id"))
+        ),
+        "{bad_history_id:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stored_boolean_other_than_zero_or_one_is_refused_never_read_as_false() {
+    let (_folder, mut store, key) = store_with_session("bad-flag").await;
+    let before = store.head(&key).await.expect("head").expect("session");
+    // A row written past the boolean CHECK, as a damaged file could hold.
+    sqlx::query("PRAGMA ignore_check_constraints = ON")
+        .execute(&mut store.connection)
+        .await
+        .expect("checks off");
+    sqlx::query("UPDATE session_histories SET start_may_be_missing = 2")
+        .execute(&mut store.connection)
+        .await
+        .expect("write 2");
+
+    let read = store.head(&key).await;
+
+    assert!(!before.start_may_be_missing);
+    assert!(
+        matches!(
+            read,
+            Err(SessionLogStoreError::InvalidRow("start_may_be_missing"))
+        ),
+        "{read:?}"
+    );
 }
 
 #[tokio::test]

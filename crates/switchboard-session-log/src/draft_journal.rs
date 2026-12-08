@@ -6,12 +6,14 @@
 //! duplicate, a row on the wrong base, a row from an old attempt, and a row for an item that is
 //! not open are refused inside the save and leave the journal unchanged.
 
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use switchboard_session_payloads::ItemId;
 
 use crate::{
     SessionLogHistoryId, SessionLogIdMint, SessionLogKey, SessionLogStoreError,
+    draft_cut::{KeptDraftText, encoded_len, exceeds_limit, keep_within_limit, may_exceed_limit},
     schema::{DraftEncoding, DraftLayout, DraftPart, ItemState, decode_kind},
+    session_rows::{stored_count, stored_flag},
 };
 
 /// One draft save for one open part.
@@ -89,7 +91,11 @@ pub struct DraftText {
     pub part: DraftPart,
     pub attempt: u32,
     pub revision: u64,
+    /// The text kept; when cut, the part's kept start and end (R32).
     pub text: String,
+    /// `Some` exactly when the text was cut to the item size limit: the full UTF-8 size of
+    /// the text it stands for (R46).
+    pub full_bytes: Option<u64>,
     pub captured_at_ms: i64,
 }
 
@@ -171,29 +177,70 @@ pub(crate) async fn save_draft_row(
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
     }
-    let (layout, text) = match input.layout {
-        DraftLayout::Replace => (DraftLayout::Replace, input.text.clone()),
+    // Every row is held within the part's item size limit (D22, R32, R46): a Replace past it is
+    // cut; an Append onto a cut journal, or one that would pass the limit or the journal's
+    // bounds, becomes one Replace of the whole text so far, cut, retiring the older rows.
+    let (layout, kept) = match input.layout {
+        DraftLayout::Replace => (
+            DraftLayout::Replace,
+            keep_within_limit(input.part, input.text.clone(), byte_len(&input.text)),
+        ),
         DraftLayout::Append => {
-            let (rows, bytes) = journal_size(connection, &history_id, input, part).await?;
-            let new_bytes = u64::try_from(input.text.len()).unwrap_or(u64::MAX);
-            if rows.saturating_add(1) > u64::from(bounds.max_rows)
-                || bytes.saturating_add(new_bytes) > bounds.max_bytes
+            let size = journal_size(connection, &history_id, input, part).await?;
+            let new_bytes = byte_len(&input.text);
+            let over_bounds = size.rows.saturating_add(1) > u64::from(bounds.max_rows)
+                || size.bytes.saturating_add(new_bytes) > bounds.max_bytes;
+            let current = if size.cut
+                || over_bounds
+                || may_exceed_limit(input.part, size.bytes.saturating_add(new_bytes))
             {
-                let mut whole = journal_text(connection, &history_id, input, part).await?;
-                whole.push_str(&input.text);
-                (DraftLayout::Replace, whole)
+                Some(journal_text(connection, &history_id, input, part).await?)
             } else {
-                (DraftLayout::Append, input.text.clone())
+                None
+            };
+            match current {
+                Some(current)
+                    if over_bounds
+                        || current.full_bytes.is_some()
+                        || exceeds_limit(
+                            input.part,
+                            encoded_len(&current.text).saturating_add(encoded_len(&input.text)),
+                        ) =>
+                {
+                    let full = current
+                        .full_bytes
+                        .unwrap_or_else(|| byte_len(&current.text))
+                        .saturating_add(new_bytes);
+                    let mut whole = current.text;
+                    whole.push_str(&input.text);
+                    (
+                        DraftLayout::Replace,
+                        keep_within_limit(input.part, whole, full),
+                    )
+                }
+                Some(_) | None => (
+                    DraftLayout::Append,
+                    KeptDraftText {
+                        text: input.text.clone(),
+                        full_bytes: None,
+                    },
+                ),
             }
         }
     };
+    let text = kept.text;
+    let full_byte_len = kept
+        .full_bytes
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|_| SessionLogStoreError::InvalidRow("full_byte_len"))?;
     let revision =
         i64::try_from(input.revision).map_err(|_| SessionLogStoreError::InvalidRow("revision"))?;
     sqlx::query(
         "INSERT INTO session_drafts \
          (draft_row_id, history_id, item_id, part_key, attempt, ordinal, extends_revision, layout, \
-          encoding, byte_len, text, captured_at, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          encoding, byte_len, text, cut, full_byte_len, captured_at, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(ids.mint_text(at_ms))
     .bind(&history_id)
@@ -209,6 +256,8 @@ pub(crate) async fn save_draft_row(
     .bind(DraftEncoding::Utf8.as_stored())
     .bind(i64::try_from(text.len()).unwrap_or(i64::MAX))
     .bind(&text)
+    .bind(i64::from(full_byte_len.is_some()))
+    .bind(full_byte_len)
     .bind(input.captured_at_ms)
     .bind(at_ms)
     .bind(at_ms)
@@ -279,14 +328,21 @@ async fn journal_revision(
     u64::try_from(newest.unwrap_or(0)).map_err(|_| SessionLogStoreError::InvalidRow("ordinal"))
 }
 
+/// How much one journal holds: its rows, their bytes, and whether its text is cut.
+struct JournalSize {
+    rows: u64,
+    bytes: u64,
+    cut: bool,
+}
+
 async fn journal_size(
     connection: &mut SqliteConnection,
     history_id: &str,
     input: &DraftRowInput,
     part: &str,
-) -> Result<(u64, u64), SessionLogStoreError> {
+) -> Result<JournalSize, SessionLogStoreError> {
     let row = sqlx::query(
-        "SELECT COUNT(*), COALESCE(SUM(byte_len), 0) FROM session_drafts \
+        "SELECT COUNT(*), COALESCE(SUM(byte_len), 0), COALESCE(MAX(cut), 0) FROM session_drafts \
          WHERE history_id = ? AND item_id = ? AND part_key = ? AND attempt = ?",
     )
     .bind(history_id)
@@ -296,12 +352,11 @@ async fn journal_size(
     .fetch_one(&mut *connection)
     .await
     .map_err(SessionLogStoreError::from_sqlx)?;
-    let rows: i64 = row.get(0);
-    let bytes: i64 = row.get(1);
-    Ok((
-        u64::try_from(rows).unwrap_or(0),
-        u64::try_from(bytes).unwrap_or(0),
-    ))
+    Ok(JournalSize {
+        rows: stored_count(row.get(0), "session_drafts.count")?,
+        bytes: stored_count(row.get(1), "session_drafts.byte_len")?,
+        cut: stored_flag(row.get(2), "session_drafts.cut")?,
+    })
 }
 
 async fn journal_text(
@@ -309,9 +364,9 @@ async fn journal_text(
     history_id: &str,
     input: &DraftRowInput,
     part: &str,
-) -> Result<String, SessionLogStoreError> {
+) -> Result<KeptDraftText, SessionLogStoreError> {
     let rows = sqlx::query(
-        "SELECT layout, text FROM session_drafts \
+        "SELECT layout, text, cut, full_byte_len FROM session_drafts \
          WHERE history_id = ? AND item_id = ? AND part_key = ? AND attempt = ? ORDER BY ordinal",
     )
     .bind(history_id)
@@ -321,16 +376,82 @@ async fn journal_text(
     .fetch_all(&mut *connection)
     .await
     .map_err(SessionLogStoreError::from_sqlx)?;
-    let decoded = rows
-        .iter()
-        .map(|row| {
-            Ok((
-                decode_kind::<DraftLayout>(row.get(0))?,
-                row.get::<&str, _>(1),
-            ))
+    let mut kept = KeptDraftText {
+        text: String::new(),
+        full_bytes: None,
+    };
+    for row in &rows {
+        apply_stored_row(&mut kept, &StoredDraftRow::read(row, 0)?)?;
+    }
+    Ok(kept)
+}
+
+/// One stored draft row's layout, text and cut, checked against each other.
+struct StoredDraftRow<'row> {
+    layout: DraftLayout,
+    text: &'row str,
+    full_bytes: Option<u64>,
+}
+
+impl<'row> StoredDraftRow<'row> {
+    /// Reads `layout, text, cut, full_byte_len` from four columns starting at `first`.
+    fn read(row: &'row SqliteRow, first: usize) -> Result<Self, SessionLogStoreError> {
+        let layout: DraftLayout = decode_kind(row.get(first))?;
+        let text: &str = row.get(first + 1);
+        let cut = stored_flag(row.get(first + 2), "session_drafts.cut")?;
+        let full: Option<i64> = row.get(first + 3);
+        let full_bytes = match (cut, full) {
+            (false, None) => None,
+            (true, Some(full)) => {
+                let full = stored_count(full, "session_drafts.full_byte_len")?;
+                if full < byte_len(text) {
+                    return Err(SessionLogStoreError::InvalidRow(
+                        "session_drafts.full_byte_len",
+                    ));
+                }
+                Some(full)
+            }
+            (false, Some(_)) | (true, None) => {
+                return Err(SessionLogStoreError::InvalidRow(
+                    "session_drafts.full_byte_len",
+                ));
+            }
+        };
+        // Appends follow only a journal that is not cut, and are never cut themselves.
+        if layout == DraftLayout::Append && full_bytes.is_some() {
+            return Err(SessionLogStoreError::InvalidRow("session_drafts.cut"));
+        }
+        Ok(Self {
+            layout,
+            text,
+            full_bytes,
         })
-        .collect::<Result<Vec<_>, SessionLogStoreError>>()?;
-    Ok(fold_draft_rows(decoded))
+    }
+}
+
+/// Folds one stored row onto the text so far: a `Replace` sets the text and its cut; an
+/// `Append` adds to a text that is not cut.
+fn apply_stored_row(
+    kept: &mut KeptDraftText,
+    row: &StoredDraftRow<'_>,
+) -> Result<(), SessionLogStoreError> {
+    match row.layout {
+        DraftLayout::Replace => {
+            kept.text = fold_draft_rows([(DraftLayout::Replace, row.text)]);
+            kept.full_bytes = row.full_bytes;
+        }
+        DraftLayout::Append => {
+            if kept.full_bytes.is_some() {
+                return Err(SessionLogStoreError::InvalidRow("session_drafts.layout"));
+            }
+            kept.text.push_str(row.text);
+        }
+    }
+    Ok(())
+}
+
+fn byte_len(text: &str) -> u64 {
+    u64::try_from(text.len()).unwrap_or(u64::MAX)
 }
 
 /// The text so far of every open part of one item, from each part's newest attempt.
@@ -340,7 +461,8 @@ pub(crate) async fn item_draft_texts(
     item_id: &str,
 ) -> Result<Vec<DraftText>, SessionLogStoreError> {
     let rows = sqlx::query(
-        "SELECT part_key, attempt, ordinal, layout, text, captured_at FROM session_drafts \
+        "SELECT part_key, attempt, ordinal, captured_at, layout, text, cut, full_byte_len \
+         FROM session_drafts \
          WHERE history_id = ? AND item_id = ? \
            AND attempt = (SELECT MAX(attempt) FROM session_drafts AS newest \
                           WHERE newest.history_id = session_drafts.history_id \
@@ -354,32 +476,36 @@ pub(crate) async fn item_draft_texts(
     .await
     .map_err(SessionLogStoreError::from_sqlx)?;
     let mut texts: Vec<DraftText> = Vec::new();
-    for row in rows {
+    for row in &rows {
         let part: DraftPart = decode_kind(row.get(0))?;
         let attempt = u32::try_from(row.get::<i64, _>(1))
             .map_err(|_| SessionLogStoreError::InvalidRow("attempt"))?;
         let revision = u64::try_from(row.get::<i64, _>(2))
             .map_err(|_| SessionLogStoreError::InvalidRow("ordinal"))?;
-        let layout: DraftLayout = decode_kind(row.get(3))?;
-        let text: &str = row.get(4);
-        let captured_at_ms: i64 = row.get(5);
-        match texts.last_mut() {
-            Some(current) if current.part == part => {
-                current.text = fold_draft_rows([
-                    (DraftLayout::Replace, current.text.as_str()),
-                    (layout, text),
-                ]);
-                current.revision = revision;
-                current.captured_at_ms = captured_at_ms;
-            }
-            _ => texts.push(DraftText {
+        let captured_at_ms: i64 = row.get(3);
+        let stored = StoredDraftRow::read(row, 4)?;
+        if texts.last().is_none_or(|current| current.part != part) {
+            texts.push(DraftText {
                 part,
                 attempt,
                 revision,
-                text: fold_draft_rows([(layout, text)]),
+                text: String::new(),
+                full_bytes: None,
                 captured_at_ms,
-            }),
+            });
         }
+        let Some(current) = texts.last_mut() else {
+            continue;
+        };
+        let mut kept = KeptDraftText {
+            text: std::mem::take(&mut current.text),
+            full_bytes: current.full_bytes,
+        };
+        apply_stored_row(&mut kept, &stored)?;
+        current.text = kept.text;
+        current.full_bytes = kept.full_bytes;
+        current.revision = revision;
+        current.captured_at_ms = captured_at_ms;
     }
     Ok(texts)
 }

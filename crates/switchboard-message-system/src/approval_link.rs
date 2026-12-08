@@ -37,6 +37,11 @@ const MAX_KNOWN_CONNECTIONS: usize = 64;
 type WeakCustodyCallbacks = Weak<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>>;
 type StrongCustodyCallbacks = Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>>;
 
+/// Test support: sees each Raise at the moment the bridge hands it to the live link, before
+/// Central can receive it, so a test can observe what was already saved at that instant.
+#[cfg(feature = "test-support")]
+pub type RaiseAtBridgeObserver = Arc<dyn Fn(&Raise) + Send + Sync>;
+
 struct LiveDispatchTarget {
     work_link: RegisteredWorkLink,
     central_calls: CentralCallHandle,
@@ -94,6 +99,8 @@ struct ApprovalLinkState {
     current: Option<LiveApprovalConnection>,
     known_connections: VecDeque<KnownApprovalConnection>,
     callbacks: Option<WeakCustodyCallbacks>,
+    #[cfg(feature = "test-support")]
+    raise_observer: Option<RaiseAtBridgeObserver>,
 }
 
 /// Real DEL-13 link adapter implementing `ApprovalLinkPort` for Mac approval custody.
@@ -126,6 +133,12 @@ impl ApprovalLinkBridge {
             .current
             .as_ref()
             .map(|live| live.router_run.clone())
+    }
+
+    /// Test support: `observer` sees every later Raise as it is handed to the live link.
+    #[cfg(feature = "test-support")]
+    pub fn observe_raises_at_bridge(&self, observer: RaiseAtBridgeObserver) {
+        self.lock().raise_observer = Some(observer);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ApprovalLinkState> {
@@ -478,6 +491,13 @@ impl ApprovalLinkPort for ApprovalLinkBridge {
         let target = ApprovalServiceTarget {
             organization_id: work_link.enrollment().organization_id.clone(),
         };
+        #[cfg(feature = "test-support")]
+        {
+            let observer = self.lock().raise_observer.clone();
+            if let Some(observer) = observer {
+                observer(&request);
+            }
+        }
         let work_call = RaiseApprovalRpc::work_request(target, request);
         let deadline = self.clock.monotonic_now().after(APPROVAL_CALL_BUDGET);
         match central_calls.submit_on(&work_link, work_call, deadline) {

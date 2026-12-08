@@ -19,7 +19,9 @@ use crate::{
     session_log_commit::{
         self, SaveScope, SessionLogGroupError, SessionLogGroupMember, SessionLogMemberOutcome,
     },
-    session_rows::{SessionLogSessionInput, ensure_session_in, insert_history, stored_count},
+    session_rows::{
+        SessionLogSessionInput, ensure_session_in, insert_history, stored_count, stored_flag,
+    },
 };
 
 /// The log file's single writer connection and everything that reads through it.
@@ -198,7 +200,19 @@ impl SessionLogStore {
             .commit()
             .await
             .map_err(SessionLogStoreError::from_sqlx)?;
-        Ok(SessionLogHistoryId::from_stored(history_id))
+        Ok(SessionLogHistoryId::minted(history_id))
+    }
+
+    /// Whether a save could take the file's write lock now, without writing anything: the
+    /// writer asks this while recording is behind because the file was busy.
+    pub async fn probe_writable(&mut self) -> Result<(), SessionLogStoreError> {
+        let transaction = sqlx::Connection::begin_with(&mut self.connection, "BEGIN IMMEDIATE")
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        transaction
+            .rollback()
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)
     }
 
     pub async fn head(
@@ -219,7 +233,7 @@ impl SessionLogStore {
         row.map(|row| {
             Ok(SessionLogHead {
                 session_log_id: row.get(0),
-                history_id: SessionLogHistoryId::from_stored(row.get(1)),
+                history_id: SessionLogHistoryId::from_stored(row.get(1))?,
                 newest_event_number: stored_count(row.get(2), "newest_event_number")?,
                 workspace_id: row
                     .get::<Option<String>, _>(3)
@@ -231,7 +245,7 @@ impl SessionLogStore {
                     .map(CentralSessionId::try_from)
                     .transpose()
                     .map_err(|_| SessionLogStoreError::InvalidRow("central_session_id"))?,
-                start_may_be_missing: row.get::<i64, _>(5) == 1,
+                start_may_be_missing: stored_flag(row.get(5), "start_may_be_missing")?,
             })
         })
         .transpose()
@@ -258,7 +272,7 @@ impl SessionLogStore {
         rows.into_iter()
             .map(|row| {
                 Ok(StoredSessionLogEvent {
-                    event_id: SessionLogEventId::from_stored(row.get(0)),
+                    event_id: SessionLogEventId::from_stored(row.get(0))?,
                     history_id: history_id.clone(),
                     event_number: stored_count(row.get(1), "event_number")?,
                     record: self
@@ -283,7 +297,7 @@ impl SessionLogStore {
                 .map_err(SessionLogStoreError::from_sqlx)?;
         row.map(|row| {
             Ok((
-                SessionLogHistoryId::from_stored(row.get(0)),
+                SessionLogHistoryId::from_stored(row.get(0))?,
                 stored_count(row.get(1), "event_number")?,
             ))
         })
@@ -433,7 +447,7 @@ impl SessionLogStore {
             .map(|row| {
                 Ok(StoredApprovalWait {
                     private_ref: row.get(0),
-                    history_id: SessionLogHistoryId::from_stored(row.get(1)),
+                    history_id: SessionLogHistoryId::from_stored(row.get(1))?,
                     turn_id: row.get(2),
                     item_id: row.get(3),
                     router_run_id: row.get(4),

@@ -573,6 +573,7 @@ async fn reconnect_preserves_waits_and_replaced_holder_gets_fresh_run_and_unboun
         clock.clone(),
         ApprovalSessionRecord::default(),
         session_log_2,
+        tokio_util::task::TaskTracker::new(),
     );
     let bridge_2 = core_2.link_bridge.clone();
     let mac_2 = enrolled

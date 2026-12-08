@@ -51,7 +51,11 @@ pub trait ApprovalWaitLogPort<Association>: Send + Sync {
     fn record_wait_closed(&self, close: WaitLogClose);
 }
 
-/// Custody's side of the open-force: the log reports each outcome here.
+/// Custody's side of the log's work: each open-force's outcome, and each close the log could
+/// not save, are reported here.
 pub trait ApprovalWaitForceCallbacks: Send + Sync {
     fn on_wait_forced(&self, waiting_request: &WaitingRequestId, outcome: WaitForceOutcome);
+    /// The log could not save this close (the file was busy, full or unavailable). Custody
+    /// keeps it and asks again with its next step, so an ordinary close is never forgotten.
+    fn on_wait_close_not_saved(&self, close: WaitLogClose);
 }
