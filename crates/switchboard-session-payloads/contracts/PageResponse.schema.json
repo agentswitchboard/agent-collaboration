@@ -668,7 +668,7 @@
     },
     "PageBody": {
       "additionalProperties": false,
-      "description": "One page. Every item is its latest saved body at or before `as_of`; text still being\nwritten is never merged in. A page is empty only when both edges are exhausted.",
+      "description": "One page. Every item is its latest saved body at or before `as_of`; text still being\nwritten is never merged in. The reader refuses a page that breaks [`PageBodyError`]'s rules.",
       "properties": {
         "asOf": {
           "$ref": "#/$defs/IssuedPosition",
@@ -689,7 +689,7 @@
           "description": "Present only for a page around a search hit."
         },
         "items": {
-          "description": "Items in display order, oldest first.",
+          "description": "Items in display order, oldest first: each at a fixed place strictly after the last.",
           "items": {
             "$ref": "#/$defs/Item"
           },

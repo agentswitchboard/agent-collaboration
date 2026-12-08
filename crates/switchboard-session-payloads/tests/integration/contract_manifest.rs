@@ -30,12 +30,17 @@ pub(super) const CALL_ROOTS: [&str; 12] = [
 ];
 
 /// The read-call roots whose refusals are published beside their examples.
-pub(super) const CALL_ROOTS_WITH_REFUSALS: [&str; 4] = [
+pub(super) const CALL_ROOTS_WITH_REFUSALS: [&str; 5] = [
     "FollowEnd",
     "InspectResponse",
     "PageRequest",
+    "PageResponse",
     "SearchResponse",
 ];
+
+/// Page rules the Rust reader enforces and a plain JSON Schema validator cannot.
+pub(super) const PAGE_ITEM_PLACES_EXCEPTION: &str = "page-item-places-increase";
+pub(super) const EMPTY_PAGE_EDGES_EXCEPTION: &str = "empty-page-edges-exhausted";
 
 fn all_roots() -> Vec<&'static str> {
     ROOTS.into_iter().chain(CALL_ROOTS).collect()
@@ -98,6 +103,14 @@ pub(super) fn manifest() -> Value {
             {
                 "rule": READ_CALL_INTEGER_EXCEPTION,
                 "detail": "JSON Schema accepts an integral JSON number such as 1.0 or 1e0 for attachmentGeneration, readVersion, limit, maxBytes, neededBytes, ordinal, partRevision, fromByte and fromHit. The Rust reader requires an integer token in the stated range."
+            },
+            {
+                "rule": PAGE_ITEM_PLACES_EXCEPTION,
+                "detail": "JSON Schema cannot compare one array item's field with the next. The Rust page reader refuses a page whose item places (order) do not strictly increase, so a reused or out-of-order place is refused."
+            },
+            {
+                "rule": EMPTY_PAGE_EDGES_EXCEPTION,
+                "detail": "The published schema does not tie the page's edges to its item count. The Rust page reader refuses an empty page unless both older and newer are exhausted (session-stream R53)."
             }
         ],
         "inherited": {
@@ -268,7 +281,9 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
             "first-seen-integer-token",
             "event-format-version-integer-token",
             "bounded-text-full-bytes-ge-utf8-len",
-            "read-call-integer-tokens"
+            "read-call-integer-tokens",
+            "page-item-places-increase",
+            "empty-page-edges-exhausted"
         ]
     );
 }

@@ -5,9 +5,9 @@ use super::{
 };
 use switchboard_session_calls::{
     AuthorityWaitingList, HitMatch, InspectBody, InspectRequest, MachineReadEnding, ObservedWait,
-    ObservedWaitRequest, PageBody, PageEdge, PageRequest, PageSelector, ReadContractVersion,
-    ReadContractVersionError, SearchBody, SearchHit, SearchHitRef, SearchNext, SearchRequest,
-    SearchResponse, SearchSelector, SearchWords, SearchWordsError, SessionReadiness,
+    ObservedWaitRequest, PageBody, PageBodyError, PageEdge, PageRequest, PageSelector,
+    ReadContractVersion, ReadContractVersionError, SearchBody, SearchHit, SearchHitRef, SearchNext,
+    SearchRequest, SearchResponse, SearchSelector, SearchWords, SearchWordsError, SessionReadiness,
     UnavailableReason, WaitingApprovalsBody, WaitingApprovalsRequest,
 };
 
@@ -157,18 +157,42 @@ fn page_selectors_are_closed_and_cursors_are_places() {
 #[test]
 fn a_page_body_is_pinned_at_one_event_with_both_edges_named() {
     let page = format!(
-        r#"{{"pinId":"{PIN_ID}","historyId":"{HISTORY_ID}","asOf":"41","items":[],"older":{{"kind":"more","from":"3"}},"newer":{{"kind":"exhausted"}}}}"#
+        r#"{{"pinId":"{PIN_ID}","historyId":"{HISTORY_ID}","asOf":"41","items":[],"older":{{"kind":"exhausted"}},"newer":{{"kind":"exhausted"}}}}"#
     );
     let expected = PageBody {
         pin_id: PIN_ID.parse().unwrap(),
         history_id: HISTORY_ID.parse().unwrap(),
         as_of: 41.into(),
         items: Vec::new(),
-        older: PageEdge::More { from: 3.into() },
+        older: PageEdge::Exhausted,
         newer: PageEdge::Exhausted,
         hit: None,
     };
     assert_literal(&page, &expected);
+
+    // R53: an empty page says there is nothing in either direction.
+    for edge in ["older", "newer"] {
+        let with_more = page.replace(
+            &format!(r#""{edge}":{{"kind":"exhausted"}}"#),
+            &format!(r#""{edge}":{{"kind":"more","from":"3"}}"#),
+        );
+        assert_wire_refused::<PageBody>(
+            &with_more,
+            "both edges exhausted",
+            &PageBodyError::EmptyPageWithMore.to_string(),
+        );
+        let mut built = expected.clone();
+        if edge == "older" {
+            built.older = PageEdge::More { from: 3.into() };
+        } else {
+            built.newer = PageEdge::More { from: 3.into() };
+        }
+        assert_eq!(
+            built.check(),
+            Err(PageBodyError::EmptyPageWithMore),
+            "{edge}"
+        );
+    }
 
     let around = page.replace(
         r#"{"kind":"exhausted"}}"#,
@@ -194,6 +218,70 @@ fn a_page_body_is_pinned_at_one_event_with_both_edges_named() {
         "from",
         "unknown field",
     );
+}
+
+/// The published `newest-page` body, read from the contract file this crate exports.
+fn published_newest_page() -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../switchboard-session-payloads/contracts/PageResponse.fixtures.json");
+    let fixtures: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    fixtures
+        .get("examples")
+        .and_then(serde_json::Value::as_array)
+        .unwrap()
+        .iter()
+        .find(|row| row.get("name").and_then(serde_json::Value::as_str) == Some("newest-page"))
+        .and_then(|row| row.pointer("/value/body"))
+        .unwrap()
+        .clone()
+}
+
+fn with_second_item(body: &serde_json::Value, order: &str) -> String {
+    let mut body = body.clone();
+    let items = body
+        .get_mut("items")
+        .and_then(serde_json::Value::as_array_mut)
+        .unwrap();
+    assert_eq!(items.len(), 1, "the published page holds item-a alone");
+    let mut second = items.first().unwrap().clone();
+    let fields = second.as_object_mut().unwrap();
+    fields.insert("id".into(), "item-b".into());
+    fields.insert("order".into(), order.into());
+    items.push(second);
+    serde_json::to_string(&body).unwrap()
+}
+
+#[test]
+fn a_page_refuses_a_reused_or_out_of_order_item_place() {
+    let published = published_newest_page();
+    assert_eq!(published.pointer("/items/0/order"), Some(&"7".into()));
+    assert!(serde_json::from_value::<PageBody>(published.clone()).is_ok());
+
+    let following: PageBody = serde_json::from_str(&with_second_item(&published, "8")).unwrap();
+    assert_eq!(
+        following
+            .items
+            .iter()
+            .map(|item| (item.id.as_str(), item.order.get()))
+            .collect::<Vec<_>>(),
+        [("item-a", 7), ("item-b", 8)],
+    );
+
+    for (order, case) in [("7", "reused"), ("6", "out of order")] {
+        let error = PageBodyError::ItemPlaceNotIncreasing {
+            index: 1,
+            place: order.parse().unwrap(),
+        };
+        assert_wire_refused::<PageBody>(
+            &with_second_item(&published, order),
+            "does not follow",
+            &error.to_string(),
+        );
+        let mut built = following.clone();
+        built.items[1].order = order.parse().unwrap();
+        assert_eq!(built.check(), Err(error), "{case} place");
+    }
 }
 
 #[test]

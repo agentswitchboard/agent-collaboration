@@ -199,6 +199,14 @@
     {
       "detail": "JSON Schema accepts an integral JSON number such as 1.0 or 1e0 for attachmentGeneration, readVersion, limit, maxBytes, neededBytes, ordinal, partRevision, fromByte and fromHit. The Rust reader requires an integer token in the stated range.",
       "rule": "read-call-integer-tokens"
+    },
+    {
+      "detail": "JSON Schema cannot compare one array item's field with the next. The Rust page reader refuses a page whose item places (order) do not strictly increase, so a reused or out-of-order place is refused.",
+      "rule": "page-item-places-increase"
+    },
+    {
+      "detail": "The published schema does not tie the page's edges to its item count. The Rust page reader refuses an empty page unless both older and newer are exhausted (session-stream R53).",
+      "rule": "empty-page-edges-exhausted"
     }
   ],
   "revision": "session-read-contract-v1-r3",

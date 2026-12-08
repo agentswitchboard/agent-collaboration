@@ -26,14 +26,21 @@ pub(super) struct RootExamples {
     pub examples: Vec<(&'static str, Value)>,
 }
 
-/// A refused input the published schema must also refuse.
+/// A refused input. The published schema refuses it too, unless `schema_exception` names the
+/// manifest's validator limitation that a plain JSON Schema validator cannot express.
 pub(super) struct RootRefusal {
     pub root: &'static str,
     pub name: &'static str,
     pub input: Value,
+    pub schema_exception: Option<&'static str>,
     pub path: &'static str,
     pub reason: &'static str,
 }
+
+/// The manifest rule for a page whose item places do not strictly increase.
+pub(super) const PAGE_ITEM_PLACES_EXCEPTION: &str = "page-item-places-increase";
+/// The manifest rule for an empty page with an edge that has more (R53).
+pub(super) const EMPTY_PAGE_EDGES_EXCEPTION: &str = "empty-page-edges-exhausted";
 
 fn item() -> Item {
     serde_json::from_str(ITEM).unwrap()
@@ -490,15 +497,67 @@ pub(super) fn waiting_and_load_examples() -> [RootExamples; 3] {
     ]
 }
 
-/// Inputs the strict readers refuse and the published schema must refuse too.
+/// A published `newest-page` reply whose body is changed by `change` before it is written.
+fn page_reply_with(change: impl FnOnce(&mut Value)) -> Value {
+    let mut body = serde_json::to_value(PageBody {
+        pin_id: PIN_ID.parse().unwrap(),
+        history_id: HISTORY_ID.parse().unwrap(),
+        as_of: 41.into(),
+        items: vec![item()],
+        older: PageEdge::More { from: 7.into() },
+        newer: PageEdge::Exhausted,
+        hit: None,
+    })
+    .unwrap();
+    change(&mut body);
+    json!({
+        "kind": "ok",
+        "address": serde_json::to_value(address()).unwrap(),
+        "waitingPrompts": [],
+        "body": body,
+    })
+}
+
+/// Inputs the strict readers refuse. The published schema refuses each too, except where a
+/// named validator limitation says a plain validator cannot.
 pub(super) fn refusals() -> Vec<RootRefusal> {
     let address = serde_json::to_value(address()).unwrap();
     let saved = serde_json::to_value(saved(42)).unwrap();
+    let reused_place = page_reply_with(|body| {
+        let items = body.get_mut("items").and_then(Value::as_array_mut).unwrap();
+        let mut second = items.first().unwrap().clone();
+        if let Some(fields) = second.as_object_mut() {
+            fields.insert("id".into(), "item-b".into());
+        }
+        items.push(second);
+    });
+    let empty_with_more = page_reply_with(|body| {
+        if let Some(fields) = body.as_object_mut() {
+            fields.insert("items".into(), json!([]));
+        }
+    });
     vec![
+        RootRefusal {
+            root: "PageResponse",
+            name: "reused-item-place",
+            input: reused_place,
+            schema_exception: Some(PAGE_ITEM_PLACES_EXCEPTION),
+            path: ".",
+            reason: "page item 1 is at place 7, which does not follow the place before it",
+        },
+        RootRefusal {
+            root: "PageResponse",
+            name: "empty-page-with-older-items",
+            input: empty_with_more,
+            schema_exception: Some(EMPTY_PAGE_EDGES_EXCEPTION),
+            path: ".",
+            reason: "an empty page must have both edges exhausted",
+        },
         RootRefusal {
             root: "FollowEnd",
             name: "refused-with-last-position",
             input: json!({"kind": "refused", "lastPosition": saved}),
+            schema_exception: None,
             path: ".",
             reason: "unknown field `lastPosition`",
         },
@@ -506,6 +565,7 @@ pub(super) fn refusals() -> Vec<RootRefusal> {
             root: "FollowEnd",
             name: "ended-with-refused-ending",
             input: json!({"kind": "ended", "ending": {"kind": "refused"}, "lastPosition": null}),
+            schema_exception: None,
             path: ".",
             reason: "unknown variant `refused`",
         },
@@ -513,6 +573,7 @@ pub(super) fn refusals() -> Vec<RootRefusal> {
             root: "InspectResponse",
             name: "refused-with-address",
             input: json!({"kind": "ending", "ending": {"kind": "refused", "address": address}}),
+            schema_exception: None,
             path: ".",
             reason: "unknown field `address`",
         },
@@ -525,6 +586,7 @@ pub(super) fn refusals() -> Vec<RootRefusal> {
                 "waitingPrompts": [{}],
                 "body": {"readiness": {"kind": "savedNotLoaded", "historyId": HISTORY_ID, "savedHead": "1"}},
             }),
+            schema_exception: None,
             path: ".",
             reason: "no waiting prompt is published",
         },
@@ -538,6 +600,7 @@ pub(super) fn refusals() -> Vec<RootRefusal> {
                 "maxBytes": 524_288,
                 "readVersion": 1,
             }),
+            schema_exception: None,
             path: "address",
             reason: "missing field `attachmentGeneration`",
         },
@@ -551,6 +614,7 @@ pub(super) fn refusals() -> Vec<RootRefusal> {
                 "maxBytes": 524_288,
                 "readVersion": 1,
             }),
+            schema_exception: None,
             path: "limit",
             reason: "nonzero",
         },
@@ -558,6 +622,7 @@ pub(super) fn refusals() -> Vec<RootRefusal> {
             root: "SearchResponse",
             name: "machine-ending-with-session-address",
             input: json!({"kind": "ending", "ending": {"kind": "success", "address": address}}),
+            schema_exception: None,
             path: ".",
             reason: "unknown field `address`",
         },

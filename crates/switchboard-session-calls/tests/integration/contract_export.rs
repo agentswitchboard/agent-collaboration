@@ -139,6 +139,7 @@ fn rust_refusal(root: &str, input: &Value) -> (String, String) {
         "FollowEnd" => refusal_of::<FollowEnd>(input),
         "InspectResponse" => refusal_of::<InspectResponse>(input),
         "PageRequest" => refusal_of::<PageRequest>(input),
+        "PageResponse" => refusal_of::<PageResponse>(input),
         "SearchResponse" => refusal_of::<SearchResponse>(input),
         other => panic!("no refusal reader for {other}"),
     }
@@ -199,14 +200,18 @@ fn read_call_contract_artifacts_match_generation() {
             refusal.name,
             refusal.reason
         );
-        by_root.entry(refusal.root).or_default().push(json!({
+        let mut row = json!({
             "name": refusal.name,
             "root": refusal.root,
             "input": refusal.input,
             "path": path,
             "reason": reason,
-            "schemaExpressible": true,
-        }));
+            "schemaExpressible": refusal.schema_exception.is_none(),
+        });
+        if let (Some(exception), Some(fields)) = (refusal.schema_exception, row.as_object_mut()) {
+            fields.insert("schemaException".into(), exception.into());
+        }
+        by_root.entry(refusal.root).or_default().push(row);
     }
     for (root, rows) in by_root {
         check_artifact(

@@ -191,7 +191,7 @@ export type ObservedWaitRequest = ({ kind: "redacted" } | { approvalRequestId: A
 
 /**
  * One page. Every item is its latest saved body at or before `as_of`; text still being
- * written is never merged in. A page is empty only when both edges are exhausted.
+ * written is never merged in. The reader refuses a page that breaks [`PageBodyError`]'s rules.
  */
 export type PageBody = { asOf: IssuedPosition; historyId: HistoryId; hit?: (HitMatch | null); items: Array<Item>; newer: PageEdge; older: PageEdge; pinId: PinId };
 

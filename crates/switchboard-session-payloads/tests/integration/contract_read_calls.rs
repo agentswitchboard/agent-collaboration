@@ -1,5 +1,5 @@
 //! Every published read-call example satisfies its published schema, and every published
-//! read-call refusal is refused by it.
+//! read-call refusal is refused by it or names the manifest limitation that says why not.
 //!
 //! `switchboard-session-calls` owns those types and writes their files here after reading
 //! each example back with its Rust type and checking each refusal against its strict reader.
@@ -9,7 +9,10 @@ use serde_json::Value;
 
 use super::{
     contract_artifacts::read_contract_file,
-    contract_manifest::{CALL_ROOTS, CALL_ROOTS_WITH_REFUSALS, REVISION},
+    contract_manifest::{
+        CALL_ROOTS, CALL_ROOTS_WITH_REFUSALS, EMPTY_PAGE_EDGES_EXCEPTION,
+        PAGE_ITEM_PLACES_EXCEPTION, REVISION, manifest,
+    },
     contract_schema::contract_validator,
 };
 
@@ -40,8 +43,24 @@ fn every_read_call_example_satisfies_its_published_schema() {
     }
 }
 
+// A refusal the schema can express is refused by it. One it cannot names a manifest
+// limitation, and the schema must still accept it, so the recorded gap stays true.
 #[test]
-fn every_published_read_call_refusal_is_refused_by_its_schema() {
+fn every_published_read_call_refusal_is_refused_by_its_schema_or_names_its_limit() {
+    let limitations = manifest()
+        .get("plainValidatorLimitations")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|limit| {
+            limit
+                .get("rule")
+                .and_then(Value::as_str)
+                .unwrap()
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    let mut named_exceptions = Vec::new();
     for root in CALL_ROOTS_WITH_REFUSALS {
         let validator = contract_validator(&read_contract_file(&format!("{root}.schema.json")));
         let negatives = read_contract_file(&format!("{root}.negatives.json"));
@@ -49,18 +68,36 @@ fn every_published_read_call_refusal_is_refused_by_its_schema() {
         for refusal in rows(&negatives) {
             let name = refusal.get("name").and_then(Value::as_str).unwrap();
             assert_eq!(refusal.get("root").and_then(Value::as_str), Some(root));
+            let input = refusal.get("input").unwrap();
+            let exception = refusal.get("schemaException").and_then(Value::as_str);
             assert_eq!(
                 refusal.get("schemaExpressible"),
-                Some(&Value::Bool(true)),
+                Some(&Value::Bool(exception.is_none())),
                 "{root} {name}"
             );
-            let input = refusal.get("input").unwrap();
-            assert!(
-                !validator.is_valid(input),
-                "{root} {name}: schema accepted it"
-            );
+            if let Some(exception) = exception {
+                assert!(
+                    limitations.iter().any(|rule| rule == exception),
+                    "{root} {name}: {exception} is not a manifest limitation"
+                );
+                assert!(
+                    validator.is_valid(input),
+                    "{root} {name}: the schema now refuses it; drop {exception}"
+                );
+                named_exceptions.push(exception.to_owned());
+            } else {
+                assert!(
+                    !validator.is_valid(input),
+                    "{root} {name}: schema accepted it"
+                );
+            }
         }
     }
+    assert_eq!(
+        named_exceptions,
+        [PAGE_ITEM_PLACES_EXCEPTION, EMPTY_PAGE_EDGES_EXCEPTION],
+        "the page rules a plain validator cannot express each have a published refusal"
+    );
 }
 
 #[test]

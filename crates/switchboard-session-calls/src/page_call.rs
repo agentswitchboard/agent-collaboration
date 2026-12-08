@@ -2,10 +2,11 @@
 
 use std::num::NonZeroU32;
 
+use serde::{Deserialize, Deserializer, Serialize};
 use switchboard_session_payloads::{Item, ItemId, ItemOrder};
 use workspace_ids::{HistoryId, PinId, SessionReadAddress};
 
-use crate::object_reader::{wire_enum, wire_object, wire_string_enum};
+use crate::object_reader::{deserialize_object, wire_enum, wire_object, wire_string_enum};
 use crate::position_number::IssuedPosition;
 use crate::read_contract_version::ReadContractVersion;
 use crate::read_endings::SessionCallResponse;
@@ -64,21 +65,99 @@ wire_string_enum! {
     }
 }
 
-wire_object! {
-    /// One page. Every item is its latest saved body at or before `as_of`; text still being
-    /// written is never merged in. A page is empty only when both edges are exhausted.
-    pub struct PageBody {
-        pub pin_id: PinId,
-        pub history_id: HistoryId,
-        /// The pinned event N the page is read as of.
-        pub as_of: IssuedPosition,
-        /// Items in display order, oldest first.
-        pub items: Vec<Item>,
-        pub older: PageEdge,
-        pub newer: PageEdge,
-        /// Present only for a page around a search hit.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub hit: Option<HitMatch>,
+/// One page. Every item is its latest saved body at or before `as_of`; text still being
+/// written is never merged in. The reader refuses a page that breaks [`PageBodyError`]'s rules.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageBody {
+    pub pin_id: PinId,
+    pub history_id: HistoryId,
+    /// The pinned event N the page is read as of.
+    pub as_of: IssuedPosition,
+    /// Items in display order, oldest first: each at a fixed place strictly after the last.
+    pub items: Vec<Item>,
+    pub older: PageEdge,
+    pub newer: PageEdge,
+    /// Present only for a page around a search hit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit: Option<HitMatch>,
+}
+
+/// A page whose items or edges could not have been read as of one pin.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum PageBodyError {
+    /// Each item has its own fixed place, and the page lists them oldest first.
+    #[error(
+        "page item {index} is at place {}, which does not follow the place before it",
+        place.get()
+    )]
+    ItemPlaceNotIncreasing { index: usize, place: ItemOrder },
+    /// An empty page says there is nothing in either direction (session-stream R53).
+    #[error("an empty page must have both edges exhausted")]
+    EmptyPageWithMore,
+}
+
+impl PageBody {
+    /// Checks the rules a page read as of one pin always satisfies.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a reused or out-of-order item place, and an empty page with an edge that has more.
+    pub fn check(&self) -> Result<(), PageBodyError> {
+        for (index, pair) in self.items.windows(2).enumerate() {
+            if let [earlier, later] = pair
+                && later.order <= earlier.order
+            {
+                return Err(PageBodyError::ItemPlaceNotIncreasing {
+                    index: index + 1,
+                    place: later.order,
+                });
+            }
+        }
+        if self.items.is_empty()
+            && (self.older != PageEdge::Exhausted || self.newer != PageEdge::Exhausted)
+        {
+            return Err(PageBodyError::EmptyPageWithMore);
+        }
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for PageBody {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Wire {
+            pin_id: PinId,
+            history_id: HistoryId,
+            as_of: IssuedPosition,
+            items: Vec<Item>,
+            older: PageEdge,
+            newer: PageEdge,
+            #[serde(default)]
+            hit: Option<HitMatch>,
+        }
+
+        let Wire {
+            pin_id,
+            history_id,
+            as_of,
+            items,
+            older,
+            newer,
+            hit,
+        } = deserialize_object(deserializer)?;
+        let page = Self {
+            pin_id,
+            history_id,
+            as_of,
+            items,
+            older,
+            newer,
+            hit,
+        };
+        page.check().map_err(serde::de::Error::custom)?;
+        Ok(page)
     }
 }
 

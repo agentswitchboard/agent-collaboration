@@ -17,7 +17,8 @@ pub use follow_call::{FollowEnd, FollowFrame, FollowRequest, FollowStart};
 pub use frame_ordinal::{FrameOrdinal, FrameOrdinalError, FrameOrdinalExhausted};
 pub use inspect_call::{InspectBody, InspectRequest, InspectResponse, SessionReadiness};
 pub use page_call::{
-    HitMatch, PageBody, PageEdge, PageRequest, PageResponse, PageSelector, SearchHitRef,
+    HitMatch, PageBody, PageBodyError, PageEdge, PageRequest, PageResponse, PageSelector,
+    SearchHitRef,
 };
 pub use position_number::{DecimalPositionError, HistoryEpoch, IssuedPosition};
 pub use read_contract_version::{ReadContractVersion, ReadContractVersionError};
