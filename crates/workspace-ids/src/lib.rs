@@ -2,6 +2,12 @@
 use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant};
 
+mod session_read_address;
+
+pub use session_read_address::{
+    AttachmentGeneration, AttachmentGenerationError, SessionReadAddress,
+};
+
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{field} must be a canonical lowercase RFC UUIDv7")]
 pub struct IdValidationError {
@@ -137,6 +143,15 @@ workspace_identifiers!(
     /// action approval (`initiative/D119`).
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     JoinRequestId,
+    /// One Router-minted saved history of a session; a destructive replacement makes a new one.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    HistoryId,
+    /// One Router-issued page pin: a short-lived lease on a session history cut at one event.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    PinId,
+    /// One Router-held, short-lived search result set a reader pages through.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    SearchResultId,
     AreaId,
     ProjectId,
     InitiativeId,

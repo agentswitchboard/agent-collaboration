@@ -1,0 +1,6 @@
+{"examples":[
+{"name":"newest","value":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"limit":64,"maxBytes":524288,"readVersion":1,"selector":{"kind":"newest"}}},
+{"name":"older-than","value":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"limit":64,"maxBytes":524288,"readVersion":1,"selector":{"before":"7","kind":"olderThan","pinId":"01890f2e-7b4c-7cc0-98c4-000000000005"}}},
+{"name":"newer-than","value":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"limit":64,"maxBytes":524288,"readVersion":1,"selector":{"after":"7","kind":"newerThan","pinId":"01890f2e-7b4c-7cc0-98c4-000000000005"}}},
+{"name":"around-hit","value":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"limit":64,"maxBytes":524288,"readVersion":1,"selector":{"kind":"around","target":{"historyId":"01890f2e-7b4c-7cc0-98c4-000000000004","itemId":"item-a","place":"7"}}}}
+],"revision":"session-read-contract-v1-r3"}

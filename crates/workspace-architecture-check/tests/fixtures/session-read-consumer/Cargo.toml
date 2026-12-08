@@ -1,0 +1,14 @@
+[package]
+name = "session-read-consumer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# A client of exactly the three types-only session read crates (mac-cutover V12).
+[dependencies]
+switchboard-session-calls = { path = "../../../../switchboard-session-calls" }
+switchboard-session-payloads = { path = "../../../../switchboard-session-payloads" }
+switchboard-session-ports = { path = "../../../../switchboard-session-ports" }
+
+# Standalone fixture, deliberately outside the repository workspace.
+[workspace]

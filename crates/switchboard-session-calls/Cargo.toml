@@ -9,6 +9,7 @@ autotests = false
 [dependencies]
 schemars.workspace = true
 serde.workspace = true
+switchboard-session-payloads.workspace = true
 thiserror.workspace = true
 workspace-ids.workspace = true
 

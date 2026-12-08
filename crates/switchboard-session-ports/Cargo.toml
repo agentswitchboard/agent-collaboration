@@ -1,0 +1,19 @@
+[package]
+name = "switchboard-session-ports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[features]
+test-support = []
+
+[dependencies]
+switchboard-session-calls.workspace = true
+switchboard-session-payloads.workspace = true
+thiserror.workspace = true
+workspace-ids.workspace = true
+
+[lints]
+workspace = true

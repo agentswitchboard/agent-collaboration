@@ -1,5 +1,10 @@
 {
   "$defs": {
+    "AttachmentGeneration": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "type": "integer"
+    },
     "MachineId": {
       "description": "The Router install's durable identity, shared with central.",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -18,10 +23,13 @@
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
       "type": "string"
     },
-    "SessionRef": {
+    "SessionReadAddress": {
       "additionalProperties": false,
-      "description": "The one session address (owner, 2026-11-18): the Router install that holds\nthe session, by its machine id, and the provider's session id. Used on the\nwire, at central and by agents. It has no endpoint: which harness holds a\nsession is the Router's own business.",
+      "description": "The address every session read call names: the Router install holding the session, the\nprovider's session id, and the attachment generation the caller last saw.",
       "properties": {
+        "attachmentGeneration": {
+          "$ref": "#/$defs/AttachmentGeneration"
+        },
         "machineId": {
           "$ref": "#/$defs/MachineId"
         },
@@ -31,7 +39,8 @@
       },
       "required": [
         "machineId",
-        "sessionId"
+        "sessionId",
+        "attachmentGeneration"
       ],
       "type": "object"
     }
@@ -40,15 +49,15 @@
   "additionalProperties": false,
   "description": "The caller's request to start a session load under an operation ID it already holds.",
   "properties": {
+    "address": {
+      "$ref": "#/$defs/SessionReadAddress"
+    },
     "operationId": {
       "$ref": "#/$defs/SessionOperationId"
-    },
-    "target": {
-      "$ref": "#/$defs/SessionRef"
     }
   },
   "required": [
-    "target",
+    "address",
     "operationId"
   ],
   "title": "LoadRequest",

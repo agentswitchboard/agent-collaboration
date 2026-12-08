@@ -1,0 +1,4 @@
+{"examples":[
+{"input":{"address":{"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"limit":64,"maxBytes":524288,"readVersion":1,"selector":{"kind":"newest"}},"name":"two-part-address","path":"address","reason":"missing field `attachmentGeneration` at line 1 column 91","root":"PageRequest","schemaExpressible":true},
+{"input":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"limit":0,"maxBytes":524288,"readVersion":1,"selector":{"kind":"newest"}},"name":"zero-limit","path":"limit","reason":"invalid value: integer `0`, expected a nonzero u32 at line 1 column 126","root":"PageRequest","schemaExpressible":true}
+],"revision":"session-read-contract-v1-r3"}
