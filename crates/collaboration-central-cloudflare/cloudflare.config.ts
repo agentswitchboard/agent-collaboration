@@ -12,6 +12,12 @@ export default {
     previewUrls: false,
     env: {
       CENTRAL: { type: "durable-object", worker: "replace-worker-name", exportName: "CentralObject" },
+      // Separate restore-domain KEK ledger singleton (named "global"), never inside an org store.
+      KEK_LEDGER: {
+        type: "durable-object",
+        worker: "replace-worker-name",
+        exportName: "KekLedgerObject",
+      },
       SIGN_IN_KEYS: {
         type: "worker",
         worker: "replace-sign-in-worker-name",
@@ -27,6 +33,7 @@ export default {
     },
     exports: {
       CentralObject: { type: "durable-object", storage: "sqlite" },
+      KekLedgerObject: { type: "durable-object", storage: "sqlite" },
       WorkspaceStoreObject: { type: "durable-object", storage: "sqlite" },
     },
   },

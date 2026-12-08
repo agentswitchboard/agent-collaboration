@@ -207,6 +207,7 @@ export function centralTestBundle(): WorkerdBundle {
     // ML-DSA-65 raw-seed import and getPublicKey, as in cloudflare.config.ts.
     compatibilityFlags: ["webcrypto_modern_algorithms"],
     durableObjects: {
+      KEK_LEDGER: "KekLedgerObject",
       WORKSPACE_STORE: "WorkspaceStoreObject",
       STORAGE_CASES: "StorageCaseObject",
       DRIVER_SCENARIOS: "DriverScenarioObject",

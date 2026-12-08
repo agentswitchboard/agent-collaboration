@@ -207,6 +207,7 @@ const LAYER_POLICY: [(&str, &[&str]); 62] = [
             "fleet-workspace-access",
             "fleet-workspace-directory",
             "message-board",
+            "workspace-capability-ticket",
             "workspace-ids",
             "workspace-model",
             "workspace-rules",

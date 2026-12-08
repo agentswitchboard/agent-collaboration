@@ -354,6 +354,102 @@ impl CentralObject {
         *initialized = Some(central.clone());
         Ok(central)
     }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn env_ref(&self) -> &Env {
+        &self.env
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn connection_ref(&self) -> &DoConnection {
+        &self.connection
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn clock_ref(&self) -> &WorkspaceClock {
+        &self.clock
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn link_ids_ref(&self) -> &ClockIds<WorkspaceClock> {
+        &self.link_ids
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn ticket_custody_state(
+        &self,
+    ) -> &crate::ticket_custody_cases::TicketCustodyTestState {
+        &self.controls.ticket_custody
+    }
+
+    async fn handle_internal_kek_rotation(
+        &self,
+        organization: OrganizationId,
+        mut request: Request,
+    ) -> Result<Response> {
+        use crate::kek_ledger_object::{
+            DoStatementStore, WorkerKekLedger, load_kek_document_from_env,
+        };
+        use crate::runtime_crypto::{WorkerMlDsa65, WorkerSeedKeyWrap};
+        use collaboration_central_core::org_kek_fence::{
+            install_org_commit_floor, rewrap_org_signing_keys, sync_org_floor_from_ledger,
+        };
+        use collaboration_central_core::ticket_key_envelope::KekId;
+
+        if request.method() != worker::Method::Post {
+            return Response::error("expected POST", 405);
+        }
+        let store = DoStatementStore(&self.connection);
+        let ledger = WorkerKekLedger::new(self.env.clone());
+        match request.path().as_str() {
+            "/internal/kek-rotation/sync-floor" => {
+                let res =
+                    sync_org_floor_from_ledger(&store, &ledger, &self.clock, &*self.link_ids).await;
+                Response::from_json(&res)
+            }
+            "/internal/kek-rotation/install-floor" => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Body {
+                    target_generation: u32,
+                }
+                let body: Body = request.json().await?;
+                let res = install_org_commit_floor(
+                    &store,
+                    body.target_generation,
+                    &self.clock,
+                    &*self.link_ids,
+                )
+                .await;
+                Response::from_json(&res)
+            }
+            "/internal/kek-rotation/rewrap" => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Body {
+                    old_kek_id: String,
+                }
+                let body: Body = request.json().await?;
+                let old_kek_id = KekId::parse(&body.old_kek_id)
+                    .map_err(|err| worker::Error::RustError(err.to_string()))?;
+                let keks = load_kek_document_from_env(&self.env)
+                    .map_err(|err| worker::Error::RustError(err.to_string()))?;
+                let res = rewrap_org_signing_keys(
+                    &store,
+                    &ledger,
+                    &WorkerMlDsa65,
+                    &WorkerSeedKeyWrap,
+                    &keks,
+                    &organization,
+                    &old_kek_id,
+                    &self.clock,
+                )
+                .await;
+                Response::from_json(&res)
+            }
+            _ => Response::error("unknown internal kek rotation route", 404),
+        }
+    }
 }
 impl DurableObject for CentralObject {
     fn new(state: State, env: Env) -> Self {
@@ -393,9 +489,10 @@ impl DurableObject for CentralObject {
         self.check_physical_organization(&organization)?;
         let path = request.path();
         let is_signin = crate::organization_signin_link::is_signin_path(&path);
+        let is_internal_kek_rotation = path.starts_with("/internal/kek-rotation/");
         use crate::workspace_link_entry::{PUBLIC_WS_ENTRY, link_route};
         let upgrade_route = link_route(&path);
-        if is_signin
+        if (is_signin || is_internal_kek_rotation)
             && !has_entry(
                 &request,
                 crate::organization_signin_link::PRIVATE_SIGNIN_ENTRY,
@@ -436,8 +533,20 @@ impl DurableObject for CentralObject {
             return Response::error("central organization mismatch", 403);
         }
         #[cfg(feature = "test-support")]
+        if request
+            .path()
+            .starts_with(crate::ticket_custody_cases::CENTRAL_TICKET_CUSTODY_PREFIX)
+        {
+            return crate::ticket_custody_cases::handle_central(self, organization, request).await;
+        }
+        #[cfg(feature = "test-support")]
         if request.path().starts_with("/test/") {
             return workspace_cases::control(self, organization, request).await;
+        }
+        if is_internal_kek_rotation {
+            return self
+                .handle_internal_kek_rotation(organization, request)
+                .await;
         }
         if is_signin {
             let runtime = match self

@@ -1798,9 +1798,11 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "workspace-capability-ticket",
  "workspace-ids",
  "workspace-model",
  "workspace-rules",
+ "zeroize",
 ]
 
 [[package]]
@@ -1838,6 +1840,7 @@ dependencies = [
  "ring",
  "router-clock",
  "runtime-primitives",
+ "rustix",
  "serde",
  "serde_json",
  "sqlx",
