@@ -5,7 +5,7 @@ use crate::kek_ledger::{
     StatementStore, decode_blob_col, decode_i64_col, decode_opt_i64_col, decode_opt_text_col,
     decode_text_col, sql_i64,
 };
-use crate::ticket_key_custody::{
+use crate::ticket_key_custody_types::{
     CentralRevocationEvent, CentralRevocationLogEntry, TicketKeyLifecycle,
 };
 use central_storage::{

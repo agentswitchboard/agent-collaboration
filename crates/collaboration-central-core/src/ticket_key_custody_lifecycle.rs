@@ -3,14 +3,14 @@
 
 use crate::kek_ledger::{KekLedgerPort, StatementStore, format_rfc3339_millis};
 use crate::org_kek_fence::{fenced_insert_ticket_key_statement, read_org_floor_state};
-use crate::ticket_key_custody::{
-    CentralRevocationEvent, KeyLifecycleTransitionReceipt, STAGE_INTERVAL_MS, StagedKeyReceipt,
-    TICKET_SKEW_MS, TicketKeyCustodyError, TicketKeyLifecycle, TicketKeyOwnerCache,
-};
 use crate::ticket_key_custody_sql::{
     UPDATE_ACTIVATE_STAGED_SQL, UPDATE_GRACE_ACTIVE_SQL, UPDATE_RETIRE_KEY_SQL,
     UPDATE_REVOKE_KEY_SQL, append_revocation_log_statement, read_active_key_id, read_key_meta,
     read_latest_revocation_seq, sql_i64_checked,
+};
+use crate::ticket_key_custody_types::{
+    CentralRevocationEvent, KeyLifecycleTransitionReceipt, STAGE_INTERVAL_MS, StagedKeyReceipt,
+    TICKET_SKEW_MS, TicketKeyCustodyError, TicketKeyLifecycle, TicketKeyOwnerCache,
 };
 use crate::ticket_key_envelope::{
     EnvelopeCustodyError, KekDocument, TICKET_KEY_PURPOSE, seal_signing_seed,

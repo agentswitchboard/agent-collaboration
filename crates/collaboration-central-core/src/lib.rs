@@ -183,5 +183,8 @@ pub mod kek_ledger;
 pub mod org_kek_fence;
 mod owner_decision_application;
 pub mod ticket_key_custody;
+mod ticket_key_custody_issuance;
+mod ticket_key_custody_lifecycle;
 mod ticket_key_custody_sql;
+mod ticket_key_custody_types;
 pub mod ticket_key_envelope;

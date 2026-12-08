@@ -2,13 +2,13 @@
 //! publication (Track 1 v5 §4.4, §5, V7, F7 & F8).
 
 use crate::kek_ledger::{StatementStore, format_rfc3339_millis};
-use crate::ticket_key_custody::{
-    IssuedTicket, MIN_ISSUANCE_REMAINING_MS, TicketIssuanceClaims, TicketKeyCustodyError,
-    TicketKeyLifecycle, TicketKeyOwnerCache, ValidatedKeySetSnapshot,
-};
 use crate::ticket_key_custody_sql::{
     GUARDED_RELEASE_CHECK_SQL, RESERVE_ISSUANCE_WATERMARK_SQL, read_active_key_full,
     read_atomic_snapshot_rows, read_key_meta, sql_i64_checked,
+};
+use crate::ticket_key_custody_types::{
+    IssuedTicket, MIN_ISSUANCE_REMAINING_MS, TicketIssuanceClaims, TicketKeyCustodyError,
+    TicketKeyLifecycle, TicketKeyOwnerCache, ValidatedKeySetSnapshot,
 };
 use crate::ticket_key_envelope::{
     EnvelopeCustodyError, KekDocument, KekId, StoredTicketKeyRow, TICKET_KEY_ALGORITHM,

@@ -191,7 +191,7 @@ where
         BatchOutcome::Applied { .. } => {
             read_org_floor_state(org_store)
                 .await?
-                .ok_or_else(|| OrgKekFenceError::Store {
+                .ok_or(OrgKekFenceError::Store {
                     failure: StoreFailure::Unavailable,
                 })
         }
@@ -245,7 +245,7 @@ where
         BatchOutcome::Applied { .. } => {
             read_org_floor_state(org_store)
                 .await?
-                .ok_or_else(|| OrgKekFenceError::Store {
+                .ok_or(OrgKekFenceError::Store {
                     failure: StoreFailure::Unavailable,
                 })
         }
@@ -294,6 +294,10 @@ pub(crate) fn fenced_insert_ticket_key_statement(
 
 /// Creates, reserves on `KekLedger`, seals under the write KEK, and commits a
 /// new ticket signing key row fenced by `org_kek_commit_floor`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit runtime ports keep core independent of host globals"
+)]
 pub async fn create_and_commit_fenced_signing_key<St, L, Sig, W, C, I>(
     org_store: &St,
     ledger: &L,

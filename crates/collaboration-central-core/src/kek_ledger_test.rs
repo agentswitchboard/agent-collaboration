@@ -1,6 +1,6 @@
-use super::{
-    KEK_QUOTA_PER_GENERATION, KekLedgerError, KekLedgerPort, KekLedgerStore, StatementStore,
-};
+#[cfg(feature = "test-support")]
+use super::KEK_QUOTA_PER_GENERATION;
+use super::{KekLedgerError, KekLedgerPort, KekLedgerStore, StatementStore};
 use central_storage::{
     BatchOutcome, ReadOutcome, SafeInteger, SqlValue, Statement, StatementBatch, StoreFailure,
 };
