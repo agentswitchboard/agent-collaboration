@@ -29,7 +29,7 @@ use crate::{
     },
     registration_lookup::RegistrationForSave,
     session_log_facts::lasting_log_facts,
-    session_log_writer::SessionLogDurableCut,
+    session_log_writer::{PendingSaveWork, SessionLogDurableCut},
 };
 
 /// How long a publisher waits for room in a full inbox before it reports the batch refused.
@@ -86,10 +86,12 @@ enum LastingSave {
     },
     /// Waits for the earlier lookup save's submission, looks up Central's registration, then
     /// submits with it, so even a session's first save binds a registration already on disk.
+    /// Its work counts toward the session's recording health from publication (`reserved`),
+    /// so a slow lookup holds new turns as any waiting save does (R48).
     AfterLookup {
         earlier: Option<oneshot::Receiver<()>>,
         submitted: oneshot::Sender<()>,
-        writer: Arc<SessionLogWriter>,
+        reserved: PendingSaveWork,
         session: SessionLogSessionInput,
         events: Vec<NewSessionLogEvent>,
     },
@@ -109,7 +111,7 @@ impl LastingSave {
             Self::AfterLookup {
                 earlier,
                 submitted,
-                writer,
+                reserved,
                 session,
                 events,
             } => {
@@ -118,12 +120,8 @@ impl LastingSave {
                 }
                 let binding = registration.resolve_for_save().await;
                 let carries_registration = binding.is_some();
-                let receipt = writer.submit_events_with_registration(
-                    session.session_key.clone(),
-                    Some(session),
-                    binding,
-                    events,
-                );
+                let receipt =
+                    reserved.submit_events_with_registration(Some(session), binding, events);
                 let _next = submitted.send(());
                 (receipt, carries_registration)
             }
@@ -290,7 +288,7 @@ impl DurablePublisher {
         LastingSave::AfterLookup {
             earlier,
             submitted,
-            writer: Arc::clone(writer),
+            reserved: writer.reserve_pending_work(self.session.session_key.clone()),
             session: self.session.clone(),
             events,
         }

@@ -143,6 +143,42 @@ impl WriterRequest {
     }
 }
 
+type EventsReceipt = oneshot::Receiver<Result<SessionLogCommitted, SessionLogCommitFailure>>;
+
+/// A request to save `events`, and the receiver of its answer.
+fn events_request(
+    session: SessionLogKey,
+    ensure: Option<SessionLogSessionInput>,
+    registration: Option<SessionRegistrationBinding>,
+    events: Vec<NewSessionLogEvent>,
+    queued_at: ClockInstant,
+) -> (WriterRequest, EventsReceipt) {
+    let (reply, receiver) = oneshot::channel();
+    let request = WriterRequest::Events {
+        session,
+        ensure,
+        registration,
+        events,
+        queued_at,
+        reply,
+    };
+    (request, receiver)
+}
+
+/// Why a save of events never reached the writer's queue.
+const fn events_not_queued(error: mpsc::error::TrySendError<()>) -> SessionLogCommitFailure {
+    match error {
+        mpsc::error::TrySendError::Full(()) => {
+            SessionLogCommitFailure::NotSaved(RecordingBehindReason::Overdue)
+        }
+        mpsc::error::TrySendError::Closed(()) => SessionLogCommitFailure::WriterStopped,
+    }
+}
+
+#[path = "pending_save_work.rs"]
+mod pending_save_work;
+pub(crate) use pending_save_work::PendingSaveWork;
+
 /// The one writer of the Router's session log, shared by every session owner and custody.
 pub struct SessionLogWriter {
     requests: mpsc::Sender<WriterRequest>,
@@ -253,8 +289,15 @@ impl SessionLogWriter {
     /// first, so the writer can never answer work it has not yet counted; uncounted again if
     /// it never reached the queue.
     fn queue(&self, request: WriterRequest) -> Result<(), mpsc::error::TrySendError<()>> {
+        self.health_state()
+            .work_queued(request.session(), request.queued_at());
+        self.queue_counted(request)
+    }
+
+    /// Queues `request`, whose work is already counted; uncounts it if it never reached the
+    /// queue. From the queue on, the writer answers it.
+    fn queue_counted(&self, request: WriterRequest) -> Result<(), mpsc::error::TrySendError<()>> {
         let (session, queued_at) = (request.session().clone(), request.queued_at());
-        self.health_state().work_queued(&session, queued_at);
         self.requests.try_send(request).map_err(|error| {
             self.health_state().work_answered(&session, queued_at);
             match error {
@@ -369,21 +412,14 @@ impl SessionLogWriter {
         oneshot::Receiver<Result<SessionLogCommitted, SessionLogCommitFailure>>,
         SessionLogCommitFailure,
     > {
-        let (reply, receiver) = oneshot::channel();
-        self.queue(WriterRequest::Events {
+        let (request, receiver) = events_request(
             session,
             ensure,
             registration,
             events,
-            queued_at: self.clock.monotonic_now(),
-            reply,
-        })
-        .map_err(|error| match error {
-            mpsc::error::TrySendError::Full(_) => {
-                SessionLogCommitFailure::NotSaved(RecordingBehindReason::Overdue)
-            }
-            mpsc::error::TrySendError::Closed(_) => SessionLogCommitFailure::WriterStopped,
-        })?;
+            self.clock.monotonic_now(),
+        );
+        self.queue(request).map_err(events_not_queued)?;
         Ok(receiver)
     }
 

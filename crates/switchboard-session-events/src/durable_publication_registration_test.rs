@@ -5,6 +5,7 @@
 use std::{
     num::NonZeroUsize,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use router_clock::RuntimeClock;
@@ -26,8 +27,8 @@ use workspace_ids::WorkspaceId;
 use super::super::{DurablePublicationOutcome, DurablePublisher, session_log_key};
 use super::{baseline, ended, fixed_v7, started};
 use crate::{
-    ProviderSessionEventHub, RecordingBudget, SessionLogWriter, owner_inbox::HubPublicationFact,
-    owner_inbox::HubPublicationStamp,
+    NewTurnAdmission, ProviderSessionEventHub, RecordingBehindReason, RecordingBudget,
+    SessionLogWriter, owner_inbox::HubPublicationFact, owner_inbox::HubPublicationStamp,
 };
 
 const REGISTERED_WORKSPACE: &str = "019abcde-f001-7a23-8b45-6789abcdef28";
@@ -179,6 +180,10 @@ struct Fixture {
     incarnation: uuid::Uuid,
     gate: Arc<Mutex<Option<CommitGate>>>,
     stop: CancellationToken,
+    /// The one injected clock.
+    clock: Arc<router_clock::ManualClock>,
+    /// The hub's provider store; holding its lock holds every registration lookup.
+    provider_store: Arc<tokio::sync::Mutex<ProviderOperationStore>>,
 }
 
 impl Fixture {
@@ -194,8 +199,9 @@ impl Fixture {
         if registered {
             register(&mut provider_store, root.path()).await;
         }
-        let clock: Arc<dyn RuntimeClock> =
-            Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let manual_clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let clock: Arc<dyn RuntimeClock> = manual_clock.clone();
+        let provider_store = Arc::new(tokio::sync::Mutex::new(provider_store));
         let gate: Arc<Mutex<Option<CommitGate>>> = Arc::default();
         let probe_gate = Arc::clone(&gate);
         let log_store = SessionLogStore::open(&path)
@@ -215,7 +221,7 @@ impl Fixture {
         let stop = CancellationToken::new();
         let writer_task = tokio::spawn(writer_task.run(stop.clone()));
         let hub = Arc::new(
-            ProviderSessionEventHub::new(Arc::new(tokio::sync::Mutex::new(provider_store)), clock)
+            ProviderSessionEventHub::new(Arc::clone(&provider_store), clock)
                 .with_session_log(Arc::clone(&writer)),
         );
         let session: message_board::SessionRef =
@@ -238,7 +244,17 @@ impl Fixture {
             incarnation,
             gate,
             stop,
+            clock: manual_clock,
+            provider_store,
         }
+    }
+
+    /// The writer's verdict for this session's next turn, and whether it has no work at all.
+    fn recording(&self) -> (NewTurnAdmission, bool) {
+        (
+            self.writer.admit_new_turn(self.publisher.session_key()),
+            self.writer.is_idle(),
+        )
     }
 
     fn stamp(&self, sequence: u64) -> HubPublicationStamp {
@@ -454,5 +470,104 @@ async fn saves_that_look_the_registration_up_first_keep_the_owners_order() {
         (None, 2),
         "a session Central never registered keeps no workspace"
     );
+    fixture.stop.cancel();
+}
+
+/// R48 and D41: a lasting save that waits on its registration lookup is the session's unanswered
+/// work from the moment it is published, so a lookup held past the recording budget holds the
+/// next turn, and the save's commit admits it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_save_waiting_on_its_registration_lookup_holds_new_turns_past_the_budget() {
+    let fixture = Fixture::new(true).await;
+    fixture
+        .publisher
+        .publish_rebase(fixture.stamp(1), baseline())
+        .await;
+    let before = fixture.recording();
+
+    // The lookup cannot read the provider store while its lock is held.
+    let held_lookup = fixture.provider_store.lock().await;
+    let save = tokio::spawn(fixture.publisher.publish_commit(
+        fixture.stamp(2),
+        vec![started("turn-1")],
+        0,
+    ));
+    fixture
+        .clock
+        .advance(Duration::from_millis(2_000))
+        .expect("advance the injected clock");
+    let while_held = fixture.recording();
+    let log_while_held = header_and_events(&fixture.path, &fixture.key()).await;
+    drop(held_lookup);
+    let saved = save.await.expect("publication");
+    let once_saved = fixture.recording();
+    let log_once_saved = header_and_events(&fixture.path, &fixture.key()).await;
+
+    assert_eq!(before, (NewTurnAdmission::Admitted, true));
+    assert_eq!(
+        while_held,
+        (
+            NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Overdue),
+            false
+        ),
+        "the save waiting on its lookup past the budget is overdue work of the session"
+    );
+    assert_eq!(
+        log_while_held,
+        (None, 0),
+        "the save had not reached the log: only its lookup held it"
+    );
+    assert_eq!(saved, DurablePublicationOutcome::Applied);
+    assert_eq!(
+        once_saved,
+        (NewTurnAdmission::Admitted, true),
+        "the committed save leaves no work behind and the next turn is admitted"
+    );
+    assert_eq!(log_once_saved, (Some(REGISTERED_WORKSPACE.to_owned()), 1));
+    fixture.stop.cancel();
+}
+
+/// A publication cancelled while its save waits on the registration lookup takes the save's
+/// counted work with it: nothing stays unanswered and the session is not held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_save_cancelled_before_it_reaches_the_writer_leaves_no_work_behind() {
+    let fixture = Fixture::new(true).await;
+    fixture
+        .publisher
+        .publish_rebase(fixture.stamp(1), baseline())
+        .await;
+    let held_lookup = fixture.provider_store.lock().await;
+    let save = tokio::spawn(fixture.publisher.publish_commit(
+        fixture.stamp(2),
+        vec![started("turn-1")],
+        0,
+    ));
+    let while_reserved = fixture.recording();
+
+    save.abort();
+    let cancelled = save.await;
+    fixture
+        .clock
+        .advance(Duration::from_millis(2_000))
+        .expect("advance the injected clock");
+    let after_cancel = fixture.recording();
+    drop(held_lookup);
+    let log_after_cancel = header_and_events(&fixture.path, &fixture.key()).await;
+
+    assert_eq!(
+        while_reserved,
+        (NewTurnAdmission::Admitted, false),
+        "the waiting save is counted, and still within the budget"
+    );
+    assert!(
+        cancelled.is_err_and(|error| error.is_cancelled()),
+        "the publication was cancelled before its save"
+    );
+    assert_eq!(
+        after_cancel,
+        (NewTurnAdmission::Admitted, true),
+        "a cancelled save is no longer the session's work, however long ago it was published"
+    );
+    assert_eq!(log_after_cancel, (None, 0), "nothing was saved");
     fixture.stop.cancel();
 }
