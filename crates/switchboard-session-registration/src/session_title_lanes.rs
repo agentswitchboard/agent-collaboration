@@ -26,23 +26,13 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Default)]
 pub(crate) struct TitleLanes(Arc<Mutex<LaneTable>>);
 
+#[derive(Default)]
 struct LaneTable {
     next_lane: u64,
     lanes: HashMap<SessionRef, RunningLane>,
-    /// Lane tasks that have started and not yet finished.
+    /// Lane tasks that have started and not yet finished; starts at 0.
     #[cfg(any(test, feature = "test-support"))]
     running_tasks: watch::Sender<usize>,
-}
-
-impl Default for LaneTable {
-    fn default() -> Self {
-        Self {
-            next_lane: 0,
-            lanes: HashMap::new(),
-            #[cfg(any(test, feature = "test-support"))]
-            running_tasks: watch::channel(0).0,
-        }
-    }
 }
 
 struct RunningLane {
