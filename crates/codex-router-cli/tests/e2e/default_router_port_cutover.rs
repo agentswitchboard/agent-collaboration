@@ -24,6 +24,9 @@ const PORTS_RESERVED_FOR_OTHER_ROUTER_SURFACES: [u16; 4] =
 #[ignore = "opt-in real CLI cutover acceptance; requires unused loopback port 19741 and never stops an existing listener"]
 async fn compiled_cli_default_router_port_cutover_uses_isolated_state() -> Result<(), Box<dyn Error>>
 {
+    // reqwest's rustls backend needs this process's crypto provider installed before
+    // the probe client is built.
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
     let fixture_directory = tempfile::tempdir()?;
     let fixture_root = fixture_directory.path();
     let codex_home = fixture_root.join("codex-home");
