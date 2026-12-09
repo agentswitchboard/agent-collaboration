@@ -23,8 +23,9 @@ use workspace_ids::{
 };
 
 use crate::{
-    ApprovalWaitDisclosure, ReadConnection, ReadFollow, ReadLimits, ReadServiceParts,
-    ReadSessionDirectory, RevocationGate, SessionDirectoryEntry, SessionReadService,
+    ApprovalWaitDisclosure, DirectoryLookup, ReadConnection, ReadFollow, ReadLimits,
+    ReadServiceParts, ReadSessionDirectory, RevocationGate, SessionDirectoryEntry,
+    SessionReadService,
 };
 
 /// A setup step or an expectation that failed.
@@ -42,13 +43,21 @@ struct OneSession {
 }
 
 impl ReadSessionDirectory for OneSession {
-    fn locate(&self, session_id: &SessionId) -> Option<SessionDirectoryEntry> {
-        (*session_id == self.session_id).then(|| self.entry.clone())
+    fn locate<'call>(
+        &'call self,
+        session_id: &'call SessionId,
+    ) -> DirectoryLookup<'call, SessionDirectoryEntry> {
+        Box::pin(async move { (*session_id == self.session_id).then(|| self.entry.clone()) })
     }
 
-    fn address_of(&self, log_key: &SessionLogKey) -> Option<(SessionId, AttachmentGeneration)> {
-        (*log_key == self.entry.log_key)
-            .then(|| (self.session_id.clone(), self.entry.attachment_generation))
+    fn address_of<'call>(
+        &'call self,
+        log_key: &'call SessionLogKey,
+    ) -> DirectoryLookup<'call, (SessionId, AttachmentGeneration)> {
+        Box::pin(async move {
+            (*log_key == self.entry.log_key)
+                .then(|| (self.session_id.clone(), self.entry.attachment_generation))
+        })
     }
 }
 

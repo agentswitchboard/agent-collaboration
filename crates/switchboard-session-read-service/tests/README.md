@@ -43,3 +43,7 @@ journey belong to other deliverables.
   apart.
 - `v27_inspect_and_endings`: every call's endings, the identical refusal, and the reader's
   attempt wrapper.
+- `v27_load_admission`: who may load a saved session (`mac-cutover/DEL-15`): the local owner
+  alone loads only sessions bound to no workspace, a ticket only its workspaces, the owner with
+  their ticket both; nonexistent and unauthorized loads are the same unfenced refusal; an
+  authorized ending and an admitted load are fenced by the admitting authority.

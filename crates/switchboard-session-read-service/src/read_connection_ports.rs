@@ -54,7 +54,7 @@ impl ReadConnection {
 
     /// `reply` guarded by the authority it was admitted under; a reply made before any caller
     /// was authorized says nothing about a session and is handed over as it is.
-    fn guarded<Reply>(
+    pub(super) fn guarded<Reply>(
         &self,
         reply: Reply,
         admitted_under: AdmittedAuthority,

@@ -17,3 +17,4 @@ mod v23_live_text;
 mod v24_search_reader;
 mod v26_approval_reader;
 mod v27_inspect_and_endings;
+mod v27_load_admission;

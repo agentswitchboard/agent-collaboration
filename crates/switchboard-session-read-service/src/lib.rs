@@ -30,11 +30,13 @@ mod text_bounds;
 
 pub use attempt_client::{AttemptTicket, FollowAttemptOutcome, FollowReader, ReadAttempts};
 pub use follow_stream::ReadFollow;
-pub use read_connection::ReadConnection;
+pub use read_connection::{AdmittedLoad, LoadAdmission, ReadConnection};
 pub use read_core::ReadServiceParts;
 pub use read_limits::ReadLimits;
 pub use read_service::SessionReadService;
-pub use read_service_ports::{ApprovalWaitDisclosure, ReadSessionDirectory, SessionDirectoryEntry};
+pub use read_service_ports::{
+    ApprovalWaitDisclosure, DirectoryLookup, ReadSessionDirectory, SessionDirectoryEntry,
+};
 #[cfg(feature = "test-support")]
 pub use release_hold::{HeldReleases, ReleaseHold};
 pub use revocation_gate::{ReleaseFence, RevocationGate, Revoked};

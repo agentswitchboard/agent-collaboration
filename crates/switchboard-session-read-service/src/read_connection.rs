@@ -410,7 +410,8 @@ impl ReadConnection {
                     Ok(logged) => logged,
                     Err(error) => return self.search_unavailable(unavailable_reason(error)),
                 };
-                let hits = wire_hits(logged, &self.core.machine_id, self.core.directory.as_ref());
+                let hits =
+                    wire_hits(logged, &self.core.machine_id, self.core.directory.as_ref()).await;
                 let Some(result_id) = self.mint::<workspace_ids::SearchResultId>() else {
                     return refused;
                 };
@@ -630,3 +631,7 @@ impl ReadConnection {
 
 #[path = "read_connection_ports.rs"]
 mod ports;
+
+#[path = "read_connection_load.rs"]
+mod load;
+pub use load::{AdmittedLoad, LoadAdmission};
