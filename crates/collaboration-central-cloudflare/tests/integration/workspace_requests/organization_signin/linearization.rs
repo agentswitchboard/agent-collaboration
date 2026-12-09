@@ -17,7 +17,9 @@ async fn expiry_crossed_before_sample_refuses_and_post_sample_time_remains_linea
     let origin = f.host.signin_origin();
     let first_body = body.clone();
     let first = tokio::spawn(async move {
-        reqwest::Client::new()
+        crate::workspace_requests::support::http_client_builder()
+            .build()
+            .expect("reqwest client")
             .post(format!("{origin}{PROVISION}"))
             .json(&first_body)
             .send()
@@ -55,7 +57,9 @@ async fn expiry_crossed_before_sample_refuses_and_post_sample_time_remains_linea
     let origin = f.host.signin_origin();
     let first_body = body;
     let first = tokio::spawn(async move {
-        reqwest::Client::new()
+        crate::workspace_requests::support::http_client_builder()
+            .build()
+            .expect("reqwest client")
             .post(format!("{origin}{PROVISION}"))
             .json(&first_body)
             .send()
@@ -73,7 +77,9 @@ async fn expiry_crossed_before_sample_refuses_and_post_sample_time_remains_linea
     f.runtime().await;
     let origin = f.host.signin_origin();
     let second = tokio::spawn(async move {
-        reqwest::Client::new()
+        crate::workspace_requests::support::http_client_builder()
+            .build()
+            .expect("reqwest client")
             .post(format!("{origin}{REVISIONS}"))
             .json(&org_revision(1, "active"))
             .send()

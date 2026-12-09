@@ -108,7 +108,9 @@ async fn run(case: Case) -> ConformanceResult<()> {
     let observed = check(
         &ApprovalFixture {
             fixture: &fixture,
-            socket_client: reqwest::Client::builder().no_proxy().build()?,
+            socket_client: crate::workspace_requests::support::http_client_builder()
+                .no_proxy()
+                .build()?,
         },
         case,
     )
@@ -143,7 +145,9 @@ async fn private_entry_returns_404_for_removed_private_routes() -> ConformanceRe
         return Err("fixture provisioning refused".into());
     }
     fixture.floors().await;
-    let client = reqwest::Client::builder().no_proxy().build()?;
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()?;
     let observed =
         collaboration_central_conformance::signin_fixtures::check_removed_private_routes(
             &client,

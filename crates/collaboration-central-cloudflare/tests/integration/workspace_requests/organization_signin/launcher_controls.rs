@@ -193,7 +193,7 @@ impl Bridge {
             if url.host_str() != Some("127.0.0.1") {
                 return Err("bridge readiness is not loopback".into());
             }
-            let client = reqwest::Client::builder()
+            let client = crate::workspace_requests::support::http_client_builder()
                 .no_proxy()
                 .pool_max_idle_per_host(0)
                 .build()?;

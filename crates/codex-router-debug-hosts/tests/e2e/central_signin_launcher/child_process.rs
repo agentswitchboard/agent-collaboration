@@ -168,6 +168,9 @@ impl LauncherChild {
         if !metadata.file_type().is_socket() || metadata.permissions().mode() & 0o777 != 0o600 {
             return Err("ready private socket is not an owner-only Unix socket".into());
         }
+        // reqwest's rustls backend needs this process's crypto provider installed
+        // first; installing the post-quantum one covers `client` and `public_client`.
+        switchboard_outbound_tls::install_post_quantum_tls_provider()?;
         let client = reqwest::Client::builder()
             .no_proxy()
             .unix_socket(socket)

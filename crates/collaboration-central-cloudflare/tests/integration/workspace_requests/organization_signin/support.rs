@@ -102,7 +102,10 @@ impl Fixture {
             clock,
             org,
             _plan_root: root,
-            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            client: crate::workspace_requests::support::http_client_builder()
+                .no_proxy()
+                .build()
+                .unwrap(),
         };
         (fixture, ledger)
     }

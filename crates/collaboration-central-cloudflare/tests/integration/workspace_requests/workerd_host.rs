@@ -110,7 +110,7 @@ struct Transport {
 pub(super) fn workerd_control_http_client() -> reqwest::Client {
     // These independent fixture RPCs must not borrow an idle socket while
     // workerd closes it. A lost POST is not a missing object clock.
-    reqwest::Client::builder()
+    super::support::http_client_builder()
         .pool_max_idle_per_host(0)
         .build()
         .expect("workerd control HTTP client")
