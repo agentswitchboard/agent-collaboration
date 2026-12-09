@@ -264,6 +264,8 @@ async fn debug_plaintext_compiled_cli_activates_and_selects_current_token_across
     .await??;
     let local_token =
         LocalRouterTokenService::new(FileSecretStore::open(&secret_root)?).load_current()?;
+    // The test's client needs the TLS provider every process entry installs first.
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
     let response = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(15))

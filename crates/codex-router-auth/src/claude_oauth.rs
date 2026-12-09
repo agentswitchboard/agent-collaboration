@@ -11,7 +11,6 @@ use codex_router_core::ids::AccountId;
 use codex_router_core::provider::Provider;
 use codex_router_core::redaction::SecretString;
 use codex_router_secret_store::credential_bundle::CredentialBundle;
-use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest as _;
@@ -203,7 +202,7 @@ impl AccountLoginFlow for ClaudeOAuthLoginFlow {
         };
         let request_bytes = serde_json::to_vec(&request_body)
             .map_err(|_| LoginFlowError::AuthorizationRequestFailed)?;
-        let response = Client::builder()
+        let response = crate::outbound_http::blocking_client_builder()
             .timeout(self.request_timeout)
             .build()
             .map_err(|_| LoginFlowError::AuthorizationRequestFailed)?
@@ -274,7 +273,7 @@ impl ClaudeOAuthRefreshClient {
                 None,
             )
         })?;
-        let client = Client::builder()
+        let client = crate::outbound_http::blocking_client_builder()
             .timeout(self.request_timeout)
             .build()
             .map_err(|_| {
@@ -720,6 +719,7 @@ mod tests {
 
     #[test]
     fn refresh_timeout_is_ambiguous_and_never_returns_the_old_token() {
+        switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
         let endpoint = format!(
             "http://{}/oauth/token",
@@ -779,6 +779,8 @@ mod tests {
         status: u16,
         body: &'static str,
     ) -> (String, mpsc::Receiver<String>, thread::JoinHandle<()>) {
+        // The client under test needs the TLS provider every process entry installs first.
+        switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
         let endpoint = format!(
             "http://{}/oauth/token",

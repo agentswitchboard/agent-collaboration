@@ -170,7 +170,9 @@ async fn workerd_person_link_and_private_websockets_404_rejects_leftover_upgrade
 async fn workerd_missing_keys_on_person_upgrade_rejects_unconfigured_verifier_build()
 -> ConformanceResult<()> {
     let (host, _, _plan_root) = open_sign_in(None, false, true).await?;
-    let client = reqwest::Client::builder().no_proxy().build()?;
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()?;
     let person_url = person_link_url(host.public_origin());
     let person = Person::owner(ORGANIZATION, NOW_SECONDS)?;
     let bearer = person_link_bearer(&person, NOW_SECONDS, 100, 140)?;
@@ -193,7 +195,9 @@ async fn workerd_front_door_without_sign_in_trust_is_unavailable_on_every_route(
         runtime_primitives::SyncTime::from_unix_millis(NOW_SECONDS * 1000),
     )?);
     let host = super::super::workerd_host::WorkerdHost::open_without_sign_in(clock).await?;
-    let client = reqwest::Client::builder().no_proxy().build()?;
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()?;
     let person = Person::owner(ORGANIZATION, NOW_SECONDS)?;
     let result = async {
         for (route, token) in [

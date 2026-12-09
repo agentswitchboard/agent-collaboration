@@ -53,12 +53,16 @@ opentelemetry.workspace = true
 opentelemetry-appender-tracing.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry_sdk.workspace = true
-reqwest.workspace = true
+# The OTLP exporter's blocking client keeps both trust sources: platform roots
+# and Mozilla's, with no crate-selected provider (pq-cryptography/DEL-03).
+reqwest = { workspace = true, features = ["rustls-tls-native-roots-no-provider", "rustls-tls-webpki-roots-no-provider"] }
 rustix = { workspace = true, features = ["event"] }
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx = { workspace = true, features = ["sqlite"] }
+switchboard-outbound-tls.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-std"] }
 tokio-util.workspace = true
@@ -92,6 +96,7 @@ codex-router-secret-store = { path = "../codex-router-secret-store", version = "
 codex-router-auth = { path = "../codex-router-auth", version = "0.1.4", features = ["sync-rusqlite-fixtures", "test-support"] }
 codex-router-state = { path = "../codex-router-state", version = "0.1.4", features = ["sync-rusqlite-fixtures"] }
 futures-util.workspace = true
+outbound-tls-peer-test-support.workspace = true
 rustix.workspace = true
 tokio-tungstenite.workspace = true
 toml = "1.1.2"

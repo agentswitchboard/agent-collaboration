@@ -255,6 +255,7 @@ fn assert_synthetic_claude_usage_request(request: &str) {
 
 #[tokio::test]
 async fn real_http_refresh_replaces_stale_weekly_zero_and_clears_parse_failure() {
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
     let fixture = ClaudeQuotaIngestionFixture::new_with_stale_parse_failure().await;
     let failed_report = fixture.report(current_unix_seconds()).await;
     let failed_row = failed_report
@@ -364,6 +365,7 @@ async fn real_http_refresh_replaces_stale_weekly_zero_and_clears_parse_failure()
 
 #[tokio::test]
 async fn real_http_refresh_persists_structured_weekly_exhaustion_as_zero_headroom() {
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
     let fixture = ClaudeQuotaIngestionFixture::new_with_stale_parse_failure().await;
     let (result, stdout, request) = fixture
         .refresh_from_http(mixed_claude_usage_body(100), SECOND_REFRESH_AT)

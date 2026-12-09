@@ -109,7 +109,9 @@ impl Fixture {
             persistent,
         )
         .await?;
-        let client = reqwest::Client::builder().no_proxy().build()?;
+        let client = crate::workspace_requests::support::http_client_builder()
+            .no_proxy()
+            .build()?;
         let organization = ORGANIZATION.to_owned().try_into()?;
         let provision = ProvisionOrganization {
             organization_id: organization,

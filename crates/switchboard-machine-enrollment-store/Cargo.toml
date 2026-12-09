@@ -27,12 +27,13 @@ axum = { workspace = true, features = ["http1", "tokio", "json"] }
 codex-router-secret-store = { path = "../codex-router-secret-store", version = "0.1.158", features = ["keychain-test-guard"] }
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 router-clock = { workspace = true, features = ["test-support"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["sqlite"] }
 switchboard-machine-enrollment = { path = "../switchboard-machine-enrollment", version = "0.1.158", features = ["test-support"] }
+switchboard-outbound-tls.workspace = true
 tempfile = "3.27.0"
-tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls.workspace = true
 
 [[test]]
 name = "integration"

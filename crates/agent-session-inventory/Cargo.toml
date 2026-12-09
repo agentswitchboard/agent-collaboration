@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 test-support = [
+    "dep:switchboard-outbound-tls",
     "dep:sqlx",
     "dep:collaboration-runtime",
     "dep:switchboard-session-events",
@@ -33,6 +34,7 @@ clap.workspace = true
 jsonc-parser.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 rmcp = { workspace = true, features = ["client"] }
+rustls.workspace = true
 url.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -42,6 +44,9 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-std", "fs"] }
 
 sqlx = { workspace = true, features = ["sqlite"], optional = true }
+# Test-support fixtures build the real inventory clients, which need the process
+# TLS provider every entry installs first; test-support only.
+switchboard-outbound-tls = { workspace = true, optional = true }
 collaboration-runtime = { version = "0.1.105", path = "../collaboration-runtime", optional = true }
 switchboard-session-events = { workspace = true, optional = true }
 switchboard-session-store = { workspace = true, optional = true }
@@ -66,8 +71,9 @@ tokio = { workspace = true, features = ["test-util"] }
 collaboration-mcp = { path = "../collaboration-mcp", version = "0.1.30", features = ["test-support"] }
 claude-code-peer-messaging = { path = "../claude-code-peer-messaging", version = "0.1.37" }
 reqwest = { workspace = true, features = ["json"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls.workspace = true
+switchboard-outbound-tls.workspace = true
+outbound-tls-peer-test-support.workspace = true
 codex-router-host = { workspace = true, features = ["runtime-test-support"] }
 collaboration-service = { path = "../collaboration-service", version = "0.1.14", features = ["test-support"] }
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }

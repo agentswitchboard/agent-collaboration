@@ -35,6 +35,8 @@ pub(super) struct CatalogueFixture {
 
 impl CatalogueFixture {
     pub async fn start(peer_available: bool) -> TestResult<Self> {
+        // The served API's client needs the TLS provider every process entry installs first.
+        switchboard_outbound_tls::install_post_quantum_tls_provider()?;
         let root = tempfile::tempdir()?;
         let peers = root.path().join("peers");
         if peer_available {

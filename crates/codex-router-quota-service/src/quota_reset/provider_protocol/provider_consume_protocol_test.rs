@@ -195,6 +195,9 @@ struct RecordedRequest {
 async fn invoke_consume_with_behavior(
     behavior: ResponseBehavior,
 ) -> (ConsumePortResult, Vec<RecordedRequest>) {
+    // The adapter's client needs the TLS provider every process entry installs first.
+    switchboard_outbound_tls::install_post_quantum_tls_provider()
+        .unwrap_or_else(|error| panic!("TLS provider: {error}"));
     let listener = TcpListener::bind("127.0.0.1:0")
         .unwrap_or_else(|error| panic!("consume listener should bind: {error}"));
     let address = listener

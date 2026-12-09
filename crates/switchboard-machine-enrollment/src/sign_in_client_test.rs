@@ -89,6 +89,8 @@ struct Exchange {
 
 impl Exchange {
     async fn start(status: (u16, &str), retry_after: Option<&str>, body: BodyPlan) -> Self {
+        // The sign-in client needs the TLS provider every process entry installs first.
+        switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
         let origin: Url = format!("http://{}/", listener.local_addr().expect("address"))
             .parse()

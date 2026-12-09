@@ -79,6 +79,7 @@ impl SourceApiFixture {
     }
 
     async fn start_fixture(service: &str, model: &str, providers: SourceProviderFixture) -> Self {
+        super::install_tls_provider().unwrap();
         let root = tempfile::Builder::new()
             .prefix("sel-mcp-")
             .tempdir_in("/tmp")

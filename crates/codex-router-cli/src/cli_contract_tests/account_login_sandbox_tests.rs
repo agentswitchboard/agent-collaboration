@@ -42,6 +42,7 @@ const SANDBOX_CHILD_PROCESS_MARKER_ENV: &str = "CODEX_ROUTER_CLAUDE_LOGIN_CHILD_
 
 #[test]
 fn openai_device_login_succeeds_when_native_auth_reads_are_denied() {
+    crate::install_tls_provider_for_test();
     if run_sandbox_file_read_canary_if_requested(OPENAI_SANDBOX_PROBE_PATH_ENV) {
         return;
     }
@@ -63,6 +64,7 @@ fn openai_device_login_succeeds_when_native_auth_reads_are_denied() {
 
 #[test]
 fn claude_login_and_refresh_succeed_when_native_auth_reads_are_denied() {
+    crate::install_tls_provider_for_test();
     if run_sandbox_file_read_canary_if_requested(CLAUDE_SANDBOX_PROBE_PATH_ENV) {
         return;
     }

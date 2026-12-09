@@ -197,12 +197,23 @@ impl HyperHttpUpstreamTransport {
     /// Creates a Hyper HTTP upstream transport.
     #[must_use]
     pub fn new(endpoint: UpstreamEndpoint) -> Self {
-        let connector = HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .enable_http2()
-            .build();
+        Self::with_trust(endpoint, HttpsConnectorBuilder::new().with_webpki_roots())
+    }
+
+    /// The production transport trusting only `roots` instead of Mozilla's.
+    #[cfg(test)]
+    pub(crate) fn trusting_only(endpoint: UpstreamEndpoint, roots: rustls::RootCertStore) -> Self {
+        let tls = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Self::with_trust(endpoint, HttpsConnectorBuilder::new().with_tls_config(tls))
+    }
+
+    fn with_trust(
+        endpoint: UpstreamEndpoint,
+        trust: HttpsConnectorBuilder<hyper_rustls::builderstates::WantsSchemes>,
+    ) -> Self {
+        let connector = trust.https_or_http().enable_http1().enable_http2().build();
         let client = Client::builder(TokioExecutor::new()).build(connector);
 
         Self {

@@ -143,6 +143,8 @@ async fn unenrolled_host_refuses_message_custody_and_serves_collaboration() {
 
 #[tokio::test]
 async fn served_message_send_distinguishes_unenrolled_front_from_missing_link() {
+    // The MCP client needs the TLS provider every process entry installs first.
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
     let client = reqwest::Client::builder()
         .no_proxy()
         .build()

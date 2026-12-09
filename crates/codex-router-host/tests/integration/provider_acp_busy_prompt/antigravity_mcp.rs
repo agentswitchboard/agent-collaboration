@@ -88,6 +88,8 @@ async fn antigravity_sessions_carry_the_router_mcp_servers_over_the_stdio_bridge
 
     // Act: run the bridge against that URL as Antigravity would.
     let endpoint = RouterMcpEndpointUrl::parse(&session_url).expect("a loopback endpoint");
+    // The bridge's client needs the TLS provider its `codex-router` entry installs first.
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
     let (mut client_input, bridge_input) = duplex(1 << 20);
     let (bridge_output, client_output) = duplex(1 << 22);
     let bridge = tokio::spawn(run_mcp_stdio_bridge(

@@ -20,17 +20,18 @@ central-link-protocol.workspace = true
 fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
 fleet-rpc.workspace = true
 futures-util.workspace = true
-rcgen = { version = "0.14", optional = true }
+rcgen = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["json"] }
 reqwest-websocket = "=0.5.1"
 ring = "=0.17.14"
 router-clock.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 state-machine-core.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+tokio-rustls = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
 tungstenite = { version = "=0.27.0", default-features = false }
 url.workspace = true
@@ -53,7 +54,9 @@ collaboration-central-core = { path = "../collaboration-central-core", version =
 collaboration-central-tokio = { path = "../collaboration-central-tokio", version = "0.1.158", features = ["test-support"] }
 fleet-contracts.workspace = true
 fleet-runtime = { workspace = true, features = ["test-support"] }
+outbound-tls-peer-test-support.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
+switchboard-outbound-tls.workspace = true
 tempfile = "3.27.0"
 tokio-util.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

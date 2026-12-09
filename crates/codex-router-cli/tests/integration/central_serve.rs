@@ -54,6 +54,8 @@ async fn central_serve_publishes_only_the_link_and_drains_its_private_listener()
         0o600
     );
 
+    // The test's clients need the TLS provider every process entry installs first.
+    switchboard_outbound_tls::install_post_quantum_tls_provider().unwrap();
     let public = reqwest::Client::builder().no_proxy().build().unwrap();
     let private = reqwest::Client::builder()
         .unix_socket(socket.clone())

@@ -26,6 +26,9 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 #[path = "telemetry_secret_filter.rs"]
 mod secret_filter;
+#[cfg(test)]
+#[path = "telemetry_tls_export_test.rs"]
+mod tls_export_tests;
 use secret_filter::{SECRET_SUPPRESSION_DIRECTIVES, secret_suppression_filter};
 
 const DEFAULT_LOG_FILTER: &str = "warn,codex_router_cli=info,codex_router_host=info,codex_router_proxy=info,opentelemetry_sdk=off,opentelemetry_otlp=off";

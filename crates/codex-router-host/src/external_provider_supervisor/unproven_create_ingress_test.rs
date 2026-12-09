@@ -218,6 +218,8 @@ async fn assert_unproven_create_refused_on_both_listeners(install_disconnected_r
         })
     };
 
+    // The MCP client needs the TLS provider every process entry installs first.
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
     let http_client = reqwest::Client::new();
     for (tool, op_id, args) in [
         (

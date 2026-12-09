@@ -42,7 +42,7 @@ impl HttpLiveQuotaResetProvider {
     }
 
     fn from_validated_base_url(base_url: String) -> Result<Self, QuotaResetError> {
-        let client = reqwest::Client::builder()
+        let client = crate::outbound_http::client_builder()
             .user_agent("codex-router-quota-reset")
             .connect_timeout(PROVIDER_CONNECT_TIMEOUT)
             .timeout(PROVIDER_REQUEST_TIMEOUT)
@@ -248,3 +248,7 @@ pub fn provider_response_failure(message: &'static str) -> QuotaResetError {
         message: message.to_owned(),
     }
 }
+
+#[cfg(test)]
+#[path = "bounded_http_transport_tls_matrix_test.rs"]
+mod tls_matrix_tests;

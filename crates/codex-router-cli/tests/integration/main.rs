@@ -11,6 +11,7 @@ mod debug_plaintext_cli;
 mod enrollment_cli;
 mod proxy_overload_passthrough;
 mod responses_account_recovery;
+mod tls_provider_startup;
 
 #[cfg(unix)]
 mod central_serve;

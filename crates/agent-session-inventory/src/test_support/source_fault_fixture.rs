@@ -74,6 +74,7 @@ impl ReadPeer {
     }
 
     pub async fn start_bound_at(scenario: ReplyScenario, service: &str, epoch: &str) -> Self {
+        super::install_tls_provider().unwrap();
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();

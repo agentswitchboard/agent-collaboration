@@ -112,6 +112,19 @@ async fn serve_stub() -> (RouterMcpEndpointUrl, Arc<Received>) {
     (url, received)
 }
 
+/// Runs the bridge as the `codex-router mcp-stdio-bridge` entry does: after the
+/// process's TLS provider is installed, which its HTTP client requires.
+async fn run_bridge(
+    endpoint: RouterMcpEndpointUrl,
+    patterns: ToolSchemaPatterns,
+    clock: Arc<dyn router_clock::RuntimeClock>,
+    input: impl AsyncRead + Unpin,
+    output: impl AsyncWrite + Unpin + Send + 'static,
+) -> Result<(), McpStdioBridgeError> {
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
+    run_mcp_stdio_bridge(endpoint, patterns, clock, input, output).await
+}
+
 /// Runs the bridge with `messages` as its input, closed after the last one,
 /// and returns every line it wrote, in order.
 async fn bridge(endpoint: RouterMcpEndpointUrl, messages: &[Value]) -> Vec<Value> {
@@ -126,7 +139,7 @@ async fn bridge_with(
 ) -> Vec<Value> {
     let (mut client_input, bridge_input) = duplex(1 << 20);
     let (bridge_output, client_output) = duplex(1 << 20);
-    let running = tokio::spawn(run_mcp_stdio_bridge(
+    let running = tokio::spawn(run_bridge(
         endpoint,
         patterns,
         manual_clock(),
@@ -160,7 +173,7 @@ async fn requests_are_answered_notifications_are_not_and_the_agreed_version_is_s
 
     let (mut client_input, bridge_input) = duplex(1 << 20);
     let (bridge_output, client_output) = duplex(1 << 20);
-    let running = tokio::spawn(run_mcp_stdio_bridge(
+    let running = tokio::spawn(run_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
         manual_clock(),
@@ -421,7 +434,7 @@ async fn an_oversized_input_line_stops_the_bridge() {
     let (endpoint, _received) = serve_stub().await;
     let (mut client_input, bridge_input) = duplex(1 << 16);
     let (bridge_output, _client_output) = duplex(1 << 16);
-    let running = tokio::spawn(run_mcp_stdio_bridge(
+    let running = tokio::spawn(run_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
         manual_clock(),
@@ -454,7 +467,7 @@ async fn requests_still_running_after_input_ends_are_abandoned_after_the_drain_b
     ));
     let (mut client_input, bridge_input) = duplex(1 << 16);
     let (bridge_output, _client_output) = duplex(1 << 16);
-    let running = tokio::spawn(run_mcp_stdio_bridge(
+    let running = tokio::spawn(run_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
         clock.clone(),
@@ -486,7 +499,7 @@ async fn a_client_that_stops_reading_ends_the_bridge_while_its_input_is_silent()
     let (endpoint, _received) = serve_stub().await;
     let (mut client_input, bridge_input) = duplex(1 << 16);
     let (bridge_output, client_output) = duplex(1 << 16);
-    let running = tokio::spawn(run_mcp_stdio_bridge(
+    let running = tokio::spawn(run_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
         manual_clock(),
@@ -570,7 +583,7 @@ async fn a_writer_stalled_on_a_full_output_cannot_hold_the_exit_past_the_drain_b
     let (mut client_input, bridge_input) = duplex(1 << 16);
     let (bridge_output, mut unread_output) = duplex(8);
     let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let running = tokio::spawn(run_mcp_stdio_bridge(
+    let running = tokio::spawn(run_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
         clock.clone(),
@@ -630,7 +643,7 @@ async fn a_client_that_stops_reading_during_the_drain_ends_it_without_waiting() 
     let (mut client_input, bridge_input) = duplex(1 << 16);
     let (bridge_output, client_output) = duplex(1 << 16);
     let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let running = tokio::spawn(run_mcp_stdio_bridge(
+    let running = tokio::spawn(run_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
         clock.clone(),
@@ -719,7 +732,7 @@ async fn a_saturated_bridge_ends_when_its_client_stops_reading() {
     let (mut client_input, bridge_input) = duplex(1 << 16);
     let (bridge_output, mut client_output) = duplex(8);
     let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let running = tokio::spawn(run_mcp_stdio_bridge(
+    let running = tokio::spawn(run_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
         clock.clone(),
@@ -772,7 +785,7 @@ async fn hung_requests_free_their_places_at_the_request_deadline() {
     let checkpoint = clock.wait_checkpoint();
     let (mut client_input, bridge_input) = duplex(1 << 16);
     let (bridge_output, client_output) = duplex(1 << 20);
-    let running = tokio::spawn(run_mcp_stdio_bridge(
+    let running = tokio::spawn(run_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
         clock.clone(),
@@ -820,7 +833,7 @@ async fn replies_stuck_behind_an_unread_output_free_their_places_at_the_deadline
     ));
     let (mut client_input, bridge_input) = duplex(1 << 20);
     let (bridge_output, _unread_output) = duplex(8);
-    let running = tokio::spawn(run_mcp_stdio_bridge(
+    let running = tokio::spawn(run_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
         clock.clone(),

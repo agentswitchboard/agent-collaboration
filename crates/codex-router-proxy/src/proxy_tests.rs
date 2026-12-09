@@ -321,6 +321,9 @@ mod websocket_upgrade_tests;
 #[path = "proxy_tests/no_openai_accounts_tests.rs"]
 mod no_openai_accounts_tests;
 
+#[path = "proxy_tests/outbound_tls_matrix_tests.rs"]
+mod outbound_tls_matrix_tests;
+
 #[path = "tests/credit_affinity_transport.rs"]
 mod credit_affinity_transport;
 

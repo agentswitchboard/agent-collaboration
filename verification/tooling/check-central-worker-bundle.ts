@@ -7,6 +7,21 @@ import { conformanceMarkers } from "./worker-bundle-markers.ts";
 import { retiredMarkers } from "./worker-retired-markers.ts";
 import { testSupportMarkers } from "./worker-test-support-markers.ts";
 
+/**
+ * Source-path and symbol fragments that `rustls`, `ring` or `aws-lc-rs` leave in a compiled
+ * bundle (pq-cryptography/DEL-03 V10). The graph gate keeps them out of every Worker
+ * selection before `worker-build`; this reads the built bundle as a second, post-build check.
+ */
+export const tlsProviderMarkers: readonly string[] = [
+  "rustls",
+  "aws-lc-rs",
+  "aws_lc_rs",
+  "aws-lc-sys",
+  "aws_lc_sys",
+  "aws-lc-fips",
+  "/ring-0.",
+];
+
 export function checkDeployTemplate(
   workerConfig: string,
   toolingConfig: string,
@@ -94,6 +109,12 @@ export function checkWorkerBundle(
     return { status: 1, message: "Worker bundle contains the temporary depth instrument" };
   if (retiredMarkers.some((marker) => content.includes(marker)))
     return { status: 1, message: "Worker bundle contains a retired central test path" };
+  const tlsProvider = tlsProviderMarkers.find((marker) => content.includes(marker));
+  if (tlsProvider !== undefined)
+    return {
+      status: 1,
+      message: `Worker bundle contains native TLS provider code (${tlsProvider}); the Worker graph must stay TLS-free`,
+    };
   const present = conformanceMarkers.map((marker) => content.includes(marker));
   const expected = conformanceMarkers.map(() => mode === "faults");
   if (present.some((value, index) => value !== expected[index]))

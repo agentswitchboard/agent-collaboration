@@ -46,8 +46,9 @@ use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio_tungstenite::Connector;
 use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::connect_async_with_config;
+use tokio_tungstenite::connect_async_tls_with_config;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::Message;
 #[cfg(test)]
@@ -374,6 +375,10 @@ where
     account_admission_assessor: Option<Arc<dyn LiveAccountAdmissionAssessor>>,
     session_shutdown: CancellationToken,
     local_peer_addr: Option<SocketAddr>,
+    /// TLS for the upstream dial. Always `None` outside this crate's tests:
+    /// tokio-tungstenite then builds its own config from the installed
+    /// provider and Mozilla's roots.
+    upstream_tls: Option<Connector>,
 }
 struct UpstreamToLocalPumpContext {
     revocation: CancellationToken,

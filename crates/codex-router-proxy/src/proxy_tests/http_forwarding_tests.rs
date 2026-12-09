@@ -67,6 +67,10 @@ fn http_upstream_transport_forwards_real_request_to_mock_server() {
 
 #[test]
 fn http_upstream_transport_accepts_https_endpoints_at_send_time() {
+    // An HTTPS upstream needs the TLS provider every process entry installs first.
+    if let Err(error) = switchboard_outbound_tls::install_post_quantum_tls_provider() {
+        panic!("TLS provider: {error}");
+    }
     let endpoint = match UpstreamEndpoint::new("https://127.0.0.1:1/v1") {
         Ok(endpoint) => endpoint,
         Err(error) => panic!("https endpoint should validate: {error}"),

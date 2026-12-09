@@ -14,7 +14,7 @@ use super::{
     ROUTER_NO_OPENAI_ACCOUNTS_SIGNAL, ROUTER_QUOTA_STATE_UNAVAILABLE_SIGNAL, SinkExt, SocketAddr,
     StreamExt, TaskTracker, WebSocketCloseReason, WebSocketFirstFrameDecision, WebSocketFrame,
     WebSocketHandshakeRequest, WebSocketProtocolRouter, WebSocketRevocationRegistry,
-    WebSocketStream, WebSocketTunnelError, connect_async_with_config, router_websocket_config,
+    WebSocketStream, WebSocketTunnelError, connect_async_tls_with_config, router_websocket_config,
     tungstenite,
 };
 
@@ -46,6 +46,7 @@ where
             account_admission_assessor: None,
             session_shutdown: CancellationToken::new(),
             local_peer_addr: None,
+            upstream_tls: None,
         }
     }
 
@@ -74,6 +75,7 @@ where
             account_admission_assessor: None,
             session_shutdown: CancellationToken::new(),
             local_peer_addr: None,
+            upstream_tls: None,
         }
     }
 
@@ -154,6 +156,19 @@ where
     #[must_use]
     pub fn with_local_peer_addr(mut self, local_peer_addr: Option<SocketAddr>) -> Self {
         self.local_peer_addr = local_peer_addr;
+        self
+    }
+
+    /// Dials the upstream trusting only `roots` instead of Mozilla's, with the
+    /// same installed provider and the same rustls defaults tokio-tungstenite
+    /// uses when given no connector.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn trusting_only_upstream(mut self, roots: rustls::RootCertStore) -> Self {
+        let tls = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        self.upstream_tls = Some(super::Connector::Rustls(Arc::new(tls)));
         self
     }
 
@@ -241,7 +256,12 @@ where
                     close_websocket_stream_best_effort(&mut local_websocket).await?;
                     return Ok(());
                 }
-                connection = connect_async_with_config(upstream_request, Some(router_websocket_config()), false) => connection,
+                connection = connect_async_tls_with_config(
+                    upstream_request,
+                    Some(router_websocket_config()),
+                    false,
+                    self.upstream_tls.clone(),
+                ) => connection,
             };
             match connection {
                 Ok((upstream_websocket, _response)) => {

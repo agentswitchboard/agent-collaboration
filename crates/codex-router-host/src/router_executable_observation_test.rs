@@ -150,6 +150,8 @@ fn write_version_script(path: &std::path::Path, version: &str) {
 
 /// A fresh client initializes the real collaboration API, which asks the Host's observer.
 async fn mcp_initialize_instructions(address: std::net::SocketAddr) -> Option<String> {
+    // The client needs the TLS provider every process entry installs first.
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
     let response: serde_json::Value = reqwest::Client::new()
         .post(format!(
             "http://{address}{}",

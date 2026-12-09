@@ -9,7 +9,7 @@ async fn private_reply(
     body: &Value,
     headers: &[(&str, String)],
 ) -> (u16, Vec<u8>) {
-    let mut request = reqwest::Client::builder()
+    let mut request = crate::workspace_requests::support::http_client_builder()
         .no_proxy()
         .build()
         .unwrap()

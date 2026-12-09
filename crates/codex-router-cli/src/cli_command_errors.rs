@@ -14,6 +14,10 @@ use thiserror::Error;
 /// CLI execution failure.
 #[derive(Debug, Error)]
 pub enum CliError {
+    /// Another rustls provider was installed before this process's post-quantum
+    /// TLS owner ran, so no outbound TLS client may start.
+    #[error(transparent)]
+    TlsProvider(#[from] switchboard_outbound_tls::PreinstalledProviderConflict),
     #[error(transparent)]
     PortConfiguration(#[from] codex_router_host::PortConfigurationError),
     /// Background OAuth upkeep could not start.

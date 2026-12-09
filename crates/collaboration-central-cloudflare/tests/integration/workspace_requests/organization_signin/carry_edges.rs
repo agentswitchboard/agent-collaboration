@@ -440,7 +440,7 @@ async fn first_person_floor_insert_failure_never_acknowledges_or_changes_the_org
     );
     schema(&f,"CREATE TRIGGER fail_first_person_floor BEFORE INSERT ON signin_person_authorization_floors BEGIN SELECT RAISE(ABORT,'fixture first person floor failure'); END").await;
     let request = person_revision(4, "active");
-    let failed = reqwest::Client::builder()
+    let failed = crate::workspace_requests::support::http_client_builder()
         .no_proxy()
         .build()
         .unwrap()

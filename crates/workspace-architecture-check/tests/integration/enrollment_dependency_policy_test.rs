@@ -10,7 +10,7 @@ fn fixture() -> Value {
                 "manifest_path":"/workspace/enrollment/Cargo.toml",
                 "dependencies":[
                     {"name":"router-clock","kind":null,"path":"/workspace/clock","source":null,"features":[],"uses_default_features":true},
-                    {"name":"reqwest","kind":null,"path":null,"source":CRATES_IO,"features":["blocking","rustls-tls"],"uses_default_features":false},
+                    {"name":"reqwest","kind":null,"path":null,"source":CRATES_IO,"features":["blocking","rustls-tls-webpki-roots-no-provider"],"uses_default_features":false},
                     {"name":"axum","kind":"dev","path":null,"source":CRATES_IO,"features":["http1","tokio"],"uses_default_features":false}
                 ]
             },
@@ -114,7 +114,7 @@ fn append_dependency(fixture: &mut Value, owner_index: usize, dependency: Value)
 fn enrollment_rejects_feature_changes_on_an_approved_dependency() {
     let mut feature = fixture();
     feature["packages"][0]["dependencies"][1]["features"] =
-        json!(["blocking", "rustls-tls", "json"]);
+        json!(["blocking", "rustls-tls-webpki-roots-no-provider", "json"]);
     let mut defaults = fixture();
     defaults["packages"][0]["dependencies"][1]["uses_default_features"] = json!(true);
     for case in [feature, defaults] {

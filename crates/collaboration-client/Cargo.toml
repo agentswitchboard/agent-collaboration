@@ -14,6 +14,7 @@ workspace-ids.workspace = true
 regex-syntax = "0.8.11"
 router-clock.workspace = true
 reqwest = { workspace = true, features = ["json"] }
+rustls.workspace = true
 futures-util.workspace = true
 http.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-unix-socket"] }
@@ -46,6 +47,8 @@ codex-acp-adapter = { path = "../codex-acp-adapter", version = "0.1.30" }
 collaboration-service = { path = "../collaboration-service", version = "0.1.14", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3.27.0"
+outbound-tls-peer-test-support.workspace = true
+switchboard-outbound-tls.workspace = true
 
 [[test]]
 name = "integration"

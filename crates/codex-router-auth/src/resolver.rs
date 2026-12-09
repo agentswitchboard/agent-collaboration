@@ -378,7 +378,7 @@ impl OpenAiOAuthRefreshClient {
                 None,
             )
         })?;
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::outbound_http::blocking_client_builder()
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|_| {

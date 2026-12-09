@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { runGatedBuild } from "./assert-tls-provider-graph.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 const evidence = resolve(root, "tmp/2026-11-14-workerd-lifecycle/negative-controls");
@@ -29,13 +30,26 @@ const base = [
 for (const mode of ["timeout", "leak"]) {
   const selector =
     mode === "timeout" ? "lifecycle_child_owns_real_workerd" : "lifecycle_leak_negative_control";
-  const result = spawnSync(
-    "cargo",
-    [...base, "-E", `test(=${`workspace_requests::workerd_host::lifecycle_tests::${selector}`})`],
+  const env = { ...process.env, WORKERD_LIFECYCLE_CHILD: mode };
+  let command: readonly string[] = [];
+  // The nextest run compiles the Worker crate's native tests, so the gate approves it first.
+  const result = runGatedBuild(
     {
+      command: [
+        "cargo",
+        ...base,
+        "-E",
+        `test(=${`workspace_requests::workerd_host::lifecycle_tests::${selector}`})`,
+      ],
       cwd: root,
-      env: { ...process.env, WORKERD_LIFECYCLE_CHILD: mode },
-      encoding: "utf8",
+      env,
+    },
+    "native-no-ring",
+    (approved) => {
+      command = approved.command;
+      const [executable, ...arguments_] = approved.command;
+      if (executable === undefined) throw new Error("the lifecycle control names no program");
+      return spawnSync(executable, arguments_, { cwd: root, env, encoding: "utf8" });
     },
   );
   const output = result.stdout + result.stderr;
@@ -74,12 +88,7 @@ for (const mode of ["timeout", "leak"]) {
     resolve(evidence, `${mode}.json`),
     JSON.stringify(
       {
-        command: [
-          "cargo",
-          ...base,
-          "-E",
-          `test(=${`workspace_requests::workerd_host::lifecycle_tests::${selector}`})`,
-        ],
+        command,
         exit: result.status,
         witnessPid,
       },

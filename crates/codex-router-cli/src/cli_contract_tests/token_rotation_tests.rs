@@ -25,6 +25,7 @@ fn local_token_reload_watcher_reports_generation_changes() {
 
 #[test]
 fn serve_scopes_claude_token_rotation_and_keeps_codex_optional() {
+    crate::install_tls_provider_for_test();
     let test_root = TestRoot::new("serve-claude-token-scope-rotation");
     must_ok(fs::create_dir(test_root.path()));
     let state_path = codex_router_state::provider_proxy_database_path(test_root.path());

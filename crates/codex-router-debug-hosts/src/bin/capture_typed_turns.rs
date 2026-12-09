@@ -69,8 +69,16 @@ struct Options {
     drop_input_control: bool,
 }
 
-#[tokio::main]
-async fn main() -> CaptureResult<()> {
+/// Installs the post-quantum TLS provider before the Tokio runtime exists.
+fn main() -> CaptureResult<()> {
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(Box::pin(capture_turns()))
+}
+
+async fn capture_turns() -> CaptureResult<()> {
     let options = parse_options(std::env::args().skip(1).collect())?;
     if !cfg!(debug_assertions) {
         return Err("debug build required".into());

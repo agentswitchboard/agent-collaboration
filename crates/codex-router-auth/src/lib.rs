@@ -5,6 +5,7 @@ pub mod credential_activation;
 pub mod live_quota;
 pub mod oauth;
 pub mod openai_oauth;
+mod outbound_http;
 pub mod quota_client;
 pub mod refresh_worker;
 pub mod resolver;
@@ -189,6 +190,7 @@ mod tests {
 
     #[test]
     fn openai_oauth_refresh_client_posts_codex_compatible_refresh_request() {
+        install_tls_provider();
         let listener = must_ok(TcpListener::bind("127.0.0.1:0"));
         let server_address = must_ok(listener.local_addr());
         let server_thread = thread::spawn(move || {
@@ -888,6 +890,11 @@ mod tests {
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("access-token-canary"));
         assert!(!debug.contains("refresh-token-canary"));
+    }
+
+    /// Installs the TLS provider every process entry installs before any client.
+    fn install_tls_provider() {
+        must_ok(switchboard_outbound_tls::install_post_quantum_tls_provider());
     }
 
     fn must_ok<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
