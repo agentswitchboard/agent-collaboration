@@ -2,6 +2,7 @@
 
 pub use crate::handover::EmptyNoticeClaim;
 use crate::handover::NoticeWriteOutcome;
+pub use crate::outcome_digest::WriteOutcomeSummary;
 use router_clock::{ClockInstant, RuntimeClock};
 #[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -98,6 +99,8 @@ enum NoticeContents {
         changes: usize,
         workspaces: Vec<WorkspaceId>,
     },
+    /// The sender's own outbox outcomes settled since the last minute mark (R13).
+    WriteOutcomes(WriteOutcomeSummary),
 }
 
 /// One durable claim for one session.
@@ -169,6 +172,28 @@ impl ClaimedNotice {
         })
     }
 
+    /// A claim that tells a sender session, in one short entry, how its writes settled since
+    /// the last minute mark. A summary with nothing in it is not a notice.
+    pub fn outcomes(
+        target: SessionRef,
+        attempt: NoticeAttemptId,
+        summary: WriteOutcomeSummary,
+        not_after: ClockInstant,
+        authority: Arc<NoticeAuthority>,
+    ) -> Result<Self, EmptyNoticeClaim> {
+        if summary.is_empty() {
+            return Err(EmptyNoticeClaim);
+        }
+        Ok(Self {
+            target,
+            attempt,
+            contents: NoticeContents::WriteOutcomes(summary),
+            not_after,
+            expires_at: None,
+            authority,
+        })
+    }
+
     pub fn target(&self) -> &SessionRef {
         &self.target
     }
@@ -177,11 +202,12 @@ impl ClaimedNotice {
         self.attempt
     }
 
-    /// How many inbox messages the claim covers.
+    /// How many inbox messages, board notices or write outcomes the claim covers.
     pub fn count(&self) -> usize {
         match &self.contents {
             NoticeContents::WaitingMessages(messages) => messages.len(),
             NoticeContents::BoardChanges { notices, .. } => notices.len(),
+            NoticeContents::WriteOutcomes(summary) => summary.count(),
         }
     }
 
@@ -189,7 +215,15 @@ impl ClaimedNotice {
     pub fn board_notices(&self) -> &[MessageId] {
         match &self.contents {
             NoticeContents::BoardChanges { notices, .. } => notices,
-            NoticeContents::WaitingMessages(_) => &[],
+            NoticeContents::WaitingMessages(_) | NoticeContents::WriteOutcomes(_) => &[],
+        }
+    }
+
+    /// The write outcomes this claim covers, when it is an outcome entry.
+    pub fn write_outcomes(&self) -> Option<&WriteOutcomeSummary> {
+        match &self.contents {
+            NoticeContents::WriteOutcomes(summary) => Some(summary),
+            NoticeContents::WaitingMessages(_) | NoticeContents::BoardChanges { .. } => None,
         }
     }
 
@@ -205,6 +239,7 @@ impl ClaimedNotice {
                 workspaces,
                 ..
             } => board_notice_text(*changes, workspaces),
+            NoticeContents::WriteOutcomes(summary) => summary.format_text(),
         }
     }
 

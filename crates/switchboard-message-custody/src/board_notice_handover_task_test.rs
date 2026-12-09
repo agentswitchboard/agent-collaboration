@@ -217,6 +217,7 @@ impl Fixture {
             self.clock.clone(),
             Arc::new(NoticeAuthority::new()),
             self.stop.clone(),
+            crate::outcome_digest::SharedOutcomeDigest::default(),
         )
     }
 
