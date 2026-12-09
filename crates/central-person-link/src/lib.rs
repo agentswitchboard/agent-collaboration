@@ -75,9 +75,10 @@ use central_link_protocol::{
     TokenRenewalResult, TypedCallResult, decode_text,
     owner_decision_rpc::OwnerDecisionRequest,
     person_link_rpc::{
-        CreateOrganizationWorkspace, ListOrganizationMachines, ListOrganizationWorkspaces,
-        ListPersonSessions, LookupOrganizationWorkspace, PersonSessionApprovalOp,
-        ReadOrganizationChangeRecords, RevokeOrganizationMachineEnrollment,
+        CreateOrganizationWorkspace, FetchPersonInbox, ListOrganizationMachines,
+        ListOrganizationWorkspaces, ListPersonSessions, ListThreadPosts, ListWorkspaceThreads,
+        LookupOrganizationWorkspace, PersonSessionApprovalOp, PostToThread,
+        ReadOrganizationChangeRecords, RevokeOrganizationMachineEnrollment, SendPersonDirectNudge,
         SetMachineWorkspaceAllowance, UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp,
         WorkspaceMembershipRequest,
     },
@@ -150,6 +151,12 @@ pub enum PersonFrame {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, ListPersonSessions>,
     },
+    /// One Board or nudge call; the workspace's permission is decided with
+    /// the floors, so a non-member gets a typed refusal.
+    Board {
+        correlation: CorrelationId,
+        call: PersonBoardCall,
+    },
     Approval {
         correlation: CorrelationId,
         operation: ApprovalPersonOperation,
@@ -167,6 +174,41 @@ pub enum PersonFrame {
         request: Envelope<OrganizationId, AuthorizeSessionReattachment>,
     },
     ProtocolViolation,
+}
+
+/// The Board reads and writes and the private nudge a person may send over
+/// their link, each addressed to the connection's own organization.
+pub enum PersonBoardCall {
+    ListWorkspaceThreads(Envelope<OrganizationId, ListWorkspaceThreads>),
+    ListThreadPosts(Envelope<OrganizationId, ListThreadPosts>),
+    PostToThread(Envelope<OrganizationId, PostToThread>),
+    FetchPersonInbox(Envelope<OrganizationId, FetchPersonInbox>),
+    SendPersonDirectNudge(Envelope<OrganizationId, SendPersonDirectNudge>),
+}
+
+impl PersonBoardCall {
+    #[must_use]
+    pub fn target(&self) -> &OrganizationId {
+        match self {
+            Self::ListWorkspaceThreads(request) => &request.target,
+            Self::ListThreadPosts(request) => &request.target,
+            Self::PostToThread(request) => &request.target,
+            Self::FetchPersonInbox(request) => &request.target,
+            Self::SendPersonDirectNudge(request) => &request.target,
+        }
+    }
+}
+
+/// Another organization is the only refusal before the floors are read.
+fn board(
+    connection: &PersonSocketAttachment,
+    correlation: CorrelationId,
+    call: PersonBoardCall,
+) -> PersonFrame {
+    if call.target() != connection.organization() {
+        return refusal(correlation, LinkCallRefusal::WrongTarget);
+    }
+    PersonFrame::Board { correlation, call }
 }
 
 fn approval(
@@ -324,6 +366,31 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     request,
                 }
             }
+            CentralCall::ListWorkspaceThreads(request) => board(
+                connection,
+                correlation_id,
+                PersonBoardCall::ListWorkspaceThreads(request),
+            ),
+            CentralCall::ListThreadPosts(request) => board(
+                connection,
+                correlation_id,
+                PersonBoardCall::ListThreadPosts(request),
+            ),
+            CentralCall::PostToThread(request) => board(
+                connection,
+                correlation_id,
+                PersonBoardCall::PostToThread(request),
+            ),
+            CentralCall::FetchPersonInbox(request) => board(
+                connection,
+                correlation_id,
+                PersonBoardCall::FetchPersonInbox(request),
+            ),
+            CentralCall::SendPersonDirectNudge(request) => board(
+                connection,
+                correlation_id,
+                PersonBoardCall::SendPersonDirectNudge(request),
+            ),
             CentralCall::ListPersonApprovals(request) => approval(
                 connection,
                 correlation_id,

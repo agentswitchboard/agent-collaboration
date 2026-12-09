@@ -3,6 +3,7 @@ mod backlog_rules;
 mod dependency_rules;
 mod list_rules;
 mod organization_rules;
+pub mod person_direct_send_rules;
 mod read_rules;
 mod reference_rules;
 mod role_rules;
