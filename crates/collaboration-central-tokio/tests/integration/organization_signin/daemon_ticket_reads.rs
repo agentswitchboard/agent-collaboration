@@ -37,6 +37,8 @@ use switchboard_ticket_authority::{MacMlDsa65Verifier, TicketAuthorityGate};
 use workspace_capability_ticket::TicketVerificationError;
 use workspace_ids::TicketAuthoritySyncId;
 
+mod staged_snapshot;
+
 /// Rounds of scheduler turns a feed may take to become ready, or a change to reach the gate.
 const ROUNDS: usize = 240;
 

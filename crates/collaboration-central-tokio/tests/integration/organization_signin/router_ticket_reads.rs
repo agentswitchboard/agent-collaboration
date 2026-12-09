@@ -28,6 +28,7 @@ use switchboard_central_link::lease_source::{
 use switchboard_central_link::link_driver::{DriverSettings, LinkDriver};
 use switchboard_central_link::link_lane::{LinkLaneHandle, link_lane_channel};
 use switchboard_central_link::link_policy::{LeaseVersion, LeaseWindow, LinkStatus};
+use switchboard_central_link::ticket_authority_lane::TicketAuthoritySink;
 use switchboard_session_ports::VerifiedReadPrincipal;
 use switchboard_session_read_service::RevocationGate;
 use switchboard_session_read_service::test_support::{OneSessionReader, PROMPT_TURNS, until_cut};
@@ -100,6 +101,15 @@ impl RouterLink {
         gate: &Arc<TicketAuthorityGate>,
         clock: &Arc<ManualClock>,
     ) -> Self {
+        Self::start_with_sink(scene, Arc::clone(gate) as _, clock)
+    }
+
+    /// Starts the link with the feed handed to `sink`.
+    pub(super) fn start_with_sink(
+        scene: &RouterTicketScene,
+        sink: Arc<dyn TicketAuthoritySink>,
+        clock: &Arc<ManualClock>,
+    ) -> Self {
         let address = scene.machine_link_url.replacen("http://", "ws://", 1);
         let (settings, settings_rx) = watch::channel(DriverSettings {
             binding: Some(1),
@@ -108,7 +118,7 @@ impl RouterLink {
         let (shutdown, shutdown_rx) = watch::channel(false);
         let (status, status_rx) = watch::channel(LinkStatus::NotEnrolled);
         let (handle, owner) = link_lane_channel();
-        let lane = owner.with_ticket_authority(Arc::clone(gate) as _);
+        let lane = owner.with_ticket_authority(sink);
         let driver = tokio::spawn(
             LinkDriver {
                 machine_id: scene.machine_id.clone(),

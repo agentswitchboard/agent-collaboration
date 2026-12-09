@@ -131,7 +131,14 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   post-commit wake held, a second key is staged and activated and signs the Member's ticket;
   after both receivers have had every turn a live push gets, both refuse that ticket as
   `UnknownKeyId` while the first key's ticket still reads; releasing the held wakes alone
-  delivers the publication, and both then admit and read under the same ticket.
+  delivers the publication, and both then admit and read under the same ticket. Its child
+  module `daemon_ticket_reads::staged_snapshot` is V22's snapshot-cut case on both real
+  receivers: after the same held-wake `UnknownKeyId` phase, both reconnect, each new session
+  is held after its snapshot, and a third key is staged and activated inside both cuts with
+  its wakes held. Each catch-up carries it before `Ready`, so a ticket under it admits and
+  reads on the first try; releasing the delayed notifications leaves both on the same
+  session, and a pass-through recorder in front of each real gate shows the third key's
+  stage and activation were pushed exactly once per session.
 
 - `organization_signin::ticket_authority_edges` runs the shared workspace-capability
   ticket scenario (`sessions/DEL-23`) over the real person and machine links: a person
