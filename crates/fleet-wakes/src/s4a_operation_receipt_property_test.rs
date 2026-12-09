@@ -112,15 +112,19 @@ fn a_reused_operation_id_replays_only_for_the_same_caller_and_request(case: hege
     }
 }
 
-#[hegel::test]
-fn the_fingerprint_separates_requests_and_ignores_nothing_they_carry(case: hegel::TestCase) {
-    let id = case.draw(gs::integers::<u8>().min_value(0).max_value(2));
-    let first = case.draw(gs::integers::<u8>().min_value(0).max_value(3));
-    let second = case.draw(gs::integers::<u8>().min_value(0).max_value(3));
-    let left = request_fingerprint(&drawn_operation(id, first)).unwrap();
-    let right = request_fingerprint(&drawn_operation(id, second)).unwrap();
-    assert_eq!(left == right, first == second, "{first} {second}");
-    assert_eq!(left.len(), 64);
+/// Three ids by four writes on each side is 48 fixed pairs, so every pair runs on every build.
+#[test]
+fn the_fingerprint_separates_requests_and_ignores_nothing_they_carry() {
+    for id in 0..=2 {
+        for first in 0..=3 {
+            for second in 0..=3 {
+                let left = request_fingerprint(&drawn_operation(id, first)).unwrap();
+                let right = request_fingerprint(&drawn_operation(id, second)).unwrap();
+                assert_eq!(left == right, first == second, "{id} {first} {second}");
+                assert_eq!(left.len(), 64);
+            }
+        }
+    }
 }
 
 #[test]

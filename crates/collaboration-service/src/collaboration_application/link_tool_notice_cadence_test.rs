@@ -16,7 +16,8 @@ use switchboard_workspace_ports::link_tool_result::LinkToolResult;
 
 use super::LinkToolOperations;
 use super::test_fixture::{
-    CALLER, MACHINE, ScriptedAnswer, admitted_caller, draw_id, expected_result, link_tools_at, run,
+    CALLER, MACHINE, ScriptedAnswer, admitted_caller, draw_id, expected_result, link_tools_at,
+    non_success_text, run,
 };
 use super::tests::CountingSessions;
 use super::write_tests::{assert_write_id, draw_clock, draw_requested, pick};
@@ -95,7 +96,7 @@ fn notice_cadence_set_submits_one_set_notice_cadence_under_the_right_id(case: he
         operation,
         CentralMailOperation::SetNoticeCadence { cadence }
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         let words = match cadence {
@@ -105,7 +106,7 @@ fn notice_cadence_set_submits_one_set_notice_cadence_under_the_right_id(case: he
         };
         assert_eq!(output.text, format!("Notice cadence set: {words}"));
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 

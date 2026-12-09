@@ -16,7 +16,7 @@ use switchboard_workspace_ports::workspace_tools::{ThreadId, ThreadShowArguments
 use super::LinkToolOperations;
 use super::test_fixture::{
     CALLER, MACHINE, admitted_caller, draw_answer, draw_id, expected_result, link_tools,
-    read_answers, run,
+    non_success_text, read_answers, run,
 };
 use crate::FakeCentralToolPort;
 use crate::collaboration_application::message_operations::{
@@ -73,7 +73,7 @@ fn thread_show_submits_one_show_of_the_generated_thread_and_returns_central_s_an
         )],
         "exactly one Show of the thread itself, with no write ID"
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert!(
@@ -83,7 +83,7 @@ fn thread_show_submits_one_show_of_the_generated_thread_and_returns_central_s_an
             "{output:?}"
         );
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 

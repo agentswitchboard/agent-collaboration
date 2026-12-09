@@ -17,8 +17,8 @@ use switchboard_workspace_ports::thread_write_tools::{
 use switchboard_workspace_ports::workspace_tools::{ThreadId, WorkspaceId};
 
 use super::test_fixture::{
-    CALLER, ScriptedAnswer, admitted_caller, draw_id, expected_result, link_tools_at, run,
-    workspace_reply,
+    CALLER, ScriptedAnswer, admitted_caller, draw_domain_text, draw_id, expected_result,
+    link_tools_at, non_success_text, run, workspace_reply,
 };
 use crate::FakeCentralToolPort;
 
@@ -118,12 +118,7 @@ fn thread_resolve_submits_one_resolve_with_the_reason_as_closing_post_under_the_
     // Arrange
     let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
     let thread: ThreadId = draw_id(&case, "019f0000-0000-7000-8001");
-    let reason = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz .")
-            .min_size(1)
-            .max_size(80),
-    );
+    let reason: PostText = draw_domain_text(&case, 80);
     let requested = draw_requested(&case);
     let (clock_millis, clock) = draw_clock(&case);
     let echo: RequestId = draw_id(&case, "019f0000-0000-7000-8008");
@@ -133,7 +128,7 @@ fn thread_resolve_submits_one_resolve_with_the_reason_as_closing_post_under_the_
         caller_session_id: CALLER.parse().unwrap(),
         workspace_id: workspace.clone(),
         thread_id: thread.clone(),
-        reason: PostText::try_from(reason.clone()).unwrap(),
+        reason: reason.clone(),
         request_id: requested.clone(),
     };
 
@@ -150,16 +145,16 @@ fn thread_resolve_submits_one_resolve_with_the_reason_as_closing_post_under_the_
             workspace_id: Some(workspace),
             operation: WorkspaceOperation::ResolveThread {
                 thread_id: thread.clone(),
-                closing_post: Some(PostText::try_from(reason).unwrap()),
+                closing_post: Some(reason),
             },
         })
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(output.text, format!("Updated: thread {thread}\nChange: 5"));
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 
@@ -196,12 +191,12 @@ fn thread_leave_submits_one_leave_under_the_right_id(case: hegel::TestCase) {
             },
         })
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(output.text, format!("Updated: thread {thread}\nChange: 5"));
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 
@@ -212,12 +207,7 @@ fn thread_post_submits_one_post_under_the_right_id_and_reports_its_outbox_mark(
     // Arrange
     let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
     let thread: ThreadId = draw_id(&case, "019f0000-0000-7000-8001");
-    let text = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz .")
-            .min_size(1)
-            .max_size(80),
-    );
+    let text: PostText = draw_domain_text(&case, 80);
     let addressees: Vec<Addressee> = if case.draw(gs::booleans()) {
         vec![Addressee::Actor {
             actor_identity_id: draw_id(&case, "019f0000-0000-7000-8009"),
@@ -243,7 +233,7 @@ fn thread_post_submits_one_post_under_the_right_id_and_reports_its_outbox_mark(
         caller_session_id: CALLER.parse().unwrap(),
         workspace_id: workspace.clone(),
         thread_id: thread.clone(),
-        body: PostText::try_from(text.clone()).unwrap(),
+        body: text.clone(),
         addressees: addressees.clone(),
         request_id: requested.clone(),
     };
@@ -260,8 +250,8 @@ fn thread_post_submits_one_post_under_the_right_id_and_reports_its_outbox_mark(
             request_id: Some(sent),
             workspace_id: Some(workspace),
             operation: WorkspaceOperation::ThreadPost {
-                thread_id: thread,
-                body: PostText::try_from(text).unwrap(),
+                thread_id: thread.clone(),
+                body: text,
                 addressees,
             },
         })
@@ -275,6 +265,10 @@ fn thread_post_submits_one_post_under_the_right_id_and_reports_its_outbox_mark(
                 "In outbox as request {echo}; it leaves this Mac at 2026-11-28T12:01:00+00:00. Check it with request_status."
             )
         );
+    } else if success {
+        assert_eq!(output.text, format!("Updated: thread {thread}\nChange: 5"));
+    } else {
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 
@@ -285,18 +279,8 @@ fn thread_create_submits_one_create_in_the_area_with_its_first_post_under_the_ri
     // Arrange
     let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
     let area: AreaId = draw_id(&case, "019f0000-0000-7000-8010");
-    let title = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz")
-            .min_size(1)
-            .max_size(40),
-    );
-    let text = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz .")
-            .min_size(1)
-            .max_size(80),
-    );
+    let title: ResourceName = draw_domain_text(&case, 40);
+    let text: PostText = draw_domain_text(&case, 80);
     let requested = draw_requested(&case);
     let (clock_millis, clock) = draw_clock(&case);
     let thread: ThreadId = draw_id(&case, "019f0000-0000-7000-8011");
@@ -315,8 +299,8 @@ fn thread_create_submits_one_create_in_the_area_with_its_first_post_under_the_ri
         caller_session_id: CALLER.parse().unwrap(),
         workspace_id: workspace.clone(),
         area_id: area.clone(),
-        title: ResourceName::try_from(title.clone()).unwrap(),
-        body: PostText::try_from(text.clone()).unwrap(),
+        title: title.clone(),
+        body: text.clone(),
         addressees: vec![],
         request_id: requested.clone(),
     };
@@ -334,16 +318,18 @@ fn thread_create_submits_one_create_in_the_area_with_its_first_post_under_the_ri
             workspace_id: Some(workspace),
             operation: WorkspaceOperation::CreateThread {
                 area_id: area,
-                title: ResourceName::try_from(title).unwrap(),
-                body: PostText::try_from(text).unwrap(),
+                title,
+                body: text,
                 addressees: vec![],
             },
         })
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(output.text, format!("Created: thread {thread}\nChange: 5"));
+    } else {
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 
@@ -382,13 +368,18 @@ fn thread_join_submits_one_join_in_the_chosen_role_under_the_right_id(case: hege
             request_id: Some(sent),
             workspace_id: Some(workspace),
             operation: WorkspaceOperation::JoinThread {
-                thread_id: thread,
+                thread_id: thread.clone(),
                 role,
             },
         })
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
+    if success {
+        assert_eq!(output.text, format!("Updated: thread {thread}\nChange: 5"));
+    } else {
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
+    }
 }
 
 #[hegel::test(test_cases = 100)]
@@ -400,18 +391,8 @@ fn area_create_submits_one_create_area_under_the_right_id(case: hegel::TestCase)
     // Arrange
     let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
     let area: AreaId = draw_id(&case, "019f0000-0000-7000-8020");
-    let name = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz")
-            .min_size(1)
-            .max_size(40),
-    );
-    let description = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz")
-            .min_size(1)
-            .max_size(80),
-    );
+    let name: ResourceName = draw_domain_text(&case, 40);
+    let description: RequiredDescription = draw_domain_text(&case, 80);
     let requested = draw_requested(&case);
     let (clock_millis, clock) = draw_clock(&case);
     let echo: RequestId = draw_id(&case, "019f0000-0000-7000-8008");
@@ -428,8 +409,8 @@ fn area_create_submits_one_create_area_under_the_right_id(case: hegel::TestCase)
     let input = AreaCreateArguments {
         caller_session_id: CALLER.parse().unwrap(),
         workspace_id: workspace.clone(),
-        name: ResourceName::try_from(name.clone()).unwrap(),
-        description: RequiredDescription::try_from(description.clone()).unwrap(),
+        name: name.clone(),
+        description: description.clone(),
         request_id: requested.clone(),
     };
 
@@ -445,15 +426,17 @@ fn area_create_submits_one_create_area_under_the_right_id(case: hegel::TestCase)
             request_id: Some(sent),
             workspace_id: Some(workspace),
             operation: WorkspaceOperation::CreateArea {
-                name: ResourceName::try_from(name).unwrap(),
-                description: Description::try_from(description).unwrap(),
+                name,
+                description: Description::from(description),
             },
         })
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(output.text, format!("Created: area {area}\nChange: 5"));
+    } else {
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 
@@ -468,18 +451,8 @@ fn project_create_submits_one_create_project_in_the_area_under_the_right_id(case
     let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
     let area: AreaId = draw_id(&case, "019f0000-0000-7000-8021");
     let project: ProjectId = draw_id(&case, "019f0000-0000-7000-8022");
-    let title = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz")
-            .min_size(1)
-            .max_size(40),
-    );
-    let description = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz")
-            .min_size(1)
-            .max_size(80),
-    );
+    let title: ResourceName = draw_domain_text(&case, 40);
+    let description: RequiredDescription = draw_domain_text(&case, 80);
     let lead = case.draw(gs::booleans()).then_some(ActorRef::Me);
     let requested = draw_requested(&case);
     let (clock_millis, clock) = draw_clock(&case);
@@ -498,8 +471,8 @@ fn project_create_submits_one_create_project_in_the_area_under_the_right_id(case
         caller_session_id: CALLER.parse().unwrap(),
         workspace_id: workspace.clone(),
         area_id: area.clone(),
-        title: ResourceName::try_from(title.clone()).unwrap(),
-        description: RequiredDescription::try_from(description.clone()).unwrap(),
+        title: title.clone(),
+        description: description.clone(),
         lead: lead.clone(),
         request_id: requested.clone(),
     };
@@ -517,19 +490,21 @@ fn project_create_submits_one_create_project_in_the_area_under_the_right_id(case
             workspace_id: Some(workspace),
             operation: WorkspaceOperation::CreateProject {
                 area_id: area,
-                title: ResourceName::try_from(title).unwrap(),
-                description: Description::try_from(description).unwrap(),
+                title,
+                description: Description::from(description),
                 lead,
             },
         })
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(
             output.text,
             format!("Created: project {project}\nChange: 6")
         );
+    } else {
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 

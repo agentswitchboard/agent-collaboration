@@ -160,16 +160,40 @@ fn command_first_and_alarm_first_at_or_after_the_end_reach_the_same_state(case: 
     let alarm_after = run(&command_first, WakeEvent::EndTimeReached, 2);
     // Alarm first, then the command.
     let (alarm_first, _) = run(wake, WakeEvent::EndTimeReached, 3).unwrap();
-    let command_after = run(&alarm_first, command, 4);
+    let command_after = run(&alarm_first, command.clone(), 4);
 
     assert_eq!(command_first, alarm_first);
     assert_eq!(alarm_after, Err(TransitionError::Stale));
-    let settled = match command_after {
-        Ok((state, _)) => state,
-        Err(_) => alarm_first.clone(),
-    };
-    assert_eq!(
-        settled, alarm_first,
-        "a late command never revives or rewrites the end"
-    );
+    assert_eq!(alarm_first.state, time_limit_state());
+    // A late command never revives or rewrites the end: each command meets the finished wake
+    // with exactly its own terminal answer.
+    let finished = alarm_first.state;
+    match (&command, command_after) {
+        (WakeEvent::Pause { .. }, after) => assert_eq!(
+            after,
+            Err(TransitionError::Domain(WakeRefusal::InvalidState {
+                current: finished,
+                required: WakeState::Active,
+            }))
+        ),
+        (WakeEvent::Resume { .. }, after) => assert_eq!(
+            after,
+            Err(TransitionError::Domain(WakeRefusal::InvalidState {
+                current: finished,
+                required: WakeState::Paused,
+            }))
+        ),
+        (WakeEvent::Replace { .. }, after) => assert_eq!(after, Err(TransitionError::Stale)),
+        (WakeEvent::Cancel { .. }, Ok((settled, effects))) => {
+            assert_eq!(settled, alarm_first);
+            let [WakeEffect::Report(report)] = effects.as_slice() else {
+                panic!("a late cancel only reports the finished wake: {effects:?}");
+            };
+            assert_eq!(report.state, time_limit_state());
+        }
+        (WakeEvent::Cancel { .. }, Err(error)) => {
+            panic!("a late cancel answers with the finished wake, not {error:?}")
+        }
+        (other, _) => panic!("commands() drew a non-command event {other:?}"),
+    }
 }

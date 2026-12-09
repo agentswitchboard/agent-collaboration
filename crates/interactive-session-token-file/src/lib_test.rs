@@ -278,21 +278,104 @@ fn every_session_id_names_one_file_inside_the_token_directory(case: hegel::TestC
     assert_eq!(path.parent(), Some(Path::new("/router/mcp-tokens")));
 }
 
-#[hegel::test(test_cases = 300)]
-fn only_the_exact_token_shape_is_a_router_session_token(case: hegel::TestCase) {
-    use hegel::generators as gs;
-    let candidate: String = case.draw(gs::text().max_size(80));
+/// How a drawn token candidate was built: free text, the exact shape, or one edit away from it.
+#[derive(Clone, Copy, Debug)]
+enum TokenCandidateKind {
+    FreeText,
+    ExactShape,
+    OneHexShort,
+    OneHexLong,
+    UppercaseHex,
+    WrongPrefix,
+    TrailingNewline,
+}
 
-    let expected = candidate.len() == 71
-        && candidate.starts_with("sb_mcp_")
-        && candidate
-            .bytes()
-            .skip(7)
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+/// Draws one candidate of each kind, returning it with the answer its construction fixes
+/// (`None` for free text, whose answer only the shape rule below decides).
+fn draw_token_candidate(case: &hegel::TestCase) -> (TokenCandidateKind, String, Option<bool>) {
+    use TokenCandidateKind::*;
+    use hegel::generators::{self as gs, Generator};
+    let kinds = [
+        FreeText,
+        ExactShape,
+        OneHexShort,
+        OneHexLong,
+        UppercaseHex,
+        WrongPrefix,
+        TrailingNewline,
+    ];
+    let kind = kinds[case.draw(gs::integers::<usize>().max_value(kinds.len() - 1))];
+    let hex = |size| {
+        case.draw(
+            gs::text()
+                .alphabet("0123456789abcdef")
+                .min_size(size)
+                .max_size(size),
+        )
+    };
+    let valid = || format!("sb_mcp_{}", hex(64));
+    match kind {
+        FreeText => (kind, case.draw(gs::text().max_size(80)), None),
+        ExactShape => (kind, valid(), Some(true)),
+        OneHexShort => (kind, format!("sb_mcp_{}", hex(63)), Some(false)),
+        OneHexLong => (kind, format!("sb_mcp_{}", hex(65)), Some(false)),
+        UppercaseHex => {
+            let mut token = valid().into_bytes();
+            let at = 7 + case.draw(gs::integers::<usize>().max_value(63));
+            token[at] = b"ABCDEF"[case.draw(gs::integers::<usize>().max_value(5))];
+            (kind, String::from_utf8(token).unwrap(), Some(false))
+        }
+        WrongPrefix => {
+            let prefix: Vec<char> = "sb_mcp_".chars().collect();
+            let at = case.draw(gs::integers::<usize>().max_value(prefix.len() - 1));
+            let original = prefix[at];
+            let replacement = case.draw(
+                gs::text()
+                    .min_size(1)
+                    .max_size(1)
+                    .filter(move |text: &String| !text.starts_with(original)),
+            );
+            let mut token: String = prefix[..at].iter().collect();
+            token.push_str(&replacement);
+            token.extend(&prefix[at + 1..]);
+            token.push_str(&hex(64));
+            (kind, token, Some(false))
+        }
+        TrailingNewline => (kind, format!("{}\n", valid()), Some(false)),
+    }
+}
 
-    assert_eq!(
-        is_router_session_token(&candidate),
-        expected,
-        "{candidate:?}"
+#[test]
+fn only_the_exact_token_shape_is_a_router_session_token() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let accepted = AtomicUsize::new(0);
+    let refused_near_misses = AtomicUsize::new(0);
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        let (kind, candidate, fixed_answer) = draw_token_candidate(&case);
+
+        let shape_rule = candidate.len() == 71
+            && candidate.starts_with("sb_mcp_")
+            && candidate
+                .bytes()
+                .skip(7)
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        let answer = is_router_session_token(&candidate);
+
+        assert_eq!(answer, shape_rule, "{kind:?} {candidate:?}");
+        if let Some(fixed_answer) = fixed_answer {
+            assert_eq!(answer, fixed_answer, "{kind:?} {candidate:?}");
+        }
+        if answer {
+            accepted.fetch_add(1, Ordering::SeqCst);
+        } else if fixed_answer == Some(false) {
+            refused_near_misses.fetch_add(1, Ordering::SeqCst);
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(300))
+    .run();
+    assert!(accepted.load(Ordering::SeqCst) > 0, "no exact token drawn");
+    assert!(
+        refused_near_misses.load(Ordering::SeqCst) > 0,
+        "no one-edit near-miss drawn"
     );
 }

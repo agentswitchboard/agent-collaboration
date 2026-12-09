@@ -23,7 +23,8 @@ use switchboard_workspace_ports::workspace_write_tools::{
 
 use super::LinkToolOperations;
 use super::test_fixture::{
-    CALLER, MACHINE, draw_id, expected_result, link_tools_at, run, workspace_reply,
+    CALLER, MACHINE, draw_domain_text, draw_id, expected_result, link_tools_at, non_success_text,
+    run, workspace_reply,
 };
 use super::tests::CountingSessions;
 use super::write_tests::{
@@ -96,46 +97,27 @@ fn assert_one_write(
             operation,
         })
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(output.text, done.text);
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 
 fn draw_name(case: &hegel::TestCase) -> ResourceName {
-    let name = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz")
-            .min_size(1)
-            .max_size(40),
-    );
-    ResourceName::try_from(name).unwrap()
+    draw_domain_text(case, 40)
 }
 
 fn draw_issue_title(case: &hegel::TestCase) -> IssueTitle {
-    let title = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz .")
-            .min_size(1)
-            .max_size(60),
-    );
-    IssueTitle::try_from(format!("i{title}")).unwrap()
+    draw_domain_text(case, 60)
 }
 
 /// A replacement description, or none to keep the item's own.
 fn draw_description(case: &hegel::TestCase) -> Option<RequiredDescription> {
-    case.draw(gs::booleans()).then(|| {
-        let text = case.draw(
-            gs::text()
-                .alphabet("abcdefghijklmnopqrstuvwxyz ")
-                .min_size(0)
-                .max_size(80),
-        );
-        RequiredDescription::try_from(format!("d{text}")).unwrap()
-    })
+    case.draw(gs::booleans())
+        .then(|| draw_domain_text(case, 80))
 }
 
 fn draw_status(case: &hegel::TestCase) -> WorkStatus {
