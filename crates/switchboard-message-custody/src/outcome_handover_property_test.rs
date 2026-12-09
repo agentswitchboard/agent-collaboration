@@ -235,9 +235,9 @@ impl Line {
         match self {
             Self::CentralRefused => 0,
             Self::EndedNotSent | Self::EndedNotConfirmed => 1,
-            Self::DeliveryNotConfirmed | Self::DeliveredSeenNotConfirmed | Self::DeliveryRefused => {
-                2
-            }
+            Self::DeliveryNotConfirmed
+            | Self::DeliveredSeenNotConfirmed
+            | Self::DeliveryRefused => 2,
         }
     }
 }
