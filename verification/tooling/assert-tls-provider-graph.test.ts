@@ -13,6 +13,7 @@ import { gatedRunner } from "./tls-build-gate.ts";
 import { graphViolations, parseCargoTree } from "./tls-graph-invariants.ts";
 import {
   cargoTreeArguments,
+  packageNameOfSpec,
   perPackageSelections,
   projectBuildCommand,
   type WorkspaceMember,
@@ -430,6 +431,40 @@ test("a native gate checks both native targets; a failed cargo tree is a rejecti
         { runner: scriptedCargo({}) },
       ),
     /names its wasm target/,
+  );
+});
+
+test("a package ID spec selects its package as the root, as Cargo resolves it", () => {
+  for (const [spec, name] of [
+    ["codex-router-cli", "codex-router-cli"],
+    ["codex-router-cli@0.1.0", "codex-router-cli"],
+    ["path+file:///w/crates/codex-router-cli", "codex-router-cli"],
+    ["path+file:///w/crates/cli-dir#codex-router-cli", "codex-router-cli"],
+    ["path+file:///w/crates/codex-router-cli#0.1.0", "codex-router-cli"],
+    ["path+file:///w/crates/cli-dir#codex-router-cli@0.1.0", "codex-router-cli"],
+    ["registry+https://github.com/rust-lang/crates.io-index#rustls@0.23.46", "rustls"],
+  ] as const)
+    assert.equal(packageNameOfSpec(spec), name, spec);
+  const spec = "path+file:///w/crates/codex-router-cli";
+  const command = words(`cargo check --locked --package ${spec} --all-targets`);
+  assert.equal(
+    assertTlsProviderGraph({ command }, "native-no-ring", {
+      runner: scriptedCargo({ [spec]: goodCli }),
+    }).checked.length,
+    2,
+  );
+  assert.throws(
+    () =>
+      assertTlsProviderGraph({ command }, "native-no-ring", {
+        runner: scriptedCargo({ [spec]: goodProxy }),
+      }),
+    /root codex-router-cli is absent/,
+  );
+  assert.deepEqual(
+    perPackageSelections(projectBuildCommand(command), members).map(
+      (selection) => selection.packages,
+    ),
+    [["codex-router-cli"]],
   );
 });
 

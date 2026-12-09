@@ -313,7 +313,7 @@ export function perPackageSelections(
     selected = members
       .map((member) => member.name)
       .filter((name) => !selection.excluded.includes(name));
-  } else selected = [...selection.packages];
+  } else selected = selection.packages.map(packageNameOfSpec);
   if (selected.length === 0) throw new Error("the selection names no workspace member");
   return selected.map((name) => {
     const member = members.find((candidate) => candidate.name === name);
@@ -335,7 +335,25 @@ export function perPackageSelections(
   });
 }
 
+/**
+ * The package name a `-p` package ID spec selects, by Cargo's own rule: `name[@version]`, or
+ * `[kind+]url[#fragment]` whose fragment is `name[@version]`, or a bare version, in which case
+ * (as with no fragment) the name is the URL's last path segment.
+ */
+export function packageNameOfSpec(spec: string): string {
+  if (!spec.includes("://")) return spec.split("@")[0] ?? spec;
+  const hash = spec.indexOf("#");
+  const fragment = hash === -1 ? "" : spec.slice(hash + 1);
+  const fragmentName = fragment.split("@")[0] ?? "";
+  if (fragmentName !== "" && !/^\d/.test(fragmentName)) return fragmentName;
+  const url = hash === -1 ? spec : spec.slice(0, hash);
+  const lastSegment = url.replace(/\/+$/, "").split("/").pop();
+  if (lastSegment === undefined || lastSegment === "")
+    throw new Error(`package ID spec ${spec} names no package`);
+  return decodeURIComponent(lastSegment);
+}
+
 /** Root package names `selection` must show in its graph, when it names them. */
 export function selectionRoots(selection: GraphSelection): readonly string[] {
-  return selection.packages;
+  return selection.packages.map(packageNameOfSpec);
 }
