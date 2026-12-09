@@ -3114,7 +3114,9 @@ dependencies = [
  "fleet-runtime-ports",
  "fleet-storage-schema",
  "futures-util",
+ "getrandom 0.4.3",
  "hegeltest",
+ "hmac 0.12.1",
  "ring",
  "schemars 1.2.2",
  "serde",
@@ -3134,6 +3136,7 @@ dependencies = [
  "workspace-capability-ticket",
  "workspace-ids",
  "workspace-model",
+ "zeroize",
 ]
 
 [[package]]

@@ -38,5 +38,10 @@ pub mod revocation_log;
 pub mod stamp_store;
 pub mod ticket_authority;
 
+/// The Mac's local owner proof (`pq-cryptography/R10`). Native only: Central's Worker build of
+/// this crate never issues or verifies one.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod local_owner_proof;
+
 mod stamp_signin_service;
 pub use stamp_signin_service::{SignInService, StampVerification, StoredStampVerificationFailure};

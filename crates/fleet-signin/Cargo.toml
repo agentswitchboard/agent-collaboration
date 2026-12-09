@@ -69,3 +69,7 @@ path = "tests/integration/main.rs"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 specta = { workspace = true, features = ["derive","uuid"], optional = true }
 specta-typescript = { workspace = true, optional = true }
+# The local owner proof's CSPRNG key, HMAC-SHA512 tag and key wiping (native only).
+getrandom.workspace = true
+hmac.workspace = true
+zeroize.workspace = true
