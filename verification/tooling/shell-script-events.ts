@@ -42,15 +42,62 @@ export const reservedWords = [
 ] as const;
 export type ReservedWord = (typeof reservedWords)[number];
 
+/**
+ * `negated` on an opening event is a leading `!`: the compound command it opens has its failure
+ * inverted, so `errexit` does not apply inside it (Verifier RC2).
+ */
 export type ShellEvent =
   | { readonly kind: "command"; readonly command: ShellCommand }
-  | { readonly kind: "reserved"; readonly line: number; readonly word: ReservedWord }
+  | {
+      readonly kind: "reserved";
+      readonly line: number;
+      readonly word: ReservedWord;
+      readonly negated: boolean;
+    }
   /** `for NAME in …` / `select NAME in …`; `*` when the loop variable is not a plain name. */
-  | { readonly kind: "loop-header"; readonly line: number; readonly variable: string }
-  | { readonly kind: "case-header"; readonly line: number }
+  | {
+      readonly kind: "loop-header";
+      readonly line: number;
+      readonly variable: string;
+      readonly negated: boolean;
+    }
+  | { readonly kind: "case-header"; readonly line: number; readonly negated: boolean }
   | { readonly kind: "function-definition"; readonly line: number; readonly name: string }
-  | { readonly kind: "subshell-open"; readonly line: number }
+  | { readonly kind: "subshell-open"; readonly line: number; readonly negated: boolean }
   | { readonly kind: "close-parenthesis"; readonly line: number };
+
+/** An arithmetic expansion `$((…))` / `$[…]`, its expression encoded so the word stays one token. */
+export const arithmeticExpansionPattern = /__ARITHMETIC_([A-Za-z0-9%]*)__/g;
+/** An arithmetic command `((…))`, which can assign any variable. */
+export const arithmeticCommandPattern = /__ARITHMETIC_COMMAND_([A-Za-z0-9%]*)__/;
+
+/** Encodes every character but letters and digits as `%XXXX`, so it lexes as one word. */
+function encodeExpression(expression: string): string {
+  let encoded = "";
+  for (let index = 0; index < expression.length; index++) {
+    const character = expression[index] ?? "";
+    encoded += /[A-Za-z0-9]/.test(character)
+      ? character
+      : `%${expression.charCodeAt(index).toString(16).padStart(4, "0")}`;
+  }
+  return encoded;
+}
+
+/** The expression `encodeExpression` encoded. */
+export function decodeExpression(encoded: string): string {
+  return encoded.replace(/%([0-9a-f]{4})/g, (_match, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+}
+
+function closingBracket(text: string, open: number): number {
+  let depth = 0;
+  for (let index = open; index < text.length; index++) {
+    if (text[index] === "[") depth++;
+    else if (text[index] === "]" && --depth === 0) return index;
+  }
+  throw new Error(`unterminated $[ in: ${text}`);
+}
 
 /** Words that only prefix the command they run. */
 const commandPrefixes = new Set(["time", "exec"]);
@@ -93,8 +140,10 @@ function closingBacktick(text: string, open: number): number {
 }
 
 /**
- * Replaces each substitution with a numbered placeholder and lexes its content; arithmetic
- * `$((…))` becomes an inert placeholder. Single-quoted text is copied as written.
+ * Replaces each substitution with a numbered placeholder and lexes its content. Arithmetic
+ * `$((…))`, `$[…]` and the `((…))` command keep their expression, encoded, so equal expressions
+ * compare equal and their variables can be read back (Verifier RC1). Single-quoted text is
+ * copied as written.
  */
 function extractSubstitutions(
   text: string,
@@ -118,8 +167,17 @@ function extractSubstitutions(
       single = true;
       outer += character;
     } else if (character === "$" && text.slice(index + 1, index + 3) === "((") {
-      index = closingParenthesis(text, index + 1);
-      outer += "__ARITHMETIC__";
+      const end = closingParenthesis(text, index + 1);
+      outer += `__ARITHMETIC_${encodeExpression(text.slice(index + 3, end - 1))}__`;
+      index = end;
+    } else if (character === "$" && text[index + 1] === "[") {
+      const end = closingBracket(text, index + 1);
+      outer += `__ARITHMETIC_${encodeExpression(text.slice(index + 2, end))}__`;
+      index = end;
+    } else if (character === "(" && text[index + 1] === "(" && !insideDoubleQuotes(outer)) {
+      const end = closingParenthesis(text, index);
+      outer += ` __ARITHMETIC_COMMAND_${encodeExpression(text.slice(index + 2, end - 1))}__ `;
+      index = end;
     } else if ((character === "$" && text[index + 1] === "(") || character === "`") {
       const backtick = character === "`";
       const end = backtick ? closingBacktick(text, index) : closingParenthesis(text, index + 1);
@@ -246,8 +304,10 @@ class ShellLineLexer {
         kind: "loop-header",
         line,
         variable: /^[A-Za-z_]\w*$/.test(variable) ? variable : "*",
+        negated: this.negated,
       });
-    } else if (this.header === "case") this.events.push({ kind: "case-header", line });
+    } else if (this.header === "case")
+      this.events.push({ kind: "case-header", line, negated: this.negated });
     else if (this.words.length > 0)
       this.events.push({
         kind: "command",
@@ -293,8 +353,9 @@ class ShellLineLexer {
       this.words = [];
       return index + 1;
     }
+    const negated = this.negated && this.words.length === 0;
     this.close("(");
-    this.events.push({ kind: "subshell-open", line: this.line });
+    this.events.push({ kind: "subshell-open", line: this.line, negated });
     return index;
   }
 
@@ -303,7 +364,13 @@ class ShellLineLexer {
     this.emitSubstitutions(token);
     if (this.words.length === 0 && this.header === undefined) {
       if ((reservedWords as readonly string[]).includes(token)) {
-        this.events.push({ kind: "reserved", line: this.line, word: token as ReservedWord });
+        this.events.push({
+          kind: "reserved",
+          line: this.line,
+          word: token as ReservedWord,
+          negated: this.negated,
+        });
+        this.negated = false;
         return index;
       }
       if (token === "!") {

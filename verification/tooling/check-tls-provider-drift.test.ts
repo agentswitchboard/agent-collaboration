@@ -276,6 +276,140 @@ test("a gate stops approving once a variable its argv expands can change (O2)", 
   );
 });
 
+test("a gate stops approving once a subscript, slice or arithmetic input can change (RC1)", () => {
+  const indexedBuild = 'cargo build --locked -p "${names[index]}"';
+  const indexedGate = `${gate} native-tls -- ${indexedBuild}`;
+  const names = "names=(codex-router-cli codex-router-proxy)";
+  // The Verifier's RC1 probe: index 0 selects the CLI for the gate, index 1 the proxy for the build.
+  assert.match(
+    workflowViolations("ci.yml", step(names, "index=0", indexedGate, "index=1", indexedBuild)).join(
+      "\n",
+    ),
+    /\$index changes at line 9, between the gate and the build/,
+  );
+  assert.deepEqual(
+    workflowViolations("ci.yml", step(names, "index=0", indexedGate, indexedBuild)),
+    [],
+    "a stable index",
+  );
+  const shaped = (expansion: string, ...between: string[]) => {
+    const build = `cargo build --locked -p "${expansion}"`;
+    return step(
+      names,
+      "index=0",
+      "idx=0",
+      "ref=names",
+      `${gate} native-tls -- ${build}`,
+      ...between,
+      build,
+    );
+  };
+  const rejected: [string, string, RegExp][] = [
+    [
+      "arithmetic subscript",
+      shaped("${names[index + 1]}", "index=1"),
+      /\$index changes at line 11/,
+    ],
+    ["$idx subscript", shaped("${names[$idx]}", "idx=1"), /\$idx changes at line 11/],
+    ["${idx} subscript", shaped("${names[${idx}]}", "idx=1"), /\$idx changes at line 11/],
+    ["nested subscript", shaped("${names[other[idx]]}", "idx=1"), /\$idx changes at line 11/],
+    ["slice offset", shaped("${names[@]:index:1}", "index=1"), /\$index changes at line 11/],
+    ["arithmetic expansion", shaped("pkg-$((index))", "index=1"), /\$index changes at line 11/],
+    ["legacy arithmetic", shaped("pkg-$[index]", "index=1"), /\$index changes at line 11/],
+    [
+      "let changes the index",
+      shaped("${names[index]}", "let index=1"),
+      /every variable changes at line 11/,
+    ],
+    [
+      "(( )) changes the index",
+      shaped("${names[index]}", "((index++))"),
+      /every variable changes at line 11/,
+    ],
+    ["indirect expansion", shaped("${!ref}"), /inputs cannot be bounded/],
+    [
+      "indirect expansion, target changed",
+      shaped("${!ref}", "names=(x)"),
+      /inputs cannot be bounded/,
+    ],
+    ["assigning expansion", shaped("${pkg:=codex-router-cli}"), /inputs cannot be bounded/],
+    ["arithmetic that assigns", shaped("pkg-$((index++))"), /inputs cannot be bounded/],
+  ];
+  for (const [name, workflow, expected] of rejected)
+    assert.match(workflowViolations("ci.yml", workflow).join("\n"), expected, name);
+  const stable: [string, string][] = [
+    ["stable arithmetic subscript", "${names[index + 1]}"],
+    ["stable arithmetic expansion", "pkg-$((index))"],
+    ["whole array", "${names[@]}"],
+  ];
+  for (const [name, expansion] of stable)
+    assert.deepEqual(workflowViolations("ci.yml", shaped(expansion)), [], name);
+});
+
+test("a gate approves nothing where errexit is off around it (RC2)", () => {
+  const body = ["go() {", cliGate, cliBuild, "}"];
+  // The Verifier's RC2 probe: `if go` turns errexit off for the whole function body.
+  assert.match(
+    workflowViolations("ci.yml", step("set -e", ...body, "if go; then", ":", "fi")).join("\n"),
+    /it runs in function go, which is called as a condition/,
+  );
+  assert.deepEqual(
+    workflowViolations("ci.yml", step("set -e", ...body, "go")),
+    [],
+    "called unconditionally",
+  );
+  const rejected: [string, string, RegExp][] = [
+    ["go || true", step(...body, "go || true"), /function go/],
+    ["go && true", step(...body, "go && true"), /function go/],
+    ["! go", step(...body, "! go"), /function go/],
+    ["while go", step(...body, "while go; do break; done"), /function go/],
+    [
+      "transitive through outer",
+      step("inner() {", cliGate, cliBuild, "}", "outer() {", "inner", "}", "if outer; then :; fi"),
+      /function inner/,
+    ],
+    ["dynamic call in a condition", step(...body, 'if "$fn"; then :; fi'), /function go/],
+    ["eval in a condition", step(...body, "if eval go; then :; fi"), /function go/],
+    [
+      "brace group || true",
+      step(`{ ${cliGate}; ${cliBuild}; } || true`),
+      /brace block that is negated or followed by \|\| or &&/,
+    ],
+    [
+      "subshell && true",
+      step(`( ${cliGate}; ${cliBuild} ) && true`),
+      /subshell block that is negated or followed by \|\| or &&/,
+    ],
+    ["negated brace group", step(`! { ${cliGate}; ${cliBuild}; }`), /brace block that is negated/],
+    ["negated subshell", step(`! ( ${cliGate}; ${cliBuild} )`), /subshell block that is negated/],
+    [
+      "if compound || true",
+      step("if true; then", cliGate, cliBuild, "else", ":", "fi || true"),
+      /if block that is negated or followed by \|\| or &&/,
+    ],
+    [
+      "loop || true",
+      step("for x in a; do", cliGate, cliBuild, "done || true"),
+      /loop block that is negated or followed by \|\| or &&/,
+    ],
+    ["function called from a suppressed group", step(...body, "{ go; } || true"), /function go/],
+  ];
+  for (const [name, workflow, expected] of rejected)
+    assert.match(workflowViolations("ci.yml", workflow).join("\n"), expected, name);
+  const accepted: [string, string][] = [
+    ["brace group with a redirection", step(cliGate, "{", cliBuild, "} >> log")],
+    ["brace group run plainly", step(`{ ${cliGate}; ${cliBuild}; }`)],
+    ["same subshell", step("(", cliGate, cliBuild, ")")],
+    [
+      "a condition that calls an unrelated function",
+      step(...body, "check() { true; }", "if check; then :; fi", "go"),
+    ],
+    ["true && go runs go last", step(...body, "true && go")],
+  ];
+  for (const [name, workflow] of accepted)
+    assert.deepEqual(workflowViolations("ci.yml", workflow), [], name);
+});
+
 test("an absolute, Windows or cargo-subcommand executable is still a call site (O4)", () => {
   const spawned = (executable: string, args: string) =>
     `import { spawnSync } from "node:child_process";\nspawnSync("${executable}", ${args});`;

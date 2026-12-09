@@ -1,6 +1,6 @@
 /**
  * Workflow half of the TLS provider drift scanner (pq-cryptography/DEL-03 R12, F7, F8,
- * Verifier O1, O2).
+ * Verifier O1, O2, RC1, RC2).
  *
  * Reads every step's `run:` script, finds every `cargo …` / `worker-build …` simple command
  * (including inside `$(…)` substitutions, loops and conditionals) and classifies it
@@ -14,16 +14,23 @@
  *   function body);
  * - nothing can skip it (`… && gate`, `… || gate`), and its failure is not ignored (`|| …`, `&`,
  *   a pipeline, `!`, or `set +e` in the step); a gate followed by `&&` guards only its own list;
- * - no variable its argv expands can change between it and the build, including around a loop
- *   the build is inside and the gate is not, or inside any function of the step.
+ * - `errexit` is on where it runs: not inside a compound command that is negated or followed by
+ *   `||` / `&&`, nor inside a function called (directly or through another function) as a
+ *   condition, negated, or before `||` / `&&`;
+ * - no variable its argv reads can change between it and the build, including around a loop
+ *   the build is inside and the gate is not, or inside any function of the step. Reads include
+ *   array subscripts, slices, nested and arithmetic expansions; an indirect or assigning
+ *   expansion cannot be bounded and approves nothing.
  * A step whose control flow cannot be followed approves nothing.
  */
 import {
   anyVariable,
+  errexitSuppressedFunctions,
   followControlFlow,
   mutatedVariables,
   referencedVariables,
   referencesVolatile,
+  unboundedReference,
   type Block,
   type ScopedCommand,
 } from "./shell-control-flow.ts";
@@ -97,11 +104,30 @@ function gateCall(command: ScopedCommand, stepIgnoresErrors: boolean): GateCall 
   };
 }
 
-/** What the step can tell about any gate: its blocks, and what every function changes. */
+/**
+ * What the step can tell about any gate: its blocks, what every function changes, and where
+ * `errexit` is off.
+ */
 interface StepFlow {
   readonly commands: readonly ScopedCommand[];
   readonly blocks: ReadonlyMap<number, Block>;
   readonly changedInFunctions: ReadonlySet<string>;
+  /** Compound blocks opened after `!` or followed by `||` / `&&`. */
+  readonly suppressedBlocks: ReadonlySet<number>;
+  /** Functions called somewhere `errexit` is off, directly or through another function. */
+  readonly suppressedFunctions: ReadonlySet<string>;
+}
+
+/** Why a refused gate at `command` would not stop the step (Verifier RC2), if it would not. */
+function whyErrexitIsOff(command: ScopedCommand, flow: StepFlow): string | undefined {
+  for (const id of command.path) {
+    const block = flow.blocks.get(id);
+    if (flow.suppressedBlocks.has(id))
+      return `it runs in a ${block?.kind ?? "compound"} block that is negated or followed by || or &&, so errexit is off inside it`;
+    if (block?.kind === "function" && flow.suppressedFunctions.has(block.name ?? ""))
+      return `it runs in function ${block.name}, which is called as a condition, negated, or before || or &&, so errexit is off inside it`;
+  }
+  return undefined;
 }
 
 /**
@@ -126,6 +152,8 @@ function whyGateMayNotHold(
   }
   if (!command.path.every((id, at) => build.path[at] === id))
     return "it is in a branch, loop or block the build is outside";
+  const errexitOff = whyErrexitIsOff(command, flow);
+  if (errexitOff !== undefined) return errexitOff;
   if (command.inSubstitution) return "it runs inside a command substitution";
   if (command.previous === "&&" || command.previous === "||")
     return `it follows ${command.previous}, so it can be skipped`;
@@ -135,6 +163,8 @@ function whyGateMayNotHold(
     return "the build is inside a function body";
   const names = referencedVariables(gate.words);
   if (referencesVolatile(names)) return "its argv expands a variable bash changes by itself";
+  if (names.has(unboundedReference))
+    return "its argv has an expansion whose inputs cannot be bounded (indirect, assigning or unclosed)";
   /** `$name` for the first argv variable `changed` covers, or `every variable` for eval-like. */
   const changedOf = (changed: ReadonlySet<string>): string | undefined => {
     if (names.size === 0) return undefined;
@@ -168,7 +198,13 @@ function stepFlow(block: RunBlock): StepFlow | { line: number; reason: string } 
   for (const command of flow.commands)
     if (command.path.some((id) => flow.blocks.get(id)?.kind === "function"))
       for (const name of mutatedVariables(command)) changedInFunctions.add(name);
-  return { commands: flow.commands, blocks: flow.blocks, changedInFunctions };
+  return {
+    commands: flow.commands,
+    blocks: flow.blocks,
+    changedInFunctions,
+    suppressedBlocks: flow.suppressed,
+    suppressedFunctions: errexitSuppressedFunctions(flow),
+  };
 }
 
 /** Every drift violation in one workflow file. */
