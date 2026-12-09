@@ -54,6 +54,8 @@ pub(super) const SESSION_REGISTRATION: (&str, &[&str]) = (
         "switchboard-approval-custody",
         "switchboard-credentials-store",
         "switchboard-message-system",
+        // Production adapters for ReadSessionDirectory and ApprovalWaitDisclosure (mac-cutover/DEL-15).
+        "switchboard-session-read-service",
         "switchboard-session-store",
         "workspace-ids",
     ],
