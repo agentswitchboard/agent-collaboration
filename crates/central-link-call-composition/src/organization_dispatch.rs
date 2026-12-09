@@ -341,6 +341,7 @@ where
                 | CentralCall::ReadPersonApproval(_)
                 | CentralCall::DecidePersonApproval(_)
                 | CentralCall::ListPersonSessions(_)
+                | CentralCall::IssueMachineCapabilityTicket(_)
                 | CentralCall::AuthorizeSessionReattachment(_) => Ok(TypedCallResult::Refused {
                     reason: LinkCallRefusal::WrongTarget,
                 }

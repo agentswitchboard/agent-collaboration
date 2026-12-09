@@ -28,8 +28,9 @@ use crate::{
 use central_link_protocol::{
     LinkCallRefusal, LinkFrame, TypedCallResult,
     person_link_rpc::{
-        CreateOrganizationWorkspaceRpc, ListOrganizationMachinesRpc, ListOrganizationWorkspacesRpc,
-        ListPersonSessionsRpc, LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
+        CreateOrganizationWorkspaceRpc, IssueMachineCapabilityTicketRpc,
+        ListOrganizationMachinesRpc, ListOrganizationWorkspacesRpc, ListPersonSessionsRpc,
+        LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
         RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc,
     },
     session_lifecycle_rpc::AuthorizeSessionReattachmentRpc,
@@ -57,6 +58,12 @@ pub enum PersonLinkReply {
     Frames(Vec<LinkFrame>),
     Reconnect,
     ProtocolViolation,
+    /// The daemon asked for a ticket authority sync session: the host registers the session's
+    /// wake, then opens it (`sessions/DEL-23`).
+    OpenTicketAuthority {
+        sync_id: workspace_ids::TicketAuthoritySyncId,
+        scope: crate::ticket_authority_feed::TicketAuthorityScope,
+    },
 }
 
 /// What central can say about one person's link from its stored floors.
@@ -234,6 +241,24 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .handle_person_create_session(connection, correlation, request)
                 .await;
         }
+        if let PersonFrame::IssueMachineCapabilityTicket {
+            correlation,
+            request,
+        } = request
+        {
+            return self
+                .handle_ticket_issuance(connection, correlation, request)
+                .await;
+        }
+        if let PersonFrame::SubscribeTicketAuthority(subscribe) = request {
+            return Ok(PersonLinkReply::OpenTicketAuthority {
+                sync_id: subscribe.sync_id,
+                scope: crate::ticket_authority_feed::TicketAuthorityScope::PersonOnMachine {
+                    person: connection.person().clone(),
+                    machine: subscribe.target_machine_id,
+                },
+            });
+        }
         // A Board post takes its workspace's turn before the central turn, so
         // every Board call chooses its own turns.
         if let PersonFrame::Board { correlation, call } = request {
@@ -258,6 +283,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             PersonFrame::ProtocolViolation
             | PersonFrame::OwnerDecision { .. }
             | PersonFrame::CreateSession { .. }
+            | PersonFrame::IssueMachineCapabilityTicket { .. }
+            | PersonFrame::SubscribeTicketAuthority(_)
             | PersonFrame::Board { .. } => PersonLinkReply::ProtocolViolation,
             PersonFrame::CreateWorkspace {
                 correlation,
@@ -455,5 +482,34 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 }
             }
         })
+    }
+
+    /// Decides the ticket's grants under the turn, then signs it after releasing the turn.
+    async fn handle_ticket_issuance(
+        &self,
+        connection: &PersonSocketAttachment,
+        correlation: central_link_protocol::CorrelationId,
+        request: fleet_rpc::Envelope<
+            fleet_identity_protocol::OrganizationId,
+            central_link_protocol::person_link_rpc::IssueMachineCapabilityTicket,
+        >,
+    ) -> Result<PersonLinkReply, StoreFailure> {
+        let decided = {
+            let _turn = self.execution.take_central_turn().await;
+            if self.current_person_link_floors(connection).await?.is_none() {
+                return Ok(PersonLinkReply::Reconnect);
+            }
+            self.decide_ticket_on_person_link(connection, &request.body)
+                .await
+        };
+        let answer = match decided {
+            Ok(decided) => Ok(decided.issue().await),
+            Err(failure) => Err(failure),
+        };
+        Ok(organization_read_reply::<IssueMachineCapabilityTicketRpc>(
+            correlation,
+            request.target,
+            answer,
+        ))
     }
 }

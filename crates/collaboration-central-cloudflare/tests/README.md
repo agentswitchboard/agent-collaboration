@@ -186,6 +186,23 @@ record is pruned on the injected clock.
 `workerd_web_and_cli_routes_answer_organization_and_approval_calls` proves both routes
 answer the five organization calls and the three approval calls, frame after frame.
 
+`workspace_requests::organization_signin::ticket_authority_edges` runs the same shared
+workspace-capability ticket scenario as the native host (`sessions/DEL-23`): issuance,
+feed sync for two Routers and two daemons, each fence cutting only its scope, machine and
+person isolation, a reconnect snapshot, and a key revocation that woke no feed delivered in
+commit order on the next wake. The test bundle's `/test-support/ticket-custody` routes stage
+the key one stage interval back on both the object's and the ledger's clocks, then activate
+and later revoke it, inside the organization's Durable Object. The same file runs the shared
+causal cases (F3): a role change committed while a session is held at the
+`afterTicketFeedSnapshot` central point, with the post-commit wakes held through
+`/test/hold-ticket-feed-wakes`, is in the catch-up before `Ready` and is not sent twice once
+`/test/release-ticket-feed-wakes` lets the wake through; a live stage → grace → retirement
+rotation and an emergency revocation, each woken through `/test/wake-ticket-feeds`, reach
+open feeds; and, on the C2 witness bridge with the KEK document bound as the Worker's
+`TICKET_KEY_WRAP_KEKS` secret, the object evicted under open feeds closes them with 1011 at
+its cold start, before the change that started it commits, and fresh links resync to a
+snapshot holding that change.
+
 The front door verifies bearers on the time the fixture holds each object at: the
 last `clock` control it forwarded for the organization, else the launcher clock read
 without registering the organization (`https://signin-clock.test/now`), else the

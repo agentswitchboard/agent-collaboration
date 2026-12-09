@@ -500,6 +500,10 @@ where
         let done = self
             .open_socket(&mut socket, attempt, binding, timing, control, lane_owner)
             .await;
+        // Every way a connection ends fences ticket admission first (`sessions/DEL-23`).
+        if let Some(sink) = &lane_owner.ticket_authority {
+            sink.link_lost();
+        }
         self.registration.connection_lost(attempt);
         self.publish_status();
         lane_owner.reject_queued();

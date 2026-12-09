@@ -37,7 +37,9 @@ fn clock_uuid(millis: i64) -> uuid::Uuid {
 
 mod person_link_client;
 mod person_socket;
-pub use person_link_client::PersonLinkClient;
+pub use person_link_client::{
+    PersonLinkClient, PersonTicketAuthoritySubscription, TicketAuthoritySubscriptionEnd,
+};
 
 #[cfg(feature = "test-support")]
 pub mod test_support;

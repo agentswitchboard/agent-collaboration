@@ -37,11 +37,15 @@ mod membership_calls;
 mod owner_decision_calls;
 mod session_create_calls;
 mod session_list_calls;
+mod ticket_authority_subscription;
 
 pub use bot_calls::WorkspaceBotOutcome;
 pub use collaboration_calls::WorkspaceCollaborationOutcome;
 pub use membership_calls::{WorkspaceMembershipOutcome, write_operation_id};
 pub use owner_decision_calls::OwnerDecisionOutcome;
+pub use ticket_authority_subscription::{
+    PersonTicketAuthoritySubscription, TicketAuthoritySubscriptionEnd,
+};
 
 const CALL_BUDGET: Duration = Duration::from_secs(30);
 

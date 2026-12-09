@@ -18,10 +18,10 @@ use switchboard_machine_enrollment_store::test_support::{
     open_fixture_store, write_fixture_enrollment,
 };
 use switchboard_message_system::{
-    MessageRoots, MessageSystem, MessageSystemEvents,
+    MessageRoots, MessageSystem,
     test_support::{
         FixtureDiscovery, FixtureRefresh, KnownRecipient, LinkFixture, RecordCustody,
-        StatusPublicationHold, start_with_link_fixture,
+        StatusPublicationHold, events_without_reads, start_with_link_fixture,
     },
 };
 use tokio::sync::{mpsc, watch};
@@ -159,7 +159,7 @@ pub(super) async fn start_mac(
         store.clone(),
         clock.clone(),
         Arc::new(KnownRecipient("typed-work".parse().unwrap())),
-        MessageSystemEvents::new(Arc::new(RecordCustody(events)))
+        events_without_reads(Arc::new(RecordCustody(events)))
             .with_status_publication_hold(operator_status_hold.clone()),
         LinkFixture {
             discovery: FixtureDiscovery(discovery),

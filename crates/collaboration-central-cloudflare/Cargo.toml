@@ -74,7 +74,7 @@ runtime-primitives.workspace = true
 base64 = "0.22.1"
 central-link-client = { path = "../central-link-client", version = "0.1.152" }
 reqwest-websocket = "=0.5.1"
-collaboration-central-conformance = { path = "../collaboration-central-conformance", version = "0.1.150", features = ["signin-test-support", "session-link-test-support"] }
+collaboration-central-conformance = { path = "../collaboration-central-conformance", version = "0.1.150", features = ["signin-test-support", "session-link-test-support", "ticket-authority-test-support"] }
 collaboration-central-tokio = { workspace = true, features = ["test-support"] }
 workspace-capability-ticket.workspace = true
 router-clock = {path="../router-clock",version="0.1.150",features=["test-support"]}

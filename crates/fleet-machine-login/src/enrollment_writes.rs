@@ -108,6 +108,16 @@ pub fn statements(
                     return Err(corrupt("signin_change_records.created_at"));
                 }
                 statements.push(apply_allowance(record, *effect, &at)?);
+                // The allowance row as written goes onto Central's revocation feed in this
+                // batch; the feed row shares the UUIDv7 of the change record it logs.
+                let log_id = record.id.to_string();
+                statements.push(
+                    fleet_signin::revocation_log::RevocationLogAppend {
+                        log_id: &log_id,
+                        at: &at,
+                    }
+                    .allowance(record.machine_id.as_str(), record.workspace_id.as_str()),
+                );
                 statements.push(
                     fleet_signin::organization_change::insert_machine_allowance_change(record)?,
                 );

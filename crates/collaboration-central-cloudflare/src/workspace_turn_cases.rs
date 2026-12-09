@@ -51,6 +51,7 @@ pub(super) async fn control(
                     | Point::BeforeRenewalApplyingSample
                     | Point::BeforeSignInSample
                     | Point::AfterSignInSample
+                    | Point::AfterTicketFeedSnapshot
                     | Point::BeforeWorkspaceRequestApplying
                     | Point::BeforeCentralMailApplying
                     | Point::AfterWorkspaceExecute
@@ -151,6 +152,20 @@ pub(super) async fn control(
             if let Some(held) = object.controls.central_holds.borrow_mut().remove(&point) {
                 held.release();
             }
+            Response::from_json(&true)
+        }
+        // A delayed post-commit notification for the ticket authority feed (`sessions/DEL-23`).
+        "/test/hold-ticket-feed-wakes" => {
+            runtime.hold_revocation_feed_wakes();
+            Response::from_json(&true)
+        }
+        "/test/release-ticket-feed-wakes" => {
+            runtime.release_revocation_feed_wakes();
+            Response::from_json(&true)
+        }
+        // The wake a signing-key lifecycle step sends after its commit.
+        "/test/wake-ticket-feeds" => {
+            runtime.notify_revocation_feed();
             Response::from_json(&true)
         }
         _ => Response::error("unknown workspace control", 404),

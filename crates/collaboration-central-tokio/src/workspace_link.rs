@@ -27,6 +27,8 @@ mod link_io;
 mod link_ops;
 #[path = "workspace_person_socket.rs"]
 mod person_socket;
+#[path = "workspace_ticket_feeds.rs"]
+mod ticket_feeds;
 #[path = "workspace_typed_link.rs"]
 mod typed_link;
 use link_io::{
@@ -165,6 +167,7 @@ async fn serve_link(
     let mut retirement_observed = false;
     let (deferred_typed_tx, mut deferred_typed_rx) = mpsc::unbounded_channel();
     let mut deferred_typed_tasks: JoinSet<()> = JoinSet::new();
+    let mut ticket_feeds = ticket_feeds::SocketTicketFeeds::new();
     loop {
         while deferred_typed_tasks.try_join_next().is_some() {}
         if (offers.has_deferred() || retirement_observed)
@@ -192,6 +195,14 @@ async fn serve_link(
             }
             () = registration.claim_retired.notified() => {
                 retirement_observed = true;
+                continue;
+            }
+            () = ticket_feeds.changed() => {
+                let Some(frames) = ticket_feeds.advance(&runtime).await else {
+                    writes.close(&mut socket, close_code::ERROR, "central unavailable").await;
+                    return;
+                };
+                if !ticket_feeds::send_all(&mut socket, &writes, frames).await { return; }
                 continue;
             }
             Some(deferred) = deferred_typed_rx.recv() => {
@@ -302,6 +313,19 @@ async fn serve_link(
             }
         };
         match frame {
+            LinkFrame::Data(DataFrame::SubscribeTicketAuthority(subscribe)) => {
+                let frames = ticket_feeds
+                    .subscribe_machine(
+                        &state.host.ticket_feed_wakes,
+                        &runtime,
+                        &connection,
+                        subscribe,
+                    )
+                    .await;
+                if !ticket_feeds::send_all(&mut socket, &writes, frames).await {
+                    return;
+                }
+            }
             LinkFrame::Data(DataFrame::MacCapabilities(announcement)) => {
                 let recover_notices = announcement
                     .handled_calls

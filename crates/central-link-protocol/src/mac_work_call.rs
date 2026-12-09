@@ -241,6 +241,7 @@ impl MacReplyExpectation {
             | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::PersonSessionApproval(_)
             | CentralCall::ListPersonSessions(_)
+            | CentralCall::IssueMachineCapabilityTicket(_)
             | CentralCall::ListWorkspaceThreads(_)
             | CentralCall::ListThreadPosts(_)
             | CentralCall::PostToThread(_)

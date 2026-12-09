@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use router_clock::RuntimeClock;
+use router_clock::{ClockInstant, RuntimeClock};
 use switchboard_session_calls::{
     AuthorizedSessionEnding, FollowEnd, FollowFrame, FrameOrdinal, SessionPosition,
     StartAgainReason, UnavailableReason,
@@ -454,6 +454,14 @@ fn open_text(part: &OpenPartText, tool_output_cap: usize) -> FrameBody {
     }
 }
 
+/// Sleeps on the injected clock until `deadline`, or never when there is none.
+async fn sleep_until_if(clock: Arc<dyn RuntimeClock>, deadline: Option<ClockInstant>) {
+    match deadline {
+        Some(at) => clock.sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Moves one session's live stream into one follower's queue, coalescing text.
 struct LivePump {
     queue: Arc<FollowQueue>,
@@ -479,14 +487,10 @@ impl LivePump {
             return;
         }
         loop {
-            let send_at = self.batcher.next_send();
-            let clock = Arc::clone(&self.clock);
-            let send_due = async move {
-                match send_at {
-                    Some(at) => clock.sleep_until(at).await,
-                    None => std::future::pending().await,
-                }
-            };
+            let send_due = sleep_until_if(Arc::clone(&self.clock), self.batcher.next_send());
+            // Re-armed each turn from the clock's reading, so a corrected wall clock moves it.
+            let expires_at = self.gate.ticket_expiry_deadline(&self.fence);
+            let expired = sleep_until_if(Arc::clone(&self.clock), expires_at);
             let keep_going = tokio::select! {
                 biased;
                 () = stop.cancelled() => false,
@@ -496,6 +500,8 @@ impl LivePump {
                     Ok(()) => self.end(StreamEnding::Refused),
                     Err(_) => false,
                 },
+                // The ticket expired on the injected clock: an idle follow ends then too.
+                () = expired => self.gate.holds(&self.fence) || self.end(StreamEnding::Refused),
                 () = send_due => self.send_batch(),
                 change = changes.recv() => self.apply(change),
             };

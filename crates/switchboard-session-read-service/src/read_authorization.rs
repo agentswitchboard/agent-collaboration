@@ -8,7 +8,7 @@
 use switchboard_session_log::SearchReadScope;
 use switchboard_session_ports::{
     AuthorizedWorkspaceGrant, ReadReach, TicketAuthorityFloors, VerifiedReadPrincipal,
-    WorkspaceFence, WorkspaceSessionPermission,
+    WorkspaceFence, WorkspaceSessionPermission, WorkspaceTicketAuthority,
 };
 use workspace_ids::{PersonId, WorkspaceId};
 
@@ -23,7 +23,7 @@ pub(crate) fn authorize_session(
     let fence = match session_workspace {
         None => principal.is_local_owner().then(|| ReleaseFence {
             person_id: principal.person_id().clone(),
-            ticket_floors: None,
+            ticket: None,
             workspaces: Vec::new(),
         })?,
         Some(workspace_id) => {
@@ -32,7 +32,7 @@ pub(crate) fn authorize_session(
                 .find(|grant| grant.workspace_id == *workspace_id)?;
             ReleaseFence {
                 person_id: principal.person_id().clone(),
-                ticket_floors: Some(ticket.floors()),
+                ticket: Some(ticket.fence()),
                 workspaces: vec![grant.fence()],
             }
         }
@@ -41,7 +41,9 @@ pub(crate) fn authorize_session(
 }
 
 /// Everything a search result set is bound to. A continuation presented under any other
-/// scope, a narrower renewed ticket included, is refused.
+/// scope, a narrower renewed ticket included, is refused. The digest names the scope, not the
+/// ticket: a renewed ticket with the same floors and grants continues, and each page is still
+/// released under the presenting ticket's own key, expiry and feed session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SearchScopeDigest {
     person_id: PersonId,
@@ -82,12 +84,13 @@ pub(crate) fn authorize_search(
             SearchReadScope::LocalOnlyAndWorkspaces(workspace_ids)
         }
     };
-    let ticket_floors = (!workspaces.is_empty())
-        .then(|| ticket.map(switchboard_session_ports::WorkspaceTicketAuthority::floors))
+    let ticket_fence = (!workspaces.is_empty())
+        .then(|| ticket.map(WorkspaceTicketAuthority::fence))
         .flatten();
+    let ticket_floors = ticket_fence.as_ref().map(|ticket| ticket.floors);
     let fence = ReleaseFence {
         person_id: principal.person_id().clone(),
-        ticket_floors,
+        ticket: ticket_fence,
         workspaces: workspaces.clone(),
     };
     if !gate.holds(&fence) {

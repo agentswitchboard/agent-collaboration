@@ -6,11 +6,11 @@ use crate::{
 use central_link_protocol::{
     CentralCallReply, CorrelationId, DataFrame, DeliveryMessage, LinkFrame, LinkRequest, MacCall,
     ReceiptBatch, ReceiptResult, ReplyPayload, RequestPayload, TimeLeft, TokenRenewalResult,
-    TypedCallResult,
+    TypedCallResult, ticket_authority_feed::TicketAuthorityFeedFrame,
 };
 use router_clock::{ClockInstant, RuntimeClock};
 use std::{sync::Arc, time::Duration};
-use workspace_ids::{IdValidationError, MachineId, RouterRunId};
+use workspace_ids::MachineId;
 use workspace_model::{Caller, ResolvedSender, Timestamp};
 
 const PING_INTERVAL: Duration = Duration::from_secs(20);
@@ -159,6 +159,8 @@ pub enum ClientEvent {
         correlation_id: CorrelationId,
         result: Box<TypedCallResult<CentralCallReply>>,
     },
+    /// A frame of the ticket-authority sync session the Host opened on this connection.
+    TicketAuthority(Box<TicketAuthorityFeedFrame>),
 }
 
 struct PendingReceiptFrame {
@@ -531,6 +533,18 @@ impl LinkClient {
                 correlation_id,
                 result,
             }),
+            LinkFrame::Data(DataFrame::TicketAuthorityRefused(frame)) => Ok(
+                ClientEvent::TicketAuthority(Box::new(TicketAuthorityFeedFrame::Refused(frame))),
+            ),
+            LinkFrame::Data(DataFrame::RevocationSyncChunk(frame)) => Ok(
+                ClientEvent::TicketAuthority(Box::new(TicketAuthorityFeedFrame::SyncChunk(frame))),
+            ),
+            LinkFrame::Data(DataFrame::RevocationPush(frame)) => Ok(ClientEvent::TicketAuthority(
+                Box::new(TicketAuthorityFeedFrame::Push(frame)),
+            )),
+            LinkFrame::Data(DataFrame::RevocationSyncReady(frame)) => Ok(
+                ClientEvent::TicketAuthority(Box::new(TicketAuthorityFeedFrame::Ready(frame))),
+            ),
             LinkFrame::Ping
             | LinkFrame::Data(
                 DataFrame::Welcome { .. }
@@ -542,7 +556,8 @@ impl LinkClient {
                 | DataFrame::CallCentral { .. }
                 | DataFrame::MacCallReply { .. }
                 | DataFrame::MacCapabilities(_)
-                | DataFrame::RenewMachineToken { .. },
+                | DataFrame::RenewMachineToken { .. }
+                | DataFrame::SubscribeTicketAuthority(_),
             ) => Err(ClientError::UnexpectedFrame),
         }
     }
@@ -558,25 +573,6 @@ impl LinkClient {
         }
         Ok(self.next_correlation())
     }
-
-    fn next_correlation(&mut self) -> CorrelationId {
-        CorrelationId::mint(self.id_timestamp())
-    }
-
-    /// Mint the run identifier before the binding owner attempts its first connection.
-    pub fn mint_router_run(&self) -> Result<RouterRunId, IdValidationError> {
-        uuid::Uuid::new_v7(self.id_timestamp())
-            .to_string()
-            .try_into()
-    }
-
-    fn id_timestamp(&self) -> uuid::Timestamp {
-        let millis = u64::try_from(self.clock.utc_now().timestamp_millis()).unwrap_or(0);
-        let nanos = u32::try_from(millis % 1000)
-            .unwrap_or(0)
-            .saturating_mul(1_000_000);
-        uuid::Timestamp::from_unix(&self.id_context, millis / 1000, nanos)
-    }
 }
 
 #[path = "link_state_attempts.rs"]
@@ -584,6 +580,8 @@ mod attempts;
 #[cfg(feature = "driver-waits")]
 #[path = "link_state_driver_waits.rs"]
 mod driver_waits;
+#[path = "link_state_ids.rs"]
+mod ids;
 
 #[cfg(test)]
 #[path = "link_state_test.rs"]

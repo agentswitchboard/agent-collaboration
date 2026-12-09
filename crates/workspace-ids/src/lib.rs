@@ -183,7 +183,14 @@ workspace_identifiers!(
     NotificationWindowId,
     NotificationWindowItemId,
     WakeId,
-    AutomationId
+    AutomationId,
+    /// One ticket-authority sync session a subscriber opens; Central echoes it on every frame
+    /// of that session (`sessions/DEL-23`).
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    TicketAuthoritySyncId,
+    /// One Central workspace-capability ticket signing key (`kid`).
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    TicketSigningKeyId
 );
 
 /// The session operation ID parser returns this when supplied text is not a canonical RFC UUIDv7.

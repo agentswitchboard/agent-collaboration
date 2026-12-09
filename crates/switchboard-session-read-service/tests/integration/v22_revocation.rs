@@ -34,7 +34,7 @@ use crate::v22_pages_against_live_writer::{follow_from, saved_events_through};
 /// Scheduler turns a revoked follow may take to end; it never needs a new event.
 const PROMPT_TURNS: usize = 2_000;
 
-async fn live_follow(
+pub(crate) async fn live_follow(
     connection: &ReadConnection,
     reader: &VerifiedReadPrincipal,
     session: &TestSession,
@@ -53,7 +53,7 @@ async fn live_follow(
     .await
 }
 
-fn refused_end(frame: Option<&FollowFrame>) -> bool {
+pub(crate) fn refused_end(frame: Option<&FollowFrame>) -> bool {
     matches!(
         frame,
         Some(FollowFrame::End {
@@ -152,7 +152,7 @@ impl Advance {
 
 /// Takes a follow's next frame on its own task, so the frame can wait at the release barrier
 /// while the test moves on; the follow comes back with it.
-fn spawn_next_frame(
+pub(crate) fn spawn_next_frame(
     mut follow: ReadFollow,
 ) -> tokio::task::JoinHandle<(Option<FollowFrame>, ReadFollow)> {
     tokio::spawn(async move {

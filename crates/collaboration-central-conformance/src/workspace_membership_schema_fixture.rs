@@ -5,7 +5,8 @@
 
 use central_storage::SqlValue::{self, Text};
 
-/// Column names, in declaration order, of every table 0028 creates.
+/// Column names, in declaration order, of every table 0028 creates, as the current schema holds
+/// them.
 pub const MEMBERSHIP_TABLE_COLUMNS: &str = "
 SELECT tables.name, group_concat(columns.name ORDER BY columns.cid)
 FROM sqlite_schema tables, pragma_table_info(tables.name) columns
@@ -31,7 +32,8 @@ pub fn membership_table_columns() -> Vec<Vec<SqlValue>> {
         ),
         (
             "workspace_members",
-            "membership_id,workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id,removed_at,removed_by_person_id,created_at,updated_at",
+            // 0032 appends `workspace_auth_epoch`, the ticket fence (`sessions/DEL-23`).
+            "membership_id,workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id,removed_at,removed_by_person_id,created_at,updated_at,workspace_auth_epoch",
         ),
     ]
     .into_iter()

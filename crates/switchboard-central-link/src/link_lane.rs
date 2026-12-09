@@ -28,6 +28,7 @@ use crate::{
     admitted_lane_policy::{ExpectedReply, LaneAnswer, LaneResult},
     central_call_lane::CentralCallHandle,
     mac_call_lane::MacCallIntake,
+    ticket_authority_lane::TicketAuthoritySink,
 };
 
 const OPERATION_CAPACITY: usize = 16;
@@ -57,6 +58,7 @@ pub struct LinkLaneOwner {
     pub(super) events: mpsc::Sender<LinkLaneEvent>,
     pub(super) admitted: watch::Sender<Option<AdmittedConnection>>,
     pub(super) registered: watch::Sender<Option<RegisteredConnection>>,
+    pub(super) ticket_authority: Option<Arc<dyn TicketAuthoritySink>>,
 }
 
 /// Create the paired user handle and socket endpoint for one driver lifetime,
@@ -97,6 +99,7 @@ pub fn link_lane_channel_with_handled_calls(
             events,
             admitted,
             registered,
+            ticket_authority: None,
         },
     )
 }
@@ -142,6 +145,14 @@ pub(super) struct LaneRequest {
 }
 
 impl LinkLaneOwner {
+    /// Subscribes every registered connection to Central's ticket authority feed and hands the
+    /// sink its frames (`sessions/DEL-23`).
+    #[must_use]
+    pub fn with_ticket_authority(mut self, sink: Arc<dyn TicketAuthoritySink>) -> Self {
+        self.ticket_authority = Some(sink);
+        self
+    }
+
     pub(super) fn reject_queued(&mut self) {
         while let Ok(request) = self.commands.try_recv() {
             let _ = request.settled.send(LaneResult::Untouched(

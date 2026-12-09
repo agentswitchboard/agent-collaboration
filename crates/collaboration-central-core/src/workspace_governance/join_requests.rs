@@ -10,7 +10,7 @@ use crate::workspace_governance_store::join_request_store::{
     read_requests_for,
 };
 use crate::workspace_governance_store::membership_store::{
-    MemberRow, plan_member, plan_member_event, read_workspace_members,
+    MemberRow, plan_member_event, read_workspace_members,
 };
 use central_link_protocol::person_link_rpc::{
     JoinRequestDecision, MyJoinRequestCursor, PersonWorkspacePageLimit, WorkspaceJoinRequestCursor,
@@ -497,16 +497,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     return Ok((refused(Refusal::AlreadyMember {}), statements));
                 }
             };
-            let planned = plan_member(
+            let planned = self.plan_member_authority_write(
                 existing,
                 workspace_id,
                 &row.requester,
                 next,
                 caller.person(),
-                self.execution.mint()?,
                 now,
             )?;
-            statements.push(planned.statement);
+            statements.extend(planned.statements);
             statements.push(plan_member_event(
                 &self.execution.mint::<String>()?,
                 workspace_id,

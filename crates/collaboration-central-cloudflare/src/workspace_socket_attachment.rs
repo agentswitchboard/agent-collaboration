@@ -19,6 +19,10 @@ pub(super) struct SocketAttachment {
     pub(super) mac_calls: SocketMacCallState,
     #[serde(default)]
     pub(super) mail_offers: SocketDirectMailOffers,
+    /// A ticket authority session lives in memory beside this socket. Hibernation drops it, so
+    /// the first runtime after a cold start closes a marked socket and the Router resyncs.
+    #[serde(default)]
+    pub(super) ticket_feed_open: bool,
 }
 
 impl SocketAttachment {
@@ -28,7 +32,16 @@ impl SocketAttachment {
             registered_run: None,
             mac_calls: SocketMacCallState::default(),
             mail_offers: SocketDirectMailOffers::default(),
+            ticket_feed_open: false,
         }
+    }
+
+    /// Marks `socket` as carrying a ticket authority session.
+    pub(super) fn mark_ticket_feed(socket: &WebSocket) -> Result<()> {
+        let mut attachment = Self::read(socket)?
+            .ok_or_else(|| worker::Error::RustError("connection identity missing".to_owned()))?;
+        attachment.ticket_feed_open = true;
+        attachment.save(socket)
     }
 
     pub(super) fn read(socket: &WebSocket) -> Result<Option<Self>> {

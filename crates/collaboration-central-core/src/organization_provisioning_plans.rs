@@ -65,6 +65,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             self.execution.statement_host(),
             revision,
             now,
+            &self.execution.mint::<String>()?,
         )
         .await?;
         let pushed_person = match revision {
@@ -91,6 +92,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         if let Some(event) = event {
             (self.person_revision_committed)(event);
         }
+        self.wake_revocation_feed();
         Ok(applied)
     }
 }

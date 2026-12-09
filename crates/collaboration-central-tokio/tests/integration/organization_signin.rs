@@ -1,6 +1,7 @@
 //! Modern private sign-in routes over the real native Unix listener and SQLite.
 mod alarm_recovery;
 mod causal_races;
+mod daemon_ticket_reads;
 mod floors;
 mod issuer_order;
 mod linearization;
@@ -13,9 +14,11 @@ mod post_turn;
 mod provisioning;
 mod replay_repair;
 mod rollback;
+mod router_ticket_reads;
 mod setup;
 mod stamp_trace;
 mod support;
+mod ticket_authority_edges;
 mod trust_trace;
 
 mod carry_edges;

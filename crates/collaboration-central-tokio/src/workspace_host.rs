@@ -7,8 +7,10 @@ use crate::{
         direct_mail::{NativeDirectMessageStore, NativeS4aWakeTransactions},
     },
     sign_in_trust::NativeSignInTrust,
+    workspace_ticket_custody::{NativeTicketCustody, TicketFeedWakes, TicketKeyDocument},
 };
 use collaboration_central_core::WorkspaceCaller;
+use collaboration_central_core::ticket_key_envelope::KekDocument;
 use fleet_contracts::{
     WorkspaceRequest as WorkspaceRpcRequest, WorkspaceResponse, WorkspaceServiceProtocol,
     WorkspaceStatusFailure,
@@ -19,6 +21,9 @@ use fleet_workspace_service::WorkspaceService;
 mod workspace_alarm_owner;
 #[path = "workspace_approval_delivery.rs"]
 pub(crate) mod workspace_approval_delivery;
+#[cfg(feature = "test-support")]
+#[path = "workspace_host_fixtures.rs"]
+mod workspace_host_fixtures;
 #[path = "workspace_remote_create.rs"]
 mod workspace_remote_create;
 #[path = "workspace_signin_port.rs"]
@@ -163,6 +168,8 @@ pub struct TokioWorkspaceHost {
     pub(crate) push_registry: MachinePushRegistry,
     pub(crate) person_sockets: collaboration_central_core::PersonConnectionRegistry,
     approval_deadline_tasks: workspace_approval_delivery::ApprovalDeadlineTasks,
+    ticket_keys: TicketKeyDocument,
+    pub(crate) ticket_feed_wakes: TicketFeedWakes,
     #[cfg(feature = "test-support")]
     fixture_link_calls: bool,
 }
@@ -216,6 +223,8 @@ impl TokioWorkspaceHost {
             push_registry: MachinePushRegistry::default(),
             person_sockets: Default::default(),
             approval_deadline_tasks: Default::default(),
+            ticket_keys: TicketKeyDocument::default(),
+            ticket_feed_wakes: TicketFeedWakes::default(),
             #[cfg(feature = "test-support")]
             fixture_link_calls: false,
         };
@@ -244,37 +253,6 @@ impl TokioWorkspaceHost {
         }
         Ok(host)
     }
-    /// The open owning store of one Workspace, so a crash-cut case can hold its batch.
-    #[cfg(feature = "test-support")]
-    pub async fn fixture_workspace_storage(
-        &self,
-        workspace: &WorkspaceId,
-    ) -> Result<Arc<ObjectStorage>, StoreFailure> {
-        self.stores.store(workspace).await
-    }
-
-    #[cfg(feature = "test-support")]
-    pub(crate) fn with_fixture_link_calls(mut self) -> Self {
-        self.fixture_link_calls = true;
-        self
-    }
-
-    /// Invoke `SessionService::list_sessions` (`SessionList`) on an organization's owning SQLite
-    /// transaction to prove Workspace bot internal sessions never appear in machine session lists.
-    #[cfg(feature = "test-support")]
-    pub async fn list_registered_sessions_for_test(
-        &self,
-        organization: &OrganizationId,
-    ) -> Result<Vec<workspace_ids::CentralSessionId>, StoreFailure> {
-        let runtime = self.central(organization).await?;
-        let now_ms = runtime_primitives::Clock::now(self.clock.as_ref()).unix_millis();
-        runtime
-            .runtime()
-            .statement_host()
-            .list_registered_sessions_for_test(organization, now_ms)
-            .await
-    }
-
     pub async fn central(
         &self,
         organization: &OrganizationId,
@@ -336,6 +314,17 @@ impl TokioWorkspaceHost {
                 clock: self.clock.clone(),
             },
         ));
+        let custody = NativeTicketCustody::new(
+            storage.clone(),
+            self.ticket_keys.clone(),
+            organization.clone(),
+            clock.clone(),
+            ids.clone(),
+        );
+        let (wakes, waking) = (self.ticket_feed_wakes.clone(), organization.clone());
+        let central = central
+            .with_ticket_custody(Arc::new(custody))
+            .with_revocation_feed_observer(Arc::new(move || wakes.wake(&waking)));
         let ending_transport = Arc::new(workspace_approval_delivery::NativeApprovalDelivery::new(
             self.push_registry.clone(),
             self.clock.clone(),
@@ -421,6 +410,11 @@ impl TokioWorkspaceHost {
         self.clock.as_ref()
     }
 
+    /// Installs the operator's KEK document; until then no ticket is issued and no feed opens.
+    pub fn install_ticket_key_document(&self, document: KekDocument) {
+        self.ticket_keys.install(document);
+    }
+
     /// Verify a public upgrade without opening the organization runtime or its store.
     pub(crate) async fn verify_public_link_bearer(
         &self,
@@ -480,18 +474,6 @@ impl TokioWorkspaceHost {
             .await
     }
 
-    #[cfg(feature = "test-support")]
-    pub async fn fixture_call_machine<R: MacLinkRpc>(
-        &self,
-        organization: &OrganizationId,
-        machine: &MachineId,
-        request: Envelope<R::Target, R::Request>,
-    ) -> MacCallResult<R> {
-        let target = request.target.clone();
-        self.call_raw_machine::<R>(organization, machine, &target, R::request(request))
-            .await
-    }
-
     async fn call_raw_machine<R: MacLinkRpc>(
         &self,
         organization: &OrganizationId,
@@ -532,53 +514,8 @@ impl TokioWorkspaceHost {
             .request_central(caller, request)
             .await
     }
-    /// Reads an already opened fixture organization without creating a store.
-    #[cfg(feature = "test-support")]
-    pub async fn observe_signin_organization(
-        &self,
-        organization: &OrganizationId,
-    ) -> Result<collaboration_central_core::signin_test_observation::SignInObservation, StoreFailure>
-    {
-        use collaboration_central_core::signin_test_observation::{
-            SignInObservation, observe_signin_organization,
-        };
-        let runtime = self.orgs.lock().await.get(organization).cloned();
-        match runtime {
-            Some(runtime) => {
-                observe_signin_organization(runtime.runtime().statement_host(), organization).await
-            }
-            None => Ok(SignInObservation::nothing_stored()),
-        }
-    }
-
-    #[cfg(feature = "test-support")]
-    /// Lists already opened fixture organizations without opening another store.
-    #[cfg(feature = "test-support")]
-    pub fn approval_delivery_is_tracked(&self) -> bool {
-        self.approval_deadline_tasks.tracked()
-    }
-
     pub async fn signin_live_organizations(&self) -> Vec<OrganizationId> {
         self.orgs.lock().await.keys().cloned().collect()
-    }
-
-    #[cfg(feature = "test-support")]
-    pub async fn fixture_decide_approval(
-        &self,
-        organization: &OrganizationId,
-        decision: collaboration_central_core::FixtureApprovalDecision,
-    ) -> Result<(), StoreFailure> {
-        let runtime = self
-            .orgs
-            .lock()
-            .await
-            .get(organization)
-            .cloned()
-            .ok_or(StoreFailure::Unavailable)?;
-        if let Some(completion) = runtime.fixture_decide_approval(decision).await? {
-            self.approval_deadline_tasks.schedule(completion);
-        }
-        Ok(())
     }
 
     pub async fn close(&self) {

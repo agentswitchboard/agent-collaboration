@@ -27,6 +27,7 @@ pub use object_storage::ObjectStorage;
 pub use object_storage::{StoreMigrations, direct_mail::NativeDirectMessageStore};
 pub use sign_in_trust::NativeSignInTrust;
 mod workspace_host;
+mod workspace_ticket_custody;
 pub use workspace_host::{TokioWorkspaceHost, TokioWorkspaceStores};
 #[cfg(feature = "test-support")]
 mod fixture_machine_link;

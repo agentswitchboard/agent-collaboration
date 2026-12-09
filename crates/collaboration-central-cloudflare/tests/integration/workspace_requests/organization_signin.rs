@@ -15,6 +15,7 @@ mod post_turn;
 mod provisioning;
 mod rollback;
 mod support;
+mod ticket_authority_edges;
 
 mod carry_edges;
 mod metadata;

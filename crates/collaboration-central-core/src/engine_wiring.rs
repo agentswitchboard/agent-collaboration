@@ -84,8 +84,10 @@ impl<H: CentralStore, S: WorkspaceStores> EngineHost for WorkspaceRuntime<H, S> 
 }
 
 impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
-    /// Await the engine's completion after the event's own work.
+    /// Await the engine's completion after the event's own work. The event's own batch has
+    /// committed, so open ticket authority sessions are woken to read any feed row it appended.
     pub async fn after_event(&self) -> Result<EventCompletion, AlarmNotPublished> {
+        self.wake_revocation_feed();
         self.execution.after_event(&FleetEngine::new(self)).await
     }
 }

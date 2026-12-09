@@ -23,6 +23,7 @@ use switchboard_central_link::{
     link_lane::{ReadyLinkLane as _, link_lane_channel_with_handled_calls},
     link_policy::LinkStatus,
     mac_call_lane::mac_call_channel,
+    ticket_authority_lane::TicketAuthoritySink,
 };
 use switchboard_link_lease::{DiscoverySource, EnrollmentLeaseSource, LinkSettingsSource};
 use switchboard_machine_core_store::{
@@ -63,6 +64,7 @@ pub(crate) struct UnitBuildInputs {
     pub(crate) approval_link: Option<ApprovalLinkBridge>,
     pub(crate) remote_create_executor: Option<Arc<dyn RemoteCreateExecutionPort>>,
     pub(crate) approval_notice_delivery: Option<Arc<dyn ApprovalNoticeDeliveryPort>>,
+    pub(crate) ticket_authority: Arc<dyn TicketAuthoritySink>,
     pub(crate) link_status: watch::Sender<LinkStatus>,
 }
 
@@ -172,6 +174,7 @@ impl MessageUnit {
             approval_link,
             remote_create_executor,
             approval_notice_delivery,
+            ticket_authority,
             link_status,
         } = inputs;
         let UnitLinkInputs {
@@ -241,6 +244,8 @@ impl MessageUnit {
         }
         let handled = HandledMacCalls::try_from(handled_kinds).unwrap_or_default();
         let (lane, driver_lane) = link_lane_channel_with_handled_calls(handled);
+        // Every connection subscribes to the ticket authority feed (`sessions/DEL-23`).
+        let driver_lane = driver_lane.with_ticket_authority(ticket_authority);
         let mac_calls = lane.mac_calls();
         let central_calls = lane.central_calls();
         let registered_watch = lane.watch_registered();

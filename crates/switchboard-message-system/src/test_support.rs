@@ -39,6 +39,36 @@ impl MessageSystemEvents {
     }
 }
 
+/// The ticket authority feed sink for journeys that read no sessions: every connection still
+/// subscribes, as in production, and every frame is accepted and set aside. A journey about the
+/// feed uses the real receiver instead.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnreadTicketAuthority;
+
+impl switchboard_central_link::ticket_authority_lane::TicketAuthoritySink
+    for UnreadTicketAuthority
+{
+    fn begin(&self, _sync_id: workspace_ids::TicketAuthoritySyncId) {}
+
+    fn link_lost(&self) {}
+
+    fn receive(
+        &self,
+        _frame: central_link_protocol::ticket_authority_feed::TicketAuthorityFeedFrame,
+    ) -> bool {
+        true
+    }
+}
+
+/// Events with [`RecordCustody`]-style custody and the feed set aside, for journeys that
+/// read no sessions.
+#[must_use]
+pub fn events_without_reads(
+    custody: Arc<dyn switchboard_message_custody::custody_task::CustodyEventSink>,
+) -> MessageSystemEvents {
+    MessageSystemEvents::new(custody, Arc::new(UnreadTicketAuthority))
+}
+
 type FixtureDriver = LinkDriver<EnrollmentKey, EnrollmentLeaseSource>;
 
 /// Request the live supervisor's normal metadata reread after a fixture changes its read boundary.

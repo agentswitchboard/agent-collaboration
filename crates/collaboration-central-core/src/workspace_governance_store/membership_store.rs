@@ -256,7 +256,10 @@ pub(crate) struct PlannedMember {
     pub statement: GuardedStatement,
 }
 
-/// Write `next` over `existing` (or a new row with `minted`), as `actor` at `now`.
+/// Write `next` over `existing` (or a new row with `minted`), as `actor` at `now`. Every write
+/// starts or advances the row's `workspace_auth_epoch`. Only
+/// `workspace_governance::membership_revocation_planner` calls this, so no membership write
+/// commits without its revocation-log row.
 pub(crate) fn plan_member(
     existing: Option<&MemberRow>,
     workspace: &WorkspaceId,
@@ -311,7 +314,7 @@ pub(crate) fn plan_member(
     let (row, statement) = match existing {
         None => {
             let statement = exact(
-                "INSERT INTO workspace_members(membership_id,workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id,removed_at,removed_by_person_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO workspace_members(membership_id,workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id,removed_at,removed_by_person_id,created_at,updated_at,workspace_auth_epoch) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)",
                 vec![
                     text(&minted),
                     text(workspace),
@@ -351,7 +354,7 @@ pub(crate) fn plan_member(
                     .map_err(|_| corrupt("workspace_members.membership_generation"))?,
             );
             let statement = exact(
-                "UPDATE workspace_members SET role=?,state=?,membership_generation=?,added_via=?,added_by_person_id=?,removed_at=?,removed_by_person_id=?,updated_at=? WHERE membership_id=? AND state=? AND membership_generation=?",
+                "UPDATE workspace_members SET role=?,state=?,membership_generation=?,added_via=?,added_by_person_id=?,removed_at=?,removed_by_person_id=?,updated_at=?,workspace_auth_epoch=workspace_auth_epoch+1 WHERE membership_id=? AND state=? AND membership_generation=?",
                 vec![
                     text(role.as_stored()),
                     text(state.as_stored()),

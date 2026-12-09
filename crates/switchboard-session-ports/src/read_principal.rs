@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use workspace_ids::{PersonId, WorkspaceId};
+use workspace_ids::{PersonId, TicketAuthoritySyncId, TicketSigningKeyId, WorkspaceId};
 
 /// A permission a workspace grant carries for the sessions bound to that workspace.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -18,6 +18,24 @@ pub enum WorkspaceSessionPermission {
 pub struct TicketAuthorityFloors {
     pub organization_revision: i64,
     pub person_revision: i64,
+}
+
+/// Which ticket a read was admitted under (`sessions/DEL-23`): the key that signed it, when it
+/// expires, and the ticket authority feed session that admitted it. A release holds only while
+/// that key is still published, the ticket has not expired on the injected clock, and the same
+/// feed session is still the ready one.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct AdmittedTicketBinding {
+    pub kid: TicketSigningKeyId,
+    pub expires_at_ms: u64,
+    pub feed_epoch: TicketAuthoritySyncId,
+}
+
+/// Everything ticket-wide a read under a workspace ticket is released against.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct TicketFence {
+    pub floors: TicketAuthorityFloors,
+    pub binding: AdmittedTicketBinding,
 }
 
 /// One workspace a verified ticket lets the caller read, with the fences it was issued under.
@@ -42,17 +60,23 @@ impl AuthorizedWorkspaceGrant {
     }
 }
 
-/// A verified workspace ticket: its ticket-wide floors and its workspace grants.
+/// A verified workspace ticket: its ticket-wide fence and its workspace grants.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspaceTicketAuthority {
-    floors: TicketAuthorityFloors,
+    fence: TicketFence,
     grants: Vec<AuthorizedWorkspaceGrant>,
 }
 
 impl WorkspaceTicketAuthority {
     #[must_use]
     pub fn floors(&self) -> TicketAuthorityFloors {
-        self.floors
+        self.fence.floors
+    }
+
+    /// The ticket-wide values every release of a read under this ticket is checked against.
+    #[must_use]
+    pub fn fence(&self) -> TicketFence {
+        self.fence.clone()
     }
 
     #[must_use]
@@ -60,11 +84,8 @@ impl WorkspaceTicketAuthority {
         &self.grants
     }
 
-    pub(crate) fn new(
-        floors: TicketAuthorityFloors,
-        grants: Vec<AuthorizedWorkspaceGrant>,
-    ) -> Self {
-        Self { floors, grants }
+    pub(crate) fn new(fence: TicketFence, grants: Vec<AuthorizedWorkspaceGrant>) -> Self {
+        Self { fence, grants }
     }
 }
 
@@ -128,7 +149,7 @@ impl VerifiedReadPrincipal {
         let ticket = self.workspace_ticket();
         RevocationFenceSnapshot {
             person_id: self.person_id.clone(),
-            ticket_floors: ticket.map(WorkspaceTicketAuthority::floors),
+            ticket: ticket.map(WorkspaceTicketAuthority::fence),
             workspaces: ticket
                 .map(|ticket| {
                     ticket
@@ -156,7 +177,7 @@ pub struct WorkspaceFence {
 pub struct RevocationFenceSnapshot {
     pub person_id: PersonId,
     /// Absent for a local owner without a workspace ticket.
-    pub ticket_floors: Option<TicketAuthorityFloors>,
+    pub ticket: Option<TicketFence>,
     pub workspaces: Vec<WorkspaceFence>,
 }
 

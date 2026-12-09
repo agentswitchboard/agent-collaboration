@@ -75,14 +75,15 @@ use central_link_protocol::{
     TokenRenewalResult, TypedCallResult, decode_text,
     owner_decision_rpc::OwnerDecisionRequest,
     person_link_rpc::{
-        CreateOrganizationWorkspace, FetchPersonInbox, ListOrganizationMachines,
-        ListOrganizationWorkspaces, ListPersonSessions, ListThreadPosts, ListWorkspaceThreads,
-        LookupOrganizationWorkspace, PersonSessionApprovalOp, PostToThread,
+        CreateOrganizationWorkspace, FetchPersonInbox, IssueMachineCapabilityTicket,
+        ListOrganizationMachines, ListOrganizationWorkspaces, ListPersonSessions, ListThreadPosts,
+        ListWorkspaceThreads, LookupOrganizationWorkspace, PersonSessionApprovalOp, PostToThread,
         ReadOrganizationChangeRecords, RevokeOrganizationMachineEnrollment, SendPersonDirectNudge,
         SetMachineWorkspaceAllowance, UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp,
         WorkspaceMembershipRequest,
     },
     session_create_rpc::CreateRemoteSessionRequest,
+    ticket_authority_feed::SubscribeTicketAuthority,
 };
 use fleet_rpc::Envelope;
 use fleet_signin::approval_person_commands::{
@@ -173,6 +174,13 @@ pub enum PersonFrame {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, AuthorizeSessionReattachment>,
     },
+    /// The person asks for a workspace-capability ticket for one machine (`sessions/DEL-23`).
+    IssueMachineCapabilityTicket {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, IssueMachineCapabilityTicket>,
+    },
+    /// The person's daemon opens a ticket authority sync session for one target machine.
+    SubscribeTicketAuthority(SubscribeTicketAuthority),
     ProtocolViolation,
 }
 
@@ -461,7 +469,19 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     request,
                 }
             }
-            CentralCall::CreateOrganizationWorkspace(_)
+            // Which workspaces the ticket grants is decided from the person's live
+            // memberships and the machine's allowances, so another organization is the only
+            // refusal before the read.
+            CentralCall::IssueMachineCapabilityTicket(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::IssueMachineCapabilityTicket {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
+            CentralCall::IssueMachineCapabilityTicket(_)
+            | CentralCall::CreateOrganizationWorkspace(_)
             | CentralCall::ListOrganizationWorkspaces(_)
             | CentralCall::LookupOrganizationWorkspace(_)
             | CentralCall::ReadOrganizationChangeRecords(_)
@@ -497,6 +517,9 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                 refusal(correlation_id, LinkCallRefusal::WrongTarget)
             }
         },
+        LinkFrame::Data(DataFrame::SubscribeTicketAuthority(subscribe)) => {
+            PersonFrame::SubscribeTicketAuthority(subscribe)
+        }
         LinkFrame::Data(DataFrame::Request { request }) => {
             PersonFrame::Reply(vec![refuse_request(&request)])
         }
@@ -540,7 +563,11 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | DataFrame::ReceiptResults { .. }
             | DataFrame::CentralCallReply { .. }
             | DataFrame::CallMac { .. }
-            | DataFrame::MachineTokenRenewal { .. },
+            | DataFrame::MachineTokenRenewal { .. }
+            | DataFrame::TicketAuthorityRefused(_)
+            | DataFrame::RevocationSyncChunk(_)
+            | DataFrame::RevocationPush(_)
+            | DataFrame::RevocationSyncReady(_),
         ) => PersonFrame::ProtocolViolation,
     }
 }

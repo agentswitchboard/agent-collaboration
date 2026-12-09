@@ -105,13 +105,20 @@ impl PauseGate {
 
 #[derive(Default)]
 pub(crate) struct TicketCustodyTestState {
-    kek_doc_override: RefCell<Option<String>>,
+    /// Shared with the organization's ticket custody, which reads it before the secret.
+    kek_doc_override: Rc<RefCell<Option<String>>>,
     pub(crate) commit_pause: PauseGate,
     pub(crate) reserve_pause: PauseGate,
     pub(crate) sign_release_pause: PauseGate,
     pub(crate) snapshot_pause: PauseGate,
     pub(crate) tx_hold_pause: PauseGate,
     pub(crate) owner_cache: TicketKeyOwnerCache<WorkerMlDsa65SigningKey>,
+}
+
+impl TicketCustodyTestState {
+    pub(crate) fn kek_doc_override(&self) -> Rc<RefCell<Option<String>>> {
+        Rc::clone(&self.kek_doc_override)
+    }
 }
 
 /// Top-level Worker router for `/test-support/ticket-custody/...`.

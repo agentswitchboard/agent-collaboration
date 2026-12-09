@@ -15,8 +15,8 @@ use switchboard_machine_enrollment::{
     EnrollmentMetadata, RefreshAnswer, RefreshCredential, RefreshSource, TokenGrant,
 };
 use switchboard_message_system::{
-    CloseReport, MessageRoots, MessageSystemEvents,
-    test_support::{LinkFixture, start_with_link_fixture},
+    CloseReport, MessageRoots,
+    test_support::{LinkFixture, events_without_reads, start_with_link_fixture},
 };
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use workspace_ids::{MachineId, RouterRunId};
@@ -83,7 +83,7 @@ async fn durable_binding_replacement_registers_a_new_run_with_the_same_live_mess
         Arc::new(KnownRecipient(
             "replacement-fixture-recipient".parse().unwrap(),
         )),
-        MessageSystemEvents::new(Arc::new(RecordCustody(custody))),
+        events_without_reads(Arc::new(RecordCustody(custody))),
         LinkFixture {
             discovery: FixtureDiscovery(discovery),
             refresh: ReplacementRefresh {

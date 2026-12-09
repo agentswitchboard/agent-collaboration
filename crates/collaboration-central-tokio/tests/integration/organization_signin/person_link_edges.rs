@@ -21,8 +21,8 @@ use fleet_runtime::{HeldPause, PausePoint};
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 
-struct NativeEdgeHost {
-    inner: Fixture,
+pub(super) struct NativeEdgeHost {
+    pub(super) inner: Fixture,
     public: PublicLink,
     public_client: reqwest::Client,
 }
@@ -44,7 +44,7 @@ impl NativeEdgeHost {
     }
 }
 
-struct NativeHold(HeldPause);
+pub(super) struct NativeHold(pub(super) HeldPause);
 
 impl HeldCentralTurn for NativeHold {
     async fn until_held(&mut self) -> Result {
@@ -156,7 +156,7 @@ impl PersonLinkEdgeHost for NativeEdgeHost {
     }
 }
 
-async fn with_host(
+pub(super) async fn with_host(
     check: impl AsyncFnOnce(&NativeEdgeHost) -> collaboration_central_conformance::ConformanceResult<()>,
 ) -> Result {
     let host = NativeEdgeHost::start().await?;

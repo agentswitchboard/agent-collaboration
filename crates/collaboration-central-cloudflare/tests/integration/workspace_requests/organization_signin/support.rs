@@ -25,8 +25,13 @@ pub struct Fixture {
 }
 
 #[derive(Clone, Copy)]
-enum SignInStoreStart {
+enum SignInStoreStart<'keks> {
     Fresh,
+    /// Fresh, on a bridge that can evict the organization's object (the C2 witness bridge),
+    /// with this KEK document bound as the Worker's `TICKET_KEY_WRAP_KEKS` secret.
+    FreshEvictable {
+        ticket_keks: &'keks str,
+    },
     BeforeAllowanceAudit,
     BeforeWorkspaceMembers,
 }
@@ -39,6 +44,17 @@ impl Fixture {
         Self::open_signin_store(issuer, SignInStoreStart::Fresh)
             .await
             .0
+    }
+    /// A fresh organization whose object a test can evict while its sockets stay open. The
+    /// Worker's ticket KEK secret is bound, as a deployed Worker's is, so ticket custody
+    /// outlives the eviction.
+    pub async fn new_evictable(ticket_keks: &str) -> Self {
+        Self::open_signin_store(
+            fixture::ISSUER,
+            SignInStoreStart::FreshEvictable { ticket_keks },
+        )
+        .await
+        .0
     }
     pub async fn new_before_allowance_audit() -> Self {
         Self::open_signin_store(fixture::ISSUER, SignInStoreStart::BeforeAllowanceAudit)
@@ -55,31 +71,50 @@ impl Fixture {
     }
     async fn open_signin_store(
         issuer: &str,
-        start: SignInStoreStart,
+        start: SignInStoreStart<'_>,
     ) -> (Self, Option<ReadOutcome>) {
         let keys = SignInKeys::start().await.unwrap();
         let root = tempfile::tempdir().unwrap();
         let plan = root.path().join("signin-plan.json");
-        std::fs::write(&plan,serde_json::to_vec(&json!({"textBindings":{
+        let mut bindings = json!({
             "CENTRAL_MACHINE_AUDIENCE":fixture::MACHINE_AUDIENCE,
             "CENTRAL_SIGN_IN_ISSUER":issuer,"CENTRAL_SIGN_IN_AUDIENCE":fixture::AUDIENCE,
             "CENTRAL_ADMIN_AUDIENCE":fixture::ADMIN_AUDIENCE,
             "CENTRAL_WEB_LINK_AUDIENCE":fixture::WEB_LINK_AUDIENCE,"CENTRAL_CLI_LINK_AUDIENCE":fixture::CLI_LINK_AUDIENCE,"CENTRAL_ALLOWED_WEB_ORIGIN":fixture::ALLOWED_WEB_ORIGIN,
             "CENTRAL_PUBLIC_ORIGIN":fixture::PUBLIC_ORIGIN,
             "CENTRAL_SIGN_IN_SERVICE_ID":"019f0000-0000-7000-8000-00000000d290"
-        },"jwksFixtureUrl":keys.url})).unwrap()).unwrap();
+        });
+        if let (SignInStoreStart::FreshEvictable { ticket_keks }, Some(bindings)) =
+            (start, bindings.as_object_mut())
+        {
+            bindings.insert("TICKET_KEY_WRAP_KEKS".to_owned(), json!(ticket_keks));
+        }
+        std::fs::write(
+            &plan,
+            serde_json::to_vec(&json!({"textBindings":bindings,"jwksFixtureUrl":keys.url}))
+                .unwrap(),
+        )
+        .unwrap();
         let clock = Arc::new(
             ManualClock::starting_at(runtime_primitives::SyncTime::from_unix_millis(
                 NOW_SECONDS * 1000,
             ))
             .unwrap(),
         );
-        let host = WorkerdHost::open_signin(clock.clone(), &plan)
-            .await
-            .unwrap();
+        let host = match start {
+            SignInStoreStart::FreshEvictable { .. } => {
+                WorkerdHost::open_c2(clock.clone(), &plan).await
+            }
+            SignInStoreStart::Fresh
+            | SignInStoreStart::BeforeAllowanceAudit
+            | SignInStoreStart::BeforeWorkspaceMembers => {
+                WorkerdHost::open_signin(clock.clone(), &plan).await
+            }
+        }
+        .unwrap();
         let org = ORG.to_owned().try_into().unwrap();
         let seed = match start {
-            SignInStoreStart::Fresh => None,
+            SignInStoreStart::Fresh | SignInStoreStart::FreshEvictable { .. } => None,
             SignInStoreStart::BeforeAllowanceAudit => Some(("seedBeforeAllowanceAudit", 7)),
             SignInStoreStart::BeforeWorkspaceMembers => Some(("seedBeforeWorkspaceMembers", 27)),
         };

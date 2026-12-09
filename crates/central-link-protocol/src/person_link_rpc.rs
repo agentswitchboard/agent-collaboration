@@ -5,6 +5,7 @@ mod change_records;
 mod closed_wire_test_support;
 mod machine_management;
 mod machine_revocation;
+mod machine_ticket_issuance;
 mod org_workspace_settings;
 #[cfg(all(test, feature = "wire-export", not(target_arch = "wasm32")))]
 #[path = "person_link_rpc/person_approvals_typescript_test.rs"]
@@ -43,6 +44,11 @@ pub use machine_management::{
 pub use machine_revocation::{
     RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentRefusal,
     RevokeOrganizationMachineEnrollmentResult, RevokeOrganizationMachineEnrollmentRpc,
+};
+pub use machine_ticket_issuance::{
+    IssueMachineCapabilityTicket, IssueMachineCapabilityTicketRefusal,
+    IssueMachineCapabilityTicketResult, IssueMachineCapabilityTicketRpc,
+    IssuedMachineCapabilityTicket, MAX_WORKSPACES_PER_TICKET,
 };
 pub use org_workspace_settings::{
     FieldPatch, OrgWorkspaceTargetState, UpdateOrgWorkspaceSettings,

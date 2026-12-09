@@ -3,6 +3,7 @@
 use super::{
     LinkState, Runtime, link_gate,
     link_io::{IncomingText, LinkWrites, configure_upgrade, receive_text},
+    ticket_feeds::{SocketTicketFeeds, send_all},
 };
 use axum::{
     extract::{
@@ -164,6 +165,7 @@ async fn serve(
     };
     let mut deferred_tasks: JoinSet<Result<PersonLinkReply, central_storage::StoreFailure>> =
         JoinSet::new();
+    let mut ticket_feeds = SocketTicketFeeds::new();
     loop {
         let incoming = tokio::select! {
             biased;
@@ -174,6 +176,17 @@ async fn serve(
             () = reconnect_requested.cancelled() => {
                 deferred_tasks.shutdown().await;
                 return reconnect(&mut socket, &writes).await;
+            }
+            () = ticket_feeds.changed() => {
+                let Some(frames) = ticket_feeds.advance(&runtime).await else {
+                    deferred_tasks.shutdown().await;
+                    return writes.close(&mut socket, close_code::ERROR, "central unavailable").await;
+                };
+                if !send_all(&mut socket, &writes, frames).await {
+                    deferred_tasks.shutdown().await;
+                    return;
+                }
+                continue;
             }
             Some(joined) = deferred_tasks.join_next(), if !deferred_tasks.is_empty() => {
                 let outcome = match joined {
@@ -221,6 +234,22 @@ async fn serve(
             continue;
         }
         let outcome = runtime.handle_person_link_text(&attachment, &text).await;
+        if let Ok(PersonLinkReply::OpenTicketAuthority { sync_id, scope }) = outcome {
+            let frames = ticket_feeds
+                .open(
+                    &state.host.ticket_feed_wakes,
+                    &runtime,
+                    attachment.organization(),
+                    sync_id,
+                    scope,
+                )
+                .await;
+            if !send_all(&mut socket, &writes, frames).await {
+                deferred_tasks.shutdown().await;
+                return;
+            }
+            continue;
+        }
         if !send_person_reply(&mut socket, &writes, &state, &reconnect_requested, outcome).await {
             deferred_tasks.shutdown().await;
             return;
@@ -265,6 +294,8 @@ async fn send_person_reply(
                 .await;
             false
         }
+        // Opened by the serve loop, which owns the socket's sessions.
+        Ok(PersonLinkReply::OpenTicketAuthority { .. }) => true,
         Err(_) => {
             writes
                 .close(socket, close_code::ERROR, "central unavailable")

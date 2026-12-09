@@ -11,23 +11,24 @@ use std::collections::BTreeSet;
 use workspace_ids::{PersonId, WorkspaceId};
 
 use crate::read_principal::{
-    AuthorizedWorkspaceGrant, ReadReach, TicketAuthorityFloors, VerifiedReadPrincipal,
+    AuthorizedWorkspaceGrant, ReadReach, TicketFence, VerifiedReadPrincipal,
     WorkspaceTicketAuthority,
 };
 
 /// The proof the minting crate has already verified.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VerifiedReadProof {
-    /// A person's workspace capability ticket.
+    /// A person's workspace capability ticket, with the key, expiry and feed session that
+    /// admitted it.
     WorkspaceTicket {
-        floors: TicketAuthorityFloors,
+        ticket: TicketFence,
         grants: Vec<AuthorizedWorkspaceGrant>,
     },
     /// The local owner proof issued over this Mac's peer-authenticated host socket.
     LocalOwner,
     /// The local owner proof together with that same owner's workspace capability ticket.
     LocalOwnerWithWorkspaceTicket {
-        floors: TicketAuthorityFloors,
+        ticket: TicketFence,
         grants: Vec<AuthorizedWorkspaceGrant>,
     },
 }
@@ -53,19 +54,19 @@ pub fn mint_verified_principal(
     proof: VerifiedReadProof,
 ) -> Result<VerifiedReadPrincipal, PrincipalMintError> {
     let reach = match proof {
-        VerifiedReadProof::WorkspaceTicket { floors, grants } => {
-            ReadReach::WorkspaceTicket(checked_ticket(floors, grants)?)
+        VerifiedReadProof::WorkspaceTicket { ticket, grants } => {
+            ReadReach::WorkspaceTicket(checked_ticket(ticket, grants)?)
         }
         VerifiedReadProof::LocalOwner => ReadReach::LocalOwner,
-        VerifiedReadProof::LocalOwnerWithWorkspaceTicket { floors, grants } => {
-            ReadReach::LocalOwnerWithWorkspaceTicket(checked_ticket(floors, grants)?)
+        VerifiedReadProof::LocalOwnerWithWorkspaceTicket { ticket, grants } => {
+            ReadReach::LocalOwnerWithWorkspaceTicket(checked_ticket(ticket, grants)?)
         }
     };
     Ok(VerifiedReadPrincipal::new(person_id, reach))
 }
 
 fn checked_ticket(
-    floors: TicketAuthorityFloors,
+    ticket: TicketFence,
     grants: Vec<AuthorizedWorkspaceGrant>,
 ) -> Result<WorkspaceTicketAuthority, PrincipalMintError> {
     if grants.is_empty() {
@@ -84,5 +85,5 @@ fn checked_ticket(
             ));
         }
     }
-    Ok(WorkspaceTicketAuthority::new(floors, grants))
+    Ok(WorkspaceTicketAuthority::new(ticket, grants))
 }

@@ -25,8 +25,7 @@ use switchboard_machine_enrollment::{
 };
 use switchboard_machine_enrollment_store::test_support::open_fixture_store;
 use switchboard_message_system::{
-    CentralWorkOutcome, CloseReport, MessageRoots, MessageSystem, MessageSystemEvents,
-    MessageSystemStatus,
+    CentralWorkOutcome, CloseReport, MessageRoots, MessageSystem, MessageSystemStatus,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient, RecordCustody, metadata_reread},
 };
 use switchboard_session_store::ProviderOperationStore;
@@ -251,7 +250,9 @@ async fn managed_start_through_conversation_entry_refuses_before_operation_admis
         MessageRoots::new(state, root.path().join("secrets")),
         clock.clone(),
         Arc::new(KnownRecipient("fixture-caller".parse().unwrap())),
-        MessageSystemEvents::new(Arc::new(RecordCustody(events))),
+        switchboard_message_system::test_support::events_without_reads(Arc::new(RecordCustody(
+            events,
+        ))),
     );
     assert_eq!(
         system

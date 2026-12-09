@@ -29,32 +29,29 @@ use std::{sync::Arc, time::Duration};
 
 const AFTER_SAMPLE: &str = "afterSignInSample";
 
-struct WorkerdEdgeHost {
-    inner: Fixture,
-    public_client: reqwest::Client,
+pub(super) struct WorkerdEdgeHost {
+    pub(super) inner: Fixture,
+    pub(super) public_client: reqwest::Client,
 }
 
-struct WorkerdHold(Arc<RemoteRuntime>);
+/// One armed central point on the Worker's runtime, named as its controls name it.
+pub(super) struct WorkerdHold(pub(super) Arc<RemoteRuntime>, pub(super) &'static str);
 
 impl HeldCentralTurn for WorkerdHold {
     async fn until_held(&mut self) -> Result<()> {
         if !self
             .0
-            .control::<bool>("until-held-central", &AFTER_SAMPLE)
+            .control::<bool>("until-held-central", &self.1)
             .await?
         {
-            return Err("the create never reached its held sample".into());
+            return Err(format!("nothing reached the held point {}", self.1).into());
         }
         Ok(())
     }
 
     async fn release(self) -> Result<()> {
-        if !self
-            .0
-            .control::<bool>("release-central", &AFTER_SAMPLE)
-            .await?
-        {
-            return Err("the held sample was not released".into());
+        if !self.0.control::<bool>("release-central", &self.1).await? {
+            return Err(format!("the held point {} was not released", self.1).into());
         }
         Ok(())
     }
@@ -146,7 +143,7 @@ impl PersonLinkEdgeHost for WorkerdEdgeHost {
         {
             return Err("the sample hold was not armed".into());
         }
-        Ok(WorkerdHold(runtime))
+        Ok(WorkerdHold(runtime, AFTER_SAMPLE))
     }
 
     async fn until_central_waiting(&self, count: usize) -> Result<()> {
@@ -170,9 +167,19 @@ fn person_url(fixture: &Fixture, organization: &str) -> String {
     )
 }
 
-async fn with_host(check: impl AsyncFnOnce(&WorkerdEdgeHost) -> Result<()>) -> Result<()> {
+pub(super) async fn with_host(
+    check: impl AsyncFnOnce(&WorkerdEdgeHost) -> Result<()>,
+) -> Result<()> {
+    run_on(Fixture::new().await, check).await
+}
+
+/// Runs `check` on a host over `inner`, then closes it.
+pub(super) async fn run_on(
+    inner: Fixture,
+    check: impl AsyncFnOnce(&WorkerdEdgeHost) -> Result<()>,
+) -> Result<()> {
     let host = WorkerdEdgeHost {
-        inner: Fixture::new().await,
+        inner,
         public_client: crate::workspace_requests::support::http_client_builder()
             .no_proxy()
             .build()?,

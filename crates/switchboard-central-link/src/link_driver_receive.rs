@@ -7,6 +7,7 @@ use central_link_client::{
 use central_link_protocol::{
     CentralCallReply, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame,
     MacCapabilities, ProtocolError, TokenRenewalResult, TypedCallResult, decode_text,
+    ticket_authority_feed::{SubscribeTicketAuthority, TicketAuthorityFeedFrame},
 };
 use futures_util::Sink;
 use router_clock::ClockInstant;
@@ -165,7 +166,36 @@ where
         if flushed {
             self.publish_status();
         }
-        Ok(flushed)
+        if !flushed {
+            return Ok(false);
+        }
+        self.subscribe_ticket_authority(socket, control, admitted_lane, writes)
+            .await
+    }
+
+    /// Opens the ticket authority sync session for this connection when the Host receives the
+    /// feed. The sink is fenced from the moment the session is named.
+    async fn subscribe_ticket_authority(
+        &mut self,
+        socket: &mut (impl Sink<Message, Error = WebSocketError> + Unpin),
+        control: &mut Control<'_, Binding>,
+        admitted_lane: &mut AdmittedSocketLane<'_>,
+        writes: &WireWriteFence,
+    ) -> Result<bool, Interrupted> {
+        let Some(sink) = admitted_lane.ticket_authority.clone() else {
+            return Ok(true);
+        };
+        let Ok(sync_id) = self.client.mint_ticket_authority_sync() else {
+            return Ok(false);
+        };
+        sink.begin(sync_id.clone());
+        admitted_lane.ticket_sync = Some(sync_id.clone());
+        let frame = DataFrame::SubscribeTicketAuthority(SubscribeTicketAuthority {
+            sync_id,
+            target_machine_id: self.machine_id.clone(),
+        });
+        self.write_socket_control(frame, socket, control, admitted_lane, writes)
+            .await
     }
 
     async fn write_socket_control(
@@ -409,6 +439,30 @@ where
             | ClientEvent::ReceiptResults { .. }
             | ClientEvent::LateReply { .. }
             | ClientEvent::Reply { .. } => SocketReceive::Close,
+            ClientEvent::TicketAuthority(frame) => receive_ticket_authority(admitted_lane, *frame),
         }
+    }
+}
+
+/// Hands one feed frame of this socket's session to the Host. Central's refusal of the session
+/// is an answer: the Host fences reads and the connection keeps carrying every other call. A
+/// frame for no session, for another session, or one the Host cannot apply replaces the
+/// connection.
+fn receive_ticket_authority(
+    admitted_lane: &AdmittedSocketLane<'_>,
+    frame: TicketAuthorityFeedFrame,
+) -> SocketReceive {
+    let (Some(sink), Some(sync_id)) = (&admitted_lane.ticket_authority, &admitted_lane.ticket_sync)
+    else {
+        return SocketReceive::Close;
+    };
+    if frame.sync_id() != sync_id {
+        return SocketReceive::Close;
+    }
+    let refused_by_central = matches!(frame, TicketAuthorityFeedFrame::Refused(_));
+    if sink.receive(frame) || refused_by_central {
+        SocketReceive::Continue
+    } else {
+        SocketReceive::Close
     }
 }

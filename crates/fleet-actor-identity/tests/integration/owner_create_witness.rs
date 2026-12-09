@@ -20,8 +20,11 @@ pub async fn owner_witness(fixture: &SessionStoreFixture) -> CentralCreateGrantA
             vec![id(91).as_str(), organization.as_str(), owner.as_str()],
         ),
         (
-            "INSERT INTO workspace_members VALUES (?, ?, ?, 'workspace_manager', 'active', 1, \
-             'owner_self_join', ?, NULL, NULL, '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z')",
+            "INSERT INTO workspace_members (membership_id, workspace_id, person_id, role, state, \
+             membership_generation, added_via, added_by_person_id, removed_at, \
+             removed_by_person_id, created_at, updated_at) VALUES (?, ?, ?, \
+             'workspace_manager', 'active', 1, 'owner_self_join', ?, NULL, NULL, \
+             '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z')",
             vec![
                 id(92).as_str(),
                 workspace(WORKSPACE).as_str(),

@@ -25,6 +25,7 @@ pub mod session_create_rpc;
 pub mod session_lifecycle_rpc;
 mod socket_direct_mail;
 mod socket_mac_call_capabilities;
+pub mod ticket_authority_feed;
 mod typed_call_correlations;
 pub mod wake_rpc;
 

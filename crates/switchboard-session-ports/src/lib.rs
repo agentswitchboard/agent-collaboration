@@ -8,7 +8,8 @@ mod session_read_port;
 pub mod test_support;
 
 pub use read_principal::{
-    AuthorizedWorkspaceGrant, ReadReach, RevocationFenceSnapshot, TicketAuthorityFloors,
-    VerifiedReadPrincipal, WorkspaceFence, WorkspaceSessionPermission, WorkspaceTicketAuthority,
+    AdmittedTicketBinding, AuthorizedWorkspaceGrant, ReadReach, RevocationFenceSnapshot,
+    TicketAuthorityFloors, TicketFence, VerifiedReadPrincipal, WorkspaceFence,
+    WorkspaceSessionPermission, WorkspaceTicketAuthority,
 };
 pub use session_read_port::{FollowFrames, SessionLoadPort, SessionReadPort};

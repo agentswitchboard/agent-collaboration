@@ -15,7 +15,7 @@ use central_link_protocol::{CorrelationId, HandledMacCalls, MacCall, MachineLink
 use router_clock::{ClockInstant, RuntimeClock};
 use state_machine_core::{StateMachine, StateMachineResult};
 use tokio::sync::{mpsc, oneshot, watch};
-use workspace_ids::MachineId;
+use workspace_ids::{MachineId, TicketAuthoritySyncId};
 
 use crate::{
     admitted_lane_policy::{
@@ -25,6 +25,7 @@ use crate::{
     lease_source::WorkLinkEnrollment,
     link_lane::{CommandIntake, LaneRequest, LinkLaneOwner},
     mac_call_lane::{MacCallArrival, MacCallIntake, MacCallTable},
+    ticket_authority_lane::TicketAuthoritySink,
     wire_write_fence::WireWriteFence,
 };
 
@@ -59,6 +60,9 @@ pub(super) struct AdmittedSocketLane<'fence> {
     local_fault: Option<LinkLocalFault>,
     operation: Option<PendingOperation>,
     used_correlations: BTreeSet<CorrelationId>,
+    /// The Host's ticket authority receiver, and the sync session open on this socket.
+    pub(super) ticket_authority: Option<Arc<dyn TicketAuthoritySink>>,
+    pub(super) ticket_sync: Option<TicketAuthoritySyncId>,
 }
 
 struct PendingOperation {
@@ -95,6 +99,8 @@ impl<'fence> AdmittedSocketLane<'fence> {
             local_fault: None,
             operation: None,
             used_correlations: BTreeSet::new(),
+            ticket_authority: owner.ticket_authority.clone(),
+            ticket_sync: None,
         }
     }
 

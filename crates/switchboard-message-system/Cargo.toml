@@ -37,6 +37,7 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid = { version = "1.26.0", default-features = false }
+workspace-ids.workspace = true
 workspace-model.workspace = true
 
 [dev-dependencies]

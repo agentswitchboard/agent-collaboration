@@ -8,12 +8,9 @@ use crate::kek_ledger::{
 use crate::ticket_key_custody_types::{
     CentralRevocationEvent, CentralRevocationLogEntry, TicketKeyLifecycle,
 };
-use central_storage::{
-    CorruptReason, GuardedStatement, RowExpectation, SqlValue, Statement, StoreFailure,
-};
+use central_storage::{CorruptReason, GuardedStatement, SqlValue, Statement, StoreFailure};
 use fleet_identity_protocol::OrganizationId;
-
-pub(crate) const INSERT_REVOCATION_LOG_SQL: &str = "INSERT INTO central_revocation_log (id, seq, event_kind, payload_json, created_at, updated_at) VALUES (?, COALESCE((SELECT MAX(seq) FROM central_revocation_log), 0) + 1, ?, ?, ?, ?)";
+use fleet_signin::revocation_log::RevocationLogAppend;
 
 pub(crate) const READ_LATEST_REVOCATION_SEQ_SQL: &str =
     "SELECT COALESCE(MAX(seq), 0) FROM central_revocation_log";
@@ -70,35 +67,23 @@ pub(crate) struct SnapshotKeyRow {
     pub kek_id: String,
 }
 
+/// One key-lifecycle row, written by the feed's one owner. `inject_fault` (tests) nulls the
+/// event kind so the append fails inside the lifecycle transaction.
 pub(crate) fn append_revocation_log_statement(
     event_id: &str,
     event: &CentralRevocationEvent,
     now_rfc3339: &str,
     inject_fault: bool,
 ) -> Result<GuardedStatement, StoreFailure> {
-    let payload_json = serde_json::to_string(event).map_err(|_| StoreFailure::Corrupt {
-        reason: CorruptReason::BadValue {
-            column: "payload_json".to_owned(),
-        },
-    })?;
-    let event_kind_sql = if inject_fault {
-        SqlValue::Null
-    } else {
-        SqlValue::Text(event.event_kind().to_owned())
-    };
-    Ok(GuardedStatement {
-        statement: Statement {
-            sql: INSERT_REVOCATION_LOG_SQL,
-            args: vec![
-                SqlValue::Text(event_id.to_owned()),
-                event_kind_sql,
-                SqlValue::Text(payload_json),
-                SqlValue::Text(now_rfc3339.to_owned()),
-                SqlValue::Text(now_rfc3339.to_owned()),
-            ],
-        },
-        expect: RowExpectation::Exactly(1),
-    })
+    let mut statement = RevocationLogAppend {
+        log_id: event_id,
+        at: now_rfc3339,
+    }
+    .ticket_key(event)?;
+    if inject_fault && let Some(kind) = statement.statement.args.get_mut(1) {
+        *kind = SqlValue::Null;
+    }
+    Ok(statement)
 }
 
 pub(crate) fn decode_key_meta_row(row: &[SqlValue]) -> Result<KeyMetaRow, StoreFailure> {

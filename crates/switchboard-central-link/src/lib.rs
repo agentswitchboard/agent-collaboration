@@ -15,6 +15,7 @@ mod mac_call_policy;
 mod run_registration;
 mod socket_input;
 mod socket_upgrade;
+pub mod ticket_authority_lane;
 mod wire_write_fence;
 pub use socket_upgrade::{AddressError, DialAddress};
 pub mod link_driver;

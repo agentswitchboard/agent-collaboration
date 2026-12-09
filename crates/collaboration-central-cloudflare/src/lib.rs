@@ -37,6 +37,7 @@ mod store_wire;
 #[cfg(feature = "test-support")]
 mod ticket_custody_cases;
 mod worker_clock;
+mod worker_ticket_custody;
 mod workspace_approval_transactions;
 mod workspace_central_object;
 mod workspace_link_entry;

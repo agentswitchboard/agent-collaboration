@@ -113,6 +113,52 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   person routes answer the five organization calls and the three approval calls
   (approvals/D1, D5) through the client-type policy.
 
+- `organization_signin::router_ticket_reads` joins the Router's real clients to this
+  Central (`sessions/DEL-23`, F1): `switchboard-central-link`'s link driver with
+  `switchboard-ticket-authority`'s receiver, and `switchboard-session-read-service` over
+  a real session log. The feed becomes ready and a Central-issued ticket reads; losing the
+  link cuts a held page and an idle follow at once; a fresh link resyncs and only a ticket
+  admitted in the new session reads; removing the Member cuts both again through the push.
+- `organization_signin::daemon_ticket_reads` is the same journey for the daemon (F1):
+  `central-person-link-client`'s `PersonTicketAuthoritySubscription`, signed in as the
+  Member through the real sign-in relay, opens its own person link for the target machine
+  and drives the same receiver and read service; dropping the subscription is the link loss,
+  and a new subscription is the fresh authenticated resync. Both journeys share the
+  read service's `test_support::OneSessionReader`. Each file also revokes the signing key
+  during an active follow (F3): the revocation's own wake cuts a held page and an idle
+  follow, with no later change needed. `daemon_ticket_reads` also runs the real Router and
+  daemon receivers side by side through a delayed key stage (PQ contract §5): with every
+  post-commit wake held, a second key is staged and activated and signs the Member's ticket;
+  after both receivers have had every turn a live push gets, both refuse that ticket as
+  `UnknownKeyId` while the first key's ticket still reads; releasing the held wakes alone
+  delivers the publication, and both then admit and read under the same ticket. Its child
+  module `daemon_ticket_reads::staged_snapshot` is V22's snapshot-cut case on both real
+  receivers: after the same held-wake `UnknownKeyId` phase, both reconnect, each new session
+  is held after its snapshot, and a third key is staged and activated inside both cuts with
+  its wakes held. Each catch-up carries it before `Ready`, so a ticket under it admits and
+  reads on the first try; releasing the delayed notifications leaves both on the same
+  session, and a pass-through recorder in front of each real gate shows the third key's
+  stage and activation were pushed exactly once per session.
+
+- `organization_signin::ticket_authority_edges` runs the shared workspace-capability
+  ticket scenario (`sessions/DEL-23`) over the real person and machine links: a person
+  is issued a ticket; two Routers and two daemons sync the authority feed and admit it
+  through `fleet-signin`'s receiver; each fence (membership epoch, allowance generation,
+  person revision, key revocation) cuts exactly its scope; one machine and one person
+  never see the other's authority; a daemon that reconnects finds a change made while it
+  was away in its snapshot; and a key revocation whose commit woke no feed is delivered
+  in commit order on the next wake. The host's custody stages and activates the key.
+  The same file runs the shared causal cases (F3): a Manager → Operator role change
+  committed while a session is held after its snapshot, with every post-commit wake held,
+  is in the catch-up before `Ready`, so the first read already refuses the old epoch, and
+  the released wake sends nothing twice; and a live stage → grace → retirement rotation
+  followed by an emergency revocation reaches open Router and daemon feeds. The runtime's
+  `AfterTicketFeedSnapshot` pause point and its feed-wake hold place each race. A Member
+  readable in 161 workspaces on one machine, all set up through the real calls, is refused
+  `WorkspaceScopeTooWide { readable_count: 161, max_per_ticket: 160 }` when asking for every
+  workspace (never a truncated ticket); an explicit pair issues a ticket the Router admits;
+  and at exactly 160 the unselected request issues all 160.
+
 - `organization_signin::machine_login`: the real private device/token decision
   routes, exact immutable three-field approval replies across reopen, both BA1
   grant orders, generation-stable active repeats, code and receipt boundaries,

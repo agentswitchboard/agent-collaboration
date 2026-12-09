@@ -179,6 +179,7 @@ pub(crate) enum CasePausePoint {
     AfterMachineMailOffer,
     BeforeSignInSample,
     AfterSignInSample,
+    AfterTicketFeedSnapshot,
 }
 
 impl From<CasePausePoint> for PausePoint {
@@ -252,6 +253,7 @@ impl From<CasePausePoint> for PausePoint {
             CasePausePoint::AfterMachineMailOffer => Self::AfterMachineMailOffer,
             CasePausePoint::BeforeSignInSample => Self::BeforeSignInSample,
             CasePausePoint::AfterSignInSample => Self::AfterSignInSample,
+            CasePausePoint::AfterTicketFeedSnapshot => Self::AfterTicketFeedSnapshot,
         }
     }
 }
@@ -322,6 +324,7 @@ impl From<PausePoint> for CasePausePoint {
             PausePoint::AfterMachineMailOffer => Self::AfterMachineMailOffer,
             PausePoint::BeforeSignInSample => Self::BeforeSignInSample,
             PausePoint::AfterSignInSample => Self::AfterSignInSample,
+            PausePoint::AfterTicketFeedSnapshot => Self::AfterTicketFeedSnapshot,
         }
     }
 }

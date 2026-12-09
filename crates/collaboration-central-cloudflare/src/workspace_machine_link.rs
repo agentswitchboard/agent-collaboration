@@ -198,6 +198,11 @@ impl CentralObject {
             Err(_) => return self.close_machine_link(&socket, 1008, Some("invalid link frame")),
         };
         let requests = match frame {
+            LinkFrame::Data(DataFrame::SubscribeTicketAuthority(subscribe)) => {
+                return self
+                    .subscribe_machine_ticket_authority(&socket, subscribe)
+                    .await;
+            }
             LinkFrame::Data(DataFrame::MacCapabilities(announcement)) => {
                 IncomingRequests::Capabilities(announcement)
             }
@@ -252,7 +257,11 @@ impl CentralObject {
                 | DataFrame::ReceiptResults { .. }
                 | DataFrame::MachineTokenRenewal { .. }
                 | DataFrame::CentralCallReply { .. }
-                | DataFrame::CallMac { .. },
+                | DataFrame::CallMac { .. }
+                | DataFrame::TicketAuthorityRefused(_)
+                | DataFrame::RevocationSyncChunk(_)
+                | DataFrame::RevocationPush(_)
+                | DataFrame::RevocationSyncReady(_),
             ) => return self.close_machine_link(&socket, 1008, Some("unsupported link event")),
         };
         self.handle_machine_request(&socket, requests).await
