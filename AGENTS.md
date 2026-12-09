@@ -26,6 +26,14 @@
 With cargo-modules 0.28.0 installed, run `cargo nextest run -p workspace-architecture-check --run-ignored only`.
 After reducing cycles or their edges, update `architecture/module-cycle-baseline.json` with `ARCHITECTURE_BLESS=1 cargo nextest run -p workspace-architecture-check --run-ignored only`; blessing an existing baseline refuses growth.
 
+## Host Crate Thinness
+
+- `crates/codex-router-host` stays a thin wiring and composition crate: it
+  builds components, passes configuration through, and injects them.
+- Domain and runtime logic (session logic, state machines, policies, stored or
+  wire types, SQL) belongs in the dedicated crate that owns that job, not in
+  the Host.
+
 ## Languages
 
 - No Python in this repository. Write code in TypeScript or Rust; for any
