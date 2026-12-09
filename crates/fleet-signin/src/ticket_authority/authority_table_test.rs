@@ -83,14 +83,34 @@ fn a_key_that_is_not_canonical_1952_byte_base64url_is_refused() {
     let mut table = TicketAuthorityTable::default();
     for text in ["AAAA".to_owned(), format!("{}=", public_key(2))] {
         assert_eq!(
-            table.apply_published_key(&PublishedTicketKey {
+            table.apply_published_keys(&[PublishedTicketKey {
                 kid: kid(1),
                 lifecycle: PublishedKeyState::Active,
                 public_key: text,
-            }),
+            }]),
             Err(AuthorityTableError::MalformedPublicKey { kid: kid(1) })
         );
     }
+}
+
+#[test]
+fn a_snapshot_key_set_with_a_repeated_kid_is_refused_whole_and_leaves_the_table_unchanged() {
+    let mut table = TicketAuthorityTable::default();
+    let key = |index: usize, lifecycle| PublishedTicketKey {
+        kid: kid(index),
+        lifecycle,
+        public_key: public_key(u8::try_from(index).unwrap() + 1),
+    };
+    assert_eq!(
+        table.apply_published_keys(&[
+            key(0, PublishedKeyState::Active),
+            key(1, PublishedKeyState::Staged),
+            key(0, PublishedKeyState::Grace),
+        ]),
+        Err(AuthorityTableError::DuplicateKey { kid: kid(0) })
+    );
+    assert_eq!(table.key_changes(), 0);
+    assert!(table.key_set().unwrap().is_empty());
 }
 
 /// One Central-side change, as the log orders them. Values are per-key counters, so the
@@ -348,16 +368,18 @@ fn hegel_snapshot_then_overlapping_catch_up_converges_on_the_full_history() {
         let expected = ReferenceAuthority::of(&history);
         let (floors, keys) = ReferenceAuthority::of(&history[..cut]).snapshot();
         let mut receiver = TicketAuthorityTable::default();
-        for (kid, state) in &keys {
-            let index = KIDS.iter().position(|text| *text == kid.as_str()).unwrap();
-            receiver
-                .apply_published_key(&PublishedTicketKey {
+        let published: Vec<PublishedTicketKey> = keys
+            .iter()
+            .map(|(kid, state)| {
+                let index = KIDS.iter().position(|text| *text == kid.as_str()).unwrap();
+                PublishedTicketKey {
                     kid: kid.parse().unwrap(),
                     lifecycle: *state,
                     public_key: public_key(u8::try_from(index).unwrap() + 1),
-                })
-                .unwrap();
-        }
+                }
+            })
+            .collect();
+        receiver.apply_published_keys(&published).unwrap();
         for floor in &floors {
             receiver.apply_floor(floor);
         }

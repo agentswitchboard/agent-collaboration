@@ -53,6 +53,9 @@ enum KeyRecord {
 pub enum AuthorityTableError {
     #[error("ticket key {kid} has no canonical 1,952-byte public key")]
     MalformedPublicKey { kid: TicketSigningKeyId },
+    /// A snapshot published the same key more than once; the whole set is refused.
+    #[error("the snapshot publishes ticket key {kid} more than once")]
+    DuplicateKey { kid: TicketSigningKeyId },
     #[error("the published key set is invalid: {0}")]
     KeySet(#[from] TicketKeySetError),
 }
@@ -169,17 +172,34 @@ impl TicketAuthorityTable {
         changed.then(|| floor.clone())
     }
 
-    /// Applies one key from a snapshot.
+    /// Applies a snapshot's published key set, all or nothing: every entry is decoded and checked
+    /// before any is applied. A snapshot publishes each key once, so a `kid` that appears twice,
+    /// or that this table already holds, refuses the whole set.
     ///
     /// # Errors
     ///
-    /// A public key that is not canonical 1,952-byte base64url.
-    pub fn apply_published_key(
+    /// A public key that is not canonical 1,952-byte base64url, or a duplicate `kid`. The table
+    /// is unchanged.
+    pub fn apply_published_keys(
         &mut self,
-        key: &PublishedTicketKey,
+        keys: &[PublishedTicketKey],
     ) -> Result<(), AuthorityTableError> {
-        let public_key = decode_public_key(&key.kid, &key.public_key)?;
-        self.advance_key(&key.kid, key.lifecycle, Some(public_key));
+        let mut decoded = BTreeMap::new();
+        for key in keys {
+            let public_key = decode_public_key(&key.kid, &key.public_key)?;
+            if self.keys.contains_key(&key.kid)
+                || decoded
+                    .insert(key.kid.clone(), (key.lifecycle, public_key))
+                    .is_some()
+            {
+                return Err(AuthorityTableError::DuplicateKey {
+                    kid: key.kid.clone(),
+                });
+            }
+        }
+        for (kid, (lifecycle, public_key)) in decoded {
+            self.advance_key(&kid, lifecycle, Some(public_key));
+        }
         Ok(())
     }
 

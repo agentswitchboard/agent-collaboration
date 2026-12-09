@@ -171,10 +171,10 @@ impl TicketAuthorityFeed {
                 {
                     return self.resync(FeedResyncCause::OutOfOrder);
                 }
-                for key in &chunk.ticket_keys {
-                    if let Err(error) = table.apply_published_key(key) {
-                        return self.resync(FeedResyncCause::Malformed(error));
-                    }
+                // The key set is applied atomically; a malformed set drops the whole session, so
+                // no `Ready` for it can make the receiver serve.
+                if let Err(error) = table.apply_published_keys(&chunk.ticket_keys) {
+                    return self.resync(FeedResyncCause::Malformed(error));
                 }
                 for floor in &chunk.floors {
                     table.apply_floor(floor);

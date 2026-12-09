@@ -32,6 +32,9 @@ const TICKET: &str = "019f0000-0000-7000-8000-00000000b008";
 const SYNC: &str = "019f0000-0000-7000-8000-00000000b009";
 const NOW_MS: u64 = 1_800_000_000_000;
 
+#[path = "snapshot_key_set_test.rs"]
+mod snapshot_key_set;
+
 #[derive(Clone)]
 struct AwsLcVerifier;
 
