@@ -33,7 +33,10 @@ use switchboard_machine_core_store::{BoardNoticeHandoff, InboxDecision, InboxOff
 use switchboard_message_custody::{
     custody_operator::CustodyOperatorEvent,
     custody_task::CustodyTaskEvent,
-    handover_notice::{ManagedNoticePort, ManagedNoticeRun, NoticeDeferred, NoticeFuture},
+    handover::{NoticePreTakeRefusal, NoticeWriteOutcome},
+    handover_notice::{
+        ClaimedNotice, ManagedNoticePort, ManagedNoticeRun, NoticeDeferred, NoticeFuture,
+    },
 };
 use workspace_ids::{MessageId, SessionRef};
 use workspace_model::{
@@ -66,6 +69,46 @@ struct O2NoticePort {
     /// `Delivered` receipt, so `NEIGHBOUR`'s notice stays durably `Waiting` into the fixed
     /// `first_eligible_mark` where `AUTHOR` sorts ahead of `NEIGHBOUR` and stalls.
     neighbour_ready: Arc<AtomicBool>,
+    /// Set when the faults are seeded; from then on `AUTHOR`'s session never says whether it can
+    /// take input. Before that it takes its own write-outcome entry (messages R13), so that entry
+    /// is settled before `first_eligible_mark` and only the board pass runs there.
+    author_stalled: Arc<AtomicBool>,
+    /// Each write-outcome entry a session took: its session and text.
+    outcome_entries: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+/// A session that is not taking board notices yet: it takes its own write-outcome entry and
+/// proves it never wrote anything else, so a board notice returns to `Waiting`.
+struct OutcomeEntriesOnly {
+    clock: Arc<ManualClock>,
+    outcome_entries: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl ManagedNoticeRun for OutcomeEntriesOnly {
+    fn offer(self: Box<Self>, notice: ClaimedNotice) -> NoticeFuture<'static, NoticeWriteOutcome> {
+        if notice.write_outcomes().is_none() {
+            return Box::pin(async {
+                NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::RejectedBeforeTake)
+            });
+        }
+        let taken_at = self.clock.utc_now();
+        notice.while_live(|| {
+            self.outcome_entries.lock().unwrap().push((
+                notice.target().session_id.as_str().to_owned(),
+                notice.text(),
+            ));
+        });
+        Box::pin(async move { NoticeWriteOutcome::Written { taken_at } })
+    }
+}
+
+impl O2NoticePort {
+    fn outcome_entries_only(&self) -> Box<dyn ManagedNoticeRun> {
+        Box::new(OutcomeEntriesOnly {
+            clock: self.clock.clone(),
+            outcome_entries: self.outcome_entries.clone(),
+        })
+    }
 }
 
 impl ManagedNoticePort for O2NoticePort {
@@ -79,11 +122,16 @@ impl ManagedNoticePort for O2NoticePort {
             .unwrap()
             .push((now, target.session_id.as_str().to_owned()));
         if target.session_id.as_str() == STALLED_MAC_SESSION {
-            return Box::pin(std::future::pending());
+            if self.author_stalled.load(Ordering::SeqCst) {
+                return Box::pin(std::future::pending());
+            }
+            let run = self.outcome_entries_only();
+            return Box::pin(async move { Ok(run) });
         }
         if target.session_id.as_str() == NEIGHBOUR {
             if !self.neighbour_ready.load(Ordering::SeqCst) {
-                return Box::pin(async { Err(NoticeDeferred::WaitingForSession) });
+                let run = self.outcome_entries_only();
+                return Box::pin(async move { Ok(run) });
             }
             let run = Box::new(ReadyRun {
                 clock: self.clock.clone(),
@@ -150,6 +198,10 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
     let mut probed_store = None;
     let neighbour_ready = Arc::new(AtomicBool::new(false));
     let port_ready = neighbour_ready.clone();
+    let author_stalled = Arc::new(AtomicBool::new(false));
+    let port_stalled = author_stalled.clone();
+    let outcome_entries = Arc::new(Mutex::new(Vec::new()));
+    let port_outcome_entries = outcome_entries.clone();
     let mut stack = JoinedBoardStack::start_with_notice_port(O2_CASE, |clock| {
         let handed = Arc::new(Mutex::new(Vec::new()));
         let probed = Arc::new(Mutex::new(Vec::new()));
@@ -160,6 +212,8 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
             handed,
             probed,
             neighbour_ready: port_ready,
+            author_stalled: port_stalled,
+            outcome_entries: port_outcome_entries,
         }) as Arc<dyn ManagedNoticePort>)
     })
     .await;
@@ -358,6 +412,11 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
         }
         corrupt_mac_inbox_row(&stack.mac_database_path(), CORRUPT_MAC_NOTICE);
     }
+    // Both posters were told of their own accepted post once (messages R13) before the faults,
+    // so no write-outcome entry is owed inside `first_eligible_mark`.
+    let mut told = outcome_entries.lock().unwrap().clone();
+    told.sort();
+    author_stalled.store(true, Ordering::SeqCst);
     probed.lock().unwrap().clear();
     neighbour_ready.store(true, Ordering::SeqCst);
 
@@ -433,6 +492,17 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
 
     // Assert 1: Nothing was written at the default m15 cadence.
     assert_eq!(at_default, Some(vec![]), "no notice due at m15 {default}");
+    assert_eq!(
+        told,
+        [AUTHOR, NEIGHBOUR]
+            .map(|poster| (poster.to_owned(), "Outbox outcomes: 1 accepted.".to_owned())),
+        "each poster is told once that Central accepted its post"
+    );
+    assert_eq!(
+        outcome_entries.lock().unwrap().len(),
+        2,
+        "no write-outcome entry is offered again"
+    );
 
     // Assert 2: AUTHOR's damaged Central window failed isolated under engine_work_attempts.
     let author_attempt = failed_attempts.iter().find(|row| {

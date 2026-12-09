@@ -29,7 +29,9 @@ fn a_kept_message_yields_one_managed_notice_and_an_owned_seen_status_at_central(
             calls: takes.clone(),
             offers,
             result: NoticeResultScript::ReturnWriterTake,
+            outcome_entries: Arc::default(),
         });
+        let session_port = port.clone();
         let (mut case, ()) = NetworkCustody::setup_with_custody(
             link,
             |_| (),
@@ -108,6 +110,11 @@ fn a_kept_message_yields_one_managed_notice_and_an_owned_seen_status_at_central(
             )
             .await;
         assert_eq!(takes.load(Ordering::SeqCst), 1);
+        // R13: the same-Mac sender is also told, once, that Central accepted its write.
+        assert_eq!(
+            session_port.outcome_entries(),
+            vec!["Outbox outcomes: 1 accepted.".to_owned()]
+        );
         case.close().await;
     });
 }
@@ -131,6 +138,7 @@ fn recovered_writing_is_suppressed_and_reading_it_never_owes_seen() {
             calls: takes.clone(),
             offers,
             result: NoticeResultScript::ReturnWriterTake,
+            outcome_entries: Arc::default(),
         });
         let path = link.central.root_path().join("simulated-custody.sqlite");
         let recipient = SessionRef {

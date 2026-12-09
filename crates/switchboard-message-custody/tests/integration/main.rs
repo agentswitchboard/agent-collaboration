@@ -33,4 +33,5 @@ mod wake_receipt_fairness;
 mod worker_orphans;
 mod worker_turns;
 mod write_cutoff_faults;
+mod write_outcome_entries;
 mod write_selection_deadline;

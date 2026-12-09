@@ -15,14 +15,14 @@ use tokio::sync::watch;
 use workspace_model::Timestamp;
 
 #[derive(Clone, Copy)]
-pub(super) struct TimerPoll {
-    pub(super) deadline: ClockInstant,
-    pub(super) sampled_at: ClockInstant,
-    pub(super) elapsed: bool,
+pub(crate) struct TimerPoll {
+    pub(crate) deadline: ClockInstant,
+    pub(crate) sampled_at: ClockInstant,
+    pub(crate) elapsed: bool,
 }
 
 /// Observes only the timers of the task that receives this view of the shared clock.
-pub(super) struct ObservedClock {
+pub(crate) struct ObservedClock {
     clock: Arc<ManualClock>,
     polls: watch::Sender<Vec<TimerPoll>>,
     active_timers: watch::Sender<BTreeMap<usize, ClockInstant>>,
@@ -31,7 +31,7 @@ pub(super) struct ObservedClock {
 }
 
 impl ObservedClock {
-    pub(super) fn new(clock: Arc<ManualClock>) -> Self {
+    pub(crate) fn new(clock: Arc<ManualClock>) -> Self {
         Self {
             clock,
             polls: watch::channel(Vec::new()).0,
@@ -41,11 +41,11 @@ impl ObservedClock {
         }
     }
 
-    pub(super) fn checkpoint(&self) -> usize {
+    pub(crate) fn checkpoint(&self) -> usize {
         self.polls.borrow().len()
     }
 
-    pub(super) async fn next_active_deadline(&self) -> ClockInstant {
+    pub(crate) async fn next_active_deadline(&self) -> ClockInstant {
         let now = self.monotonic_now();
         let mut active = self.active_timers.subscribe();
         let active = active
@@ -70,7 +70,7 @@ impl ObservedClock {
         );
     }
 
-    pub(super) async fn observe(
+    pub(crate) async fn observe(
         &self,
         after: usize,
         is_expected: impl Fn(TimerPoll) -> bool,

@@ -40,6 +40,7 @@ fn lost_receipt_answer_resends_on_the_new_connection_and_only_matching_full_answ
             calls: takes.clone(),
             offers,
             result: NoticeResultScript::ReturnWriterTake,
+            outcome_entries: Arc::default(),
         });
         let (mut case, ()) = NetworkCustody::setup_with_custody(
             link,
