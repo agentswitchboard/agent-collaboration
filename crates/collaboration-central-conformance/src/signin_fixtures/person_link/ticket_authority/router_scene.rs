@@ -13,7 +13,9 @@ use super::super::membership_fixture::{
 };
 use super::{FIRST_NAME, TicketAuthorityHost, correlation, daemon_link, issued};
 use crate::ConformanceResult as Result;
-use central_link_protocol::person_link_rpc::IssueMachineCapabilityTicket;
+use central_link_protocol::person_link_rpc::{
+    IssueMachineCapabilityTicket, IssuedMachineCapabilityTicket,
+};
 use reqwest_websocket::WebSocket;
 use workspace_ids::{MachineId, PersonId, WorkspaceId};
 
@@ -93,6 +95,33 @@ pub async fn open_router_ticket_scene(
 }
 
 impl RouterTicketScene {
+    /// The Member asks Central, on a person link of their own, for another ticket for the
+    /// machine; it is signed by whichever key is active now.
+    ///
+    /// # Errors
+    ///
+    /// The link could not be opened, or Central refused the ticket.
+    pub async fn issue_member_ticket(
+        &self,
+        host: &impl TicketAuthorityHost,
+        serial: u16,
+    ) -> Result<IssuedMachineCapabilityTicket> {
+        let member = Person::member(&self.organization, NOW_SECONDS)?;
+        let mut member_link = daemon_link(host, &member).await?;
+        issued(
+            member_link
+                .issue(
+                    &self.organization,
+                    &correlation(serial)?,
+                    IssueMachineCapabilityTicket {
+                        machine_id: self.machine_id.clone(),
+                        workspace_ids: None,
+                    },
+                )
+                .await?,
+        )
+    }
+
     /// The Manager removes the Member from the workspace: its epoch advances on every feed.
     ///
     /// # Errors

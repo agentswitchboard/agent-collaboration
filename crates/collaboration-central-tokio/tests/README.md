@@ -126,7 +126,12 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   and a new subscription is the fresh authenticated resync. Both journeys share the
   read service's `test_support::OneSessionReader`. Each file also revokes the signing key
   during an active follow (F3): the revocation's own wake cuts a held page and an idle
-  follow, with no later change needed.
+  follow, with no later change needed. `daemon_ticket_reads` also runs the real Router and
+  daemon receivers side by side through a delayed key stage (PQ contract §5): with every
+  post-commit wake held, a second key is staged and activated and signs the Member's ticket;
+  after both receivers have had every turn a live push gets, both refuse that ticket as
+  `UnknownKeyId` while the first key's ticket still reads; releasing the held wakes alone
+  delivers the publication, and both then admit and read under the same ticket.
 
 - `organization_signin::ticket_authority_edges` runs the shared workspace-capability
   ticket scenario (`sessions/DEL-23`) over the real person and machine links: a person

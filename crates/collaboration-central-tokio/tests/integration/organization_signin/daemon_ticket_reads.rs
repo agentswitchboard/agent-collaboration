@@ -9,9 +9,12 @@
 //! fresh authenticated subscription resyncs and only a ticket admitted in the new session reads;
 //! removing the Member from the workspace cuts both again through the live push. A second
 //! journey revokes the signing key during an active follow (F3): the revocation's own wake cuts
-//! both, and the daemon's link stays open.
+//! both, and the daemon's link stays open. A third runs the real Router and daemon receivers
+//! side by side through a delayed key stage: a ticket under a key whose publication is held is
+//! refused as unknown by both, and admitted and read by both once the publication arrives.
 
 use super::person_link_edges::{NativeEdgeHost, with_host};
+use super::router_ticket_reads::{RouterLink, RouterReads};
 use super::support::Result;
 use central_person_link_client::PersonTicketAuthoritySubscription;
 use central_person_link_client::test_support::fixture_authority::FixturePerson;
@@ -22,7 +25,7 @@ use collaboration_central_conformance::signin_fixtures::person_link::{
 use collaboration_central_conformance::signin_fixtures::{
     MEMBER, MEMBER_SUBJECT, NOW_SECONDS, ORGANIZATION, POLICY, Person, SESSION,
 };
-use fleet_signin::ticket_authority::FeedBinding;
+use fleet_signin::ticket_authority::{AdmittedTicket, FeedBinding, TicketAdmissionRefusal};
 use router_clock::{ManualClock, RuntimeClock};
 use std::sync::Arc;
 use switchboard_session_ports::VerifiedReadPrincipal;
@@ -31,6 +34,7 @@ use switchboard_session_read_service::test_support::{
     OneSessionReader, PROMPT_TURNS, is_cut, until_cut,
 };
 use switchboard_ticket_authority::{MacMlDsa65Verifier, TicketAuthorityGate};
+use workspace_capability_ticket::TicketVerificationError;
 use workspace_ids::TicketAuthoritySyncId;
 
 /// Rounds of scheduler turns a feed may take to become ready, or a change to reach the gate.
@@ -264,11 +268,160 @@ async fn daemon_key_revocation(host: &NativeEdgeHost, scene: RouterTicketScene) 
     Ok(())
 }
 
+/// One real receiver under test: its gate, the binding it admits under, and its reader.
+struct Receiver<'reads> {
+    label: &'static str,
+    gate: &'reads TicketAuthorityGate,
+    binding: FeedBinding,
+    reader: &'reads OneSessionReader,
+}
+
+impl Receiver<'_> {
+    async fn admit(
+        &self,
+        token: &str,
+    ) -> std::result::Result<AdmittedTicket, TicketAdmissionRefusal> {
+        self.gate
+            .admit(&self.binding, token.as_bytes(), &MacMlDsa65Verifier)
+            .await
+    }
+
+    /// Admits `token` and reads under it.
+    async fn reads_under(&self, token: &str, what: &str) -> Result<()> {
+        let admitted = self
+            .admit(token)
+            .await
+            .map_err(|refusal| format!("{}: {what} was refused: {refusal:?}", self.label))?;
+        if !self.reader.reads(&admitted.principal).await? {
+            return Err(format!("{}: {what} was admitted but did not read", self.label).into());
+        }
+        Ok(())
+    }
+
+    /// Waits for the receiver to apply what lets it admit `token`, then reads under it.
+    async fn reads_once_applied(&self, token: &str, what: &str) -> Result<()> {
+        for _ in 0..ROUNDS {
+            if self.admit(token).await.is_ok() {
+                return self.reads_under(token, what).await;
+            }
+            for _ in 0..PROMPT_TURNS {
+                tokio::task::yield_now().await;
+            }
+        }
+        Err(format!(
+            "{}: {what} was never admitted: {:?}",
+            self.label,
+            self.admit(token).await
+        )
+        .into())
+    }
+}
+
+/// PQ contract §5, the delayed-stage case, on the real Router and daemon receivers. Both are
+/// ready on the first key. A second key is staged and activated, each step's post-commit wake
+/// held, and the Member is issued a ticket under it: neither receiver has the second key's
+/// publication, so both refuse that ticket as signed by an unknown key while the first key's
+/// ticket still reads. Once the held wakes are let through, both receivers apply the
+/// publication and admit and read under the very same ticket.
+async fn delayed_staged_key(host: &NativeEdgeHost, scene: RouterTicketScene) -> Result<()> {
+    let router = RouterReads::open(&scene).await?;
+    let mut link = RouterLink::start(&scene, &router.gate, &router.clock);
+    link.ready_after(&router.gate, None, &router.clock).await?;
+    let daemon = DaemonReads::open(&scene).await?;
+    let client = daemon.signin.client();
+    let mut subscription = client
+        .subscribe_ticket_authority(scene.machine_id.clone(), Arc::clone(&daemon.gate) as _)
+        .await?;
+    ready_after(&daemon.gate, &mut subscription, None).await?;
+    let receivers = [
+        Receiver {
+            label: "the Router",
+            gate: &router.gate,
+            binding: FeedBinding::router(&scene.organization, &scene.machine_id)?,
+            reader: &router.reader,
+        },
+        Receiver {
+            label: "the daemon",
+            gate: &daemon.gate,
+            binding: FeedBinding::daemon(&scene.organization, &scene.member, &scene.machine_id)?,
+            reader: &daemon.reader,
+        },
+    ];
+    for receiver in &receivers {
+        receiver
+            .reads_under(&scene.ticket, "the first key's ticket")
+            .await?;
+    }
+
+    // Every wake held: the second key is staged and activated, each step sending the wake a
+    // lifecycle step sends, and the key signs the Member's ticket.
+    host.hold_ticket_feed_wakes().await?;
+    let second_kid = host.stage_ticket_signing_key().await?;
+    host.wake_ticket_feeds().await?;
+    host.activate_staged_ticket_signing_key(&second_kid).await?;
+    host.wake_ticket_feeds().await?;
+    let second = scene.issue_member_ticket(host, 21).await?;
+    if second.kid.as_str() != second_kid {
+        return Err(format!("the ticket was signed by {}, not {second_kid}", second.kid).into());
+    }
+
+    // Both receivers get the turns any live push is given to reach them; with the wake held,
+    // nothing arrives. Before either has the publication: an unknown key, while the first key
+    // reads.
+    for _ in 0..ROUNDS * PROMPT_TURNS {
+        tokio::task::yield_now().await;
+    }
+    for receiver in &receivers {
+        let refused = receiver.admit(&second.token).await;
+        if refused.as_ref().err()
+            != Some(&TicketAdmissionRefusal::Ticket(
+                TicketVerificationError::UnknownKeyId,
+            ))
+        {
+            return Err(format!(
+                "{} did not refuse the unpublished key as unknown: {:?}",
+                receiver.label,
+                refused.map(|admitted| admitted.principal)
+            )
+            .into());
+        }
+        receiver
+            .reads_under(
+                &scene.ticket,
+                "the first key's ticket while the second is held",
+            )
+            .await?;
+    }
+
+    // Releasing the held wakes alone delivers the publication to both.
+    host.release_ticket_feed_wakes().await?;
+    for receiver in &receivers {
+        receiver
+            .reads_once_applied(&second.token, "the second key's ticket")
+            .await?;
+    }
+
+    drop(subscription);
+    drop(client);
+    daemon.signin.close().await;
+    link.stop().await
+}
+
 #[tokio::test]
 async fn native_daemon_person_link_drives_the_read_release_barrier() -> Result {
     with_host(async |host| {
         let scene = open_router_ticket_scene(host).await?;
         daemon_ticket_reads(scene).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn native_router_and_daemon_reject_unknown_staged_key_until_held_wake_delivers_it() -> Result
+{
+    with_host(async |host| {
+        let scene = open_router_ticket_scene(host).await?;
+        delayed_staged_key(host, scene).await
     })
     .await
 }

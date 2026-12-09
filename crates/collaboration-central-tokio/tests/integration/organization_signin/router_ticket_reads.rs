@@ -85,7 +85,7 @@ impl LeaseSource<u8> for SceneLease {
 }
 
 /// One running Router machine link with the feed attached.
-struct RouterLink {
+pub(super) struct RouterLink {
     shutdown: watch::Sender<bool>,
     driver: tokio::task::JoinHandle<()>,
     status: watch::Receiver<LinkStatus>,
@@ -95,7 +95,7 @@ struct RouterLink {
 }
 
 impl RouterLink {
-    fn start(
+    pub(super) fn start(
         scene: &RouterTicketScene,
         gate: &Arc<TicketAuthorityGate>,
         clock: &Arc<ManualClock>,
@@ -138,7 +138,7 @@ impl RouterLink {
     /// steps while it waits, as a running Router's clock does, so a dial backoff runs out. A
     /// link that faults, ends, or is still not ready after the bounded steps fails with every
     /// status it passed through.
-    async fn ready_after(
+    pub(super) async fn ready_after(
         &mut self,
         gate: &TicketAuthorityGate,
         previous: Option<&TicketAuthoritySyncId>,
@@ -168,7 +168,7 @@ impl RouterLink {
     }
 
     /// Stops the link, as a dropped connection or a stopped Router does.
-    async fn stop(self) -> Result<()> {
+    pub(super) async fn stop(self) -> Result<()> {
         self.shutdown.send_replace(true);
         self.driver.await?;
         Ok(())
@@ -188,15 +188,15 @@ async fn admit(
 }
 
 /// The Router's clock, its ticket authority gate, and a reader over one session log.
-struct RouterReads {
-    clock: Arc<ManualClock>,
-    gate: Arc<TicketAuthorityGate>,
-    reader: OneSessionReader,
-    _folder: tempfile::TempDir,
+pub(super) struct RouterReads {
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) gate: Arc<TicketAuthorityGate>,
+    pub(super) reader: OneSessionReader,
+    pub(super) _folder: tempfile::TempDir,
 }
 
 impl RouterReads {
-    async fn open(scene: &RouterTicketScene) -> Result<Self> {
+    pub(super) async fn open(scene: &RouterTicketScene) -> Result<Self> {
         let clock = Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp(NOW_SECONDS, 0).ok_or("scene time")?,
         ));
