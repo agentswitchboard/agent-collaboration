@@ -161,7 +161,9 @@ async fn send(
 }
 
 /// Moves to the Mac's flush wake for `mark` once its custody waits for it, while its link is
-/// parked on time.
+/// parked on time. A send made inside its mark's open window, after this Mac's jittered wake,
+/// is flushed at once: custody never parks on a wake already past, so there is nothing to wait
+/// for or move to. The jitter comes from the machine id each run enrolls, so either case occurs.
 async fn to_flush_wake(
     clock: &ManualClock,
     mac: &mut RunningFixtureMac,
@@ -177,6 +179,9 @@ async fn to_flush_wake(
         mark,
         MachineFlushJitter::new(machine).jitter_millis(mark),
     );
+    if wake <= clock.monotonic_now() {
+        return;
+    }
     clock.not_due_check_now(wake).await;
     advance_quietly(clock, &mut [&mut mac.driver_waits], wake).await;
 }
