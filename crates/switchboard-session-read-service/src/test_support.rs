@@ -74,10 +74,14 @@ impl ApprovalWaitDisclosure for NoApprovals {
 }
 
 fn saved_reply(text: &str) -> Result<Item, ReaderError> {
+    reply_at("i1", 1, text)
+}
+
+fn reply_at(id: &str, place: u64, text: &str) -> Result<Item, ReaderError> {
     Ok(Item {
-        id: "i1".parse()?,
+        id: id.parse()?,
         turn: Some("turn-1".parse()?),
-        order: ItemOrder::from(1),
+        order: ItemOrder::from(place),
         first_seen_at_ms: FirstSeenAtMs::try_from(1_000)?,
         body: ItemBody::Assistant {
             group: GroupPlace {
@@ -95,6 +99,8 @@ fn saved_reply(text: &str) -> Result<Item, ReaderError> {
 /// its log, released through `gate`.
 pub struct OneSessionReader {
     service: SessionReadService,
+    writer: Arc<SessionLogWriter>,
+    key: SessionLogKey,
     gate: Arc<RevocationGate>,
     address: SessionReadAddress,
     stop: CancellationToken,
@@ -146,11 +152,11 @@ impl OneSessionReader {
         let session_id: SessionId = SESSION.parse()?;
         let router_run_id: RouterRunId = RUN.parse()?;
         let service = SessionReadService::new(ReadServiceParts {
-            writer,
+            writer: Arc::clone(&writer),
             directory: Arc::new(OneSession {
                 session_id: session_id.clone(),
                 entry: SessionDirectoryEntry {
-                    log_key: key,
+                    log_key: key.clone(),
                     attachment_generation: AttachmentGeneration::INITIAL,
                     running: true,
                 },
@@ -164,6 +170,8 @@ impl OneSessionReader {
         });
         Ok(Self {
             service,
+            writer,
+            key,
             gate,
             address: SessionReadAddress {
                 machine_id,
@@ -172,6 +180,36 @@ impl OneSessionReader {
             },
             stop,
         })
+    }
+
+    /// A reader connection over the session, for a server that serves its reads.
+    #[must_use]
+    pub fn connect(&self) -> ReadConnection {
+        self.service.connect()
+    }
+
+    /// The session's read address.
+    #[must_use]
+    pub fn address(&self) -> &SessionReadAddress {
+        &self.address
+    }
+
+    /// Saves one more finished reply, item `id` at `place`.
+    ///
+    /// # Errors
+    ///
+    /// The log could not be written.
+    pub async fn save_reply(&self, id: &str, place: u64, text: &str) -> Result<(), ReaderError> {
+        self.writer
+            .commit_events(
+                self.key.clone(),
+                None,
+                vec![self.writer.new_event(SessionLogEventPayload::ItemFinished {
+                    item: reply_at(id, place, text)?,
+                })],
+            )
+            .await?;
+        Ok(())
     }
 
     fn page_request(&self) -> Result<PageRequest, ReaderError> {

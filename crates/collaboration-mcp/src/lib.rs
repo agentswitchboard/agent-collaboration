@@ -7,8 +7,17 @@ mod loopback_bind_address;
 mod mcp_server;
 pub use mcp_server::endpoint_tool_names;
 mod native_schema_definitions;
+mod request_origin_guard;
 mod router_executable_check;
+mod session_read_admission;
 mod tool_call_registry;
+
+pub use mcp_server::SessionReadServing;
+pub use session_read_admission::{LOCAL_OWNER_PROOF_HEADER, SessionReadAdmission};
+#[cfg(test)]
+mod read_ticket_fixture;
+#[cfg(test)]
+mod session_read_http_tests;
 
 pub use collaboration_api_router::{
     CollaborationApiConfig, CollaborationApiListener, CollaborationApiRouter,

@@ -15,6 +15,7 @@
 mod ml_dsa_65;
 mod ticket_authority_gate;
 
+pub use fleet_signin::ticket_authority::{FeedBinding, TicketAdmissionRefusal};
 pub use ml_dsa_65::MacMlDsa65Verifier;
 pub use ticket_authority_gate::TicketAuthorityGate;
 

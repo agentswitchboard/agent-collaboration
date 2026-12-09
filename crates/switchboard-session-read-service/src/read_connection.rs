@@ -70,6 +70,12 @@ impl ReadConnection {
         Self { core, id }
     }
 
+    /// The machine this Router reads for: what a machine-wide ending names.
+    #[must_use]
+    pub fn machine_id(&self) -> &workspace_ids::MachineId {
+        &self.core.machine_id
+    }
+
     /// A fresh UUIDv7 from the injected clock's time.
     fn mint<Id: std::str::FromStr>(&self) -> Option<Id> {
         self.core

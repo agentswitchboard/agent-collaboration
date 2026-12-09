@@ -471,6 +471,7 @@ impl CollaborationRuntime {
                 native_definitions,
                 router_executable_check,
                 mcp_token_authenticator,
+                session_read: None,
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             });

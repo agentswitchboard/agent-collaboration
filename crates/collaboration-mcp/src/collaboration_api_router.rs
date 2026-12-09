@@ -13,9 +13,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use collaboration_contracts::{
-    McpAuthenticatedCaller, McpTokenAuthOutcome, SessionMcpTokenAuthenticator,
-};
+use collaboration_contracts::SessionMcpTokenAuthenticator;
 use collaboration_protocol::McpEndpoint;
 use collaboration_service::CollaborationApplication;
 use rmcp::{
@@ -57,6 +55,10 @@ pub struct CollaborationApiConfig {
     pub router_executable_check: Arc<dyn crate::RouterExecutableCheck>,
     /// Optional per-session Hop 1 MCP bearer token authenticator.
     pub mcp_token_authenticator: Option<Arc<dyn SessionMcpTokenAuthenticator>>,
+    /// The session read tools: what read credentials (workspace tickets, local owner proofs)
+    /// are checked against and the reader that answers them. Without it the listener takes no
+    /// read credential and serves no read tool.
+    pub session_read: Option<crate::SessionReadServing>,
     /// Requests one listener runs at once; requests beyond it are shed as `overloaded`.
     pub concurrent_requests: usize,
     /// Cancelling it cancels every in-flight tool call and stops every listener.
@@ -149,14 +151,38 @@ pub fn collaboration_api_router(
         );
     }
     let admission = Arc::new(Semaphore::new(config.concurrent_requests));
+    // The listener's own DNS-rebinding check runs before credentials, capacity, the session
+    // read handler and the MCP library, from the same lists the library is given.
+    let origin_policy = crate::request_origin_guard::RequestOriginPolicy::new(
+        &service_config.allowed_hosts,
+        &service_config.allowed_origins,
+    );
     let mut router = router
+        .layer(middleware::from_fn_with_state(
+            crate::mcp_server::SessionReadIntercept {
+                serving: config.session_read.clone(),
+                max_request_body_bytes: MAX_REQUEST_BODY_BYTES,
+                shutdown: config.shutdown.clone(),
+            },
+            crate::mcp_server::serve_session_reads,
+        ))
         .layer(middleware::from_fn_with_state(
             admission,
             shed_past_capacity,
         ))
         .layer(middleware::from_fn_with_state(
-            config.mcp_token_authenticator.clone(),
+            CallerCredentials {
+                agent_tokens: config.mcp_token_authenticator.clone(),
+                read_admission: config
+                    .session_read
+                    .as_ref()
+                    .map(|serving| serving.admission.clone()),
+            },
             authenticate_mcp_caller,
+        ))
+        .layer(middleware::from_fn_with_state(
+            origin_policy,
+            crate::request_origin_guard::guard_request_origin,
         ));
     if let Some(authority) = normalization.filter(|authority| authority.https_port().get() == 443) {
         router = router.layer(middleware::from_fn_with_state(
@@ -351,49 +377,32 @@ fn overloaded_http_response() -> Response {
         .into_response()
 }
 
-/// Verifies any presented Hop 1 `Authorization: Bearer <token>` header before request
-/// admission or tool dispatch. Duplicate, unknown, revoked, or non-Bearer headers fail closed
-/// with HTTP `401 Unauthorized`. A token whose creation has not settled holds the request,
-/// outside admission, until it is bound (the call proceeds as that session) or revoked (401).
-/// Absent headers proceed as `Unproven`.
+/// What a listener checks a request's one credential against.
+#[derive(Clone)]
+struct CallerCredentials {
+    agent_tokens: Option<Arc<dyn SessionMcpTokenAuthenticator>>,
+    read_admission: Option<crate::SessionReadAdmission>,
+}
+
+/// Verifies the request's one credential before request admission or tool dispatch (see
+/// [`crate::session_read_admission`]). A Hop 1 `Bearer` token that is unknown or revoked,
+/// a duplicated header, or a scheme the listener does not take fails closed with HTTP
+/// `401 Unauthorized`; a Hop 1 token whose creation has not settled holds the request,
+/// outside admission, until it is bound or revoked. A read credential is never an HTTP error:
+/// its read calls answer the one refusal. Absent headers proceed as `Unproven`.
 async fn authenticate_mcp_caller(
-    State(authenticator): State<Option<Arc<dyn SessionMcpTokenAuthenticator>>>,
+    State(credentials): State<CallerCredentials>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let mut auth_headers = request
-        .headers()
-        .get_all(axum::http::header::AUTHORIZATION)
-        .iter();
-    let caller = match (auth_headers.next(), auth_headers.next()) {
-        (None, _) => McpAuthenticatedCaller::Unproven,
-        (Some(_), Some(_)) => return unauthorized_http_response(),
-        (Some(raw), None) => {
-            let Ok(header) = raw.to_str() else {
-                return unauthorized_http_response();
-            };
-            let Some(token) = header
-                .strip_prefix("Bearer ")
-                .filter(|token| !token.is_empty() && !token.chars().any(char::is_whitespace))
-            else {
-                return unauthorized_http_response();
-            };
-            let Some(authenticator) = authenticator.as_ref() else {
-                return unauthorized_http_response();
-            };
-            let outcome = match authenticator.authenticate(token) {
-                McpTokenAuthOutcome::AwaitingBind(wait) => wait.settle().await,
-                settled => settled,
-            };
-            match outcome {
-                McpTokenAuthOutcome::Authenticated(session) => {
-                    McpAuthenticatedCaller::Session(session)
-                }
-                McpTokenAuthOutcome::Rejected | McpTokenAuthOutcome::AwaitingBind(_) => {
-                    return unauthorized_http_response();
-                }
-            }
-        }
+    let Ok(caller) = crate::session_read_admission::verify_request_credentials(
+        request.headers(),
+        credentials.agent_tokens.as_ref(),
+        credentials.read_admission.as_ref(),
+    )
+    .await
+    else {
+        return unauthorized_http_response();
     };
     request.extensions_mut().insert(caller);
     next.run(request).await

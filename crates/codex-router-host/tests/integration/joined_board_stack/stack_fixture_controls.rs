@@ -29,6 +29,7 @@ impl JoinedBoardStack {
                 collaboration_protocol::RouterExecutableRelation::Match,
             )),
             mcp_token_authenticator: None,
+            session_read: None,
             concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
             shutdown: shutdown.clone(),
         };

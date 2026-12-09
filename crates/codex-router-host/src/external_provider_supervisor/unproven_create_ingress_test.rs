@@ -163,6 +163,7 @@ async fn assert_unproven_create_refused_on_both_listeners(install_disconnected_r
             RouterExecutableRelation::Match,
         )),
         mcp_token_authenticator: Some(mcp_tokens),
+        session_read: None,
         concurrent_requests: 32,
         shutdown: shutdown.clone(),
     };
