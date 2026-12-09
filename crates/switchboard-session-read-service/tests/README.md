@@ -20,6 +20,10 @@ journey belong to other deliverables.
 - `v22_revocation`: the release barrier under each of the four advances (workspace epoch,
   allowance, person and organization revision), and an advance between a follow's admission
   and the start of its stream.
+- `v22_feed_loss`: the barrier fails closed on the ticket authority feed (`sessions/DEL-23`):
+  a lost feed ends a ticket follow at once and refuses new ticket requests, the local owner
+  reads on, and a ticket still current reads again once the feed is ready. `support.rs`
+  starts every rig with a ready feed.
 - `v23_live_text`: two readers rebuilding live text across a mid-item join (text added inside
   the join), the running tool output's newest 16 KiB window, and cadence under other items'
   saves.

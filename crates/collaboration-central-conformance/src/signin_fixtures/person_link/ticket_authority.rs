@@ -10,6 +10,7 @@
 //! snapshot, and that a change whose commit woke nobody is still delivered, in commit order,
 //! on the next wake.
 
+mod feed_expectations;
 mod feed_socket;
 
 use super::super::{MEMBER, MEMBER_SUBJECT, NOW_SECONDS, Person, fresh_request_id, machine_token};
@@ -26,8 +27,10 @@ use central_link_protocol::person_link_rpc::{
     IssueMachineCapabilityTicket, IssueMachineCapabilityTicketRefusal,
     IssueMachineCapabilityTicketResult, IssuedMachineCapabilityTicket,
 };
-use central_link_protocol::ticket_authority_feed::{
-    AuthorityDelta, AuthorityFloor, TicketAuthorityRefusal,
+use central_link_protocol::ticket_authority_feed::TicketAuthorityRefusal;
+use feed_expectations::{
+    expect_allowance, expect_grants, expect_key_revoked, expect_membership, expect_person, sorted,
+    sorted_denials,
 };
 use feed_socket::{FeedSocket, Subscription};
 use fleet_runtime_ports::MlDsa65Verification;
@@ -214,7 +217,7 @@ pub async fn check_workspace_capability_ticket_fences_and_reconnect_sync(
     ] {
         expect_membership(
             socket.next_push(sync_id).await?,
-            &cast,
+            &cast.member,
             &cast.first,
             2,
             false,
@@ -292,7 +295,7 @@ pub async fn check_workspace_capability_ticket_fences_and_reconnect_sync(
     ] {
         expect_membership(
             socket.next_push(sync_id).await?,
-            &cast,
+            &cast.member,
             &cast.first,
             3,
             true,
@@ -511,115 +514,6 @@ fn issued(result: IssueMachineCapabilityTicketResult) -> Result<IssuedMachineCap
     }
 }
 
-fn expect_grants(
-    admitted: &AdmittedTicket,
-    granted: &[&WorkspaceId],
-    denied: &[(&WorkspaceId, WorkspaceDenial)],
-    label: &str,
-) -> Result<()> {
-    let actual: Vec<WorkspaceId> = admitted
-        .principal
-        .workspace_ticket()
-        .map(|ticket| {
-            ticket
-                .grants()
-                .iter()
-                .map(|grant| grant.workspace_id.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    let expected_denied: Vec<(WorkspaceId, WorkspaceDenial)> = denied
-        .iter()
-        .map(|(workspace, denial)| ((*workspace).clone(), *denial))
-        .collect();
-    if sorted(actual.clone()) != sorted(granted.iter().map(|id| (*id).clone()).collect())
-        || sorted_denials(admitted.denied.clone()) != sorted_denials(expected_denied)
-    {
-        return Err(format!(
-            "{label}: admitted {actual:?} and denied {:?}, expected {granted:?} and {denied:?}",
-            admitted.denied
-        )
-        .into());
-    }
-    Ok(())
-}
-
-fn expect_membership(
-    delta: AuthorityDelta,
-    cast: &Cast,
-    workspace: &WorkspaceId,
-    epoch: u64,
-    reads: bool,
-    label: &str,
-) -> Result<()> {
-    let expected = AuthorityDelta::Floor {
-        floor: AuthorityFloor::Membership {
-            person_id: cast.member.clone(),
-            workspace_id: workspace.clone(),
-            workspace_auth_epoch: epoch,
-            reads_sessions: reads,
-        },
-    };
-    expect_delta(delta, &expected, label)
-}
-
-fn expect_allowance(
-    delta: AuthorityDelta,
-    workspace: &WorkspaceId,
-    generation: u64,
-    active: bool,
-    label: &str,
-) -> Result<()> {
-    let expected = AuthorityDelta::Floor {
-        floor: AuthorityFloor::Allowance {
-            workspace_id: workspace.clone(),
-            allowance_generation: generation,
-            active,
-        },
-    };
-    expect_delta(delta, &expected, label)
-}
-
-fn expect_person(
-    delta: AuthorityDelta,
-    person: &PersonId,
-    revision: i64,
-    label: &str,
-) -> Result<()> {
-    let expected = AuthorityDelta::Floor {
-        floor: AuthorityFloor::Person {
-            person_id: person.clone(),
-            revision,
-            admits: true,
-        },
-    };
-    expect_delta(delta, &expected, label)
-}
-
-fn expect_key_revoked(delta: AuthorityDelta, kid: &str, label: &str) -> Result<()> {
-    let expected = AuthorityDelta::TicketKeyRevoked { kid: kid.parse()? };
-    expect_delta(delta, &expected, label)
-}
-
-fn expect_delta(delta: AuthorityDelta, expected: &AuthorityDelta, label: &str) -> Result<()> {
-    if &delta != expected {
-        return Err(format!("{label}: received {delta:?}, expected {expected:?}").into());
-    }
-    Ok(())
-}
-
 fn correlation(serial: u16) -> Result<CorrelationId> {
     Ok(format!("019f0000-0000-7000-8000-{serial:012x}").parse()?)
-}
-
-fn sorted(mut workspaces: Vec<WorkspaceId>) -> Vec<WorkspaceId> {
-    workspaces.sort();
-    workspaces
-}
-
-fn sorted_denials(
-    mut denied: Vec<(WorkspaceId, WorkspaceDenial)>,
-) -> Vec<(WorkspaceId, WorkspaceDenial)> {
-    denied.sort_by(|left, right| left.0.cmp(&right.0));
-    denied
 }

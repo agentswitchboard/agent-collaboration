@@ -113,6 +113,15 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   person routes answer the five organization calls and the three approval calls
   (approvals/D1, D5) through the client-type policy.
 
+- `organization_signin::ticket_authority_edges` runs the shared workspace-capability
+  ticket scenario (`sessions/DEL-23`) over the real person and machine links: a person
+  is issued a ticket; two Routers and two daemons sync the authority feed and admit it
+  through `fleet-signin`'s receiver; each fence (membership epoch, allowance generation,
+  person revision, key revocation) cuts exactly its scope; one machine and one person
+  never see the other's authority; a daemon that reconnects finds a change made while it
+  was away in its snapshot; and a key revocation whose commit woke no feed is delivered
+  in commit order on the next wake. The host's custody stages and activates the key.
+
 - `organization_signin::machine_login`: the real private device/token decision
   routes, exact immutable three-field approval replies across reopen, both BA1
   grant orders, generation-stable active repeats, code and receipt boundaries,
