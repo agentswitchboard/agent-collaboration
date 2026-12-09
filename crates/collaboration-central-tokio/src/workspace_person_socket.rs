@@ -3,7 +3,7 @@
 use super::{
     LinkState, Runtime, link_gate,
     link_io::{IncomingText, LinkWrites, configure_upgrade, receive_text},
-    ticket_feeds::SocketTicketFeeds,
+    ticket_feeds::{SocketTicketFeeds, send_all},
 };
 use axum::{
     extract::{
@@ -182,7 +182,7 @@ async fn serve(
                     deferred_tasks.shutdown().await;
                     return writes.close(&mut socket, close_code::ERROR, "central unavailable").await;
                 };
-                if !send_feed_frames(&mut socket, &writes, frames).await {
+                if !send_all(&mut socket, &writes, frames).await {
                     deferred_tasks.shutdown().await;
                     return;
                 }
@@ -244,7 +244,7 @@ async fn serve(
                     scope,
                 )
                 .await;
-            if !send_feed_frames(&mut socket, &writes, frames).await {
+            if !send_all(&mut socket, &writes, frames).await {
                 deferred_tasks.shutdown().await;
                 return;
             }
@@ -303,20 +303,6 @@ async fn send_person_reply(
             false
         }
     }
-}
-
-/// Writes feed frames in order; a failed write ends the socket and with it every session.
-async fn send_feed_frames(
-    socket: &mut WebSocket,
-    writes: &LinkWrites<'_>,
-    frames: Vec<LinkFrame>,
-) -> bool {
-    for frame in frames {
-        if !writes.send(socket, &frame).await {
-            return false;
-        }
-    }
-    true
 }
 
 async fn reconnect(socket: &mut WebSocket, writes: &LinkWrites<'_>) {

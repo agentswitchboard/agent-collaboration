@@ -202,11 +202,7 @@ async fn serve_link(
                     writes.close(&mut socket, close_code::ERROR, "central unavailable").await;
                     return;
                 };
-                for frame in frames {
-                    if !writes.send(&mut socket, &frame).await {
-                        return;
-                    }
-                }
+                if !ticket_feeds::send_all(&mut socket, &writes, frames).await { return; }
                 continue;
             }
             Some(deferred) = deferred_typed_rx.recv() => {
@@ -317,27 +313,17 @@ async fn serve_link(
             }
         };
         match frame {
-            // A Router subscribes for its own machine only (`sessions/DEL-23`).
             LinkFrame::Data(DataFrame::SubscribeTicketAuthority(subscribe)) => {
-                let frames = if &subscribe.target_machine_id == connection.machine_id() {
-                    ticket_feeds
-                        .open(
-                            &state.host.ticket_feed_wakes,
-                            &runtime,
-                            connection.organization_id(),
-                            subscribe.sync_id,
-                            collaboration_central_core::ticket_authority_feed::TicketAuthorityScope::Machine {
-                                machine: subscribe.target_machine_id,
-                            },
-                        )
-                        .await
-                } else {
-                    ticket_feeds::refused_not_permitted(subscribe.sync_id)
-                };
-                for frame in frames {
-                    if !writes.send(&mut socket, &frame).await {
-                        return;
-                    }
+                let frames = ticket_feeds
+                    .subscribe_machine(
+                        &state.host.ticket_feed_wakes,
+                        &runtime,
+                        &connection,
+                        subscribe,
+                    )
+                    .await;
+                if !ticket_feeds::send_all(&mut socket, &writes, frames).await {
+                    return;
                 }
             }
             LinkFrame::Data(DataFrame::MacCapabilities(announcement)) => {

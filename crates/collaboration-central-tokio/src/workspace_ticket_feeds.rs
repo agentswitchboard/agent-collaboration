@@ -30,9 +30,18 @@ fn link(frame: TicketAuthorityFeedFrame) -> LinkFrame {
     LinkFrame::Data(frame.into())
 }
 
-/// A subscription the link's authority does not cover.
-pub(super) fn refused_not_permitted(sync_id: TicketAuthoritySyncId) -> Vec<LinkFrame> {
-    refused(sync_id, TicketAuthorityRefusal::NotPermitted {})
+/// Writes feed frames in order; a failed write ends the socket and with it every session.
+pub(super) async fn send_all(
+    socket: &mut axum::extract::ws::WebSocket,
+    writes: &super::link_io::LinkWrites<'_>,
+    frames: Vec<LinkFrame>,
+) -> bool {
+    for frame in frames {
+        if !writes.send(socket, &frame).await {
+            return false;
+        }
+    }
+    true
 }
 
 fn refused(sync_id: TicketAuthoritySyncId, reason: TicketAuthorityRefusal) -> Vec<LinkFrame> {
@@ -47,6 +56,30 @@ impl SocketTicketFeeds {
             wake: None,
             sessions: Vec::new(),
         }
+    }
+
+    /// A Router subscribes on its machine link for its own machine only.
+    pub(super) async fn subscribe_machine(
+        &mut self,
+        wakes: &TicketFeedWakes,
+        runtime: &Runtime,
+        connection: &collaboration_central_core::ValidatedMachineConnection,
+        subscribe: central_link_protocol::ticket_authority_feed::SubscribeTicketAuthority,
+    ) -> Vec<LinkFrame> {
+        if &subscribe.target_machine_id != connection.machine_id() {
+            return refused(subscribe.sync_id, TicketAuthorityRefusal::NotPermitted {});
+        }
+        let scope = TicketAuthorityScope::Machine {
+            machine: subscribe.target_machine_id,
+        };
+        self.open(
+            wakes,
+            runtime,
+            connection.organization_id(),
+            subscribe.sync_id,
+            scope,
+        )
+        .await
     }
 
     /// Registers the wake, opens the session, and returns its frames through `Ready` followed
