@@ -151,8 +151,16 @@ pub(super) async fn start_message_services(
             inventories.approval_log_effects.clone(),
         )
     });
-    let mut events =
-        MessageSystemEvents::new(events).with_request_session_proofs(proof_provider.clone());
+    // The machine link's ticket authority feed drives the session read release barrier
+    // (`sessions/DEL-23`): fenced until Central's feed is ready, cut on every loss.
+    let ticket_authority = Arc::new(switchboard_ticket_authority::TicketAuthorityGate::new(
+        Arc::new(switchboard_session_read_service::RevocationGate::new(
+            clock.clone(),
+        )),
+        clock.clone(),
+    ));
+    let mut events = MessageSystemEvents::new(events, ticket_authority)
+        .with_request_session_proofs(proof_provider.clone());
     if let Some(executor) = inventories.schedule_executor {
         events = events.with_schedule_run_executor(executor);
     }

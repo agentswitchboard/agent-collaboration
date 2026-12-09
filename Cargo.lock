@@ -1439,8 +1439,10 @@ dependencies = [
  "switchboard-session-events",
  "switchboard-session-log",
  "switchboard-session-payloads",
+ "switchboard-session-read-service",
  "switchboard-session-registration",
  "switchboard-session-store",
+ "switchboard-ticket-authority",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -6489,6 +6491,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "workspace-ids",
  "workspace-model",
 ]
 
@@ -6653,6 +6656,24 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "uuid",
+ "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-ticket-authority"
+version = "0.1.197"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "central-link-protocol",
+ "chrono",
+ "fleet-runtime-ports",
+ "fleet-signin",
+ "futures-util",
+ "router-clock",
+ "switchboard-central-link",
+ "switchboard-session-read-service",
+ "workspace-capability-ticket",
  "workspace-ids",
 ]
 

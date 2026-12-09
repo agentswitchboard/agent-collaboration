@@ -200,7 +200,9 @@ impl EnrolledFixtureMac {
         let machine = self.address.machine_id.clone();
         let store = open_fixture_store(&self.root, machine.clone(), clock.clone()).await;
         let (events, observed) = mpsc::unbounded_channel();
-        let events = configure(MessageSystemEvents::new(Arc::new(RecordCustody(events))));
+        let events = configure(crate::test_support::events_without_reads(Arc::new(
+            RecordCustody(events),
+        )));
         let (discovery, _discoveries) = mpsc::unbounded_channel();
         let (acquisitions, lease_acquisitions) = watch::channel(LeaseAcquisitions::default());
         let (driver_wait, driver_waits) = watch::channel(DriverWait::Busy);

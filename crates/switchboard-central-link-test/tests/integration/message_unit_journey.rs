@@ -23,12 +23,12 @@ use switchboard_message_custody::{
     flush_clock::{FlushJitter, MachineFlushJitter, wake_for_mark},
 };
 use switchboard_message_system::{
-    CloseReport, FrontRefusal, MessageRoots, MessageSystem, MessageSystemEvents,
-    MessageSystemObservation, MessageSystemReason, MessageSystemStatus as Status,
+    CloseReport, FrontRefusal, MessageRoots, MessageSystem, MessageSystemObservation,
+    MessageSystemReason, MessageSystemStatus as Status,
     test_support::{
         AdmittedLocalSession, DirectMessageWrite, LinkFixture, MessageDeliveryObservation,
         MessageSendOutcome, MessageStatus, MessageUnitPort, MessageWriteStatus,
-        start_with_link_fixture,
+        events_without_reads, start_with_link_fixture,
     },
 };
 use tokio::sync::{mpsc, oneshot, watch};
@@ -89,8 +89,7 @@ async fn live_enrollment_sends_through_central_restarts_and_drains_in_order() {
         store.clone(),
         clock.clone(),
         Arc::new(KnownRecipient(recipient.session_id.clone())),
-        MessageSystemEvents::new(Arc::new(RecordCustody(events)))
-            .with_request_session_proofs(proof),
+        events_without_reads(Arc::new(RecordCustody(events))).with_request_session_proofs(proof),
         LinkFixture {
             discovery: FixtureDiscovery(discovery),
             refresh: FixtureRefresh {
@@ -310,7 +309,7 @@ fn start_at(root: &Path, clock: Arc<ManualClock>) -> MessageSystem {
         MessageRoots::new(root.to_owned(), root.join("secrets")),
         clock,
         Arc::new(KnownRecipient("fixture-recipient".parse().unwrap())),
-        MessageSystemEvents::new(Arc::new(RecordCustody(events))),
+        events_without_reads(Arc::new(RecordCustody(events))),
     )
 }
 

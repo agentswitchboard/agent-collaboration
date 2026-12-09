@@ -1,0 +1,27 @@
+[package]
+name = "switchboard-ticket-authority"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[dependencies]
+aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["alloc", "non-fips"] }
+central-link-protocol.workspace = true
+fleet-runtime-ports.workspace = true
+fleet-signin.workspace = true
+router-clock.workspace = true
+switchboard-central-link.workspace = true
+switchboard-session-read-service.workspace = true
+workspace-ids.workspace = true
+
+[dev-dependencies]
+base64 = "0.22.1"
+chrono.workspace = true
+futures-util.workspace = true
+router-clock = { workspace = true, features = ["test-support"] }
+workspace-capability-ticket.workspace = true
+
+[lints]
+workspace = true

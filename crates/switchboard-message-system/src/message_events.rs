@@ -7,6 +7,7 @@ use crate::{
     remote_create_port::RemoteCreateExecutionPort, schedule_run_port::ScheduleRunExecutionPort,
 };
 use std::sync::Arc;
+use switchboard_central_link::ticket_authority_lane::TicketAuthoritySink;
 use switchboard_machine_enrollment::MachineId;
 use switchboard_message_custody::{
     custody_task::CustodyEventSink, handover_notice::ManagedNoticePort,
@@ -19,6 +20,9 @@ type WakeDeliveryForMachine = dyn Fn(&MachineId) -> Arc<dyn WakeDeliveryPort> + 
 /// The Host supplies operator events and a managed notice port factory.
 pub struct MessageSystemEvents {
     pub(crate) custody: Arc<dyn CustodyEventSink>,
+    /// The receiver of Central's ticket authority feed (`sessions/DEL-23`). Every generation's
+    /// link subscribes on each connection and fences the sink on each loss.
+    pub(crate) ticket_authority: Arc<dyn TicketAuthoritySink>,
     pub(crate) notice_for_machine: Option<Box<ManagedNoticeForMachine>>,
     pub(crate) wake_delivery: Option<Box<WakeDeliveryForMachine>>,
     pub(crate) session_proofs: Option<Arc<dyn RequestSessionProofProvider>>,
@@ -32,9 +36,13 @@ pub struct MessageSystemEvents {
 
 impl MessageSystemEvents {
     #[must_use]
-    pub fn new(custody: Arc<dyn CustodyEventSink>) -> Self {
+    pub fn new(
+        custody: Arc<dyn CustodyEventSink>,
+        ticket_authority: Arc<dyn TicketAuthoritySink>,
+    ) -> Self {
         Self {
             custody,
+            ticket_authority,
             notice_for_machine: None,
             wake_delivery: None,
             session_proofs: None,
@@ -45,6 +53,13 @@ impl MessageSystemEvents {
             #[cfg(all(feature = "test-support", debug_assertions))]
             status_publication_hold: None,
         }
+    }
+
+    /// Replaces the ticket authority feed sink every generation's link subscribes for.
+    #[must_use]
+    pub fn with_ticket_authority(mut self, sink: Arc<dyn TicketAuthoritySink>) -> Self {
+        self.ticket_authority = sink;
+        self
     }
 
     #[must_use]
