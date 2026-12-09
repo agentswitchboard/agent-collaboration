@@ -15,6 +15,7 @@ members = [
     "crates/switchboard-link-lease",
     "crates/switchboard-central-link-test",
     "crates/workspace-ids",
+    "crates/workspace-capability-ticket",
     "crates/interactive-session-token-file",
     "crates/workspace-model",
     "crates/workspace-rules",
@@ -119,7 +120,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.194"
+version = "0.1.198"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -146,6 +147,7 @@ switchboard-link-lease = { path = "crates/switchboard-link-lease", version = "0.
 collaboration-central-tokio = { path = "crates/collaboration-central-tokio", version = "0.1.158" }
 collaboration-central-conformance = { path = "crates/collaboration-central-conformance", version = "0.1.158" }
 workspace-ids = { path = "crates/workspace-ids", version = "0.1.149" }
+workspace-capability-ticket = { path = "crates/workspace-capability-ticket", version = "0.1.194" }
 interactive-session-token-file = { path = "crates/interactive-session-token-file", version = "0.1.181" }
 workspace-model = { path = "crates/workspace-model", version = "0.1.149" }
 central-storage = { path = "crates/central-storage", version = "0.1.149" }

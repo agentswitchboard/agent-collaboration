@@ -1,7 +1,8 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 63] = [
+const LAYER_POLICY: [(&str, &[&str]); 64] = [
+    ("workspace-capability-ticket", &[]),
     ("workspace-ids", &[]),
     // The native-only owner of each process's rustls provider: a leaf that only
     // native entrypoints and hosts depend on, never a Worker crate.
@@ -209,6 +210,7 @@ const LAYER_POLICY: [(&str, &[&str]); 63] = [
             "fleet-workspace-access",
             "fleet-workspace-directory",
             "message-board",
+            "workspace-capability-ticket",
             "workspace-ids",
             "workspace-model",
             "workspace-rules",

@@ -1,22 +1,13 @@
 //! The custody task runs the local deadline, minute, and receipt lanes concurrently.
 
-use central_link_client::{
-    CorrelatedReceiptResults, CorrelatedStatusReply, LinkLaneDisposition, WriteBatchDisposition,
-};
+use central_link_client::LinkLaneDisposition;
 use central_link_protocol::MAX_LINK_REQUEST_BATCH_SIZE;
-use router_clock::{ClockInstant, RuntimeClock};
-use std::{
-    collections::BTreeSet,
-    future::{Future, pending},
-    pin::Pin,
-    sync::Arc,
-    time::Duration,
-};
+use router_clock::ClockInstant;
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::{
     sync::{Mutex, mpsc, watch},
     task::JoinSet,
 };
-use workspace_ids::RequestId;
 
 pub use crate::custody_admission::{
     CustodyAdmission, CustodyQueueClosed, CustodyTaskHandle, PendingCustodyReply,
@@ -25,16 +16,18 @@ pub use crate::custody_run_group::{CustodyRunFailure, CustodyRunGroup};
 
 use crate::{
     custody_admission::{CustodyCommand, command_queue, refuse_queued_commands},
-    custody_link::{
-        CustodyLink, CustodyLinkError,
-        outbox_driver::{FlushReport, OrphanProbe, PreparedWriteBatch},
-    },
+    custody_link::{CustodyLink, CustodyLinkError, outbox_driver::FlushReport},
     custody_operator::CustodyOperatorEvent,
     custody_run_group::{CustodyRunState, CustodyStop, StopOnExit, retain_group, wait_for_stop},
     custody_status::{PreparedRequestStatus, remote_status},
     custody_submission::{PreparedSubmission, settle_immediate_request},
+    custody_turn_waits::{
+        InFlight, OutstandingOrphan, ReadyOrphanTurn, ReadyWriteTurn, ReceiptReply, WriteReply,
+        poll_job, ready_orphan_turn, ready_write_turn, sleep_until,
+    },
     offer_taker::{TakenEvent, run_offer_taker},
-    receipt_delivery::{ReceiptFrame, ReceiptFrameOutcome},
+    outcome_digest::SharedOutcomeDigest,
+    receipt_delivery::ReceiptFrameOutcome,
     recipient_inbox::InboxCustodyError,
     wake_handover::WakeHandoverRunner,
 };
@@ -75,15 +68,29 @@ pub fn custody_task(
         exit.run(run_offer_taker(lane, inbox, offers_stopped, retries, saved))
             .await;
     });
-    let handover = custody.notice_port.clone().map(|port| {
-        crate::handover_task::HandoverRunner::new(
-            port,
-            custody.inbox.clone(),
-            custody.clock.clone(),
-            stop.1.clone(),
-            worker_stopped.clone(),
-        )
-    });
+    // Write outcomes are kept only while a managed writer can tell the sender session.
+    let outcomes = custody
+        .notice_port
+        .is_some()
+        .then(SharedOutcomeDigest::default);
+    let handover = custody
+        .notice_port
+        .clone()
+        .zip(outcomes.clone())
+        .map(|(port, outcomes)| {
+            crate::handover_task::HandoverRunner::new(
+                port,
+                custody.inbox.clone(),
+                custody.clock.clone(),
+                stop.1.clone(),
+                worker_stopped.clone(),
+                outcomes,
+            )
+        });
+    let sink: Arc<dyn CustodyEventSink> = match outcomes {
+        Some(outcomes) => Arc::new(RecordWriteOutcomes { outcomes, sink }),
+        None => sink,
+    };
     let wake_handover = WakeHandoverRunner::new(
         custody.wake_delivery_port.clone(),
         custody.inbox.clone(),
@@ -132,56 +139,19 @@ pub fn custody_task(
     (calls, retain_group(stop, worker, offer_taker, remote_tools))
 }
 
-type InFlight<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-type WriteReply = (PreparedWriteBatch, WriteBatchDisposition);
-type ReceiptReply = (ReceiptFrame, LinkLaneDisposition<CorrelatedReceiptResults>);
-type OrphanReply = (OrphanProbe, LinkLaneDisposition<CorrelatedStatusReply>);
-
-enum ReadyWriteTurn {
-    Settled(Box<WriteReply>),
-    Deadline,
+/// Records each flush report's settled outcomes for its sender sessions' next minute mark
+/// (R13) before the composition point's sink sees the report.
+struct RecordWriteOutcomes {
+    outcomes: SharedOutcomeDigest,
+    sink: Arc<dyn CustodyEventSink>,
 }
 
-async fn ready_write_turn(
-    clock: &dyn RuntimeClock,
-    deadline: Option<ClockInstant>,
-    reply: &mut Option<InFlight<WriteReply>>,
-) -> ReadyWriteTurn {
-    // An already available disposition decides the member before a competing cutoff.
-    tokio::select! {
-        biased;
-        outcome = poll_job(reply) => ReadyWriteTurn::Settled(Box::new(outcome)),
-        () = sleep_until(clock, deadline) => ReadyWriteTurn::Deadline,
-    }
-}
-
-struct OutstandingOrphan {
-    request: RequestId,
-    cutoff_reported: bool,
-    completion: InFlight<OrphanReply>,
-}
-
-enum ReadyOrphanTurn {
-    Answer(Box<OrphanReply>),
-    Scan,
-}
-
-async fn ready_orphan_turn(
-    clock: &dyn RuntimeClock,
-    scan_at: Option<ClockInstant>,
-    reply: &mut Option<OutstandingOrphan>,
-) -> ReadyOrphanTurn {
-    // The lane may already have accepted and published a reply while the
-    // worker was held. Inspect it before an equally ready cutoff scan.
-    tokio::select! {
-        biased;
-        result = async {
-            match reply {
-                Some(probe) => probe.completion.as_mut().await,
-                None => pending().await,
-            }
-        } => ReadyOrphanTurn::Answer(Box::new(result)),
-        () = sleep_until(clock, scan_at) => ReadyOrphanTurn::Scan,
+impl CustodyEventSink for RecordWriteOutcomes {
+    fn record_event(&self, event: CustodyTaskEvent) {
+        if let CustodyTaskEvent::Flush(report) = &event {
+            self.outcomes.lock().record_flush_report(report);
+        }
+        self.sink.record_event(event);
     }
 }
 
@@ -465,13 +435,14 @@ async fn handle_tool(
                     let lane = custody.lane.clone();
                     let mut stop = stop.clone();
                     pending_requests.spawn(async move {
-                        if reply.is_closed() {
-                            return;
-                        }
+                        let mut reply = reply;
                         let request = command.request.clone();
+                        // A caller that stops waiting, even before this task runs, drops
+                        // its lane request, so a command still queued never leaves.
                         let disposition = tokio::select! {
                             biased;
                             () = wait_for_stop(&mut stop) => return,
+                            () = reply.closed() => return,
                             disposition = async { lane.submit_immediate_request(command).await } => disposition,
                         };
                         let _ = reply.send(settle_immediate_request(&request, disposition));
@@ -499,13 +470,12 @@ async fn handle_tool(
                     let lane = custody.lane.clone();
                     let mut stop = stop.clone();
                     pending_requests.spawn(async move {
-                        if reply.is_closed() {
-                            return;
-                        }
+                        let mut reply = reply;
                         let correlation = command.correlation_id.clone();
                         let disposition = tokio::select! {
                             biased;
                             () = wait_for_stop(&mut stop) => return,
+                            () = reply.closed() => return,
                             disposition = async { lane.request_status(command).await } => disposition,
                         };
                         let _ = reply.send(remote_status(&correlation, disposition));
@@ -578,19 +548,5 @@ async fn next_retention(
             sink.record_event(CustodyTaskEvent::Failed(error.into()));
             Some(custody.local_retry_mark())
         }
-    }
-}
-
-async fn poll_job<T>(job: &mut Option<InFlight<T>>) -> T {
-    match job {
-        Some(job) => job.await,
-        None => pending().await,
-    }
-}
-
-async fn sleep_until(clock: &dyn RuntimeClock, wake: Option<ClockInstant>) {
-    match wake {
-        Some(wake) => clock.sleep_until(wake).await,
-        None => pending().await,
     }
 }

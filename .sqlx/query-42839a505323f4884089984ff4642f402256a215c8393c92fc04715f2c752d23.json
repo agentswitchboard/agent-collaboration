@@ -100,10 +100,10 @@
       "Right": 6
     },
     "nullable": [
-      null,
       false,
       false,
-      null,
+      false,
+      false,
       false,
       true,
       false,

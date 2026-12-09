@@ -1,5 +1,9 @@
 # AGENTS.md
 
+## Standards
+
+- Engineering, review, and verification practices follow the owner's (sunstack-dev) plugin standards alongside this repository's [REVIEW.md](REVIEW.md) and `.agents/skills/`.
+
 ## Reviews, Automations, And Skills
 
 - Read [REVIEW.md](REVIEW.md) before opening a PR, preparing proof, or

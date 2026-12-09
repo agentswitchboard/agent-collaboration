@@ -95,6 +95,7 @@
   "ui-preference-store": [],
   "vendor-protocol": [],
   "workspace-architecture-check": [],
+  "workspace-capability-ticket": [],
   "workspace-ids": [],
   "workspace-model": [],
   "workspace-rules": []

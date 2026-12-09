@@ -8,6 +8,7 @@ mod custody_run_group;
 pub mod custody_status;
 pub mod custody_submission;
 pub mod custody_task;
+mod custody_turn_waits;
 pub mod flush_clock;
 pub mod flush_marks;
 pub mod handover;
@@ -29,6 +30,8 @@ pub mod outbox_flush {
 }
 mod outbox_settlement_map;
 mod outbox_wire;
+pub mod outcome_digest;
+pub mod outcome_summary;
 pub mod session_proof;
 pub mod outbox_work {
     pub use crate::custody_link::outbox_driver::{FlushSelection, OutboxWork, OutboxWorkError};

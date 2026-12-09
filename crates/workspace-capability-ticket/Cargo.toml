@@ -1,0 +1,20 @@
+[package]
+name = "workspace-capability-ticket"
+autotests = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Pure sans-IO v1 workspace-capability ticket codec, authority binding and key-set validator"
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+thiserror.workspace = true
+# Parse and validate binary/canonical UUIDv7 bytes only; no randomness or host I/O.
+uuid = { version = "1.26.0", default-features = false }
+
+[dev-dependencies]
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

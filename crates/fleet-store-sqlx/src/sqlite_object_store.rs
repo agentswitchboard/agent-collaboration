@@ -52,7 +52,8 @@ impl SqliteObjectStore {
             .filename(path)
             .create_if_missing(true)
             .foreign_keys(true)
-            .journal_mode(SqliteJournalMode::Wal);
+            .journal_mode(SqliteJournalMode::Wal)
+            .pragma("secure_delete", "ON");
         // One connection: the object is the only writer, and batches never interleave.
         let pool = SqlitePoolOptions::new()
             .max_connections(1)

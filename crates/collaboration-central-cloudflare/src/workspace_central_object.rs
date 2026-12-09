@@ -100,6 +100,8 @@ pub struct CentralObject {
     state: Arc<SendWrapper<State>>,
     env: Env,
     connection: DoConnection,
+    custody_tx_gate: Mutex<()>,
+    kek_floor_synced: Mutex<bool>,
     runtime: Mutex<Option<Arc<OrgRuntime>>>,
     clock: WorkspaceClock,
     link_ids: Arc<ClockIds<WorkspaceClock>>,
@@ -196,6 +198,40 @@ impl CentralObject {
         .await
         .map_err(|_| StoreFailure::Unavailable)
     }
+
+    pub(crate) fn custody_store(&self) -> crate::kek_ledger_object::DoStatementStore<'_> {
+        crate::kek_ledger_object::DoStatementStore::with_gate(
+            &self.connection,
+            &self.custody_tx_gate,
+        )
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn custody_tx_gate(&self) -> &Mutex<()> {
+        &self.custody_tx_gate
+    }
+
+    /// Runs once per Durable Object cold open or reopen right after migrations,
+    /// establishing or raising `org_kek_commit_floor` from `KEK_LEDGER` before
+    /// any read, seal, or custody operation executes (Track 1 v5 §4.6).
+    async fn ensure_kek_floor_synced(&self) -> std::result::Result<(), StoreFailure> {
+        let mut synced = self.kek_floor_synced.lock().await;
+        if *synced {
+            return Ok(());
+        }
+        let store = self.custody_store();
+        let ledger = crate::kek_ledger_object::WorkerKekLedger::new(self.env.clone());
+        collaboration_central_core::org_kek_fence::sync_org_floor_from_ledger(
+            &store,
+            &ledger,
+            &self.clock,
+            &*self.link_ids,
+        )
+        .await
+        .map_err(|_| StoreFailure::Unavailable)?;
+        *synced = true;
+        Ok(())
+    }
     async fn runtime(&self, organization: OrganizationId) -> Result<Arc<OrgRuntime>> {
         self.runtime_checked(organization, ColdAlarmStart::RecoverOverdueWakes)
             .await
@@ -211,6 +247,7 @@ impl CentralObject {
             return Ok(runtime.clone());
         }
         self.migrate().await?;
+        self.ensure_kek_floor_synced().await?;
         let host = self.statement_host();
         let clock: Arc<dyn fleet_runtime_ports::Clock> = Arc::new(self.clock.clone());
         let schedule_transactions = Arc::new(s4b_schedules::WorkerScheduleTransactions::new(
@@ -354,6 +391,100 @@ impl CentralObject {
         *initialized = Some(central.clone());
         Ok(central)
     }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn env_ref(&self) -> &Env {
+        &self.env
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn connection_ref(&self) -> &DoConnection {
+        &self.connection
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn clock_ref(&self) -> &WorkspaceClock {
+        &self.clock
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn link_ids_ref(&self) -> &ClockIds<WorkspaceClock> {
+        &self.link_ids
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn ticket_custody_state(
+        &self,
+    ) -> &crate::ticket_custody_cases::TicketCustodyTestState {
+        &self.controls.ticket_custody
+    }
+
+    async fn handle_internal_kek_rotation(
+        &self,
+        organization: OrganizationId,
+        mut request: Request,
+    ) -> Result<Response> {
+        use crate::kek_ledger_object::{WorkerKekLedger, load_kek_document_from_env};
+        use crate::runtime_crypto::{WorkerMlDsa65, WorkerSeedKeyWrap};
+        use collaboration_central_core::org_kek_fence::{
+            install_org_commit_floor, rewrap_org_signing_keys, sync_org_floor_from_ledger,
+        };
+        use collaboration_central_core::ticket_key_envelope::KekId;
+
+        if request.method() != worker::Method::Post {
+            return Response::error("expected POST", 405);
+        }
+        let store = self.custody_store();
+        let ledger = WorkerKekLedger::new(self.env.clone());
+        match request.path().as_str() {
+            "/internal/kek-rotation/sync-floor" => {
+                let res =
+                    sync_org_floor_from_ledger(&store, &ledger, &self.clock, &*self.link_ids).await;
+                Response::from_json(&res)
+            }
+            "/internal/kek-rotation/install-floor" => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Body {
+                    target_generation: u32,
+                }
+                let body: Body = request.json().await?;
+                let res = install_org_commit_floor(
+                    &store,
+                    body.target_generation,
+                    &self.clock,
+                    &*self.link_ids,
+                )
+                .await;
+                Response::from_json(&res)
+            }
+            "/internal/kek-rotation/rewrap" => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Body {
+                    old_kek_id: String,
+                }
+                let body: Body = request.json().await?;
+                let old_kek_id = KekId::parse(&body.old_kek_id)
+                    .map_err(|err| worker::Error::RustError(err.to_string()))?;
+                let keks = load_kek_document_from_env(&self.env)
+                    .map_err(|err| worker::Error::RustError(err.to_string()))?;
+                let res = rewrap_org_signing_keys(
+                    &store,
+                    &ledger,
+                    &WorkerMlDsa65,
+                    &WorkerSeedKeyWrap,
+                    &keks,
+                    &organization,
+                    &old_kek_id,
+                    &self.clock,
+                )
+                .await;
+                Response::from_json(&res)
+            }
+            _ => Response::error("unknown internal kek rotation route", 404),
+        }
+    }
 }
 impl DurableObject for CentralObject {
     fn new(state: State, env: Env) -> Self {
@@ -363,6 +494,8 @@ impl DurableObject for CentralObject {
         let clock = WorkspaceClock::default();
         Self {
             connection: DoConnection::new(state.storage()),
+            custody_tx_gate: Mutex::new(()),
+            kek_floor_synced: Mutex::new(false),
             state: Arc::new(SendWrapper::new(state)),
             env,
             runtime: Mutex::new(None),
@@ -393,9 +526,10 @@ impl DurableObject for CentralObject {
         self.check_physical_organization(&organization)?;
         let path = request.path();
         let is_signin = crate::organization_signin_link::is_signin_path(&path);
+        let is_internal_kek_rotation = path.starts_with("/internal/kek-rotation/");
         use crate::workspace_link_entry::{PUBLIC_WS_ENTRY, link_route};
         let upgrade_route = link_route(&path);
-        if is_signin
+        if (is_signin || is_internal_kek_rotation)
             && !has_entry(
                 &request,
                 crate::organization_signin_link::PRIVATE_SIGNIN_ENTRY,
@@ -424,6 +558,9 @@ impl DurableObject for CentralObject {
         self.migrate()
             .await
             .map_err(|error| worker::Error::RustError(error.to_string()))?;
+        if self.ensure_kek_floor_synced().await.is_err() {
+            return Response::error("kek floor sync unavailable", 503);
+        }
         let identity =
             collaboration_central_core::read_central_organization(self.statement_host().as_ref())
                 .await
@@ -436,8 +573,20 @@ impl DurableObject for CentralObject {
             return Response::error("central organization mismatch", 403);
         }
         #[cfg(feature = "test-support")]
+        if request
+            .path()
+            .starts_with(crate::ticket_custody_cases::CENTRAL_TICKET_CUSTODY_PREFIX)
+        {
+            return crate::ticket_custody_cases::handle_central(self, organization, request).await;
+        }
+        #[cfg(feature = "test-support")]
         if request.path().starts_with("/test/") {
             return workspace_cases::control(self, organization, request).await;
+        }
+        if is_internal_kek_rotation {
+            return self
+                .handle_internal_kek_rotation(organization, request)
+                .await;
         }
         if is_signin {
             let runtime = match self

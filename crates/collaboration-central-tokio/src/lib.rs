@@ -1,12 +1,25 @@
 //! Tokio capabilities for the runtime-independent central core.
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
+mod kek_file;
+#[cfg(unix)]
+pub use kek_file::{KekFileError, load_kek_document_from_file};
+mod kek_ledger;
+pub use kek_ledger::{NativeKekLedger, enumerate_tokio_org_stores, open_tokio_org_store};
 mod native_logging;
 mod object_storage;
 #[cfg(unix)]
 mod organization_signin_link;
 #[cfg(unix)]
 pub use organization_signin_link::{OrganizationSignInLink, OrganizationSignInLinkError};
+mod runtime_crypto;
+#[cfg(feature = "test-support")]
+pub use runtime_crypto::synthetic_expanded_ml_dsa_65_private_key;
+pub use runtime_crypto::{
+    NativeHmacSha512, NativeHmacSha512Key, NativeKek, NativeMlDsa65, NativeMlDsa65SigningKey,
+    NativeSeedKeyWrap,
+};
 mod sign_in_crypto;
 mod sign_in_trust;
 #[cfg(feature = "test-support")]

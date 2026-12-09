@@ -23,7 +23,7 @@ use tungstenite::{
 #[derive(Clone, Debug)]
 pub(crate) struct ObservedSocketFrame {
     pub(crate) port: u16,
-    pub(super) at: ClockInstant,
+    pub(crate) at: ClockInstant,
     pub(crate) message: Message,
 }
 

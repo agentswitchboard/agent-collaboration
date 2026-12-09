@@ -13,7 +13,7 @@ const SESSION: &str = "019f0000-0000-7000-8000-000000000004";
 #[test]
 fn a_page_says_where_to_continue_and_where_it_ends() {
     let summary = json!({
-        "requestId": REQUEST, "kind": "providerApproval", "state": {"kind": "waiting"},
+        "requestId": REQUEST, "sessionId": SESSION, "kind": "providerApproval", "state": {"kind": "waiting"},
         "raisedAt": "2026-12-05T10:00:00Z", "deadline": "2026-12-05T11:00:00Z"
     });
     let more: ListApprovalsForSessionReply =

@@ -17,7 +17,7 @@ use fleet_rpc::Envelope;
 use reqwest::{Certificate, Client, ClientBuilder, StatusCode};
 use router_clock::{ClockInstant, RuntimeClock, timeout_at};
 use state_machine_core::{StateMachine, TransitionError};
-use workspace_ids::{RequestId, WorkspaceId};
+use workspace_ids::{CentralSessionId, RequestId, WorkspaceId};
 
 use crate::{
     FleetCredentialStore, FleetLoginError, FleetTarget, PersonLinkError, clock_uuid,
@@ -198,6 +198,15 @@ impl PersonLinkClient {
         &mut self,
         filter: ApprovalListFilter,
     ) -> Result<ApprovalListReply, PersonLinkError> {
+        self.list_session_approvals(filter, None).await
+    }
+
+    /// Every page of the person's approvals, only those `session_id` raised when given.
+    pub async fn list_session_approvals(
+        &mut self,
+        filter: ApprovalListFilter,
+        session_id: Option<CentralSessionId>,
+    ) -> Result<ApprovalListReply, PersonLinkError> {
         let mut cursor = None;
         let mut approvals = Vec::new();
         loop {
@@ -205,6 +214,7 @@ impl PersonLinkClient {
                 .call(PersonCall::ListApprovals(ListPersonApprovals {
                     filter,
                     cursor: cursor.clone(),
+                    session_id: session_id.clone(),
                 }))
                 .await
                 .map_err(CallFailure::read_error)?;

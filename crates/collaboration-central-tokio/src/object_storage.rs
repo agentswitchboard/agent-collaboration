@@ -5,14 +5,28 @@ use central_storage::{
     AlarmPublication, AlarmPublicationFailure, BatchOutcome, EngineAlarmDecider, EngineAlarmTimes,
     ReadOutcome, Statement, StatementBatch, StoreFailure,
 };
+use collaboration_central_core::kek_ledger::{SerializedStoreTx, SerializedTxWork};
 use fleet_runtime::AlarmPublicationStatus;
 use fleet_runtime_ports::{Clock, SyncTime as FleetTime};
-use fleet_store_sqlx::{AlarmChange, SqliteObjectStore};
+use fleet_store_sqlx::{
+    AlarmChange, SqliteObjectStore, execute_lent_statement, read_lent_statement,
+};
 use runtime_primitives::SyncTime;
 use sqlx::migrate::Migrator;
+use std::future::Future;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::{Mutex, MutexGuard, OnceCell, watch};
+
+pub(crate) type PostOpenHook = Arc<
+    dyn for<'a> Fn(
+            &'a SqliteObjectStore,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StoreFailure>> + Send + 'a>>
+        + Send
+        + Sync,
+>;
 
 /// The SQLx migrators for each object kind, run when an object's file opens.
 #[derive(Clone)]
@@ -68,6 +82,7 @@ pub struct ObjectStorage {
     #[cfg(feature = "test-support")]
     central_publication_pauses: fleet_runtime::PausePoints,
     engine_publication: Option<EnginePublication>,
+    post_open_hook: Option<PostOpenHook>,
     #[cfg(feature = "test-support")]
     publication_failures: std::sync::Mutex<Vec<AlarmPublicationFailure>>,
 }
@@ -128,9 +143,17 @@ impl ObjectStorage {
             #[cfg(feature = "test-support")]
             central_publication_pauses: Default::default(),
             engine_publication: None,
+            post_open_hook: None,
             #[cfg(feature = "test-support")]
             publication_failures: Default::default(),
         }
+    }
+
+    /// Runs once on first open right after SQLite migration succeeds, before
+    /// any read, batch, or seal executes against this store.
+    pub(crate) fn with_post_open_hook(mut self, hook: PostOpenHook) -> Self {
+        self.post_open_hook = Some(hook);
+        self
     }
 
     /// Modern central shares this clock with its runtime and identifier source.
@@ -146,12 +169,38 @@ impl ObjectStorage {
     async fn opened(&self) -> Result<&SqliteObjectStore, StoreFailure> {
         self.store
             .get_or_try_init(|| async {
-                SqliteObjectStore::open_and_migrate(&self.path, &self.migrator)
+                let opened = SqliteObjectStore::open_and_migrate(&self.path, &self.migrator)
                     .await
                     .map_err(|failure| {
                         tracing::error!(path = %self.path.display(), error = %failure, "object store failed to open");
                         StoreFailure::Unavailable
-                    })
+                    })?;
+                if let Some(hook) = &self.post_open_hook
+                    && let Err(failure) = hook(&opened).await
+                {
+                    opened.close().await;
+                    return Err(failure);
+                }
+                Ok(opened)
+            })
+            .await
+    }
+
+    pub(crate) async fn run_serialized_transaction<Applied, Rejected, Work>(
+        &self,
+        work: Work,
+    ) -> Result<ControlFlow<Rejected, Applied>, StoreFailure>
+    where
+        Applied: Send + 'static,
+        Rejected: Send + 'static,
+        Work: SerializedTxWork<Applied, Rejected>,
+    {
+        let _order = self.lock_batch_order().await;
+        let store = self.opened().await?;
+        store
+            .run_transaction(async move |connection| {
+                let mut tx = SqliteSerializedTx(connection);
+                work.run(&mut tx).await
             })
             .await
     }
@@ -567,6 +616,18 @@ impl BatchWaiter {
 impl Drop for BatchWaiter {
     fn drop(&mut self) {
         self.0.send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
+struct SqliteSerializedTx<'a>(&'a mut sqlx::SqliteConnection);
+
+impl SerializedStoreTx for SqliteSerializedTx<'_> {
+    async fn read(&mut self, statement: Statement) -> Result<ReadOutcome, StoreFailure> {
+        read_lent_statement(self.0, statement).await
+    }
+
+    async fn execute(&mut self, statement: Statement) -> Result<u64, StoreFailure> {
+        execute_lent_statement(self.0, statement).await
     }
 }
 

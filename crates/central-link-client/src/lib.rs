@@ -27,7 +27,7 @@ pub use ready_lane::{
     RequestStatusCommand, RunRegistrationDecision, RunRegistrationEvidence, SubmitReceiptsCommand,
     UntouchedCommand, ValidatedDeliveryOffer, WRITE_BATCH_ENVELOPE_BYTES, WelcomeClockAnchor,
     WriteBatchCommand, WriteBatchDisposition, WriteBatchMemberDisposition, encoded_request_size,
-    link_frame_answer_deadline, link_frame_write_deadline,
+    link_frame_answer_deadline, link_frame_write_deadline, link_registration_answer_deadline,
 };
 
 pub use error::ClientError;

@@ -17,16 +17,16 @@ use switchboard_workspace_ports::workspace_tools::{ThreadId, ThreadShowArguments
 use super::test_fixture::{CALLER, admitted_caller, draw_id, link_tools, run, workspace_reply};
 use crate::{FakeCentralToolPort, RecordedPendingRead};
 
-const WORKSPACE: &str = "019a0000-0000-7000-8000-000000000081";
+pub(super) const WORKSPACE: &str = "019a0000-0000-7000-8000-000000000081";
 const OTHER_WORKSPACE: &str = "019a0000-0000-7000-8000-000000000082";
-const THREAD: &str = "019a0000-0000-7000-8000-000000000083";
+pub(super) const THREAD: &str = "019a0000-0000-7000-8000-000000000083";
 const OTHER_THREAD: &str = "019a0000-0000-7000-8000-000000000084";
 const AREA: &str = "019a0000-0000-7000-8000-000000000085";
 const ACTOR: &str = "019a0000-0000-7000-8000-000000000086";
 const SHOWN_POST: &str = "019a0000-0000-7000-8000-000000000087";
 const UNSHOWN_POST: &str = "019a0000-0000-7000-8000-000000000088";
 
-fn body(text: &str) -> PostText {
+pub(super) fn body(text: &str) -> PostText {
     PostText::try_from(text.to_owned()).unwrap()
 }
 
@@ -54,7 +54,7 @@ fn confirmed(post: &str) -> PendingPostState {
     }
 }
 
-fn post_item(post: &str, thread: &str) -> Value {
+pub(super) fn post_item(post: &str, thread: &str) -> Value {
     json!({"kind":"post","item":{"postId":post,"threadId":thread,"author":ACTOR,
         "body":"Already in Central","addressees":[]}})
 }
@@ -65,7 +65,7 @@ fn page(items: Vec<Value>) -> CentralSubmission {
     ))
 }
 
-fn post_list(scope: PostScope) -> PostListArguments {
+pub(super) fn post_list(scope: PostScope) -> PostListArguments {
     PostListArguments {
         caller_session_id: CALLER.parse().unwrap(),
         workspace_id: WORKSPACE.parse().unwrap(),
@@ -75,7 +75,7 @@ fn post_list(scope: PostScope) -> PostListArguments {
     }
 }
 
-fn thread_scope() -> PostScope {
+pub(super) fn thread_scope() -> PostScope {
     PostScope::Thread {
         thread_id: THREAD.parse().unwrap(),
     }
