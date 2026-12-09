@@ -370,6 +370,10 @@ fn hegel_each_fence_cuts_exactly_its_scope() {
 
         let mut fences = ISSUED;
         let (mut whole, mut a_cut, mut b_cut) = (false, false, false);
+        // What the generated history leaves for workspace A, tracked here, never read back from
+        // the feed: the last membership step decides whether the person still reads it, and a
+        // withdrawal is never undone by these steps.
+        let (mut a_member_reads, mut a_allowed) = (true, true);
         let steps = case.draw(gs::integers::<u64>().min_value(1).max_value(3));
         for seq in 1..=steps {
             let step = match case.draw(gs::integers::<u8>().max_value(5)) {
@@ -382,14 +386,20 @@ fn hegel_each_fence_cuts_exactly_its_scope() {
             };
             match step {
                 Advance::Organization | Advance::Person => whole = true,
-                Advance::EpochA { .. } | Advance::WithdrawA => a_cut = true,
+                Advance::EpochA { removed } => {
+                    a_cut = true;
+                    a_member_reads = !removed;
+                }
+                Advance::WithdrawA => {
+                    a_cut = true;
+                    a_allowed = false;
+                }
                 Advance::EpochB => b_cut = true,
             }
             advance(&mut feed, seq, delta(step, &mut fences));
         }
 
         let expected = if whole {
-            reach.mark("whole_ticket_cut");
             None
         } else {
             let mut reads = Vec::new();
@@ -398,12 +408,6 @@ fn hegel_each_fence_cuts_exactly_its_scope() {
             }
             if !b_cut {
                 reads.push(workspace(WORKSPACE_B));
-            }
-            if a_cut && !b_cut {
-                reach.mark("only_a_cut");
-            }
-            if b_cut && !a_cut {
-                reach.mark("only_b_cut");
             }
             (!reads.is_empty()).then_some(reads)
         };
@@ -416,24 +420,22 @@ fn hegel_each_fence_cuts_exactly_its_scope() {
             !feed.holds(&fence),
             "the first read's reply must not be released"
         );
+        // Credited only after the admission and release assertions above.
+        if whole {
+            reach.mark("whole_ticket_cut");
+        } else if a_cut && !b_cut {
+            reach.mark("only_a_cut");
+        } else if b_cut && !a_cut {
+            reach.mark("only_b_cut");
+        }
         reach.mark("release_cut");
 
-        // A ticket issued under the new fences reads whatever the feed still allows.
+        // A ticket issued under the new fences reads whatever the history still allows.
         let fresh = admit(&feed, &router(), &signed_ticket(PERSON_A, fences));
-        let removed_or_withdrawn = feed
-            .ready_table()
-            .unwrap()
-            .membership(&PERSON_A.parse().unwrap(), &workspace(WORKSPACE_A))
-            .is_some_and(|floor| !floor.reads_sessions)
-            || feed
-                .ready_table()
-                .unwrap()
-                .allowance(&workspace(WORKSPACE_A))
-                .is_some_and(|floor| !floor.active);
-        let expected_fresh = if removed_or_withdrawn {
-            vec![workspace(WORKSPACE_B)]
-        } else {
+        let expected_fresh = if a_member_reads && a_allowed {
             vec![workspace(WORKSPACE_A), workspace(WORKSPACE_B)]
+        } else {
+            vec![workspace(WORKSPACE_B)]
         };
         assert_eq!(fresh, Ok(expected_fresh));
         reach.mark("fresh_ticket_reads");

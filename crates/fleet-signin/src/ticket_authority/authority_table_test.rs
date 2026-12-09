@@ -179,30 +179,106 @@ fn apply(table: &mut TicketAuthorityTable, change: &Change) {
     }
 }
 
-/// The published form of a table: what Central's snapshot would carry for it.
-fn snapshot_of(
-    table: &TicketAuthorityTable,
-) -> (
-    Vec<AuthorityFloor>,
-    Vec<(TicketSigningKeyId, PublishedKeyState)>,
-) {
-    let keys = table
+/// A key's lifecycle as Central committed it, independent of the table under test.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ModelKey {
+    Staged,
+    Active,
+    Grace,
+    Retired,
+}
+
+/// The reference model: the authority a prefix of the history leaves, computed from the history
+/// alone. Every generated value is a per-key counter, so the newest value for a key is the last
+/// one committed for it; a retired key is no longer usable.
+#[derive(Default)]
+struct ReferenceAuthority {
+    floors: std::collections::BTreeMap<String, AuthorityFloor>,
+    keys: std::collections::BTreeMap<String, ModelKey>,
+}
+
+impl ReferenceAuthority {
+    fn of(history: &[Change]) -> Self {
+        let mut model = Self::default();
+        for change in history {
+            match change {
+                Change::Floor(floor) => {
+                    model.floors.insert(floor_position(floor).0, floor.clone());
+                }
+                Change::Key(delta) => {
+                    let (kid, state) = match delta {
+                        AuthorityDelta::TicketKeyStaged { kid, .. } => (kid, ModelKey::Staged),
+                        AuthorityDelta::TicketKeyActivated { kid } => (kid, ModelKey::Active),
+                        AuthorityDelta::TicketKeyGraced { kid } => (kid, ModelKey::Grace),
+                        AuthorityDelta::TicketKeyRetired { kid }
+                        | AuthorityDelta::TicketKeyRevoked { kid } => (kid, ModelKey::Retired),
+                        // The generator carries floors as `Change::Floor`, never here.
+                        AuthorityDelta::Floor { .. } => continue,
+                    };
+                    model.keys.insert(kid.as_str().to_owned(), state);
+                }
+            }
+        }
+        model
+    }
+
+    /// What Central's snapshot carries: every floor, and every key not yet retired.
+    fn snapshot(&self) -> (Vec<AuthorityFloor>, Vec<(String, PublishedKeyState)>) {
+        let keys = self
+            .keys
+            .iter()
+            .filter_map(|(kid, state)| {
+                let published = match state {
+                    ModelKey::Staged => PublishedKeyState::Staged,
+                    ModelKey::Active => PublishedKeyState::Active,
+                    ModelKey::Grace => PublishedKeyState::Grace,
+                    ModelKey::Retired => return None,
+                };
+                Some((kid.clone(), published))
+            })
+            .collect();
+        (self.floors.values().cloned().collect(), keys)
+    }
+
+    fn usable_keys(&self) -> Vec<(String, ModelKey)> {
+        self.keys
+            .iter()
+            .filter(|(_, state)| **state != ModelKey::Retired)
+            .map(|(kid, state)| (kid.clone(), *state))
+            .collect()
+    }
+}
+
+/// The table's floors keyed as the model keys them.
+fn floors_by_position(table: &TicketAuthorityTable) -> Vec<(String, AuthorityFloor)> {
+    let mut floors: Vec<_> = table
+        .floors()
+        .map(|floor| (floor_position(&floor).0, floor))
+        .collect();
+    floors.sort_by(|left, right| left.0.cmp(&right.0));
+    floors
+}
+
+/// The table's usable keys in the model's terms.
+fn usable_keys(table: &TicketAuthorityTable) -> Vec<(String, ModelKey)> {
+    let mut keys: Vec<_> = table
         .key_set()
         .unwrap()
         .iter()
         .map(|key| {
             let text = super::super::authority_ids::ticket_id_text(key.kid().as_bytes()).unwrap();
             let state = match key.state() {
-                workspace_capability_ticket::KeyState::Staged => PublishedKeyState::Staged,
-                workspace_capability_ticket::KeyState::Active => PublishedKeyState::Active,
-                workspace_capability_ticket::KeyState::Grace
-                | workspace_capability_ticket::KeyState::Retired
-                | workspace_capability_ticket::KeyState::Revoked => PublishedKeyState::Grace,
+                workspace_capability_ticket::KeyState::Staged => ModelKey::Staged,
+                workspace_capability_ticket::KeyState::Active => ModelKey::Active,
+                workspace_capability_ticket::KeyState::Grace => ModelKey::Grace,
+                workspace_capability_ticket::KeyState::Retired
+                | workspace_capability_ticket::KeyState::Revoked => ModelKey::Retired,
             };
-            (text.parse().unwrap(), state)
+            (text, state)
         })
         .collect();
-    (table.floors().collect(), keys)
+    keys.sort_by(|left, right| left.0.cmp(&right.0));
+    keys
 }
 
 /// The value a floor is ordered by.
@@ -246,13 +322,15 @@ fn assert_never_behind(before: &TicketAuthorityTable, after: &TicketAuthorityTab
     }
 }
 
-/// Receiver convergence (durable-cut catch-up, plan §3): a snapshot of the first `cut` changes,
-/// followed by the changes from any `replay_from <= cut` onward, leaves exactly the table the
-/// whole history leaves. Overlap (changes the snapshot already reflects, replayed again) is what
-/// a delayed or repeated catch-up row looks like.
+/// Receiver convergence (durable-cut catch-up, plan §3): the snapshot Central publishes for the
+/// first `cut` changes, followed by the changes from any `replay_from <= cut` onward, leaves the
+/// receiver holding exactly the authority the whole history leaves, as an independent reference
+/// model computes it from the history alone. Overlap (changes the snapshot already reflects,
+/// replayed again) is what a delayed or repeated catch-up row looks like.
 ///
-/// Wrong-build falsifier: a table that stored the last value it received instead of the
-/// newest would regress on the first overlapping replay of an older epoch.
+/// Wrong-build falsifiers: a table that kept the last value it received instead of the newest
+/// regresses on the first overlapping replay; a table that ignored floors, or revived a retired
+/// key on a staged replay, ends unlike the model.
 #[test]
 fn hegel_snapshot_then_overlapping_catch_up_converges_on_the_full_history() {
     let mut reach = ReachTracker::new(&[
@@ -260,28 +338,21 @@ fn hegel_snapshot_then_overlapping_catch_up_converges_on_the_full_history() {
         "older_value_ignored",
         "staged_replay_ignored",
         "keys_published",
+        "key_retired",
     ]);
     hegel::Hegel::new(|case: hegel::TestCase| {
         let history = draw_history(&case);
         let cut = usize::from(case.draw(gs::integers::<u8>())) % (history.len() + 1);
         let replay_from = usize::from(case.draw(gs::integers::<u8>())) % (cut + 1);
 
-        let mut expected = TicketAuthorityTable::default();
-        for change in &history {
-            apply(&mut expected, change);
-        }
-        let mut at_cut = TicketAuthorityTable::default();
-        for change in &history[..cut] {
-            apply(&mut at_cut, change);
-        }
-
-        let (floors, keys) = snapshot_of(&at_cut);
+        let expected = ReferenceAuthority::of(&history);
+        let (floors, keys) = ReferenceAuthority::of(&history[..cut]).snapshot();
         let mut receiver = TicketAuthorityTable::default();
         for (kid, state) in &keys {
             let index = KIDS.iter().position(|text| *text == kid.as_str()).unwrap();
             receiver
                 .apply_published_key(&PublishedTicketKey {
-                    kid: kid.clone(),
+                    kid: kid.parse().unwrap(),
                     lifecycle: *state,
                     public_key: public_key(u8::try_from(index).unwrap() + 1),
                 })
@@ -290,40 +361,55 @@ fn hegel_snapshot_then_overlapping_catch_up_converges_on_the_full_history() {
         for floor in &floors {
             receiver.apply_floor(floor);
         }
+        let (mut overlapped, mut older_ignored, mut staged_ignored) = (false, false, false);
         for (index, change) in history.iter().enumerate().skip(replay_from) {
             let before = receiver.clone();
             apply(&mut receiver, change);
             assert_never_behind(&before, &receiver);
             if index < cut {
-                reach.mark("overlap_replayed");
-                if matches!(change, Change::Floor(_)) && before == receiver {
-                    reach.mark("older_value_ignored");
-                }
-                if matches!(change, Change::Key(AuthorityDelta::TicketKeyStaged { .. }))
-                    && before.key_set().unwrap().len() == receiver.key_set().unwrap().len()
-                {
-                    reach.mark("staged_replay_ignored");
-                }
+                overlapped = true;
+                older_ignored |= matches!(change, Change::Floor(_)) && before == receiver;
+                staged_ignored |=
+                    matches!(change, Change::Key(AuthorityDelta::TicketKeyStaged { .. }))
+                        && usable_keys(&before) == usable_keys(&receiver);
             }
+        }
+
+        let expected_floors: Vec<_> = expected
+            .floors
+            .iter()
+            .map(|(position, floor)| (position.clone(), floor.clone()))
+            .collect();
+        assert_eq!(
+            floors_by_position(&receiver),
+            expected_floors,
+            "floors diverged from the model"
+        );
+        assert_eq!(
+            usable_keys(&receiver),
+            expected.usable_keys(),
+            "usable keys diverged from the model"
+        );
+        // Credited only after the deciding assertions above.
+        if overlapped {
+            reach.mark("overlap_replayed");
+        }
+        if older_ignored {
+            reach.mark("older_value_ignored");
+        }
+        if staged_ignored {
+            reach.mark("staged_replay_ignored");
         }
         if !keys.is_empty() {
             reach.mark("keys_published");
         }
-
-        assert_eq!(
-            receiver.floors().collect::<Vec<_>>(),
-            expected.floors().collect::<Vec<_>>(),
-            "floors diverged"
-        );
-        let usable = |table: &TicketAuthorityTable| {
-            table
-                .key_set()
-                .unwrap()
-                .iter()
-                .map(|key| (key.kid(), key.state()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(usable(&receiver), usable(&expected), "usable keys diverged");
+        if expected
+            .keys
+            .values()
+            .any(|state| *state == ModelKey::Retired)
+        {
+            reach.mark("key_retired");
+        }
     })
     .settings(hegel::Settings::new().test_cases(400))
     .run();
