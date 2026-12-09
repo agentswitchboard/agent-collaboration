@@ -64,7 +64,10 @@ pub use route_gate::check_link_request_gate;
 mod ticket_authority;
 #[cfg(feature = "ticket-authority-test-support")]
 pub use ticket_authority::{
-    RouterTicketScene, TicketAuthorityHost,
+    ColdTicketAuthorityHost, RouterTicketScene, TicketAuthorityHost,
+    check_cold_central_closes_open_feeds_and_a_resync_restores_them,
+    check_ticket_feed_catch_up_carries_a_change_whose_wake_is_held,
+    check_ticket_key_rotation_and_emergency_revocation_reach_open_feeds,
     check_workspace_capability_ticket_fences_and_reconnect_sync, open_router_ticket_scene,
 };
 

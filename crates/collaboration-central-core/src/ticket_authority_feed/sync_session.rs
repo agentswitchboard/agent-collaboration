@@ -1,9 +1,12 @@
 //! One subscriber's ticket authority sync session, host-independent (`sessions/DEL-23`, plan §3).
 //!
-//! The host registers the subscriber's live wake first, then calls [`TicketAuthoritySyncSession::open`]:
-//! it reads the snapshot at `snapshot_seq`, reads the durable high-water mark `durable_cut`,
+//! The host registers the subscriber's live wake first, then opens the session in two steps:
+//! [`TicketAuthoritySyncSession::read_snapshot`] reads the snapshot at `snapshot_seq`, and
+//! [`OpeningTicketAuthoritySession::catch_up`] reads the durable high-water mark `durable_cut`,
 //! sends every relevant row in `(snapshot_seq, durable_cut]` straight from the durable log, and
-//! only then `RevocationSyncReady`. After that the host calls [`TicketAuthoritySyncSession::advance`]
+//! only then `RevocationSyncReady`. A change committed between the two steps is therefore in the
+//! catch-up whether or not its wake has arrived. After that the host calls
+//! [`TicketAuthoritySyncSession::advance`]
 //! on every wake; it reads the log after the session's cursor, so a delayed or repeated wake
 //! never duplicates a row and never skips one. Every value is sent as a floor, so the snapshot
 //! overlapping the catch-up changes nothing at the receiver.
@@ -55,33 +58,29 @@ pub struct TicketAuthoritySyncSession {
     stream_seq: u64,
 }
 
-impl TicketAuthoritySyncSession {
-    /// Opens the session and returns its snapshot chunks, catch-up pushes and `Ready`, in order.
+/// A session that has read its snapshot and not yet its catch-up.
+pub struct OpeningTicketAuthoritySession {
+    session: TicketAuthoritySyncSession,
+    snapshot: Vec<TicketAuthorityFeedFrame>,
+}
+
+impl OpeningTicketAuthoritySession {
+    /// Reads the durable cut and returns the open session with its snapshot chunks, the
+    /// catch-up pushes through that cut and `Ready`, in order.
     ///
     /// # Errors
     ///
-    /// A daemon person with no readable workspace on the machine is refused; a store or
-    /// custody failure is returned to the host, which answers `Unavailable`.
-    pub async fn open(
+    /// A store failure is returned to the host, which answers `Unavailable`.
+    pub async fn catch_up(
+        self,
         host: &impl CentralStore,
-        custody: &dyn TicketCustodyPort,
         organization: &str,
-        sync_id: TicketAuthoritySyncId,
-        scope: TicketAuthorityScope,
-    ) -> Result<(Self, Vec<TicketAuthorityFeedFrame>), SessionOpenFailure> {
-        let snapshot_seq = read_durable_cut(host).await?;
-        let mut session = Self {
-            sync_id,
-            tracker: ScopeTracker::new(scope),
-            cursor: snapshot_seq,
-            stream_seq: 0,
-        };
-        let keys = custody
-            .published_keys()
-            .await
-            .map_err(|_| SessionOpenFailure::Refused(TicketAuthorityRefusal::Unavailable {}))?;
-        let floors = session.snapshot_floors(host, organization).await?;
-        let mut frames = session.chunks(snapshot_seq, published(&keys.derived_keys), floors);
+    ) -> Result<(TicketAuthoritySyncSession, Vec<TicketAuthorityFeedFrame>), SessionOpenFailure>
+    {
+        let Self {
+            mut session,
+            snapshot: mut frames,
+        } = self;
         let durable_cut = read_durable_cut(host).await?;
         frames.extend(
             session
@@ -94,6 +93,38 @@ impl TicketAuthoritySyncSession {
             ready_durable_seq: durable_cut,
         }));
         Ok((session, frames))
+    }
+}
+
+impl TicketAuthoritySyncSession {
+    /// Reads the session's snapshot at `snapshot_seq`: the published keys and every floor in
+    /// scope. [`OpeningTicketAuthoritySession::catch_up`] finishes the opening.
+    ///
+    /// # Errors
+    ///
+    /// A daemon person with no readable workspace on the machine is refused; a store or
+    /// custody failure is returned to the host, which answers `Unavailable`.
+    pub async fn read_snapshot(
+        host: &impl CentralStore,
+        custody: &dyn TicketCustodyPort,
+        organization: &str,
+        sync_id: TicketAuthoritySyncId,
+        scope: TicketAuthorityScope,
+    ) -> Result<OpeningTicketAuthoritySession, SessionOpenFailure> {
+        let snapshot_seq = read_durable_cut(host).await?;
+        let mut session = Self {
+            sync_id,
+            tracker: ScopeTracker::new(scope),
+            cursor: snapshot_seq,
+            stream_seq: 0,
+        };
+        let keys = custody
+            .published_keys()
+            .await
+            .map_err(|_| SessionOpenFailure::Refused(TicketAuthorityRefusal::Unavailable {}))?;
+        let floors = session.snapshot_floors(host, organization).await?;
+        let snapshot = session.chunks(snapshot_seq, published(&keys.derived_keys), floors);
+        Ok(OpeningTicketAuthoritySession { session, snapshot })
     }
 
     /// The pushes for every relevant row committed since the last call.

@@ -92,7 +92,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         if let Some(event) = event {
             (self.person_revision_committed)(event);
         }
-        (self.revocation_feed_advanced)();
+        self.wake_revocation_feed();
         Ok(applied)
     }
 }

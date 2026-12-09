@@ -8,13 +8,14 @@
 //! losing the link cuts a reply held at the release barrier and an idle follow at once; a fresh
 //! authenticated link resyncs, and only a ticket admitted in the new session reads; Central then
 //! removes the Member from the workspace and the live push cuts a held reply and an idle follow
-//! again.
+//! again. A second journey revokes the signing key during an active follow (F3): the
+//! revocation's own wake cuts both.
 
-use super::person_link_edges::with_host;
+use super::person_link_edges::{NativeEdgeHost, with_host};
 use super::support::Result;
 use collaboration_central_conformance::signin_fixtures::NOW_SECONDS;
 use collaboration_central_conformance::signin_fixtures::person_link::{
-    RouterTicketScene, open_router_ticket_scene,
+    RouterTicketScene, TicketAuthorityHost, open_router_ticket_scene,
 };
 use fleet_signin::ticket_authority::FeedBinding;
 use router_clock::{ManualClock, RuntimeClock};
@@ -186,24 +187,49 @@ async fn admit(
         .principal)
 }
 
+/// The Router's clock, its ticket authority gate, and a reader over one session log.
+struct RouterReads {
+    clock: Arc<ManualClock>,
+    gate: Arc<TicketAuthorityGate>,
+    reader: OneSessionReader,
+    _folder: tempfile::TempDir,
+}
+
+impl RouterReads {
+    async fn open(scene: &RouterTicketScene) -> Result<Self> {
+        let clock = Arc::new(ManualClock::new(
+            chrono::DateTime::from_timestamp(NOW_SECONDS, 0).ok_or("scene time")?,
+        ));
+        let runtime_clock = Arc::clone(&clock) as Arc<dyn RuntimeClock>;
+        let gate = Arc::new(TicketAuthorityGate::new(
+            Arc::new(RevocationGate::new(Arc::clone(&runtime_clock))),
+            Arc::clone(&runtime_clock),
+        ));
+        let folder = tempfile::tempdir()?;
+        let reader = OneSessionReader::open(
+            folder.path(),
+            scene.machine_id.clone(),
+            &scene.workspace,
+            Arc::clone(gate.gate()),
+            runtime_clock,
+        )
+        .await?;
+        Ok(Self {
+            clock,
+            gate,
+            reader,
+            _folder: folder,
+        })
+    }
+}
+
 async fn router_ticket_reads(mut scene: RouterTicketScene) -> Result<()> {
-    let clock = Arc::new(ManualClock::new(
-        chrono::DateTime::from_timestamp(NOW_SECONDS, 0).ok_or("scene time")?,
-    ));
-    let runtime_clock = Arc::clone(&clock) as Arc<dyn RuntimeClock>;
-    let gate = Arc::new(TicketAuthorityGate::new(
-        Arc::new(RevocationGate::new(Arc::clone(&runtime_clock))),
-        Arc::clone(&runtime_clock),
-    ));
-    let folder = tempfile::tempdir()?;
-    let reader = OneSessionReader::open(
-        folder.path(),
-        scene.machine_id.clone(),
-        &scene.workspace,
-        Arc::clone(gate.gate()),
-        runtime_clock,
-    )
-    .await?;
+    let RouterReads {
+        clock,
+        gate,
+        reader,
+        _folder,
+    } = RouterReads::open(&scene).await?;
 
     // Ready, then admitted and read.
     let mut link = RouterLink::start(&scene, &gate, &clock);
@@ -262,11 +288,56 @@ async fn router_ticket_reads(mut scene: RouterTicketScene) -> Result<()> {
     link.stop().await
 }
 
+/// An emergency revocation of the signing key during an active follow: Central commits it and
+/// sends its own wake, and the push alone cuts a held reply and an idle follow on the Router.
+async fn router_key_revocation(host: &NativeEdgeHost, scene: RouterTicketScene) -> Result<()> {
+    let RouterReads {
+        clock,
+        gate,
+        reader,
+        _folder,
+    } = RouterReads::open(&scene).await?;
+    let mut link = RouterLink::start(&scene, &gate, &clock);
+    link.ready_after(&gate, None, &clock).await?;
+    let principal = admit(&scene, &gate).await?;
+    if !reader.reads(&principal).await? {
+        return Err("a ticket admitted against the ready feed did not read".into());
+    }
+    reader
+        .expect_cut(
+            &principal,
+            async || {
+                host.revoke_ticket_signing_key(&scene.kid)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                host.wake_ticket_feeds()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                until_cut(gate.gate(), &principal, READY_STEPS).await
+            },
+            "emergency key revocation",
+        )
+        .await?;
+    if admit(&scene, &gate).await.is_ok() {
+        return Err("a ticket signed by the revoked key was admitted again".into());
+    }
+    link.stop().await
+}
+
 #[tokio::test]
 async fn native_router_machine_link_drives_the_read_release_barrier() -> Result {
     with_host(async |host| {
         let scene = open_router_ticket_scene(host).await?;
         router_ticket_reads(scene).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn native_router_emergency_key_revocation_cuts_an_active_follow() -> Result {
+    with_host(async |host| {
+        let scene = open_router_ticket_scene(host).await?;
+        router_key_revocation(host, scene).await
     })
     .await
 }

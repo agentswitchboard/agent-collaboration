@@ -10,10 +10,17 @@
 //! snapshot, and that a change whose commit woke nobody is still delivered, in commit order,
 //! on the next wake.
 
+mod catch_up_race;
+mod cold_resync;
 mod feed_expectations;
 mod feed_socket;
+mod key_rotation;
+mod live_scene;
 mod router_scene;
 
+pub use catch_up_race::check_ticket_feed_catch_up_carries_a_change_whose_wake_is_held;
+pub use cold_resync::check_cold_central_closes_open_feeds_and_a_resync_restores_them;
+pub use key_rotation::check_ticket_key_rotation_and_emergency_revocation_reach_open_feeds;
 pub use router_scene::{RouterTicketScene, open_router_ticket_scene};
 
 use super::super::{MEMBER, MEMBER_SUBJECT, NOW_SECONDS, Person, fresh_request_id, machine_token};
@@ -65,6 +72,34 @@ pub trait TicketAuthorityHost: PersonLinkEdgeHost {
     /// Revokes `kid` through the host's custody. The commit wakes no feed: only a later
     /// committed change does, as when a notification is lost.
     async fn revoke_ticket_signing_key(&self, kid: &str) -> Result<()>;
+    /// Stages one more signing key through the host's custody, one stage interval before the
+    /// scenario's time so it may be activated at it, and returns its kid. Wakes no feed.
+    async fn stage_ticket_signing_key(&self) -> Result<String>;
+    /// Activates the staged `kid` at the scenario's time; the active key goes to grace. Wakes
+    /// no feed.
+    async fn activate_staged_ticket_signing_key(&self, kid: &str) -> Result<()>;
+    /// Retires `kid` through the host's custody at `retired_at_ms`. Wakes no feed.
+    async fn retire_ticket_signing_key(&self, kid: &str, retired_at_ms: i64) -> Result<()>;
+    /// Sends the wake a signing-key lifecycle step sends after its commit.
+    async fn wake_ticket_feeds(&self) -> Result<()>;
+    /// Holds every post-commit wake of the organization's open sessions, as a delayed
+    /// notification does; commits still land in the durable log.
+    async fn hold_ticket_feed_wakes(&self) -> Result<()>;
+    /// Ends the hold and delivers the wakes it held.
+    async fn release_ticket_feed_wakes(&self) -> Result<()>;
+    /// Arms a hold on the next session to open, after it read its snapshot and before it reads
+    /// the durable cut its catch-up runs to.
+    async fn hold_ticket_feed_after_snapshot(&self) -> Result<Self::Hold>;
+}
+
+/// A host whose Central can be evicted from memory while its sockets stay open.
+#[expect(
+    async_fn_in_trait,
+    reason = "Test hosts are driven on their owning current-thread runtime."
+)]
+pub trait ColdTicketAuthorityHost: TicketAuthorityHost {
+    /// Evicts the organization's Central; its sockets hibernate and the next event cold-starts it.
+    async fn evict_central(&self) -> Result<()>;
 }
 
 /// The machines' and people's ids the scenario reads with.

@@ -44,7 +44,7 @@ impl NativeEdgeHost {
     }
 }
 
-pub(super) struct NativeHold(HeldPause);
+pub(super) struct NativeHold(pub(super) HeldPause);
 
 impl HeldCentralTurn for NativeHold {
     async fn until_held(&mut self) -> Result {

@@ -44,6 +44,9 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     pub(crate) ticket_custody: Option<Arc<dyn crate::ticket_authority_feed::TicketCustodyPort>>,
     /// Wakes the host's open ticket authority sessions after a commit.
     pub(crate) revocation_feed_advanced: Arc<dyn Fn() + Send + Sync>,
+    /// A test's hold on that wake: `(held, a wake arrived while held)`.
+    #[cfg(feature = "test-support")]
+    pub(crate) revocation_feed_wake_hold: std::sync::Mutex<(bool, bool)>,
     #[cfg(feature = "test-support")]
     pub(crate) machine_restore_failure:
         std::sync::Mutex<Option<(usize, central_storage::StoreFailure)>>,
@@ -79,6 +82,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             person_revision_committed: Arc::new(|_| {}),
             ticket_custody: None,
             revocation_feed_advanced: Arc::new(|| {}),
+            #[cfg(feature = "test-support")]
+            revocation_feed_wake_hold: Default::default(),
             #[cfg(feature = "test-support")]
             machine_restore_failure: Default::default(),
             #[cfg(feature = "test-support")]

@@ -30,6 +30,8 @@ pub struct RouterTicketScene {
     pub workspace: WorkspaceId,
     /// The Member's encoded ticket for the machine, granting the workspace.
     pub ticket: String,
+    /// The signing key that signed `ticket`.
+    pub kid: String,
     managing: WebSocket,
 }
 
@@ -45,7 +47,7 @@ pub async fn open_router_ticket_scene(
     install_owner_floors(host).await?;
     install_member_floor(host).await?;
     let organization = host.organization().to_owned();
-    host.activate_ticket_signing_key().await?;
+    let kid = host.activate_ticket_signing_key().await?;
     let mut managing = open(host, &manager(&organization)?).await?;
     let workspace = fresh_request_id(NOW_SECONDS)?;
     expect_created(
@@ -84,6 +86,7 @@ pub async fn open_router_ticket_scene(
         member: super::super::super::MEMBER.parse()?,
         workspace: workspace.parse()?,
         ticket: ticket.token,
+        kid,
         organization,
         managing,
     })

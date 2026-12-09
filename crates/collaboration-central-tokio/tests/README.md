@@ -124,7 +124,9 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   Member through the real sign-in relay, opens its own person link for the target machine
   and drives the same receiver and read service; dropping the subscription is the link loss,
   and a new subscription is the fresh authenticated resync. Both journeys share the
-  read service's `test_support::OneSessionReader`.
+  read service's `test_support::OneSessionReader`. Each file also revokes the signing key
+  during an active follow (F3): the revocation's own wake cuts a held page and an idle
+  follow, with no later change needed.
 
 - `organization_signin::ticket_authority_edges` runs the shared workspace-capability
   ticket scenario (`sessions/DEL-23`) over the real person and machine links: a person
@@ -134,6 +136,12 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   never see the other's authority; a daemon that reconnects finds a change made while it
   was away in its snapshot; and a key revocation whose commit woke no feed is delivered
   in commit order on the next wake. The host's custody stages and activates the key.
+  The same file runs the shared causal cases (F3): a Manager → Operator role change
+  committed while a session is held after its snapshot, with every post-commit wake held,
+  is in the catch-up before `Ready`, so the first read already refuses the old epoch, and
+  the released wake sends nothing twice; and a live stage → grace → retirement rotation
+  followed by an emergency revocation reaches open Router and daemon feeds. The runtime's
+  `AfterTicketFeedSnapshot` pause point and its feed-wake hold place each race.
 
 - `organization_signin::machine_login`: the real private device/token decision
   routes, exact immutable three-field approval replies across reopen, both BA1

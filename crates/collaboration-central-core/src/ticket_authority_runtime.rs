@@ -36,7 +36,50 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     /// Wakes the host's open sessions after a commit made outside a person or machine call,
     /// such as a ticket signing-key lifecycle step.
     pub fn notify_revocation_feed(&self) {
+        self.wake_revocation_feed();
+    }
+
+    /// The one post-commit wake of the host's open sessions.
+    pub(crate) fn wake_revocation_feed(&self) {
+        #[cfg(feature = "test-support")]
+        {
+            let mut hold = self
+                .revocation_feed_wake_hold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if hold.0 {
+                hold.1 = true;
+                return;
+            }
+        }
         (self.revocation_feed_advanced)();
+    }
+
+    /// Holds every post-commit wake until [`Self::release_revocation_feed_wakes`], as a delayed
+    /// notification would; commits still land in the durable log.
+    #[cfg(feature = "test-support")]
+    pub fn hold_revocation_feed_wakes(&self) {
+        self.revocation_feed_wake_hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0 = true;
+    }
+
+    /// Ends the hold and delivers one wake if any arrived while held.
+    #[cfg(feature = "test-support")]
+    pub fn release_revocation_feed_wakes(&self) {
+        let pending = {
+            let mut hold = self
+                .revocation_feed_wake_hold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let pending = hold.1;
+            *hold = (false, false);
+            pending
+        };
+        if pending {
+            (self.revocation_feed_advanced)();
+        }
     }
 
     /// Opens one sync session. The host has already registered the subscriber's wake.
@@ -56,14 +99,17 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .ok_or(SessionOpenFailure::Refused(
                 TicketAuthorityRefusal::Unavailable {},
             ))?;
-        TicketAuthoritySyncSession::open(
-            self.execution.statement_host(),
-            custody,
-            self.execution.organization().as_str(),
-            sync_id,
-            scope,
-        )
-        .await
+        let host = self.execution.statement_host();
+        let organization = self.execution.organization().as_str();
+        let opening =
+            TicketAuthoritySyncSession::read_snapshot(host, custody, organization, sync_id, scope)
+                .await?;
+        #[cfg(feature = "test-support")]
+        self.execution
+            .pause_points()
+            .reached_central(fleet_runtime::PausePoint::AfterTicketFeedSnapshot)
+            .await;
+        opening.catch_up(host, organization).await
     }
 
     /// The pushes for every relevant change committed since the session last advanced.

@@ -92,6 +92,9 @@ pub enum PausePoint {
     AfterMachineMailOffer,
     BeforeSignInSample,
     AfterSignInSample,
+    /// A ticket authority session read its snapshot (`snapshot_seq`, published keys and
+    /// floors) and has yet to read the durable cut its catch-up runs to.
+    AfterTicketFeedSnapshot,
 }
 
 type PauseKey = (WorkspaceId, PausePoint);

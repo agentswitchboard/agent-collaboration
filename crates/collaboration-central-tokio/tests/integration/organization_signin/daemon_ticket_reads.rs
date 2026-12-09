@@ -7,15 +7,17 @@
 //! Journey: the Member's feed for the machine becomes ready and the Member's Central-issued
 //! ticket is admitted and read; losing the link cuts a held reply and an idle follow at once; a
 //! fresh authenticated subscription resyncs and only a ticket admitted in the new session reads;
-//! removing the Member from the workspace cuts both again through the live push.
+//! removing the Member from the workspace cuts both again through the live push. A second
+//! journey revokes the signing key during an active follow (F3): the revocation's own wake cuts
+//! both, and the daemon's link stays open.
 
-use super::person_link_edges::with_host;
+use super::person_link_edges::{NativeEdgeHost, with_host};
 use super::support::Result;
 use central_person_link_client::PersonTicketAuthoritySubscription;
 use central_person_link_client::test_support::fixture_authority::FixturePerson;
 use central_person_link_client::test_support::fixture_signin::ApprovalSignIn;
 use collaboration_central_conformance::signin_fixtures::person_link::{
-    LinkRoute, RouterTicketScene, client_link_bearer, open_router_ticket_scene,
+    LinkRoute, RouterTicketScene, TicketAuthorityHost, client_link_bearer, open_router_ticket_scene,
 };
 use collaboration_central_conformance::signin_fixtures::{
     MEMBER, MEMBER_SUBJECT, NOW_SECONDS, ORGANIZATION, POLICY, Person, SESSION,
@@ -76,41 +78,67 @@ async fn admit(
         .principal)
 }
 
+/// The daemon's ticket authority gate, a reader over one session log, and the Member signed in
+/// through the real sign-in relay.
+struct DaemonReads {
+    gate: Arc<TicketAuthorityGate>,
+    reader: OneSessionReader,
+    signin: ApprovalSignIn,
+    _folder: tempfile::TempDir,
+}
+
+impl DaemonReads {
+    async fn open(scene: &RouterTicketScene) -> Result<Self> {
+        let clock = Arc::new(ManualClock::new(
+            chrono::DateTime::from_timestamp(NOW_SECONDS, 0).ok_or("scene time")?,
+        ));
+        let runtime_clock = Arc::clone(&clock) as Arc<dyn RuntimeClock>;
+        let gate = Arc::new(TicketAuthorityGate::new(
+            Arc::new(RevocationGate::new(Arc::clone(&runtime_clock))),
+            Arc::clone(&runtime_clock),
+        ));
+        let folder = tempfile::tempdir()?;
+        let reader = OneSessionReader::open(
+            folder.path(),
+            scene.machine_id.clone(),
+            &scene.workspace,
+            Arc::clone(gate.gate()),
+            Arc::clone(&runtime_clock),
+        )
+        .await?;
+        let central_origin = scene
+            .machine_link_url
+            .split("/v1/")
+            .next()
+            .ok_or("the machine link has no origin")?
+            .to_owned();
+        let signin = ApprovalSignIn::start(
+            Arc::clone(&runtime_clock),
+            central_origin,
+            MEMBER_PERSON,
+            |now, _| {
+                Person::member(ORGANIZATION, now)
+                    .and_then(|member| client_link_bearer(&member, LinkRoute::Cli, now, 300, 600))
+                    .unwrap_or_default()
+            },
+        )
+        .await;
+        Ok(Self {
+            gate,
+            reader,
+            signin,
+            _folder: folder,
+        })
+    }
+}
+
 async fn daemon_ticket_reads(mut scene: RouterTicketScene) -> Result<()> {
-    let clock = Arc::new(ManualClock::new(
-        chrono::DateTime::from_timestamp(NOW_SECONDS, 0).ok_or("scene time")?,
-    ));
-    let runtime_clock = Arc::clone(&clock) as Arc<dyn RuntimeClock>;
-    let gate = Arc::new(TicketAuthorityGate::new(
-        Arc::new(RevocationGate::new(Arc::clone(&runtime_clock))),
-        Arc::clone(&runtime_clock),
-    ));
-    let folder = tempfile::tempdir()?;
-    let reader = OneSessionReader::open(
-        folder.path(),
-        scene.machine_id.clone(),
-        &scene.workspace,
-        Arc::clone(gate.gate()),
-        Arc::clone(&runtime_clock),
-    )
-    .await?;
-    let central_origin = scene
-        .machine_link_url
-        .split("/v1/")
-        .next()
-        .ok_or("the machine link has no origin")?
-        .to_owned();
-    let signin = ApprovalSignIn::start(
-        Arc::clone(&runtime_clock),
-        central_origin,
-        MEMBER_PERSON,
-        |now, _| {
-            Person::member(ORGANIZATION, now)
-                .and_then(|member| client_link_bearer(&member, LinkRoute::Cli, now, 300, 600))
-                .unwrap_or_default()
-        },
-    )
-    .await;
+    let DaemonReads {
+        gate,
+        reader,
+        signin,
+        _folder,
+    } = DaemonReads::open(&scene).await?;
     let client = signin.client();
     let subscribe =
         async |gate: &Arc<TicketAuthorityGate>| -> Result<PersonTicketAuthoritySubscription> {
@@ -182,11 +210,65 @@ async fn daemon_ticket_reads(mut scene: RouterTicketScene) -> Result<()> {
     Ok(())
 }
 
+/// An emergency revocation of the signing key during an active follow: Central commits it and
+/// sends its own wake, and the daemon's live push alone cuts a held reply and an idle follow.
+async fn daemon_key_revocation(host: &NativeEdgeHost, scene: RouterTicketScene) -> Result<()> {
+    let DaemonReads {
+        gate,
+        reader,
+        signin,
+        _folder,
+    } = DaemonReads::open(&scene).await?;
+    let client = signin.client();
+    let mut subscription = client
+        .subscribe_ticket_authority(scene.machine_id.clone(), Arc::clone(&gate) as _)
+        .await?;
+    ready_after(&gate, &mut subscription, None).await?;
+    let principal = admit(&scene, &gate).await?;
+    if !reader.reads(&principal).await? {
+        return Err("a ticket admitted against the daemon's ready feed did not read".into());
+    }
+    reader
+        .expect_cut(
+            &principal,
+            async || {
+                host.revoke_ticket_signing_key(&scene.kid)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                host.wake_ticket_feeds()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                until_cut(gate.gate(), &principal, ROUNDS).await
+            },
+            "emergency key revocation",
+        )
+        .await?;
+    if admit(&scene, &gate).await.is_ok() {
+        return Err("a ticket signed by the revoked key was admitted again".into());
+    }
+    if subscription.has_ended() {
+        return Err("the revocation ended the daemon's link instead of pushing it".into());
+    }
+    drop(subscription);
+    drop(client);
+    signin.close().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn native_daemon_person_link_drives_the_read_release_barrier() -> Result {
     with_host(async |host| {
         let scene = open_router_ticket_scene(host).await?;
         daemon_ticket_reads(scene).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn native_daemon_emergency_key_revocation_cuts_an_active_follow() -> Result {
+    with_host(async |host| {
+        let scene = open_router_ticket_scene(host).await?;
+        daemon_key_revocation(host, scene).await
     })
     .await
 }

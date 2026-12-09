@@ -101,6 +101,7 @@ enum Point {
     AfterMachineMailOffer,
     BeforeSignInSample,
     AfterSignInSample,
+    AfterTicketFeedSnapshot,
 }
 impl From<Point> for PausePoint {
     fn from(point: Point) -> Self {
@@ -163,6 +164,7 @@ impl From<Point> for PausePoint {
             Point::AfterMachineMailOffer => Self::AfterMachineMailOffer,
             Point::BeforeSignInSample => Self::BeforeSignInSample,
             Point::AfterSignInSample => Self::AfterSignInSample,
+            Point::AfterTicketFeedSnapshot => Self::AfterTicketFeedSnapshot,
         }
     }
 }
@@ -760,7 +762,10 @@ pub(super) async fn control(
         | "/test/engine-probe-admit"
         | "/test/engine-probe-request-admitted"
         | "/test/until-held-central"
-        | "/test/release-central" => {
+        | "/test/release-central"
+        | "/test/hold-ticket-feed-wakes"
+        | "/test/release-ticket-feed-wakes"
+        | "/test/wake-ticket-feeds" => {
             workspace_turn_cases::control(object, &runtime, &path, request).await
         }
         "/test/central-batch"

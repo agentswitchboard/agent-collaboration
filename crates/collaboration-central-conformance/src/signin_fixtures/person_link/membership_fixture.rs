@@ -62,21 +62,77 @@ pub(super) async fn add_member_as_operator(
     workspace: &str,
     correlation: u32,
 ) -> Result<()> {
+    add_member_as(
+        socket,
+        organization,
+        workspace,
+        WorkspaceRole::WorkspaceOperator,
+        correlation,
+    )
+    .await
+}
+
+/// A workspace manager on `socket` adds the Member to `workspace` with `role`.
+pub(super) async fn add_member_as(
+    socket: &mut WebSocket,
+    organization: &str,
+    workspace: &str,
+    role: WorkspaceRole,
+    correlation: u32,
+) -> Result<()> {
     let body = WorkspaceMembershipRequest::AddMember {
         operation_id: fresh_request_id(NOW_SECONDS)?.parse()?,
         workspace_id: workspace.parse()?,
         target_person_id: MEMBER.parse()?,
-        role: WorkspaceRole::WorkspaceOperator,
+        role,
     };
-    match membership_call(socket, organization, body, correlation).await? {
+    expect_member_role(
+        membership_call(socket, organization, body, correlation).await?,
+        workspace,
+        role,
+        "added to",
+    )
+}
+
+/// A workspace manager on `socket` changes the Member's role in `workspace` to `role`.
+pub(super) async fn update_member_role(
+    socket: &mut WebSocket,
+    organization: &str,
+    workspace: &str,
+    role: WorkspaceRole,
+    correlation: u32,
+) -> Result<()> {
+    let body = WorkspaceMembershipRequest::UpdateMemberRole {
+        operation_id: fresh_request_id(NOW_SECONDS)?.parse()?,
+        workspace_id: workspace.parse()?,
+        target_person_id: MEMBER.parse()?,
+        role,
+    };
+    expect_member_role(
+        membership_call(socket, organization, body, correlation).await?,
+        workspace,
+        role,
+        "moved to that role in",
+    )
+}
+
+fn expect_member_role(
+    reply: WorkspaceMembershipReply,
+    workspace: &str,
+    role: WorkspaceRole,
+    change: &str,
+) -> Result<()> {
+    match reply {
         WorkspaceMembershipReply::Member { membership }
             if membership.person_id.as_str() == MEMBER
                 && membership.workspace_id.as_str() == workspace
-                && membership.role == WorkspaceRole::WorkspaceOperator =>
+                && membership.role == role =>
         {
             Ok(())
         }
-        other => Err(format!("the member was not added to {workspace}: {other:?}").into()),
+        other => {
+            Err(format!("the member was not {change} {workspace} as {role:?}: {other:?}").into())
+        }
     }
 }
 
