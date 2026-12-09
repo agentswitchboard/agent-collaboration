@@ -5,11 +5,13 @@
 //! it names a fresh sync session, tells the sink, asks Central for the `(person, target
 //! machine)` feed, and hands the sink every frame of that session. The sink is fenced the
 //! moment the session is named and again the moment the link ends, however it ends: a close,
-//! a socket error, a frame the sink cannot apply, or the subscription being dropped. A new
+//! a socket error, a frame the sink cannot apply, or the subscription being dropped, in which
+//! case the sink is fenced before the drop returns. A new
 //! subscription on a new link is a fresh authenticated resync. The process that keeps one
 //! open per target machine belongs to the daemon (`gw/DEL-08`).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use central_link_protocol::ticket_authority_feed::SubscribeTicketAuthority;
 use switchboard_central_link::ticket_authority_lane::TicketAuthoritySink;
@@ -32,11 +34,12 @@ pub enum TicketAuthoritySubscriptionEnd {
     SessionEnded,
 }
 
-/// One live ticket authority feed on its own person link. Dropping it closes the link and
-/// fences the sink.
+/// One live ticket authority feed on its own person link. Dropping it fences the sink before
+/// the drop returns, then closes the link.
 pub struct PersonTicketAuthoritySubscription {
     sync_id: TicketAuthoritySyncId,
     task: JoinHandle<TicketAuthoritySubscriptionEnd>,
+    fence: Arc<SinkFence>,
 }
 
 impl PersonTicketAuthoritySubscription {
@@ -62,16 +65,36 @@ impl PersonTicketAuthoritySubscription {
 
 impl Drop for PersonTicketAuthoritySubscription {
     fn drop(&mut self) {
+        // The reading task is only asked to stop here; its own fence runs whenever the runtime
+        // drops it. The sink must be fenced now, so the drop fences it itself.
+        self.fence.fire();
         self.task.abort();
     }
 }
 
-/// Fences the sink when the reading task ends or is dropped mid-read.
-struct FenceOnEnd(Arc<dyn TicketAuthoritySink>);
+/// The one loss of a subscription's link, told to its sink exactly once: by whichever comes
+/// first of the subscription's drop and the reading task's end. A later firing does nothing,
+/// so a task that settles after its subscription was dropped never fences a newer session the
+/// sink has begun since.
+struct SinkFence {
+    sink: Arc<dyn TicketAuthoritySink>,
+    fired: AtomicBool,
+}
+
+impl SinkFence {
+    fn fire(&self) {
+        if !self.fired.swap(true, Ordering::SeqCst) {
+            self.sink.link_lost();
+        }
+    }
+}
+
+/// Fires the fence when the reading task ends or is dropped mid-read, and when opening fails.
+struct FenceOnEnd(Arc<SinkFence>);
 
 impl Drop for FenceOnEnd {
     fn drop(&mut self) {
-        self.0.link_lost();
+        self.0.fire();
     }
 }
 
@@ -92,7 +115,11 @@ impl PersonLinkClient {
         let sync_id =
             TicketAuthoritySyncId::try_from(clock_uuid(self.clock.now().unix_millis()).to_string())
                 .map_err(|_| PersonLinkError::RequestId)?;
-        let fence = FenceOnEnd(Arc::clone(&sink));
+        let shared_fence = Arc::new(SinkFence {
+            sink: Arc::clone(&sink),
+            fired: AtomicBool::new(false),
+        });
+        let fence = FenceOnEnd(Arc::clone(&shared_fence));
         let mut socket = self.open_socket(deadline).await?;
         sink.begin(sync_id.clone());
         send_ticket_authority_subscription(
@@ -104,7 +131,11 @@ impl PersonLinkClient {
         )
         .await?;
         let task = tokio::spawn(read_feed(socket, sync_id.clone(), sink, fence));
-        Ok(PersonTicketAuthoritySubscription { sync_id, task })
+        Ok(PersonTicketAuthoritySubscription {
+            sync_id,
+            task,
+            fence: shared_fence,
+        })
     }
 }
 

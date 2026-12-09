@@ -17,11 +17,13 @@ mod feed_socket;
 mod key_rotation;
 mod live_scene;
 mod router_scene;
+mod scope_cap;
 
 pub use catch_up_race::check_ticket_feed_catch_up_carries_a_change_whose_wake_is_held;
 pub use cold_resync::check_cold_central_closes_open_feeds_and_a_resync_restores_them;
 pub use key_rotation::check_ticket_key_rotation_and_emergency_revocation_reach_open_feeds;
 pub use router_scene::{RouterTicketScene, open_router_ticket_scene};
+pub use scope_cap::check_ticket_issuance_refuses_a_scope_wider_than_one_ticket;
 
 use super::super::{MEMBER, MEMBER_SUBJECT, NOW_SECONDS, Person, fresh_request_id, machine_token};
 use super::create_workspace::{create, expect_created};

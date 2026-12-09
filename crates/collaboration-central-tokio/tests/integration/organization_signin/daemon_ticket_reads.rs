@@ -27,7 +27,9 @@ use router_clock::{ManualClock, RuntimeClock};
 use std::sync::Arc;
 use switchboard_session_ports::VerifiedReadPrincipal;
 use switchboard_session_read_service::RevocationGate;
-use switchboard_session_read_service::test_support::{OneSessionReader, PROMPT_TURNS, until_cut};
+use switchboard_session_read_service::test_support::{
+    OneSessionReader, PROMPT_TURNS, is_cut, until_cut,
+};
 use switchboard_ticket_authority::{MacMlDsa65Verifier, TicketAuthorityGate};
 use workspace_ids::TicketAuthoritySyncId;
 
@@ -165,6 +167,13 @@ async fn daemon_ticket_reads(mut scene: RouterTicketScene) -> Result<()> {
             &principal,
             async || {
                 drop(subscription.take());
+                // Fenced the instant the drop returns, before anything yields to the
+                // reading task's cancellation (R2-1).
+                if gate.ready_epoch().is_some() || !is_cut(gate.gate(), &principal) {
+                    return Err("the gate still released a read after the subscription was \
+                                dropped"
+                        .into());
+                }
                 until_cut(gate.gate(), &principal, ROUNDS).await
             },
             "daemon link loss",

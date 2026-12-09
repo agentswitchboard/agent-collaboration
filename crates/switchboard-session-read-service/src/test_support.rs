@@ -271,6 +271,18 @@ impl Drop for OneSessionReader {
     }
 }
 
+/// Whether `gate` refuses, right now and without yielding, to release a read admitted under
+/// `principal`.
+#[must_use]
+pub fn is_cut(gate: &RevocationGate, principal: &VerifiedReadPrincipal) -> bool {
+    let admitted = principal.revocation_fence();
+    !gate.holds(&crate::ReleaseFence {
+        person_id: admitted.person_id,
+        ticket: admitted.ticket,
+        workspaces: admitted.workspaces,
+    })
+}
+
 /// Waits up to `rounds` rounds of [`PROMPT_TURNS`] scheduler turns until `gate` no longer
 /// releases a read admitted under `principal`: a change a live feed delivers on its own.
 ///
@@ -282,14 +294,8 @@ pub async fn until_cut(
     principal: &VerifiedReadPrincipal,
     rounds: usize,
 ) -> Result<(), ReaderError> {
-    let admitted = principal.revocation_fence();
-    let fence = crate::ReleaseFence {
-        person_id: admitted.person_id,
-        ticket: admitted.ticket,
-        workspaces: admitted.workspaces,
-    };
     for _ in 0..rounds {
-        if !gate.holds(&fence) {
+        if is_cut(gate, principal) {
             return Ok(());
         }
         for _ in 0..PROMPT_TURNS {

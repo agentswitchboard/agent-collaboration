@@ -141,7 +141,11 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   is in the catch-up before `Ready`, so the first read already refuses the old epoch, and
   the released wake sends nothing twice; and a live stage → grace → retirement rotation
   followed by an emergency revocation reaches open Router and daemon feeds. The runtime's
-  `AfterTicketFeedSnapshot` pause point and its feed-wake hold place each race.
+  `AfterTicketFeedSnapshot` pause point and its feed-wake hold place each race. A Member
+  readable in 161 workspaces on one machine, all set up through the real calls, is refused
+  `WorkspaceScopeTooWide { readable_count: 161, max_per_ticket: 160 }` when asking for every
+  workspace (never a truncated ticket); an explicit pair issues a ticket the Router admits;
+  and at exactly 160 the unselected request issues all 160.
 
 - `organization_signin::machine_login`: the real private device/token decision
   routes, exact immutable three-field approval replies across reopen, both BA1
