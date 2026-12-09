@@ -168,33 +168,10 @@ impl TicketAuthorityFeedFrame {
             Self::Ready(frame) => &frame.sync_id,
         }
     }
-
-    /// The link frame that carries it to the subscriber.
-    #[must_use]
-    pub fn into_data_frame(self) -> crate::DataFrame {
-        match self {
-            Self::Refused(frame) => crate::DataFrame::TicketAuthorityRefused(frame),
-            Self::SyncChunk(frame) => crate::DataFrame::RevocationSyncChunk(frame),
-            Self::Push(frame) => crate::DataFrame::RevocationPush(frame),
-            Self::Ready(frame) => crate::DataFrame::RevocationSyncReady(frame),
-        }
-    }
-
-    /// The feed frame a link frame carries, or the frame back when it carries none.
-    ///
-    /// # Errors
-    ///
-    /// Returns `frame` unchanged when it is not one of the four feed frames.
-    pub fn from_data_frame(frame: crate::DataFrame) -> Result<Self, crate::DataFrame> {
-        match frame {
-            crate::DataFrame::TicketAuthorityRefused(frame) => Ok(Self::Refused(frame)),
-            crate::DataFrame::RevocationSyncChunk(frame) => Ok(Self::SyncChunk(frame)),
-            crate::DataFrame::RevocationPush(frame) => Ok(Self::Push(frame)),
-            crate::DataFrame::RevocationSyncReady(frame) => Ok(Self::Ready(frame)),
-            other => Err(other),
-        }
-    }
 }
+
+// The conversions to and from `DataFrame` live with `DataFrame` in `link_codec`, so this
+// module never names the codec.
 
 #[cfg(test)]
 #[path = "ticket_authority_feed_test.rs"]

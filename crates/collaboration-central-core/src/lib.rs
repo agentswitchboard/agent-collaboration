@@ -183,6 +183,7 @@ pub mod kek_ledger;
 pub mod org_kek_fence;
 mod owner_decision_application;
 pub mod ticket_authority_feed;
+mod ticket_authority_runtime;
 pub mod ticket_key_custody;
 mod ticket_key_custody_issuance;
 mod ticket_key_custody_lifecycle;

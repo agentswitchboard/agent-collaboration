@@ -237,7 +237,7 @@ fn write_frames(socket: &WebSocket, frames: Vec<TicketAuthorityFeedFrame>) -> wo
         socket,
         frames
             .into_iter()
-            .map(|frame| LinkFrame::Data(frame.into_data_frame()))
+            .map(|frame| LinkFrame::Data(frame.into()))
             .collect(),
     )
 }

@@ -80,10 +80,10 @@ impl FeedSocket {
         let LinkFrame::Data(frame) = decode_text(&text, FrameDirection::ToRouter)? else {
             return Ok(());
         };
-        let frame = match TicketAuthorityFeedFrame::from_data_frame(frame) {
+        let frame = match frame.into_ticket_authority_frame() {
             Ok(frame) => frame,
             Err(other) => {
-                self.others.push_back(LinkFrame::Data(other));
+                self.others.push_back(LinkFrame::Data(*other));
                 return Ok(());
             }
         };

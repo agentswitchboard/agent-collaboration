@@ -179,7 +179,7 @@ fn damaged_authority_payloads_are_corrupt() {
 fn staged_keys_require_a_canonical_unpadded_1952_byte_public_key() {
     let valid = [0xA5_u8; ML_DSA_65_PUBLIC_KEY_BYTES];
     let canonical = URL_SAFE_NO_PAD.encode(valid);
-    let mut non_canonical = canonical.clone();
+    let mut non_canonical = canonical;
     // 1952 % 3 == 2: the last symbol carries two unused low bits; setting one is non-canonical.
     let last = non_canonical.pop().unwrap();
     let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

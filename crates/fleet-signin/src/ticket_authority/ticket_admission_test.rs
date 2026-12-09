@@ -223,7 +223,7 @@ fn a_feed_that_is_not_ready_admits_nothing() {
 fn decoding_binding_and_signature_refusals() {
     let feed = ready_feed(ISSUED);
     let token = signed_ticket(PERSON_A, ISSUED);
-    let mut tampered = token.clone().into_bytes();
+    let mut tampered = token.into_bytes();
     let middle = tampered.len() / 2;
     tampered[middle] = if tampered[middle] == b'A' { b'B' } else { b'A' };
     assert_eq!(

@@ -6,7 +6,7 @@ use crate::{
     link_typed_calls::{named_map, unregistered_call},
     ticket_authority_feed::{
         RevocationPush, RevocationSyncChunk, RevocationSyncReady, SubscribeTicketAuthority,
-        TicketAuthorityRefused,
+        TicketAuthorityFeedFrame, TicketAuthorityRefused,
     },
 };
 use fleet_identity_protocol::AttachmentGeneration;
@@ -179,6 +179,36 @@ impl LinkFrame {
             Ok(())
         } else {
             Err(ProtocolError::WrongDirection)
+        }
+    }
+}
+
+/// The link frame that carries a ticket authority feed frame to its subscriber.
+impl From<TicketAuthorityFeedFrame> for DataFrame {
+    fn from(frame: TicketAuthorityFeedFrame) -> Self {
+        match frame {
+            TicketAuthorityFeedFrame::Refused(frame) => Self::TicketAuthorityRefused(frame),
+            TicketAuthorityFeedFrame::SyncChunk(frame) => Self::RevocationSyncChunk(frame),
+            TicketAuthorityFeedFrame::Push(frame) => Self::RevocationPush(frame),
+            TicketAuthorityFeedFrame::Ready(frame) => Self::RevocationSyncReady(frame),
+        }
+    }
+}
+
+impl DataFrame {
+    /// The ticket authority feed frame this frame carries, or the frame back when it carries
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the frame unchanged when it is not one of the four feed frames.
+    pub fn into_ticket_authority_frame(self) -> Result<TicketAuthorityFeedFrame, Box<Self>> {
+        match self {
+            Self::TicketAuthorityRefused(frame) => Ok(TicketAuthorityFeedFrame::Refused(frame)),
+            Self::RevocationSyncChunk(frame) => Ok(TicketAuthorityFeedFrame::SyncChunk(frame)),
+            Self::RevocationPush(frame) => Ok(TicketAuthorityFeedFrame::Push(frame)),
+            Self::RevocationSyncReady(frame) => Ok(TicketAuthorityFeedFrame::Ready(frame)),
+            other => Err(Box::new(other)),
         }
     }
 }

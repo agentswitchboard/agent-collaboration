@@ -27,7 +27,7 @@ pub(super) struct SocketTicketFeeds {
 }
 
 fn link(frame: TicketAuthorityFeedFrame) -> LinkFrame {
-    LinkFrame::Data(frame.into_data_frame())
+    LinkFrame::Data(frame.into())
 }
 
 /// A subscription the link's authority does not cover.
