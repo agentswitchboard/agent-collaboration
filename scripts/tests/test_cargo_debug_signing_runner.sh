@@ -6,7 +6,7 @@
 set -euo pipefail
 repository_root="$(git rev-parse --show-toplevel)"
 runner="$repository_root/scripts/cargo_debug_signing_runner.sh"
-fixture_root="$(mktemp -d)"
+fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/cargo-debug-signing-runner.XXXXXX")"
 trap 'rm -rf "$fixture_root"' EXIT
 
 fake_tools="$fixture_root/bin"
@@ -32,19 +32,24 @@ done
 if [[ -n "${FAKE_SECURITY_FAIL:-}" ]]; then exit 17; fi
 echo '     2 valid identities found'
 EOF
-# codesign: appends a "# SIGNED <identifier>" comment to the file it signs and
-# reports that identifier back for -dv.
+# codesign: appends a "# SIGNED <identifier>" comment to the file it signs.
+# For -dv it reports the last signature comment in real codesign's format:
+# SIGNED is this team's Developer ID; ADHOC and WRONGTEAM fixtures carry a
+# chosen identifier under an ad-hoc or another team's signature; no comment
+# is a linker-signed (ad-hoc) build.
 cat > "$fake_tools/codesign" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
   -dv)
     file="$2"
-    if grep -q '^# SIGNED ' "$file" 2>/dev/null; then
-      echo "Identifier=$(grep '^# SIGNED ' "$file" | tail -1 | cut -d' ' -f3)" >&2
-      exit 0
-    fi
-    echo "Identifier=linker-signed" >&2
+    marker="$(grep -E '^# (SIGNED|ADHOC|WRONGTEAM) ' "$file" 2>/dev/null | tail -1 || true)"
+    read -r _ kind identifier <<<"${marker:-# LINKER linker-signed}"
+    case "$kind" in
+      SIGNED) printf 'Identifier=%s\nTeamIdentifier=974QD84WVC\n' "$identifier" >&2 ;;
+      WRONGTEAM) printf 'Identifier=%s\nTeamIdentifier=WRONGTEAM1\n' "$identifier" >&2 ;;
+      *) printf 'Identifier=%s\nSignature=adhoc\nTeamIdentifier=not set\n' "$identifier" >&2 ;;
+    esac
     exit 0
     ;;
   --verify) exit 0 ;;
@@ -213,5 +218,51 @@ no_sweep_leftovers
 output="$(GITHUB_ACTIONS=true FAKE_NO_IDENTITY=1 "$runner" "$profile/deps/integration-fedcba9876543210" 2> "$fixture_root/ci.err")"
 [[ "$output" == "ran integration-fedcba9876543210" ]]
 grep -q 'stays linker-signed' "$fixture_root/ci.err"
+
+# 9. An ad-hoc signature carrying the expected identifier is not the debug
+# identity: refused without a Developer ID, re-signed with one.
+make_executable "$profile/deps/adhoc-0123456789abcdef"
+echo '# ADHOC dev.shravansunder.test.adhoc' >> "$profile/deps/adhoc-0123456789abcdef"
+: > "$FAKE_SIGN_LOG"
+if FAKE_NO_IDENTITY=1 "$runner" "$profile/deps/adhoc-0123456789abcdef" > "$fixture_root/adhoc.out" 2> "$fixture_root/adhoc.err"; then
+  echo "runner ran an ad-hoc-signed executable" >&2
+  exit 1
+fi
+grep -q 'refusing to run unsigned adhoc-0123456789abcdef' "$fixture_root/adhoc.err"
+[[ ! -s "$fixture_root/adhoc.out" ]]
+no_sweep_leftovers
+if FAKE_NO_IDENTITY=1 "$runner" --sign-only "$profile/deps/adhoc-0123456789abcdef" 2> /dev/null; then
+  echo "--sign-only accepted an ad-hoc signature" >&2
+  exit 1
+fi
+output="$("$runner" "$profile/deps/adhoc-0123456789abcdef")"
+[[ "$output" == "ran adhoc-0123456789abcdef" ]]
+grep -qx 'dev.shravansunder.test.adhoc' "$FAKE_SIGN_LOG"
+[[ "$(tail -1 "$profile/deps/adhoc-0123456789abcdef")" == '# SIGNED dev.shravansunder.test.adhoc' ]]
+no_sweep_leftovers
+
+# 10. Another team's signature carrying the expected identifier is not the
+# debug identity either. As a bin beside a test binary, the sweep refuses it
+# without a Developer ID and re-signs it with one.
+make_executable "$profile/agent-collaboration"
+echo '# WRONGTEAM dev.shravansunder.agent-collaboration.debug' >> "$profile/agent-collaboration"
+: > "$FAKE_SIGN_LOG"
+if FAKE_NO_IDENTITY=1 "$runner" "$profile/deps/integration-0123456789abcdef" > "$fixture_root/team.out" 2> "$fixture_root/team.err"; then
+  echo "runner ran beside another team's signature" >&2
+  exit 1
+fi
+grep -q 'refusing to run unsigned agent-collaboration' "$fixture_root/team.err"
+[[ ! -s "$fixture_root/team.out" ]]
+no_sweep_leftovers
+if FAKE_NO_IDENTITY=1 "$runner" --sign-only "$profile/agent-collaboration" 2> /dev/null; then
+  echo "--sign-only accepted another team's signature" >&2
+  exit 1
+fi
+output="$("$runner" "$profile/deps/integration-0123456789abcdef")"
+[[ "$output" == "ran integration-0123456789abcdef" ]]
+grep -qx 'dev.shravansunder.agent-collaboration.debug' "$FAKE_SIGN_LOG"
+[[ "$(wc -l < "$FAKE_SIGN_LOG" | tr -d ' ')" == 1 ]]
+[[ "$(tail -1 "$profile/agent-collaboration")" == '# SIGNED dev.shravansunder.agent-collaboration.debug' ]]
+no_sweep_leftovers
 
 echo "cargo debug signing runner: all checks passed"

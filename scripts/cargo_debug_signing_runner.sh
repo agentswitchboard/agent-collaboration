@@ -68,10 +68,15 @@ warn_unsigned() {
   exit 1
 }
 
+# Signed for this team's Developer ID under the expected identifier. An
+# ad-hoc or other-team signature can carry the same identifier (codesign
+# --identifier accepts any string), and Keychain approvals would not follow it.
 has_debug_identity() {
   local signature
   signature="$(codesign -dv "$1" 2>&1)" || return 1
   grep -qx "Identifier=$2" <<<"${signature}" &&
+    grep -qx "TeamIdentifier=${DEVELOPER_ID_TEAM}" <<<"${signature}" &&
+    ! grep -qx "Signature=adhoc" <<<"${signature}" &&
     codesign --verify "$1" 2>/dev/null
 }
 
