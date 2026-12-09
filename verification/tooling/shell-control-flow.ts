@@ -251,7 +251,7 @@ export function followControlFlow(events: readonly ShellEvent[]): ControlFlow {
 const assignment = /^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?\+?=/;
 
 /** The command a simple command runs: past assignments and `command` / `builtin`. */
-function invokedName(command: ShellCommand): string {
+export function invokedName(command: ShellCommand): string {
   const words = command.words.map((word) => word.replace(/^["']|["']$/g, ""));
   let index = 0;
   while (index < words.length && assignment.test(words[index] ?? "")) index++;
@@ -297,6 +297,48 @@ export function errexitSuppressedFunctions(
         visit(command);
   }
   return suppressed;
+}
+
+/** Whether the command it runs is named by an expansion, so it could be any command. */
+export function invokesDynamically(command: ShellCommand): boolean {
+  const name = invokedName(command);
+  return name.includes("$") || name.includes("__SUBSTITUTION_");
+}
+
+/** Builtins that change the shell's working directory, or run text that can. */
+const directoryChangers = new Set(["cd", "pushd", "popd", "eval", "source", "."]);
+
+/** Whether `command` itself can change the running shell's working directory (Review DR1). */
+export function changesWorkingDirectory(command: ShellCommand): boolean {
+  return directoryChangers.has(invokedName(command));
+}
+
+/**
+ * Functions whose call can change the caller's working directory (Review DR1): their body runs
+ * a directory change, a call to another such function, or a dynamic call. A command inside a
+ * subshell or substitution within the body changes only that child, so it does not count.
+ */
+export function directoryChangingFunctions(
+  flow: Extract<ControlFlow, { kind: "followed" }>,
+): Set<string> {
+  const changers = new Set<string>();
+  for (let size = -1; size !== changers.size;) {
+    size = changers.size;
+    for (const command of flow.commands) {
+      const at = command.path.findLastIndex((id) => flow.blocks.get(id)?.kind === "function");
+      const body = flow.blocks.get(command.path[at] ?? -1);
+      if (body?.name === undefined || command.inSubstitution) continue;
+      if (command.path.slice(at + 1).some((id) => flow.blocks.get(id)?.kind === "subshell"))
+        continue;
+      if (
+        changesWorkingDirectory(command) ||
+        changers.has(invokedName(command)) ||
+        invokesDynamically(command)
+      )
+        changers.add(body.name);
+    }
+  }
+  return changers;
 }
 
 /** Stands for every variable: the command can change any of them. */

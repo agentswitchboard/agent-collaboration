@@ -11,16 +11,19 @@
  * - a file holding a compiling site outside `runGatedBuild(…)` may not import
  *   `node:child_process`: it must hand its commands to a `CommandRunner`, whose production
  *   form is `process-command.ts`'s gated `runProcess`;
- * - an `exec`/`execSync` whose literal shell command runs a Rust build executable is
- *   classified the same way and fails when it compiles or cannot be classified;
+ * - an `exec`/`execSync` literal shell string is lexed like a workflow script, and every command
+ *   in it (any list operator, substitutions, a literal `sh -c` string) that runs a Rust build
+ *   executable is classified the same way and fails when it compiles or cannot be classified;
+ *   `eval` or an unlexable string fails closed (Review DR2);
  * - only `process-command.ts` and the gate's own modules may import `ungated-process.ts`;
  * - `process-command.ts` must build `runProcess` with `gatedRunner(runUngatedProcess)`.
  *
  * Not covered: an executable computed at run time (not a literal anywhere on its path to the
  * spawn); the gated `runProcess` checks those it runs, a direct spawn is not checked.
  */
+import { shellEvents } from "./shell-script-events.ts";
 import { classifyBuildCommand, isBuildToolName } from "./tls-build-classification.ts";
-import { executableName } from "./tls-graph-projection.ts";
+import { executableName, withoutEnvironment } from "./tls-graph-projection.ts";
 
 const spawnFunctions = new Set([
   "spawn",
@@ -132,6 +135,57 @@ function siteWords(code: string, literals: readonly Literal[], site: number): st
   return words;
 }
 
+const shells = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+/** How deep `sh -c '… sh -c …'` strings are followed before failing closed. */
+const nestedShellLimit = 3;
+
+/**
+ * Every violation in a literal shell string an `exec` / `execSync` runs (Review DR2): each
+ * command in it, whatever joins it (`;`, `&&`, `||`, `|`, `&`, newline) and inside `$(…)` or
+ * backticks, is classified after its environment assignments; a literal `sh -c` / `bash -c`
+ * string is followed; `eval`, a string that cannot be lexed, or nesting past the limit fails
+ * closed.
+ */
+function shellStringViolations(where: string, callee: string, script: string, depth = 0): string[] {
+  const refuse = (what: string) =>
+    `${where}: ${callee} runs ${what}; run it through runGatedBuild(…) or a CommandRunner`;
+  let events: ReturnType<typeof shellEvents>;
+  try {
+    events = shellEvents(script, 1);
+  } catch {
+    return [refuse("a shell string that cannot be lexed, so its commands cannot be established")];
+  }
+  const violations: string[] = [];
+  for (const event of events) {
+    if (event.kind !== "command") continue;
+    const words = withoutEnvironment(event.command.words).map((word) =>
+      word.replace(/^(["'])(.*)\1$/s, "$2"),
+    );
+    const name = executableName(words[0]);
+    if (name === "eval") {
+      violations.push(refuse("eval through a shell, which cannot be shown free of builds"));
+      continue;
+    }
+    if (shells.has(name)) {
+      const flag = words.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/.test(word));
+      const nested = flag === -1 ? undefined : words[flag + 1];
+      if (flag === -1) continue;
+      if (nested === undefined || depth + 1 > nestedShellLimit)
+        violations.push(refuse(`a nested ${name} -c string that cannot be followed`));
+      else violations.push(...shellStringViolations(where, callee, nested, depth + 1));
+      continue;
+    }
+    if (!isBuildToolName(name)) continue;
+    const command = [name, ...words.slice(1)];
+    const classification = classifyBuildCommand(command);
+    if (classification.kind === "unclassified" || classification.roles.length > 0)
+      violations.push(
+        refuse(`${classification.kind} \`${command.slice(0, 3).join(" ")}\` through a shell`),
+      );
+  }
+  return violations;
+}
+
 interface DirectSpawn {
   /** The imported function's own name (`spawnSync`, …). */
   readonly callee: string;
@@ -224,16 +278,9 @@ export function typeScriptViolations(file: string, source: string): string[] {
     spawns.flatMap(({ literal }) => (literal === undefined ? [] : [literal.start])),
   );
   for (const spawn of spawns) {
-    const line = source.slice(0, spawn.call).split("\n").length;
     if (spawn.literal === undefined || !shellStringFunctions.has(spawn.callee)) continue;
-    const [first = "", ...rest] = spawn.literal.value.trim().split(/\s+/);
-    const name = executableName(first);
-    if (!isBuildToolName(name)) continue;
-    const classification = classifyBuildCommand([name, ...rest]);
-    if (classification.kind === "unclassified" || classification.roles.length > 0)
-      violations.push(
-        `${file}:${line}: ${spawn.callee} runs ${classification.kind} \`${[name, ...rest].slice(0, 3).join(" ")}\` through a shell; run it through runGatedBuild(…) or a CommandRunner`,
-      );
+    const line = source.slice(0, spawn.call).split("\n").length;
+    violations.push(...shellStringViolations(`${file}:${line}`, spawn.callee, spawn.literal.value));
   }
   if (
     literals.some((literal) => /(^|\/)ungated-process(\.ts)?$/.test(literal.value)) &&

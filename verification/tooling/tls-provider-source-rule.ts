@@ -4,8 +4,9 @@
  *
  * The scanned source set comes from Cargo, not a file list: every workspace target's root file
  * (`cargo metadata --no-deps`), followed through `mod name;`, nested inline modules, `mod.rs`,
- * `#[path = "…"]` and `include!("…")`. A module file that cannot be found fails the rule rather
- * than shrinking the set. Production walks skip only items whose `cfg` is test-only
+ * `#[path = "…"]`, every path a `#[cfg_attr(…, path = "…")]` can select (Review DR3) and
+ * `include!("…")`. A module file that cannot be found, or a path attribute without a literal
+ * string, fails the rule rather than shrinking the set. Production walks skip only items whose `cfg` is test-only
  * (`#[cfg(test)]`, `#[cfg(all(test, …))]`); feature-gated modules are scanned, and code after a
  * test module is still scanned.
  *
@@ -123,9 +124,15 @@ function lineOf(text: string, offset: number): number {
   return text.slice(0, offset).split("\n").length;
 }
 
+/** The plain (`"…"`) or raw (`r"…"`, `r#"…"#`) string literal at `from`, after an optional `=`. */
 function stringLiteralAt(original: string, from: number): string | undefined {
-  const match = /^\s*(?:=\s*)?"((?:\\.|[^"\\])*)"/.exec(original.slice(from));
-  return match?.[1];
+  const rest = original.slice(from);
+  const raw = /^\s*(?:=\s*)?r(#*)"/.exec(rest);
+  if (raw !== null) {
+    const end = rest.indexOf(`"${raw[1] ?? ""}`, raw[0].length);
+    return end === -1 ? undefined : rest.slice(raw[0].length, end);
+  }
+  return /^\s*(?:=\s*)?"((?:\\.|[^"\\])*)"/.exec(rest)?.[1];
 }
 
 /** One module file being read: its masked code, position and the state the scan carries. */
@@ -148,27 +155,105 @@ function childDirectory(scan: FileScan): string {
   return join(scan.context.ownDirectory, ...scan.inline.map((entry) => entry.name));
 }
 
-/** The file a `mod name;` declaration loads, with the directory its own children use. */
-function declaredModule(scan: FileScan, name: string): FileContext {
-  const pathAttribute = scan.attributes
-    .map((attribute) => {
-      const at = /^#\[\s*path\b/.exec(scan.code.slice(attribute.start, attribute.end));
-      return at === null
-        ? undefined
-        : stringLiteralAt(scan.original, attribute.start + at[0].length);
-    })
-    .find((path) => path !== undefined);
-  if (pathAttribute !== undefined) {
-    // A path-loaded module resolves its own children beside itself, like `mod.rs`.
-    const base = scan.inline.length === 0 ? dirname(scan.context.path) : childDirectory(scan);
-    const path = resolve(base, pathAttribute);
-    return { path, ownDirectory: dirname(path) };
+/** The path literals a module's attributes select: always, or only under some `cfg`. */
+interface ModulePaths {
+  readonly direct: string[];
+  readonly conditional: string[];
+}
+
+function unclosable(scan: FileScan, offset: number, what: string): Error {
+  return new Error(
+    `${scan.context.path}:${lineOf(scan.original, offset)} ${what}; the source set cannot be closed`,
+  );
+}
+
+/** The top-level comma-separated arguments between `open` and `close`, as offsets. */
+function topLevelArguments(code: string, open: number, close: number): [number, number][] {
+  const parts: [number, number][] = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let index = open + 1; index < close; index++) {
+    const character = code[index] ?? "";
+    if ("([{".includes(character)) depth++;
+    else if (")]}".includes(character)) depth--;
+    else if (character === "," && depth === 0) {
+      parts.push([start, index]);
+      start = index + 1;
+    }
   }
+  parts.push([start, close]);
+  return parts.filter(([from, to]) => code.slice(from, to).trim() !== "");
+}
+
+/**
+ * Adds the paths one attribute item can select (Review DR3): `path = "…"`, or every `path`
+ * inside a `cfg_attr(predicate, …)`, nested ones included. In a production walk a `cfg_attr`
+ * whose predicate is test-only is skipped; any other predicate may hold, so its paths count.
+ * A `path` without a literal string fails closed.
+ */
+function addAttributeItemPaths(
+  scan: FileScan,
+  start: number,
+  end: number,
+  underCfg: boolean,
+  paths: ModulePaths,
+): void {
+  const at = start + (/^\s*/.exec(scan.code.slice(start, end))?.[0].length ?? 0);
+  const body = scan.code.slice(at, end);
+  const path = /^path\b/.exec(body);
+  if (path !== null) {
+    const literal = stringLiteralAt(scan.original, at + path[0].length);
+    if (literal === undefined)
+      throw unclosable(scan, at, "#[path] attribute without a literal path");
+    (underCfg ? paths.conditional : paths.direct).push(literal);
+    return;
+  }
+  const cfgAttr = /^cfg_attr\s*\(/.exec(body);
+  if (cfgAttr === null) return;
+  const open = at + cfgAttr[0].length - 1;
+  let close: number;
+  try {
+    close = matchingClose(scan.code, open, "(", ")");
+  } catch {
+    throw unclosable(scan, at, "unbalanced cfg_attr");
+  }
+  if (close >= end) throw unclosable(scan, at, "unbalanced cfg_attr");
+  const [predicate, ...items] = topLevelArguments(scan.code, open, close);
+  if (predicate === undefined) throw unclosable(scan, at, "cfg_attr without a predicate");
+  const condition = scan.code.slice(predicate[0], predicate[1]).trim();
+  if (scan.mode === "production" && isTestOnlyAttribute(`#[cfg(${condition})]`)) return;
+  for (const [from, to] of items) addAttributeItemPaths(scan, from, to, true, paths);
+}
+
+/** Every path literal the pending attributes on a module can select. */
+function modulePaths(scan: FileScan): ModulePaths {
+  const paths: ModulePaths = { direct: [], conditional: [] };
+  for (const attribute of scan.attributes)
+    addAttributeItemPaths(scan, attribute.start + 2, attribute.end - 1, false, paths);
+  return paths;
+}
+
+/**
+ * Every file a `mod name;` declaration can load, each with the directory its own children use:
+ * a direct `#[path]`, every `cfg_attr` path, and, without a direct path, the default
+ * `name.rs` / `name/mod.rs` too (the default alone when no `cfg_attr` path is given).
+ */
+function declaredModules(scan: FileScan, name: string): FileContext[] {
+  const { direct, conditional } = modulePaths(scan);
+  // A path-loaded module resolves its own children beside itself, like `mod.rs`.
+  const base = scan.inline.length === 0 ? dirname(scan.context.path) : childDirectory(scan);
+  const selected = [...direct, ...conditional].map((literal): FileContext => {
+    const path = resolve(base, literal);
+    return { path, ownDirectory: dirname(path) };
+  });
+  if (direct.length > 0) return selected;
   const flat = join(childDirectory(scan), `${name}.rs`);
   const nested = join(childDirectory(scan), name, "mod.rs");
-  return existsSync(flat)
-    ? { path: flat, ownDirectory: join(dirname(flat), name) }
-    : { path: nested, ownDirectory: dirname(nested) };
+  if (existsSync(flat))
+    return [...selected, { path: flat, ownDirectory: join(dirname(flat), name) }];
+  if (existsSync(nested) || selected.length === 0)
+    return [...selected, { path: nested, ownDirectory: dirname(nested) }];
+  return selected;
 }
 
 /** Handles a structural character or attribute at the scan position; false when there is none. */
@@ -208,9 +293,18 @@ function scanModuleItem(scan: FileScan, pending: FileContext[]): boolean {
   const moduleMatch = /^mod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*([;{])/.exec(rest);
   if (moduleMatch?.[1] !== undefined && startsWord(scan)) {
     if (moduleMatch[2] === "{") {
-      scan.inline.push({ name: moduleMatch[1], depth: scan.depth });
+      // A direct `#[path]` names the inline module's directory; a conditional one cannot be
+      // followed for both outcomes, so it fails closed.
+      const { direct, conditional } = modulePaths(scan);
+      if (conditional.length > 0 || direct.length > 1)
+        throw unclosable(
+          scan,
+          scan.index,
+          `conditional #[path] on inline module ${moduleMatch[1]}`,
+        );
+      scan.inline.push({ name: direct[0] ?? moduleMatch[1], depth: scan.depth });
       scan.depth++;
-    } else pending.push(declaredModule(scan, moduleMatch[1]));
+    } else pending.push(...declaredModules(scan, moduleMatch[1]));
     scan.attributes = [];
     scan.index += moduleMatch[0].length;
     return true;

@@ -20,13 +20,20 @@
  * - no variable its argv reads can change between it and the build, including around a loop
  *   the build is inside and the gate is not, or inside any function of the step. Reads include
  *   array subscripts, slices, nested and arithmetic expansions; an indirect or assigning
- *   expansion cannot be bounded and approves nothing.
+ *   expansion cannot be bounded and approves nothing;
+ * - the working directory cannot change between it and the build (`cd`, `pushd`, `popd`,
+ *   `eval`, `source`, a function that can, or a dynamic call when one exists), whatever the
+ *   argv reads (Review DR1).
  * A step whose control flow cannot be followed approves nothing.
  */
 import {
   anyVariable,
+  changesWorkingDirectory,
+  directoryChangingFunctions,
   errexitSuppressedFunctions,
   followControlFlow,
+  invokedName,
+  invokesDynamically,
   mutatedVariables,
   referencedVariables,
   referencesVolatile,
@@ -116,6 +123,8 @@ interface StepFlow {
   readonly suppressedBlocks: ReadonlySet<number>;
   /** Functions called somewhere `errexit` is off, directly or through another function. */
   readonly suppressedFunctions: ReadonlySet<string>;
+  /** Functions whose call can change the working directory. */
+  readonly directoryChangers: ReadonlySet<string>;
 }
 
 /** Why a refused gate at `command` would not stop the step (Verifier RC2), if it would not. */
@@ -188,6 +197,38 @@ function whyGateMayNotHold(
         return `${changed} changes at line ${candidate.line}, inside a loop the build repeats in`;
     }
   }
+  return whyDirectoryMayChange(command, build, flow);
+}
+
+/**
+ * Why the working directory may differ between `gate` and `build` (Review DR1), whatever the
+ * argv reads: a directory change, or a call that can make one, between them or anywhere in a
+ * loop the build repeats in and the gate is outside. A change in a subshell or substitution the
+ * build is outside, or in a function body that is only being defined, does not reach the build.
+ */
+function whyDirectoryMayChange(
+  gate: ScopedCommand,
+  build: ScopedCommand,
+  flow: StepFlow,
+): string | undefined {
+  const candidates = flow.commands.slice(gate.index + 1, build.index);
+  for (const id of build.path.slice(gate.path.length)) {
+    const block = flow.blocks.get(id);
+    if (block?.kind === "loop") candidates.push(...flow.commands.slice(block.start, block.end));
+  }
+  for (const candidate of candidates) {
+    if (candidate.inSubstitution && !build.inSubstitution) continue;
+    const outside = candidate.path.filter((id) => !build.path.includes(id));
+    if (outside.some((id) => ["subshell", "function"].includes(flow.blocks.get(id)?.kind ?? "")))
+      continue;
+    const name = invokedName(candidate);
+    if (
+      changesWorkingDirectory(candidate) ||
+      flow.directoryChangers.has(name) ||
+      (invokesDynamically(candidate) && flow.directoryChangers.size > 0)
+    )
+      return `the working directory can change at line ${candidate.line} (${name}), between the gate and the build`;
+  }
   return undefined;
 }
 
@@ -204,6 +245,7 @@ function stepFlow(block: RunBlock): StepFlow | { line: number; reason: string } 
     changedInFunctions,
     suppressedBlocks: flow.suppressed,
     suppressedFunctions: errexitSuppressedFunctions(flow),
+    directoryChangers: directoryChangingFunctions(flow),
   };
 }
 

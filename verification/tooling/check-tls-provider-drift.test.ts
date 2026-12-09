@@ -470,6 +470,95 @@ test("a gate approves nothing where errexit is off around it (RC2)", () => {
     assert.deepEqual(workflowViolations("ci.yml", workflow), [], name);
 });
 
+test("a gate stops approving once the working directory can change before the build (DR1)", () => {
+  const probeBuild = "cargo build --locked -p tls-cwd-probe";
+  const probeGate = `${gate} native-tls -- ${probeBuild}`;
+  // The Reviewer's DR1 probe: the gate checks directory A, Cargo builds the same argv in B.
+  assert.match(
+    workflowViolations("ci.yml", step(probeGate, "cd ../b", probeBuild)).join("\n"),
+    /the working directory can change at line 7 \(cd\), between the gate and the build/,
+  );
+  const rejected: [string, string, RegExp][] = [
+    ["pushd", step(probeGate, "pushd ../b", probeBuild), /line 7 \(pushd\)/],
+    ["popd", step(probeGate, "popd", probeBuild), /line 7 \(popd\)/],
+    ["builtin cd", step(probeGate, "builtin cd ../b", probeBuild), /line 7 \(cd\)/],
+    ["eval with a literal argv", step(probeGate, 'eval "$x"', probeBuild), /line 7 \(eval\)/],
+    [
+      "source with a literal argv",
+      step(probeGate, "source helper.sh", probeBuild),
+      /line 7 \(source\)/,
+    ],
+    [". with a literal argv", step(probeGate, ". helper.sh", probeBuild), /line 7 \(\.\)/],
+    [
+      "cd in a loop the build repeats in",
+      step(probeGate, "for x in a b; do", probeBuild, "cd ../b", "done"),
+      /line 9 \(cd\)/,
+    ],
+    ["helper function", step("hop() { cd ../b; }", probeGate, "hop", probeBuild), /line 8 \(hop\)/],
+    [
+      "transitive helper",
+      step("hop() { cd ../b; }", "outer() { hop; }", probeGate, "outer", probeBuild),
+      /line 9 \(outer\)/,
+    ],
+    [
+      "dynamic call while a changer is defined",
+      step("hop() { cd ../b; }", probeGate, '"$step"', probeBuild),
+      /line 8 \(\$step\)/,
+    ],
+  ];
+  for (const [name, workflow, expected] of rejected)
+    assert.match(workflowViolations("ci.yml", workflow).join("\n"), expected, name);
+  const accepted: [string, string][] = [
+    ["cd before the gate", step("cd ../a", probeGate, probeBuild)],
+    ["no change", step(probeGate, probeBuild)],
+    ["cd after the build", step(probeGate, probeBuild, "cd ../b")],
+    ["cd in a subshell", step(probeGate, "( cd ../b && echo ok )", probeBuild)],
+    ["cd in a substitution", step(probeGate, 'here="$(cd ../b && pwd)"', probeBuild)],
+    ["helper defined, not called", step(probeGate, "hop() { cd ../b; }", probeBuild)],
+    [
+      "helper changing only a subshell",
+      step("hop() { ( cd ../b ); }", probeGate, "hop", probeBuild),
+    ],
+  ];
+  for (const [name, workflow] of accepted)
+    assert.deepEqual(workflowViolations("ci.yml", workflow), [], name);
+});
+
+test("every command in a literal exec shell string is classified (DR2)", () => {
+  const source = (call: string) => `import { exec, execSync } from "node:child_process";\n${call};`;
+  const scanned = (call: string) =>
+    typeScriptViolations("verification/tooling/example.ts", source(call)).join("\n");
+  // The Reviewer's two DR2 probes.
+  for (const call of [
+    'execSync("cargo metadata --no-deps; cargo build --locked -p codex-router-cli")',
+    'execSync("cd . && cargo build --locked -p codex-router-cli")',
+  ])
+    assert.match(
+      scanned(call),
+      /example.ts:2: execSync runs graph-build `cargo build --locked` through a shell/,
+      call,
+    );
+  const rejected: [string, RegExp][] = [
+    ['execSync("echo ok | cargo build -p x")', /execSync runs graph-build `cargo build -p`/],
+    ['execSync("false || cargo build -p x")', /execSync runs graph-build `cargo build -p`/],
+    ['execSync("echo $(cargo build -p x)")', /execSync runs graph-build `cargo build -p`/],
+    ['execSync("echo `cargo build -p x`")', /execSync runs graph-build `cargo build -p`/],
+    ['execSync("FOO=1 /usr/bin/cargo build -p x")', /execSync runs graph-build `cargo build -p`/],
+    ["execSync(\"bash -c 'cargo build -p x'\")", /execSync runs graph-build `cargo build -p`/],
+    ['execSync("sh -c \\"cd . && cargo check\\"")', /execSync runs graph-build `cargo check`/],
+    ['execSync("eval $cmd")', /execSync runs eval through a shell/],
+    ['exec("cd . && cargo test -p x")', /exec runs graph-build `cargo test -p`/],
+    ['execSync("echo $(cargo build")', /execSync runs a shell string that cannot be lexed/],
+  ];
+  for (const [call, expected] of rejected) assert.match(scanned(call), expected, call);
+  for (const call of [
+    'execSync("cargo metadata --no-deps")',
+    'execSync("cd . && git status")',
+    'execSync("echo ok; ls -la | wc -l")',
+  ])
+    assert.equal(scanned(call), "", call);
+});
+
 test("an absolute, Windows or cargo-subcommand executable is still a call site (O4)", () => {
   const spawned = (executable: string, args: string) =>
     `import { spawnSync } from "node:child_process";\nspawnSync("${executable}", ${args});`;

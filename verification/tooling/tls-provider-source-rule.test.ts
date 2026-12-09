@@ -221,6 +221,84 @@ test("production reachability of the negative control fails whatever its name (F
   }
 });
 
+test("every path a cfg_attr can select is walked, and an unprovable path fails closed (DR3)", () => {
+  // The Reviewer's DR3 probe: rustc compiles rogue.rs, not chosen.rs, outside tests.
+  const probe = ruleWorkspace({
+    "crates/app/src/main.rs":
+      '#[cfg_attr(not(test), path = "rogue.rs")]\nmod chosen;\nfn main() {}\n',
+    "crates/app/src/chosen.rs": "fn clean() {}\n",
+    "crates/app/src/rogue.rs": install,
+  });
+  try {
+    assert.match(
+      installDefaultRuleViolations(probe, ownerTargets(probe)).join("\n"),
+      /production install_default at crates\/app\/src\/rogue.rs:1/,
+    );
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+  const selecting: [string, string][] = [
+    ["nested cfg_attr", '#[cfg_attr(unix, cfg_attr(not(test), path = "rogue.rs"))]'],
+    ["several items", '#[cfg_attr(not(test), allow(dead_code), path = "rogue.rs")]'],
+    ["raw string", '#[cfg_attr(not(test), path = r"rogue.rs")]'],
+    ["raw string with hashes", '#[cfg_attr(not(test), path = r#"rogue.rs"#)]'],
+  ];
+  for (const [name, attribute] of selecting) {
+    const root = workspace({
+      "src/lib.rs": `${attribute}\nmod chosen;\n`,
+      "src/chosen.rs": "fn clean() {}\n",
+      "src/rogue.rs": install,
+    });
+    try {
+      assert.deepEqual(walked(root, "src/lib.rs").installs, ["src/rogue.rs:1"], name);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  const unclosable: [string, string][] = [
+    ["dynamic cfg_attr path", "#[cfg_attr(not(test), path = dynamic_path!())]\nmod chosen;\n"],
+    ["dynamic direct path", "#[path = dynamic_path!()]\nmod chosen;\n"],
+    [
+      "conditional path on an inline module",
+      '#[cfg_attr(not(test), path = "sub")]\nmod inline_mod {\n    mod child;\n}\n',
+    ],
+  ];
+  for (const [name, source] of unclosable) {
+    const root = workspace({
+      "src/lib.rs": source,
+      "src/chosen.rs": "",
+      "src/sub/child.rs": install,
+    });
+    try {
+      assert.throws(
+        () => walkModuleTree(join(root, "src/lib.rs"), "production"),
+        /cannot be closed/,
+        name,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  const clean = workspace({
+    "src/lib.rs":
+      '#[cfg_attr(not(test), path = "clean.rs")]\nmod chosen;\n#[cfg_attr(test, path = "test_helper.rs")]\nmod helper;\n#[path = "sub"]\nmod inline_mod {\n    mod child;\n}\n',
+    "src/chosen.rs": "fn default_file() {}\n",
+    "src/clean.rs": "fn clean() {}\n",
+    "src/helper.rs": "fn helper() {}\n",
+    "src/test_helper.rs": install,
+    "src/sub/child.rs": "fn child() {}\n",
+  });
+  try {
+    assert.deepEqual(walked(clean, "src/lib.rs"), {
+      files: ["src/chosen.rs", "src/clean.rs", "src/helper.rs", "src/lib.rs", "src/sub/child.rs"],
+      installs: [],
+    });
+    assert.deepEqual(walked(clean, "src/lib.rs", "test").installs, ["src/test_helper.rs:1"]);
+  } finally {
+    rmSync(clean, { recursive: true, force: true });
+  }
+});
+
 test("an unpinned test installer and a missing owner install both fail", () => {
   const root = ruleWorkspace({
     "crates/app/src/main.rs": `fn main() {}\n#[cfg(test)]\nmod tests { fn t() { ${install} } }\n`,
