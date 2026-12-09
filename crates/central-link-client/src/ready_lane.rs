@@ -44,6 +44,20 @@ pub fn link_frame_answer_deadline(
         .min(write_began_at.after(LINK_LANE_SETTLEMENT_LIMIT))
 }
 
+/// RegisterRun answers no tool caller, so it keeps its own longer answer window; the
+/// registration and renewal schedule is built around it.
+const REGISTRATION_ANSWER_LIMIT: Duration = Duration::from_secs(30);
+
+/// Calculate the driver's RegisterRun answer deadline after a completed transport flush.
+pub fn link_registration_answer_deadline(
+    write_began_at: ClockInstant,
+    flushed_at: ClockInstant,
+) -> ClockInstant {
+    flushed_at
+        .after(REGISTRATION_ANSWER_LIMIT)
+        .min(write_began_at.after(FRAME_WRITE_LIMIT.saturating_add(REGISTRATION_ANSWER_LIMIT)))
+}
+
 /// The write-batch envelope cost in addition to encoded members and their commas.
 pub const WRITE_BATCH_ENVELOPE_BYTES: usize = b"{\"kind\":\"batch\",\"requests\":[]}".len();
 
