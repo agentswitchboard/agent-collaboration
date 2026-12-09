@@ -5,7 +5,7 @@
 use central_storage::SqlValue;
 use serde_json::{Value, json};
 
-use super::request::{decide, list, read};
+use super::request::{decide, list, list_for_session, read};
 use super::{
     AnswerClass, NOW_SECONDS, ORGANIZATION, OWNER, Person, PersonApprovalHarness, assert_count,
     assert_lost_reply, expect, expect_http_status, id, not_permitted, publish_person_floor,
@@ -40,6 +40,9 @@ pub enum MembershipCase {
     MissingProvenance,
     /// Workspace Bot approvals are listed only to members of the bot's workspace.
     BotApprovalIsolation,
+    /// A `sessionId` list shows only that session's requests, filtered before the page
+    /// limit, and never a request outside the person's workspaces even when it matches.
+    SessionScopedPages,
 }
 
 pub(super) async fn check_membership(
@@ -55,6 +58,7 @@ pub(super) async fn check_membership(
         MembershipCase::ReplayAfterRemoval => replay_after_removal(host, owner).await,
         MembershipCase::MissingProvenance => missing_provenance(host, &owner).await,
         MembershipCase::BotApprovalIsolation => bot_approval_isolation(host, &owner).await,
+        MembershipCase::SessionScopedPages => session_scoped_pages(host).await,
     }
 }
 
@@ -325,6 +329,150 @@ async fn bot_approvals(
                 .ok_or_else(|| format!("expected an approval id in {approval}").into())
         })
         .collect()
+}
+
+async fn session_scoped_pages(host: &impl PersonApprovalHarness) -> ConformanceResult<()> {
+    let (joined_session, unjoined_session) = (
+        FixtureWorkspace::Approver.holder(),
+        FixtureWorkspace::Unjoined.holder(),
+    );
+    for serial in 1..=145 {
+        let workspace = if unjoined(serial) {
+            FixtureWorkspace::Unjoined
+        } else {
+            FixtureWorkspace::Approver
+        };
+        seed_in_workspace(host, serial, workspace).await?;
+    }
+    let newest_first = |hidden: bool| -> Vec<String> {
+        (1..=145)
+            .rev()
+            .filter(|serial| unjoined(*serial) == hidden)
+            .map(id)
+            .collect()
+    };
+    let (joined, hidden) = (newest_first(false), newest_first(true));
+    let empty = json!({"kind":"page","items":[],"next":null});
+    let witness = Person::witnessing_owner(ORGANIZATION, NOW_SECONDS)?;
+    let mut socket = host.person_socket().connect(&witness).await?;
+
+    // Naming a session never reaches past the person's workspaces (D123), and a session
+    // that raised nothing lists an empty page rather than an error.
+    for session in [unjoined_session.to_owned(), id(9999)] {
+        expect(
+            list_for_session("all", None, Some(&session))
+                .call(&mut socket)
+                .await?,
+            empty.clone(),
+        )?;
+    }
+
+    // Once the Owner joins, both sessions' requests are visible; each session lists only
+    // its own, so the joined session's 105 requests still page as 100 + 5.
+    socket
+        .join_as_owner(ORGANIZATION, UNJOINED_FIXTURE_WORKSPACE)
+        .await?;
+    let (pages, sessions) = every_page(&mut socket, "waiting", Some(joined_session)).await?;
+    let (first_expected, rest_expected) = joined
+        .split_at_checked(100)
+        .ok_or("expected more than 100 joined rows")?;
+    require(
+        pages == [first_expected, rest_expected]
+            && sessions.iter().all(|session| session == joined_session),
+        &json!({"expected":"the joined session's 105 requests as 100 + 5","pages":pages}),
+    )?;
+    let (pages, sessions) = every_page(&mut socket, "all", Some(unjoined_session)).await?;
+    require(
+        pages == [hidden.clone()] && sessions.iter().all(|session| session == unjoined_session),
+        &json!({"expected":"only the unjoined session's 40 requests","pages":pages}),
+    )?;
+
+    // Without a session every request is listed, each naming the session that raised it.
+    let (pages, sessions) = every_page(&mut socket, "waiting", None).await?;
+    let listed: Vec<&String> = pages.iter().flatten().collect();
+    let expected: Vec<String> = (1..=145).rev().map(id).collect();
+    let named_correctly = listed.iter().zip(&sessions).all(|(request, session)| {
+        let raised_by = if hidden.contains(request) {
+            unjoined_session
+        } else {
+            joined_session
+        };
+        session == raised_by
+    });
+    require(
+        listed == expected.iter().collect::<Vec<_>>()
+            && sessions.len() == expected.len()
+            && named_correctly,
+        &json!({"expected":"all 145 requests, each naming its session","pages":pages,
+            "sessions":sessions}),
+    )?;
+
+    // Ending one request on `joined_session` distinguishes `waiting` from `all` for the same
+    // session (100 + 4 waiting vs 100 + 5 all), each item still carrying `joined_session`.
+    let (ended, still_waiting) = joined.split_first().ok_or("expected a joined request")?;
+    let answer = AnswerClass::Once.answer();
+    expect(
+        decide(ended, &id(500), &answer).call(&mut socket).await?,
+        saved(&answer),
+    )?;
+    let (waiting_pages, waiting_sessions) =
+        every_page(&mut socket, "waiting", Some(joined_session)).await?;
+    let (waiting_first, waiting_rest) = still_waiting
+        .split_at_checked(100)
+        .ok_or("expected more than 100 remaining waiting rows")?;
+    require(
+        waiting_pages == [waiting_first, waiting_rest]
+            && waiting_sessions.len() == still_waiting.len()
+            && waiting_sessions
+                .iter()
+                .all(|session| session == joined_session),
+        &json!({"expected":"only the joined session's 104 waiting requests",
+            "pages":waiting_pages,"sessions":waiting_sessions}),
+    )?;
+    let (all_pages, all_sessions) = every_page(&mut socket, "all", Some(joined_session)).await?;
+    require(
+        all_pages == [first_expected, rest_expected]
+            && all_sessions.len() == joined.len()
+            && all_sessions.iter().all(|session| session == joined_session),
+        &json!({"expected":"all 105 joined session requests including the ended one",
+            "pages":all_pages,"sessions":all_sessions}),
+    )
+}
+
+/// Every page of one listing on `socket`, and the session each listed request names.
+async fn every_page(
+    socket: &mut crate::signin_fixtures::approval_socket::PersonApprovalSocket,
+    filter: &str,
+    session: Option<&str>,
+) -> ConformanceResult<(Vec<Vec<String>>, Vec<String>)> {
+    let (mut pages, mut sessions, mut cursor) = (Vec::new(), Vec::new(), None::<String>);
+    loop {
+        let reply = list_for_session(filter, cursor.as_deref(), session)
+            .call(socket)
+            .await?;
+        let body: Value = serde_json::from_slice(&reply.answer()?)?;
+        let items = body
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("expected an approval page, got {body}"))?;
+        let mut ids = Vec::with_capacity(items.len());
+        for item in items {
+            let field = |name: &str| {
+                item.get(name)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("expected {name} in {item}"))
+            };
+            ids.push(field("requestId")?);
+            sessions.push(field("sessionId")?);
+        }
+        pages.push(ids);
+        match body.get("next").and_then(Value::as_str).map(str::to_owned) {
+            Some(next) if pages.len() <= 3 => cursor = Some(next),
+            Some(next) => return Err(format!("unexpected fourth page cursor {next}").into()),
+            None => return Ok((pages, sessions)),
+        }
+    }
 }
 
 /// The request ids and cursor of one person approval page.

@@ -253,6 +253,7 @@ async fn a_people_page_rolls_back_every_timeout_together() {
         organization: holder.organization_id,
         filter: ApprovalListFilter::All,
         cursor: None,
+        session_id: None,
     });
     let (proof, output) = assert_loan_rollback_each_write(&fixture, 7, async |ordinal| {
         apply_person(&fixture, ordinal, &attachment, &command).await

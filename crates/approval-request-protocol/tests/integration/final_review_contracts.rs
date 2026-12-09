@@ -262,7 +262,7 @@ fn views_check_ending_chronology_at_decode_and_build() {
         ),
     ] {
         let request_view = json!({"kind":"providerQuestion","requestId":REQUEST_ID,
-            "offer":provider_question()["offer"],"window":approval_window,
+            "sessionId":REQUESTER_SESSION,"offer":provider_question()["offer"],"window":approval_window,
             "state":{"kind":"ended","ending":{"kind":"standing","ending":ending},
                      "endedAt":ended_at,"delivery":{"kind":"owed"}}});
         assert_eq!(

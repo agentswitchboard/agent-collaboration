@@ -307,6 +307,8 @@ export type RequestStateView<AcceptedAnswer, Cancellation> = { kind: "waiting"; 
 
 export type RequestSummary = {
 	requestId: ApprovalRequestId,
+	/**  The provider session that raised the request. */
+	sessionId: CentralSessionId,
 	kind: RequestKind,
 	state: ApprovalSummaryState,
 	/**  First saved time as an RFC 3339 CentralTime string. */
@@ -323,9 +325,9 @@ export type RequestView = RequestView_Serialize | RequestView_Deserialize;
 
 export type RequestViewFields = RequestViewFields_Serialize | RequestViewFields_Deserialize;
 
-export type RequestViewFields_Deserialize = { kind: "providerApproval"; requestId: ApprovalRequestId; offer: ApprovalOffer_Deserialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerQuestion"; requestId: ApprovalRequestId; offer: QuestionOffer_Deserialize; state: RequestStateView<QuestionAnswer, ProviderCancellation>; window: ApprovalWindow };
+export type RequestViewFields_Deserialize = { kind: "providerApproval"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ApprovalOffer_Deserialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerQuestion"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: QuestionOffer_Deserialize; state: RequestStateView<QuestionAnswer, ProviderCancellation>; window: ApprovalWindow };
 
-export type RequestViewFields_Serialize = { kind: "providerApproval"; requestId: ApprovalRequestId; offer: ApprovalOffer_Serialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerQuestion"; requestId: ApprovalRequestId; offer: QuestionOffer_Serialize; state: RequestStateView<QuestionAnswer, ProviderCancellation>; window: ApprovalWindow };
+export type RequestViewFields_Serialize = { kind: "providerApproval"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ApprovalOffer_Serialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerQuestion"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: QuestionOffer_Serialize; state: RequestStateView<QuestionAnswer, ProviderCancellation>; window: ApprovalWindow };
 
 /**
  *  Named request-kind arms carry only the matching offer and ending.

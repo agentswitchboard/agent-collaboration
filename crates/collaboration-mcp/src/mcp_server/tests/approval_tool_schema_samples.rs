@@ -15,6 +15,7 @@ pub(super) fn valid_approval_outputs() -> [(&'static str, Value); 4] {
                     "kind": "page",
                     "items": [{
                         "requestId": "019a0000-0000-7000-8000-0000000000b1",
+                        "sessionId": "019a0000-0000-7000-8000-0000000000b3",
                         "kind": "providerApproval",
                         "state": {"kind": "waiting"},
                         "raisedAt": "2026-12-05T10:00:00Z",

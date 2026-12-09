@@ -475,7 +475,7 @@ export const approvalGuardSiteInventory: Readonly<Record<string, number>> = {
   G93: 9,
   G94: 1,
   G95: 2,
-  G96: 15,
+  G96: 16,
 };
 
 /** The sites an `--all` run must witness or seal in total. */

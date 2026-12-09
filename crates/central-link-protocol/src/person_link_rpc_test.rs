@@ -4,6 +4,47 @@ use serde_json::{Value, json};
 const ORGANIZATION: &str = "019f0000-0000-7000-8000-00000000d201";
 const WORKSPACE: &str = "019f0000-0000-7000-8000-00000000d202";
 const CORRELATION: &str = "019f0000-0000-7000-8000-00000000d203";
+const SESSION: &str = "019f0000-0000-7000-8000-00000000d204";
+
+#[test]
+fn person_approval_listing_session_filter_is_optional_and_strict() {
+    use super::ListPersonApprovals;
+    let decode = |body: Value| serde_json::from_value::<ListPersonApprovals>(body);
+
+    // Omitted and explicit null both list every session's requests.
+    for body in [
+        json!({"filter":"waiting"}),
+        json!({"filter":"waiting","sessionId":null}),
+    ] {
+        assert_eq!(decode(body.clone()).unwrap().session_id, None, "{body}");
+    }
+    let scoped = decode(json!({"filter":"all","sessionId":SESSION})).unwrap();
+    assert_eq!(scoped.session_id, Some(SESSION.parse().unwrap()));
+    assert_eq!(
+        serde_json::to_value(&scoped).unwrap(),
+        json!({"filter":"all","sessionId":SESSION})
+    );
+    let unscoped = decode(json!({"filter":"all"})).unwrap();
+    assert_eq!(
+        serde_json::to_value(&unscoped).unwrap(),
+        json!({"filter":"all"})
+    );
+
+    // A malformed session id and the snake_case spelling are refused.
+    for body in [
+        json!({"filter":"waiting","sessionId":""}),
+        json!({"filter":"waiting","sessionId":"not-a-session"}),
+        json!({"filter":"waiting","sessionId":"019f0000-0000-4000-8000-00000000d204"}),
+        json!({"filter":"waiting","session_id":SESSION}),
+    ] {
+        assert!(decode(body.clone()).is_err(), "{body}");
+    }
+    assert_named_body(
+        "listPersonApprovals",
+        json!({"filter":"waiting","sessionId":SESSION}),
+        json!(["waiting", null, SESSION]),
+    );
+}
 
 #[test]
 fn workspace_lookup_codec_rejects_positional_body_decoder() {

@@ -1,7 +1,7 @@
 //! A destination sees only the offer and ending for the request's own kind.
 use crate::approval_wire_codec::{approval_wire_record, approval_wire_union};
 use serde::{Deserialize, Serialize};
-use workspace_ids::ApprovalRequestId;
+use workspace_ids::{ApprovalRequestId, CentralSessionId};
 
 use crate::{
     AdmittedDestination, Answer, ApprovalOffer, ApprovalWindow, CentralTime, DecidedBy,
@@ -192,12 +192,14 @@ approval_wire_union! {
 pub(crate) enum RequestViewFields {
     ProviderApproval {
         request_id: ApprovalRequestId,
+        session_id: CentralSessionId,
         offer: ApprovalOffer,
         state: RequestStateView<OfferedOptionId, ProviderCancellation>,
         window: ApprovalWindow,
     },
     ProviderQuestion {
         request_id: ApprovalRequestId,
+        session_id: CentralSessionId,
         offer: QuestionOffer,
         state: RequestStateView<QuestionAnswer, ProviderCancellation>,
         window: ApprovalWindow,
@@ -227,15 +229,18 @@ impl RequestView {
     ) -> Result<DestinationProjection<'request, Self>, InvalidApprovalEnding> {
         let raise = admitted.raise();
         let request_id = raise.request_id().clone();
+        let session_id = raise.requesting_session().clone();
         let fields = match raise {
             Raise::ProviderApproval { offer, .. } => RequestViewFields::ProviderApproval {
                 request_id,
+                session_id,
                 offer: offer.clone(),
                 state: RequestStateView::Waiting { status },
                 window,
             },
             Raise::ProviderQuestion { offer, .. } => RequestViewFields::ProviderQuestion {
                 request_id,
+                session_id,
                 offer: offer.clone(),
                 state: RequestStateView::Waiting { status },
                 window,
@@ -256,6 +261,7 @@ impl RequestView {
     ) -> Result<DestinationProjection<'request, Self>, InvalidApprovalEnding> {
         let raise = admitted.raise();
         let request_id = raise.request_id().clone();
+        let session_id = raise.requesting_session().clone();
         let ending = EndingView::for_destination(admitted, ending)?.view.0;
         let fields = match (raise, ending) {
             (
@@ -263,6 +269,7 @@ impl RequestView {
                 EndingViewWire::ProviderApproval { ending },
             ) => RequestViewFields::ProviderApproval {
                 request_id,
+                session_id,
                 offer: offer.clone(),
                 state: RequestStateView::Ended {
                     ending,
@@ -276,6 +283,7 @@ impl RequestView {
                 EndingViewWire::ProviderQuestion { ending },
             ) => RequestViewFields::ProviderQuestion {
                 request_id,
+                session_id,
                 offer: offer.clone(),
                 state: RequestStateView::Ended {
                     ending,
@@ -300,6 +308,15 @@ impl RequestView {
         match &self.0 {
             RequestViewFields::ProviderApproval { request_id, .. }
             | RequestViewFields::ProviderQuestion { request_id, .. } => request_id,
+        }
+    }
+
+    /// The provider session that raised this request.
+    #[must_use]
+    pub const fn session_id(&self) -> &CentralSessionId {
+        match &self.0 {
+            RequestViewFields::ProviderApproval { session_id, .. }
+            | RequestViewFields::ProviderQuestion { session_id, .. } => session_id,
         }
     }
 
