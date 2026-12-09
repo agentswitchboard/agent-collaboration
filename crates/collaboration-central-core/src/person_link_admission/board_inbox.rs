@@ -30,7 +30,7 @@ SELECT p.post_id, p.thread_id, p.author, p.body, p.created_at, \
      WHERE m.actor_identity_id = ?1 AND json_extract(m.scope, '$.kind') = 'inbox'), 0) AS inbox_mark, \
   COALESCE((SELECT m.through_position FROM workspace_read_marks m \
      WHERE m.actor_identity_id = ?1 AND json_extract(m.scope, '$.kind') = 'thread' \
-     AND json_extract(m.scope, '$.threadId') = p.thread_id), 0) AS thread_mark \
+     AND json_extract(m.scope, '$.thread_id') = p.thread_id), 0) AS thread_mark \
 FROM workspace_posts p \
 WHERE (?2 IS NULL OR p.post_id < ?2) AND p.author <> ?1 \
   AND EXISTS (SELECT 1 FROM json_each(p.addressees) a WHERE \

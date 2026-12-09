@@ -16,7 +16,9 @@ const PAGE_EXTRAS_RESERVE_BYTES: usize = 64 * 1024;
 
 /// The page `build` makes from the longest prefix of `items` whose whole reply
 /// frame fits the link. `build` receives the kept items and whether more
-/// follow them. A single item that cannot fit alone is a Central fault.
+/// follow them. No stored items make an empty page. A page never drops every
+/// stored item: when the first one cannot fit alone, that is a Central fault,
+/// not an empty page that ends the walk.
 pub(super) fn fit_page<Rpc, Item>(
     correlation: &CorrelationId,
     target: &OrganizationId,
@@ -29,10 +31,14 @@ where
     Rpc::Reply: Clone,
     Item: Serialize + Clone,
 {
+    if items.is_empty() {
+        return Ok(build(items, more_fetched));
+    }
+    // The reserve only estimates the prefix to try; the encoded frame decides,
+    // so the first item is always tried against the link's real limit.
     let empty_frame = frame_len::<Rpc>(correlation, target, build(Vec::new(), true))?;
-    let budget = LINK_MAX_EGRESS_TEXT_BYTES
-        .checked_sub(empty_frame + PAGE_EXTRAS_RESERVE_BYTES)
-        .ok_or(StoreFailure::Unavailable)?;
+    let estimate =
+        LINK_MAX_EGRESS_TEXT_BYTES.saturating_sub(empty_frame + PAGE_EXTRAS_RESERVE_BYTES);
     let mut used = 0_usize;
     let mut kept = 0_usize;
     for item in &items {
@@ -40,7 +46,7 @@ where
             .map_err(|_| StoreFailure::Unavailable)?
             .len()
             + 1;
-        if used + item_bytes > budget {
+        if kept > 0 && used + item_bytes > estimate {
             break;
         }
         used += item_bytes;
@@ -54,7 +60,8 @@ where
         if frame_len::<Rpc>(correlation, target, page.clone())? <= LINK_MAX_EGRESS_TEXT_BYTES {
             return Ok(page);
         }
-        if items.pop().is_none() {
+        items.pop();
+        if items.is_empty() {
             return Err(StoreFailure::Unavailable);
         }
         more = true;
@@ -82,3 +89,7 @@ where
         .map(|text| text.len())
         .map_err(|_| StoreFailure::Unavailable)
 }
+
+#[cfg(test)]
+#[path = "board_reply_budget_test.rs"]
+mod tests;

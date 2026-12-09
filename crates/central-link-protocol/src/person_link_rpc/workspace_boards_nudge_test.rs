@@ -348,49 +348,82 @@ fn the_five_calls_are_registered_central_calls() {
 }
 
 /// Any inbox page built from arbitrary ids, bodies and read flags writes a
-/// closed wire that reads back to itself.
-#[hegel::test(test_cases = 200)]
-fn generated_inbox_pages_round_trip(case: hegel::TestCase) {
+/// closed wire that reads back to itself. The campaign must reach an empty
+/// page, both author kinds, and both read flags.
+#[test]
+fn generated_inbox_pages_round_trip() {
     use hegel::generators as gs;
-    let id = |case: &hegel::TestCase, kind: u8| {
-        let suffix = case.draw(gs::integers::<u64>().max_value(0xff_ffff_ffff));
-        format!("01890f2e-7b4c-7cc0-98c4-{kind:02x}{suffix:010x}")
-    };
-    let count = case.draw(gs::integers::<usize>().max_value(4));
-    let items = (0..count)
-        .map(|_| PersonInboxItem {
-            workspace_id: parse(&id(&case, 1)),
-            thread_id: parse(&id(&case, 2)),
-            post_id: parse(&id(&case, 3)),
-            author_actor_id: parse(&id(&case, 4)),
-            author_identity: if case.draw(gs::booleans()) {
-                PersonBoardIdentity::Person {
-                    person_id: parse(&id(&case, 5)),
-                }
-            } else {
-                PersonBoardIdentity::AgentSession {
-                    session: serde_json::from_value(
-                        json!({"machineId": id(&case, 6), "sessionId": "s"}),
-                    )
-                    .unwrap(),
-                }
-            },
-            body: parse(&format!(
-                "post {}",
-                case.draw(gs::integers::<u32>().max_value(1000))
-            )),
-            created_at_ms: case.draw(gs::integers::<i64>().min_value(0)),
-            read: case.draw(gs::booleans()),
-        })
-        .collect::<Vec<_>>();
-    let page = PersonInboxPage {
-        next: items.last().map(|item| item.post_id.clone()),
-        items,
-    };
-    let wire = serde_json::to_value(&page).unwrap();
-    assert_eq!(
-        serde_json::from_value::<PersonInboxPage>(wire.clone()).unwrap(),
-        page
-    );
-    assert!(!wire.to_string().contains('_'), "{wire}");
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reach: [(&str, AtomicUsize); 5] = [
+        ("empty page", AtomicUsize::new(0)),
+        ("person author", AtomicUsize::new(0)),
+        ("agent session author", AtomicUsize::new(0)),
+        ("read item", AtomicUsize::new(0)),
+        ("unread item", AtomicUsize::new(0)),
+    ];
+    let bump = |cell: usize| reach[cell].1.fetch_add(1, Ordering::Relaxed);
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        let id = |case: &hegel::TestCase, kind: u8| {
+            let suffix = case.draw(gs::integers::<u64>().max_value(0xff_ffff_ffff));
+            format!("01890f2e-7b4c-7cc0-98c4-{kind:02x}{suffix:010x}")
+        };
+        let count = case.draw(gs::integers::<usize>().max_value(4));
+        let items = (0..count)
+            .map(|_| PersonInboxItem {
+                workspace_id: parse(&id(&case, 1)),
+                thread_id: parse(&id(&case, 2)),
+                post_id: parse(&id(&case, 3)),
+                author_actor_id: parse(&id(&case, 4)),
+                author_identity: if case.draw(gs::booleans()) {
+                    PersonBoardIdentity::Person {
+                        person_id: parse(&id(&case, 5)),
+                    }
+                } else {
+                    PersonBoardIdentity::AgentSession {
+                        session: serde_json::from_value(
+                            json!({"machineId": id(&case, 6), "sessionId": "s"}),
+                        )
+                        .unwrap(),
+                    }
+                },
+                body: parse(&format!(
+                    "post {}",
+                    case.draw(gs::integers::<u32>().max_value(1000))
+                )),
+                created_at_ms: case.draw(gs::integers::<i64>().min_value(0)),
+                read: case.draw(gs::booleans()),
+            })
+            .collect::<Vec<_>>();
+        let page = PersonInboxPage {
+            next: items.last().map(|item| item.post_id.clone()),
+            items,
+        };
+        let wire = serde_json::to_value(&page).unwrap();
+        assert_eq!(
+            serde_json::from_value::<PersonInboxPage>(wire.clone()).unwrap(),
+            page
+        );
+        assert!(!wire.to_string().contains('_'), "{wire}");
+
+        if page.items.is_empty() {
+            bump(0);
+        }
+        for item in &page.items {
+            bump(match item.author_identity {
+                PersonBoardIdentity::Person { .. } => 1,
+                PersonBoardIdentity::AgentSession { .. } => 2,
+            });
+            bump(if item.read { 3 } else { 4 });
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(200))
+    .run();
+    let counts: Vec<(&str, usize)> = reach
+        .iter()
+        .map(|(label, count)| (*label, count.load(Ordering::Relaxed)))
+        .collect();
+    eprintln!("inbox-page round-trip reach: {counts:?}");
+    for (label, count) in counts {
+        assert!(count > 0, "the round-trip campaign never reached: {label}");
+    }
 }
