@@ -49,6 +49,7 @@ async fn a_damaged_membership_fails_the_person_scope_instead_of_authorizing() {
             organization: holder.organization_id.clone(),
             filter: ApprovalListFilter::All,
             cursor: None,
+            session_id: None,
         });
         let (sound, _) = apply_person(&fixture, None, &attachment, &command).await;
         let (proof, output) = sound.unwrap();

@@ -2,7 +2,7 @@
 use central_storage::SqlValue;
 use serde_json::{Value, json};
 
-use super::approval_rows::{InitialApproval, id, seed, text, time};
+use super::approval_rows::{FixtureWorkspace, InitialApproval, id, seed, text, time};
 use super::{NOW_SECONDS, ORGANIZATION, OWNER, OWNER_SUBJECT, Person};
 use crate::ConformanceResult;
 
@@ -27,6 +27,8 @@ pub use holder_delivery::{
 };
 
 const REVISIONS: &str = "/internal/organization-authorization-revisions";
+/// The provider session every request seeded in the approver workspace names.
+const SEEDED_SESSION: &str = FixtureWorkspace::Approver.holder();
 
 pub enum Case {
     ListPage,
@@ -79,10 +81,9 @@ pub async fn check(host: &impl PersonApprovalHarness, case: Case) -> Conformance
             let list = list("all", None);
             let page = list.send(host, &owner).await?;
             let summary = |request: &str, kind: &str| -> ConformanceResult<Value> {
-                Ok(
-                    json!({"requestId":request, "kind":kind,"state":{"kind":"waiting"},
-                    "raisedAt": time(-10)?, "deadline":time(3590)?}),
-                )
+                Ok(json!({"requestId":request, "sessionId":SEEDED_SESSION,
+                    "kind":kind,"state":{"kind":"waiting"},
+                    "raisedAt": time(-10)?, "deadline":time(3590)?}))
             };
             expect(
                 page,
@@ -106,7 +107,7 @@ pub async fn check(host: &impl PersonApprovalHarness, case: Case) -> Conformance
             let all = list("all", None).send(host, &owner).await?;
             expect(
                 all,
-                json!({"kind":"page","items":[{"requestId":expired,
+                json!({"kind":"page","items":[{"requestId":expired,"sessionId":SEEDED_SESSION,
                 "kind":"providerApproval","state":{"kind":"ended","ending":"timedOut"},
                 "raisedAt":time(-3600)?,"deadline":time(0)?}],"next":null}),
             )?;

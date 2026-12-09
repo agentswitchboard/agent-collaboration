@@ -1,8 +1,8 @@
 //! The list projection carries lifecycle information without the offer.
 
 use crate::{
-    ApprovalRequestId, CentralTime, DestinationEnding, RequestKind, RequestStateView, RequestView,
-    StandingEnding,
+    ApprovalRequestId, CentralSessionId, CentralTime, DestinationEnding, RequestKind,
+    RequestStateView, RequestView, StandingEnding,
     approval_request_views::RequestViewFields,
     approval_wire_codec::{approval_wire_record, approval_wire_union},
 };
@@ -13,6 +13,8 @@ approval_wire_record! {
 #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
 pub struct RequestSummary {
     pub request_id: ApprovalRequestId,
+    /// The provider session that raised the request.
+    pub session_id: CentralSessionId,
     pub kind: RequestKind,
     pub state: ApprovalSummaryState,
     /// First saved time as an RFC 3339 CentralTime string.
@@ -59,6 +61,7 @@ impl From<&RequestView> for RequestSummary {
         };
         Self {
             request_id: view.request_id().clone(),
+            session_id: view.session_id().clone(),
             kind,
             state,
             raised_at: view.window().raised_at(),

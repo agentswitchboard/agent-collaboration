@@ -3,7 +3,7 @@ use approval_request_protocol::{
     DecidedBy, DeliverEndingRequest, Ending, Label, MultiChoiceSelection, OfferedOption,
     OfferedOptionId, OfferedOptions, OptionEffect, OptionLifetime, PrivateEnding, QuestionField,
     QuestionFieldId, QuestionFields, QuestionOffer, Raise, RaiseReply, RegisterRunRequest,
-    RequestView, RetainedOptionStorage, TransientOptionStorage, WaitingStatus,
+    RequestSummary, RequestView, RetainedOptionStorage, TransientOptionStorage, WaitingStatus,
 };
 use serde_json::{Value, json};
 
@@ -369,4 +369,36 @@ fn the_requester_cannot_construct_its_own_read_projection() {
     let admitted = AdmittedDestination::for_request(&raise, &different, &membership).unwrap();
     let view = RequestView::waiting(&admitted, WaitingStatus::Pending, window).unwrap();
     assert_eq!(view.view().request_id(), raise.request_id());
+}
+
+#[test]
+fn a_person_view_and_its_summary_name_the_raising_session() {
+    // Arrange: the raise's holder session differs from every other id in the fixture.
+    let raise: Raise = serde_json::from_value(provider_raise()).unwrap();
+    let person: DecidedBy =
+        serde_json::from_value(json!({"kind":"person","personId":PERSON})).unwrap();
+    let window = serde_json::from_value(checked_window()).unwrap();
+    let membership = [person.clone()];
+    let admitted = AdmittedDestination::for_request(&raise, &person, &membership).unwrap();
+
+    // Act
+    let view = RequestView::waiting(&admitted, WaitingStatus::Pending, window)
+        .unwrap()
+        .view()
+        .clone();
+    let summary = RequestSummary::from(&view);
+    let summary_wire = serde_json::to_value(&summary).unwrap();
+
+    // Assert: both projections carry the requesting session, on the wire as `sessionId`.
+    assert_eq!(view.session_id(), raise.requesting_session());
+    assert_eq!(&summary.session_id, raise.requesting_session());
+    assert_eq!(summary_wire["sessionId"], session());
+    assert_eq!(serde_json::to_value(&view).unwrap()["sessionId"], session());
+    assert_eq!(
+        serde_json::from_value::<RequestSummary>(summary_wire.clone()).unwrap(),
+        summary
+    );
+    let mut without_session = summary_wire;
+    without_session.as_object_mut().unwrap().remove("sessionId");
+    assert!(serde_json::from_value::<RequestSummary>(without_session).is_err());
 }

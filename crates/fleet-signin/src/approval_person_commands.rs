@@ -7,7 +7,7 @@ pub use approval_request_protocol::{
 };
 use fleet_identity_protocol::OrganizationId;
 use serde::{Deserialize, Deserializer, Serialize};
-use workspace_ids::RequestId;
+use workspace_ids::{CentralSessionId, RequestId};
 
 use crate::person_proof::{PersonRequestRefusal, sha256_url};
 
@@ -38,6 +38,9 @@ named_record! {
         pub filter: ApprovalListFilter,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub cursor: Option<ApprovalRequestId>,
+        /// Lists only requests raised by this provider session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub session_id: Option<CentralSessionId>,
     }
 }
 

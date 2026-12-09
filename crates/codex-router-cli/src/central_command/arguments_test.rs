@@ -2,6 +2,7 @@ use super::*;
 
 const REQUEST_ID: &str = "019f0000-0000-7000-8000-00000000c101";
 const OPERATION_ID: &str = "019f0000-0000-7000-8000-00000000c102";
+const SESSION_ID: &str = "019f0000-0000-7000-8000-00000000c103";
 
 fn parse(arguments: &[&str]) -> Result<CentralCommand, super::super::CentralCommandError> {
     CentralCommand::parse(arguments.iter().map(OsString::from).collect())
@@ -16,9 +17,20 @@ fn approval_list_filters_and_read_share_the_target_and_json_arguments() {
         },
         json: true,
     };
-    for (flags, filter) in [
-        (&[][..], ApprovalListFilter::Waiting),
-        (&["--all"][..], ApprovalListFilter::All),
+    let session: CentralSessionId = SESSION_ID.parse().unwrap();
+    for (flags, filter, session_id) in [
+        (&[][..], ApprovalListFilter::Waiting, None),
+        (&["--all"][..], ApprovalListFilter::All, None),
+        (
+            &["--session-id", SESSION_ID][..],
+            ApprovalListFilter::Waiting,
+            Some(session.clone()),
+        ),
+        (
+            &["--all", "--session-id", SESSION_ID][..],
+            ApprovalListFilter::All,
+            Some(session),
+        ),
     ] {
         let mut args = vec!["approvals", "list", "--target", "fleet.json", "--json"];
         args.extend_from_slice(flags);
@@ -26,9 +38,13 @@ fn approval_list_filters_and_read_share_the_target_and_json_arguments() {
             parse(&args).unwrap(),
             CentralCommand::Approvals(ApprovalCommand::List {
                 output: output.clone(),
-                filter
+                filter,
+                session_id,
             })
         );
+    }
+    for malformed in ["", "not-a-session", "019f0000-0000-4000-8000-00000000c103"] {
+        assert!(parse(&["approvals", "list", "--session-id", malformed]).is_err());
     }
     assert_eq!(
         parse(&[
@@ -313,6 +329,7 @@ fn central_commands_allow_omitting_target_and_accept_router_root() {
                 json: false,
             },
             filter: ApprovalListFilter::Waiting,
+            session_id: None,
         })
     );
 }

@@ -4254,6 +4254,16 @@
           "expectedFailureSignal": "a waiting People page selected ended requests"
         },
         {
+          "site": "request page requesting session SQL",
+          "file": "crates/fleet-approvals/src/queries/read_person_approval_request_page.sql",
+          "find": "  AND (?8 IS NULL OR requests.holder_session_id = ?8)",
+          "replace": "  AND ((?8 IS NULL OR requests.holder_session_id = ?8) OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_pages::request_page_for_one_session_skips_another_sessions_request",
+          "expectedFailureSignal": "the People request page for one session listed another session's request"
+        },
+        {
           "site": "request page organization",
           "file": "crates/fleet-approvals/src/queries/read_person_approval_request_page.sql",
           "find": "WHERE requests.organization_id = ?1",

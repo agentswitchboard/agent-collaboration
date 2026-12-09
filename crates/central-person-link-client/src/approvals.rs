@@ -2,9 +2,9 @@
 
 pub use approval_request_protocol::{
     Answer, ApprovalDecideReply, ApprovalInvalidReason, ApprovalListFilter, ApprovalListReply,
-    ApprovalReadReply, ApprovalRequestId, ApprovalSummaryEnding, ApprovalSummaryState, DecidedBy,
-    InvalidAnswer, OfferedOptionId, OptionEffect, OptionLifetime, RequestKind, RequestSummary,
-    RequestView, RetainedOptionStorage, TransientOptionStorage,
+    ApprovalReadReply, ApprovalRequestId, ApprovalSummaryEnding, ApprovalSummaryState,
+    CentralSessionId, DecidedBy, InvalidAnswer, OfferedOptionId, OptionEffect, OptionLifetime,
+    RequestKind, RequestSummary, RequestView, RetainedOptionStorage, TransientOptionStorage,
 };
 pub use central_link_protocol::LinkCallRefusal;
 pub use central_link_protocol::owner_decision_rpc::{OwnerDecisionReply, OwnerDecisionRequest};
