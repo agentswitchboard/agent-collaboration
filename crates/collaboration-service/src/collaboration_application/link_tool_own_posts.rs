@@ -10,6 +10,7 @@ use central_tool_port::{
 };
 use switchboard_workspace_ports::link_tool_result::LinkToolResult;
 use switchboard_workspace_ports::outgoing_write_tools::{OwnPendingPosts, PostId};
+use switchboard_workspace_ports::workspace_list_tools::{ListCursor, ListOrder};
 use switchboard_workspace_ports::workspace_tools::{ThreadId, WorkspaceId};
 
 /// What a read shows of the board, and so which pending posts belong beside it.
@@ -41,20 +42,24 @@ impl OwnPostsInRead {
 
 /// The pending posts the read covers, minus the confirmed ones the reader already sees.
 ///
-/// A confirmed post is dropped when Central's page holds its ID, or when a thread view was
-/// read at or after the post's confirmed position: the view then reflects it, and its text is
-/// read with `post_list`. A post confirmed after the view was read stays listed, so the reader
+/// A confirmed post is dropped when Central's page holds its ID, when it lies outside the
+/// positions a page covers (older history, or another page), or when a thread view was read
+/// at or after the post's confirmed position: the view then reflects it, and its text is read
+/// with `post_list`. A post confirmed after the view was read stays listed, so the reader
 /// knows it landed after this view. Without a done answer, every covered post is listed.
+///
+/// `page_from` is the cursor a `post_list` page was requested from; a thread view has none.
 pub(super) fn own_pending_posts(
     pending: Result<Vec<PendingThreadPost>, LinkRefusal>,
     shown: &OwnPostsInRead,
+    page_from: Option<ListCursor>,
     result: &LinkToolResult,
 ) -> OwnPendingPosts {
     let posts = match pending {
         Ok(posts) => posts,
         Err(code) => return OwnPendingPosts::Unavailable { code },
     };
-    let seen = SeenPosts::of(result);
+    let seen = SeenPosts::of(result, page_from);
     OwnPendingPosts::Listed {
         posts: posts
             .into_iter()
@@ -76,15 +81,64 @@ pub(super) fn own_pending_posts(
 enum SeenPosts {
     /// No done answer: the reader sees no posts.
     None,
-    /// A page: exactly these posts.
-    Page(HashSet<PostId>),
+    /// A page: exactly these posts, out of the positions it covers.
+    Page {
+        ids: HashSet<PostId>,
+        covered: PageWindow,
+    },
     /// A thread view read when the workspace was at `observed_through`: it reflects every post
     /// confirmed at or before that position.
     ThreadView { observed_through: ChangePosition },
 }
 
+/// The change positions one page covers, from the cursor it was requested from and the
+/// cursor Central returned after it. A bound is `None` where the page runs to that end.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PageWindow {
+    /// Positions strictly after this one.
+    after: Option<ChangePosition>,
+    /// Positions strictly before this one.
+    before: Option<ChangePosition>,
+    /// The last position the page reached when more remain, inclusive.
+    through: Option<(ListOrder, ChangePosition)>,
+}
+
+impl PageWindow {
+    /// Oldest-first continues strictly after its cursor, newest-first strictly before it, and
+    /// `next_cursor` names the last item the page shows.
+    fn of(from: ListCursor, next: Option<ListCursor>) -> Self {
+        let (after, before) = match from.order() {
+            ListOrder::OldestFirst => (from.position(), None),
+            ListOrder::NewestFirst => (None, from.position()),
+        };
+        Self {
+            after,
+            before,
+            through: next
+                .and_then(|next| next.position())
+                .map(|last| (from.order(), last)),
+        }
+    }
+
+    /// A page without its request cursor (never a `post_list` page) covers every position.
+    const EVERYTHING: Self = Self {
+        after: None,
+        before: None,
+        through: None,
+    };
+
+    fn covers(self, position: ChangePosition) -> bool {
+        self.after.is_none_or(|after| position > after)
+            && self.before.is_none_or(|before| position < before)
+            && self.through.is_none_or(|(order, last)| match order {
+                ListOrder::OldestFirst => position <= last,
+                ListOrder::NewestFirst => position >= last,
+            })
+    }
+}
+
 impl SeenPosts {
-    fn of(result: &LinkToolResult) -> Self {
+    fn of(result: &LinkToolResult, page_from: Option<ListCursor>) -> Self {
         let LinkToolResult::Answered {
             reply:
                 ReplyPayload::Workspace(WorkspaceReply {
@@ -96,15 +150,18 @@ impl SeenPosts {
             return Self::None;
         };
         match answer {
-            WorkspaceAnswer::Page { items, .. } => Self::Page(
-                items
+            WorkspaceAnswer::Page { items, next_cursor } => Self::Page {
+                ids: items
                     .iter()
                     .filter_map(|item| match item {
                         ItemView::Post(post) => Some(post.post_id.clone()),
                         _ => None,
                     })
                     .collect(),
-            ),
+                covered: page_from.map_or(PageWindow::EVERYTHING, |from| {
+                    PageWindow::of(from, *next_cursor)
+                }),
+            },
             WorkspaceAnswer::Item {
                 item: ItemView::Thread {
                     observed_through, ..
@@ -116,10 +173,13 @@ impl SeenPosts {
         }
     }
 
+    /// Whether the reader already sees, or has no reason to see beside this read, a post
+    /// confirmed at `confirmed_at`. On a page, only a covered post missing from it landed
+    /// after the read.
     fn shows(&self, post_id: &PostId, confirmed_at: ChangePosition) -> bool {
         match self {
             Self::None => false,
-            Self::Page(ids) => ids.contains(post_id),
+            Self::Page { ids, covered } => ids.contains(post_id) || !covered.covers(confirmed_at),
             Self::ThreadView { observed_through } => *observed_through >= confirmed_at,
         }
     }

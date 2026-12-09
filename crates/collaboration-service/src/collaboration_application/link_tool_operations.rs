@@ -21,11 +21,11 @@ use switchboard_workspace_ports::thread_write_tools::{
 use switchboard_workspace_ports::work_trail_write_tools::{
     ProposeOwnerDecisionArguments, WorkTrailAddArguments,
 };
-use switchboard_workspace_ports::workspace_list_tools::PostScope;
 use switchboard_workspace_ports::workspace_list_tools::{
     AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
     WorkTrailShowArguments, WorkspaceListArguments,
 };
+use switchboard_workspace_ports::workspace_list_tools::{ListCursor, PostScope};
 use switchboard_workspace_ports::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
 };
@@ -88,7 +88,7 @@ impl LinkToolOperations {
             workspace_id: input.workspace_id.clone(),
             thread_id: input.thread_id.clone(),
         };
-        self.read_with_own_posts(caller, thread_show_request(input), shown)
+        self.read_with_own_posts(caller, thread_show_request(input), shown, None)
             .await
     }
 
@@ -125,9 +125,13 @@ impl LinkToolOperations {
             }),
             PostScope::Area { .. } => None,
         };
+        let page_from = input.cursor;
         let request = post_list_request(input);
         match shown {
-            Some(shown) => self.read_with_own_posts(caller, request, shown).await,
+            Some(shown) => {
+                self.read_with_own_posts(caller, request, shown, Some(page_from))
+                    .await
+            }
             None => self.workspace(caller, request).await,
         }
     }
@@ -289,12 +293,14 @@ impl LinkToolOperations {
 
     /// Reads Central, then the caller's own posts still on their way, and lists those the read
     /// covers beside Central's answer. Central is read first, so a post committed meanwhile is
-    /// already confirmed in the outbox and Central's page drops it by its ID.
+    /// already confirmed in the outbox and Central's page drops it by its ID. `page_from` is a
+    /// `post_list` page's request cursor, which bounds the positions that page covers.
     async fn read_with_own_posts(
         &self,
         caller: SessionId,
         request: WorkspaceRequest,
         shown: OwnPostsInRead,
+        page_from: Option<ListCursor>,
     ) -> LinkToolOutput {
         let (services, caller) = match self.admitted(caller).await {
             Ok(admitted) => admitted,
@@ -305,7 +311,7 @@ impl LinkToolOperations {
         })
         .await;
         let pending = services.central.pending_thread_posts(&caller).await;
-        let own = own_pending_posts(pending, &shown, &result);
+        let own = own_pending_posts(pending, &shown, page_from, &result);
         read_output_with_own_posts(result, own)
     }
 
@@ -448,6 +454,9 @@ mod notice_cadence_tests;
 #[cfg(test)]
 #[path = "link_tool_own_posts_test.rs"]
 mod own_posts_tests;
+#[cfg(test)]
+#[path = "link_tool_own_posts_window_test.rs"]
+mod own_posts_window_tests;
 #[cfg(test)]
 #[path = "link_tool_relation_writes_test.rs"]
 mod relation_write_tests;

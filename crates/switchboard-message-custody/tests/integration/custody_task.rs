@@ -7,7 +7,7 @@ use central_link_client::{
 use central_link_protocol::{RequestScope, RequestStatusQuery};
 use router_clock::ClockInstant;
 use std::{
-    future::{Future, poll_fn},
+    future::{Future, pending, poll_fn},
     pin::Pin,
     sync::Arc,
     task::Poll,
@@ -24,7 +24,7 @@ use switchboard_message_custody::{
     outbox_work::OutboxWork,
     recipient_inbox::RecipientInbox,
 };
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use workspace_ids::{MachineId, MessageId};
 use workspace_model::central_mail::MessageStatus;
 
@@ -160,6 +160,164 @@ async fn an_awaiting_batch_does_not_hold_an_immediate_status_read() {
         if matches!(report.answered.as_slice(), [answer] if answer.request == item.request)));
     group.request_stop();
     group.join().await.unwrap();
+}
+
+/// Holds every immediate request and status read open forever and reports when
+/// custody drops it, which is the only way a lane command can be withdrawn.
+struct HoldRemoteLane {
+    peer: Arc<ScriptedBatchLane>,
+    submitted: Notify,
+    withdrawn: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+}
+
+struct WithdrawalSignal(Option<oneshot::Sender<()>>);
+
+impl Drop for WithdrawalSignal {
+    fn drop(&mut self) {
+        if let Some(signal) = self.0.take() {
+            let _ = signal.send(());
+        }
+    }
+}
+
+impl HoldRemoteLane {
+    fn hold<Answer>(&self) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>> {
+        let signal = WithdrawalSignal(
+            self.withdrawn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
+        Box::pin(async move {
+            let _signal = signal;
+            self.submitted.notify_one();
+            pending().await
+        })
+    }
+}
+
+impl ReadyLinkLane for HoldRemoteLane {
+    fn watch_admitted(&self) -> watch::Receiver<Option<AdmittedConnection>> {
+        self.peer.watch_admitted()
+    }
+    fn watch_registered(&self) -> watch::Receiver<Option<RegisteredConnection>> {
+        self.peer.watch_registered()
+    }
+    fn submit_write_batch(
+        &self,
+        command: WriteBatchCommand,
+    ) -> Pin<Box<dyn Future<Output = WriteBatchDisposition> + Send + '_>> {
+        self.peer.submit_write_batch(command)
+    }
+    fn submit_receipts(
+        &self,
+        command: SubmitReceiptsCommand,
+    ) -> Pin<Box<dyn Future<Output = LinkLaneDisposition<CorrelatedReceiptResults>> + Send + '_>>
+    {
+        self.peer.submit_receipts(command)
+    }
+    fn request_status(
+        &self,
+        _command: RequestStatusCommand,
+    ) -> Pin<Box<dyn Future<Output = LinkLaneDisposition<CorrelatedStatusReply>> + Send + '_>> {
+        self.hold()
+    }
+    fn submit_immediate_request(
+        &self,
+        _command: ImmediateRequestCommand,
+    ) -> Pin<Box<dyn Future<Output = LinkLaneDisposition<CorrelatedRequestReply>> + Send + '_>>
+    {
+        self.hold()
+    }
+    fn next_event(&self) -> Pin<Box<dyn Future<Output = Option<LinkLaneEvent>> + Send + '_>> {
+        self.peer.next_event()
+    }
+}
+
+enum AbandonedRead {
+    MessageStatus,
+    RequestStatus,
+}
+
+/// A caller that stops waiting for a remote read must withdraw the lane command
+/// that custody started for it; nothing else would ever free that lane slot.
+#[expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "The shared scenario body of two tests must fail its calling test loudly."
+)]
+async fn abandoned_remote_read_withdraws_its_lane_command(read: AbandonedRead) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("machine_local.sqlite");
+    let clock = manual_clock(1_763_380_780_000);
+    let machine: MachineId = "019f0000-0000-7000-8000-000000000011".parse().unwrap();
+    let (withdrawn, mut withdrawal) = oneshot::channel();
+    let lane = Arc::new(HoldRemoteLane {
+        peer: Arc::new(ScriptedBatchLane::new(
+            new_admission(machine.clone(), clock.clone()),
+            clock.clone(),
+            Default::default(),
+        )),
+        submitted: Notify::new(),
+        withdrawn: std::sync::Mutex::new(Some(withdrawn)),
+    });
+    let outbox = OutboxWork::new(Box::new(open_outbox(&path).await), clock.clone())
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
+    let inbox = RecipientInbox::new(
+        InboxStore::new(MachineLocalStore::open(&path).await.unwrap()),
+        machine,
+        Arc::new(KnownRecipient),
+        clock.clone(),
+    );
+    let custody = CustodyLink::new(lane.clone(), clock, Arc::new(NoFlushJitter), outbox, inbox);
+    let (sender, _events) = mpsc::unbounded_channel();
+    let (calls, group) = custody_task(custody, Arc::new(ObserveTask(sender)));
+    let item = thread_post(97);
+    let OutboxQueuedWrite::Workspace(request) = item.payload else {
+        panic!("thread post fixture required");
+    };
+    let message_id: MessageId = "019f0000-0000-7000-8000-000000000097".parse().unwrap();
+    let query = RequestStatusQuery {
+        scope: RequestScope::Workspace(request.workspace_id.clone().unwrap()),
+        request_id: item.request.clone(),
+    };
+
+    let mut caller: Pin<Box<dyn Future<Output = ()> + Send + '_>> = match read {
+        AbandonedRead::MessageStatus => Box::pin(async {
+            let _ = calls.message_status(item.caller.clone(), message_id).await;
+        }),
+        AbandonedRead::RequestStatus => Box::pin(async {
+            let _ = calls.request_status(item.caller.clone(), query).await;
+        }),
+    };
+    tokio::select! {
+        () = lane.submitted.notified() => {}
+        () = &mut caller => panic!("the held lane cannot answer the read"),
+    }
+    drop(caller);
+
+    // Each worker round trip lets the woken tool task observe its closed reply.
+    let mut round_trips = 0;
+    while withdrawal.try_recv().is_err() && round_trips < 8 {
+        calls.pending_writes(item.caller.clone()).await.unwrap();
+        round_trips += 1;
+    }
+    assert!(
+        round_trips < 8,
+        "an abandoned remote read must drop its lane command instead of holding it"
+    );
+    group.request_stop();
+    group.join().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_abandoned_immediate_read_withdraws_its_lane_command() {
+    abandoned_remote_read_withdraws_its_lane_command(AbandonedRead::MessageStatus).await;
+}
+
+#[tokio::test]
+async fn an_abandoned_status_read_withdraws_its_lane_command() {
+    abandoned_remote_read_withdraws_its_lane_command(AbandonedRead::RequestStatus).await;
 }
 
 #[tokio::test]
