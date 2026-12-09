@@ -6,15 +6,39 @@ states the review rules. The automated rules below are also the rulebook for the
 checks in [`review/`](review/README.md): each automated rule statement carries a
 hidden marker that binds it to its check.
 
-Load the **entire governing rubric** — `AGENTS.md`, `REVIEW.md`,
-`.agents/skills/review-codex-router/SKILL.md`,
-`.agents/skills/review-codex-router/references/*.md`,
-`.agents/skills/sunstack-review-checks/**`, `review/sunstack.lint.json`, and
-`review/rules/review.rules.json` (plus `<merge-base>` `review/**` executable
-code whenever credentials would be in scope) — from the **trusted base
-revision** (`<merge-base>` / `origin/main`, e.g.,
-`git show <merge-base>:<path>`), never from candidate worktree relative links: a
-pull request must not lower its own bar.
+It adds repository review criteria to [AGENTS.md](AGENTS.md); it does not
+replace it. Per-area checklists live in
+[`.agents/skills/review-codex-router/SKILL.md`](.agents/skills/review-codex-router/SKILL.md).
+The commissioned review procedure (for agents, `role-reviewer`) retains check
+selection, reviewer independence, and the final report. Running the automated
+nudges belongs to
+[`sunstack-review-checks`](.agents/skills/sunstack-review-checks/SKILL.md);
+driving live debug-target journeys belongs to
+[`verify-codex-router`](.agents/skills/verify-codex-router/SKILL.md). Report any
+conflict between sources instead of settling it quietly.
+
+## What review is here
+
+Review checks a change's quality, its fit with the design it claims to follow,
+and the repository's rules. Verification, which proves behaviour on the real
+target, is a different role and is not covered here.
+
+## Where the rules are read from
+
+The rules are read from the destination branch at the commit before the change's own commits, never from the change, and the review names the source it read.
+
+This file calls that commit `<merge-base>`; the commissioned review procedure
+(`practices-review`) resolves it. Read every rubric file at that commit
+(`git show <merge-base>:<path>`), never through candidate worktree relative
+links: a pull request must not lower its own bar. The governing rubric, adopted
+by [AGENTS.md](AGENTS.md#reviews-automations-and-skills), is:
+
+- `AGENTS.md` and `REVIEW.md`;
+- `.agents/skills/review-codex-router/SKILL.md` and
+  `.agents/skills/review-codex-router/references/*.md`;
+- `.agents/skills/sunstack-review-checks/**`;
+- `review/sunstack.lint.json` and `review/rules/review.rules.json`;
+- `review/**` executable code, whenever credentials would be in scope.
 
 - **Proposed policy:** when `<target>` edits `AGENTS.md`, `REVIEW.md`,
   `review/**`, `.agents/skills/review-codex-router/**`, or
@@ -50,31 +74,14 @@ pull request must not lower its own bar.
   `<merge-base>`'s [AGENTS.md](AGENTS.md), the existing `REVIEW.md` rulebook,
   and the governing spec or commission.
 
-It adds repository review criteria to [AGENTS.md](AGENTS.md); it does not
-replace it. Per-area checklists live in
-[`.agents/skills/review-codex-router/SKILL.md`](.agents/skills/review-codex-router/SKILL.md).
-The commissioned review procedure (for agents, `role-reviewer`) retains check
-selection, reviewer independence, and the final report. Running the automated
-nudges belongs to
-[`sunstack-review-checks`](.agents/skills/sunstack-review-checks/SKILL.md);
-driving live debug-target journeys belongs to
-[`verify-codex-router`](.agents/skills/verify-codex-router/SKILL.md). Report any
-conflict between sources instead of settling it quietly.
-
-## What review is here
-
-Review checks a change's quality, its fit with the design it claims to follow,
-and the repository's rules. Verification, which proves behaviour on the real
-target, is a different role and is not covered here.
-
 ## How to review a change
 
 1. List changed paths using the commissioned `<merge-base>` and `<target>`
    revision IDs with `--no-renames`:
-   `git diff --no-renames --name-only <merge-base>..<target>` (derive
-   `<merge-base>` via `git merge-base origin/main <target>` when omitted; never
-   rely on ambient `HEAD`). `--no-renames` retains both old and new paths on
-   cross-crate moves so source-crate lenses and gates are never dropped.
+   `git diff --no-renames --name-only <merge-base>..<target>` (`<merge-base>` is
+   the commit named in [Where the rules are read from](#where-the-rules-are-read-from);
+   never rely on ambient `HEAD`). `--no-renames` retains both old and new paths
+   on cross-crate moves so source-crate lenses and gates are never dropped.
 2. Match every changed path to **all matching rows** in the routing table below
    (taking the union when a path matches multiple rows, using the fallback row
    for any other path, and applying each row's proof gates only to the files and
@@ -176,13 +183,13 @@ covering shared crates such as `agent-automation`, `fleet-*`,
 | Changed path | Review lenses | Proof gate the author must report |
 | --- | --- | --- |
 | `crates/collaboration-central-core/**`, `crates/collaboration-central-tokio/**`, `crates/collaboration-central-cloudflare/**`, `crates/collaboration-central-conformance/**`, `crates/sqlx-durable-object-core/**`, `crates/sqlx-durable-object/**` | Tokio vs Cloudflare Worker/DO dual-host parity; shared async core native + `wasm32-unknown-unknown`; `worker-release` profile; `check-central-worker-bundle.ts` (`production` on `build` and `build-link`); `check-central-native-artifacts.ts <temp-dir>`; `wire-export` TS parity with `specta` out of production graphs; `R001`–`R003` | Affected package tests + `collaboration-central-conformance`; **production build & artifact gates** (`wasm32-unknown-unknown` check/clippy, `worker-release` on both `build` and `build-link`, `check-central-worker-bundle.ts production`, `check-central-native-artifacts.ts <temp-dir>`) apply whenever a changed file or feature edge is consumed by those production builds or artifact guards (production `src/**`, `build.rs`, embedded migrations/assets, `Cargo.toml` normal/build deps or enabled production features, `Cargo.lock`, Worker configs, or production guard scripts), independent of whether a behavioral parity claim changed (isolated test-only/doc-only edits do not trigger production bundle receipts); **dual-host behavioral parity** (`collaboration-central-conformance` on both Tokio and `workerd`, `Build Central Worker WASM bundles` + `Central Worker workerd (1-2/2)` with zero `LEAK`) applies whenever a change alters shared Central behavior or a dual-host behavioral contract on **either** host — including a Tokio-only production change (such as `crates/collaboration-central-tokio/src/workspace_alarm_owner.rs`) that can alter externally visible timing or delivery semantics across hosts; pure Tokio test-fixture edits (such as `crates/collaboration-central-tokio/src/test_support.rs`, changing no shared Central behavior contract) require Tokio/conformance proof without an unrelated Worker bundle/`workerd` run; `prepare-sqlx.ts --check` when SQLx queries change; `Keep Specta out of production dependency graphs` when `wire-export` changes |
-| `crates/fleet-*/**`, `crates/central-storage/**`, `crates/central-engine-model/**`, `crates/workspace-ids/**`, `crates/workspace-model/**`, `crates/workspace-rules/**`, `crates/message-board/**` | Pure domain state machines & Hegel PBT reachability; SQLite boolean-only `CHECK` + ingress/decode validation; clean-start migrations (`crates/fleet-storage-schema/migrations/`); `.sqlx/**` metadata; UUIDv7 PKs + `created_at`/`updated_at`; `crate_layer_policy.rs`; `wasm32-unknown-unknown` for shared core crates; production Worker closure hygiene for crates included by `collaboration-central-cloudflare`; `wire-export` TS parity where enabled | Affected crate unit/PBT (`hegel`/`proptest`) and integration tests; `node verification/tooling/prepare-sqlx.ts --check` when SQL/migrations change; native + `wasm32-unknown-unknown` check/clippy for `fleet-runtime-ports`, `fleet-contracts`, `fleet-runtime`, `fleet-storage-schema`, `fleet-workspace-access`, `fleet-engine`; **production Worker artifact gates** (`worker-release` on `build` and `build-link`, `check-central-worker-bundle.ts production`, `check-central-native-artifacts.ts <temp-dir>`) whenever a changed file or feature edge in a closure crate is consumed by those production builds (e.g., `crates/fleet-engine/Cargo.toml` normal/build edges or production `src/**` — isolated test-only/doc-only edits do not trigger production bundle receipts), since wasm compiles and test-feature `workerd` bundles do not prove production bundles stay clean; doc-tests for `fleet-actor-identity`, `fleet-mail` (`AdmittedReceipt`), `fleet-signin` |
-| `crates/central-link-*/**`, `crates/central-person-link/**`, `crates/central-person-link-client/**`, `crates/central-tool-port/**`, `crates/approval-request-protocol/**`, `crates/state-machine-core/**`, `crates/switchboard-*/**` | Link/approval/coordination contracts & state machines; `crate_layer_policy.rs` & policy modules in `workspace-architecture-check`; `wire-export` TS parity (`approval-request-protocol`, `central-link-protocol`); SQLite/SQLx rules for `switchboard-credentials-store`, `switchboard-machine-core-store`, `switchboard-machine-enrollment-store`, `switchboard-session-store`; `turmoil` sim for `switchboard-approval-holder` and `switchboard-central-link-test`; clean-start/no stand-ins; `R001`–`R003` | Affected crate unit/Hegel/Turmoil/integration suites; `prepare-sqlx.ts --check` for SQLite store changes; `wire-export` TS tests + `Keep Specta out of production dependency graphs` when protocol wire types change; behavioral red/restore (`verify-approval-guards.ts` or scratch mutant) for high-risk approval/custody/lease guards |
+| `crates/fleet-*/**`, `crates/central-storage/**`, `crates/central-engine-model/**`, `crates/workspace-ids/**`, `crates/workspace-model/**`, `crates/workspace-rules/**`, `crates/workspace-capability-ticket/**`, `crates/message-board/**` | Pure domain state machines & Hegel PBT reachability; SQLite boolean-only `CHECK` + ingress/decode validation; clean-start migrations (`crates/fleet-storage-schema/migrations/`); `.sqlx/**` metadata; UUIDv7 PKs + `created_at`/`updated_at`; `crate_layer_policy.rs`; `wasm32-unknown-unknown` for shared core crates; production Worker closure hygiene for crates included by `collaboration-central-cloudflare`; `wire-export` TS parity where enabled | Affected crate unit/PBT (`hegel`/`proptest`) and integration tests; `node verification/tooling/prepare-sqlx.ts --check` when SQL/migrations change; native + `wasm32-unknown-unknown` check/clippy for `fleet-runtime-ports`, `fleet-contracts`, `fleet-runtime`, `fleet-storage-schema`, `fleet-workspace-access`, `fleet-engine`; **production Worker artifact gates** (`worker-release` on `build` and `build-link`, `check-central-worker-bundle.ts production`, `check-central-native-artifacts.ts <temp-dir>`) whenever a changed file or feature edge in a closure crate is consumed by those production builds (e.g., `crates/fleet-engine/Cargo.toml` normal/build edges or production `src/**` — isolated test-only/doc-only edits do not trigger production bundle receipts), since wasm compiles and test-feature `workerd` bundles do not prove production bundles stay clean; doc-tests for `fleet-actor-identity`, `fleet-mail` (`AdmittedReceipt`), `fleet-signin`, `fleet-runtime-ports` (deterministic-nonce seal must not compile without `test-support`) |
+| `crates/central-link-*/**`, `crates/central-person-link/**`, `crates/central-person-link-client/**`, `crates/central-tool-port/**`, `crates/approval-request-protocol/**`, `crates/state-machine-core/**`, `crates/switchboard-*/**` | Link/approval/coordination contracts & state machines; `crate_layer_policy.rs` & policy modules in `workspace-architecture-check`; `wire-export` TS parity (`approval-request-protocol`, `central-link-protocol`); SQLite/SQLx rules for `switchboard-credentials-store`, `switchboard-machine-core-store`, `switchboard-machine-enrollment-store`, `switchboard-session-store`, `switchboard-session-log` (`crates/switchboard-session-log/**`, runtime `sqlx::query` with its own migrations; not a `prepare-sqlx.ts` target); `turmoil` sim for `switchboard-approval-holder` and `switchboard-central-link-test`; clean-start/no stand-ins; `R001`–`R003` | Affected crate unit/Hegel/Turmoil/integration suites; `prepare-sqlx.ts --check` for SQLite store changes; `wire-export` TS tests + `Keep Specta out of production dependency graphs` when protocol wire types change; behavioral red/restore (`verify-approval-guards.ts` or scratch mutant) for high-risk approval/custody/lease guards |
 | `crates/router-clock/**`, `crates/agent-automation/**` | Single injected `RuntimeClock` (`R001`–`R003`); `jiff = "=1.0.1"` + single embedded `jiff-tzdb = "=1.0.0"` + UW-21 `croner_seam.rs` (`jiff-croner` confined strictly to that private module); zero host zoneinfo reads; production Worker closure classification when touching `agent-automation` | Affected crate unit/DST/seam tests (`croner_seam_test.rs`, `timing_daylight_saving.rs`), `mail::timing_contract::daylight_saving` parity when timing rules change, and production Worker build/artifact gates (`worker-release` on `build` and `build-link`, `check-central-worker-bundle.ts production`, `check-central-native-artifacts.ts <temp-dir>`) only when a changed file or feature edge in a closure crate is consumed by those production builds (an isolated integration-test edit such as `crates/agent-automation/tests/integration/timing_daylight_saving.rs` requires only its affected crate/test proof, not production Worker bundle receipts) |
 | `crates/codex-router-host/**` | Host thinness (`R004` — build/wire/inject only; zero session logic, state machines, stored/wire types, or SQL); `crate_layer_policy.rs` layer order; `R001`–`R003` | `node review/src/review-checks.ts` (including `R004` plus manual review of [changed files its selector excludes](#host-crate); or the trusted `<merge-base>` runner / complete manual `<merge-base>` `R001`–`R004` audit receipt with explicit candidate command `N/A` on combined policy/runner + Rust edits); affected `codex-router-host` integration tests; `workspace-architecture-check` |
 | `crates/codex-router-cli/**`, `crates/codex-router-secret-store/**` | Workspace `keychain-test-guard` feature-unification hazard (`codex-router-cli/Cargo.toml` has `default = []`, opt-in `keychain-test-support`, and dev-deps enabling `keychain-test-guard`, while `codex-router-quota-reset-test-harness` enables `keychain-test-guard` via default-selected normal feature edges; broad workspace feature selection or `--all-features` compiles out `PlatformKeychainAccess`); `scripts/cargo_debug_signing_runner.sh` (`--sign-only`); `$HOME/.codex-router-debug` vs `$HOME/.codex-router`; production Router non-replacement; `shipping_support_early_warning` (plus separate `keychain-test-guard` check); `crate_layer_policy.rs` | Targeted crate tests (`--features codex-router-cli/keychain-test-support` in tests); `Build codex-router variants and verify install shape` (in `Variants, Native Guard and Cycles`, running on `ubuntu-latest`, where non-macOS `data_key_custody.rs` uses a fail-closed non-macOS adapter regardless — so CI proves default-feature compilation and `--all-features` compilation/single-binary install shape only; preserving real `PlatformKeychainAccess` macOS Keychain custody is the consequence of a correctly scoped macOS `cargo build -p codex-router-cli --bin codex-router` build without unifying `keychain-test-guard`); `shipping_support_early_warning` (`-test-support v[0-9]\|feature "test-support"` on `codex-router-cli` and `agent-collaboration`) plus separate verification that `keychain-test-guard` is absent from default shipping graphs |
 | `crates/codex-router-proxy/**`, `crates/codex-router-auth/**`, `crates/codex-router-core/**`, `crates/codex-router-quota/**`, `crates/codex-router-quota-service/**`, `crates/codex-router-selection/**`, `crates/codex-router-state/**` | `hyper`/`tungstenite` pass-through boundary in `codex-router-proxy` (do not replace with axum/reqwest); SQLite/SQLx rules for `codex-router-state` migrations; quota/selection invariants (`proptest`); `crate_layer_policy.rs`; `R001`–`R003` | Affected crate unit/proptest/integration tests; `prepare-sqlx.ts --check` when `codex-router-state` SQL/migrations change; quota-reset stage (`select-quota-stage.ts` / `codex-router-quota-reset-test-harness`) when quota paths change |
-| `crates/collaboration-contracts/**`, `crates/collaboration-protocol/**`, `crates/collaboration-mail-protocol/**`, `crates/collaboration-client/**`, `crates/collaboration-mcp/**`, `crates/collaboration-runtime/**`, `crates/collaboration-service/**`, `crates/agent-collaboration/**`, `crates/agent-session-inventory/**`, `crates/sqlite-storage-maintenance/**`, `crates/ui-preference-store/**` | `axum`/`reqwest`/`rmcp` boundary; strict layer direction (`collaboration-contracts` → `collaboration-runtime` → `collaboration-service` → `codex-router-host`); local SQLite/SQLx rules (`ui-preference-store`, `sqlite-storage-maintenance`); MCP schema/snapshot parity; `R001`–`R003` | Affected crate unit/Hegel/proptest/integration suites; `prepare-sqlx.ts --check` when `ui-preference-store` SQL/migrations change; `Checks, SQLx and E2E` step `Run deterministic local process journeys` (`agent-collaboration` `e2e` with zero `LEAK`) when CLI/MCP/board E2E flows change |
+| `crates/collaboration-contracts/**`, `crates/collaboration-protocol/**`, `crates/collaboration-mail-protocol/**`, `crates/collaboration-client/**`, `crates/interactive-session-token-file/**`, `crates/collaboration-mcp/**`, `crates/collaboration-runtime/**`, `crates/collaboration-service/**`, `crates/agent-collaboration/**`, `crates/agent-session-inventory/**`, `crates/sqlite-storage-maintenance/**`, `crates/ui-preference-store/**` | `axum`/`reqwest`/`rmcp` boundary; strict layer direction (`collaboration-contracts` → `collaboration-runtime` → `collaboration-service` → `codex-router-host`); local SQLite/SQLx rules (`ui-preference-store`, `sqlite-storage-maintenance`); MCP schema/snapshot parity; `R001`–`R003` | Affected crate unit/Hegel/proptest/integration suites; `prepare-sqlx.ts --check` when `ui-preference-store` SQL/migrations change; `Checks, SQLx and E2E` step `Run deterministic local process journeys` (`agent-collaboration` `e2e` with zero `LEAK`) when CLI/MCP/board E2E flows change |
 | `crates/acp-client-runtime/**`, `crates/acp-provider-adapters/**`, `crates/codex-acp-adapter/**`, `crates/codex-native-integration/**`, `crates/claude-code-peer-messaging/**`, `crates/provider-session-machines/**`, `crates/session-event-model/**`, `crates/vendor-protocol/**` | Harness `tokio-tungstenite` direct boundary; read-only `$HOME/.codex/state_5.sqlite` and `$HOME/.codex/sessions/*.jsonl` (with `$HOME/.codex/codex-router-debug.config.toml` as a separate debug Codex profile); `CODEX_ROUTER_DEBUG_APP_SERVER_SOCKET` debug-only isolation; `turmoil` simulation in `acp-client-runtime`; `crate_layer_policy.rs`; `R001`–`R003` | Affected crate unit/Hegel/Turmoil/integration suites; `pnpm --dir verification run check` / `lint` / `format:check` when `crates/acp-client-runtime/tests/support/behavior-agent*.ts` changes; affected `verify-codex-router` journey when live provider/native behavior changes |
 | `crates/agent-collaboration-tui/**`, `crates/agent-router-quota-tui/**`, `crates/agent-session-tui/**`, `prototypes/ux_prototype/**` | `iocraft` layout primitives only (nested `View`, flex, gaps/margins/padding, separate `Text` children, flex-growing spacer — zero manually padded strings or terminal-filling panels); terminal input ownership ([Sessions](crates/agent-session-tui/clippy.toml), [Quota](crates/agent-router-quota-tui/clippy.toml), and [Collaboration](crates/agent-collaboration-tui/clippy.toml) consumer configs disallow `use_terminal_events`, `use_local_terminal_events`, `use_terminal_size`); `R001`–`R003` | Affected TUI tests; `node verification/tooling/check-tui-input-ownership.ts`; `pnpm --dir scripts/verification/tui` checks & compiled TUI journeys (`verify-codex-router`) when presentation changes |
 | `crates/workspace-architecture-check/**`, `architecture/**` | Module-cycle ratchet (`architecture/module-cycle-baseline.json` — blessing refuses growth; reductions reviewed alongside code); crate layer & test-support policies (`crate_layers.rs`, `crate_layer_policy.rs`, `test_support_policy.rs`) | `cargo nextest run -p workspace-architecture-check` and `cargo nextest run -p workspace-architecture-check --run-ignored only` (`Variants, Native Guard and Cycles` CI job, `cargo-modules` 0.28.0) |
@@ -543,6 +550,9 @@ Check: `review.crate.file_within_stated_job` (R004).
 
 The `codex-router-host` crate only builds components and injects them: no session logic, state machine, stored or wire type, or SQL lives in it, and a module is added to it only if it constructs or wires something. <!-- R004 -->
 
+The adopting source is
+[AGENTS.md, Host Crate Thinness](AGENTS.md#host-crate-thinness).
+
 Logic that settles in the Host cannot be reused or tested on its own, and the
 crate grows into a second owner of what other crates own. A Host file may pass
 configuration through, map errors, apply defaults while assembling, inject ports
@@ -599,13 +609,7 @@ Judged checks make paid model requests. The cost per pull request is small.
 
 ## Adding a rule
 
-A new rule is measured before it is trusted:
-
-1. Write its cases first: code that breaks the rule and code that keeps it.
-2. Check the rule against those cases by hand, before any paid run.
-3. Have the rule reviewed independently.
-4. Run it on a development set, adjust it, then freeze it.
-5. Run the frozen rule on a held-out set it has never seen.
-
+A new rule is measured before it is trusted; the shared `skill-rules-authoring`
+skill owns that measurement process.
 [`review/README.md`](review/README.md#adding-a-rule) lists the files a new rule
-touches and the order to add them in.
+touches here and the order to add them in.

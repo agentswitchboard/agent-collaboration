@@ -1,3 +1,8 @@
+// Serves a loopback HTML report of retained scoped evidence (claims.json rows, details
+// and scope) with the run's actual Router/Host metadata, for a labelled harness UI
+// screenshot. It is never a native app screenshot or delivery acceptance.
+// Usage: node verification/observations/harness/harness-report.ts EVIDENCE [--port PORT]
+// See --help.
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";

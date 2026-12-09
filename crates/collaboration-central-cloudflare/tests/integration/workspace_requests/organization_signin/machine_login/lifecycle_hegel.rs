@@ -9,7 +9,7 @@ use signed::machine_lifecycle::{
     GrantRevokeOrder, MachineLifecycleHost, MachineLifecycleTrace, ReplayProbe,
 };
 
-#[hegel::test(test_cases = 12, seed = Some(20261122), suppress_health_check = [hegel::HealthCheck::TooSlow])]
+#[hegel::test(test_cases = 12, suppress_health_check = [hegel::HealthCheck::TooSlow])]
 fn generated_machine_login_routes_preserve_enrollment_and_allowance_lifecycle(tc: hegel::TestCase) {
     use hegel::generators as gs;
 

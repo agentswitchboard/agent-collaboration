@@ -323,7 +323,14 @@ fn test_constructor_scope(
             MESSAGE_SYSTEM => "the enrolled message system fixture",
             _ => continue,
         };
+        // Central's native host tests run the Router's real link client against their own
+        // sign-in harness (sessions/DEL-23), so they may enable the link's loopback
+        // constructor as a dev edge; nothing else of the real-Central test crate's is open.
+        let journey_dev = package.name == TOKIO_CENTRAL
+            && dependency.name == DRIVER
+            && dependency.kind == Some(DependencyKind::Dev);
         if feature_enabled
+            && !journey_dev
             && (package.name != REAL_TEST || dependency.kind != Some(DependencyKind::Dev))
         {
             return Err(format!("BD1: {} enables {test_api}", package.name,).into());

@@ -4,8 +4,7 @@
 availability and shared native catalogue corrections, Program Design “U16 client
 action binding” and its final native catalogue section, and Verification Design
 U16/adapter/stored-policy/U16-INV-F1 and the five native catalogue proof rows.
-The current reviewed canonical plan is
-`tmp/plan-workflows/2026-10-19-tui-component-system-native-catalogue.md`, S2b/C1–C4.
+The commission supplies the reviewed native-catalogue plan (S2b/C1–C4).
 Native uncertainty and existing managed operation readback remain distinct below.
 Provider execution still requires its separate pinned observation packet. No
 product edit, provider run, SSH action, policy change or target observation is
@@ -139,7 +138,7 @@ not proof for a new Host.
 | NATIVE-SERVICE-PROJECTION | Actual new Host/service/API/client with managed SQLite, peer fixtures and real job-reader child: Stored terminal history, Loaded live jobs/peers, Active working only. Corroborate one exact UUID+directory once; preserve equal managed/native UUID and time across pages. Never invent peer fields or Updated time from started time. Wrong endpoint/service/epoch/cursor and ambiguous claims reject. |
 | NATIVE-INDEPENDENT-COVERAGE | Carry serialized peer/job coverage through default/configured loaders, scheduler and mounted notice. Either native source unavailable retains other qualified observations with an explicit missing part; successful-empty is Complete. Invalid job output stays invalid and cannot enable actions. Check timeout after a qualified prefix, not a preclassified result above the decoder. |
 | NATIVE-CAPTURED-ACTIONS | Actual read adapter/revalidation and existing action owner keep UUID, cwd, source and typed origin through refresh, reorder and partial failure. Job handle differs from native UUID. Stopped native Claude Details offers Open only, with no Resume in background; Open preserves that session's saved settings and attaches. Existing interactive peers and managed saved policy/Approver remain. Require one dispatch; lost output gives no retry or fabricated Router operation. |
-| NATIVE-ACTUAL-BOTH-MACHINES | On separately pinned new isolated debug Hosts/CLIs, public native New with no prompt starts one actual job, returns its distinct native UUID and attaches; detach leaves the job running and restores termios. That same Host catalogue and compiled TUI show it before any prompt. Inspect/Copy, stop only the owned job, observe Stored history, then use Details Open to resume the same native session with saved settings and land inside it. No Resume in background item. Qualify supported Fork separately. Repeat selected-source semantics on Sunbook, preserving production/profile/credentials. Actual managed Cursor create/Load/Resume and all earlier menu/grid/resize images remain required. |
+| NATIVE-ACTUAL-BOTH-MACHINES | On separately pinned new isolated debug Hosts/CLIs, public native New with no prompt starts one actual job, returns its distinct native UUID and attaches; detach leaves the job running and restores termios. That same Host catalogue and compiled TUI show it before any prompt. Inspect/Copy, stop only the owned job, observe Stored history, then use Details Open to resume the same native session with saved settings and land inside it. No Resume in background item. Qualify supported Fork separately. Repeat selected-source semantics on the declared second Mac, preserving production/profile/credentials. Actual managed Cursor create/Load/Resume and all earlier menu/grid/resize images remain required. |
 
 Keep job handle, native conversation UUID, peer process and managed SessionRef
 distinct. Working is active; blocked is waiting; done/failed/stopped are terminal;

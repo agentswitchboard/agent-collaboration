@@ -581,7 +581,7 @@ async fn run_history(steps: Vec<Step>) -> Result<()> {
     observed
 }
 
-#[hegel::test(test_cases = 60, seed = Some(20261205), suppress_health_check = [hegel::HealthCheck::TooSlow])]
+#[hegel::test(test_cases = 60, suppress_health_check = [hegel::HealthCheck::TooSlow])]
 fn generated_governance_histories_keep_provenance_pairs_and_decisions_exact(tc: TestCase) {
     let length = tc.draw(gs::integers::<usize>().min_value(1).max_value(MAX_STEPS));
     let steps: Vec<Step> = (0..length).map(|_| draw_step(&tc)).collect();

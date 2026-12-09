@@ -8,7 +8,7 @@ use std::{
 
 use serde::Deserialize;
 
-use super::{CLIENT, DRIVER, ENROLLMENT_STORE, HOST, MESSAGE_SYSTEM, REAL_TEST};
+use super::{CLIENT, DRIVER, ENROLLMENT_STORE, HOST, MESSAGE_SYSTEM, REAL_TEST, TOKIO_CENTRAL};
 
 const LOOPBACK: &str = "test-support";
 
@@ -122,7 +122,8 @@ fn check_declared_activation(metadata: &FeatureMetadata) -> Result<(), FeaturePo
             .iter()
             .filter(|dependency| dependency.name == DRIVER)
         {
-            if matches!(owner.name.as_str(), REAL_TEST | HOST)
+            // Central's native host tests join the Router's real link client (sessions/DEL-23).
+            if matches!(owner.name.as_str(), REAL_TEST | HOST | TOKIO_CENTRAL)
                 && dependency.kind == Some(super::DependencyKind::Dev)
             {
                 continue;
