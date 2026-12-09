@@ -12,6 +12,9 @@ use collaboration_central_core::org_kek_fence::{
     OrgFloorState, OrgKekFenceError, OrgRewrapReceipt, OrgStoreRotationWitness,
     check_rotation_completion,
 };
+use collaboration_central_core::ticket_key_custody::{
+    CentralRevocationEvent, CentralRevocationLogEntry, TicketKeyCustodyError,
+};
 use collaboration_central_core::ticket_key_envelope::EnvelopeCustodyError;
 use fleet_identity_protocol::OrganizationId;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -58,6 +61,15 @@ struct CreatedKeyResponse {
     #[expect(dead_code, reason = "present on the wire receipt")]
     reservation_id: String,
     derived_public_key_bytes: Vec<u8>,
+    log_seq: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotResponseJson {
+    cut_seq: i64,
+    key_set_generation: u64,
+    keys: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -314,6 +326,28 @@ async fn v6_workerd_commit_before_floor_install_then_rewrap_preserves_derived_ke
         post_org(origin, &org, "create-fenced-key", &()).await;
     let created = created.expect("commit before floor install succeeds");
     assert_eq!(created.kek_id, KEK_ID_1);
+    assert!(
+        created.log_seq >= 1,
+        "F1: workerd fenced key creation must append a TicketKeyStaged revocation-log row atomically"
+    );
+    let rev_log: Result<Vec<CentralRevocationLogEntry>, StoreFailure> =
+        post_org(origin, &org, "revocation-log", &()).await;
+    let rev_log = rev_log.expect("list revocation log");
+    assert_eq!(rev_log.len(), 1);
+    assert_eq!(rev_log[0].seq, created.log_seq);
+    assert_eq!(
+        rev_log[0].event,
+        CentralRevocationEvent::TicketKeyStaged {
+            kid: created.kid.clone(),
+            public_key_b64url: URL_SAFE_NO_PAD.encode(&created.derived_public_key_bytes),
+        }
+    );
+    let snap: Result<SnapshotResponseJson, TicketKeyCustodyError> =
+        post_org(origin, &org, "snapshot-key-set", &()).await;
+    let snap = snap.expect("snapshot after workerd fenced key creation");
+    assert!(snap.cut_seq >= 1);
+    assert!(snap.key_set_generation >= 1);
+    assert_eq!(snap.keys.len(), 1);
 
     // Witness the old row before installing the barrier.
     let before: Result<OrgStoreRotationWitness, OrgKekFenceError> = post_org(

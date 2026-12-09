@@ -131,8 +131,8 @@ fn random_uuid_bytes_accept_iff_rfc4122_v7() {
         assert_eq!(parsed.is_ok(), is_valid);
         match parsed {
             Ok(id) => {
-                *reached.get_mut("accepted").unwrap() += 1;
                 assert_eq!(id.to_string().parse::<WorkspaceId>(), Ok(id));
+                *reached.get_mut("accepted").unwrap() += 1;
             }
             Err(InvalidUuidV7::WrongVersion { .. }) => {
                 *reached.get_mut("wrong_version").unwrap() += 1;

@@ -797,10 +797,8 @@ fn hegel_valid_tickets_round_trip_and_single_mutations_refuse_before_verify() {
         let mut members = BTreeSet::new();
         members.insert(ticket_person);
         let ctx = if use_router {
-            *reached.get_mut("router_valid").unwrap() += 1;
             AuthorityContext::for_router(ticket_org, ticket_machine, &members, &key_set)
         } else {
-            *reached.get_mut("daemon_valid").unwrap() += 1;
             AuthorityContext::for_daemon(ticket_org, ticket_person, ticket_machine, &key_set)
         };
 
@@ -808,6 +806,11 @@ fn hegel_valid_tickets_round_trip_and_single_mutations_refuse_before_verify() {
         let verified = verifier.verify(token.as_bytes(), &ctx, now_ms).unwrap();
         assert_eq!(verifier.calls(), 1);
         assert_eq!(verified.body(), &body);
+        if use_router {
+            *reached.get_mut("router_valid").unwrap() += 1;
+        } else {
+            *reached.get_mut("daemon_valid").unwrap() += 1;
+        }
 
         // Apply one drawn single-rule violation and assert refusal with 0 verifier calls.
         let mutation = tc.draw(gs::integers::<u8>().min_value(0).max_value(5));
@@ -868,14 +871,13 @@ fn hegel_valid_tickets_round_trip_and_single_mutations_refuse_before_verify() {
                 )
             }
         };
-        *reached.get_mut(label).unwrap() += 1;
-
         let mutated_verifier = CountingVerifier::accepting();
         assert_eq!(
             mutated_verifier.verify(&mutated_token, &ctx, check_now),
             Err(TicketVerifyWithError::Refused(expected_err))
         );
         assert_eq!(mutated_verifier.calls(), 0);
+        *reached.get_mut(label).unwrap() += 1;
     })
     .run();
 

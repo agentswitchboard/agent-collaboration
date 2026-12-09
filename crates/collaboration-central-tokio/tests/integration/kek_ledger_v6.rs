@@ -14,6 +14,9 @@ use collaboration_central_core::org_kek_fence::{
     inspect_org_rotation_witness, install_org_commit_floor, read_org_floor_state,
     rewrap_org_signing_keys,
 };
+use collaboration_central_core::ticket_key_custody::{
+    CentralRevocationEvent, list_revocation_log, read_validated_key_set_snapshot,
+};
 use collaboration_central_core::ticket_key_envelope::{
     KekId, StoredTicketKeyRow, unwrap_and_derive_signing_key,
 };
@@ -338,6 +341,35 @@ async fn v6_commit_before_floor_install_is_found_and_rewrapped_to_same_derived_k
     .await
     .expect("commit before floor install succeeds");
     assert_eq!(created.kek_id.as_str(), KEK_ID_1);
+    assert!(
+        created.log_seq >= 1,
+        "F1: fenced key creation must append a TicketKeyStaged revocation-log row atomically"
+    );
+    let rev_log = list_revocation_log(&org_store)
+        .await
+        .expect("list revocation log");
+    assert_eq!(rev_log.len(), 1);
+    assert_eq!(rev_log[0].seq, created.log_seq);
+    assert_eq!(
+        rev_log[0].event,
+        CentralRevocationEvent::TicketKeyStaged {
+            kid: created.kid.clone(),
+            public_key_b64url: URL_SAFE_NO_PAD.encode(created.derived_public_key.as_ref()),
+        }
+    );
+    let snap = read_validated_key_set_snapshot(
+        &org_store,
+        None,
+        &NativeMlDsa65,
+        &NativeSeedKeyWrap,
+        &keks_v1,
+        &org,
+    )
+    .await
+    .expect("snapshot after fenced key creation");
+    assert!(snap.cut_seq >= 1);
+    assert!(snap.key_set.generation() >= 1);
+    assert_eq!(snap.derived_keys.len(), 1);
 
     // Witness the old row before installing the barrier.
     let old_kek = KekId::parse(KEK_ID_1).expect("kek1");

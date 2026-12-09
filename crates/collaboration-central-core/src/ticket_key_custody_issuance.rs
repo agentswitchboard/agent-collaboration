@@ -322,6 +322,10 @@ where
     )
     .map_err(|_| TicketKeyCustodyError::InvalidTicketClaims)?;
 
+    // Capture cache eviction epoch BEFORE Phase 1 Reserve so an intervening
+    // retire/revoke invalidation wins over in-flight cache population (F2).
+    let cache_epoch = cache.map(TicketKeyOwnerCache::snapshot_epoch);
+
     // Phase 1: select Active key, read G, and commit durable MAX watermark in ONE transaction.
     let active = match org_store
         .run_serialized(ReserveActiveKeyWork {
@@ -375,13 +379,13 @@ where
                         error,
                     })?;
             let pk = Box::new(*validated.derived_public_key());
-            let handle = if let Some(c) = cache {
+            let handle = if let (Some(c), Some(observed_epoch)) = (cache, cache_epoch) {
                 let kek_id =
                     KekId::parse(&active.kek_id).map_err(|_| TicketKeyCustodyError::Custody {
                         kid: active.kid.clone(),
                         error: EnvelopeCustodyError::SigningKeyTampered,
                     })?;
-                c.insert_validated(&stored, kek_id, validated)
+                c.insert_validated(observed_epoch, &stored, kek_id, validated)
             } else {
                 Arc::new(validated.into_signing_key())
             };
@@ -497,6 +501,10 @@ where
     W: Aes256GcmKeyWrap,
     Hook: Future<Output = ()> + Send,
 {
+    // Capture cache eviction epoch BEFORE the SQL snapshot read so an
+    // intervening retire/revoke invalidation wins over in-flight population (F2).
+    let cache_epoch = cache.map(TicketKeyOwnerCache::snapshot_epoch);
+
     let (cut_seq, rows) =
         read_atomic_snapshot_rows(org_store, organization_id, TICKET_KEY_PURPOSE).await?;
 
@@ -530,13 +538,13 @@ where
                     error,
                 })?;
                 let pk = Box::new(*validated.derived_public_key());
-                if let Some(c) = cache {
+                if let (Some(c), Some(observed_epoch)) = (cache, cache_epoch) {
                     let kek_id =
                         KekId::parse(&row.kek_id).map_err(|_| TicketKeyCustodyError::Custody {
                             kid: row.kid.clone(),
                             error: EnvelopeCustodyError::SigningKeyTampered,
                         })?;
-                    let _ = c.insert_validated(&stored, kek_id, validated);
+                    let _ = c.insert_validated(observed_epoch, &stored, kek_id, validated);
                 }
                 pk
             }

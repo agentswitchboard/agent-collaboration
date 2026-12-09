@@ -24,7 +24,13 @@ mod runtime_crypto_ports;
 mod sealed_storage_v5;
 #[cfg(test)]
 #[cfg(feature = "test-support")]
+mod sealed_storage_v5_cache_f2;
+#[cfg(test)]
+#[cfg(feature = "test-support")]
 mod storage_support;
+#[cfg(test)]
+#[cfg(feature = "test-support")]
+mod ticket_custody_stateful_pbt;
 #[cfg(test)]
 #[cfg(feature = "test-support")]
 mod ticket_key_lifecycle_v7;

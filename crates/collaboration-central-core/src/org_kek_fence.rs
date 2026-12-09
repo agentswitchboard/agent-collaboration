@@ -2,14 +2,19 @@
 //! rotation completion checks (Track 1 v5 §4.6, V6, F5 & F6).
 
 use crate::kek_ledger::{
-    KekLedgerError, KekLedgerPort, KekReservation, StatementStore, decode_bool_col,
-    decode_text_col, decode_u32_col, decode_u64_col, format_rfc3339_millis, sql_i64, sql_u32,
+    KekLedgerPort, KekReservation, StatementStore, decode_bool_col, decode_text_col,
+    decode_u32_col, decode_u64_col, format_rfc3339_millis, sql_i64, sql_u32,
 };
+use crate::ticket_key_custody_sql::{append_revocation_log_statement, read_latest_revocation_seq};
+use crate::ticket_key_custody_types::CentralRevocationEvent;
+pub use crate::ticket_key_custody_types::OrgKekFenceError;
 use crate::ticket_key_envelope::{
     EnvelopeCustodyError, KekDocument, KekId, SealedSigningSeed, StoredTicketKeyRow,
     TICKET_KEY_ALGORITHM, TICKET_KEY_PURPOSE, UnwrapBoundaryStage, seal_signing_seed,
     unwrap_and_derive_with_seed,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
     StatementBatch, StoreFailure,
@@ -49,6 +54,7 @@ pub struct FencedKeyCommitReceipt {
     pub kek_generation: u32,
     pub reservation: KekReservation,
     pub derived_public_key: Box<MlDsa65PublicKey>,
+    pub log_seq: i64,
 }
 
 /// Receipt for one org store's barrier + re-wrap pass.
@@ -80,48 +86,6 @@ pub struct RotationCompletionReport {
     pub ledger_floor: u32,
     pub complete: bool,
     pub incomplete_organizations: Vec<OrganizationId>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, thiserror::Error)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum OrgKekFenceError {
-    #[error(
-        "stale KEK writer: reservation generation {reservation_generation} is below org floor {org_floor_generation}"
-    )]
-    #[serde(rename_all = "camelCase")]
-    StaleKekWriter {
-        reservation_generation: u32,
-        org_floor_generation: u32,
-    },
-    #[error("KEK ledger rejected reservation: {error}")]
-    #[serde(rename_all = "camelCase")]
-    Ledger { error: KekLedgerError },
-    #[error("envelope custody check failed: {error}")]
-    #[serde(rename_all = "camelCase")]
-    Custody { error: EnvelopeCustodyError },
-    #[error("org commit fence conflict while updating row")]
-    CommitConflict,
-    #[error("org store failure: {failure}")]
-    #[serde(rename_all = "camelCase")]
-    Store { failure: StoreFailure },
-}
-
-impl From<KekLedgerError> for OrgKekFenceError {
-    fn from(error: KekLedgerError) -> Self {
-        Self::Ledger { error }
-    }
-}
-
-impl From<EnvelopeCustodyError> for OrgKekFenceError {
-    fn from(error: EnvelopeCustodyError) -> Self {
-        Self::Custody { error }
-    }
-}
-
-impl From<StoreFailure> for OrgKekFenceError {
-    fn from(failure: StoreFailure) -> Self {
-        Self::Store { failure }
-    }
 }
 
 /// Reads the org store's persisted KEK commit floor row, if initialized.
@@ -415,20 +379,30 @@ where
         now_ms,
         &now_rfc3339,
     )?;
+    let event = CentralRevocationEvent::TicketKeyStaged {
+        kid: kid.clone(),
+        public_key_b64url: URL_SAFE_NO_PAD.encode(sealed.derived_public_key()),
+    };
+    let event_id = ids.new_id().hyphenated().to_string();
+    let insert_log = append_revocation_log_statement(&event_id, &event, &now_rfc3339, false)?;
     let batch = StatementBatch {
-        statements: vec![stmt],
+        statements: vec![stmt, insert_log],
         alarm: AlarmUpdate::Unchanged,
     };
 
     match org_store.run_batch(batch).await? {
-        BatchOutcome::Applied { .. } => Ok(FencedKeyCommitReceipt {
-            kid,
-            kek_id: sealed.kek_id().clone(),
-            kek_generation: sealed.kek_generation(),
-            reservation,
-            derived_public_key: Box::new(*sealed.derived_public_key()),
-        }),
-        BatchOutcome::GuardFailed { .. } => {
+        BatchOutcome::Applied { .. } => {
+            let log_seq = read_latest_revocation_seq(org_store).await?;
+            Ok(FencedKeyCommitReceipt {
+                kid,
+                kek_id: sealed.kek_id().clone(),
+                kek_generation: sealed.kek_generation(),
+                reservation,
+                derived_public_key: Box::new(*sealed.derived_public_key()),
+                log_seq,
+            })
+        }
+        BatchOutcome::GuardFailed { index: 0, .. } => {
             let floor = read_org_floor_state(org_store)
                 .await?
                 .map_or(0, |s| s.kek_commit_floor_generation);
@@ -441,9 +415,9 @@ where
                 Err(OrgKekFenceError::CommitConflict)
             }
         }
-        BatchOutcome::ConstraintViolated { .. } | BatchOutcome::StatementRejected { .. } => {
-            Err(OrgKekFenceError::CommitConflict)
-        }
+        BatchOutcome::GuardFailed { .. }
+        | BatchOutcome::ConstraintViolated { .. }
+        | BatchOutcome::StatementRejected { .. } => Err(OrgKekFenceError::CommitConflict),
     }
 }
 

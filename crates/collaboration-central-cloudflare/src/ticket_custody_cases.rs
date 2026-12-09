@@ -219,6 +219,7 @@ struct CreatedKeyResponse {
     kek_generation: u32,
     reservation_id: String,
     derived_public_key_bytes: Vec<u8>,
+    log_seq: i64,
 }
 
 #[derive(Serialize)]
@@ -341,6 +342,7 @@ pub(crate) async fn handle_central(
                 kek_generation: receipt.kek_generation,
                 reservation_id: receipt.reservation.reservation_id,
                 derived_public_key_bytes: receipt.derived_public_key.to_vec(),
+                log_seq: receipt.log_seq,
             });
             Response::from_json(&res)
         }
