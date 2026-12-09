@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use switchboard_session_calls::{FollowEnd, FollowFrame, FollowStart, SessionCallResponse};
-use switchboard_session_ports::VerifiedReadPrincipal;
 use switchboard_session_ports::test_support::fixture_feed_epoch;
+use switchboard_session_ports::{FollowFrames, VerifiedReadPrincipal};
 use switchboard_session_read_service::{ReadConnection, ReadFollow};
 
 use crate::support::{
@@ -62,7 +62,7 @@ async fn a_lost_feed_cuts_every_ticket_read_and_spares_the_local_owner() {
 
     rig.gate.authority_lost();
 
-    let cut = next_within_turns(&mut ticket_follow, PROMPT_TURNS).await;
+    let cut = ticket_follow.next_frame().await;
     assert!(
         matches!(
             cut,
@@ -78,7 +78,7 @@ async fn a_lost_feed_cuts_every_ticket_read_and_spares_the_local_owner() {
         "a new request under the ticket is refused while the feed is lost"
     );
     let later = rig.save(&local, finished("l2", 2, "still local")).await;
-    let owner_frame = next_within_turns(&mut owner_follow, PROMPT_TURNS).await;
+    let owner_frame = owner_follow.next_frame().await;
     assert!(
         matches!(owner_frame, Some(FollowFrame::Event { .. })),
         "the local owner's follow carries event {later} on: {owner_frame:?}"
