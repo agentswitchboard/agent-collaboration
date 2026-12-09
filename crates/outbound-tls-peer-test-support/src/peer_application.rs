@@ -9,6 +9,7 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use http::{HeaderMap, Method, Request, Response, StatusCode, Version};
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::Incoming;
+use tokio::io::AsyncWriteExt as _;
 use tokio::sync::mpsc;
 
 /// One request the peer received, with its whole body.
@@ -160,6 +161,10 @@ async fn echo_messages(mut stream: hyper_tungstenite::HyperWebsocketStream) {
             break;
         }
     }
+    // Shut the upgraded TLS stream down so the peer sends TLS close_notify on every
+    // exit path; dropping it closes TCP without one, and a client still reading
+    // then sees "peer closed connection without sending TLS close_notify".
+    let _shutdown = stream.get_mut().shutdown().await;
 }
 
 fn http_response(reply: PeerReply) -> Response<Full<Bytes>> {
