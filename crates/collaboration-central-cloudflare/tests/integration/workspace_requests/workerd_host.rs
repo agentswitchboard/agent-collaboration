@@ -207,6 +207,21 @@ impl WorkerdHost {
     pub async fn open_signin(clock: Arc<dyn Clock>, plan: &Path) -> Result<Self, StoreFailure> {
         Self::open_configured(clock, Some(plan.to_owned()), false, true, None).await
     }
+    /// Negative control: the central bundle started without the
+    /// `webcrypto_modern_algorithms` compatibility flag.
+    pub async fn open_without_modern_webcrypto(
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, StoreFailure> {
+        Self::open_with_bridge_arguments(
+            clock,
+            None,
+            false,
+            false,
+            None,
+            &["--without-webcrypto-modern-algorithms"],
+        )
+        .await
+    }
     /// `capture_logs` gives the bridge a private stderr the fixture reads; without
     /// it the bridge inherits this process's stderr, so that pipe's EOF means
     /// the bridge exited (the lifecycle tests' completion barrier).
@@ -216,6 +231,17 @@ impl WorkerdHost {
         c2_witness: bool,
         capture_logs: bool,
         persistence: Option<std::path::PathBuf>,
+    ) -> Result<Self, StoreFailure> {
+        Self::open_with_bridge_arguments(clock, plan, c2_witness, capture_logs, persistence, &[])
+            .await
+    }
+    async fn open_with_bridge_arguments(
+        clock: Arc<dyn Clock>,
+        plan: Option<std::path::PathBuf>,
+        c2_witness: bool,
+        capture_logs: bool,
+        persistence: Option<std::path::PathBuf>,
+        bridge_arguments: &'static [&'static str],
     ) -> Result<Self, StoreFailure> {
         let signin = plan.is_some();
         let initial_time_ms = clock.now().unix_millis();
@@ -228,6 +254,7 @@ impl WorkerdHost {
             let root = manifest.parent().unwrap().parent().unwrap();
             let mut command = Command::new("node");
             command.arg(manifest.join("tests/support/workerd-bridge.mts"));
+            command.args(bridge_arguments);
             if let Some(plan) = plan {
                 command.arg("--signin-plan").arg(plan);
             }

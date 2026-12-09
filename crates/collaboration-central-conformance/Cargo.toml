@@ -14,7 +14,13 @@ signin-test-support = ["dep:approval-request-protocol", "dep:central-storage", "
 
 session-link-test-support = ["dep:tokio", "dep:approval-request-protocol", "dep:central-engine-model", "dep:chrono","central-link-protocol/test-support", "dep:central-storage", "dep:fleet-identity-protocol", "dep:fleet-rpc", "dep:futures-util", "dep:reqwest-websocket", "dep:serde", "dep:serde_json", "serde_json/raw_value", "dep:workspace-ids", "dep:workspace-model"]
 
+# Pinned pq/DEL-01 crypto known answers and the suites each host runs on its real adapters.
+crypto-port-vectors = ["dep:base64", "dep:fleet-runtime-ports", "fleet-runtime-ports/test-support", "dep:serde", "dep:workspace-capability-ticket", "dep:zeroize"]
+
 [dependencies]
+fleet-runtime-ports = { workspace = true, optional = true }
+workspace-capability-ticket = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 approval-request-protocol = { workspace = true, optional = true }
 central-engine-model = { workspace = true, optional = true }
 central-link-protocol = { workspace = true, optional = true }

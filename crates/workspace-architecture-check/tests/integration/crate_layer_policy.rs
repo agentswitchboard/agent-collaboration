@@ -1,7 +1,8 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 62] = [
+const LAYER_POLICY: [(&str, &[&str]); 63] = [
+    ("workspace-capability-ticket", &[]),
     ("workspace-ids", &[]),
     (
         "workspace-model",
@@ -206,6 +207,7 @@ const LAYER_POLICY: [(&str, &[&str]); 62] = [
             "fleet-workspace-access",
             "fleet-workspace-directory",
             "message-board",
+            "workspace-capability-ticket",
             "workspace-ids",
             "workspace-model",
             "workspace-rules",

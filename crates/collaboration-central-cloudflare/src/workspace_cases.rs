@@ -40,6 +40,7 @@ pub(crate) struct Controls {
     /// run without its own admission.
     admitted_probe_caller: RefCell<Option<collaboration_central_core::WorkspaceCaller>>,
     alarm_waiters: RefCell<Vec<futures_channel::oneshot::Sender<()>>>,
+    pub(crate) ticket_custody: crate::ticket_custody_cases::TicketCustodyTestState,
 }
 #[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "camelCase")]

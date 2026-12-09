@@ -554,6 +554,10 @@ jobs:
           if has_package "fleet-signin"; then
             cargo test --locked -p fleet-signin --doc
           fi
+          if has_package "fleet-runtime-ports"; then
+            # The deterministic-nonce seal must not compile without test-support.
+            cargo test --locked -p fleet-runtime-ports --doc
+          fi
       - name: Build and archive workspace test binaries
         id: archive
         env:

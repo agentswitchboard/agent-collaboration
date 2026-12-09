@@ -6,10 +6,18 @@ export default {
     name: "replace-worker-name",
     entrypoint: "build/index.js",
     compatibilityDate: "2026-08-21",
+    // ML-DSA-65 raw-seed import and crypto.subtle.getPublicKey for ticket-key custody.
+    compatibilityFlags: ["webcrypto_modern_algorithms"],
     workersDev: false,
     previewUrls: false,
     env: {
       CENTRAL: { type: "durable-object", worker: "replace-worker-name", exportName: "CentralObject" },
+      // Separate restore-domain KEK ledger singleton (named "global"), never inside an org store.
+      KEK_LEDGER: {
+        type: "durable-object",
+        worker: "replace-worker-name",
+        exportName: "KekLedgerObject",
+      },
       SIGN_IN_KEYS: {
         type: "worker",
         worker: "replace-sign-in-worker-name",
@@ -25,6 +33,7 @@ export default {
     },
     exports: {
       CentralObject: { type: "durable-object", storage: "sqlite" },
+      KekLedgerObject: { type: "durable-object", storage: "sqlite" },
       WorkspaceStoreObject: { type: "durable-object", storage: "sqlite" },
     },
   },
