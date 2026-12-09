@@ -209,7 +209,7 @@ test("a gate approves a build only from the build's own block or an enclosing on
     assert.match(workflowViolations("ci.yml", workflow).join("\n"), expected, name);
 });
 
-test("a gate stops approving once a variable its argv expands can change (O2)", () => {
+test("a gate stops approving once a variable its argv expands can change (O2, DR9)", () => {
   const archive =
     'cargo nextest archive --locked "${package_args[@]}" --archive-file archive.tar.zst';
   const archiveGate = `${gate} native-no-ring --per-package -- ${archive}`;
@@ -274,6 +274,21 @@ test("a gate stops approving once a variable its argv expands can change (O2)", 
     [],
     "a loop variable set before the gate in the same iteration",
   );
+  // DR9: `time` runs its assignments in this shell; a subshell keeps them to itself.
+  const scan = (...lines: string[]) => workflowViolations("ci.yml", step(...lines)).join("\n");
+  const timed: [string[], RegExp][] = [
+    [[crateGate, "time crate=other", build], /\$crate changes at line 7/],
+    [[crateGate, "time -p time -- crate=other", build], /\$crate changes at line 7/],
+    [[crateGate, "time ! crate=other", build], /\$crate changes at line 7/],
+    [[crateGate, "time crate+=x", build], /\$crate changes at line 7/],
+    [[crateGate, "for x in a b; do", build, "time crate=next", "done"], /line 9, inside a loop/],
+    [["pick() {", "time crate=other", "}", crateGate, build], /a function in this step can/],
+    [[`( ${crateGate}; time crate=other; ${build} )`], /\$crate changes at line 6/],
+  ];
+  for (const [lines, expected] of timed) assert.match(scan(...lines), expected, lines.join("; "));
+  const contained = ["( time crate=other )", "time cargo metadata --no-deps"];
+  contained.push("env crate=other cargo metadata --no-deps");
+  for (const middle of contained) assert.equal(scan(crateGate, middle, build), "", middle);
 });
 
 test("a gate stops approving once a subscript, slice or arithmetic input can change (RC1)", () => {

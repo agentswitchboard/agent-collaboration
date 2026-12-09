@@ -308,13 +308,25 @@ const executionPrefixes: ReadonlyMap<string, ExecutionPrefix> = new Map([
  * `command -p -- builtin -- cd ../b` runs `cd ../b` (Review DR4, DR5). An unsupported option
  * makes the command unprovable. Words are inspected unquoted; the returned words keep their
  * quotes.
+ *
+ * `shellAssignments`, when given, receives the names the running shell assigns: leading ones and
+ * those after `time`, which prefixes the whole simple command (Review DR9). Those after `env`
+ * reach only its child.
  */
-export function unwrapExecutionPrefixes(words: readonly string[]): UnwrappedCommand {
+export function unwrapExecutionPrefixes(
+  words: readonly string[],
+  shellAssignments?: Set<string>,
+): UnwrappedCommand {
   let index = 0;
-  const skipAssignments = () => {
-    while (index < words.length && assignment.test(unquoted(words[index]))) index++;
+  const skipAssignments = (record: boolean) => {
+    while (index < words.length) {
+      const match = assignment.exec(unquoted(words[index]));
+      if (match === null) break;
+      if (record) shellAssignments?.add(match[1] ?? "");
+      index++;
+    }
   };
-  skipAssignments();
+  skipAssignments(true);
   for (;;) {
     const name = unquoted(words[index]).split("/").at(-1) ?? "";
     const prefix = executionPrefixes.get(name);
@@ -333,8 +345,9 @@ export function unwrapExecutionPrefixes(words: readonly string[]): UnwrappedComm
       else if (prefix.valued.test(word) && index + 1 < words.length) index += 2;
       else return { kind: "unprovable", reason: `unsupported ${name} option ${word}` };
     }
-    // `time` prefixes a whole simple command, assignments included (Review DR8).
-    if (prefix.assignments || name === "time") skipAssignments();
+    // `time` prefixes a whole simple command, assignments included (Review DR8, DR9).
+    if (name === "time") skipAssignments(true);
+    else if (prefix.assignments) skipAssignments(false);
   }
 }
 
@@ -558,16 +571,12 @@ const opaqueBuiltins = new Set(["eval", "source", ".", "let"]);
 
 /**
  * The variables `command` can change in the running shell, through any execution prefix
- * (Review DR4); `*` when it could be any, including behind a prefix that cannot be followed.
+ * (Review DR4), including assignments after `time` (DR9); `*` when it could be any, including
+ * behind a prefix that cannot be followed.
  */
 export function mutatedVariables(command: ShellCommand): Set<string> {
   const names = new Set<string>();
-  for (const word of command.words) {
-    const name = assignment.exec(unquoted(word))?.[1];
-    if (name === undefined) break;
-    names.add(name);
-  }
-  const unwrapped = unwrapExecutionPrefixes(command.words);
+  const unwrapped = unwrapExecutionPrefixes(command.words, names);
   if (unwrapped.kind === "introspection") return names;
   if (unwrapped.kind === "unprovable") return names.add(anyVariable);
   const words = unwrapped.words.map(unquoted);

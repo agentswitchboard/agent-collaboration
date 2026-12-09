@@ -20,9 +20,10 @@
  *   `||` / `&&`, nor inside a function called (directly or through another function) as a
  *   condition, negated, or before `||` / `&&`;
  * - no variable its argv reads can change between it and the build, including around a loop
- *   the build is inside and the gate is not, or inside any function of the step. Reads include
- *   array subscripts, slices, nested and arithmetic expansions; an indirect or assigning
- *   expansion cannot be bounded and approves nothing;
+ *   the build is inside and the gate is not, or inside any function of the step, and including
+ *   assignments after `time` (Review DR9); a change in a subshell or substitution the build is
+ *   outside does not reach it. Reads include array subscripts, slices, nested and arithmetic
+ *   expansions; an indirect or assigning expansion cannot be bounded and approves nothing;
  * - the working directory cannot change between it and the build (`cd`, `pushd`, `popd`,
  *   `eval`, `source`, also behind `command` / `builtin` and other execution prefixes, a prefix
  *   that cannot be followed, a function that can, or a dynamic call when one exists), whatever
@@ -188,6 +189,7 @@ function whyGateMayNotHold(
   const inFunctions = changedOf(flow.changedInFunctions);
   if (inFunctions !== undefined) return `a function in this step can change ${inFunctions}`;
   for (const candidate of flow.commands.slice(command.index + 1, build.index)) {
+    if (isIsolatedFromBuild(candidate, build, flow)) continue;
     const changed = changedOf(mutatedVariables(candidate));
     if (changed !== undefined)
       return `${changed} changes at line ${candidate.line}, between the gate and the build`;
@@ -196,12 +198,28 @@ function whyGateMayNotHold(
     const block = flow.blocks.get(id);
     if (block?.kind !== "loop") continue;
     for (const candidate of flow.commands.slice(block.start, block.end)) {
+      if (isIsolatedFromBuild(candidate, build, flow)) continue;
       const changed = changedOf(mutatedVariables(candidate));
       if (changed !== undefined)
         return `${changed} changes at line ${candidate.line}, inside a loop the build repeats in`;
     }
   }
   return whyDirectoryMayChange(command, build, flow);
+}
+
+/**
+ * Whether `candidate` runs where nothing it changes can reach `build` (Review DR1, DR9): in a
+ * substitution or subshell the build is outside, or in a function body that is only being
+ * defined (`changedInFunctions` covers what function bodies change).
+ */
+function isIsolatedFromBuild(
+  candidate: ScopedCommand,
+  build: ScopedCommand,
+  flow: StepFlow,
+): boolean {
+  if (candidate.inSubstitution && !build.inSubstitution) return true;
+  const outside = candidate.path.filter((id) => !build.path.includes(id));
+  return outside.some((id) => ["subshell", "function"].includes(flow.blocks.get(id)?.kind ?? ""));
 }
 
 /**
@@ -221,10 +239,7 @@ function whyDirectoryMayChange(
     if (block?.kind === "loop") candidates.push(...flow.commands.slice(block.start, block.end));
   }
   for (const candidate of candidates) {
-    if (candidate.inSubstitution && !build.inSubstitution) continue;
-    const outside = candidate.path.filter((id) => !build.path.includes(id));
-    if (outside.some((id) => ["subshell", "function"].includes(flow.blocks.get(id)?.kind ?? "")))
-      continue;
+    if (isIsolatedFromBuild(candidate, build, flow)) continue;
     const name = invokedName(candidate);
     if (
       changesWorkingDirectory(candidate) ||
