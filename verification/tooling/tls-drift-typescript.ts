@@ -3,16 +3,34 @@
  *
  * Tooling builds commands as arrays and runs them through runners, so it is checked by where
  * commands are built and how they can run, not by shell-shaped text:
- * - every `"cargo"` / `"worker-build"` string literal that starts an argv is a call site and is
- *   classified from the literals that follow it; outside a `runGatedBuild(…)` call, an
- *   unclassifiable site fails;
+ * - every `"cargo"` / `"worker-build"` string literal that starts an argv is a call site, and
+ *   so is any other spelling of a Rust build executable (`/usr/bin/cargo`, `cargo.exe`,
+ *   `cargo-<subcommand>`, `…/worker-build`) that starts an array or is a spawn call's first
+ *   argument (Verifier O4); each is classified from its basename and the literals that follow;
+ *   outside a `runGatedBuild(…)` call, an unclassifiable site fails;
  * - a file holding a compiling site outside `runGatedBuild(…)` may not import
  *   `node:child_process`: it must hand its commands to a `CommandRunner`, whose production
  *   form is `process-command.ts`'s gated `runProcess`;
+ * - an `exec`/`execSync` whose literal shell command runs a Rust build executable is
+ *   classified the same way and fails when it compiles or cannot be classified;
  * - only `process-command.ts` and the gate's own modules may import `ungated-process.ts`;
  * - `process-command.ts` must build `runProcess` with `gatedRunner(runUngatedProcess)`.
+ *
+ * Not covered: an executable computed at run time (not a literal anywhere on its path to the
+ * spawn); the gated `runProcess` checks those it runs, a direct spawn is not checked.
  */
-import { classifyBuildCommand } from "./tls-build-classification.ts";
+import { classifyBuildCommand, isBuildToolName } from "./tls-build-classification.ts";
+import { executableName } from "./tls-graph-projection.ts";
+
+const spawnFunctions = new Set([
+  "spawn",
+  "spawnSync",
+  "execFile",
+  "execFileSync",
+  "exec",
+  "execSync",
+]);
+const shellStringFunctions = new Set(["exec", "execSync"]);
 
 /** Modules allowed to import the raw spawner; all run only read-only `cargo` themselves. */
 export const ungatedImporters: readonly string[] = [
@@ -114,6 +132,58 @@ function siteWords(code: string, literals: readonly Literal[], site: number): st
   return words;
 }
 
+interface DirectSpawn {
+  /** The imported function's own name (`spawnSync`, …). */
+  readonly callee: string;
+  /** Offset of the call's `(`. */
+  readonly call: number;
+  /** The first argument, when it is a whole string literal. */
+  readonly literal: Literal | undefined;
+}
+
+/**
+ * Every call of a `node:child_process` spawn function, through a named, aliased, default or
+ * namespace import.
+ */
+function directSpawns(source: string, code: string, literals: readonly Literal[]): DirectSpawn[] {
+  const callees = new Map<string, string>();
+  const namespaces: string[] = [];
+  const imports =
+    /import\s+(?:\*\s+as\s+([\w$]+)|([\w$]+)\s*(?:,\s*\{([^}]*)\})?|\{([^}]*)\})\s+from\s+["'](?:node:)?child_process["']/g;
+  for (const match of source.matchAll(imports)) {
+    for (const namespace of [match[1], match[2]])
+      if (namespace !== undefined) namespaces.push(namespace);
+    for (const specifier of `${match[3] ?? ""},${match[4] ?? ""}`.split(",")) {
+      const [imported = "", local = imported] = specifier.trim().split(/\s+as\s+/);
+      if (spawnFunctions.has(imported)) callees.set(local, imported);
+    }
+  }
+  const spawns: DirectSpawn[] = [];
+  const firstArgument = (open: number): Literal | undefined => {
+    const start = open + 1 + (/^\s*/.exec(code.slice(open + 1))?.[0].length ?? 0);
+    const literal = literals.find((candidate) => candidate.start === start);
+    if (literal === undefined) return undefined;
+    return /^\s*[,)]/.test(code.slice(literal.end)) ? literal : undefined;
+  };
+  for (const [local, imported] of callees)
+    for (const match of code.matchAll(
+      new RegExp(`(?<![.\\w$])${local.replace("$", "\\$")}\\s*\\(`, "g"),
+    )) {
+      const open = match.index + match[0].length - 1;
+      spawns.push({ callee: imported, call: open, literal: firstArgument(open) });
+    }
+  for (const namespace of namespaces)
+    for (const match of code.matchAll(
+      new RegExp(`(?<![.\\w$])${namespace.replace("$", "\\$")}\\s*\\.\\s*(\\w+)\\s*\\(`, "g"),
+    )) {
+      const imported = match[1] ?? "";
+      if (!spawnFunctions.has(imported)) continue;
+      const open = match.index + match[0].length - 1;
+      spawns.push({ callee: imported, call: open, literal: firstArgument(open) });
+    }
+  return spawns;
+}
+
 /** Every violation in one tooling TypeScript file (repository-relative `file`). */
 export function typeScriptViolations(file: string, source: string): string[] {
   const violations: string[] = [];
@@ -149,6 +219,22 @@ export function typeScriptViolations(file: string, source: string): string[] {
   const importsChildProcess = literals.some(
     (literal) => literal.value === "node:child_process" || literal.value === "child_process",
   );
+  const spawns = directSpawns(source, code, literals).filter(({ call }) => !inGateCall(call));
+  const spawnFirstArguments = new Set(
+    spawns.flatMap(({ literal }) => (literal === undefined ? [] : [literal.start])),
+  );
+  for (const spawn of spawns) {
+    const line = source.slice(0, spawn.call).split("\n").length;
+    if (spawn.literal === undefined || !shellStringFunctions.has(spawn.callee)) continue;
+    const [first = "", ...rest] = spawn.literal.value.trim().split(/\s+/);
+    const name = executableName(first);
+    if (!isBuildToolName(name)) continue;
+    const classification = classifyBuildCommand([name, ...rest]);
+    if (classification.kind === "unclassified" || classification.roles.length > 0)
+      violations.push(
+        `${file}:${line}: ${spawn.callee} runs ${classification.kind} \`${[name, ...rest].slice(0, 3).join(" ")}\` through a shell; run it through runGatedBuild(…) or a CommandRunner`,
+      );
+  }
   if (
     literals.some((literal) => /(^|\/)ungated-process(\.ts)?$/.test(literal.value)) &&
     !ungatedImporters.includes(file)
@@ -160,19 +246,24 @@ export function typeScriptViolations(file: string, source: string): string[] {
   )
     violations.push(`${file}: runProcess no longer passes through gatedRunner(runUngatedProcess)`);
   for (const [index, literal] of literals.entries()) {
-    if (literal.value !== "cargo" && literal.value !== "worker-build") continue;
+    const name = executableName(literal.value);
+    if (!isBuildToolName(name)) continue;
     // An argv starts after `[`, `(` or `,`; a comparison such as `name === "cargo"` does not.
+    // A path, `.exe` or `cargo-<subcommand>` spelling counts only where it starts an array or
+    // a spawn call, so a path handed to `join(…)` is not an argv.
     const before = code.slice(Math.max(0, literal.start - 400), literal.start).trimEnd();
     const last = before.at(-1);
     if (last === undefined || !"[(,".includes(last)) continue;
+    const plain = literal.value === "cargo" || literal.value === "worker-build";
+    if (!plain && last !== "[" && !spawnFirstArguments.has(literal.start)) continue;
     const line = source.slice(0, literal.start).split("\n").length;
     if (inGate(literal.start)) continue;
-    const words = siteWords(code, literals, index);
+    const words = [name, ...siteWords(code, literals, index).slice(1)];
     const classification = classifyBuildCommand(words);
     const where = `${file}:${line}`;
-    if (classification.kind === "unclassified" || (words.length < 2 && literal.value === "cargo")) {
+    if (classification.kind === "unclassified" || (words.length < 2 && name === "cargo")) {
       violations.push(
-        `${where}: unclassifiable ${literal.value} call site (${classification.reason}); build it inside runGatedBuild(…)`,
+        `${where}: unclassifiable ${name} call site (${classification.reason}); build it inside runGatedBuild(…)`,
       );
       continue;
     }

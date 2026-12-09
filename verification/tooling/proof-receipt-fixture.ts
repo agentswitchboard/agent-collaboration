@@ -18,6 +18,10 @@ export type ProofCase = z.infer<typeof proofCaseSchema>;
 /** The file name the recorded cargo is found under on the fixture's `PATH`. */
 const cargoExecutable = "cargo";
 
+/**
+ * The recorded cargo, answering `cargo tree` with the selected roots and, for the CLI, the
+ * reqwest its OTLP exporters use with both root sources, as the real graph has them.
+ */
 function cargoTreeAnsweringWrapper(recorded: string): string {
   return [
     "#!/bin/sh",
@@ -25,6 +29,9 @@ function cargoTreeAnsweringWrapper(recorded: string): string {
     "  previous=",
     '  for argument in "$@"; do',
     '    if [ "$previous" = -p ]; then printf \'%s v0.0.0 (/fixture)|\\n\' "$argument"; fi',
+    '    if [ "$previous" = -p ] && [ "$argument" = codex-router-cli ]; then',
+    "      printf 'reqwest v0.12.28|rustls-tls-native-roots-no-provider,rustls-tls-webpki-roots-no-provider\\n'",
+    "    fi",
     '    previous="$argument"',
     "  done",
     "  exit 0",

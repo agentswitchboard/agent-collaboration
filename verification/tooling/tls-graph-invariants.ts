@@ -9,8 +9,13 @@
  * - WORKER-NONE: non-empty and none of `rustls`, `ring`, `aws-lc-rs`, `aws-lc-sys`,
  *   `aws-lc-fips-sys`.
  *
- * Role `native-tls` holds NATIVE-TLS and NATIVE-NO-RING; `native-no-ring` holds NATIVE-NO-RING
- * and, when `rustls` is in the graph at all, NATIVE-TLS; `worker-none` holds WORKER-NONE.
+ * - OTLP-ROOTS (R11, F4, Verifier O3): wherever `codex-router-cli` is in a native graph, its
+ *   reqwest 0.12 enables both `rustls-tls-native-roots-no-provider` and
+ *   `rustls-tls-webpki-roots-no-provider` and neither provider-bundling root feature.
+ *
+ * Role `native-tls` holds NATIVE-TLS, NATIVE-NO-RING and OTLP-ROOTS; `native-no-ring` holds
+ * NATIVE-NO-RING, OTLP-ROOTS and, when `rustls` is in the graph at all, NATIVE-TLS;
+ * `worker-none` holds WORKER-NONE.
  */
 import type { GraphRole } from "./tls-graph-projection.ts";
 
@@ -91,6 +96,41 @@ function nativeTlsViolations(graph: readonly GraphPackage[], roots: readonly str
   return violations;
 }
 
+/** The reqwest line `opentelemetry-otlp` 0.31's blocking exporter client is built on. */
+export const otlpReqwestLine = "0.12.";
+export const otlpRootFeatures: readonly string[] = [
+  "rustls-tls-native-roots-no-provider",
+  "rustls-tls-webpki-roots-no-provider",
+];
+/** Root features that bundle their own provider instead of using the installed one. */
+const providerBundlingRootFeatures: readonly string[] = [
+  "rustls-tls-native-roots",
+  "rustls-tls-webpki-roots",
+];
+
+/**
+ * R11 / F4 OTLP root policy: wherever `codex-router-cli` is in the graph, its exporters' reqwest
+ * trusts both the platform roots and Mozilla's roots, and leaves the provider to the owner.
+ */
+function otlpRootPolicyViolations(graph: readonly GraphPackage[]): string[] {
+  if (!graph.some((pkg) => pkg.name === "codex-router-cli")) return [];
+  const exporterClients = graph.filter(
+    (pkg) => pkg.name === "reqwest" && pkg.version.startsWith(otlpReqwestLine),
+  );
+  if (exporterClients.length === 0)
+    return [`codex-router-cli graph has no reqwest ${otlpReqwestLine}x for its OTLP exporters`];
+  const violations: string[] = [];
+  for (const pkg of exporterClients) {
+    for (const feature of otlpRootFeatures)
+      if (!pkg.features.has(feature))
+        violations.push(`reqwest ${pkg.version} lacks OTLP root feature ${feature}`);
+    for (const feature of providerBundlingRootFeatures)
+      if (pkg.features.has(feature))
+        violations.push(`reqwest ${pkg.version} enables provider-bundling ${feature}`);
+  }
+  return violations;
+}
+
 function noRingViolations(graph: readonly GraphPackage[]): string[] {
   const violations: string[] = [];
   for (const pkg of graph) {
@@ -121,14 +161,18 @@ export function graphViolations(
   if (graph.length === 0) return ["the dependency graph is empty"];
   switch (role) {
     case "native-tls":
-      return [...nativeTlsViolations(graph, roots), ...noRingViolations(graph)];
+      return [
+        ...nativeTlsViolations(graph, roots),
+        ...noRingViolations(graph),
+        ...otlpRootPolicyViolations(graph),
+      ];
     case "native-no-ring": {
       const tls = graph.some((pkg) => pkg.name === "rustls")
         ? nativeTlsViolations(graph, roots)
         : roots
             .filter((root) => !graph.some((pkg) => pkg.name === root))
             .map((root) => `root ${root} is absent`);
-      return [...tls, ...noRingViolations(graph)];
+      return [...tls, ...noRingViolations(graph), ...otlpRootPolicyViolations(graph)];
     }
     case "worker-none":
       return workerNoneViolations(graph);

@@ -15,7 +15,12 @@
  *
  * Node built-ins only, so a release checkout can run it before `pnpm install`.
  */
-import { withoutEnvironment, wasmTarget, type GraphRole } from "./tls-graph-projection.ts";
+import {
+  executableName,
+  withoutEnvironment,
+  wasmTarget,
+  type GraphRole,
+} from "./tls-graph-projection.ts";
 
 export type InvocationClass =
   | "graph-build"
@@ -43,19 +48,19 @@ export interface InvocationClassification {
   readonly reason: string;
 }
 
-function toolName(word: string | undefined): string {
-  return (
-    (word ?? "")
-      .replace(/^["']|["']$/g, "")
-      .split("/")
-      .at(-1) ?? ""
-  );
+const toolName = executableName;
+
+/**
+ * Whether `name` (an executable basename) can compile Rust: `cargo`, a `cargo-<subcommand>`
+ * executable, or `worker-build`. A `cargo-<subcommand>` one is never classified, so it fails.
+ */
+export function isBuildToolName(name: string): boolean {
+  return name === "cargo" || name === "worker-build" || name.startsWith("cargo-");
 }
 
-/** Whether the command names `tool` as its executable (after environment assignments). */
+/** Whether the command's executable (after environment assignments) can compile Rust. */
 export function isBuildTool(command: readonly string[]): boolean {
-  const name = toolName(withoutEnvironment(command)[0]);
-  return name === "cargo" || name === "worker-build";
+  return isBuildToolName(toolName(withoutEnvironment(command)[0]));
 }
 
 function targetsWasm(words: readonly string[]): boolean {

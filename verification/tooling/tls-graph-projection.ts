@@ -115,8 +115,18 @@ export function withoutEnvironment(command: readonly string[]): readonly string[
   return command.slice(start);
 }
 
-function executableName(word: string | undefined): string {
-  return (word ?? "").split("/").at(-1) ?? "";
+/**
+ * The executable a command word runs, as its basename: quotes, any POSIX or Windows directory
+ * prefix and a trailing `.exe` removed (`/usr/bin/cargo`, `C:\cargo\bin\cargo.exe` → `cargo`).
+ */
+export function executableName(word: string | undefined): string {
+  return (
+    (word ?? "")
+      .replace(/^["']|["']$/g, "")
+      .split(/[/\\]/)
+      .at(-1)
+      ?.replace(/\.exe$/i, "") ?? ""
+  );
 }
 
 interface SelectionDraft {

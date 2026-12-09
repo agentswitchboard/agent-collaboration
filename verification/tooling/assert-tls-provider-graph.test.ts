@@ -196,13 +196,18 @@ test("features never imply dev edges and an unknown option fails closed", () => 
 });
 
 const rustlsLine = "rustls v0.23.46|aws_lc_rs,log,prefer-post-quantum,std,tls12";
+/** The CLI's reqwest as `cargo tree` prints it today (both OTLP root sources, no provider). */
+const cliReqwestLine =
+  "reqwest v0.12.28|__rustls,__tls,blocking,json,rustls-tls-native-roots-no-provider,rustls-tls-webpki-roots-no-provider";
 const tree = (...lines: string[]) => parseCargoTree(lines.join("\n"));
 
 test("NATIVE-TLS holds only for one rustls 0.23.46 with the post-quantum features and its roots", () => {
   assert.deepEqual(
-    graphViolations(tree("codex-router-cli v0.1.0 (/c)|", rustlsLine), "native-tls", [
-      "codex-router-cli",
-    ]),
+    graphViolations(
+      tree("codex-router-cli v0.1.0 (/c)|", rustlsLine, cliReqwestLine),
+      "native-tls",
+      ["codex-router-cli"],
+    ),
     [],
   );
   assert.match(
@@ -279,6 +284,60 @@ test("WORKER-NONE rejects every TLS provider package in a Worker graph", () => {
   assert.deepEqual(
     graphViolations(tree("worker v0.8.7|", "serde v1.0.228|std"), "worker-none", []),
     [],
+  );
+});
+
+test("a codex-router-cli graph keeps both OTLP root sources and no provider-bundling roots (F4, O3)", () => {
+  const cli = "codex-router-cli v0.1.0 (/c)|";
+  for (const role of ["native-tls", "native-no-ring"] as const) {
+    assert.deepEqual(
+      graphViolations(tree(cli, rustlsLine, cliReqwestLine), role, ["codex-router-cli"]),
+      [],
+      role,
+    );
+    for (const [dropped, kept] of [
+      ["rustls-tls-webpki-roots-no-provider", "rustls-tls-native-roots-no-provider"],
+      ["rustls-tls-native-roots-no-provider", "rustls-tls-webpki-roots-no-provider"],
+    ])
+      assert.deepEqual(
+        graphViolations(
+          tree(cli, rustlsLine, `reqwest v0.12.28|__rustls,__tls,blocking,json,${kept}`),
+          role,
+          ["codex-router-cli"],
+        ),
+        [`reqwest 0.12.28 lacks OTLP root feature ${dropped}`],
+        `${role} without ${dropped}`,
+      );
+    assert.deepEqual(
+      graphViolations(tree(cli, rustlsLine, `${cliReqwestLine},rustls-tls-webpki-roots`), role, [
+        "codex-router-cli",
+      ]),
+      ["reqwest 0.12.28 enables provider-bundling rustls-tls-webpki-roots"],
+      `${role} with a bundling root feature`,
+    );
+    assert.deepEqual(
+      graphViolations(tree(cli, rustlsLine), role, ["codex-router-cli"]),
+      ["codex-router-cli graph has no reqwest 0.12.x for its OTLP exporters"],
+      `${role} without an exporter reqwest`,
+    );
+  }
+  assert.deepEqual(
+    graphViolations(
+      tree("codex-router-proxy v0.1.0 (/p)|", rustlsLine, "reqwest v0.12.28|__rustls,blocking"),
+      "native-tls",
+      ["codex-router-proxy"],
+    ),
+    [],
+    "a graph without codex-router-cli is not held to the exporter root policy",
+  );
+  assert.deepEqual(
+    graphViolations(
+      tree(cli, rustlsLine, cliReqwestLine, "reqwest v0.13.4|__rustls,blocking"),
+      "native-no-ring",
+      ["codex-router-cli"],
+    ),
+    [],
+    "another reqwest line in the same graph is not the exporters' client",
   );
 });
 
@@ -362,14 +421,14 @@ function scriptedCargo(
   };
 }
 
-const goodCli = `codex-router-cli v0.1.0 (/w/cli)|\n${rustlsLine}`;
+const goodCli = `codex-router-cli v0.1.0 (/w/cli)|\n${rustlsLine}\n${cliReqwestLine}`;
 const goodProxy = `codex-router-proxy v0.1.0 (/w/proxy)|\n${rustlsLine}`;
 
 test("a sibling cannot hide a member whose own graph misses a post-quantum feature (F9)", () => {
   const command = words(
     "cargo nextest archive --locked -p codex-router-cli -p codex-router-proxy --archive-file /a",
   );
-  const healthyUnion = `codex-router-cli v0.1.0 (/w/cli)|\ncodex-router-proxy v0.1.0 (/w/proxy)|\n${rustlsLine}`;
+  const healthyUnion = `codex-router-cli v0.1.0 (/w/cli)|\ncodex-router-proxy v0.1.0 (/w/proxy)|\n${rustlsLine}\n${cliReqwestLine}`;
   const brokenProxy = "codex-router-proxy v0.1.0 (/w/proxy)|\nrustls v0.23.46|aws_lc_rs,std,tls12";
   const union = assertTlsProviderGraph({ command }, "native-no-ring", {
     runner: scriptedCargo({ "codex-router-cli,codex-router-proxy": healthyUnion }),

@@ -120,6 +120,231 @@ test("workflow scanning reaches loops, conditionals and single-line runs", () =>
   );
 });
 
+const cliBuild = "cargo build --locked -p codex-router-cli";
+const cliGate = `${gate} native-tls -- ${cliBuild}`;
+
+test("a gate approves a build only from the build's own block or an enclosing one (O1)", () => {
+  const accepted: [string, string][] = [
+    ["same branch", step("if cond; then", cliGate, cliBuild, "fi")],
+    ["outer gate dominates the branch", step(cliGate, "if cond; then", cliBuild, "fi")],
+    ["outer gate dominates a loop body", step(cliGate, "for x in a b; do", cliBuild, "done")],
+    ["gate and build in one && list", step(`${cliGate} && ${cliBuild}`)],
+    ["same subshell", step("(", cliGate, cliBuild, ")")],
+    ["same function body", step("go() {", cliGate, cliBuild, "}", "go")],
+    ["outer gate into a brace group", step(cliGate, "{", cliBuild, "} >> log")],
+  ];
+  for (const [name, workflow] of accepted)
+    assert.deepEqual(workflowViolations("ci.yml", workflow), [], name);
+  const rejected: [string, string, RegExp][] = [
+    // The Verifier's O1 probe: the gate's branch never runs, the build always does.
+    [
+      "skipped branch",
+      step("if false; then", cliGate, "fi", cliBuild),
+      /line 7 may not run before .*branch, loop or block the build is outside/,
+    ],
+    [
+      "gate in then, build in else",
+      step("if cond; then", cliGate, "else", cliBuild, "fi"),
+      /branch, loop or block/,
+    ],
+    [
+      "gate in elif, build after fi",
+      step("if a; then", ":", "elif b; then", cliGate, "fi", cliBuild),
+      /branch, loop or block/,
+    ],
+    [
+      "gate in a loop that may not run",
+      step("for x in; do", cliGate, "done", cliBuild),
+      /branch, loop or block/,
+    ],
+    [
+      "gate as the if condition",
+      step(`if ${cliGate}; then`, cliBuild, "fi"),
+      /runs as a condition/,
+    ],
+    [
+      "gate skipped by &&",
+      step(`false && ${cliGate}`, cliBuild),
+      /follows &&, so it can be skipped/,
+    ],
+    [
+      "gate skipped by ||",
+      step(`true || ${cliGate}`, cliBuild),
+      /follows \|\|, so it can be skipped/,
+    ],
+    [
+      "gate guarding another && list",
+      step(`${cliGate} && echo ok`, cliBuild),
+      /guards only its own && list/,
+    ],
+    ["gate in a function body", step("go() {", cliGate, "}", cliBuild), /branch, loop or block/],
+    [
+      "build in a function body",
+      step(cliGate, "go() {", cliBuild, "}", "go"),
+      /inside a function body/,
+    ],
+    [
+      "gate in a case arm",
+      step("case x in", `  a) ${cliGate};;`, "esac", cliBuild),
+      /it runs inside a case arm/,
+    ],
+    [
+      "gate in one case arm, build in another",
+      step("case x in", `  a) ${cliGate};;`, `  b) ${cliBuild};;`, "esac"),
+      /it runs inside a case arm/,
+    ],
+    ["gate in a subshell", step("(", cliGate, ")", cliBuild), /branch, loop or block/],
+    [
+      "gate in a substitution",
+      step(`out="$(${cliGate})"`, cliBuild),
+      /inside a command substitution/,
+    ],
+    [
+      "unbalanced fi",
+      step(cliGate, "fi", cliBuild),
+      /control flow cannot be followed \(fi without if\)/,
+    ],
+  ];
+  for (const [name, workflow, expected] of rejected)
+    assert.match(workflowViolations("ci.yml", workflow).join("\n"), expected, name);
+});
+
+test("a gate stops approving once a variable its argv expands can change (O2)", () => {
+  const archive =
+    'cargo nextest archive --locked "${package_args[@]}" --archive-file archive.tar.zst';
+  const archiveGate = `${gate} native-no-ring --per-package -- ${archive}`;
+  // The Verifier's O2 probe: the gate checks one selection, the archive builds another.
+  assert.match(
+    workflowViolations(
+      "ci.yml",
+      step(
+        "set -euo pipefail",
+        "package_args=(-p codex-router-cli)",
+        archiveGate,
+        "package_args=(-p codex-router-proxy)",
+        archive,
+      ),
+    ).join("\n"),
+    /\$package_args changes at line 9, between the gate and the build/,
+  );
+  assert.deepEqual(
+    workflowViolations(
+      "ci.yml",
+      step("set -euo pipefail", "package_args=(-p codex-router-cli)", archiveGate, archive),
+    ),
+    [],
+    "unmutated selection",
+  );
+  const build = 'cargo build --locked -p "$crate"';
+  const crateGate = `${gate} native-tls -- ${build}`;
+  const rejected: [string, string, RegExp][] = [
+    [
+      "read after the gate",
+      step(crateGate, "read -r crate < crates.txt", build),
+      /\$crate changes at line 7/,
+    ],
+    [
+      "export after the gate",
+      step(crateGate, "export crate=other", build),
+      /\$crate changes at line 7/,
+    ],
+    ["unset after the gate", step(crateGate, "unset crate", build), /\$crate changes at line 7/],
+    ["append after the gate", step(crateGate, "crate+=x", build), /\$crate changes at line 7/],
+    ["eval after the gate", step(crateGate, 'eval "$script"', build), /changes at line 7/],
+    [
+      "loop repeats the build after a change",
+      step(crateGate, "for x in a b; do", build, "crate=next", "done"),
+      /\$crate changes at line 9, inside a loop the build repeats in/,
+    ],
+    [
+      "a function can change it",
+      step("pick() {", "crate=other", "}", crateGate, build),
+      /a function in this step can change \$crate/,
+    ],
+    [
+      "bash changes it by itself",
+      step(`${gate} native-tls -- cargo build -p "x$RANDOM"`, 'cargo build -p "x$RANDOM"'),
+      /bash changes by itself/,
+    ],
+  ];
+  for (const [name, workflow, expected] of rejected)
+    assert.match(workflowViolations("ci.yml", workflow).join("\n"), expected, name);
+  assert.deepEqual(
+    workflowViolations("ci.yml", step("for crate in a b; do", crateGate, build, "done")),
+    [],
+    "a loop variable set before the gate in the same iteration",
+  );
+});
+
+test("an absolute, Windows or cargo-subcommand executable is still a call site (O4)", () => {
+  const spawned = (executable: string, args: string) =>
+    `import { spawnSync } from "node:child_process";\nspawnSync("${executable}", ${args});`;
+  // The Verifier's O4 probe.
+  assert.match(
+    typeScriptViolations(
+      "verification/tooling/example.ts",
+      spawned("/usr/bin/cargo", '["build", "-p", "codex-router-cli"]'),
+    ).join(),
+    /example.ts:2: graph-build `cargo build -p` in a file that spawns processes directly/,
+  );
+  const rejected: [string, string, RegExp][] = [
+    [
+      "absolute worker-build",
+      spawned("/usr/local/bin/worker-build", '["crates/w", "--", "--locked"]'),
+      /graph-build `worker-build crates\/w --`/,
+    ],
+    [
+      "Windows cargo.exe",
+      spawned("C:\\\\cargo\\\\bin\\\\cargo.exe", '["check"]'),
+      /graph-build `cargo check`/,
+    ],
+    [
+      "cargo subcommand executable",
+      spawned("/opt/homebrew/bin/cargo-gc", '["gc", "build"]'),
+      /unclassifiable cargo-gc call site/,
+    ],
+    [
+      "array argv with a path",
+      'run(["/usr/bin/cargo", "frobnicate"]);',
+      /unclassifiable cargo call site \(unknown cargo verb frobnicate\)/,
+    ],
+    [
+      "aliased namespace exec of a shell string",
+      'import * as cp from "node:child_process";\ncp.execSync("/usr/bin/cargo build -p x");',
+      /example.ts:2: execSync runs graph-build `cargo build -p` through a shell/,
+    ],
+    [
+      "aliased named exec",
+      'import { execSync as sh } from "child_process";\nsh("cargo frobnicate");',
+      /execSync runs unclassified `cargo frobnicate` through a shell/,
+    ],
+  ];
+  for (const [name, source, expected] of rejected)
+    assert.match(
+      typeScriptViolations("verification/tooling/example.ts", source).join("\n"),
+      expected,
+      name,
+    );
+  const gatedAbsolute = `import { spawnSync } from "node:child_process";
+runGatedBuild({ command: ["/usr/bin/cargo", "build", "-p", "x"] }, "native-tls", ({ command }) =>
+  spawnSync(command[0] ?? "", command.slice(1)));
+runGatedBuild({ command: ["/usr/local/bin/worker-build", "crates/w", "--", "--locked"] }, "worker-none", ({ command }) =>
+  spawnSync(command[0] ?? "", command.slice(1)));`;
+  assert.deepEqual(
+    typeScriptViolations("verification/tooling/example.ts", gatedAbsolute),
+    [],
+    "gated absolute paths",
+  );
+  assert.deepEqual(
+    typeScriptViolations(
+      "verification/tooling/example.ts",
+      'import { join } from "node:path";\nimport { spawnSync } from "node:child_process";\nconst binary = join(root, "bin/cargo-nextest");\nspawnSync("git", ["status"]);',
+    ),
+    [],
+    "a path handed to join is not an argv",
+  );
+});
+
 const gatedHelper = `import { spawnSync } from "node:child_process";
 import { runGatedBuild } from "./assert-tls-provider-graph.ts";
 runGatedBuild({ command: ["cargo", "build", "-p", "x"] }, "native-tls", ({ command }) =>
