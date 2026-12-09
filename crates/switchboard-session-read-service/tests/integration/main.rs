@@ -1,0 +1,16 @@
+//! The read service's public read port, driven directly over a real session log writer.
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "integration checks fail immediately on an unexpected reply or an unreadable store"
+)]
+
+mod support;
+mod v22_cutoff_pins_and_restart;
+mod v22_pages_against_live_writer;
+mod v22_revocation;
+mod v23_live_text;
+mod v24_search_reader;
+mod v26_approval_reader;
+mod v27_inspect_and_endings;

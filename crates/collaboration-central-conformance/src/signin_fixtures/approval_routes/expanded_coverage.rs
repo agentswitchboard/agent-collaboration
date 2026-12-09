@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use super::request::{decide, list, read};
 use super::{
     AnswerClass, InitialApproval, NOW_SECONDS, ORGANIZATION, Person, PersonApprovalHarness,
-    assert_count, assert_no_proof_rows, expect, expect_http_status, id, require, saved, seed, time,
+    SEEDED_SESSION, assert_count, assert_no_proof_rows, expect, expect_http_status, id, require,
+    saved, seed, time,
 };
 use crate::ConformanceResult;
 use crate::signin_fixtures::approval_rows::{
@@ -65,7 +66,8 @@ async fn check_sparse_page(
     let raised = time(-10)?;
     let deadline = time(3590)?;
     let summary = |serial| {
-        json!({"requestId":id(serial),"kind":"providerApproval","state":{"kind":"waiting"},
+        json!({"requestId":id(serial),"sessionId":SEEDED_SESSION,
+            "kind":"providerApproval","state":{"kind":"waiting"},
             "raisedAt":raised,"deadline":deadline})
     };
     let first_items: Vec<_> = (2..=101)
@@ -129,7 +131,7 @@ async fn check_other_destination(
     )?;
     let view = |ending| -> ConformanceResult<Value> {
         Ok(json!({"kind":"request","view":{
-            "kind":"providerQuestion","requestId":request,
+            "kind":"providerQuestion","requestId":request,"sessionId":SEEDED_SESSION,
             "offer":{"prompt":"Private question","fields":[{"kind":"boolean",
                 "fieldId":1,"label":"Continue","description":null,"required":true}]},
             "window":{"raisedAt":time(-10)?,"deadline":time(3590)?},
@@ -253,14 +255,16 @@ async fn check_stored_milliseconds(
     expect(
         list("all", None).send(host, owner).await?,
         json!({"kind":"page","items":[{
-            "requestId":request, "kind":"providerApproval", "state":{"kind":"ended","ending":"decided"},
+            "requestId":request, "sessionId":SEEDED_SESSION,
+            "kind":"providerApproval", "state":{"kind":"ended","ending":"decided"},
             "raisedAt":RAISED_AT, "deadline":DEADLINE
         }],"next":null}),
     )?;
     expect(
         read(&request).send(host, owner).await?,
         json!({"kind":"request", "view":{
-            "kind":"providerApproval", "requestId":request, "offer":offer,
+            "kind":"providerApproval", "requestId":request, "sessionId":SEEDED_SESSION,
+            "offer":offer,
             "state":{"kind":"ended", "ending":{"kind":"giver","decision":{
                     "by":{"kind":"person","personId":owner.id},"answer":1}},
                 "endedAt":ENDED_AT, "delivery":{"kind":"owed"}},

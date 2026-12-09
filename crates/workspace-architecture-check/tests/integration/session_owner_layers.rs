@@ -28,6 +28,21 @@ pub(super) const SESSION_EVENTS: (&str, &[&str]) = (
         "workspace-ids",
     ],
 );
+/// The Router's in-process read service (session-stream/DEL-14, M20): it implements the read
+/// port over the session log's one writer, above the hub and below the Host that assembles it.
+pub(super) const SESSION_READ_SERVICE: (&str, &[&str]) = (
+    "switchboard-session-read-service",
+    &[
+        "router-clock",
+        "switchboard-session-calls",
+        // The writer's atomic join, pinned reads and search.
+        "switchboard-session-events",
+        "switchboard-session-log",
+        "switchboard-session-payloads",
+        "switchboard-session-ports",
+        "workspace-ids",
+    ],
+);
 pub(super) const SESSION_REGISTRATION: (&str, &[&str]) = (
     "switchboard-session-registration",
     &[

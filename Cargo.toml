@@ -77,6 +77,7 @@ members = [
     "crates/switchboard-session-read-version",
     "crates/switchboard-session-calls",
     "crates/switchboard-session-ports",
+    "crates/switchboard-session-read-service",
     "crates/switchboard-session-store",
     "crates/switchboard-session-registration",
     "crates/switchboard-credentials-store",
@@ -117,7 +118,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.194"
+version = "0.1.195"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false

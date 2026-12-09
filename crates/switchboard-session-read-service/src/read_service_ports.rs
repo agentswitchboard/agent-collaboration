@@ -1,0 +1,38 @@
+//! What the read service asks of the rest of the Router. The Host implements these over its
+//! session registrations and approval custody; the read service owns neither.
+
+use switchboard_session_log::SessionLogKey;
+use switchboard_session_ports::VerifiedReadPrincipal;
+use workspace_ids::{ApprovalRequestId, AttachmentGeneration, SessionId};
+
+/// One session this Router holds: where its log is, the attachment generation it is on now,
+/// and whether an agent program runs it in this Router run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionDirectoryEntry {
+    pub log_key: SessionLogKey,
+    pub attachment_generation: AttachmentGeneration,
+    pub running: bool,
+}
+
+/// The Router's own map from a session's read address to its log. Looking a session up never
+/// loads or starts it.
+pub trait ReadSessionDirectory: Send + Sync {
+    /// The session with this provider session id on this Router, if it has one.
+    fn locate(&self, session_id: &SessionId) -> Option<SessionDirectoryEntry>;
+
+    /// The provider session id and current attachment generation of the session whose log is
+    /// `log_key`, for addressing a search hit.
+    fn address_of(&self, log_key: &SessionLogKey) -> Option<(SessionId, AttachmentGeneration)>;
+}
+
+/// Which approval a logged wait was for, told only to a destination of that approval. The log
+/// keeps only the Router's private reference (R49); custody knows the request and who may
+/// answer it.
+pub trait ApprovalWaitDisclosure: Send + Sync {
+    /// The approval `private_ref` names, when `principal` is one of its destinations.
+    fn destination_request(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        private_ref: &str,
+    ) -> Option<ApprovalRequestId>;
+}

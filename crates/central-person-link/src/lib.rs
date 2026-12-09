@@ -331,6 +331,7 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     organization: request.target,
                     filter: request.body.filter,
                     cursor: request.body.cursor,
+                    session_id: request.body.session_id,
                 }),
             ),
             CentralCall::ReadPersonApproval(request) => approval(

@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 62] = [
+const LAYER_POLICY: [(&str, &[&str]); 63] = [
     ("workspace-capability-ticket", &[]),
     ("workspace-ids", &[]),
     (
@@ -462,6 +462,7 @@ const LAYER_POLICY: [(&str, &[&str]); 62] = [
         ],
     ),
     session_owner_layers::SESSION_REGISTRATION,
+    session_owner_layers::SESSION_READ_SERVICE,
     // The Router's session log store saves DEL-11's typed items; it sits below the session hub.
     (
         "switchboard-session-log",

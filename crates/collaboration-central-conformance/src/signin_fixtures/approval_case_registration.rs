@@ -33,6 +33,10 @@ macro_rules! person_approval_cases {
             socket_bot_approvals_are_listed_only_to_workspace_members,
             Case::Membership(MembershipCase::BotApprovalIsolation)
         );
+        $socket!(
+            socket_list_for_one_session_stays_inside_joined_workspaces,
+            Case::Membership(MembershipCase::SessionScopedPages)
+        );
         $socket!(socket_list_pages_at_the_requested_cursor, Case::ListPage);
         $socket!(
             socket_can_list_read_and_decide_on_the_same_person_connection,
