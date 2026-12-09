@@ -40,6 +40,12 @@ pub enum PeerReply {
     },
     /// Accept the WebSocket upgrade and echo every data message back.
     WebSocketEcho,
+    /// [`PeerReply::WebSocketEcho`], selecting `subprotocol` in the upgrade
+    /// response, as a server that speaks a named WebSocket protocol does.
+    WebSocketEchoSelecting {
+        /// The `Sec-WebSocket-Protocol` value the 101 carries.
+        subprotocol: &'static str,
+    },
 }
 
 impl PeerReply {
@@ -95,17 +101,10 @@ pub(crate) async fn answer_request(
     if hyper_tungstenite::is_upgrade_request(&request) {
         let _receiver_gone = requests.send(summary_head.clone());
         return Ok(match application(&summary_head) {
-            PeerReply::WebSocketEcho => match hyper_tungstenite::upgrade(&mut request, None) {
-                Ok((response, websocket)) => {
-                    tokio::spawn(async move {
-                        if let Ok(stream) = websocket.await {
-                            echo_messages(stream).await;
-                        }
-                    });
-                    response
-                }
-                Err(_not_a_websocket) => status_only(StatusCode::BAD_REQUEST),
-            },
+            PeerReply::WebSocketEcho => upgrade_to_echo(&mut request, None),
+            PeerReply::WebSocketEchoSelecting { subprotocol } => {
+                upgrade_to_echo(&mut request, Some(subprotocol))
+            }
             reply @ PeerReply::Http { .. } => http_response(reply),
         });
     }
@@ -121,9 +120,34 @@ pub(crate) async fn answer_request(
     };
     let _receiver_gone = requests.send(summary.clone());
     Ok(match application(&summary) {
-        PeerReply::WebSocketEcho => status_only(StatusCode::UPGRADE_REQUIRED),
+        PeerReply::WebSocketEcho | PeerReply::WebSocketEchoSelecting { .. } => {
+            status_only(StatusCode::UPGRADE_REQUIRED)
+        }
         reply @ PeerReply::Http { .. } => http_response(reply),
     })
+}
+
+fn upgrade_to_echo(
+    request: &mut Request<Incoming>,
+    subprotocol: Option<&'static str>,
+) -> Response<Full<Bytes>> {
+    match hyper_tungstenite::upgrade(request, None) {
+        Ok((mut response, websocket)) => {
+            tokio::spawn(async move {
+                if let Ok(stream) = websocket.await {
+                    echo_messages(stream).await;
+                }
+            });
+            if let Some(subprotocol) = subprotocol {
+                response.headers_mut().insert(
+                    http::header::SEC_WEBSOCKET_PROTOCOL,
+                    http::HeaderValue::from_static(subprotocol),
+                );
+            }
+            response
+        }
+        Err(_not_a_websocket) => status_only(StatusCode::BAD_REQUEST),
+    }
 }
 
 async fn echo_messages(mut stream: hyper_tungstenite::HyperWebsocketStream) {

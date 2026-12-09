@@ -303,7 +303,7 @@ pub struct LiveQuotaClient {
 impl LiveQuotaClient {
     /// Creates a live quota client.
     pub fn new(base_url: impl Into<String>) -> Result<Self, LiveQuotaError> {
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::outbound_http::blocking_client_builder()
             .user_agent("codex-router-live-quota")
             .build()
             .map_err(|error| LiveQuotaError::Request {

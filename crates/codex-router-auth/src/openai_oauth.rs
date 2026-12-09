@@ -234,7 +234,7 @@ impl OpenAiOAuthDeviceLoginClient {
             token_endpoint: token_endpoint.to_owned(),
             redirect_uri,
             verification_url,
-            http_client: reqwest::Client::builder()
+            http_client: crate::outbound_http::async_client_builder()
                 .timeout(request_timeout)
                 .build()
                 .ok(),

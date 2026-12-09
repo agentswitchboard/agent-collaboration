@@ -538,6 +538,10 @@ impl From<PersonLinkError> for CallFailure {
 #[path = "person_link_client_test.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "person_link_client_tls_matrix_test.rs"]
+mod tls_matrix_tests;
+
 fn step(
     state: &ConnectionState,
     event: ConnectionEvent,

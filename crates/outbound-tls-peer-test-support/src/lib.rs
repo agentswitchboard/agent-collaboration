@@ -19,7 +19,9 @@ mod tls_peer;
 pub use handshake_records::{
     ClientHelloSummary, HELLO_RETRY_REQUEST_RANDOM, HandshakeTranscript, ServerHelloSummary,
 };
-pub use key_exchange_matrix::{KeyExchangeMatrix, MATRIX_MODES};
+pub use key_exchange_matrix::{
+    KeyExchangeMatrix, MATRIX_MODES, MatrixCaseError, PeerEndpoint, ProvenCase,
+};
 pub use peer_application::{PeerApplication, PeerReply, PeerRequest};
 pub use peer_identity::PeerIdentity;
 pub use peer_key_exchange::PeerKeyExchange;

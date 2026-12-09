@@ -70,6 +70,7 @@ serde.workspace = true
 serde_json.workspace = true
 tracing-subscriber.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+outbound-tls-peer-test-support.workspace = true
 
 [[test]]
 name = "integration"

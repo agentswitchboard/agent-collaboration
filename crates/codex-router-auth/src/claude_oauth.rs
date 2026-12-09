@@ -11,7 +11,6 @@ use codex_router_core::ids::AccountId;
 use codex_router_core::provider::Provider;
 use codex_router_core::redaction::SecretString;
 use codex_router_secret_store::credential_bundle::CredentialBundle;
-use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest as _;
@@ -203,7 +202,7 @@ impl AccountLoginFlow for ClaudeOAuthLoginFlow {
         };
         let request_bytes = serde_json::to_vec(&request_body)
             .map_err(|_| LoginFlowError::AuthorizationRequestFailed)?;
-        let response = Client::builder()
+        let response = crate::outbound_http::blocking_client_builder()
             .timeout(self.request_timeout)
             .build()
             .map_err(|_| LoginFlowError::AuthorizationRequestFailed)?
@@ -274,7 +273,7 @@ impl ClaudeOAuthRefreshClient {
                 None,
             )
         })?;
-        let client = Client::builder()
+        let client = crate::outbound_http::blocking_client_builder()
             .timeout(self.request_timeout)
             .build()
             .map_err(|_| {
