@@ -318,6 +318,12 @@ where
                 | CentralCall::WorkspaceJoinRequest(_)
                 | CentralCall::UpdateOrgWorkspaceSettings(_)
                 | CentralCall::PersonSessionApproval(_)
+                // Board and nudge calls belong to a signed-in person only.
+                | CentralCall::ListWorkspaceThreads(_)
+                | CentralCall::ListThreadPosts(_)
+                | CentralCall::PostToThread(_)
+                | CentralCall::FetchPersonInbox(_)
+                | CentralCall::SendPersonDirectNudge(_)
                 // Answered by the runtime's governance store before dispatch.
                 | CentralCall::SessionActionApproval(_)
                 | CentralCall::RecordOwnerDecision(_) => Ok(TypedCallResult::Refused {

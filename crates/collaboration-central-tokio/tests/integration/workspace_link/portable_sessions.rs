@@ -19,6 +19,7 @@ use collaboration_central_conformance::{
         lost_reply_recovery::run_committed_move_lost_reply_recovery,
         owner_membership_fencing::run_owner_membership_fencing,
         parent_approval_move::run_parent_approval_three_route_move,
+        person_boards_and_nudge::run_person_boards_and_nudge,
         person_create_fencing::run_person_create_session_fencing,
         person_session_list::run_person_session_list_parity_and_revocation,
         post_issuance_standing::run_post_issuance_standing_changes,
@@ -194,11 +195,7 @@ impl PortableSessionFixture for TokioPortableFixture {
         standing: &str,
     ) -> Result<()> {
         let owner = self.link.host.central(&self.link.organization_id).await?;
-        let subject_id = if person_id == signed::OWNER {
-            signed::OWNER_SUBJECT.to_owned()
-        } else {
-            Person::member(self.link.organization_id.as_str(), self.now_seconds())?.subject
-        };
+        let subject_id = Person::fixture_subject(person_id);
         for floor in [
             json!({
                 "kind": "organization",
@@ -396,6 +393,15 @@ async fn tokio_portable_session_post_issuance_standing_changes() -> Result<()> {
 async fn tokio_person_session_list_parity_and_revocation() -> Result<()> {
     let mut fixture = TokioPortableFixture::start().await?;
     let outcome = run_person_session_list_parity_and_revocation(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+/// `workspaces-boards-and-nudge/DEL-BN-1` V1 on Tokio.
+#[tokio::test]
+async fn tokio_person_boards_and_nudge() -> Result<()> {
+    let mut fixture = TokioPortableFixture::start().await?;
+    let outcome = run_person_boards_and_nudge(&mut fixture).await;
     fixture.close().await?;
     outcome
 }

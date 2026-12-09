@@ -18,7 +18,7 @@ use fleet_runtime_ports::{
 };
 use fleet_workspace_access::WorkspaceAccess;
 use workspace_ids::{
-    LinkId, ReferenceId, SessionRef, ThreadId, WorkspaceCollaborationId, WorkspaceId,
+    LinkId, PersonId, ReferenceId, SessionRef, ThreadId, WorkspaceCollaborationId, WorkspaceId,
 };
 use workspace_model::workspace_collaboration_wire::CanonicalWorkspacePair;
 use workspace_model::{
@@ -248,11 +248,27 @@ pub(crate) async fn admit_mail_delivery_held<Host: CentralStore, Stores: Workspa
                 }
                 Some(bot.workspace_id().clone())
             } else {
-                let sender_session =
-                    resolve_direct_sender_session(execution, &message.sender, resolved_sender)
-                        .await?;
-                match sender_session {
-                    Some(session) => store::read_session_home_workspace(host, &session).await?,
+                match resolve_direct_sender(execution, &message.sender, resolved_sender).await? {
+                    Some(DirectSenderOrigin::Session(session)) => {
+                        store::read_session_home_workspace(host, &session).await?
+                    }
+                    // A person's nudge is delivered only while the person still
+                    // uses the recipient workspace's Board and the recipient
+                    // machine is still allowed into it (`DEL-BN-1` R1). An
+                    // unregistered recipient keeps the `messages/D6` path.
+                    Some(DirectSenderOrigin::Person(person_id)) => {
+                        let Some(recipient_workspace_id) = recipient_ws else {
+                            return Ok(true);
+                        };
+                        return crate::person_direct_send_boundary::admit_person_mail_delivery_held(
+                            host,
+                            execution.organization().as_str(),
+                            &person_id,
+                            &recipient_workspace_id,
+                            &message.target.machine_id,
+                        )
+                        .await;
+                    }
                     None => None,
                 }
             };
@@ -353,15 +369,26 @@ pub(crate) async fn admit_mail_delivery_held<Host: CentralStore, Stores: Workspa
     }
 }
 
-async fn resolve_direct_sender_session<Host: CentralStore, Stores: WorkspaceStores>(
+/// Who sent a direct message, when it is a session or a signed-in person.
+enum DirectSenderOrigin {
+    Session(SessionRef),
+    Person(PersonId),
+}
+
+async fn resolve_direct_sender<Host: CentralStore, Stores: WorkspaceStores>(
     execution: &FleetRuntime<Host, Stores>,
     sender: &MessageSender,
     resolved_sender: Option<&ResolvedSender>,
-) -> Result<Option<SessionRef>, StoreFailure> {
+) -> Result<Option<DirectSenderOrigin>, StoreFailure> {
     if let Some(resolved) = resolved_sender {
         return Ok(match resolved {
-            ResolvedSender::Session { session, .. } => Some(session.clone()),
-            ResolvedSender::Person { .. } | ResolvedSender::Central {} => None,
+            ResolvedSender::Session { session, .. } => {
+                Some(DirectSenderOrigin::Session(session.clone()))
+            }
+            ResolvedSender::Person { person_id, .. } => {
+                Some(DirectSenderOrigin::Person(person_id.clone()))
+            }
+            ResolvedSender::Central {} => None,
         });
     }
     let MessageSender::Actor(actor_id) = sender else {
@@ -370,8 +397,11 @@ async fn resolve_direct_sender_session<Host: CentralStore, Stores: WorkspaceStor
     let access = WorkspaceAccess::new(execution);
     let views = access.actor_views(std::slice::from_ref(actor_id)).await?;
     Ok(match views.first().map(|view| &view.identity) {
-        Some(Identity::AgentSession { session }) => Some(session.clone()),
-        Some(Identity::Person { .. }) | None => None,
+        Some(Identity::AgentSession { session }) => {
+            Some(DirectSenderOrigin::Session(session.clone()))
+        }
+        Some(Identity::Person { person_id }) => Some(DirectSenderOrigin::Person(person_id.clone())),
+        None => None,
     })
 }
 

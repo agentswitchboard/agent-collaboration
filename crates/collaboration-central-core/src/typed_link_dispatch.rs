@@ -322,6 +322,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     | CentralCall::PersonSessionApproval(_)
                     | CentralCall::RecordOwnerDecision(_)
                     | CentralCall::AuthorizeSessionReattachment(_)
+                    | CentralCall::ListWorkspaceThreads(_)
+                    | CentralCall::ListThreadPosts(_)
+                    | CentralCall::PostToThread(_)
+                    | CentralCall::FetchPersonInbox(_)
+                    | CentralCall::SendPersonDirectNudge(_)
             )
         ) {
             return Ok(TypedCentralCallDispatch::Reply(

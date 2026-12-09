@@ -1,7 +1,7 @@
 //! Workerd socket wiring and strictly decoded private person attachments.
 
 use super::{
-    CentralObject,
+    CentralObject, OrgRuntime,
     workspace_link_text::write_central_text,
     workspace_pending_mac_calls::PendingMacCalls,
     workspace_socket_attachment::{SOCKET_TAG_PREFIX, socket_open, socket_tag},
@@ -125,39 +125,45 @@ impl CentralObject {
         } else {
             runtime.handle_person_link_text(attachment, &text).await
         };
+        let answered = self.answer_person_frame(&runtime, &socket, outcome).await;
+        // A person's nudge commits a direct message for a session whose machine
+        // socket this object may hold; offer it now, as after a machine frame
+        // (`workspaces-boards-and-nudge/DEL-BN-1`).
+        self.flush_ready_mail(&runtime).await;
+        answered
+    }
+
+    async fn answer_person_frame(
+        &self,
+        runtime: &OrgRuntime,
+        socket: &WebSocket,
+        outcome: std::result::Result<PersonLinkReply, central_storage::StoreFailure>,
+    ) -> Result<()> {
         match outcome {
             Ok(PersonLinkReply::Frames(frames)) => {
                 for frame in frames {
                     let text = encode_central_egress(&frame)
                         .map_err(|error| worker::Error::RustError(error.to_string()))?;
-                    write_central_text(&socket, text)?;
+                    write_central_text(socket, text)?;
                 }
                 Ok(())
             }
-            Ok(PersonLinkReply::Reconnect) => self.close_person_reconnect(&socket),
+            Ok(PersonLinkReply::Reconnect) => self.close_person_reconnect(socket),
             Ok(PersonLinkReply::OpenTicketAuthority { sync_id, scope }) => {
                 self.ticket_feeds
-                    .open(
-                        &runtime,
-                        &socket,
-                        || mark_ticket_feed(&socket),
-                        sync_id,
-                        scope,
-                    )
+                    .open(runtime, socket, || mark_ticket_feed(socket), sync_id, scope)
                     .await
             }
             Ok(PersonLinkReply::ProtocolViolation) => self.pending_mac_calls.close(
                 &self.state,
-                &socket,
+                socket,
                 1008,
                 Some("unsupported person frame"),
             ),
-            Err(_) => self.pending_mac_calls.close(
-                &self.state,
-                &socket,
-                1011,
-                Some("central unavailable"),
-            ),
+            Err(_) => {
+                self.pending_mac_calls
+                    .close(&self.state, socket, 1011, Some("central unavailable"))
+            }
         }
     }
 
