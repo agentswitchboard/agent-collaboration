@@ -137,6 +137,22 @@ impl CustodyOracle {
             .collect()
     }
 
+    fn watermarked_retirable_candidates(&self) -> Vec<String> {
+        self.keys
+            .values()
+            .filter(|k| {
+                k.last_issued_expires_at_ms.is_some()
+                    && matches!(
+                        k.lifecycle,
+                        TicketKeyLifecycle::Staged
+                            | TicketKeyLifecycle::Active
+                            | TicketKeyLifecycle::Grace
+                    )
+            })
+            .map(|k| k.kid.clone())
+            .collect()
+    }
+
     fn revocable_candidates(&self) -> Vec<String> {
         self.keys
             .values()
@@ -365,9 +381,9 @@ fn ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_t
         let mut cache = TicketKeyOwnerCache::<NativeMlDsa65SigningKey>::new();
         let mut oracle = CustodyOracle::new(BASE_TIME_MS);
 
-        let steps = tc.draw(gs::integers::<usize>().min_value(16).max_value(22));
+        let steps = tc.draw(gs::integers::<usize>().min_value(24).max_value(32));
         for _step in 0..steps {
-            let op = tc.draw(gs::integers::<u8>().min_value(0).max_value(14));
+            let op = tc.draw(gs::integers::<u8>().min_value(0).max_value(17));
             let active_keks = if oracle.active_kek_gen == 1 {
                 &keks_v1
             } else {
@@ -375,8 +391,8 @@ fn ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_t
             };
 
             match op {
-                // 0..=1: AdvanceClock (short < STAGE_INTERVAL, exact STAGE_INTERVAL, or > watermark+skew)
-                0 | 1 => {
+                // 0..=2: AdvanceClock (short < STAGE_INTERVAL, exact STAGE_INTERVAL, or > watermark+skew)
+                0..=2 => {
                     let bucket = tc.draw(gs::integers::<u8>().min_value(0).max_value(2));
                     let delta = match bucket {
                         0 => tc.draw(gs::integers::<i64>().min_value(1_000).max_value(90_000)),
@@ -386,8 +402,8 @@ fn ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_t
                     oracle.now_ms = clock.advance(delta);
                 }
 
-                // 2..=3: StageKey (clean)
-                2 | 3 => {
+                // 3..=4: StageKey (clean)
+                3 | 4 => {
                     let staged = rt
                         .block_on(stage_ticket_signing_key(
                             &store,
@@ -429,8 +445,8 @@ fn ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_t
                     *reached.get_mut("staged_ok").expect("bin") += 1;
                 }
 
-                // 4: StageKey fault OR stale-KEK refusal (after floor raise)
-                4 => {
+                // 5: StageKey fault OR stale-KEK refusal (after floor raise)
+                5 => {
                     let try_stale = oracle.org_floor >= 2 && tc.draw(gs::booleans());
                     if try_stale {
                         let err = rt
@@ -482,8 +498,8 @@ fn ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_t
                     }
                 }
 
-                // 5: RotateKekAndRewrap (phase 1 -> phase 2)
-                5 => {
+                // 6: RotateKekAndRewrap (phase 1 -> phase 2)
+                6 => {
                     if oracle.active_kek_gen == 1 {
                         let expected_old = oracle
                             .keys
@@ -552,8 +568,8 @@ fn ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_t
                     }
                 }
 
-                // 6..=7: ActivateKey (covers both StageIntervalNotElapsed refusal and valid activation + grace)
-                6 | 7 => {
+                // 7..=9: ActivateKey (covers both StageIntervalNotElapsed refusal and valid activation + grace)
+                7..=9 => {
                     let staged = oracle.staged_kids();
                     if !staged.is_empty() {
                         let idx = tc.draw(
@@ -601,8 +617,8 @@ fn ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_t
                     }
                 }
 
-                // 8..=10: IssueTicket (verifies signature through workspace-capability-ticket + watermark monotonicity)
-                8..=10 => {
+                // 10..=12: IssueTicket (verifies signature through workspace-capability-ticket + watermark monotonicity)
+                10..=12 => {
                     let ttl = tc.draw(gs::integers::<i64>().min_value(90_000).max_value(300_000));
                     let claims = make_claims(oracle.now_ms, ttl);
                     let res = rt.block_on(issue_workspace_capability_ticket(
@@ -679,9 +695,14 @@ fn ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_t
                     }
                 }
 
-                // 11..=12: RetireKey (covers both RetireWindowNotElapsed refusal and valid retirement)
-                11 | 12 => {
-                    let candidates = oracle.retirable_candidates();
+                // 13..=15: RetireKey (covers both RetireWindowNotElapsed refusal and valid retirement)
+                13..=15 => {
+                    let watermarked = oracle.watermarked_retirable_candidates();
+                    let candidates = if !watermarked.is_empty() && tc.draw(gs::booleans()) {
+                        watermarked
+                    } else {
+                        oracle.retirable_candidates()
+                    };
                     if !candidates.is_empty() {
                         let idx = tc.draw(
                             gs::integers::<usize>()
@@ -726,8 +747,8 @@ fn ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_t
                     }
                 }
 
-                // 13: RevokeKey (emergency revoke + cache eviction + NULL wrapped_seed/kek_id)
-                13 => {
+                // 16: RevokeKey (emergency revoke + cache eviction + NULL wrapped_seed/kek_id)
+                16 => {
                     let candidates = oracle.revocable_candidates();
                     if !candidates.is_empty() {
                         let idx = tc.draw(
@@ -758,7 +779,7 @@ fn ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_t
                     }
                 }
 
-                // 14: SnapshotRead OR ReopenOrgStore (verifies automatic open-sync + durable parity)
+                // 17: SnapshotRead OR ReopenOrgStore (verifies automatic open-sync + durable parity)
                 _ => {
                     let do_reopen = tc.draw(gs::booleans());
                     if do_reopen {
@@ -817,12 +838,12 @@ fn ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_t
     })
     .settings(
         hegel::Settings::new()
-            .test_cases(40)
+            .test_cases(60)
             .suppress_health_check([hegel::HealthCheck::TooSlow]),
     )
     .run();
 
-    eprintln!("Tier 3 stateful Hegel reachability (test_cases=40, steps=16..=22): {reached:?}");
+    eprintln!("Tier 3 stateful Hegel reachability (test_cases=60, steps=24..=32): {reached:?}");
     for (label, count) in &reached {
         assert!(
             *count > 0,
