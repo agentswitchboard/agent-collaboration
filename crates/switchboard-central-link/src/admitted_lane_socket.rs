@@ -62,7 +62,6 @@ pub(super) struct AdmittedSocketLane<'fence> {
 }
 
 struct PendingOperation {
-    connection: ConnectionAttempt,
     correlations: Vec<CorrelationId>,
     settled: oneshot::Sender<LaneResult>,
 }
@@ -110,7 +109,6 @@ impl<'fence> AdmittedSocketLane<'fence> {
         self.state = state;
         for LaneEffect::Settle(result) in effects {
             if let Some(operation) = self.operation.take() {
-                self.intake.settle(&operation.connection);
                 let _ = operation.settled.send(result);
             }
         }
@@ -388,59 +386,46 @@ impl<'fence> AdmittedSocketLane<'fence> {
             expected,
             settled,
         } = request;
+        if settled.is_closed() {
+            // The submitter stopped waiting while this command sat in the
+            // queue. Nothing can observe its answer, so it never reaches the
+            // wire and the lane moves on to the next command.
+            return FrameOffer::Declined;
+        }
         if !self.state.can_offer()
             || !self
                 .state
                 .admitted()
                 .is_some_and(|admitted| admitted.connection == connection)
         {
-            self.reject_offer(
-                &connection,
-                settled,
-                UntouchedCommand::ConnectionUnavailable,
-            );
+            reject_offer(settled, UntouchedCommand::ConnectionUnavailable);
             return FrameOffer::Declined;
         }
         if now >= send_before {
-            self.reject_offer(&connection, settled, UntouchedCommand::SendWindowElapsed);
+            reject_offer(settled, UntouchedCommand::SendWindowElapsed);
             return FrameOffer::Declined;
         }
         let correlations = expected.correlations();
         if self.used_correlations.len() + correlations.len() > CONNECTION_CORRELATION_LIMIT {
-            self.reject_offer(
-                &connection,
-                settled,
-                UntouchedCommand::ConnectionUnavailable,
-            );
+            reject_offer(settled, UntouchedCommand::ConnectionUnavailable);
             return FrameOffer::Reconnect;
         }
         if correlations
             .iter()
             .any(|id| self.used_correlations.contains(id))
             || !self.apply(LaneInput::Offer {
-                connection: connection.clone(),
+                connection,
                 expected,
             })
         {
-            self.reject_offer(&connection, settled, UntouchedCommand::InvalidFrame);
+            reject_offer(settled, UntouchedCommand::InvalidFrame);
             return FrameOffer::Declined;
         }
         self.operation = Some(PendingOperation {
-            connection,
             correlations,
             settled,
         });
         FrameOffer::Queued { wire, send_before }
-    }
-
-    fn reject_offer(
-        &self,
-        connection: &ConnectionAttempt,
-        settled: oneshot::Sender<LaneResult>,
-        cause: UntouchedCommand,
-    ) {
-        self.intake.settle(connection);
-        let _ = settled.send(LaneResult::Untouched(cause));
     }
 
     pub(super) fn start_write(&mut self) -> bool {
@@ -463,6 +448,10 @@ impl<'fence> AdmittedSocketLane<'fence> {
             deadline: link_frame_answer_deadline(write_began_at, flushed_at),
         });
     }
+}
+
+fn reject_offer(settled: oneshot::Sender<LaneResult>, cause: UntouchedCommand) {
+    let _ = settled.send(LaneResult::Untouched(cause));
 }
 
 impl Drop for AdmittedSocketLane<'_> {

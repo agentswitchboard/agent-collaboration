@@ -19,7 +19,10 @@ use crate::{ConnectionAttempt, ReplyExpectation};
 pub const LINK_LANE_FRAME_BYTES: usize = central_link_protocol::LINK_MAX_EGRESS_TEXT_BYTES;
 
 const FRAME_WRITE_LIMIT: Duration = Duration::from_secs(5);
-const FRAME_ANSWER_LIMIT: Duration = Duration::from_secs(30);
+/// Write plus answer stays under the 30-second call timeout of the
+/// collaboration client, so a caller gets the lane's typed settlement before its
+/// own call gives up.
+const FRAME_ANSWER_LIMIT: Duration = Duration::from_secs(20);
 
 /// The maximum elapsed time from a command frame's first accepted transport byte
 /// to its lane disposition, including the remaining flush and wait for an answer.

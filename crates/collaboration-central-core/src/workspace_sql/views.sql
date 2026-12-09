@@ -41,8 +41,11 @@ positioned(kind,id,position) AS (SELECT c.kind,c.id,(SELECT MIN(position) FROM w
 selected_items(kind,id,position) AS (SELECT kind,id,position FROM positioned,request WHERE op='show' OR cursor_position IS NULL OR (list_order='newestFirst' AND position<cursor_position) OR (list_order='oldestFirst' AND position>cursor_position) ORDER BY CASE WHEN list_order='newestFirst' THEN -position ELSE position END LIMIT (SELECT page_limit FROM request)),
 followed_threads(thread_id) AS (SELECT t.thread_id FROM workspace_threads t,request WHERE t.creator=actor OR EXISTS(SELECT 1 FROM workspace_thread_members m WHERE m.thread_id=t.thread_id AND m.actor_identity_id=actor AND m.left_at IS NULL AND m.notifications=1)),
 -- A change is unread past the later of the caller's inbox mark, its own thread's mark and
--- the page's `after`; a thread page reads that one followed thread only.
-inbox_changes AS (SELECT c.* FROM workspace_changes c,request WHERE op='inbox' AND c.thread_id IN (SELECT thread_id FROM followed_threads) AND (inbox_thread IS NULL OR c.thread_id=inbox_thread) AND c.position>MAX(COALESCE(inbox_after,0),COALESCE((SELECT through_position FROM workspace_read_marks WHERE actor_identity_id=request.actor AND scope='{"kind":"inbox"}'),0),COALESCE((SELECT through_position FROM workspace_read_marks WHERE actor_identity_id=request.actor AND scope=json_object('kind','thread','thread_id',c.thread_id)),0)) ORDER BY c.position LIMIT (SELECT page_limit FROM request)),
+-- the page's `after`; a thread page reads that one followed thread only. Each mark is read
+-- once per followed thread, and each thread's unread changes come from its
+-- (thread_id, position) index, so the page never scans the whole change log.
+inbox_threads(thread_id,read_after) AS (SELECT f.thread_id,MAX(COALESCE(inbox_after,0),COALESCE((SELECT through_position FROM workspace_read_marks WHERE actor_identity_id=request.actor AND scope='{"kind":"inbox"}'),0),COALESCE((SELECT through_position FROM workspace_read_marks WHERE actor_identity_id=request.actor AND scope=json_object('kind','thread','thread_id',f.thread_id)),0)) FROM followed_threads f,request WHERE op='inbox' AND (inbox_thread IS NULL OR f.thread_id=inbox_thread)),
+inbox_changes AS (SELECT c.* FROM inbox_threads t JOIN workspace_changes c ON c.thread_id=t.thread_id AND c.position>t.read_after ORDER BY c.position LIMIT (SELECT page_limit FROM request)),
 view_items(kind,id) AS (SELECT kind,id FROM selected_items UNION SELECT item_kind,item_id FROM inbox_changes),
 selected_threads(thread_id) AS (SELECT id FROM view_items WHERE kind='thread' UNION SELECT p.thread_id FROM workspace_posts p JOIN view_items v ON v.kind='post' AND v.id=p.post_id UNION SELECT thread_id FROM inbox_changes WHERE thread_id IS NOT NULL UNION SELECT m.thread_id FROM workspace_thread_members m JOIN view_items v ON v.kind='threadMember' AND v.id=m.thread_member_id)
 SELECT * FROM (
@@ -86,7 +89,7 @@ SELECT 'mark' AS row_kind,json_object('readMarkId',m.read_mark_id,'actorIdentity
 )
 UNION ALL
 SELECT * FROM (
-SELECT 'change' AS row_kind,json_object('changeId',c.change_id,'position',c.position,'item',json(json_object('kind',c.item_kind,'id',c.item_id)),'actor',c.actor,'changeKind',c.change_kind,'threadId',c.thread_id,'projectId',c.project_id,'subjectActor',c.subject_actor,'role',c.role) AS payload FROM workspace_changes c WHERE c.change_id IN (SELECT change_id FROM inbox_changes) OR EXISTS(SELECT 1 FROM view_items v WHERE v.kind=c.item_kind AND v.id=c.item_id AND c.change_kind IN ('created','posted'))
+SELECT 'change' AS row_kind,json_object('changeId',c.change_id,'position',c.position,'item',json(json_object('kind',c.item_kind,'id',c.item_id)),'actor',c.actor,'changeKind',c.change_kind,'threadId',c.thread_id,'projectId',c.project_id,'subjectActor',c.subject_actor,'role',c.role) AS payload FROM workspace_changes c WHERE c.change_id IN (SELECT change_id FROM inbox_changes UNION SELECT x.change_id FROM view_items v JOIN workspace_changes x ON x.item_kind=v.kind AND x.item_id=v.id WHERE x.change_kind IN ('created','posted'))
 UNION ALL
 SELECT 'listed' AS row_kind,json_object('item',json(json_object('kind',s.kind,'id',s.id)),'position',s.position) AS payload FROM selected_items s,request WHERE request.op='list'
 UNION ALL

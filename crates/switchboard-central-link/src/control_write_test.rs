@@ -388,6 +388,13 @@ async fn blocked_refusal_preserves_the_pending_command_deadline_and_discards_its
     assert!(drive.as_mut().now_or_never().is_none());
     expect_capabilities(&mut peer).await;
     assert!(lane.watch_registered().borrow().is_some());
+    // The command leaves at 10s, so its answer deadline falls after the first heartbeat.
+    let command_sent = elapsed_tick(10);
+    fixture
+        .clock
+        .advance(command_sent.saturating_duration_since(elapsed_tick(0)))
+        .unwrap();
+    assert!(drive.as_mut().now_or_never().is_none());
     let mut command = lane.request_status(RequestStatusCommand {
         session_proof: None,
         connection: attempt.clone(),
@@ -406,11 +413,17 @@ async fn blocked_refusal_preserves_the_pending_command_deadline_and_discards_its
         LinkFrame::Data(DataFrame::RequestStatus { .. })
     ));
 
-    let reply_due = link_frame_answer_deadline(elapsed_tick(0), elapsed_tick(0));
+    let reply_due = link_frame_answer_deadline(command_sent, command_sent);
+    // The refusal starts after the first heartbeat and two seconds before the command's
+    // answer deadline, so that deadline passes while the refusal is still blocked.
     let refusal_started = elapsed_tick(28);
+    assert_eq!(
+        reply_due.saturating_duration_since(refusal_started),
+        std::time::Duration::from_secs(2)
+    );
     fixture
         .clock
-        .advance(refusal_started.saturating_duration_since(elapsed_tick(0)))
+        .advance(refusal_started.saturating_duration_since(command_sent))
         .unwrap();
     assert!(drive.as_mut().now_or_never().is_none());
     assert_eq!(read_frame(&mut peer).await, LinkFrame::Ping);
