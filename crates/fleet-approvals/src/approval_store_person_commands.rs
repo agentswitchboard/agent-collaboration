@@ -6,12 +6,12 @@ use fleet_signin::{
     ApprovalPersonAdmission,
     approval_person_commands::{ApprovalListFilter, ApprovalListReply, ApprovalReadReply},
 };
-use workspace_ids::ApprovalRequestId;
+use workspace_ids::{ApprovalRequestId, CentralSessionId};
 
 use super::{ApprovalApplyFailure, ApprovalApplyingStore, ApprovalTransitionOutput};
 use crate::{
     ApprovalReplyAddress, ApprovalStoreTransaction, PendingApprovalReply,
-    approval_store_reads::read_approval_request_page_for_person,
+    approval_store_reads::{PersonApprovalPageQuery, read_approval_request_page_for_person},
     approval_workspace_scope::ApprovalWorkspaceScope,
 };
 
@@ -48,6 +48,7 @@ where
         admission: &ApprovalPersonAdmission,
         filter: ApprovalListFilter,
         cursor: Option<&ApprovalRequestId>,
+        session: Option<&CentralSessionId>,
     ) -> Result<PendingApprovalReply<ApprovalListReply>, ApprovalApplyFailure> {
         let address = reply_address(admission);
         if admission.organization() != self.transaction.organization_id() {
@@ -65,12 +66,15 @@ where
             ApprovalWorkspaceScope::for_person(self.transaction, admission.person()).await?;
         let mut records = read_approval_request_page_for_person(
             self.transaction,
-            admission.organization(),
-            &scope,
-            cursor,
-            filter,
-            at,
-            APPROVAL_PAGE_SIZE,
+            PersonApprovalPageQuery {
+                organization: admission.organization(),
+                scope: &scope,
+                cursor,
+                session,
+                filter,
+                at,
+                limit: APPROVAL_PAGE_SIZE,
+            },
         )
         .await?;
         let page_size = usize::from(APPROVAL_PAGE_SIZE);

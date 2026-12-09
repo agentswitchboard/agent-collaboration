@@ -23,7 +23,7 @@ use super::{
     welcome_before_registration,
 };
 
-fn correlation(number: u8) -> CorrelationId {
+pub(super) fn correlation(number: u8) -> CorrelationId {
     format!("01890f2e-7b4c-7cc0-98c4-{number:012x}")
         .parse()
         .unwrap()
@@ -59,7 +59,7 @@ fn unadmitted_attempt() -> ConnectionAttempt {
     attempt
 }
 
-async fn admit(
+pub(super) async fn admit(
     fixture: &mut Fixture,
     socket: &mut WebSocketStream<TcpStream>,
     lane: &LinkLaneHandle,
@@ -433,7 +433,7 @@ async fn immediate_request_answers_on_admission_and_reports_loss_after_write() {
     fixture.stop().await;
 }
 
-fn status_command(admitted: &AdmittedConnection, number: u8) -> RequestStatusCommand {
+pub(super) fn status_command(admitted: &AdmittedConnection, number: u8) -> RequestStatusCommand {
     let request = mail_write(number);
     RequestStatusCommand {
         session_proof: None,
@@ -549,56 +549,9 @@ async fn full_delivery_queue_backpressures_reads_without_losing_stamps_or_reconn
     fixture.stop().await;
 }
 
-#[tokio::test]
-async fn queued_batch_expires_untouched_and_immediate_request_reports_busy() {
-    let mut fixture = Fixture::new().await;
-    let lane = fixture.inbox_events.lane.clone();
-    let mut socket = fixture.accept().await;
-    let admitted = admit(&mut fixture, &mut socket, &lane).await;
-    let mut status = lane.request_status(status_command(&admitted, 12));
-    let _ = tokio::select! { wire = text(&mut socket) => wire, _ = &mut status => panic!("fixture expected status on the wire") };
-    let mut batch = lane.submit_write_batch(WriteBatchCommand {
-        connection: admitted.connection.clone(),
-        send_before: tick(3),
-        requests: LinkRequestBatch::new(vec![mail_write(13)]).unwrap(),
-    });
-    assert!(batch.as_mut().now_or_never().is_none());
-    assert_eq!(
-        lane.submit_immediate_request(ImmediateRequestCommand {
-            connection: admitted.connection,
-            send_before: tick(8),
-            request: Box::new(mail_write(14))
-        })
-        .now_or_never(),
-        Some(LinkLaneDisposition::NotReached {
-            cause: UntouchedCommand::WriterBusy
-        }),
-        "immediate work must never wait behind the status answer timer",
-    );
-
-    fixture.clock.advance(Duration::from_secs(3)).unwrap();
-    send_answer(
-        &mut socket,
-        DataFrame::RequestStatusReply {
-            correlation_id: correlation(12),
-            result: Box::new(RequestStatusAnswer::NotFound),
-        },
-    )
-    .await;
-    assert!(matches!(status.await, LinkLaneDisposition::Answered { .. }));
-    let expired =
-        tokio::select! { outcome = &mut batch => Some(outcome), _ = socket.next() => None };
-    assert_eq!(
-        expired,
-        Some(WriteBatchDisposition::NotReached {
-            cause: UntouchedCommand::SendWindowElapsed
-        }),
-        "queued batch must not leave at its exclusive boundary"
-    );
-    fixture.stop().await;
-}
-
-fn cadence_answer(cadence: workspace_model::central_mail::NoticeCadence) -> ReplyPayload {
+pub(super) fn cadence_answer(
+    cadence: workspace_model::central_mail::NoticeCadence,
+) -> ReplyPayload {
     use workspace_model::central_mail::{CentralMailAnswer, CentralMailResult};
     ReplyPayload::Mail(CentralMailResult::Done(
         CentralMailAnswer::NoticeCadenceSet { cadence },

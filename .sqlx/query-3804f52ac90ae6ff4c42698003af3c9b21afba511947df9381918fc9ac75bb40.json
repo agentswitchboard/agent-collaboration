@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT requests.approval_row_id, requests.organization_id, requests.machine_id, requests.enrollment_id,\n       requests.router_run_id, requests.request_id, requests.record_state, requests.ended_at\nFROM approval_lifecycle_requests AS requests\nLEFT JOIN approval_requests AS provenance ON provenance.approval_row_id = requests.approval_row_id\nWHERE requests.organization_id = ?1\n  AND (?2 = '' OR requests.request_id < ?2)\n  AND (?3 = 1 OR requests.record_state = 'waiting')\n  AND CASE WHEN ?5 = 1\n      THEN requests.record_state = 'ended' AND requests.ended_at IS NOT NULL\n           AND (?4 IS NULL OR requests.ended_at <= ?4)\n      ELSE requests.record_state <> 'ended' OR requests.ended_at IS NULL\n           OR (?4 IS NOT NULL AND requests.ended_at > ?4)\n  END\n  AND EXISTS (\n      SELECT 1 FROM approval_request_destinations AS destination\n      WHERE destination.approval_row_id = requests.approval_row_id\n        AND destination.organization_id = requests.organization_id\n        AND destination.destination_kind = 'people'\n  )\n  -- Only workspaces the person may approve in (D123), filtered before the page limit. A row\n  -- without provenance stays selected so its decode fails corrupt (D120).\n  AND (provenance.approval_row_id IS NULL\n       OR provenance.workspace_id IN (SELECT value FROM json_each(?7)))\nORDER BY CASE WHEN ?5 = 1 THEN requests.ended_at END DESC, requests.request_id DESC\nLIMIT ?6\n",
+  "query": "SELECT requests.approval_row_id, requests.organization_id, requests.machine_id, requests.enrollment_id,\n       requests.router_run_id, requests.request_id, requests.record_state, requests.ended_at\nFROM approval_lifecycle_requests AS requests\nLEFT JOIN approval_requests AS provenance ON provenance.approval_row_id = requests.approval_row_id\nWHERE requests.organization_id = ?1\n  AND (?2 = '' OR requests.request_id < ?2)\n  AND (?3 = 1 OR requests.record_state = 'waiting')\n  AND CASE WHEN ?5 = 1\n      THEN requests.record_state = 'ended' AND requests.ended_at IS NOT NULL\n           AND (?4 IS NULL OR requests.ended_at <= ?4)\n      ELSE requests.record_state <> 'ended' OR requests.ended_at IS NULL\n           OR (?4 IS NOT NULL AND requests.ended_at > ?4)\n  END\n  AND EXISTS (\n      SELECT 1 FROM approval_request_destinations AS destination\n      WHERE destination.approval_row_id = requests.approval_row_id\n        AND destination.organization_id = requests.organization_id\n        AND destination.destination_kind = 'people'\n  )\n  -- Only workspaces the person may approve in (D123), filtered before the page limit. A row\n  -- without provenance stays selected so its decode fails corrupt (D120).\n  AND (provenance.approval_row_id IS NULL\n       OR provenance.workspace_id IN (SELECT value FROM json_each(?7)))\n  -- One requesting session when asked, also before the page limit.\n  AND (?8 IS NULL OR requests.holder_session_id = ?8)\nORDER BY CASE WHEN ?5 = 1 THEN requests.ended_at END DESC, requests.request_id DESC\nLIMIT ?6\n",
   "describe": {
     "columns": [
       {
@@ -93,7 +93,7 @@
       }
     ],
     "parameters": {
-      "Right": 7
+      "Right": 8
     },
     "nullable": [
       false,
@@ -106,5 +106,5 @@
       true
     ]
   },
-  "hash": "586c252e1f19480286684e00b7fbf631db6762db71dc85d63ccce20e22d1879c"
+  "hash": "3804f52ac90ae6ff4c42698003af3c9b21afba511947df9381918fc9ac75bb40"
 }

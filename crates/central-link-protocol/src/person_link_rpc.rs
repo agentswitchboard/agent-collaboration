@@ -6,6 +6,9 @@ mod closed_wire_test_support;
 mod machine_management;
 mod machine_revocation;
 mod org_workspace_settings;
+#[cfg(all(test, feature = "wire-export", not(target_arch = "wasm32")))]
+#[path = "person_link_rpc/person_approvals_typescript_test.rs"]
+mod person_approvals_typescript_tests;
 mod person_session_list;
 pub(crate) mod person_wire_codec;
 mod session_approvals;
@@ -75,7 +78,7 @@ use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::{IndependentReplyRpc, Rpc};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
-use workspace_ids::{RequestId, WorkspaceId};
+use workspace_ids::{CentralSessionId, RequestId, WorkspaceId};
 use workspace_model::Description;
 /// The approval states, resolutions and notes the session approval and join
 /// request records carry, so a reader of those records needs only this crate.
@@ -358,10 +361,17 @@ impl Rpc for ListPersonApprovalsRpc {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct ListPersonApprovals {
     pub filter: approval_request_protocol::ApprovalListFilter,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<ApprovalRequestId>,
+    /// Lists only requests raised by this provider session; absent lists every session's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<CentralSessionId>,
 }
 
 pub struct ReadPersonApprovalRpc;
@@ -438,9 +448,18 @@ impl<'de> Deserialize<'de> for ListPersonApprovals {
         struct Fields {
             filter: approval_request_protocol::ApprovalListFilter,
             cursor: Option<ApprovalRequestId>,
+            session_id: Option<CentralSessionId>,
         }
-        let Fields { filter, cursor } = approval_request_protocol::decode_named_map(input)?;
-        Ok(Self { filter, cursor })
+        let Fields {
+            filter,
+            cursor,
+            session_id,
+        } = approval_request_protocol::decode_named_map(input)?;
+        Ok(Self {
+            filter,
+            cursor,
+            session_id,
+        })
     }
 }
 

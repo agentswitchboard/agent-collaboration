@@ -72,6 +72,7 @@ async fn list_with_fault(
         organization: holder.organization_id.clone(),
         filter: ApprovalListFilter::All,
         cursor: None,
+        session_id: None,
     });
     fixture
         .apply_on_loan_with_read_fault(fault, async |loan, commit, ids| {
@@ -146,6 +147,7 @@ async fn a_waiting_people_page_selects_only_waiting_requests() {
         organization: holder.organization_id.clone(),
         filter: ApprovalListFilter::Waiting,
         cursor: None,
+        session_id: None,
     });
 
     // Act

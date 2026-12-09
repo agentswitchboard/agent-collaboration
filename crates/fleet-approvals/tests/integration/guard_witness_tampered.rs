@@ -137,6 +137,7 @@ async fn a_people_list_on_another_organizations_transaction_is_empty() {
         organization: holder.organization_id.clone(),
         filter: ApprovalListFilter::All,
         cursor: None,
+        session_id: None,
     });
 
     // Act

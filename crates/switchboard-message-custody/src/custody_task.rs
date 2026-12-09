@@ -435,13 +435,14 @@ async fn handle_tool(
                     let lane = custody.lane.clone();
                     let mut stop = stop.clone();
                     pending_requests.spawn(async move {
-                        if reply.is_closed() {
-                            return;
-                        }
+                        let mut reply = reply;
                         let request = command.request.clone();
+                        // A caller that stops waiting, even before this task runs, drops
+                        // its lane request, so a command still queued never leaves.
                         let disposition = tokio::select! {
                             biased;
                             () = wait_for_stop(&mut stop) => return,
+                            () = reply.closed() => return,
                             disposition = async { lane.submit_immediate_request(command).await } => disposition,
                         };
                         let _ = reply.send(settle_immediate_request(&request, disposition));
@@ -469,13 +470,12 @@ async fn handle_tool(
                     let lane = custody.lane.clone();
                     let mut stop = stop.clone();
                     pending_requests.spawn(async move {
-                        if reply.is_closed() {
-                            return;
-                        }
+                        let mut reply = reply;
                         let correlation = command.correlation_id.clone();
                         let disposition = tokio::select! {
                             biased;
                             () = wait_for_stop(&mut stop) => return,
+                            () = reply.closed() => return,
                             disposition = async { lane.request_status(command).await } => disposition,
                         };
                         let _ = reply.send(remote_status(&correlation, disposition));

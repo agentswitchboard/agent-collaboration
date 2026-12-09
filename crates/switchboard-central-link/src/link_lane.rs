@@ -101,60 +101,35 @@ pub fn link_lane_channel_with_handled_calls(
     )
 }
 
+/// The connection fence for command intake: a command enters the bounded queue
+/// only while its connection is the one the socket owner has opened. Every
+/// command kind waits its turn in that queue; only a full queue reports
+/// `WriterBusy`.
 #[derive(Default)]
-pub(super) struct CommandIntake(Mutex<Option<OpenIntake>>);
-
-struct OpenIntake {
-    connection: ConnectionAttempt,
-    accepted: usize,
-}
+pub(super) struct CommandIntake(Mutex<Option<ConnectionAttempt>>);
 
 impl CommandIntake {
     pub(super) fn open(&self, connection: ConnectionAttempt) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(OpenIntake {
-            connection,
-            accepted: 0,
-        });
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(connection);
     }
 
     pub(super) fn close(&self) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
-    pub(super) fn settle(&self, connection: &ConnectionAttempt) {
-        if let Some(open) = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-            && &open.connection == connection
-        {
-            open.accepted = open.accepted.saturating_sub(1);
-        }
-    }
-
     fn enqueue(
         &self,
         sender: &mpsc::Sender<LaneRequest>,
         request: LaneRequest,
-        immediate: bool,
     ) -> Result<(), UntouchedCommand> {
-        let mut intake = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(open) = intake
-            .as_mut()
-            .filter(|open| open.connection == request.connection)
-        else {
+        let intake = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if intake.as_ref() != Some(&request.connection) {
             return Err(UntouchedCommand::ConnectionUnavailable);
-        };
-        if immediate && open.accepted != 0 {
-            return Err(UntouchedCommand::WriterBusy);
         }
         sender.try_send(request).map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => UntouchedCommand::WriterBusy,
             mpsc::error::TrySendError::Closed(_) => UntouchedCommand::ConnectionUnavailable,
-        })?;
-        open.accepted += 1;
-        Ok(())
+        })
     }
 }
 
@@ -256,7 +231,6 @@ impl LinkLaneHandle {
         send_before: ClockInstant,
         frame: DataFrame,
         expected: ExpectedReply,
-        immediate: bool,
     ) -> LaneResult {
         if !self.is_admitted(&connection) {
             return LaneResult::Untouched(UntouchedCommand::ConnectionUnavailable);
@@ -281,7 +255,7 @@ impl LinkLaneHandle {
             expected,
             settled,
         };
-        if let Err(cause) = self.intake.enqueue(&self.commands, request, immediate) {
+        if let Err(cause) = self.intake.enqueue(&self.commands, request) {
             return LaneResult::Untouched(cause);
         }
         result.await.unwrap_or(LaneResult::SingleLost)
@@ -344,7 +318,6 @@ impl ReadyLinkLane for LinkLaneHandle {
                         requests: command.requests,
                     },
                     expected,
-                    false,
                 )
                 .await;
             match result {
@@ -371,14 +344,8 @@ impl ReadyLinkLane for LinkLaneHandle {
                 receipts: command.receipts,
             };
             single_disposition(
-                self.handoff(
-                    command.connection,
-                    command.send_before,
-                    frame,
-                    expected,
-                    false,
-                )
-                .await,
+                self.handoff(command.connection, command.send_before, frame, expected)
+                    .await,
                 |answer| {
                     if let LaneAnswer::ReceiptResults(reply) = answer {
                         Some(reply)
@@ -403,14 +370,8 @@ impl ReadyLinkLane for LinkLaneHandle {
                 session_proof: command.session_proof,
             };
             single_disposition(
-                self.handoff(
-                    command.connection,
-                    command.send_before,
-                    frame,
-                    expected,
-                    false,
-                )
-                .await,
+                self.handoff(command.connection, command.send_before, frame, expected)
+                    .await,
                 |answer| {
                     if let LaneAnswer::RequestStatus(reply) = answer {
                         Some(reply)
@@ -432,14 +393,8 @@ impl ReadyLinkLane for LinkLaneHandle {
                 request: command.request,
             };
             single_disposition(
-                self.handoff(
-                    command.connection,
-                    command.send_before,
-                    frame,
-                    expected,
-                    true,
-                )
-                .await,
+                self.handoff(command.connection, command.send_before, frame, expected)
+                    .await,
                 |answer| {
                     if let LaneAnswer::ImmediateRequest(reply) = answer {
                         Some(reply)

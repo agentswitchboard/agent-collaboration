@@ -8,18 +8,20 @@ use crate::{
 };
 
 macro_rules! reply_union {
-    ($name:ident as $remote:literal {
+    ($(#[$lint_note:meta])* $name:ident as $remote:literal {
          $($(#[$variant_note:meta])* $variant:ident { $($(#[$field_annotation:meta])* $field:ident: $ty:ty $(=> $reader:literal)?),* $(,)? }),+ $(,)?
     }) => {
         #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
         #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
         #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+        $(#[$lint_note])*
         pub enum $name { $($(#[$variant_note])* $variant { $($(#[$field_annotation])* $field: $ty),* }),+ }
 
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<Input: Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
                 #[derive(Deserialize)]
                 #[serde(remote = $remote, tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+                $(#[$lint_note])*
                 enum Arms { $($variant { $($(#[serde(deserialize_with = $reader)])? $field: $ty),* }),+ }
 
                 Arms::deserialize(NamedReplyMap(input))
@@ -77,6 +79,13 @@ reply_union! {
 }
 
 reply_union! {
+    #[cfg_attr(
+        target_pointer_width = "64",
+        expect(
+            clippy::large_enum_variant,
+            reason = "the request view is the reply's payload; boxing it would change every caller"
+        )
+    )]
     ApprovalReadReply as "ApprovalReadReply" {
         /// Window and ending timestamps are RFC 3339 CentralTime strings.
         Request { view: RequestView },

@@ -19,7 +19,10 @@ use crate::{ConnectionAttempt, ReplyExpectation};
 pub const LINK_LANE_FRAME_BYTES: usize = central_link_protocol::LINK_MAX_EGRESS_TEXT_BYTES;
 
 const FRAME_WRITE_LIMIT: Duration = Duration::from_secs(5);
-const FRAME_ANSWER_LIMIT: Duration = Duration::from_secs(30);
+/// Write plus answer stays under the 30-second call timeout of the
+/// collaboration client, so a caller gets the lane's typed settlement before its
+/// own call gives up.
+const FRAME_ANSWER_LIMIT: Duration = Duration::from_secs(20);
 
 /// The maximum elapsed time from a command frame's first accepted transport byte
 /// to its lane disposition, including the remaining flush and wait for an answer.
@@ -39,6 +42,20 @@ pub fn link_frame_answer_deadline(
     flushed_at
         .after(FRAME_ANSWER_LIMIT)
         .min(write_began_at.after(LINK_LANE_SETTLEMENT_LIMIT))
+}
+
+/// RegisterRun answers no tool caller, so it keeps its own longer answer window; the
+/// registration and renewal schedule is built around it.
+const REGISTRATION_ANSWER_LIMIT: Duration = Duration::from_secs(30);
+
+/// Calculate the driver's RegisterRun answer deadline after a completed transport flush.
+pub fn link_registration_answer_deadline(
+    write_began_at: ClockInstant,
+    flushed_at: ClockInstant,
+) -> ClockInstant {
+    flushed_at
+        .after(REGISTRATION_ANSWER_LIMIT)
+        .min(write_began_at.after(FRAME_WRITE_LIMIT.saturating_add(REGISTRATION_ANSWER_LIMIT)))
 }
 
 /// The write-batch envelope cost in addition to encoded members and their commas.

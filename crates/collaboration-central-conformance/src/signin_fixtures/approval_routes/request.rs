@@ -33,9 +33,23 @@ impl ApprovalCall {
 }
 
 pub(super) fn list(filter: &str, cursor: Option<&str>) -> ApprovalCall {
+    list_for_session(filter, cursor, None)
+}
+
+/// A list call that names the requesting session when `session` is given.
+pub(super) fn list_for_session(
+    filter: &str,
+    cursor: Option<&str>,
+    session: Option<&str>,
+) -> ApprovalCall {
     let mut body = json!({"filter":filter});
-    if let (Some(cursor), Some(fields)) = (cursor, body.as_object_mut()) {
-        fields.insert("cursor".to_owned(), json!(cursor));
+    if let Some(fields) = body.as_object_mut() {
+        if let Some(cursor) = cursor {
+            fields.insert("cursor".to_owned(), json!(cursor));
+        }
+        if let Some(session) = session {
+            fields.insert("sessionId".to_owned(), json!(session));
+        }
     }
     ApprovalCall { method: LIST, body }
 }

@@ -9,7 +9,7 @@ use fleet_engine::{checked_engine_statement, checked_subject_projection};
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_signin::approval_person_commands::ApprovalListFilter;
-use workspace_ids::ApprovalRequestId;
+use workspace_ids::{ApprovalRequestId, CentralSessionId};
 
 use crate::{
     ApprovalSession, ApprovalState, MAX_OUTSTANDING_PER_RUN,
@@ -415,41 +415,53 @@ pub(crate) async fn read_person_approval_page(
     .await
 }
 
-/// One page of people-destination requests inside `scope`'s workspaces. The scope filters
-/// before the `limit + 1` lookahead, so hidden rows never shorten a page or move its cursor.
+/// What one People request page reads: the person's workspaces, an optional requesting
+/// session, the cursor, the waiting-or-all filter, the applying time and the page size.
+pub(crate) struct PersonApprovalPageQuery<'query> {
+    pub(crate) organization: &'query OrganizationId,
+    pub(crate) scope: &'query ApprovalWorkspaceScope,
+    pub(crate) cursor: Option<&'query ApprovalRequestId>,
+    pub(crate) session: Option<&'query CentralSessionId>,
+    pub(crate) filter: ApprovalListFilter,
+    pub(crate) at: EngineTime,
+    pub(crate) limit: u16,
+}
+
+/// One page of people-destination requests inside `scope`'s workspaces, optionally raised by
+/// one session. Both filter before the `limit + 1` lookahead, so hidden rows never shorten a
+/// page or move its cursor.
 pub(crate) async fn read_approval_request_page_for_person(
     transaction: &mut impl ApprovalStoreTransaction,
-    organization: &OrganizationId,
-    scope: &ApprovalWorkspaceScope,
-    cursor: Option<&ApprovalRequestId>,
-    filter: ApprovalListFilter,
-    at: EngineTime,
-    limit: u16,
+    query: PersonApprovalPageQuery<'_>,
 ) -> Result<Vec<ApprovalReadRecord>, StoreFailure> {
-    let scan_limit = usize::from(limit) + 1;
-    let approval_workspaces = scope.bound()?;
+    let scan_limit = usize::from(query.limit) + 1;
+    let approval_workspaces = query.scope.bound()?;
     let statement = |expired: i64, count: i64| -> Result<Statement, StoreFailure> {
         Ok(checked_engine_statement!(
             query_file,
             [],
             "src/queries/read_person_approval_request_page.sql",
-            organization_id = organization.as_str().to_owned(),
-            cursor = cursor.map_or("", ApprovalRequestId::as_str).to_owned(),
+            organization_id = query.organization.as_str().to_owned(),
+            cursor = query
+                .cursor
+                .map_or("", ApprovalRequestId::as_str)
+                .to_owned(),
             include_ended = portable_integer(
-                i64::from(matches!(filter, ApprovalListFilter::All)),
+                i64::from(matches!(query.filter, ApprovalListFilter::All)),
                 "approval_requests.include_ended"
             )?,
-            ending_bound = expired_ending_bound(at)?,
+            ending_bound = expired_ending_bound(query.at)?,
             expired = portable_integer(expired, "approval_requests.page_mode")?,
             limit = portable_integer(count, "approval_requests.page_limit")?,
             approval_workspaces = approval_workspaces.clone(),
+            holder_session = query.session.map(|session| session.as_str().to_owned()),
         ))
     };
     read_visible_page(
         transaction,
         statement(1, 1)?,
-        statement(0, i64::from(limit) + 1)?,
-        at,
+        statement(0, i64::from(query.limit) + 1)?,
+        query.at,
         scan_limit,
     )
     .await

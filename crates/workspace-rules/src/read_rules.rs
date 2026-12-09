@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
 use crate::statement_plans::{RulePlan, WriteContext, exact, text};
 use central_storage::{AlarmUpdate, SafeInteger, SqlValue, StatementBatch};
 use workspace_model::{
@@ -185,16 +187,41 @@ pub fn inbox_page(
     after: ChangePosition,
     limit: u32,
 ) -> Vec<InboxEntry> {
-    let followed = |thread_id: &workspace_model::ThreadId| {
-        reads
-            .threads
-            .iter()
-            .any(|row| row.thread_id == *thread_id && row.creator == context.actor)
-            || reads.memberships.iter().any(|row| {
-                row.thread_id == *thread_id
-                    && row.actor_identity_id == context.actor
-                    && row.state == MembershipState::Joined
-                    && row.notifications == NotificationSetting::On
+    // Each lookup is built once, so the page costs one pass over each read
+    // rather than a scan of threads, memberships and marks per change.
+    let followed: HashSet<&workspace_model::ThreadId> = reads
+        .threads
+        .iter()
+        .filter(|row| row.creator == context.actor)
+        .map(|row| &row.thread_id)
+        .chain(
+            reads
+                .memberships
+                .iter()
+                .filter(|row| {
+                    row.actor_identity_id == context.actor
+                        && row.state == MembershipState::Joined
+                        && row.notifications == NotificationSetting::On
+                })
+                .map(|row| &row.thread_id),
+        )
+        .collect();
+    let workspace_mark = mark_for(reads.marks, &context.actor, &ReadScope::Inbox);
+    let mut thread_marks: HashMap<&workspace_model::ThreadId, ChangePosition> = HashMap::new();
+    for mark in reads.marks {
+        if mark.actor_identity_id == context.actor
+            && let ReadScope::Thread { thread_id } = &mark.scope
+        {
+            thread_marks
+                .entry(thread_id)
+                .or_insert(mark.through_position);
+        }
+    }
+    let read_through = |thread_id: &workspace_model::ThreadId| {
+        thread_marks
+            .get(thread_id)
+            .map_or(workspace_mark, |thread_mark| {
+                workspace_mark.max(*thread_mark)
             })
     };
     let mut changes: Vec<_> = reads
@@ -206,31 +233,28 @@ pub fn inbox_page(
                 InboxScope::Thread(thread_id) => row.thread_id == *thread_id,
             };
             in_scope
-                && followed(&row.thread_id)
-                && row.change.position
-                    > after.max(inbox_read_through(
-                        reads.marks,
-                        &context.actor,
-                        InboxScope::Thread(&row.thread_id),
-                    ))
+                && followed.contains(&row.thread_id)
+                && row.change.position > after.max(read_through(&row.thread_id))
         })
         .collect();
     changes.sort_by_key(|row| row.change.position);
+    changes.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    let mut current_items: BTreeMap<ItemRef, &ItemView> = BTreeMap::new();
+    for item in reads.current_items {
+        current_items.entry(item.item_ref()).or_insert(item);
+    }
     changes
         .into_iter()
         .map(|row| InboxEntry {
             position: row.change.position,
             change: row.change.clone(),
-            item: reads
-                .current_items
-                .iter()
-                .find(|item| item.item_ref() == row.change.item)
-                .cloned()
-                .unwrap_or_else(|| ItemView::Removed {
+            item: current_items.get(&row.change.item).map_or_else(
+                || ItemView::Removed {
                     item: row.change.item.clone(),
-                }),
+                },
+                |item| (*item).clone(),
+            ),
         })
-        .take(usize::try_from(limit).unwrap_or(usize::MAX))
         .collect()
 }
 

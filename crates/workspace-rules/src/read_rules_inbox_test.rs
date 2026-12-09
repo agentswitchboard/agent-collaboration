@@ -4,8 +4,8 @@
 use super::{InboxReads, InboxScope, ThreadChange, inbox_page, inbox_read_through};
 use crate::fixtures::{context, id, member, thread};
 use workspace_model::{
-    Change, ChangeEvent, ChangePosition, ItemRef, MemberRole, ReadMark, ReadScope, Thread,
-    ThreadMember,
+    Change, ChangeEvent, ChangePosition, ItemRef, ItemView, MemberRole, ReadMark, ReadScope,
+    Thread, ThreadMember,
 };
 
 const READER: u32 = 99;
@@ -136,6 +136,87 @@ fn a_thread_page_reads_one_followed_thread_after_the_later_mark_and_after() {
         not_followed,
         Vec::<u64>::new(),
         "an unfollowed thread pages nothing"
+    );
+}
+
+#[test]
+fn a_long_change_log_pages_exactly_the_unread_followed_changes_with_their_current_items() {
+    // Arrange: 1,200 changes cycling over threads 8, 18 (followed) and 28 (not followed); the
+    // inbox is read through 300 and thread 8 through 900; only thread 8 still exists.
+    let (threads, memberships, _) = board();
+    let thread_of = |at: u64| [8, 18, 28][usize::try_from(at % 3).unwrap()];
+    let changes: Vec<ThreadChange> = (1..=1200)
+        .map(|at| ThreadChange {
+            thread_id: id(thread_of(at)),
+            change: Change {
+                change_id: id(10_000 + u32::try_from(at).unwrap()),
+                position: position(at),
+                item: ItemRef::Thread(id(thread_of(at))),
+                actor: id(2),
+                event: ChangeEvent::Updated,
+            },
+        })
+        .collect();
+    let current_items = [ItemView::Thread {
+        thread: thread(),
+        me: None,
+        observed_through: position(1200),
+    }];
+    let marks = [
+        mark(ReadScope::Inbox, 300),
+        mark(ReadScope::Thread { thread_id: id(8) }, 900),
+    ];
+    let mut reader = context();
+    reader.actor = id(READER);
+    let read = |after: u64, limit: u32| {
+        inbox_page(
+            &reader,
+            InboxReads {
+                threads: &threads,
+                memberships: &memberships,
+                changes: &changes,
+                current_items: &current_items,
+                marks: &marks,
+            },
+            InboxScope::Workspace,
+            position(after),
+            limit,
+        )
+    };
+    let unread = |at: &u64| match thread_of(*at) {
+        8 => *at > 900,
+        18 => *at > 300,
+        _ => false,
+    };
+
+    // Act
+    let whole = read(0, u32::MAX);
+    let page = read(600, 5);
+
+    // Assert
+    let expected: Vec<u64> = (1..=1200).filter(unread).collect();
+    assert_eq!(
+        whole
+            .iter()
+            .map(|entry| entry.position.get())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    for entry in &whole {
+        let still_exists = entry.change.item == ItemRef::Thread(id(8));
+        assert_eq!(
+            matches!(entry.item, ItemView::Thread { .. }),
+            still_exists,
+            "position {} resolves its current item, or Removed when it is gone",
+            entry.position.get()
+        );
+    }
+    assert_eq!(
+        page.iter()
+            .map(|entry| entry.position.get())
+            .collect::<Vec<_>>(),
+        (601..=1200).filter(unread).take(5).collect::<Vec<_>>(),
+        "a page after 600 starts at the first unread change past it"
     );
 }
 

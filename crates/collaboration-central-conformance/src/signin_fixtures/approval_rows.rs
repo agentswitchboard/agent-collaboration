@@ -49,7 +49,8 @@ impl FixtureWorkspace {
         }
     }
 
-    const fn holder(self) -> &'static str {
+    /// The provider session that raises every request seeded in this workspace.
+    pub(super) const fn holder(self) -> &'static str {
         match self {
             Self::Approver => HOLDER,
             Self::Unjoined => UNJOINED_HOLDER,
