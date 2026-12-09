@@ -91,7 +91,7 @@ fn the_queue_admits_exactly_its_capacity_and_refuses_the_next_as_writer_busy() {
             handle.intake.enqueue(&handle.commands, request)
         })
         .collect();
-    let (overflow, _) = prepared(admitted.connection.clone());
+    let (overflow, _) = prepared(admitted.connection);
     let refused = handle.intake.enqueue(&handle.commands, overflow);
 
     // Assert
