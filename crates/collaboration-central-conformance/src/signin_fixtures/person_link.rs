@@ -64,7 +64,8 @@ pub use route_gate::check_link_request_gate;
 mod ticket_authority;
 #[cfg(feature = "ticket-authority-test-support")]
 pub use ticket_authority::{
-    TicketAuthorityHost, check_workspace_capability_ticket_fences_and_reconnect_sync,
+    RouterTicketScene, TicketAuthorityHost,
+    check_workspace_capability_ticket_fences_and_reconnect_sync, open_router_ticket_scene,
 };
 
 const REVISIONS: &str = "/internal/organization-authorization-revisions";

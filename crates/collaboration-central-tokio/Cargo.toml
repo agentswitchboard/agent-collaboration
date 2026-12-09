@@ -72,6 +72,18 @@ serde.workspace = true
 serde_json.workspace = true
 tracing-subscriber.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+# The Router's real machine link client, ticket authority receiver and session read service,
+# joined against this Central (sessions/DEL-23).
+switchboard-central-link = { workspace = true, features = ["test-support"] }
+switchboard-session-calls.workspace = true
+switchboard-session-events.workspace = true
+switchboard-session-log.workspace = true
+switchboard-session-payloads.workspace = true
+switchboard-session-ports.workspace = true
+switchboard-session-read-service = { workspace = true, features = ["test-support"] }
+switchboard-ticket-authority.workspace = true
+tempfile = "3.27.0"
+tokio-util.workspace = true
 
 [[test]]
 name = "integration"

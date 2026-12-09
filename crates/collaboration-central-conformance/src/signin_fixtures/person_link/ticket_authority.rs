@@ -12,6 +12,9 @@
 
 mod feed_expectations;
 mod feed_socket;
+mod router_scene;
+
+pub use router_scene::{RouterTicketScene, open_router_ticket_scene};
 
 use super::super::{MEMBER, MEMBER_SUBJECT, NOW_SECONDS, Person, fresh_request_id, machine_token};
 use super::create_workspace::{create, expect_created};

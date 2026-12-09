@@ -13,6 +13,7 @@ mod post_turn;
 mod provisioning;
 mod replay_repair;
 mod rollback;
+mod router_ticket_reads;
 mod setup;
 mod stamp_trace;
 mod support;

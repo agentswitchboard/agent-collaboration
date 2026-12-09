@@ -113,6 +113,13 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   person routes answer the five organization calls and the three approval calls
   (approvals/D1, D5) through the client-type policy.
 
+- `organization_signin::router_ticket_reads` joins the Router's real clients to this
+  Central (`sessions/DEL-23`, F1): `switchboard-central-link`'s link driver with
+  `switchboard-ticket-authority`'s receiver, and `switchboard-session-read-service` over
+  a real session log. The feed becomes ready and a Central-issued ticket reads; losing the
+  link cuts a held page and an idle follow at once; a fresh link resyncs and only a ticket
+  admitted in the new session reads; removing the Member cuts both again through the push.
+
 - `organization_signin::ticket_authority_edges` runs the shared workspace-capability
   ticket scenario (`sessions/DEL-23`) over the real person and machine links: a person
   is issued a ticket; two Routers and two daemons sync the authority feed and admit it
