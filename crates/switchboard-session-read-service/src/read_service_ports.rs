@@ -17,6 +17,25 @@ pub struct SessionDirectoryEntry {
     pub running: bool,
 }
 
+impl SessionDirectoryEntry {
+    /// The entry for a hub session: its log is keyed by the endpoint that holds it and the
+    /// agent's session id, in the session log's one key form.
+    #[must_use]
+    pub fn for_hub_session(
+        service_id: &str,
+        endpoint_id: &str,
+        session_id: &str,
+        attachment_generation: AttachmentGeneration,
+        running: bool,
+    ) -> Self {
+        Self {
+            log_key: SessionLogKey::for_hub_session(service_id, endpoint_id, session_id),
+            attachment_generation,
+            running,
+        }
+    }
+}
+
 /// A directory lookup: it reads the Router's durable stores, never a copy kept on the side.
 pub type DirectoryLookup<'call, Found> =
     Pin<Box<dyn Future<Output = Option<Found>> + Send + 'call>>;

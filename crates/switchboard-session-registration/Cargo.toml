@@ -20,6 +20,7 @@ serde.workspace = true
 switchboard-approval-custody.workspace = true
 switchboard-credentials-store.workspace = true
 switchboard-message-system.workspace = true
+switchboard-session-read-service.workspace = true
 switchboard-session-store.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
@@ -29,6 +30,9 @@ workspace-ids.workspace = true
 
 [dev-dependencies]
 central-engine-test-support.workspace = true
+# The session read directory over real stores (mac-cutover/DEL-15).
+serde_json.workspace = true
+tempfile = "3.27.0"
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 
 [lints]
