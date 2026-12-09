@@ -28,6 +28,8 @@ router-clock.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 state-machine-core.workspace = true
+# The ticket authority feed sink a daemon subscription hands its frames to (sessions/DEL-23).
+switchboard-central-link.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }

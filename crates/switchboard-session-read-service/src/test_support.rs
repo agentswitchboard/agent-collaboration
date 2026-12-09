@@ -1,0 +1,322 @@
+//! One session's reads over a real session log, for other crates' joined tests that drive the
+//! release barrier from a real ticket authority feed (`sessions/DEL-23`). Enabled only by the
+//! `test-support` feature, which appears only in dev-dependencies.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use router_clock::RuntimeClock;
+use switchboard_session_calls::{
+    FollowEnd, FollowFrame, FollowRequest, FollowStart, PageRequest, PageResponse, PageSelector,
+    ReadContractVersion, SessionCallResponse, SessionReadEnding,
+};
+use switchboard_session_events::{RecordingBudget, SessionLogWriter};
+use switchboard_session_log::{SessionLogEventPayload, SessionLogKey, SessionLogSessionInput};
+use switchboard_session_payloads::{
+    AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder,
+};
+use switchboard_session_ports::{FollowFrames, SessionReadPort, VerifiedReadPrincipal};
+use tokio_util::sync::CancellationToken;
+use workspace_ids::{
+    ApprovalRequestId, AttachmentGeneration, CentralSessionId, MachineId, RouterRunId, SessionId,
+    SessionReadAddress, WorkspaceId,
+};
+
+use crate::{
+    ApprovalWaitDisclosure, ReadConnection, ReadFollow, ReadLimits, ReadServiceParts,
+    ReadSessionDirectory, RevocationGate, SessionDirectoryEntry, SessionReadService,
+};
+
+/// A setup step or an expectation that failed.
+pub type ReaderError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Scheduler turns a cut follow may take to end; it never needs a new event.
+pub const PROMPT_TURNS: usize = 2_000;
+
+const RUN: &str = "019f0000-0000-7000-8000-00000000f9a1";
+const SESSION: &str = "in-workspace";
+
+struct OneSession {
+    session_id: SessionId,
+    entry: SessionDirectoryEntry,
+}
+
+impl ReadSessionDirectory for OneSession {
+    fn locate(&self, session_id: &SessionId) -> Option<SessionDirectoryEntry> {
+        (*session_id == self.session_id).then(|| self.entry.clone())
+    }
+
+    fn address_of(&self, log_key: &SessionLogKey) -> Option<(SessionId, AttachmentGeneration)> {
+        (*log_key == self.entry.log_key)
+            .then(|| (self.session_id.clone(), self.entry.attachment_generation))
+    }
+}
+
+struct NoApprovals;
+
+impl ApprovalWaitDisclosure for NoApprovals {
+    fn destination_request(
+        &self,
+        _principal: &VerifiedReadPrincipal,
+        _private_ref: &str,
+    ) -> Option<ApprovalRequestId> {
+        None
+    }
+}
+
+fn saved_reply(text: &str) -> Result<Item, ReaderError> {
+    Ok(Item {
+        id: "i1".parse()?,
+        turn: Some("turn-1".parse()?),
+        order: ItemOrder::from(1),
+        first_seen_at_ms: FirstSeenAtMs::try_from(1_000)?,
+        body: ItemBody::Assistant {
+            group: GroupPlace {
+                id: "group-1".parse()?,
+                order: ItemOrder::from(1),
+            },
+            body: AssistantBody::Message {
+                text: BoundedText::whole(text),
+            },
+        },
+    })
+}
+
+/// One running session bound to a workspace, with one saved reply, and the read service over
+/// its log, released through `gate`.
+pub struct OneSessionReader {
+    service: SessionReadService,
+    gate: Arc<RevocationGate>,
+    address: SessionReadAddress,
+    stop: CancellationToken,
+}
+
+impl OneSessionReader {
+    /// Opens the log under `folder` and the read service over it.
+    ///
+    /// # Errors
+    ///
+    /// The log could not be opened or written.
+    pub async fn open(
+        folder: &Path,
+        machine_id: MachineId,
+        workspace: &WorkspaceId,
+        gate: Arc<RevocationGate>,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Result<Self, ReaderError> {
+        let (writer, task) = SessionLogWriter::open(
+            &folder.join("session-log.sqlite"),
+            Arc::clone(&clock),
+            RecordingBudget::default(),
+        )
+        .await?;
+        writer.run_startup_recovery().await?;
+        let stop = CancellationToken::new();
+        tokio::spawn(task.run(stop.clone()));
+        let key = SessionLogKey::new(format!("service/endpoint/{SESSION}"));
+        writer
+            .ensure_session(&SessionLogSessionInput {
+                session_key: key.clone(),
+                agent_kind: None,
+                agent_session_id: None,
+            })
+            .await?;
+        let central: CentralSessionId = writer.mint_event_id().as_str().parse()?;
+        writer
+            .bind_registration(&key, &central, Some(workspace))
+            .await?;
+        writer
+            .commit_events(
+                key.clone(),
+                None,
+                vec![writer.new_event(SessionLogEventPayload::ItemFinished {
+                    item: saved_reply("dunlin")?,
+                })],
+            )
+            .await?;
+        let session_id: SessionId = SESSION.parse()?;
+        let router_run_id: RouterRunId = RUN.parse()?;
+        let service = SessionReadService::new(ReadServiceParts {
+            writer,
+            directory: Arc::new(OneSession {
+                session_id: session_id.clone(),
+                entry: SessionDirectoryEntry {
+                    log_key: key,
+                    attachment_generation: AttachmentGeneration::INITIAL,
+                    running: true,
+                },
+            }),
+            disclosure: Arc::new(NoApprovals),
+            gate: Arc::clone(&gate),
+            clock,
+            machine_id: machine_id.clone(),
+            router_run_id,
+            limits: ReadLimits::default(),
+        });
+        Ok(Self {
+            service,
+            gate,
+            address: SessionReadAddress {
+                machine_id,
+                session_id,
+                attachment_generation: AttachmentGeneration::INITIAL,
+            },
+            stop,
+        })
+    }
+
+    fn page_request(&self) -> Result<PageRequest, ReaderError> {
+        Ok(PageRequest {
+            address: self.address.clone(),
+            selector: PageSelector::Newest,
+            limit: 5.try_into()?,
+            max_bytes: (1_u32 << 20).try_into()?,
+            read_version: ReadContractVersion::FIRST,
+        })
+    }
+
+    /// Whether `principal`'s newest page is answered now.
+    ///
+    /// # Errors
+    ///
+    /// Never in practice: the request is well formed.
+    pub async fn reads(&self, principal: &VerifiedReadPrincipal) -> Result<bool, ReaderError> {
+        let page = self
+            .service
+            .connect()
+            .page(principal, self.page_request()?)
+            .await;
+        Ok(matches!(page, SessionCallResponse::Ok { .. }))
+    }
+
+    /// A follow joined after the newest page, shown to have nothing to send.
+    async fn idle_follow(
+        &self,
+        connection: &ReadConnection,
+        principal: &VerifiedReadPrincipal,
+    ) -> Result<ReadFollow, ReaderError> {
+        let SessionCallResponse::Ok { body, .. } =
+            connection.page(principal, self.page_request()?).await
+        else {
+            return Err("the follow's opening page was refused".into());
+        };
+        let mut follow = connection
+            .follow(
+                principal,
+                FollowRequest {
+                    address: self.address.clone(),
+                    start: FollowStart::AfterPage {
+                        history_id: body.history_id,
+                        as_of: body.as_of,
+                    },
+                    max_bytes: (1_u32 << 22).try_into()?,
+                    read_version: ReadContractVersion::FIRST,
+                },
+            )
+            .await;
+        if let Some(frame) = next_within_turns(&mut follow).await {
+            return Err(format!("the follow was not idle: {frame:?}").into());
+        }
+        Ok(follow)
+    }
+
+    /// Opens an idle follow and holds one page at the release barrier for `principal`, runs
+    /// `cut`, then releases the page. Both must be refused: the page at its hand-over and the
+    /// follow at once, with no new event.
+    ///
+    /// # Errors
+    ///
+    /// `cut` failed, the page was released, or the follow did not end at once.
+    pub async fn expect_cut(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        cut: impl AsyncFnOnce() -> Result<(), ReaderError>,
+        what: &str,
+    ) -> Result<(), ReaderError> {
+        let connection = Arc::new(self.service.connect());
+        let mut idle = self.idle_follow(&connection, principal).await?;
+        let held = self.gate.release_hold().hold().await;
+        let page = {
+            let (connection, principal, request) = (
+                Arc::clone(&connection),
+                principal.clone(),
+                self.page_request()?,
+            );
+            tokio::spawn(async move { connection.page(&principal, request).await })
+        };
+        self.gate.release_hold().until_waiting(1).await;
+        cut().await?;
+        drop(held);
+        let page = page.await?;
+        if !refused(&page) {
+            return Err(format!("{what}: the held page was released: {page:?}").into());
+        }
+        let end = next_within_turns(&mut idle).await;
+        if !matches!(
+            end,
+            Some(FollowFrame::End {
+                end: FollowEnd::Refused,
+                ..
+            })
+        ) {
+            return Err(format!("{what}: the idle follow did not end at once: {end:?}").into());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OneSessionReader {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+/// Waits up to `rounds` rounds of [`PROMPT_TURNS`] scheduler turns until `gate` no longer
+/// releases a read admitted under `principal`: a change a live feed delivers on its own.
+///
+/// # Errors
+///
+/// The gate still released it after every round.
+pub async fn until_cut(
+    gate: &RevocationGate,
+    principal: &VerifiedReadPrincipal,
+    rounds: usize,
+) -> Result<(), ReaderError> {
+    let admitted = principal.revocation_fence();
+    let fence = crate::ReleaseFence {
+        person_id: admitted.person_id,
+        ticket: admitted.ticket,
+        workspaces: admitted.workspaces,
+    };
+    for _ in 0..rounds {
+        if !gate.holds(&fence) {
+            return Ok(());
+        }
+        for _ in 0..PROMPT_TURNS {
+            tokio::task::yield_now().await;
+        }
+    }
+    Err("the change never reached the release barrier".into())
+}
+
+/// The next frame if it arrives within [`PROMPT_TURNS`] scheduler turns.
+pub async fn next_within_turns(follow: &mut ReadFollow) -> Option<FollowFrame> {
+    let mut next = std::pin::pin!(follow.next_frame());
+    for _ in 0..PROMPT_TURNS {
+        tokio::select! {
+            biased;
+            frame = &mut next => return frame,
+            () = tokio::task::yield_now() => {}
+        }
+    }
+    None
+}
+
+fn refused(page: &PageResponse) -> bool {
+    matches!(
+        page,
+        SessionCallResponse::Ending {
+            ending: SessionReadEnding::Refused
+        }
+    )
+}

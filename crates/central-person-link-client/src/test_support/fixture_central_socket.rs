@@ -111,8 +111,15 @@ async fn relay(
         tokio::select! {
             incoming = downstream.recv() => {
                 let Some(Ok(Message::Text(text))) = incoming else { return };
-                let Ok(LinkFrame::Data(DataFrame::CallCentral { correlation_id, request })) =
-                    decode_text(&text, FrameDirection::ToCentral)
+                let decoded = decode_text(&text, FrameDirection::ToCentral);
+                // A daemon's ticket authority subscription passes the edge unchanged
+                // (sessions/DEL-23).
+                if let Ok(LinkFrame::Data(DataFrame::SubscribeTicketAuthority(subscribe))) = &decoded {
+                    signin.evidence.lock().unwrap().ticket_subscriptions.push(subscribe.sync_id.clone());
+                    if central.send(CentralMessage::Text(text.to_string())).await.is_err() { return }
+                    continue;
+                }
+                let Ok(LinkFrame::Data(DataFrame::CallCentral { correlation_id, request })) = decoded
                 else { return };
                 if let CentralCall::ListOrganizationWorkspaces(request) = *request {
                     assert_eq!(request.target.as_str(), signin.person.organization);

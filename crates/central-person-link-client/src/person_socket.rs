@@ -1,3 +1,6 @@
+use central_link_protocol::ticket_authority_feed::{
+    SubscribeTicketAuthority, TicketAuthorityFeedFrame,
+};
 use central_link_protocol::{
     DataFrame, FrameDirection, LINK_MAX_TEXT_BYTES, LinkFrame, PersonLinkCloseCode, decode_text,
     encode_text,
@@ -136,6 +139,60 @@ async fn receive_live_event(socket: &mut WebSocket) -> Result<ConnectionEvent, P
                 }
                 return Err(PersonLinkError::Closed(code));
             }
+            Message::Ping(_) => socket.flush().await.map_err(|_| PersonLinkError::Socket)?,
+            Message::Pong(_) => {}
+            Message::Binary(_) => return Err(PersonLinkError::Protocol),
+        }
+    }
+}
+
+/// Sends a ticket authority subscription for `target_machine_id` on this person's link.
+pub(crate) async fn send_ticket_authority_subscription(
+    socket: &mut PersonSocket,
+    subscribe: SubscribeTicketAuthority,
+) -> Result<(), PersonLinkError> {
+    let text = encode_text(
+        &LinkFrame::Data(DataFrame::SubscribeTicketAuthority(subscribe)),
+        FrameDirection::ToCentral,
+    )
+    .map_err(|_| PersonLinkError::CallEncoding)?;
+    send_call(socket, text).await
+}
+
+/// The next ticket authority feed frame on a subscription's link. Any other data frame is
+/// not this link's business and is skipped; a close, an undecodable frame or a socket error
+/// ends the subscription.
+pub(crate) async fn receive_ticket_authority_frame(
+    socket: &mut PersonSocket,
+) -> Result<TicketAuthorityFeedFrame, PersonLinkError> {
+    match socket {
+        PersonSocket::Live(socket) => receive_live_ticket_authority_frame(socket).await,
+        #[cfg(test)]
+        PersonSocket::FailedWrite { .. } => Err(PersonLinkError::Socket),
+    }
+}
+
+async fn receive_live_ticket_authority_frame(
+    socket: &mut WebSocket,
+) -> Result<TicketAuthorityFeedFrame, PersonLinkError> {
+    loop {
+        let message = socket
+            .next()
+            .await
+            .ok_or(PersonLinkError::Socket)?
+            .map_err(|_| PersonLinkError::Socket)?;
+        match message {
+            Message::Text(text) => {
+                let LinkFrame::Data(frame) = decode_text(&text, FrameDirection::ToRouter)
+                    .map_err(|_| PersonLinkError::Protocol)?
+                else {
+                    continue;
+                };
+                if let Ok(frame) = frame.into_ticket_authority_frame() {
+                    return Ok(frame);
+                }
+            }
+            Message::Close { code, .. } => return Err(PersonLinkError::Closed(u16::from(code))),
             Message::Ping(_) => socket.flush().await.map_err(|_| PersonLinkError::Socket)?,
             Message::Pong(_) => {}
             Message::Binary(_) => return Err(PersonLinkError::Protocol),

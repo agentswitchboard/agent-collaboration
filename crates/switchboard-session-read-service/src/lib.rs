@@ -23,6 +23,8 @@ mod read_service_ports;
 mod release_hold;
 mod revocation_gate;
 mod search_reader;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 mod text_bounds;
 
 pub use attempt_client::{AttemptTicket, FollowAttemptOutcome, FollowReader, ReadAttempts};

@@ -148,6 +148,8 @@ pub struct SignInEvidence {
     pub workspace_creates: Vec<ObservedWorkspaceCreate>,
     pub approval_calls: Vec<ObservedApprovalCall>,
     pub allowance_calls: Vec<ObservedAllowanceCall>,
+    /// Each ticket authority sync session a daemon subscription opened through the edge.
+    pub ticket_subscriptions: Vec<workspace_ids::TicketAuthoritySyncId>,
     pub dropped_decisions: usize,
     refresh_expected: String,
     access_issued: Option<String>,
@@ -314,6 +316,7 @@ impl TestSignIn {
                 workspace_creates: Vec::new(),
                 approval_calls: Vec::new(),
                 allowance_calls: Vec::new(),
+                ticket_subscriptions: Vec::new(),
                 dropped_decisions: 0,
                 refresh_expected,
                 access_issued: None,

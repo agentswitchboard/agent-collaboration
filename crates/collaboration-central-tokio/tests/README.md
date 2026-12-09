@@ -119,6 +119,12 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   a real session log. The feed becomes ready and a Central-issued ticket reads; losing the
   link cuts a held page and an idle follow at once; a fresh link resyncs and only a ticket
   admitted in the new session reads; removing the Member cuts both again through the push.
+- `organization_signin::daemon_ticket_reads` is the same journey for the daemon (F1):
+  `central-person-link-client`'s `PersonTicketAuthoritySubscription`, signed in as the
+  Member through the real sign-in relay, opens its own person link for the target machine
+  and drives the same receiver and read service; dropping the subscription is the link loss,
+  and a new subscription is the fresh authenticated resync. Both journeys share the
+  read service's `test_support::OneSessionReader`.
 
 - `organization_signin::ticket_authority_edges` runs the shared workspace-capability
   ticket scenario (`sessions/DEL-23`) over the real person and machine links: a person
