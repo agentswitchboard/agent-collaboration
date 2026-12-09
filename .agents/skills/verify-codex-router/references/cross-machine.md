@@ -11,7 +11,7 @@ The two-Mac verification harness is unavailable until deliverable C. Ordinary `n
 The sections below preserve the governing obligations and earlier qualification limits. Descriptions of retired wrappers and their inputs are historical; they are not current command contracts. Use the retained source above to determine actual coverage, and report any obligation without a current route as unavailable. This documentation change supplies no new runtime proof or operating authority.
 
 
-At Central `ad34f727f`, this lasting journey drives the seven cases actually
+This lasting journey drives the seven cases actually
 registered in `verification/case-registry.ts` through two declared debug
 Hosts. It is a **partial driver**. Recipient
 routes need authenticated exact-model sessions. The driver uses an existing
@@ -52,11 +52,11 @@ remain blocked in that run; selecting fewer cases cannot establish full coverage
 | Session | Matrix requires both already-enrolled endpoints, peer, receiver, relay and machine/access credential environment **names**, never values |
 | Central owner HTTP | Matrix requires `central_target.endpoint` and `authentication`: HTTPS `ownerAccess` with `token_environment`, or isolated loopback `localFixture` with a private synthetic assertion file. No implicit login or enrollment |
 
-Build `scripts/verification/cross_machine_native/Cargo.toml` only in the granted
-shared window and normal workspace target. Sign, strict-verify, hash and copy the
-shared artifacts before returning the window. Keep helper source/lock hashes in
-that receipt. Launcher changes require a new receipt; old copies cannot qualify
-new authentication wiring. The driver builds nothing.
+The former native launcher helper has been removed from this tree. Native
+artifacts are built only in the granted shared window and normal workspace
+target; sign, strict-verify, hash and copy them before returning the window.
+Launcher changes require a new receipt; old copies cannot qualify new
+authentication wiring. The driver builds nothing.
 
 ## Modes and isolation
 
@@ -86,7 +86,7 @@ canonical owner-private root with no live service publication. Different existin
 artifact bytes are refused: choose a new hash-named path inside the same root.
 The remote agent uses only the standard library. No normal account state is copied.
 
-Sunclaw runtime budget (decision 1112): at least 20 GiB free before transfer,
+Remote machine runtime budget (decision 1112): at least 20 GiB free before transfer,
 at most 5 GiB total task footprint, and stop/reap below 15 GiB during a run.
 Record space before and after. The agent monitors the running owned Host; these
 lightweight limits do not change this Mac's build-heavy storage policy.
@@ -139,8 +139,8 @@ handoff for unrelated earlier requests uses `resumeDispatchAndHoldNext` with
 `{key,next:key}`. Select that exact key from `dispatches[]`, decode its recorded
 request bytes and require the intended cause Piece before counting the hold.
 Fleet sessions/admission and Fleet outbox Push/receipt/Report/status work remain
-live while the selected Copy invocation is held. `verification/clients/copy-hold.ts`
-implements this control shape; no separate session object is addressed.
+live while the selected Copy invocation is held. The former TypeScript client for
+this control has been removed; no separate session object is addressed.
 This is not a post-commit acknowledgement-only barrier. Use only the conformance
 Worker for this case; qualify its exact bundle/workerd receipt separately.
 

@@ -1,3 +1,8 @@
+// Launches the isolated debug Router and its owning Host A/B lifecycle from a
+// RuntimePlan JSON (runtime-plan.ts), checking source, strict signature/hash, root
+// ownership, free port and read-only Codex home guards before any requester.
+// Usage: node verification/observations/runtime/owned-runtime.ts PLAN.json [--check]
+// --check is the independent read-only readiness check of the running pair. See --help.
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { homedir } from "node:os";

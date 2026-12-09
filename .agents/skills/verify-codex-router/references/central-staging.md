@@ -39,17 +39,11 @@ When the recipient driver is armed, it emits the path to `sender-intent.json`. R
 
 The sections below preserve the governing obligations and earlier qualification limits. Descriptions of retired wrappers and their inputs are historical; they are not current command contracts. Use the retained source above to determine actual coverage, and report any obligation without a current route as unavailable. This documentation change supplies no new runtime proof or operating authority.
 
+The former OB7 staging wrapper (decision 1098) has been removed from this tree; its four groups were qualified only on local workerd with two real Routers, and deployed staging remains unobserved. Adopted sources are board Verification Design OB7 and §5c–§5d, and one-core Program Design §13. Preparation and local workerd do not close deployed staging obligations.
 
-The replacement entry is `scripts.verification.central_staging`, commissioned
-by decision 1098. Its four groups are qualified on local workerd with two real Routers;
-deployed staging remains unobserved. Adopted sources are board
-Verification Design OB7 and §5c–§5d, and one-core Program Design §13. Preparation
-and local workerd do not close deployed staging obligations.
+## Declaration and execution (retired wrapper)
 
-## Declaration and execution
-
-Use an owner-private JSON declaration outside the checkout. Checked inputs are
-in `scripts/verification/central_staging_models` (retired wrapper). Pin a full source SHA,
+The retired wrapper used an owner-private JSON declaration outside the checkout. It pinned a full source SHA,
 actual Router binaries, native reqwest probe and Worker bundle hashes. Private
 evidence and runtime directories must be fresh and isolated. Credential fields
 carry environment **names**, never values.
@@ -110,12 +104,9 @@ component fixture; it never proves the deployed edge's behavior.
 
 ## Qualification and limits
 
-The retained local qualification at product source `600aadd3` covers all four
-groups, clean shutdown, a real process-restart negative control, and a separate
-production-bundle smoke. G47’s same-call Health sample correction is in
-`600aadd3`, with 20 full parallel `copy_owner_health` runs and a default-feature
-compiler control. The Lead retains acceptance authority; see the G4 handback for
-exact apparatus source, counts, evidence and artifact hashes.
+The local qualification covered all four groups, clean shutdown, a real
+process-restart negative control and a separate production-bundle smoke; it is
+not a current result. The Lead retains acceptance authority.
 
 Run the current TypeScript package checks, retained private namespace guard tests,
 and every selected mapped group on the real Worker and both Router binaries. Keep failing
