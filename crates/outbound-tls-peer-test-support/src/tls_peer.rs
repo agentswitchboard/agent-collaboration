@@ -204,6 +204,28 @@ impl ConnectionObservation {
         expect_share(transcript, 1, group)?;
         expect_server_selected(transcript, 1, group)
     }
+
+    /// What a dialer using the production provider, with fresh TLS state, must
+    /// show on its connection to a peer of `mode`:
+    /// - hybrid-only and hybrid-or-X25519: `X25519MLKEM768` on the first flight;
+    /// - X25519-only: `X25519`;
+    /// - secp256r1-only: one HelloRetryRequest to `secp256r1` on the same connection.
+    ///
+    /// # Errors
+    ///
+    /// Names the first way the handshake differs.
+    pub fn expect_production_handshake(
+        &self,
+        mode: PeerKeyExchange,
+    ) -> Result<(), HandshakeExpectationError> {
+        match mode {
+            PeerKeyExchange::HybridOnly | PeerKeyExchange::HybridOrX25519 => {
+                self.expect_selected_without_retry(NamedGroup::X25519MLKEM768)
+            }
+            PeerKeyExchange::X25519Only => self.expect_negotiated(NamedGroup::X25519),
+            PeerKeyExchange::Secp256r1Only => self.expect_hello_retry_to(NamedGroup::secp256r1),
+        }
+    }
 }
 
 fn expect_count(

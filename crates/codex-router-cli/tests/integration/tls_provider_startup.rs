@@ -16,12 +16,12 @@ fn version_args() -> Vec<OsString> {
 /// An aws-lc-rs provider that even offers the hybrid group, installed by
 /// something other than the CLI's owner.
 fn install_foreign_provider() {
-    CryptoProvider {
+    let installed = CryptoProvider {
         cipher_suites: vec![aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256],
         ..aws_lc_rs::default_provider()
     }
-    .install_default()
-    .expect("the foreign provider installs first");
+    .install_default();
+    assert!(installed.is_ok(), "the foreign provider installs first");
 }
 
 #[test]

@@ -194,7 +194,9 @@ async fn websocket_tunnel_upstream_exchanges_frames_with_every_matrix_peer() {
         Err(error) => panic!("matrix peers should start: {error}"),
     };
     let proven = match matrix
-        .prove_each(|_mode, endpoint| Box::pin(tunnel_two_frames_through_upstream(&matrix, endpoint)))
+        .prove_each(|_mode, endpoint| {
+            Box::pin(tunnel_two_frames_through_upstream(&matrix, endpoint))
+        })
         .await
     {
         Ok(proven) => proven,

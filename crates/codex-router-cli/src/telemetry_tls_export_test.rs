@@ -142,7 +142,8 @@ fn production_otlp_exporters_reach_every_matrix_peer_through_platform_roots() {
             "{mode:?}: each signal's own client opens its own connection"
         );
         for observation in &observations {
-            mode.expect_production_handshake(observation)
+            observation
+                .expect_production_handshake(mode)
                 .unwrap_or_else(|error| panic!("{mode:?}: {error}"));
         }
         let mut paths = std::collections::BTreeSet::new();

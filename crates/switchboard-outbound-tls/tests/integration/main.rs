@@ -1,5 +1,9 @@
 //! The provider owner's process-global behavior. nextest runs every test in its
 //! own process, so each one starts with no rustls provider installed.
+#![expect(
+    clippy::expect_used,
+    reason = "peer setup and the exchange must fail at the test that needs them"
+)]
 
 mod foreign_provider_preinstalled;
 mod key_exchange_preference;

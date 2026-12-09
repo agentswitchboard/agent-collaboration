@@ -3,8 +3,6 @@
 use std::future::Future;
 use std::net::SocketAddr;
 
-use rustls::NamedGroup;
-
 use crate::peer_application::{PeerApplication, PeerRequest};
 use crate::peer_identity::PeerIdentity;
 use crate::peer_key_exchange::PeerKeyExchange;
@@ -19,30 +17,6 @@ pub const MATRIX_MODES: [PeerKeyExchange; 4] = [
     PeerKeyExchange::X25519Only,
     PeerKeyExchange::Secp256r1Only,
 ];
-
-impl PeerKeyExchange {
-    /// What a dialer using the production provider, with fresh TLS state, must
-    /// show on its connection to a peer of this mode:
-    /// - hybrid-only and hybrid-or-X25519: `X25519MLKEM768` on the first flight;
-    /// - X25519-only: `X25519`;
-    /// - secp256r1-only: one HelloRetryRequest to `secp256r1` on the same connection.
-    ///
-    /// # Errors
-    ///
-    /// Names the first way the handshake differs.
-    pub fn expect_production_handshake(
-        self,
-        observation: &ConnectionObservation,
-    ) -> Result<(), HandshakeExpectationError> {
-        match self {
-            Self::HybridOnly | Self::HybridOrX25519 => {
-                observation.expect_selected_without_retry(NamedGroup::X25519MLKEM768)
-            }
-            Self::X25519Only => observation.expect_negotiated(NamedGroup::X25519),
-            Self::Secp256r1Only => observation.expect_hello_retry_to(NamedGroup::secp256r1),
-        }
-    }
-}
 
 /// One running peer per [`MATRIX_MODES`] entry, sharing one identity.
 pub struct KeyExchangeMatrix {
@@ -97,7 +71,7 @@ impl KeyExchangeMatrix {
     ///
     /// A mode is proven when `dial` succeeded, the peer accepted at least one
     /// connection, every accepted connection passes
-    /// [`PeerKeyExchange::expect_production_handshake`], and the peer answered
+    /// [`ConnectionObservation::expect_production_handshake`], and the peer answered
     /// at least one request.
     ///
     /// # Errors
@@ -128,7 +102,8 @@ impl KeyExchangeMatrix {
                 return Err(MatrixCaseError::NoConnection { mode });
             }
             for (index, observation) in observations.iter().enumerate() {
-                mode.expect_production_handshake(observation)
+                observation
+                    .expect_production_handshake(mode)
                     .map_err(|source| MatrixCaseError::Handshake {
                         mode,
                         index,
