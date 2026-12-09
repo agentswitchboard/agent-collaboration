@@ -38,6 +38,9 @@ pub mod revocation_log;
 pub mod stamp_store;
 pub mod ticket_authority;
 
+/// The read principals a verified local owner proof grants (`mac-cutover/DEL-15`).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod local_owner_principal;
 /// The Mac's local owner proof (`pq-cryptography/R10`). Native only: Central's Worker build of
 /// this crate never issues or verifies one.
 #[cfg(not(target_arch = "wasm32"))]

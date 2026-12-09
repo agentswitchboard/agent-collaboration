@@ -57,6 +57,7 @@ trybuild.workspace = true
 
 [dev-dependencies]
 central-engine-model.workspace = true
+switchboard-session-ports = { workspace = true, features = ["test-support"] }
 ring = "0.17.14"
 
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
