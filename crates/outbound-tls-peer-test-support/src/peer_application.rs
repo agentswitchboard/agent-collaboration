@@ -53,6 +53,16 @@ impl PeerReply {
         }
     }
 
+    /// An empty `200 OK` carrying `content-type`.
+    #[must_use]
+    pub fn empty_ok(content_type: &str) -> Self {
+        Self::Http {
+            status: StatusCode::OK,
+            headers: vec![("content-type", content_type.to_owned())],
+            body: Bytes::new(),
+        }
+    }
+
     /// A `200 OK` with `content-type: text/event-stream`.
     #[must_use]
     pub fn server_sent_events(body: impl Into<Bytes>) -> Self {

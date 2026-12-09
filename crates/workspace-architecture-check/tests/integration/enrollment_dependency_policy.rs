@@ -75,10 +75,7 @@ fn feature_contract(kind: DependencyKind, name: &str) -> (bool, &'static [&'stat
         (Dev, "tracing-subscriber") => (true, &["env-filter", "fmt", "json"]),
         (Normal, "futures-util") => (false, &["sink", "std"]),
         (Normal, "reqwest") => (false, &["blocking", "rustls-tls-webpki-roots-no-provider"]),
-        (Normal, "rustls") => (
-            false,
-            &["aws_lc_rs", "prefer-post-quantum", "std", "tls12"],
-        ),
+        (Normal, "rustls") => (false, &["aws_lc_rs", "prefer-post-quantum", "std", "tls12"]),
         (Normal, "serde") => (true, &["derive"]),
         (Normal, "tokio") => (
             true,

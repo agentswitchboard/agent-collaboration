@@ -349,6 +349,33 @@ impl LocalTlsPeer {
     pub async fn next_request(&self) -> Option<PeerRequest> {
         self.requests.lock().await.recv().await
     }
+
+    /// Every handshake observation queued so far, without waiting. Use once the
+    /// client has received every answer: each observation is queued before its
+    /// connection serves a request.
+    #[must_use]
+    pub fn drain_observations(&self) -> Vec<ConnectionObservation> {
+        let mut drained = Vec::new();
+        if let Ok(mut observations) = self.observations.try_lock() {
+            while let Ok(observation) = observations.try_recv() {
+                drained.push(observation);
+            }
+        }
+        drained
+    }
+
+    /// Every request queued so far, without waiting. Use once the client has
+    /// received every answer: each request is queued before it is answered.
+    #[must_use]
+    pub fn drain_requests(&self) -> Vec<PeerRequest> {
+        let mut drained = Vec::new();
+        if let Ok(mut requests) = self.requests.try_lock() {
+            while let Ok(request) = requests.try_recv() {
+                drained.push(request);
+            }
+        }
+        drained
+    }
 }
 
 impl Drop for LocalTlsPeer {

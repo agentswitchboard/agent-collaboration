@@ -9,6 +9,7 @@
 //! Test-only: this crate appears only in `[dev-dependencies]`.
 
 mod handshake_records;
+mod key_exchange_matrix;
 mod peer_application;
 mod peer_identity;
 mod peer_key_exchange;
@@ -18,6 +19,7 @@ mod tls_peer;
 pub use handshake_records::{
     ClientHelloSummary, HELLO_RETRY_REQUEST_RANDOM, HandshakeTranscript, ServerHelloSummary,
 };
+pub use key_exchange_matrix::{KeyExchangeMatrix, MATRIX_MODES};
 pub use peer_application::{PeerApplication, PeerReply, PeerRequest};
 pub use peer_identity::PeerIdentity;
 pub use peer_key_exchange::PeerKeyExchange;
