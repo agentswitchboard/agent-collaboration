@@ -246,6 +246,7 @@ impl codex_router_quota_service::credential_resolution::AsyncProviderCredentialR
 
 #[test]
 fn quota_refresh_http_provider_fetches_usage_and_persists_sqlite_state() {
+    crate::install_tls_provider_for_test();
     let test_root = TestRoot::new("quota-refresh-http-provider");
     must_ok(fs::create_dir(test_root.path()));
     let router_root = test_root.path().join("router");
@@ -679,6 +680,7 @@ fn quota_refresh_http_provider_fetches_usage_and_persists_sqlite_state() {
 
 #[test]
 fn claude_usage_http_response_is_persisted_as_started_window_observations() {
+    crate::install_tls_provider_for_test();
     use codex_router_core::provider::Provider;
     use codex_router_core::route_profile::WindowKind;
     use codex_router_state::sqlite::AsyncSqliteStateStore;
@@ -793,6 +795,7 @@ fn claude_usage_http_response_is_persisted_as_started_window_observations() {
 
 #[test]
 fn loopback_quota_401_retries_with_a_concurrently_committed_generation() {
+    crate::install_tls_provider_for_test();
     let test_root = TestRoot::new("quota-http-401-generation-race");
     must_ok(fs::create_dir(test_root.path()));
     let state_path = codex_router_state::provider_proxy_database_path(test_root.path());
@@ -960,6 +963,7 @@ fn loopback_quota_401_retries_with_a_concurrently_committed_generation() {
 
 #[test]
 fn quota_refresh_http_provider_times_out_hanging_usage_endpoint() {
+    crate::install_tls_provider_for_test();
     let listener = must_ok(TcpListener::bind("127.0.0.1:0"));
     let address = must_ok(listener.local_addr());
     let server_thread = thread::spawn(move || {

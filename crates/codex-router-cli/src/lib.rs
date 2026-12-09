@@ -113,8 +113,29 @@ const DEFAULT_MAX_SNAPSHOT_AGE_SECONDS: u64 = 300;
 const DEFAULT_SESSION_PIN_IDLE_TTL_SECONDS: u64 = DEFAULT_SESSION_PIN_IDLE_TTL.as_secs();
 const LOCAL_TOKEN_ENV_VAR: &str = "CODEX_ROUTER_TOKEN";
 
+/// Installs this process's post-quantum TLS provider before anything else runs.
+///
+/// Every entry below calls this first, before telemetry, threads or clients. On
+/// refusal it reports the conflict and returns the startup failure exit code.
+fn install_tls_provider_or_refuse_start() -> Result<(), i32> {
+    switchboard_outbound_tls::install_post_quantum_tls_provider().map_err(|conflict| {
+        let _ = writeln!(std::io::stderr(), "{}", CliError::from(conflict));
+        2
+    })
+}
+
+/// Installs the TLS provider for a unit test that reaches a client without
+/// passing through one of the entries above, as those entries would first.
+#[cfg(test)]
+pub(crate) fn install_tls_provider_for_test() {
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
+}
+
 /// Runs the process CLI.
 pub fn run() -> i32 {
+    if let Err(exit_code) = install_tls_provider_or_refuse_start() {
+        return exit_code;
+    }
     let _telemetry_guard = telemetry::init_from_env(telemetry::TelemetryMode::EnvironmentOnly);
     let run_span = telemetry::run_span();
     let _run_span_guard = run_span.enter();
@@ -131,6 +152,9 @@ pub fn run() -> i32 {
 
 /// Runs the process CLI with native async command support.
 pub async fn run_async() -> i32 {
+    if let Err(exit_code) = install_tls_provider_or_refuse_start() {
+        return exit_code;
+    }
     let args = std::env::args_os().collect::<Vec<_>>();
     let context = CliContext::from_process();
     let parsed_command = CliCommand::parse(args.clone());
@@ -202,6 +226,9 @@ pub async fn run_async() -> i32 {
 #[cfg(feature = "quota-reset-test-harness")]
 #[doc(hidden)]
 pub async fn run_quota_reset_test_harness() -> i32 {
+    if let Err(exit_code) = install_tls_provider_or_refuse_start() {
+        return exit_code;
+    }
     let args = std::env::args_os();
     let context = CliContext::new(Vec::new());
     let mut stdout = std::io::stdout();
@@ -241,6 +268,7 @@ where
     W: std::io::Write + Send,
     E: std::io::Write,
 {
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
     Box::pin(run_with_io_async_with_telemetry(
         args, context, stdout, stderr, None,
     ))
@@ -469,6 +497,7 @@ where
     W: std::io::Write,
     E: std::io::Write,
 {
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
     let command = CliCommand::parse(args)?;
     match command {
         CliCommand::Serve(command) => {

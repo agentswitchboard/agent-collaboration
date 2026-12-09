@@ -37,8 +37,15 @@ pub(crate) const TEST_SERVICE_ID: &str = "00000000-0000-4000-8000-000000000001";
 pub(crate) const TEST_SERVICE_EPOCH: &str = "00000000-0000-4000-8000-000000000002";
 pub(crate) const TEST_PROTOCOL_VERSION: &str = "2025-11-25";
 
+/// Installs the process TLS provider, as the Host's entry does before any client:
+/// the served API and its test clients build reqwest clients, which need it.
+pub(crate) fn install_tls_provider() {
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
+}
+
 /// A Router identity with no stores; tests add the stores their operations need.
 pub(crate) fn test_identity() -> ApplicationFixture {
+    install_tls_provider();
     ApplicationFixture::new(TEST_SERVICE_ID, TEST_SERVICE_EPOCH).expect("test service identity")
 }
 
@@ -47,6 +54,7 @@ pub(crate) fn api_config(
     application: CollaborationApplication,
     service_directory: &Path,
 ) -> CollaborationApiConfig {
+    install_tls_provider();
     CollaborationApiConfig {
         application,
         service_directory: service_directory.to_owned(),

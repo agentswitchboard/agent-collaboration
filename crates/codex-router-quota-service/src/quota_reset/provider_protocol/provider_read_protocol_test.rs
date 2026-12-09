@@ -88,8 +88,16 @@ fn utc_rfc3339_parser_orders_expirations_without_external_dependencies() {
     assert!(parse_utc_rfc3339_unix_seconds("2026-07-14T00:00:00-04:00").is_err());
 }
 
+/// Installs the TLS provider every process entry installs before any client;
+/// the provider's reqwest client cannot be built without it.
+fn install_tls_provider() {
+    switchboard_outbound_tls::install_post_quantum_tls_provider()
+        .unwrap_or_else(|error| panic!("TLS provider: {error}"));
+}
+
 #[tokio::test]
 async fn async_provider_uses_exact_get_paths_and_headers() {
+    install_tls_provider();
     let listener = TcpListener::bind("127.0.0.1:0")
         .unwrap_or_else(|error| panic!("loopback listener should bind: {error}"));
     let address = listener
@@ -131,6 +139,7 @@ async fn async_provider_uses_exact_get_paths_and_headers() {
 
 #[test]
 fn production_provider_has_only_the_fixed_chatgpt_origin() {
+    install_tls_provider();
     let provider = HttpLiveQuotaResetProvider::new()
         .unwrap_or_else(|error| panic!("fixed provider should build: {error}"));
 
@@ -165,6 +174,7 @@ fn loopback_test_constructor_rejects_non_loopback_and_zero_port_addresses() {
 
 #[tokio::test]
 async fn consume_preparation_sends_nothing_and_invocation_sends_once() {
+    install_tls_provider();
     let listener = TcpListener::bind("127.0.0.1:0")
         .unwrap_or_else(|error| panic!("loopback listener should bind: {error}"));
     let address = listener.local_addr().expect("loopback address");
@@ -212,6 +222,7 @@ async fn consume_preparation_sends_nothing_and_invocation_sends_once() {
 
 #[tokio::test]
 async fn async_provider_refuses_redirects_without_replaying_account_requests() {
+    install_tls_provider();
     let redirect_target = TcpListener::bind("127.0.0.1:0")
         .unwrap_or_else(|error| panic!("redirect target should bind: {error}"));
     let redirect_target_address = redirect_target
@@ -402,6 +413,7 @@ async fn fetch_usage_from_loopback_response(
     response_headers: Vec<u8>,
     response_body: Vec<u8>,
 ) -> Result<Option<u32>, QuotaResetError> {
+    install_tls_provider();
     let listener = TcpListener::bind("127.0.0.1:0")
         .unwrap_or_else(|error| panic!("loopback listener should bind: {error}"));
     let address = listener

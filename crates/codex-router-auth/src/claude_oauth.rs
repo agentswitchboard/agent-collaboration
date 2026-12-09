@@ -720,6 +720,7 @@ mod tests {
 
     #[test]
     fn refresh_timeout_is_ambiguous_and_never_returns_the_old_token() {
+        switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
         let endpoint = format!(
             "http://{}/oauth/token",
@@ -779,6 +780,8 @@ mod tests {
         status: u16,
         body: &'static str,
     ) -> (String, mpsc::Receiver<String>, thread::JoinHandle<()>) {
+        // The client under test needs the TLS provider every process entry installs first.
+        switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
         let endpoint = format!(
             "http://{}/oauth/token",

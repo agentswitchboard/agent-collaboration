@@ -1,8 +1,11 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 62] = [
+const LAYER_POLICY: [(&str, &[&str]); 63] = [
     ("workspace-ids", &[]),
+    // The native-only owner of each process's rustls provider: a leaf that only
+    // native entrypoints and hosts depend on, never a Worker crate.
+    ("switchboard-outbound-tls", &[]),
     (
         "workspace-model",
         &[
@@ -232,6 +235,8 @@ const LAYER_POLICY: [(&str, &[&str]); 62] = [
             "fleet-store-sqlx",
             "fleet-workspace-service",
             "router-clock",
+            // Its test-support fixtures install the process TLS provider (optional, test-only).
+            "switchboard-outbound-tls",
             "workspace-ids",
             "workspace-model",
         ],
@@ -435,6 +440,8 @@ const LAYER_POLICY: [(&str, &[&str]); 62] = [
             "collaboration-contracts",
             "collaboration-runtime",
             "collaboration-service",
+            // Its test-support fixtures install the process TLS provider (optional, test-only).
+            "switchboard-outbound-tls",
         ],
     ),
     (
@@ -457,6 +464,8 @@ const LAYER_POLICY: [(&str, &[&str]); 62] = [
             "collaboration-contracts",
             "collaboration-runtime",
             "collaboration-service",
+            // Its binaries install the post-quantum TLS provider first.
+            "switchboard-outbound-tls",
         ],
     ),
     session_owner_layers::SESSION_REGISTRATION,
@@ -512,6 +521,8 @@ const LAYER_POLICY: [(&str, &[&str]); 62] = [
             "codex-router-selection",
             "collaboration-runtime",
             "collaboration-service",
+            // Every entry installs the post-quantum TLS provider first.
+            "switchboard-outbound-tls",
         ],
     ),
 ];

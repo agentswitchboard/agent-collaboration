@@ -1,6 +1,11 @@
 //! Standalone terminal session picker.
 
 fn main() {
+    // First, before any runtime, thread or client: this process's TLS provider.
+    if let Err(conflict) = switchboard_outbound_tls::install_post_quantum_tls_provider() {
+        eprintln!("{conflict}");
+        std::process::exit(2);
+    }
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if arguments.len() == 1
         && arguments

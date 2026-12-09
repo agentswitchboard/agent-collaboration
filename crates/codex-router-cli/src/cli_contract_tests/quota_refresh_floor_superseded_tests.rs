@@ -369,6 +369,7 @@ struct SupersededFloorCommitCase {
 const SUPERSEDED_REFRESH_CYCLE_NOW_UNIX_SECONDS: u64 = 1_100;
 
 async fn run_superseded_floor_commit_case(test_case: SupersededFloorCommitCase) {
+    crate::install_tls_provider_for_test();
     let test_root = TestRoot::new(test_case.test_root_name);
     must_ok(fs::create_dir(test_root.path()));
     let state_path = codex_router_state::provider_proxy_database_path(test_root.path());

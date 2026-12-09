@@ -350,6 +350,8 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
         &std::fs::read(root.path().join("service.json")).expect("service manifest"),
     )
     .expect("parse service manifest");
+    // The MCP client needs the TLS provider every process entry installs first.
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
     let http = reqwest::Client::builder()
         .no_proxy()
         .build()

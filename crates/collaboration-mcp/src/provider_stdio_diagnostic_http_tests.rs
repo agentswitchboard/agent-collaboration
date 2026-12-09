@@ -60,6 +60,7 @@ async fn tool(client: &reqwest::Client, url: &str, name: &str, arguments: Value)
 
 async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
     use tracing_subscriber::{Layer, layer::SubscriberExt};
+    crate::api_test_harness::install_tls_provider();
     let capture = DiagnosticCapture::default();
     let subscriber = tracing_subscriber::registry().with(
         tracing_subscriber::fmt::layer()

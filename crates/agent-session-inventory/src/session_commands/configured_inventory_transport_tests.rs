@@ -15,7 +15,10 @@ const PUBLIC_TEST_KEY: &[u8] =
     include_bytes!("test_support/configured_tls_fixture/public-test-key.der");
 const CHILD_PROBE: &str = "sessions::configured_inventory_transport::tests::https_source_probe";
 
+/// The source's client needs the TLS provider every process entry installs first,
+/// so each test installs it when it names its source.
 fn profile_for_address(address: &str) -> RouterConnectionProfile {
+    crate::test_support::install_tls_provider().unwrap();
     let mut registry = RouterConnectionRegistry::parse(
         &serde_json::json!({"version":1,"routers":[{
             "name":"TLS boundary fixture","connection":{

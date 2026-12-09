@@ -23,6 +23,7 @@ impl AsyncProviderCredentialResolver for GatedInitialFailureCredentialResolver {
 }
 
 async fn assert_delayed_initial_failure_preserves_newer_authority(successful_generation: u64) {
+    crate::install_tls_provider_for_test();
     let test_root = TestRoot::new("quota-refresh-delayed-initial-resolution-failure");
     must_ok(fs::create_dir(test_root.path()));
     let state_path = codex_router_state::provider_proxy_database_path(test_root.path());
@@ -350,6 +351,7 @@ fn repository_selector(
 
 #[tokio::test]
 async fn newer_initial_resolver_failure_stales_quota_and_suppresses_credit() {
+    crate::install_tls_provider_for_test();
     let test_root = TestRoot::new("quota-refresh-newer-initial-failure");
     must_ok(fs::create_dir(test_root.path()));
     let state_path = codex_router_state::provider_proxy_database_path(test_root.path());
@@ -504,6 +506,7 @@ impl AsyncProviderCredentialResolver for GenerationReplacingInitialSuccessResolv
 }
 
 async fn assert_initial_success_generation_handling(returned_generation: u64) {
+    crate::install_tls_provider_for_test();
     let test_root = TestRoot::new("quota-refresh-initial-success-generation");
     must_ok(fs::create_dir(test_root.path()));
     let state_path = codex_router_state::provider_proxy_database_path(test_root.path());

@@ -537,6 +537,8 @@ struct FakeDeviceIssuer {
 
 impl FakeDeviceIssuer {
     async fn spawn(responses: Vec<FakeResponse>) -> Self {
+        // The login client needs the TLS provider every process entry installs first.
+        switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("fake issuer should bind loopback");

@@ -1,0 +1,24 @@
+[package]
+name = "switchboard-outbound-tls"
+description = "The one owner of each native process's rustls crypto provider: aws-lc-rs preferring X25519MLKEM768."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustls.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+outbound-tls-peer-test-support.workspace = true
+reqwest.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

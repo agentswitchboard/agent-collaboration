@@ -52,8 +52,16 @@ struct DebugHostContext {
     peer_registry_directory: Option<PathBuf>,
 }
 
-#[tokio::main]
-pub(crate) async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// Installs the post-quantum TLS provider before the Tokio runtime exists.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(Box::pin(run_acceptance_host()))
+}
+
+async fn run_acceptance_host() -> Result<(), Box<dyn std::error::Error>> {
     startup_diagnostics::enable_startup_diagnostics()?;
     let Some(options) = parse_options()? else {
         return Ok(());

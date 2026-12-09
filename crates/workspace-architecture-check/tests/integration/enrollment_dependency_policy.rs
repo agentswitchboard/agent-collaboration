@@ -24,12 +24,20 @@ fn allows(kind: DependencyKind, name: &str, source: DependencySource) -> bool {
             name,
             "router-clock" | "state-machine-core" | "workspace-ids"
         ),
-        (Dev, Workspace) => matches!(name, "router-clock" | ENROLLMENT),
+        // The provider owner and local TLS peers prove the client's post-quantum TLS.
+        (Dev, Workspace) => matches!(
+            name,
+            "router-clock"
+                | ENROLLMENT
+                | "outbound-tls-peer-test-support"
+                | "switchboard-outbound-tls"
+        ),
         (Normal, CratesIo) => matches!(
             name,
             "futures-util"
                 | "httpdate"
                 | "reqwest"
+                | "rustls"
                 | "serde"
                 | "serde_json"
                 | "thiserror"
@@ -66,7 +74,11 @@ fn feature_contract(kind: DependencyKind, name: &str) -> (bool, &'static [&'stat
         (Dev, "hegeltest") => (true, &["static-engine"]),
         (Dev, "tracing-subscriber") => (true, &["env-filter", "fmt", "json"]),
         (Normal, "futures-util") => (false, &["sink", "std"]),
-        (Normal, "reqwest") => (false, &["blocking", "rustls-tls"]),
+        (Normal, "reqwest") => (false, &["blocking", "rustls-tls-webpki-roots-no-provider"]),
+        (Normal, "rustls") => (
+            false,
+            &["aws_lc_rs", "prefer-post-quantum", "std", "tls12"],
+        ),
         (Normal, "serde") => (true, &["derive"]),
         (Normal, "tokio") => (
             true,

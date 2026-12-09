@@ -29,6 +29,7 @@ chrono.workspace = true
 nix.workspace = true
 futures-util.workspace = true
 tokio-tungstenite.workspace = true
+rustls.workspace = true
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
 serde.workspace = true
 serde_json.workspace = true

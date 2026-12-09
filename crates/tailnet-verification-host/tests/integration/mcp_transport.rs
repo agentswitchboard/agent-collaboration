@@ -119,6 +119,8 @@ async fn exercise_boundary(
 #[tokio::test]
 async fn real_tcp_authority_and_origin_probes_match_original_fixture_contract()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // The probe client needs the TLS provider the driver's `main` installs first.
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
     exercise_boundary(8443, true).await?;
     exercise_boundary(443, true).await?;
     exercise_boundary(8443, false).await?;
@@ -132,6 +134,8 @@ async fn real_tcp_authority_and_origin_probes_match_original_fixture_contract()
 )]
 async fn real_unix_transport_reaches_literal_mcp_response()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // The probe client needs the TLS provider the driver's `main` installs first.
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
     let parent = if cfg!(target_os = "macos") {
         "/private/tmp"
     } else {

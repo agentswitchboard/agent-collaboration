@@ -190,7 +190,7 @@ fn check_driver_features(graph: &ActiveFeatures) -> Result<(), FeaturePolicyErro
         ("log", &[]),
         (
             "hyper-rustls",
-            &["http1", "http2", "ring", "tls12", "webpki-roots"],
+            &["aws-lc-rs", "http1", "http2", "tls12", "webpki-roots"],
         ),
         (
             "tokio-tungstenite",
