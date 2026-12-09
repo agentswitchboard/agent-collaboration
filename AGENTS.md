@@ -149,6 +149,11 @@ agents kept designing and building against it.
 
 ## Release And Homebrew Distribution
 
+- **Mandatory Cross-Repo SOP:** Every staging cutover, production Cloudflare
+  deploy, GitHub release tag, and Homebrew publication MUST follow
+  [RELEASE.md](RELEASE.md) (cross-repo wire-parity audit, expand-before-contract
+  deploy order, non-empty real-Chromium staging gate, account-isolation guard,
+  and explicit per-action owner authorization).
 - Before merging a user-facing code change, advance the workspace package
   version to the next unused semantic version and update `Cargo.lock`. Do not
   merge releasable code while leaving Homebrew on an older version.
