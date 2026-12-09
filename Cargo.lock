@@ -1936,6 +1936,7 @@ version = "0.1.197"
 dependencies = [
  "acp-provider-adapters",
  "agent-collaboration",
+ "aws-lc-rs",
  "axum",
  "central-tool-port",
  "codex-acp-adapter",
@@ -1973,6 +1974,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "workspace-capability-ticket",
 ]
 
 [[package]]

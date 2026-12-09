@@ -51,5 +51,7 @@ mod proxy_authority;
 #[cfg(test)]
 mod proxy_authority_tests;
 #[cfg(test)]
+mod ticket_header_budget_http_tests;
+#[cfg(test)]
 mod unix_origin_tests;
 pub use proxy_authority::ProxyAuthority;
