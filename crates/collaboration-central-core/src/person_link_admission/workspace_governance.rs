@@ -151,6 +151,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::CreateSession { .. }
             | PersonFrame::AuthorizeSessionReattachment { .. }
             | PersonFrame::ListSessions { .. }
+            | PersonFrame::Board { .. }
             | PersonFrame::ProtocolViolation => PersonLinkReply::ProtocolViolation,
         };
         Ok(reply)

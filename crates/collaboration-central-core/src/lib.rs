@@ -52,6 +52,7 @@ mod machine_login_test_control;
 pub use machine_connection_admission::{
     MachineLinkAdmission, MachineLinkRequestAuthority, RenewalTermination, project_renewal_refusal,
 };
+mod person_direct_send_boundary;
 mod workspace_bot_boundary;
 mod workspace_bot_requests;
 mod workspace_bot_store;

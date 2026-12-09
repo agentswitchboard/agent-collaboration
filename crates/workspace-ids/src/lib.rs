@@ -159,14 +159,17 @@ workspace_identifiers!(
     AreaId,
     ProjectId,
     InitiativeId,
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     ActorIdentityId,
     ProjectRoleId,
     DeliverableId,
     DeliverableRoleId,
     DependencyId,
     IssueId,
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     ThreadId,
     ThreadMemberId,
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     PostId,
     WorkLogEntryId,
     WorkLogTagId,

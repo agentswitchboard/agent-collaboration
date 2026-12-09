@@ -1,5 +1,11 @@
 //! Apply signed person-link authority to the owning organization's live floors.
 
+mod board_calls;
+mod board_inbox;
+mod board_post;
+mod board_reads;
+mod board_reply_budget;
+mod board_seated_actors;
 mod change_record_projection;
 mod machine_management;
 mod machine_revocation;
@@ -228,6 +234,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .handle_person_create_session(connection, correlation, request)
                 .await;
         }
+        // A Board post takes its workspace's turn before the central turn, so
+        // every Board call chooses its own turns.
+        if let PersonFrame::Board { correlation, call } = request {
+            return self
+                .handle_person_board(connection, correlation, call)
+                .await;
+        }
         #[cfg(feature = "test-support")]
         if matches!(&request, PersonFrame::Approval { .. }) {
             self.execution
@@ -244,7 +257,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             PersonFrame::Reply(frames) => PersonLinkReply::Frames(frames),
             PersonFrame::ProtocolViolation
             | PersonFrame::OwnerDecision { .. }
-            | PersonFrame::CreateSession { .. } => PersonLinkReply::ProtocolViolation,
+            | PersonFrame::CreateSession { .. }
+            | PersonFrame::Board { .. } => PersonLinkReply::ProtocolViolation,
             PersonFrame::CreateWorkspace {
                 correlation,
                 request,

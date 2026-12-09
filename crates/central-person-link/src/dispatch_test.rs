@@ -133,6 +133,72 @@ fn person_session_list_dispatches_on_both_routes_and_title_updates_do_not() {
     }
 }
 
+/// DEL-BN-1: the five Board and nudge calls reach Central as Board frames
+/// from either client route, each still naming its own call; another
+/// organization's call is refused as a wrong target before any read.
+#[test]
+fn board_and_nudge_calls_dispatch_on_both_routes_and_refuse_other_organizations() {
+    use super::PersonBoardCall;
+    use central_link_protocol::{DataFrame, LinkCallRefusal, LinkFrame, TypedCallResult};
+    let workspace = "019f0000-0000-7000-8000-00000000f030";
+    let thread = "019f0000-0000-7000-8000-00000000f031";
+    let operation = "019f0000-0000-7000-8000-00000000f032";
+    let calls = [
+        (
+            "listWorkspaceThreads",
+            json!({"operationId":operation,"workspaceId":workspace,"limit":10}),
+        ),
+        (
+            "listThreadPosts",
+            json!({"operationId":operation,"workspaceId":workspace,"threadId":thread,"limit":10}),
+        ),
+        (
+            "postToThread",
+            json!({"operationId":operation,"workspaceId":workspace,"threadId":thread,"body":"hi","addressees":[]}),
+        ),
+        (
+            "fetchPersonInbox",
+            json!({"operationId":operation,"workspaceId":null,"limit":10}),
+        ),
+        (
+            "sendPersonDirectNudge",
+            json!({"operationId":operation,"workspaceId":workspace,"targetMachineId":"019f0000-0000-7000-8000-00000000f033","targetSessionId":"s-1","body":"hi"}),
+        ),
+    ];
+    for client in [PersonClientType::Web, PersonClientType::Cli] {
+        let connection = attachment(client);
+        for (serial, (name, body)) in (0x40_u8..).zip(calls.iter()) {
+            let dispatched = dispatch(&connection, &call(serial, name, body.clone()));
+            let named = match &dispatched {
+                PersonFrame::Board { call, .. } => match call {
+                    PersonBoardCall::ListWorkspaceThreads(_) => "listWorkspaceThreads",
+                    PersonBoardCall::ListThreadPosts(_) => "listThreadPosts",
+                    PersonBoardCall::PostToThread(_) => "postToThread",
+                    PersonBoardCall::FetchPersonInbox(_) => "fetchPersonInbox",
+                    PersonBoardCall::SendPersonDirectNudge(_) => "sendPersonDirectNudge",
+                },
+                _ => "not a board frame",
+            };
+            assert_eq!(named, *name, "{client:?}");
+            let other_organization = json!({"kind":"callCentral","correlationId":"019f0000-0000-7000-8000-0000000000a3",
+                "request":{"call":name,"envelope":{"target":"019f0000-0000-7000-8000-00000000f0ff","body":body}}})
+            .to_string();
+            assert!(
+                matches!(
+                    dispatch(&connection, &other_organization),
+                    PersonFrame::Reply(ref frames)
+                        if matches!(
+                            frames.as_slice(),
+                            [LinkFrame::Data(DataFrame::CentralCallReply { result, .. })]
+                                if matches!(result.as_ref(), TypedCallResult::Refused { reason: LinkCallRefusal::WrongTarget })
+                        )
+                ),
+                "{client:?} {name}"
+            );
+        }
+    }
+}
+
 #[test]
 fn workspace_collaboration_call_dispatches_on_both_client_routes() {
     use central_link_protocol::{

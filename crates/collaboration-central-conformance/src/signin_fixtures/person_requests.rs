@@ -12,6 +12,8 @@ pub const OWNER_SUBJECT: &str = "019f0000-0000-7000-8000-00000000d203";
 pub const MEMBER: &str = "019f0000-0000-7000-8000-00000000d204";
 pub const MEMBER_SUBJECT: &str = "019f0000-0000-7000-8000-00000000d205";
 pub const SESSION: &str = "019f0000-0000-7000-8000-00000000d206";
+pub const SECOND_MEMBER: &str = "019f0000-0000-7000-8000-00000000d207";
+pub const SECOND_MEMBER_SUBJECT: &str = "019f0000-0000-7000-8000-00000000d208";
 // switchboard@b1c9f6f6: packages/sign-in-core/src/organizations/fleet-permission-policy-digest.ts
 pub const POLICY: &str = "af40ec7fb999c4ef7f9611f322bab013e05666b56cd1d3101fac1e9e001d074a";
 
@@ -87,6 +89,25 @@ impl Person {
         member.revision = 1;
         member.permissions = vec!["organization:view".to_owned()];
         Ok(member)
+    }
+
+    /// Another organization member under its own Sign-in subject, for a
+    /// scenario that needs a person with no history.
+    pub fn second_member(organization: &str, now_seconds: i64) -> ConformanceResult<Self> {
+        let mut member = Self::member(organization, now_seconds)?;
+        member.id = SECOND_MEMBER.to_owned();
+        member.subject = SECOND_MEMBER_SUBJECT.to_owned();
+        Ok(member)
+    }
+
+    /// The Sign-in subject a fixture host publishes in `person_id`'s floor.
+    #[must_use]
+    pub fn fixture_subject(person_id: &str) -> &'static str {
+        match person_id {
+            OWNER => OWNER_SUBJECT,
+            SECOND_MEMBER => SECOND_MEMBER_SUBJECT,
+            _ => MEMBER_SUBJECT,
+        }
     }
 
     pub fn token(
