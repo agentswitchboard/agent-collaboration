@@ -24,6 +24,8 @@ Switchboard ships as one coupled cross-repository system across:
 
 ## 1. Cross-Repo Compatibility & Expand-Before-Contract Gate (Mandatory Before Staging)
 
+> **Clean-start boundary (`AGENTS.md` — `Where This Repository Is Going`):** Until the owner declares the initial production change-over, the clean-start policy governs — do **not** write migrations of legacy `0.1.125` stored state, backward-compatibility shims, or old-store upgrade proofs. The expand-before-contract, mixed-version wire-parity, and live-data backfill checks below apply to ongoing releases **after** the owner-authorized initial change-over (and to staging cutovers of the new system).
+
 Because `switchboard` decodes Central person-link replies with `z.strictObject` (unknown fields are treated as `protocol-violation`), **producer and consumer releases must be compatibility-checked together** before touching staging or production:
 
 1. **Exact Commit Pair Pinning:** Record the exact `origin/main` commit SHAs to be released together:
@@ -38,7 +40,7 @@ Because `switchboard` decodes Central person-link replies with `z.strictObject` 
    - Deploy **consumer (`switchboard-auth`) FIRST**, then **Central storage (`switchboard-central`) SECOND**, then **Central private link (`switchboard-central-link`) THIRD**.
 4. **Schema, Migration & Runtime-Flag Audit:**
    - Check D1 migrations (`packages/sign-in-core/drizzle/`), Central DO SQLite migrations (`0001..N`), new Durable Object classes (additive `new_sqlite_classes` migrations only; never drop/rename live DO classes), and required Wrangler `compatibility_date` / `compatibility_flags` (e.g., `webcrypto_modern_algorithms`).
-   - Check new fail-closed authorization or standing rules against **existing production data** (for example, pre-existing workspaces or enrollments that predate a new membership table) and document any required operator action or backfill before deploying.
+   - Check new fail-closed authorization or standing rules against **existing production data** (for example, pre-existing workspaces or enrollments that predate a new membership table) and document any required operator action or backfill before deploying. This applies only to data the new system created after the owner-authorized initial change-over; legacy `0.1.125` stored state is left behind and is never migrated or backfilled.
 
 ---
 
@@ -56,7 +58,11 @@ Build from clean isolated worktrees pinned to the exact verified `origin/main` S
      env -u CC -u CXX CARGO_INCREMENTAL=0 worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
      node verification/tooling/check-central-worker-bundle.ts production
      ```
-   - Build Central private link (`--features link`) into its separate output directory and run `node verification/tooling/check-central-worker-bundle.ts production` on it as well (`0` forbidden test/debug symbols).
+   - Build Central private link (`--features link`) into its separate `build-link` output directory and guard that directory explicitly (`0` forbidden test/debug symbols; without `--bundle-directory` the check re-scans `build/`):
+     ```sh
+     env -u CC -u CXX CARGO_INCREMENTAL=0 worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt --out-dir build-link -- --locked --no-default-features --features link
+     node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link
+     ```
    - Verify Wrangler `--dry-run` output is byte-equal to the checked `build/index.js` + `build/index_bg.wasm` (and `build-link/`). Record all 4 SHA-256 digests.
 
 ---
