@@ -1,3 +1,8 @@
+// Checks ACP metadata presentation for one declared Session: bounded public provider
+// observation, independent Codex thread/read and resume views, and the live/resumed
+// terminal captures, against the exact declared target and build.
+// Usage: node verification/observations/providers/acp/acp-metadata-observation.ts PLAN.json
+// Writes result.json in the plan evidence directory. See --help.
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";

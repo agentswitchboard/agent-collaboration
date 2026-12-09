@@ -1,3 +1,8 @@
+// Captures and settles the exact recorded process inventory of an owned Host run.
+// --capture-root RECORD --inventory-output OUTPUT records stable PID/UID/birth/group/
+// executable identities from matching roots; --settle-inventory INVENTORY signals only
+// those recorded processes (SIGTERM, then SIGKILL) and tolerates an already-gone PID.
+// Usage: node verification/observations/runtime/process-inventory.ts PLAN.json ... See --help.
 import { readFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { constants } from "node:os";

@@ -1,9 +1,8 @@
 # Input consumption reader and returned picker outcomes
 
 Reader qualification is separate from product observation. The input serializer
-was inspected at `9bcab4fff50aa5b6b0421a3f5dfdc57e38a21fb5`, including
-InputOwner's publication after `route_event` and `on_routed`. The Sunclaw handoff
-is `codex-router.feat-tui-s6-picker/tmp/worker/tui-s6-picker/input-receipt-handoff.md`.
+was inspected at its source, including
+InputOwner's publication after `route_event` and `on_routed`.
 S6b fixture forwarding and actual produced picker bytes remain unbound.
 
 ## Acknowledgements

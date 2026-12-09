@@ -1,3 +1,8 @@
+// Reads scoped interaction rows and the singleton global revision from the owning
+// SQLite store in one read-only transaction, for the Host A to Host B reopen oracle.
+// --before SNAPSHOT accepts only identical records, creation instants, root and revision.
+// Usage: node verification/observations/callbacks/interaction-readback.ts --database DB
+//   --request-id ID [--request-id ID ...] [--before SNAPSHOT] --output OUTPUT. See --help.
 import { chmodSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";

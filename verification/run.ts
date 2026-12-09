@@ -1,3 +1,8 @@
+// Verification entry point. --staging-message DECLARATION observes a Claude notice
+// through staging Central; --d1-plan prints the D1 O1-O11 checklist with no launch;
+// --d1-readback DECLARATION reads stopped task stores. A bare declaration refuses
+// with exit 2: the two-Mac harness is unavailable until deliverable C.
+// Usage: node verification/run.ts --help
 import { readFile } from "node:fs/promises";
 import { encode } from "./exact-json.ts";
 import { crossMachineUnavailable } from "./run-setup.ts";

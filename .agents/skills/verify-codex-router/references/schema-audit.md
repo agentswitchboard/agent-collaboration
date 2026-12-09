@@ -33,13 +33,13 @@ Before launch, read each delivered script's source/help and the actual run plan.
 
 ### Entry contracts
 
-Run from the repository root. Bind `ACP_RECORDING` and `MCP_RECORDING` to the actual captured files, `MCP_PLAN` to the reviewed JSON plan, `TAP_DIR` to the fresh external part-test capture directory, `LIVE_DIR` to the directory holding this run's derived results, and `AUDIT_OUTPUT` to the chosen report file. Use the declared Node 26.13 runtime. These commands are the delivered source interfaces; a command returning zero does not close the observations below.
+Run from the repository root. Bind `ACP_RECORDING` and `MCP_RECORDING` to the actual captured files, `MCP_PLAN` to the reviewed JSON plan, `TAP_DIR` to the fresh external part-test capture directory, `LIVE_DIR` to the directory holding this run's derived results, and `AUDIT_OUTPUT` to the chosen report file. Use a `node` matching the Node engine pinned in `verification/package.json` (`26.11.1`). These commands are the delivered source interfaces; a command returning zero does not close the observations below.
 
 ```sh
-fnm exec --using v26.13.0 node verification/observations/providers/mcp/mcp-live-record.ts "$MCP_PLAN"
+node verification/observations/providers/mcp/mcp-live-record.ts "$MCP_PLAN"
 cargo run -p acp-provider-adapters --features test-support --example check_recording -- acp-agent "$ACP_RECORDING" --out "$LIVE_DIR/claude.check.json"
 cargo run -p acp-provider-adapters --features test-support --example check_recording -- mcp "$MCP_RECORDING" --out "$LIVE_DIR/mcp.check.json"
-fnm exec --using v26.13.0 node verification/tooling/schema-audit/schema-audit-report.ts "$TAP_DIR" --live "$LIVE_DIR" --out "$AUDIT_OUTPUT"
+node verification/tooling/schema-audit/schema-audit-report.ts "$TAP_DIR" --live "$LIVE_DIR" --out "$AUDIT_OUTPUT"
 ```
 
 `check_recording` also accepts `cli-codex`, `managed-codex`, `acp-served-n8` and `acp-served-n9` for the corresponding declared recordings. Its default output is `<recording>.check.json`; malformed lines, sequence gaps, incompatible message/redacted fields or missing initialization reject with exit 2. Inspect result counts and unanswered requests, including their transfer to the final report; exit zero alone can still contain violations or incomplete coverage.

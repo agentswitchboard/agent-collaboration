@@ -6,6 +6,8 @@ For central-storage-reset D1 project isolation, use [D1 central mail](d1-central
 
 **Unavailable on this tree.** The [E2E registry](../../../../crates/agent-collaboration/tests/e2e/main.rs) contains only owned Host startup/listener/shutdown modules. It does not register `board_records_e2e` or `board_central_e2e`. Neither startup nor the served Board CLI request/response checks replace public record/role/subject, owning stop/reopen, BC01–BC04 and BC06 replication/holder/archive/forwarding/lease, public unanswered or exhaustive OB2/OB3 proof.
 
+**Shipped component routes.** The central-board DEL-01 and board-notice work added deterministic routes in the [`switchboard-central-link-test` integration target](../../../../crates/switchboard-central-link-test/tests/README.md): `board_post_journey` (a board post through the simulated link) and `board_notice_sigkill` (an OS `SIGKILL` inside the board-notice claim transaction, read-only reopen of the `Waiting` pre-image, then one handover to `completed`). [`switchboard-message-custody`](../../../../crates/switchboard-message-custody/tests/README.md) carries the matching custody-level `board_notice_sigkill` and `board_notice_fairness` cases. Run `env -u CC -u CXX cargo nextest run --profile ci --no-tests=fail -p switchboard-central-link-test --test integration`. These prove local link and custody behavior only; they do not supply the joined record/reopen, replication or holder-change obligations above, hosted Cloudflare or two-Mac proof.
+
 ## Retained obligations and historical evidence
 
 The sections below preserve the governing obligations and earlier qualification limits. The old wrapper, declarations and selectors are historical evidence-reading material, not runnable instructions on this tree. No replacement joined route or new runtime proof is established here.
@@ -30,7 +32,7 @@ supplies that tree when this checkout contains release placeholders.
 
 Provide qualified prebuilt `target/debug/agent-collaboration`,
 `target/debug/board-debug-runtime` and `target/debug/board-upgrade-central`.
-The central helper source is `scripts/verification/board_upgrade_native/src/central.rs`.
+The central helper source has been removed from this tree.
 Coordinate its build with the shared build owner; this driver never builds.
 The caller's `artifacts` JSON array contains `path`, `sha256`, `identifier`, `team`
 and `strictSignatureVerified` for each artifact. Retain actual build/signing
@@ -143,18 +145,11 @@ Rejected-tail report reads/answers were retired in the historical protocol
 successful report-to-retry coverage. Keep a caller's broader reporting claim
 open when no surviving entry or producer establishes it.
 
-The historical native I1 selector was
-`collaboration_runtime::board_composition::tests::central_directory_expiry::native_directory_expiry_refresh_keeps_the_host_read_generation`.
-For an explicitly granted wrong-source export only, change the equal-version
-predicate from `!same_committed_lease(stored, next)` to `stored != next` in
-`collaboration-service/src/central_project_reads.rs`. Build the Host lib test
-with `--features runtime-test-support` in the caller's exact approved fault
-target, leaving shared artifacts untouched. Execute that one selector with
-`--exact --nocapture`: a valid Held read must precede an expired-read
-`BoardUnavailable`. Save source/blob hashes and raw failure, restore every
-exported blob, rebuild both service and Host fresh, and require the same case to
-pass. Build/setup failures do not qualify. Remove only the exact granted fault
-target after all consumers settle and text evidence is retained.
+The historical native I1 selector and its fault control lived in the Host's
+removed board-composition tests and a `collaboration-service` source file that
+no longer exists; neither has a current entry. The obligation stays: comparing whole lease structs
+(`stored != next`) instead of committed lease identity must fail an expired
+nonholder read after a valid Held read, with `BoardUnavailable`.
 
 ## Router holder-side claim journeys
 
@@ -162,8 +157,7 @@ target after all consumers settle and text evidence is retained.
 
 The remaining source names, fault controls and expected results in this section are historical, not a current selection.
 
-The historical refusal inventory was under
-`crates/codex-router-host/src/collaboration_runtime/board_composition/tests/`:
+The historical refusal inventory lived in the Host's board-composition tests, which have been removed from this tree:
 
 | Refusal | Source and deciding test |
 | --- | --- |
@@ -213,8 +207,7 @@ The historical selection required selection listing before any run. Exclude igno
 results: restart parents launch those children themselves. `claim_` overlaps
 some receiving-grant cases; do not count repeated selections as distinct coverage.
 
-Sources under
-`crates/codex-router-host/src/collaboration_runtime/board_composition/`:
+The historical sources lived in the Host's board-composition module, which has been removed from this tree:
 
 | Journey | Deciding observation |
 | --- | --- |
@@ -250,9 +243,4 @@ cells, expression-index metadata, nonempty density across epochs, and refusal
 of v4 keys and the retired schema. These are apparatus controls, never product
 evidence. The old readback wrapper and its runtime-specific setup below are not current apparatus instructions.
 
-The retired wrapper is unavailable on this tree. These remaining apparatus notes are historical, not current setup steps.
-
-The base-temp path is task-owned disposable output; pytest replaces it on a
-repeat run. Type-check the changed files with basedpyright and run Ruff check
-and format checks. The skill's whole-apparatus gates remain separate: any
-inherited violation must be reported, not described as a green whole-tree gate.
+The retired wrapper is unavailable on this tree. The skill's whole-apparatus gates remain separate: any inherited violation must be reported, not described as a green whole-tree gate.

@@ -1,3 +1,8 @@
+// Correlates one stored native push with its accepted turn: native initialize plus
+// thread/read includeTurns only, requiring one userMessage.clientId matching the Push ID.
+// Retains IDs, count and text hash only; registers the supplied IDs in the guard ledger.
+// Inputs: --cli --service-directory --thread-id --turn-id --push-id --output --guard-directory.
+// See --help. Does not run the full native held/wake/full-body/order matrix.
 import { createHash } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";

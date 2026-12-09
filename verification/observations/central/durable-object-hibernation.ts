@@ -1,5 +1,8 @@
-// Qualifies the lasting forced-eviction oracle on real local workerd stand-ins.
-// --help states the absent C2 product target; a fixture pass never grants it.
+// Qualifies the lasting forced-eviction oracle on real local workerd stand-ins
+// (`--fixture non-hibernating|hibernating --evidence DIR`), and dispatches the
+// compiled C2 CentralObject entries `--c2-plan` / `--c2-batch-plan` against a
+// declared prebuilt signed target. A fixture pass never grants C2 product credit,
+// and C2 mode stays draft until a real declared target is driven. See --help.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUIDv7, createHash } from "node:crypto";
