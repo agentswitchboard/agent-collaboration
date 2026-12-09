@@ -2,7 +2,7 @@
 
 An optional mode setter may fail or remain silent without keeping a loaded session unusable. A load that never answers ends locally, and a deliberate retry of the same session can proceed. A definitely lost session gets a new-session nudge; the Router never replaces it automatically.
 
-**Status: partially qualified at `8cb0ec550`, not delivery acceptance.** The affected scripted selection and three current sensitivity witnesses passed their required green/red/restored sequence. Five Cursor no-tools turns passed across one owning Host reopen; Claude's first Haiku request was refused by a failed fast-off setting and its remaining live cases await a fix head. Cursor did not advertise resume. The receipt index is `tmp/d1/verifier/followup-8cb0ec550/report.md`; do not carry its observations to a new head without checking the delta. The existing MCP driver covers normal reattach, not controlled restore faults. Missing executable cases remain setup gaps.
+**Status: draft until exercised at a declared head; not delivery acceptance.** Earlier partial qualification is not carried to a new head without checking the delta. The existing MCP driver covers normal reattach, not controlled restore faults. Missing executable cases remain setup gaps.
 
 Inputs: adopted outcome and corrections, exact source/build/signatures, permanent case/seed mapping, injected deadlines, provider/client configuration, isolated evidence home and, for live runs, a fresh debug-root allocation and input budget. Return three separate recovery verdicts, saved-setup and kept-protection evidence, each unexercised branch and exact owned cleanup. Acceptance remains with the commissioning Lead.
 

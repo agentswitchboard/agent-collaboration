@@ -2,7 +2,7 @@
 
 This page records historical Worker commands, qualification evidence and coverage obligations. The wrapper retired in 0.1.102. Its flags, examples and Native selectors below are historical only; do not run them on this tree. See [current Central routes](central-runtime.md#current-source-routes) for the mapped Worker cases. Unmapped obligations remain open.
 
-D1 source mapping: Central `ad34f727f28d1e573fd7be74e8366cf88eb382e3` (including the retirement removal at `381326da8`), with Fleet mail expiry built at `77957e00d828ea70ff22a603669630513777188f`. Fleet owns machine sessions, admission, lease state and mail outbox custody; Copy owns project storage. Historical selector names such as `owner-registry` do not name another physical object. Typed Submitter and D1 retention remain pending their combined library/Central pin; retained pre-cutover results do not qualify them.
+Fleet owns machine sessions, admission, lease state and mail outbox custody; Copy owns project storage. Historical selector names such as `owner-registry` do not name another physical object. Typed Submitter and D1 retention remain pending their combined library/Central pin; retained pre-cutover results do not qualify them.
 
 <details>
 <summary>Historical selectors and scenario oracles (do not run on this tree)</summary>
@@ -33,7 +33,7 @@ Repeated `--workerd-mode` flags selected other modes.
 | `creation-gates` | The same entry; normal enrolled sessions, four creation-gate outcomes, same-attempt replay/reconnect/retry, first Copy piece and held Claim refusal; one grouped scenario |
 | `delivery-config` | The same entry with an explicit UUIDv7 relay after the mode; first/replay/update/completed readmission/replay return that relay; one grouped scenario |
 | `delivery-config-refusals` | The same entry without a relay argument; actual Worker missing relay field and malformed peer refusals; two groups |
-| `fleet-mail-expiry` | The same normal-session entry, built at `77957e00d`; shared Native/Worker Fleet-clock oracle observes unsolicited Expired before recipient reconnect, exact later sentinel Push, and release of an unanswered Push waiter at its real reply deadline; one grouped result |
+| `fleet-mail-expiry` | The same normal-session entry; shared Native/Worker Fleet-clock oracle observes unsolicited Expired before recipient reconnect, exact later sentinel Push, and release of an unanswered Push waiter at its real reply deadline; one grouped result |
 | `installation-directory` | The same entry; multi-page normal-session ordering/cursor refusals and immutable revoked bindings with Submit refusal; three groups |
 | `fleet-notices` | The same entry; three admitted sessions, two reader installations, journaled Fleet hints through the real alarm/Delivery path and exact positioned notice readback; one grouped scenario |
 | `copy-owner` | The same entry; actual owner HTTP Health before initialization, shell storage bytes, empty Page, Repair response, machine refusal and minimal retired receipt; one grouped scenario |
@@ -54,8 +54,8 @@ Its four groups are not the retired workflow's outer/inner log-layer proof.
 revocation. Each selection uses fresh persistence and must stop/reap its process.
 
 The two sender modes share `tests/support/sender_control_scenarios.rs` with the
-Native `mail_submit_http::sender_controls` cases. Their Push conversion is built
-at `ad34f727f`; observing the exact pushed body must leave the known item Sent,
+Native `mail_submit_http::sender_controls` cases. Their Push conversion is
+historical; observing the exact pushed body must leave the known item Sent,
 because the helper deliberately sends no recipient inbox receipt. The Native
 `integration::fleet_mail_settle` separately covers known custody replay, unknown identity
 settlement, sender/digest conflict and owner reopen. `fleet_mail_query` commits

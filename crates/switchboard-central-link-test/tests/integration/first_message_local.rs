@@ -20,38 +20,42 @@ use std::{
 };
 
 use central_link_client::WelcomeClockAnchor;
-use central_link_protocol::{ReceiptResult, ReplyPayload};
+use central_link_protocol::ReplyPayload;
 use collaboration_central_tokio::test_support::start_machine_link_fixture;
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ManualClock, RuntimeClock};
 use runtime_primitives::{Clock, SyncTime};
 use switchboard_machine_core_store::{
-    DirectHandoff, DirectHandoffRow, HandoffReceiptState, InboxStore, MACHINE_LOCAL_DATABASE,
-    MachineLocalStore, NoticeRefusalReason,
+    DirectHandoff, HandoffReceiptState, InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalStore,
+    NoticeRefusalReason,
 };
 use switchboard_message_custody::{
     custody_task::CustodyTaskEvent,
     flush_clock::{FlushJitter, MachineFlushJitter, wake_for_mark},
     flush_marks::next_mark_after,
-    handover_notice::ClaimedNotice,
-    receipt_delivery::ReceiptFrameOutcome,
     recipient_sessions::{RecipientSessionAnswer, RecipientSessionDirectory},
 };
 use switchboard_message_system::{
-    CloseReport, MessageFront,
+    CloseReport,
     test_support::{
-        AdmittedLocalSession, DirectMessageWrite, EPOCH, EnrolledFixtureMac, KnownRecipient,
-        MessageInboxPage, MessageInboxRead, MessageSendOutcome, MessageToolResult, MessageUnitPort,
-        MessageWriteStatus, message_inbox_text, message_send_text, message_status_text,
+        AdmittedLocalSession, DirectMessageWrite, EPOCH, KnownRecipient, MessageSendOutcome,
+        MessageToolResult, MessageUnitPort, message_send_text, message_status_text,
     },
 };
 use tokio::sync::{mpsc, watch};
-use workspace_ids::{MessageId, RequestId, SessionId};
+use workspace_ids::{RequestId, SessionId};
 use workspace_model::central_mail::{CentralMailAnswer, CentralMailResult};
 
 use super::{
-    custody_journey::next_receipt,
     managed_prompt_fixture::{ManagedPromptPort, NoticeResultScript},
     message_unit_fixture::{enroll_mac, start_mac},
+};
+
+mod support;
+
+pub(super) use support::move_clock;
+use support::{
+    assert_inbox_words, assert_quiet_notice_mark, assert_sender_words, handoff_row,
+    observe_handoff, read_inbox_once, read_inbox_page, run_receipt_turn,
 };
 
 const SENDER_REQUEST: &str = "019f0000-0000-7000-8000-00000000cd13";
@@ -188,6 +192,7 @@ async fn first_message_local(journey: FirstMessageCase) {
         calls: takes.clone(),
         offers,
         result: notice_result,
+        outcome_entries: Arc::default(),
     });
     let mut mac_a = start_mac(
         &sender_mac,
@@ -505,142 +510,4 @@ async fn first_message_local(journey: FirstMessageCase) {
     assert_eq!(mac_a.system.close().await, CloseReport::Closed);
     assert_eq!(mac_b.system.close().await, CloseReport::Closed);
     central.close().await.unwrap();
-}
-
-async fn read_inbox_page(
-    front: &MessageFront,
-    recipient: &AdmittedLocalSession,
-) -> MessageInboxPage {
-    front
-        .read_inbox(recipient, MessageInboxRead::from_arguments(None).unwrap())
-        .await
-        .unwrap()
-}
-
-async fn read_inbox_once(
-    front: &MessageFront,
-    recipient: &AdmittedLocalSession,
-    message_id: &MessageId,
-) {
-    let shown = read_inbox_page(front, recipient).await;
-    assert_inbox_words(&shown, message_id);
-}
-
-async fn assert_sender_words(
-    front: &MessageFront,
-    sender: &AdmittedLocalSession,
-    request: &RequestId,
-    message: &MessageId,
-    delivery_words: &str,
-) {
-    let status = front.request_status(sender, request.clone()).await.unwrap();
-    assert!(
-        matches!(&status, MessageWriteStatus::Answered { message_id, .. } if message_id == message)
-    );
-    assert_eq!(
-        message_status_text(&MessageToolResult::Returned(status)),
-        format!("Accepted by central. Message id {message}.\n{delivery_words}")
-    );
-}
-
-fn assert_inbox_words(page: &MessageInboxPage, message: &MessageId) {
-    let [shown] = page.messages.as_slice() else {
-        panic!("expected one message in B's inbox: {:?}", page.messages);
-    };
-    assert_eq!(&shown.message_id, message);
-    assert_eq!(
-        message_inbox_text(&MessageToolResult::Returned(page.clone())),
-        format!(
-            "{} · {message}\n{MESSAGE_TEXT}",
-            shown.created_at.to_rfc3339(),
-        )
-    );
-}
-
-async fn handoff_row(inbox: &mut InboxStore, message: &MessageId) -> Option<DirectHandoffRow> {
-    let scan = inbox.scan_direct_handoffs().await.unwrap();
-    assert!(scan.corrupt_rows.is_empty());
-    scan.healthy
-        .into_iter()
-        .find(|row| &row.message_id == message)
-}
-
-async fn observe_handoff(
-    inbox: &mut InboxStore,
-    message: &MessageId,
-    wanted: impl Fn(DirectHandoff) -> bool,
-) {
-    // The durable row is read through an independent SQLite connection. Its commit watch
-    // belongs to that connection, so each asynchronous read checks the shared database instead.
-    loop {
-        if handoff_row(inbox, message)
-            .await
-            .is_some_and(|row| wanted(row.handoff))
-        {
-            return;
-        }
-    }
-}
-
-pub(super) fn move_clock(clock: &ManualClock, deadline: ClockInstant) {
-    clock
-        .advance(deadline.saturating_duration_since(clock.monotonic_now()))
-        .unwrap();
-}
-
-async fn assert_quiet_notice_mark(
-    clock: &ManualClock,
-    written: &mut mpsc::UnboundedReceiver<ClaimedNotice>,
-) -> SyncTime {
-    let mark = next_mark_after(clock.now());
-    move_clock(clock, clock.wall_deadline(mark));
-    let following_wake = clock.wall_deadline(next_mark_after(mark));
-    tokio::select! {
-        biased;
-        notice = written.recv() => panic!("a settled notice reached the writer: {}", notice.unwrap().text()),
-        () = clock.not_due_check_now(following_wake) => {}
-    }
-    mark
-}
-
-async fn run_receipt_turn(
-    clock: &ManualClock,
-    anchor: WelcomeClockAnchor,
-    mac: &EnrolledFixtureMac,
-    mark: SyncTime,
-    events: &mut mpsc::UnboundedReceiver<CustodyTaskEvent>,
-) {
-    let jitter = MachineFlushJitter::new(&mac.address.machine_id);
-    move_clock(
-        clock,
-        wake_for_mark(anchor, mark, jitter.jitter_millis(mark)),
-    );
-    let following_mark = next_mark_after(mark);
-    let following_wake =
-        wake_for_mark(anchor, following_mark, jitter.jitter_millis(following_mark));
-    let last_mark = next_mark_after(following_mark);
-    let last_wake = wake_for_mark(anchor, last_mark, jitter.jitter_millis(last_mark));
-    // Keep or Seen may land on either side of B's receipt wake. Wait for the current
-    // answer or for B to arm the following mark before moving past the open window.
-    // If B arms the mark after that with no answer, the owed receipt was never sent.
-    let outcome = tokio::select! {
-        biased;
-        outcome = next_receipt(events) => outcome,
-        () = clock.not_due_check_now(following_wake) => {
-            move_clock(clock, following_wake);
-            tokio::select! {
-                biased;
-                outcome = next_receipt(events) => outcome,
-                () = clock.not_due_check_now(last_wake) => {
-                    panic!("no receipt frame was confirmed on the two receipt marks after {mark:?}")
-                }
-            }
-        }
-    };
-    assert_eq!(
-        outcome,
-        ReceiptFrameOutcome::Confirmed {
-            results: vec![ReceiptResult::Recorded]
-        }
-    );
 }

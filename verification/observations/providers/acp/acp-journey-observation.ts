@@ -1,3 +1,8 @@
+// Supporting readback for one Codex ACP TUI journey step (J1 skills, J2 commands,
+// J3 history): binds the committed build and owning Host, retains raw native and
+// public responses in the plan fresh evidence directory, and checks each declared
+// C1-C3/U4 outcome.
+// Usage: node verification/observations/providers/acp/acp-journey-observation.ts PLAN.json. See --help.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";

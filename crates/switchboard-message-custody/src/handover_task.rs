@@ -7,10 +7,11 @@
 //! starts one session further on than the last, so a session that stalls never keeps the
 //! others waiting mark after mark.
 //!
-//! A mark runs two passes, direct messages and board notices, each with its own budget: while
-//! both have sessions waiting, the pass that goes first must finish halfway to the following
-//! mark and the other has the rest, and which goes first flips every mark. A stalled lookup,
-//! readiness check or writer in one pass so delays the other by at most one mark.
+//! A mark runs three passes, direct messages, board notices and the senders' write outcomes
+//! (R13), each with its own budget: each pass with sessions waiting gets an equal share of what
+//! is left of the mark when it starts, and the pass that goes first moves on every mark, to the
+//! pass after the one that went first last time. A stalled lookup, readiness check or writer in
+//! one pass so delays the others by at most a mark or two.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -29,6 +30,7 @@ use crate::{
     handover::{HandoffEvent, HandoverError, changes_for},
     handover_notice::{ClaimedNotice, ManagedNoticePort, NoticeAuthority},
     offer_taker::SharedRecipientInbox,
+    outcome_digest::SharedOutcomeDigest,
     recipient_sessions::{RecipientSessionAnswer, RecipientSessionDirectory},
 };
 
@@ -43,8 +45,11 @@ pub(super) struct HandoverRunner {
     /// The session each kind of pass started with last time; the next pass starts after it.
     direct_pass_start: Option<SessionRef>,
     board_pass_start: Option<SessionRef>,
-    /// Whether the board-notice pass goes first at the next mark; it flips every mark.
-    board_pass_first: bool,
+    outcome_pass_start: Option<SessionRef>,
+    /// The pass the next mark tries first; the mark after starts one past whichever went first.
+    next_first_pass: MarkPass,
+    /// Senders' settled write outcomes waiting for their minute mark (R13).
+    outcomes: SharedOutcomeDigest,
     /// Board notices the writer proved it never wrote, whose return to waiting could not be
     /// committed. They are committed again at the next pass while this process lives; after a
     /// restart, recovery records the still-claimed rows as not known, so none is offered twice.
@@ -77,6 +82,7 @@ impl HandoverRunner {
         clock: Arc<dyn RuntimeClock>,
         authority: Arc<NoticeAuthority>,
         stop: watch::Receiver<CustodyRunState>,
+        outcomes: SharedOutcomeDigest,
     ) -> Self {
         let first_mark = next_mark_after(clock.now());
         Self {
@@ -88,7 +94,9 @@ impl HandoverRunner {
             first_mark,
             direct_pass_start: None,
             board_pass_start: None,
-            board_pass_first: false,
+            outcome_pass_start: None,
+            next_first_pass: MarkPass::Direct,
+            outcomes,
             unsettled_non_writes: Vec::new(),
         }
     }
@@ -160,24 +168,46 @@ impl HandoverRunner {
         Ok(())
     }
 
-    /// Runs the mark's direct and board-notice passes before `following`, each with its own
-    /// budget, the first pass flipping every mark.
+    /// Runs the mark's direct, board-notice and write-outcome passes before `following`. Each
+    /// pass with sessions waiting ends at its equal share of what is left of the mark, in an
+    /// order that starts one past the pass that went first at the last mark.
     async fn visit_mark(&mut self, following: SyncTime, report: ReportFailure<'_>) {
-        let direct = self.direct_pass(report).await;
-        let board = self.board_pass(report).await;
-        let first_end = if direct.sessions.is_empty() || board.sessions.is_empty() {
-            following
-        } else {
-            halfway(self.clock.now(), following)
+        let mut direct = Some(self.direct_pass(report).await);
+        let mut board = Some(self.board_pass(report).await);
+        let mut outcomes = Some(self.outcome_pass());
+        let waiting = |pass: MarkPass| match pass {
+            MarkPass::Direct => direct
+                .as_ref()
+                .is_some_and(|pass| !pass.sessions.is_empty()),
+            MarkPass::Board => board.as_ref().is_some_and(|pass| !pass.sessions.is_empty()),
+            MarkPass::Outcomes => outcomes.as_ref().is_some_and(|pass| !pass.is_empty()),
         };
-        let board_first = self.board_pass_first;
-        self.board_pass_first = !board_first;
-        if board_first {
-            self.run_board_pass(board, first_end, report).await;
-            self.run_direct_pass(direct, following, report).await;
-        } else {
-            self.run_direct_pass(direct, first_end, report).await;
-            self.run_board_pass(board, following, report).await;
+        let busy;
+        (busy, self.next_first_pass) = mark_order(self.next_first_pass, waiting);
+        for (position, pass) in busy.iter().enumerate() {
+            let end = share_of_mark(self.clock.now(), following, busy.len() - position);
+            match pass {
+                MarkPass::Direct => {
+                    if let Some(direct) = direct.take() {
+                        self.run_direct_pass(direct, end, report).await;
+                    }
+                }
+                MarkPass::Board => {
+                    if let Some(board) = board.take() {
+                        self.run_board_pass(board, end, report).await;
+                    }
+                }
+                MarkPass::Outcomes => {
+                    if let Some(outcomes) = outcomes.take() {
+                        self.run_outcome_pass(outcomes, end).await;
+                    }
+                }
+            }
+        }
+        // A pass with nothing waiting runs nothing; outcomes taken but never offered wait for
+        // the next mark.
+        if let Some(outcomes) = outcomes {
+            self.requeue_outcomes(outcomes);
         }
     }
 
@@ -341,6 +371,8 @@ mod board_notice_handover_task;
 #[cfg(test)]
 #[path = "handover_task_oracle_test.rs"]
 mod oracle_tests;
+#[path = "outcome_handover_task.rs"]
+mod outcome_handover_task;
 
 /// Where one session's visit sits in its pass: when the pass must finish (the following mark,
 /// or halfway to it when it goes first and the other pass has sessions waiting), and how many
@@ -370,20 +402,67 @@ fn share_deadline(
     now.after(share).min(latest)
 }
 
-/// The time halfway from `now` to `following`, where a mark's first pass ends while the
-/// second has sessions waiting.
-fn halfway(now: SyncTime, following: SyncTime) -> SyncTime {
+/// One of a mark's three passes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MarkPass {
+    Direct,
+    Board,
+    Outcomes,
+}
+
+impl MarkPass {
+    /// The pass after this one, wrapping round.
+    fn following(self) -> Self {
+        match self {
+            Self::Direct => Self::Board,
+            Self::Board => Self::Outcomes,
+            Self::Outcomes => Self::Direct,
+        }
+    }
+
+    /// All three passes, starting with this one.
+    fn rotation(self) -> [Self; 3] {
+        let second = self.following();
+        [self, second, second.following()]
+    }
+}
+
+/// The passes with sessions waiting, in this mark's order starting at `first`, and the pass
+/// the next mark tries first: the one after the pass that goes first now. A mark with nothing
+/// waiting leaves the turn where it was.
+fn mark_order(first: MarkPass, waiting: impl Fn(MarkPass) -> bool) -> (Vec<MarkPass>, MarkPass) {
+    let busy: Vec<MarkPass> = first
+        .rotation()
+        .into_iter()
+        .filter(|pass| waiting(*pass))
+        .collect();
+    let next = busy
+        .first()
+        .map_or(first, |going_first| going_first.following());
+    (busy, next)
+}
+
+/// Where a pass that starts at `now` must end when it and `passes_left - 1` later passes share
+/// what is left of the mark before `following` equally.
+fn share_of_mark(now: SyncTime, following: SyncTime, passes_left: usize) -> SyncTime {
     let (now, following) = (now.unix_millis(), following.unix_millis());
-    SyncTime::from_unix_millis(now.saturating_add(following.saturating_sub(now) / 2))
+    let passes = i64::try_from(passes_left.max(1)).unwrap_or(i64::MAX);
+    SyncTime::from_unix_millis(now.saturating_add(following.saturating_sub(now) / passes))
+}
+
+/// The time halfway from `now` to `following`, where the first of two busy passes ends.
+#[cfg(test)]
+fn halfway(now: SyncTime, following: SyncTime) -> SyncTime {
+    share_of_mark(now, following, 2)
 }
 
 /// The pass's sessions, starting with the first one after the session the previous pass
 /// started with and wrapping round, so the front of the line moves on every pass. Records
 /// this pass's first session for the next.
-fn in_pass_order<Row>(
-    mut sessions: BTreeMap<SessionRef, Vec<Row>>,
+fn in_pass_order<Value>(
+    mut sessions: BTreeMap<SessionRef, Value>,
     previous_start: &mut Option<SessionRef>,
-) -> Vec<(SessionRef, Vec<Row>)> {
+) -> Vec<(SessionRef, Value)> {
     let mut ordered = Vec::with_capacity(sessions.len());
     let mut last = None;
     if let Some(start) = previous_start.as_ref() {

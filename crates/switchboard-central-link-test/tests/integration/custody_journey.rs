@@ -3,7 +3,9 @@
     reason = "The fixture reports the exact task failure that blocks the next observation."
 )]
 
-use super::RealLeases;
+use super::{
+    RealLeases, simulated_link::central_receive::SocketFrameTrace, wire_write_trace::ObservedWrites,
+};
 use central_link_client::ReadyLinkLane;
 use central_link_protocol::{ReceiptResult, ReplyPayload, RequestScope, RequestStatusQuery};
 use collaboration_central_tokio::test_support::{
@@ -13,6 +15,7 @@ use router_clock::{ManualClock, RuntimeClock};
 use std::{future::Future, pin::Pin, sync::Arc};
 use switchboard_central_link::{
     DialAddress,
+    driver_wait::{DriverWait, observe_driver_waits},
     link_driver::{DriverSettings, LinkDriver},
     link_lane::{LinkLaneHandle, link_lane_channel},
     link_policy::LinkStatus,
@@ -50,20 +53,32 @@ use workspace_model::{
 #[path = "custody_arrival.rs"]
 mod custody_arrival;
 
-struct CustodyJourney {
-    central: Arc<MachineLinkFixture>,
+/// The real Mac link driver connected to an in-process Tokio Central on one manual clock.
+pub(super) struct CustodyJourney {
+    pub(super) central: Arc<MachineLinkFixture>,
     shutdown: watch::Sender<bool>,
     _settings: watch::Sender<DriverSettings<u8>>,
-    lane: LinkLaneHandle,
+    pub(super) lane: LinkLaneHandle,
     driver: JoinHandle<()>,
+    /// What the driver waits for, so a journey moves the clock only while it is parked on time.
+    pub(super) driver_waits: watch::Receiver<DriverWait>,
 }
 
 impl CustodyJourney {
-    async fn start(clock: Arc<ManualClock>) -> Self {
+    pub(super) async fn start(clock: Arc<ManualClock>) -> Self {
+        Self::start_traced(clock, None).await
+    }
+
+    /// Starts the journey; with `written`, the driver dials through a socket that records each
+    /// frame the driver writes, at the moment of that write.
+    pub(super) async fn start_traced(
+        clock: Arc<ManualClock>,
+        written: Option<SocketFrameTrace>,
+    ) -> Self {
         let central = Arc::new(start_machine_link_fixture(clock.clone()).await.unwrap());
+        let host = central.origin().strip_prefix("http://").unwrap().to_owned();
         let address = format!(
-            "ws://{}/v1/organizations/{}/link",
-            central.origin().strip_prefix("http://").unwrap(),
+            "ws://{host}/v1/organizations/{}/link",
             central.organization_id.as_str()
         );
         let (settings, settings_rx) = watch::channel(DriverSettings {
@@ -75,23 +90,28 @@ impl CustodyJourney {
         let (inbox, lane) = link_lane_channel();
         let (acquired_tx, mut acquisitions) = mpsc::unbounded_channel();
         let (ended_tx, _endings) = mpsc::unbounded_channel();
-        let driver = tokio::spawn(
-            LinkDriver {
-                machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
-                clock: clock.clone(),
-                lease_source: Arc::new(RealLeases {
-                    central: central.clone(),
-                    mac_clock: clock,
-                    acquisitions: acquired_tx,
-                    endings: ended_tx,
-                }),
-                settings: settings_rx,
-                shutdown: shutdown_rx,
-                status: status_tx,
-                lane,
-            }
-            .run(),
-        );
+        let (waits, driver_waits) = watch::channel(DriverWait::Busy);
+        let link_driver = LinkDriver {
+            machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
+            clock: clock.clone(),
+            lease_source: Arc::new(RealLeases {
+                central: central.clone(),
+                mac_clock: clock.clone(),
+                acquisitions: acquired_tx,
+                endings: ended_tx,
+            }),
+            settings: settings_rx,
+            shutdown: shutdown_rx,
+            status: status_tx,
+            lane,
+        };
+        let run: Pin<Box<dyn Future<Output = ()> + Send>> = match written {
+            None => Box::pin(link_driver.run()),
+            Some(trace) => Box::pin(link_driver.run_with_test_transport(move || {
+                ObservedWrites::connect(host.clone(), trace.clone(), clock.clone())
+            })),
+        };
+        let driver = tokio::spawn(Box::pin(observe_driver_waits(waits, run)));
         assert_eq!(acquisitions.recv().await, Some(None));
         let actual = status
             .wait_for(|status| {
@@ -117,10 +137,11 @@ impl CustodyJourney {
             _settings: settings,
             lane: inbox,
             driver,
+            driver_waits,
         }
     }
 
-    async fn close(self) {
+    pub(super) async fn close(self) {
         self.shutdown.send_replace(true);
         self.driver.await.unwrap();
         let central = Arc::into_inner(self.central);
