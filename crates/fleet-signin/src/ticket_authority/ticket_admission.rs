@@ -16,15 +16,14 @@ use switchboard_session_ports::authority_mint::{
     PrincipalMintError, VerifiedReadProof, mint_verified_principal,
 };
 use switchboard_session_ports::{
-    AuthorizedWorkspaceGrant, RevocationFenceSnapshot, TicketAuthorityFloors,
-    VerifiedReadPrincipal, WorkspaceSessionPermission,
+    AdmittedTicketBinding, AuthorizedWorkspaceGrant, RevocationFenceSnapshot,
+    TicketAuthorityFloors, TicketFence, VerifiedReadPrincipal, WorkspaceSessionPermission,
 };
 use workspace_capability_ticket::{
     AuthorityContext, MachineId, MemberPersonLookup, OrganizationId, PendingTicketVerification,
-    PersonId, SignatureCheckOutcome, TicketKeyId, TicketVerificationError,
-    VerifiedWorkspaceCapabilityTicket,
+    PersonId, SignatureCheckOutcome, TicketVerificationError, VerifiedWorkspaceCapabilityTicket,
 };
-use workspace_ids::WorkspaceId;
+use workspace_ids::{TicketSigningKeyId, WorkspaceId};
 
 /// The authenticated authority the feed serves under (Track 1 §1.3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,13 +79,12 @@ pub enum WorkspaceDenial {
     NotReadable,
 }
 
-/// A ticket admitted for at least one workspace.
+/// A ticket admitted for at least one workspace. The principal's fence carries the admitting
+/// key, the ticket's expiry and the feed session, so every release re-checks all three.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdmittedTicket {
     pub principal: VerifiedReadPrincipal,
     pub denied: Vec<(WorkspaceId, WorkspaceDenial)>,
-    pub kid: TicketKeyId,
-    pub expires_at_ms: u64,
 }
 
 struct FeedPersons<'table>(&'table TicketAuthorityTable);
@@ -144,9 +142,9 @@ impl TicketAuthorityFeed {
         &self,
         ticket: &VerifiedWorkspaceCapabilityTicket,
     ) -> Result<AdmittedTicket, TicketAdmissionRefusal> {
-        let table = self
-            .ready_table()
-            .ok_or(TicketAdmissionRefusal::AuthorityUnavailable)?;
+        let (Some(table), Some(feed_epoch)) = (self.ready_table(), self.ready_epoch()) else {
+            return Err(TicketAdmissionRefusal::AuthorityUnavailable);
+        };
         // A key retired or revoked while the signature was checked no longer admits.
         let key_set = table
             .key_set()
@@ -196,37 +194,49 @@ impl TicketAuthorityFeed {
         if granted.is_empty() {
             return Err(TicketAdmissionRefusal::NoAdmissibleWorkspace { denied });
         }
+        let kid = ticket_id_text(ticket.kid().as_bytes())
+            .and_then(|text| text.parse::<TicketSigningKeyId>().ok())
+            .ok_or(TicketVerificationError::MalformedTicket)?;
         let principal = mint_verified_principal(
             person,
             VerifiedReadProof::WorkspaceTicket {
-                floors: TicketAuthorityFloors {
-                    organization_revision: ticket.organization_revision(),
-                    person_revision: ticket.person_revision(),
+                ticket: TicketFence {
+                    floors: TicketAuthorityFloors {
+                        organization_revision: ticket.organization_revision(),
+                        person_revision: ticket.person_revision(),
+                    },
+                    binding: AdmittedTicketBinding {
+                        kid,
+                        expires_at_ms: ticket.expires_at_ms(),
+                        feed_epoch: feed_epoch.clone(),
+                    },
                 },
                 grants: granted,
             },
         )?;
-        Ok(AdmittedTicket {
-            principal,
-            denied,
-            kid: ticket.kid(),
-            expires_at_ms: ticket.expires_at_ms(),
-        })
+        Ok(AdmittedTicket { principal, denied })
     }
 
-    /// Whether a read admitted under `fence` may still be answered: the feed is ready and no
-    /// value the read was admitted under has moved past it or stopped admitting.
+    /// Whether a read admitted under `fence` may still be answered at `now_ms` (read from the
+    /// caller's injected clock): the feed is ready on the same session that admitted it, the
+    /// signing key is still published, the ticket has not expired, and no value the read was
+    /// admitted under has moved past it or stopped admitting.
     #[must_use]
-    pub fn holds(&self, fence: &RevocationFenceSnapshot) -> bool {
-        let Some(table) = self.ready_table() else {
+    pub fn holds(&self, fence: &RevocationFenceSnapshot, now_ms: u64) -> bool {
+        let (Some(table), Some(epoch)) = (self.ready_table(), self.ready_epoch()) else {
             return false;
         };
-        let ticket_holds = fence.ticket_floors.is_none_or(|floors| {
-            table.organization().is_some_and(|current| {
-                current.admits && current.revision <= floors.organization_revision
-            }) && table
-                .person(&fence.person_id)
-                .is_some_and(|current| current.admits && current.revision <= floors.person_revision)
+        let ticket_holds = fence.ticket.as_ref().is_none_or(|ticket| {
+            let (floors, binding) = (ticket.floors, &ticket.binding);
+            binding.feed_epoch == *epoch
+                && now_ms < binding.expires_at_ms
+                && table.publishes_key(&binding.kid)
+                && table.organization().is_some_and(|current| {
+                    current.admits && current.revision <= floors.organization_revision
+                })
+                && table.person(&fence.person_id).is_some_and(|current| {
+                    current.admits && current.revision <= floors.person_revision
+                })
         });
         ticket_holds
             && fence.workspaces.iter().all(|workspace| {

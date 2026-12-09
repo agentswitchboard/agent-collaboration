@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use switchboard_session_calls::{FollowEnd, FollowFrame, FollowStart, SessionCallResponse};
 use switchboard_session_ports::VerifiedReadPrincipal;
+use switchboard_session_ports::test_support::fixture_feed_epoch;
 use switchboard_session_read_service::{ReadConnection, ReadFollow};
 
 use crate::support::{
@@ -90,7 +91,7 @@ async fn a_lost_feed_cuts_every_ticket_read_and_spares_the_local_owner() {
         "the local owner reads on"
     );
 
-    rig.gate.authority_ready();
+    rig.gate.authority_ready(fixture_feed_epoch());
     assert!(
         matches!(
             newest_page(&connection, &reader, &in_a, 5).await,

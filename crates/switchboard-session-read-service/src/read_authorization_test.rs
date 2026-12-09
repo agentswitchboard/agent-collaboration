@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
+use router_clock::{ManualClock, RuntimeClock};
 use switchboard_session_log::SearchReadScope;
 use switchboard_session_ports::{
     TicketAuthorityFloors,
-    test_support::{local_owner_reader, read_grant, workspace_ticket_reader},
+    test_support::{fixture_feed_epoch, local_owner_reader, read_grant, workspace_ticket_reader},
 };
 use workspace_ids::{PersonId, WorkspaceId};
 
@@ -25,10 +28,11 @@ fn workspace(last: &str) -> WorkspaceId {
         .expect("workspace")
 }
 
-/// A gate whose ticket authority feed has synced.
+/// A gate whose ticket authority feed has synced, in the session fixture tickets name.
 fn ready_gate() -> RevocationGate {
-    let gate = RevocationGate::default();
-    gate.authority_ready();
+    let clock: Arc<dyn RuntimeClock> = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let gate = RevocationGate::new(clock);
+    gate.authority_ready(fixture_feed_epoch());
     gate
 }
 

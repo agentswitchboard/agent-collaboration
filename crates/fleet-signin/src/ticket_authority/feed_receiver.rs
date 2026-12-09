@@ -107,6 +107,16 @@ impl TicketAuthorityFeed {
         }
     }
 
+    /// The session the served table came from, only while ready. A read admitted under another
+    /// session is not released, even when this session's floors are equal.
+    #[must_use]
+    pub fn ready_epoch(&self) -> Option<&TicketAuthoritySyncId> {
+        match &self.phase {
+            FeedPhase::Ready { sync_id, .. } => Some(sync_id),
+            FeedPhase::Unavailable | FeedPhase::Snapshot { .. } | FeedPhase::CatchUp { .. } => None,
+        }
+    }
+
     /// A new session was opened on a fresh link: fenced until it is ready.
     pub fn begin(&mut self, sync_id: TicketAuthoritySyncId) {
         self.phase = FeedPhase::Snapshot {

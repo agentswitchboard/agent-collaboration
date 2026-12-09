@@ -11,6 +11,7 @@ mod v22_cutoff_pins_and_restart;
 mod v22_feed_loss;
 mod v22_pages_against_live_writer;
 mod v22_revocation;
+mod v22_ticket_binding;
 mod v23_live_text;
 mod v24_search_reader;
 mod v26_approval_reader;

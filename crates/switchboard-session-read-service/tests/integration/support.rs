@@ -15,8 +15,12 @@ use switchboard_session_payloads::{
     AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder, UserBody,
 };
 use switchboard_session_ports::{
-    FollowFrames, SessionReadPort, TicketAuthorityFloors, VerifiedReadPrincipal,
-    test_support::{local_owner_reader, read_grant, workspace_ticket_reader},
+    AdmittedTicketBinding, FollowFrames, SessionReadPort, TicketAuthorityFloors,
+    VerifiedReadPrincipal,
+    test_support::{
+        bound_workspace_ticket_reader, fixture_feed_epoch, local_owner_reader, read_grant,
+        workspace_ticket_reader,
+    },
 };
 use switchboard_session_read_service::{
     ApprovalWaitDisclosure, ReadConnection, ReadLimits, ReadServiceParts, ReadSessionDirectory,
@@ -53,6 +57,25 @@ pub fn ticket_reader(person_id: PersonId, workspaces: &[&WorkspaceId]) -> Verifi
     workspace_ticket_reader(
         person_id,
         FLOORS,
+        workspaces
+            .iter()
+            .map(|workspace| read_grant((*workspace).clone(), 1, 1))
+            .collect(),
+    )
+    .expect("mint")
+}
+
+/// As [`ticket_reader`], for a ticket admitted under `binding`: its own key, expiry and feed
+/// session.
+pub fn bound_ticket_reader(
+    person_id: PersonId,
+    workspaces: &[&WorkspaceId],
+    binding: AdmittedTicketBinding,
+) -> VerifiedReadPrincipal {
+    bound_workspace_ticket_reader(
+        person_id,
+        FLOORS,
+        binding,
         workspaces
             .iter()
             .map(|workspace| read_grant((*workspace).clone(), 1, 1))
@@ -203,9 +226,12 @@ impl Rig {
         }
         let stop = CancellationToken::new();
         let writer_task = tokio::spawn(task.run(stop.clone()));
-        // The Router's ticket authority feed has synced; a case that needs it lost says so.
-        let gate = Arc::new(RevocationGate::default());
-        gate.authority_ready();
+        // The Router's ticket authority feed has synced, in the session fixture tickets were
+        // admitted under; a case that needs it lost or replaced says so.
+        let gate = Arc::new(RevocationGate::new(
+            Arc::clone(&clock) as Arc<dyn RuntimeClock>
+        ));
+        gate.authority_ready(fixture_feed_epoch());
         let service = SessionReadService::new(ReadServiceParts {
             writer: Arc::clone(&writer),
             directory: Arc::clone(&directory) as Arc<dyn ReadSessionDirectory>,

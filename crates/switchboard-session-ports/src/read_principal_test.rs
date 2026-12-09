@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use super::{
-    AuthorizedWorkspaceGrant, ReadReach, RevocationFenceSnapshot, TicketAuthorityFloors,
-    WorkspaceFence, WorkspaceSessionPermission,
+    AdmittedTicketBinding, AuthorizedWorkspaceGrant, ReadReach, RevocationFenceSnapshot,
+    TicketAuthorityFloors, TicketFence, WorkspaceFence, WorkspaceSessionPermission,
 };
 use crate::authority_mint::{PrincipalMintError, VerifiedReadProof, mint_verified_principal};
 use workspace_ids::{PersonId, WorkspaceId};
@@ -10,11 +10,24 @@ use workspace_ids::{PersonId, WorkspaceId};
 const PERSON: &str = "01890f2e-7b4c-7cc0-98c4-000000000010";
 const WORKSPACE_A: &str = "01890f2e-7b4c-7cc0-98c4-0000000000a1";
 const WORKSPACE_B: &str = "01890f2e-7b4c-7cc0-98c4-0000000000b2";
+const KID: &str = "01890f2e-7b4c-7cc0-98c4-0000000000c3";
+const FEED_EPOCH: &str = "01890f2e-7b4c-7cc0-98c4-0000000000d4";
 
 const FLOORS: TicketAuthorityFloors = TicketAuthorityFloors {
     organization_revision: 4,
     person_revision: 9,
 };
+
+fn ticket() -> TicketFence {
+    TicketFence {
+        floors: FLOORS,
+        binding: AdmittedTicketBinding {
+            kid: KID.parse().unwrap(),
+            expires_at_ms: 1_800_000_300_000,
+            feed_epoch: FEED_EPOCH.parse().unwrap(),
+        },
+    }
+}
 
 fn person() -> PersonId {
     PERSON.parse().unwrap()
@@ -33,12 +46,14 @@ fn grant(workspace_id: &str, epoch: u64, allowance: u64) -> AuthorizedWorkspaceG
     }
 }
 
+/// The fence carries the admitting key, expiry and feed session as well as the floors, so a
+/// release can refuse a removed key, an expired ticket or a replaced feed session.
 #[test]
 fn a_workspace_ticket_principal_captures_every_fence_it_was_admitted_under() {
     let principal = mint_verified_principal(
         person(),
         VerifiedReadProof::WorkspaceTicket {
-            floors: FLOORS,
+            ticket: ticket(),
             grants: vec![grant(WORKSPACE_A, 3, 1), grant(WORKSPACE_B, 7, 2)],
         },
     )
@@ -50,7 +65,7 @@ fn a_workspace_ticket_principal_captures_every_fence_it_was_admitted_under() {
         principal.revocation_fence(),
         RevocationFenceSnapshot {
             person_id: person(),
-            ticket_floors: Some(FLOORS),
+            ticket: Some(ticket()),
             workspaces: vec![
                 WorkspaceFence {
                     workspace_id: workspace(WORKSPACE_A),
@@ -74,7 +89,7 @@ fn a_local_owner_without_a_ticket_reaches_no_workspace() {
     assert_eq!(principal.reach(), &ReadReach::LocalOwner);
     assert_eq!(principal.workspace_ticket(), None);
     let fence = principal.revocation_fence();
-    assert_eq!(fence.ticket_floors, None);
+    assert_eq!(fence.ticket, None);
     assert!(fence.workspaces.is_empty());
 }
 
@@ -83,15 +98,16 @@ fn a_local_owner_with_a_ticket_keeps_both_reaches() {
     let principal = mint_verified_principal(
         person(),
         VerifiedReadProof::LocalOwnerWithWorkspaceTicket {
-            floors: FLOORS,
+            ticket: ticket(),
             grants: vec![grant(WORKSPACE_A, 1, 1)],
         },
     )
     .unwrap();
     assert!(principal.is_local_owner());
-    let ticket = principal.workspace_ticket().unwrap();
-    assert_eq!(ticket.floors(), FLOORS);
-    assert_eq!(ticket.grants(), [grant(WORKSPACE_A, 1, 1)]);
+    let held = principal.workspace_ticket().unwrap();
+    assert_eq!(held.floors(), FLOORS);
+    assert_eq!(held.fence(), ticket());
+    assert_eq!(held.grants(), [grant(WORKSPACE_A, 1, 1)]);
 }
 
 #[test]
@@ -111,11 +127,11 @@ fn the_mint_refuses_tickets_that_could_not_have_been_issued() {
     ] {
         for proof in [
             VerifiedReadProof::WorkspaceTicket {
-                floors: FLOORS,
+                ticket: ticket(),
                 grants: grants.clone(),
             },
             VerifiedReadProof::LocalOwnerWithWorkspaceTicket {
-                floors: FLOORS,
+                ticket: ticket(),
                 grants: grants.clone(),
             },
         ] {

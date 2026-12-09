@@ -275,6 +275,13 @@ impl TicketAuthorityTable {
         Ok(ValidatedTicketKeySet::try_new(self.key_changes, entries)?)
     }
 
+    /// Whether `kid` is still a published key a ticket may have been signed with (staged,
+    /// active or grace). A retired or revoked key, or one never seen, is not.
+    #[must_use]
+    pub fn publishes_key(&self, kid: &TicketSigningKeyId) -> bool {
+        matches!(self.keys.get(kid), Some(KeyRecord::Usable { .. }))
+    }
+
     /// How many key lifecycle steps the table has applied; the key set's generation.
     #[must_use]
     pub const fn key_changes(&self) -> u64 {

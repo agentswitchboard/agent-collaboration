@@ -417,7 +417,7 @@ fn hegel_each_fence_cuts_exactly_its_scope() {
             None => assert!(outcome.is_err(), "{outcome:?}"),
         }
         assert!(
-            !feed.holds(&fence),
+            !feed.holds(&fence, NOW_MS),
             "the first read's reply must not be released"
         );
         // Credited only after the admission and release assertions above.
@@ -443,6 +443,99 @@ fn hegel_each_fence_cuts_exactly_its_scope() {
     .settings(hegel::Settings::new().test_cases(150))
     .run();
     reach.assert_all_reached();
+}
+
+fn admitted_fence(
+    feed: &TicketAuthorityFeed,
+) -> switchboard_session_ports::RevocationFenceSnapshot {
+    let pending = feed
+        .prepare_admission(
+            &router(),
+            signed_ticket(PERSON_A, ISSUED).as_bytes(),
+            NOW_MS,
+        )
+        .unwrap();
+    let verified =
+        futures_util::FutureExt::now_or_never(verify_ticket_signature(pending, &AwsLcVerifier))
+            .unwrap()
+            .unwrap();
+    feed.complete_admission(&verified)
+        .unwrap()
+        .principal
+        .revocation_fence()
+}
+
+/// The fence an admission captures names the signing key, the ticket's expiry and the feed
+/// session that admitted it.
+#[test]
+fn admission_binds_the_key_the_expiry_and_the_feed_session() {
+    let fence = admitted_fence(&ready_feed(ISSUED));
+    let binding = fence.ticket.unwrap().binding;
+    assert_eq!(binding.kid.as_str(), KID);
+    assert_eq!(binding.expires_at_ms, NOW_MS + 299_000);
+    assert_eq!(binding.feed_epoch, sync());
+}
+
+/// Release (R58, F2): with every floor unchanged, a read admitted earlier is still refused once
+/// its signing key is revoked, once the injected clock reaches the ticket's expiry, or once a
+/// different feed session is the ready one, even though that session carries equal floors.
+///
+/// Wrong-build falsifier: a `holds` that compared only the numeric floors releases all three.
+#[test]
+fn a_release_refuses_a_removed_key_an_expired_ticket_and_a_replaced_feed_session() {
+    let feed = ready_feed(ISSUED);
+    let fence = admitted_fence(&feed);
+    let expiry = NOW_MS + 299_000;
+    assert!(feed.holds(&fence, NOW_MS), "admitted and unchanged");
+    assert!(
+        feed.holds(&fence, expiry - 1),
+        "one millisecond before expiry"
+    );
+    assert!(!feed.holds(&fence, expiry), "expired on the injected clock");
+
+    let mut revoked = ready_feed(ISSUED);
+    advance(
+        &mut revoked,
+        1,
+        AuthorityDelta::TicketKeyRevoked {
+            kid: KID.parse().unwrap(),
+        },
+    );
+    assert!(
+        !revoked.holds(&fence, NOW_MS),
+        "the signing key was revoked"
+    );
+
+    let replacement: TicketAuthoritySyncId =
+        "019f0000-0000-7000-8000-00000000b00a".parse().unwrap();
+    let mut resynced = ready_feed(ISSUED);
+    resynced.begin(replacement.clone());
+    resynced.receive(TicketAuthorityFeedFrame::SyncChunk(RevocationSyncChunk {
+        sync_id: replacement.clone(),
+        snapshot_seq: 1,
+        chunk_index: 0,
+        is_last_chunk: true,
+        ticket_keys: vec![PublishedTicketKey {
+            kid: KID.parse().unwrap(),
+            lifecycle: PublishedKeyState::Active,
+            public_key: URL_SAFE_NO_PAD.encode(key_pair().public_key().as_ref()),
+        }],
+        floors: floors(ISSUED, PERSON_A, true),
+    }));
+    resynced.receive(TicketAuthorityFeedFrame::Ready(RevocationSyncReady {
+        sync_id: replacement.clone(),
+        last_stream_seq: 0,
+        ready_durable_seq: 1,
+    }));
+    assert_eq!(resynced.ready_epoch(), Some(&replacement));
+    assert!(
+        !resynced.holds(&fence, NOW_MS),
+        "admitted under the replaced session, equal floors notwithstanding"
+    );
+    assert!(
+        resynced.holds(&admitted_fence(&resynced), NOW_MS),
+        "a ticket admitted under the new session reads again"
+    );
 }
 
 #[test]

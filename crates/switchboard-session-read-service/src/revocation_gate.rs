@@ -8,22 +8,39 @@
 //! the hand-over. Advancing a workspace's values cuts only that workspace; advancing a ticket
 //! revision cuts every workspace read under that ticket. Until the ticket authority feed is
 //! ready, and whenever its link is lost, every read under a ticket or a workspace is cut.
+//!
+//! A read under a ticket is also bound to the ticket itself (`sessions/DEL-23`, F2): it is cut
+//! once the key that signed the ticket is removed, once the injected clock reaches the ticket's
+//! expiry, and once a different feed session is the ready one, even when that session carries
+//! equal floors. Time is read only from the clock the gate was made with.
 
-use std::collections::BTreeMap;
-use std::sync::{PoisonError, RwLock};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, PoisonError, RwLock};
 
-use switchboard_session_ports::{TicketAuthorityFloors, WorkspaceFence};
+use router_clock::RuntimeClock;
+use switchboard_session_ports::{TicketFence, WorkspaceFence};
 use tokio::sync::watch;
-use workspace_ids::{PersonId, WorkspaceId};
+use workspace_ids::{PersonId, TicketAuthoritySyncId, TicketSigningKeyId, WorkspaceId};
 
 /// The authority one read was admitted under, for the workspaces it reads.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReleaseFence {
     pub person_id: PersonId,
     /// Absent for a local owner reading only sessions bound to no workspace.
-    pub ticket_floors: Option<TicketAuthorityFloors>,
+    pub ticket: Option<TicketFence>,
     /// Every workspace the read queried, even one that contributed nothing to the reply.
     pub workspaces: Vec<WorkspaceFence>,
+}
+
+impl ReleaseFence {
+    /// When the ticket the read was admitted under expires, on the injected clock's UTC
+    /// milliseconds; none for a read under no ticket.
+    #[must_use]
+    pub fn ticket_expires_at_ms(&self) -> Option<u64> {
+        self.ticket
+            .as_ref()
+            .map(|ticket| ticket.binding.expires_at_ms)
+    }
 }
 
 /// The reply was not released: the authority it was admitted under was revoked.
@@ -32,13 +49,14 @@ pub struct ReleaseFence {
 pub struct Revoked;
 
 /// Whether the ticket authority feed is serving current values (`sessions/DEL-23`).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 enum AuthorityFeed {
     /// No feed has synced, or the link carrying it was lost: nothing read under a ticket or a
     /// workspace is released.
     #[default]
     Unavailable,
-    Ready,
+    /// The feed session `epoch` is ready. Only tickets admitted under it are released.
+    Ready { epoch: TicketAuthoritySyncId },
 }
 
 #[derive(Default)]
@@ -48,20 +66,31 @@ struct CurrentAuthority {
     person_revisions: BTreeMap<PersonId, i64>,
     workspace_auth_epochs: BTreeMap<(PersonId, WorkspaceId), u64>,
     allowance_generations: BTreeMap<WorkspaceId, u64>,
+    /// Signing keys retired or revoked. A key never comes back, so this only grows.
+    removed_keys: BTreeSet<TicketSigningKeyId>,
 }
 
 impl CurrentAuthority {
-    fn holds(&self, fence: &ReleaseFence) -> bool {
+    fn holds(&self, fence: &ReleaseFence, now_ms: u64) -> bool {
         // Fail closed: a read admitted under a ticket or a workspace needs a ready feed. A
         // value the ready feed never sent is one the reader's admission already required, so
         // only an advance can cut it from here.
-        let fenced = fence.ticket_floors.is_some() || !fence.workspaces.is_empty();
-        if fenced && self.feed != AuthorityFeed::Ready {
+        let fenced = fence.ticket.is_some() || !fence.workspaces.is_empty();
+        let ready_epoch = match &self.feed {
+            AuthorityFeed::Ready { epoch } => Some(epoch),
+            AuthorityFeed::Unavailable => None,
+        };
+        if fenced && ready_epoch.is_none() {
             return false;
         }
-        let ticket_holds = fence.ticket_floors.is_none_or(|floors| {
-            self.organization_revision
-                .is_none_or(|current| current <= floors.organization_revision)
+        let ticket_holds = fence.ticket.as_ref().is_none_or(|ticket| {
+            let (floors, binding) = (ticket.floors, &ticket.binding);
+            ready_epoch == Some(&binding.feed_epoch)
+                && now_ms < binding.expires_at_ms
+                && !self.removed_keys.contains(&binding.kid)
+                && self
+                    .organization_revision
+                    .is_none_or(|current| current <= floors.organization_revision)
                 && self
                     .person_revisions
                     .get(&fence.person_id)
@@ -83,6 +112,8 @@ impl CurrentAuthority {
 /// The current authority values and the release barrier over them.
 pub struct RevocationGate {
     current: RwLock<CurrentAuthority>,
+    /// The one injected clock a ticket's expiry is read against.
+    clock: Arc<dyn RuntimeClock>,
     /// Counts every advance, so a waiting follow re-checks its own fence.
     advanced: watch::Sender<u64>,
     #[cfg(feature = "test-support")]
@@ -91,10 +122,13 @@ pub struct RevocationGate {
     join_hold: crate::release_hold::ReleaseHold,
 }
 
-impl Default for RevocationGate {
-    fn default() -> Self {
+impl RevocationGate {
+    /// A gate whose feed has not synced yet, reading ticket expiry from `clock`.
+    #[must_use]
+    pub fn new(clock: Arc<dyn RuntimeClock>) -> Self {
         Self {
             current: RwLock::default(),
+            clock,
             advanced: watch::channel(0).0,
             #[cfg(feature = "test-support")]
             release_hold: crate::release_hold::ReleaseHold::default(),
@@ -102,16 +136,20 @@ impl Default for RevocationGate {
             join_hold: crate::release_hold::ReleaseHold::default(),
         }
     }
-}
 
-impl RevocationGate {
+    /// The injected clock's UTC milliseconds; a time before 1970 counts as zero.
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.clock.utc_now().timestamp_millis()).unwrap_or(0)
+    }
+
     /// Whether a read admitted under `fence` may still be answered.
     #[must_use]
     pub fn holds(&self, fence: &ReleaseFence) -> bool {
+        let now_ms = self.now_ms();
         self.current
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .holds(fence)
+            .holds(fence, now_ms)
     }
 
     /// Hands `payload` over only while `fence` still holds.
@@ -148,12 +186,30 @@ impl RevocationGate {
         fence: &ReleaseFence,
         payload: Payload,
     ) -> Result<Payload, Revoked> {
+        let now_ms = self.now_ms();
         let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
-        if current.holds(fence) {
+        if current.holds(fence, now_ms) {
             Ok(payload)
         } else {
             Err(Revoked)
         }
+    }
+
+    /// When, on the injected clock's elapsed time, the ticket `fence` was admitted under
+    /// expires, so an idle follow wakes and re-checks at that moment; none for a read under no
+    /// ticket.
+    #[must_use]
+    pub fn ticket_expiry_deadline(
+        &self,
+        fence: &ReleaseFence,
+    ) -> Option<router_clock::ClockInstant> {
+        let expires_at_ms = fence.ticket_expires_at_ms()?;
+        let remaining = expires_at_ms.saturating_sub(self.now_ms());
+        Some(
+            self.clock
+                .monotonic_now()
+                .after(std::time::Duration::from_millis(remaining)),
+        )
     }
 
     /// Changes whenever any value advances.
@@ -162,10 +218,19 @@ impl RevocationGate {
         self.advanced.subscribe()
     }
 
-    /// The ticket authority feed synced: reads under tickets and workspaces may be released
-    /// again, at the values it carried.
-    pub fn authority_ready(&self) {
-        self.advance(|current| current.feed = AuthorityFeed::Ready);
+    /// The ticket authority feed session `epoch` synced: reads under tickets admitted in that
+    /// session, and reads under workspaces, may be released again at the values it carried. A
+    /// read admitted under an earlier session stays cut; its reader is admitted again.
+    pub fn authority_ready(&self, epoch: TicketAuthoritySyncId) {
+        self.advance(|current| current.feed = AuthorityFeed::Ready { epoch });
+    }
+
+    /// A ticket signing key was retired or emergency-revoked: every read under a ticket it
+    /// signed is cut, at once and for good.
+    pub fn ticket_key_removed(&self, kid: &TicketSigningKeyId) {
+        self.advance(|current| {
+            current.removed_keys.insert(kid.clone());
+        });
     }
 
     /// The feed's link was lost or it must resync: every read under a ticket or a workspace is
