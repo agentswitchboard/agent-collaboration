@@ -1665,6 +1665,7 @@ dependencies = [
  "chrono",
  "collaboration-central-conformance",
  "collaboration-central-core",
+ "collaboration-central-tokio",
  "fleet-actor-identity",
  "fleet-approvals",
  "fleet-contracts",
@@ -1708,8 +1709,10 @@ dependencies = [
  "worker",
  "worker-macros",
  "worker-sys",
+ "workspace-capability-ticket",
  "workspace-ids",
  "workspace-model",
+ "zeroize",
 ]
 
 [[package]]
@@ -1725,6 +1728,7 @@ dependencies = [
  "chrono",
  "fleet-identity-protocol",
  "fleet-rpc",
+ "fleet-runtime-ports",
  "futures-util",
  "reqwest 0.12.28",
  "reqwest-websocket",
@@ -1733,8 +1737,10 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "workspace-capability-ticket",
  "workspace-ids",
  "workspace-model",
+ "zeroize",
 ]
 
 [[package]]
@@ -1792,9 +1798,11 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "workspace-capability-ticket",
  "workspace-ids",
  "workspace-model",
  "workspace-rules",
+ "zeroize",
 ]
 
 [[package]]
@@ -1832,6 +1840,7 @@ dependencies = [
  "ring",
  "router-clock",
  "runtime-primitives",
+ "rustix",
  "serde",
  "serde_json",
  "sqlx",
@@ -1843,8 +1852,10 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "workspace-capability-ticket",
  "workspace-ids",
  "workspace-model",
+ "zeroize",
 ]
 
 [[package]]
@@ -2995,6 +3006,7 @@ dependencies = [
  "specta",
  "uuid",
  "workspace-ids",
+ "zeroize",
 ]
 
 [[package]]
@@ -7833,6 +7845,16 @@ dependencies = [
  "switchboard-approval-ports",
  "switchboard-run-gate",
  "tempfile",
+ "thiserror 2.0.18",
+ "uuid",
+]
+
+[[package]]
+name = "workspace-capability-ticket"
+version = "0.1.197"
+dependencies = [
+ "base64 0.22.1",
+ "hegeltest",
  "thiserror 2.0.18",
  "uuid",
 ]

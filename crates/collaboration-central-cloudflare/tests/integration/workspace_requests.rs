@@ -7,7 +7,12 @@ use std::sync::{
 use workerd_host::WorkerdHost;
 use workspace_model as m;
 
+mod kek_ledger_v6;
+mod runtime_crypto_ports;
+mod sealed_storage_v5;
+mod sealed_storage_v5_cache_f2;
 mod support;
+mod ticket_key_lifecycle_v7;
 mod workerd_host;
 use support::*;
 

@@ -16,6 +16,8 @@ pub mod identity_contract;
 pub mod signin_test_observation;
 #[cfg(feature = "test-support")]
 pub mod storage_conformance;
+#[cfg(feature = "test-support")]
+pub mod storage_secret_scanner;
 
 pub use fleet_machine_login::link_authority::{
     ValidatedMachineConnection, recheck_lent_link_authority,
@@ -177,4 +179,12 @@ pub use central_person_link::{
     PersonSocketAttachment,
 };
 pub use person_link_admission::{PersonLinkAdmission, PersonLinkReply, PersonSocketRegistration};
+pub mod kek_ledger;
+pub mod org_kek_fence;
 mod owner_decision_application;
+pub mod ticket_key_custody;
+mod ticket_key_custody_issuance;
+mod ticket_key_custody_lifecycle;
+mod ticket_key_custody_sql;
+mod ticket_key_custody_types;
+pub mod ticket_key_envelope;

@@ -12,6 +12,8 @@ workspace = true
 
 [features]
 wire-export = ["dep:specta"]
+# The deterministic-nonce seal that builds the agreed envelope vector; tests only.
+test-support = []
 
 [dependencies]
 central-storage.workspace = true
@@ -21,6 +23,7 @@ workspace-ids.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 specta = { workspace = true, features = ["derive"], optional = true }

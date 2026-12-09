@@ -26,6 +26,23 @@ O1), with a test-only `widgets` schema from `collaboration-central-core`'s
 
 Run: `cargo nextest run -p collaboration-central-tokio --features test-support`.
 
+- `runtime_crypto_ports` (pq/DEL-01): the aws-lc-rs ML-DSA-65, AES-256-GCM seed
+  wrap and HMAC-SHA512 adapters run `collaboration-central-conformance`'s
+  `crypto-port-vectors` suites. Every expected answer is pinned and independent of
+  aws-lc-rs (Node WebCrypto, the spike's workerd signatures, RFC 4231); each case id
+  must appear exactly once and pass. SPKI and seed-form PKCS#8 come from a separate
+  synthetic aws-lc-rs key pair, never from the adapter's handle.
+- `kek_ledger_v6`, `ticket_key_lifecycle_v7`, `sealed_storage_v5`,
+  `sealed_storage_v5_cache_f2`, and `ticket_custody_stateful_pbt` (pq/DEL-01):
+  real `<root>/kek_ledger.sqlite`, real `<org>.sqlite` org stores with automatic
+  `org_kek_commit_floor` open-sync, real `aws-lc-rs` ML-DSA-65 and AES-256-GCM
+  seed wrap, `TicketKeyOwnerCache` invalidation-epoch anti-resurrection, atomic
+  lifecycle transitions + `central_revocation_log` appends, 3-phase guarded
+  issuance under serialized transaction contention, raw SQLite/WAL/SHM storage
+  scans with positive controls, and a Tier 3 stateful generated Hegel campaign
+  (`ticket_custody_stateful_pbt`) checked against an independent reference oracle
+  with campaign-recorded reachability assertions.
+
 - `alarm_publication_order`: holds an older real commit before alarm publication,
   then forces a newer batch to queue or expose the forbidden commit order. It covers
   set/set, clear/set and set/clear, with alarm readback compared to stored rows.

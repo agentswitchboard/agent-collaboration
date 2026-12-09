@@ -11,11 +11,22 @@ mod cloudflare_transport;
 #[cfg(feature = "test-support")]
 mod driver_scenarios;
 mod http_body;
+mod kek_ledger_object;
 mod object_location;
 mod object_migrations;
 mod organization_signin_link;
 #[cfg(feature = "test-support")]
 mod receipt_witness;
+#[cfg_attr(
+    not(feature = "test-support"),
+    expect(
+        dead_code,
+        reason = "HMAC and ML-DSA verification ports are wired by sessions/DEL-23 and mac-cutover/DEL-15"
+    )
+)]
+mod runtime_crypto;
+#[cfg(feature = "test-support")]
+mod runtime_crypto_cases;
 mod sign_in_crypto;
 mod sign_in_trust;
 mod signin_observation;
@@ -23,6 +34,8 @@ mod statement_store;
 #[cfg(feature = "test-support")]
 mod storage_cases;
 mod store_wire;
+#[cfg(feature = "test-support")]
+mod ticket_custody_cases;
 mod worker_clock;
 mod workspace_approval_transactions;
 mod workspace_central_object;
@@ -33,6 +46,7 @@ mod workspace_session_transactions;
 mod workspace_store_object;
 #[cfg(feature = "test-support")]
 pub use driver_scenarios::DriverScenarioObject;
+pub use kek_ledger_object::KekLedgerObject;
 #[cfg(feature = "test-support")]
 pub use storage_cases::StorageCaseObject;
 pub use workspace_central_object::CentralObject;
@@ -56,6 +70,16 @@ pub async fn main(
     if let Some(response) = workspace_link_entry::front_door_probe::unmarked(&request, &env).await {
         return response;
     }
+    #[cfg(feature = "test-support")]
+    let request = match runtime_crypto_cases::route(request).await? {
+        Ok(response) => return Ok(response),
+        Err(request) => request,
+    };
+    #[cfg(feature = "test-support")]
+    let request = match ticket_custody_cases::route(request, &env).await? {
+        Ok(response) => return Ok(response),
+        Err(request) => request,
+    };
     #[cfg(feature = "test-support")]
     let request = match storage_cases::route(request, &env).await? {
         Ok(response) => return Ok(response),
