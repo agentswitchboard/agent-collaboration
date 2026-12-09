@@ -6,7 +6,8 @@
 //! made readable only while every value it was admitted under is still at least the current
 //! one, checked under the gate's read lock, so an advance can never fall between the check and
 //! the hand-over. Advancing a workspace's values cuts only that workspace; advancing a ticket
-//! revision cuts every workspace read under that ticket.
+//! revision cuts every workspace read under that ticket. Until the ticket authority feed is
+//! ready, and whenever its link is lost, every read under a ticket or a workspace is cut.
 
 use std::collections::BTreeMap;
 use std::sync::{PoisonError, RwLock};
@@ -30,8 +31,19 @@ pub struct ReleaseFence {
 #[error("the read's authority was revoked before its reply was released")]
 pub struct Revoked;
 
+/// Whether the ticket authority feed is serving current values (`sessions/DEL-23`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum AuthorityFeed {
+    /// No feed has synced, or the link carrying it was lost: nothing read under a ticket or a
+    /// workspace is released.
+    #[default]
+    Unavailable,
+    Ready,
+}
+
 #[derive(Default)]
 struct CurrentAuthority {
+    feed: AuthorityFeed,
     organization_revision: Option<i64>,
     person_revisions: BTreeMap<PersonId, i64>,
     workspace_auth_epochs: BTreeMap<(PersonId, WorkspaceId), u64>,
@@ -40,6 +52,13 @@ struct CurrentAuthority {
 
 impl CurrentAuthority {
     fn holds(&self, fence: &ReleaseFence) -> bool {
+        // Fail closed: a read admitted under a ticket or a workspace needs a ready feed. A
+        // value the ready feed never sent is one the reader's admission already required, so
+        // only an advance can cut it from here.
+        let fenced = fence.ticket_floors.is_some() || !fence.workspaces.is_empty();
+        if fenced && self.feed != AuthorityFeed::Ready {
+            return false;
+        }
         let ticket_holds = fence.ticket_floors.is_none_or(|floors| {
             self.organization_revision
                 .is_none_or(|current| current <= floors.organization_revision)
@@ -141,6 +160,18 @@ impl RevocationGate {
     #[must_use]
     pub fn advances(&self) -> watch::Receiver<u64> {
         self.advanced.subscribe()
+    }
+
+    /// The ticket authority feed synced: reads under tickets and workspaces may be released
+    /// again, at the values it carried.
+    pub fn authority_ready(&self) {
+        self.advance(|current| current.feed = AuthorityFeed::Ready);
+    }
+
+    /// The feed's link was lost or it must resync: every read under a ticket or a workspace is
+    /// cut until it is ready again. Values already applied stay, and only move forward.
+    pub fn authority_lost(&self) {
+        self.advance(|current| current.feed = AuthorityFeed::Unavailable);
     }
 
     /// The organization's revision moved on: every ticket issued under an older one is revoked.

@@ -8,6 +8,7 @@
 
 mod support;
 mod v22_cutoff_pins_and_restart;
+mod v22_feed_loss;
 mod v22_pages_against_live_writer;
 mod v22_revocation;
 mod v23_live_text;

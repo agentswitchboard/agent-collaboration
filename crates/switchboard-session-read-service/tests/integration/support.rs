@@ -203,7 +203,9 @@ impl Rig {
         }
         let stop = CancellationToken::new();
         let writer_task = tokio::spawn(task.run(stop.clone()));
+        // The Router's ticket authority feed has synced; a case that needs it lost says so.
         let gate = Arc::new(RevocationGate::default());
+        gate.authority_ready();
         let service = SessionReadService::new(ReadServiceParts {
             writer: Arc::clone(&writer),
             directory: Arc::clone(&directory) as Arc<dyn ReadSessionDirectory>,

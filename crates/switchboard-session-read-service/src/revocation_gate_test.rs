@@ -33,10 +33,25 @@ fn fence(workspaces: &[&WorkspaceId]) -> ReleaseFence {
     }
 }
 
+fn local_owner_fence() -> ReleaseFence {
+    ReleaseFence {
+        person_id: person(),
+        ticket_floors: None,
+        workspaces: Vec::new(),
+    }
+}
+
+/// A gate whose ticket authority feed has synced.
+fn ready_gate() -> RevocationGate {
+    let gate = RevocationGate::default();
+    gate.authority_ready();
+    gate
+}
+
 #[test]
 fn a_workspace_advance_cuts_that_workspace_and_leaves_the_other() {
     let (a, b) = (workspace("000a"), workspace("000b"));
-    let gate = RevocationGate::default();
+    let gate = ready_gate();
     gate.advance_workspace_auth_epoch(&person(), &a, 3);
     assert!(gate.holds(&fence(&[&a])), "an equal epoch still holds");
 
@@ -55,12 +70,12 @@ fn a_workspace_advance_cuts_that_workspace_and_leaves_the_other() {
 #[test]
 fn a_ticket_revision_advance_cuts_every_workspace_on_the_ticket() {
     let (a, b) = (workspace("000a"), workspace("000b"));
-    let gate = RevocationGate::default();
+    let gate = ready_gate();
     gate.advance_person_revision(&person(), 8);
     assert!(!gate.holds(&fence(&[&a])));
     assert!(!gate.holds(&fence(&[&b])));
 
-    let organization = RevocationGate::default();
+    let organization = ready_gate();
     organization.advance_organization_revision(6);
     assert!(!organization.holds(&fence(&[&a])));
     assert!(!organization.holds(&fence(&[&b])));
@@ -69,7 +84,7 @@ fn a_ticket_revision_advance_cuts_every_workspace_on_the_ticket() {
 #[test]
 fn values_only_move_forward_and_a_local_read_without_a_ticket_is_not_fenced() {
     let a = workspace("000a");
-    let gate = RevocationGate::default();
+    let gate = ready_gate();
     gate.advance_workspace_auth_epoch(&person(), &a, 9);
     gate.advance_workspace_auth_epoch(&person(), &a, 1);
     assert!(
@@ -79,20 +94,67 @@ fn values_only_move_forward_and_a_local_read_without_a_ticket_is_not_fenced() {
 
     gate.advance_person_revision(&person(), 100);
     gate.advance_organization_revision(100);
-    assert!(gate.holds(&ReleaseFence {
-        person_id: person(),
-        ticket_floors: None,
-        workspaces: Vec::new(),
-    }));
+    assert!(gate.holds(&local_owner_fence()));
+}
+
+/// Until the feed syncs, and from the moment its link is lost, every read under a ticket or a
+/// workspace is cut; the local owner's own read is not. Values survive the loss and only move
+/// forward when the feed is ready again.
+#[test]
+fn reads_under_a_ticket_fail_closed_while_the_feed_is_unavailable() {
+    let a = workspace("000a");
+    let gate = RevocationGate::default();
+    assert!(!gate.holds(&fence(&[&a])), "no feed has synced");
+    assert!(
+        !gate.holds(&ReleaseFence {
+            ticket_floors: None,
+            ..fence(&[&a])
+        }),
+        "a workspace read is fenced even without ticket floors"
+    );
+    assert!(gate.holds(&local_owner_fence()));
+
+    gate.authority_ready();
+    assert!(gate.holds(&fence(&[&a])));
+
+    let advances = gate.advances();
+    gate.authority_lost();
+    assert!(
+        advances.has_changed().expect("gate alive"),
+        "a waiting follow re-checks its fence on the loss"
+    );
+    assert!(!gate.holds(&fence(&[&a])));
+    assert!(gate.holds(&local_owner_fence()));
+
+    gate.advance_workspace_auth_epoch(&person(), &a, 4);
+    gate.authority_ready();
+    assert!(
+        !gate.holds(&fence(&[&a])),
+        "a value applied while unavailable still cuts once ready"
+    );
 }
 
 #[tokio::test]
 async fn release_checks_at_hand_over_not_at_preparation() {
     let a = workspace("000a");
-    let gate = RevocationGate::default();
+    let gate = ready_gate();
     let admitted = fence(&[&a]);
     assert!(gate.holds(&admitted), "admitted");
     gate.advance_workspace_auth_epoch(&person(), &a, 4);
+
+    assert_eq!(
+        gate.release(&admitted, "prepared reply").await,
+        Err(super::Revoked)
+    );
+}
+
+#[tokio::test]
+async fn a_loss_between_preparation_and_hand_over_refuses_the_reply() {
+    let a = workspace("000a");
+    let gate = ready_gate();
+    let admitted = fence(&[&a]);
+    assert!(gate.holds(&admitted), "admitted");
+    gate.authority_lost();
 
     assert_eq!(
         gate.release(&admitted, "prepared reply").await,
