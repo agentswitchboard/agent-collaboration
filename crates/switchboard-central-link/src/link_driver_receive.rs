@@ -444,8 +444,10 @@ where
     }
 }
 
-/// Hands one feed frame of this socket's session to the Host. A frame for no session, for
-/// another session, or one the Host cannot apply replaces the connection.
+/// Hands one feed frame of this socket's session to the Host. Central's refusal of the session
+/// is an answer: the Host fences reads and the connection keeps carrying every other call. A
+/// frame for no session, for another session, or one the Host cannot apply replaces the
+/// connection.
 fn receive_ticket_authority(
     admitted_lane: &AdmittedSocketLane<'_>,
     frame: TicketAuthorityFeedFrame,
@@ -454,8 +456,13 @@ fn receive_ticket_authority(
     else {
         return SocketReceive::Close;
     };
-    if frame.sync_id() != sync_id || !sink.receive(frame) {
+    if frame.sync_id() != sync_id {
         return SocketReceive::Close;
     }
-    SocketReceive::Continue
+    let refused_by_central = matches!(frame, TicketAuthorityFeedFrame::Refused(_));
+    if sink.receive(frame) || refused_by_central {
+        SocketReceive::Continue
+    } else {
+        SocketReceive::Close
+    }
 }

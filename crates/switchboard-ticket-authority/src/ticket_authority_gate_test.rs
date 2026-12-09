@@ -5,7 +5,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use central_link_protocol::ticket_authority_feed::{
     AuthorityDelta, AuthorityFloor, PublishedKeyState, PublishedTicketKey, RevocationPush,
-    RevocationSyncChunk, RevocationSyncReady, TicketAuthorityFeedFrame,
+    RevocationSyncChunk, RevocationSyncReady, TicketAuthorityFeedFrame, TicketAuthorityRefusal,
+    TicketAuthorityRefused,
 };
 use fleet_signin::ticket_authority::{FeedBinding, TicketAdmissionRefusal, ticket_id_bytes};
 use router_clock::{ManualClock, RuntimeClock};
@@ -263,4 +264,32 @@ fn a_loss_or_a_gap_fences_and_only_a_fresh_session_restores_reads() {
         "a push that skips a stream sequence ends the session"
     );
     assert!(!releases(&receiver, &after), "the gap fenced the gate");
+}
+
+/// Central refusing a new connection's session (no ticket custody, say) leaves the gate fenced:
+/// the link keeps the connection, but nothing is admitted or released until a later session is
+/// ready, and a stray snapshot and Ready for the refused session never make it ready.
+#[test]
+fn a_refused_session_keeps_the_gate_fenced_until_a_later_session_is_ready() {
+    let (first, second) = (sync(FIRST_SYNC), sync(SECOND_SYNC));
+    let receiver = receiver();
+    synced(&receiver, &first);
+    let before = admitted(&receiver).unwrap();
+
+    receiver.begin(second.clone());
+    assert!(
+        !receiver.receive(TicketAuthorityFeedFrame::Refused(TicketAuthorityRefused {
+            sync_id: second.clone(),
+            reason: TicketAuthorityRefusal::Unavailable {},
+        })),
+        "a refused session cannot continue"
+    );
+    receiver.receive(snapshot(&second));
+    receiver.receive(ready(&second));
+    assert_eq!(receiver.ready_epoch(), None);
+    assert!(!releases(&receiver, &before), "the refusal fenced the gate");
+    assert_eq!(
+        admitted(&receiver),
+        Err(TicketAdmissionRefusal::AuthorityUnavailable)
+    );
 }

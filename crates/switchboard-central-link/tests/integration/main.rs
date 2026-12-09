@@ -22,7 +22,7 @@ use switchboard_central_link::{
     DialAddress,
     lease_source::{LeaseFailure, LeaseFuture, LeaseSource, LinkLease, WorkLinkEnrollment},
     link_driver::{DriverSettings, LinkDriver},
-    link_lane::{LinkLaneHandle, link_lane_channel_with_handled_calls},
+    link_lane::{LinkLaneHandle, LinkLaneOwner, link_lane_channel_with_handled_calls},
     link_policy::{LeaseVersion, LeaseWindow, LinkStatus},
 };
 use tokio::{
@@ -51,6 +51,7 @@ mod registered_commands;
 mod renewal_endings;
 mod run_registration;
 mod settings_replay;
+mod ticket_authority_feed;
 mod transport_limits;
 
 const TOKEN: &str = "fictional-fixture-access-token.0.signature";
@@ -187,6 +188,15 @@ impl Fixture {
         initial_gate: Option<InitialLeaseGate>,
         projects_work_enrollment: bool,
     ) -> Self {
+        let lane = link_lane_channel_with_handled_calls(handled_calls);
+        Self::start_with_lane(lane, initial_gate, projects_work_enrollment).await
+    }
+
+    async fn start_with_lane(
+        (lane_handle, lane): (LinkLaneHandle, LinkLaneOwner),
+        initial_gate: Option<InitialLeaseGate>,
+        projects_work_enrollment: bool,
+    ) -> Self {
         let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dial = DialAddress::test_loopback(&format!(
@@ -201,7 +211,6 @@ impl Fixture {
         let (status_tx, status) = watch::channel(LinkStatus::NotEnrolled);
         let (acquired_tx, acquired) = mpsc::unbounded_channel();
         let (ended_tx, ended) = mpsc::unbounded_channel();
-        let (lane_handle, lane) = link_lane_channel_with_handled_calls(handled_calls);
         let mut driver = Box::pin(
             LinkDriver {
                 machine_id: machine(),

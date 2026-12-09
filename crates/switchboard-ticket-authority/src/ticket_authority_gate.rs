@@ -73,7 +73,8 @@ impl TicketAuthorityGate {
     }
 
     /// Applies one frame and mirrors what it changed into the gate. `false` means the session
-    /// cannot continue: the gate is already fenced and the link must be replaced.
+    /// cannot continue: the gate is already fenced, and the link replaces the connection unless
+    /// Central refused the session.
     fn apply(&self, frame: TicketAuthorityFeedFrame) -> bool {
         let removed_key = removed_key(&frame);
         let mut feed = self.feed();
