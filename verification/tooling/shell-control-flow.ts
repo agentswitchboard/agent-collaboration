@@ -301,15 +301,6 @@ const executionPrefixes: ReadonlyMap<string, ExecutionPrefix> = new Map([
   ["nohup", { flags: noOption, valued: noOption, assignments: false }],
   ["nice", { flags: /^(?:-\d+|-n-?\d+|--adjustment=-?\d+)$/, valued: /^-n$/, assignments: false }],
 ]);
-/**
- * The lexer (`shell-script-events.ts`) drops a command's leading `exec` or `time` word but not
- * its options, so a command that starts with an option word is read with their options.
- */
-const strippedExecOrTime: ExecutionPrefix = {
-  flags: /^-(?:[cl]+|p)$/,
-  valued: /^-a$/,
-  assignments: false,
-};
 
 /**
  * Removes leading `NAME=VALUE` assignments and every stacked execution prefix (`command`,
@@ -324,14 +315,11 @@ export function unwrapExecutionPrefixes(words: readonly string[]): UnwrappedComm
     while (index < words.length && assignment.test(unquoted(words[index]))) index++;
   };
   skipAssignments();
-  const startsWithOption = unquoted(words[index]).startsWith("-");
-  for (let first = true; ; first = false) {
-    const named = unquoted(words[index]).split("/").at(-1) ?? "";
-    const stripped = first && startsWithOption;
-    const prefix = stripped ? strippedExecOrTime : executionPrefixes.get(named);
-    const name = stripped ? "exec or time" : named;
+  for (;;) {
+    const name = unquoted(words[index]).split("/").at(-1) ?? "";
+    const prefix = executionPrefixes.get(name);
     if (prefix === undefined) return { kind: "command", words: words.slice(index) };
-    if (!stripped) index++;
+    index++;
     for (;;) {
       const word = unquoted(words[index]);
       if (word === "--") {

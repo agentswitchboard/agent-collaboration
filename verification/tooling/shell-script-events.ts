@@ -99,8 +99,6 @@ function closingBracket(text: string, open: number): number {
   throw new Error(`unterminated $[ in: ${text}`);
 }
 
-/** Words that only prefix the command they run. */
-const commandPrefixes = new Set(["time", "exec"]);
 const operators = new Set(["&&", "||", "|", ";", "&"]);
 /** After these a newline does not end the command list. */
 const continuingTokens = new Set(["&&", "||", "|", ";", "("]);
@@ -377,7 +375,8 @@ class ShellLineLexer {
         this.negated = true;
         return index;
       }
-      if (commandPrefixes.has(token)) return index;
+      // `exec` and `time` stay command words: `unwrapExecutionPrefixes` (shell-control-flow.ts)
+      // follows them with their options (Review DR6).
       if (token === "for" || token === "select" || token === "case" || token === "function") {
         this.header = token === "select" ? "for" : token;
         return index;

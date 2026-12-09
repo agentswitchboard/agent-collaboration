@@ -4,8 +4,8 @@
  *
  * Reads every step's `run:` script, finds every `cargo …` / `worker-build …` simple command
  * (including inside `$(…)` substitutions, loops and conditionals, and behind execution prefixes
- * such as `command -p` or `env FOO=1`, Review DR4; a prefix that cannot be followed before a
- * build tool fails) and classifies it
+ * such as `command -p` or `env FOO=1`, Review DR4; any command behind a prefix that cannot be
+ * followed, such as `env -S '…'`, fails, Review DR6) and classifies it
  * (`tls-build-classification.ts`). A compiling command needs a gate
  *   node verification/tooling/assert-tls-provider-graph.ts <role> [--per-package] -- <same words>
  * whose words equal the build's words (environment assignments and redirections aside), whose
@@ -283,10 +283,11 @@ function stepViolations(file: string, flow: StepFlow): string[] {
     const where = `${file}:${command.line}`;
     const unwrapped = unwrapExecutionPrefixes(command.words);
     if (unwrapped.kind === "unprovable") {
-      if (command.words.some((word) => isBuildTool([word])))
-        violations.push(
-          `${where}: a build tool runs behind an execution prefix that cannot be followed (${unwrapped.reason}): ${command.words.join(" ")}`,
-        );
+      // What runs cannot be established (`env -S '…'` holds a whole command in one word), so
+      // the step fails whatever its words spell (Review DR6).
+      violations.push(
+        `${where}: execution prefix cannot be followed (${unwrapped.reason}): ${command.words.join(" ")}`,
+      );
       continue;
     }
     if (unwrapped.kind === "introspection" || !isBuildTool(unwrapped.words)) continue;

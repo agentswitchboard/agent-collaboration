@@ -583,7 +583,7 @@ test("a directory change or build behind an execution prefix is still seen (DR4)
     [
       "build behind an unsupported prefix option",
       step("command -x cargo build -p x"),
-      /a build tool runs behind an execution prefix that cannot be followed \(unsupported command option -x\)/,
+      /execution prefix cannot be followed \(unsupported command option -x\)/,
     ],
   ];
   for (const [name, workflow, expected] of rejected)
@@ -595,6 +595,45 @@ test("a directory change or build behind an execution prefix is still seen (DR4)
       between,
     );
   assert.deepEqual(workflowViolations("ci.yml", step("command -v cargo")), [], "command -v cargo");
+});
+
+test("a workflow command behind a prefix that cannot be followed fails closed (DR6)", () => {
+  const scanned = (line: string) => workflowViolations("ci.yml", step(line)).join("\n");
+  // The Reviewer's two DR6 probes: the whole build is one split-string word.
+  const rejected: [string, RegExp][] = [
+    [
+      "env -S 'cargo build --locked -p x'",
+      /ci\.yml:6: execution prefix cannot be followed \(unsupported env option -S\): env -S 'cargo build --locked -p x'/,
+    ],
+    [
+      "env --split-string='cargo build --locked -p x'",
+      /ci\.yml:6: execution prefix cannot be followed \(unsupported env option --split-string=/,
+    ],
+    [
+      "env --split-string 'cargo build --locked -p x'",
+      /execution prefix cannot be followed \(unsupported env option --split-string\)/,
+    ],
+    // No word spells a build tool: an unsupported option still fails closed.
+    ["command -x echo ok", /execution prefix cannot be followed \(unsupported command option -x\)/],
+    // `exec` stays a command word, so its own options are checked.
+    [
+      "exec -x cargo build -p x",
+      /execution prefix cannot be followed \(unsupported exec option -x\)/,
+    ],
+  ];
+  for (const [line, expected] of rejected) assert.match(scanned(line), expected, line);
+  const accepted: string[][] = [
+    ["env FOO=1 cargo metadata --no-deps"],
+    ["command -v cargo"],
+    ["command -V cargo"],
+    ["command -pv cargo"],
+    // release.yml:149.
+    ['exec "$@"'],
+    // release.yml:263: the lexer splits `[[ … || … ]]`, so its second half starts with `-z`.
+    ['if [[ -z "${A}" || -z "${B}" ]]; then', "  exit 1", "fi"],
+  ];
+  for (const lines of accepted)
+    assert.deepEqual(workflowViolations("ci.yml", step(...lines)), [], lines.join("\n"));
 });
 
 test("every command in a literal exec shell string is classified (DR2)", () => {
