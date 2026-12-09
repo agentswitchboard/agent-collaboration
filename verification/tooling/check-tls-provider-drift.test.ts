@@ -346,6 +346,66 @@ test("a gate stops approving once a subscript, slice or arithmetic input can cha
     assert.deepEqual(workflowViolations("ci.yml", shaped(expansion)), [], name);
 });
 
+test("every arithmetic operator that assigns makes the argv unbounded; comparisons and shifts do not (RC3)", () => {
+  const names = "names=(unused unused codex-router-cli unused codex-router-proxy)";
+  const gated = (build: string) => step(names, "index=1", `${gate} native-tls -- ${build}`, build);
+  const subscripted = (expression: string) => `cargo build --locked -p "\${names[${expression}]}"`;
+  const arithmetic = (expression: string) => `cargo build --locked -p "pkg-$((${expression}))"`;
+  // A space after the colon keeps `++i` / `--i` a slice offset; `:+` / `:-` are other operators.
+  const sliced = (expression: string) => `cargo build --locked -p "\${names[@]: ${expression}:1}"`;
+  // The Verifier's RC3 probe: index 1 → 2 (CLI) for the gate, 2 → 4 (proxy) for the build.
+  assert.match(
+    workflowViolations("ci.yml", gated(subscripted("index <<= 1"))).join("\n"),
+    /inputs cannot be bounded/,
+  );
+  const assigning = [
+    "index = 1",
+    "index += 1",
+    "index -= 1",
+    "index *= 2",
+    "index /= 1",
+    "index %= 3",
+    "index <<= 1",
+    "index >>= 1",
+    "index &= 1",
+    "index ^= 1",
+    "index |= 1",
+    "index++",
+    "index--",
+    "++index",
+    "--index",
+  ];
+  for (const expression of assigning)
+    for (const build of [subscripted(expression), arithmetic(expression), sliced(expression)])
+      assert.match(
+        workflowViolations("ci.yml", gated(build)).join("\n"),
+        /inputs cannot be bounded/,
+        build,
+      );
+  const reading = [
+    "index << 1",
+    "index >> 1",
+    "index == 1",
+    "index != 0",
+    "index <= 1",
+    "index >= 1",
+    "index < 2",
+    "index > 0",
+    "index + 1",
+    "index - 1",
+    "index * 2",
+    "index / 1",
+    "index % 3",
+    "index & 1",
+    "index | 1",
+    "index ^ 1",
+    "index > 1 ? 2 : 4",
+  ];
+  for (const expression of reading)
+    for (const build of [subscripted(expression), arithmetic(expression)])
+      assert.deepEqual(workflowViolations("ci.yml", gated(build)), [], build);
+});
+
 test("a gate approves nothing where errexit is off around it (RC2)", () => {
   const body = ["go() {", cliGate, cliBuild, "}"];
   // The Verifier's RC2 probe: `if go` turns errexit off for the whole function body.

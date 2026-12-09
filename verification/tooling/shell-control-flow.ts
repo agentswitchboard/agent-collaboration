@@ -322,9 +322,16 @@ const volatileVariables = new Set([
   "EPOCHSECONDS",
 ]);
 
+/**
+ * Bash's whole set of arithmetic operators that change a variable (Verifier RC3): `=`, the ten
+ * compound assignments `+= -= *= /= %= <<= >>= &= ^= |=`, and `++` / `--`. The comparisons
+ * `== != <= >=` and the plain shifts `<< >>` do not match.
+ */
+const arithmeticSideEffect = /<<=|>>=|[+\-*/%&^|]=|(?<![=!<>])=(?!=)|\+\+|--/;
+
 /** Every variable an arithmetic expression reads; unbounded if it assigns. */
 function addArithmetic(expression: string, names: Set<string>): void {
-  if (/(^|[^=!<>])=(?!=)|\+\+|--/.test(expression)) names.add(unboundedReference);
+  if (arithmeticSideEffect.test(expression)) names.add(unboundedReference);
   for (const match of expression.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) names.add(match[0]);
   addExpansions(expression, names);
 }
