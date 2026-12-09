@@ -47,14 +47,14 @@ impl ReadRig {
         )
         .await
         .expect("session log");
-        let proofs = LocalOwnerProofAuthority::new(&MACHINE.parse().expect("machine"), 501)
-            .expect("proof key");
+        let proofs = LocalOwnerProofAuthority::new(501).expect("proof key");
         let mut config = api_config(test_identity().build(), directory.path());
         config.session_read = Some(SessionReadServing {
             admission: SessionReadAdmission::new(
                 Arc::clone(&feed.gate),
                 ReadTicketFixture::binding(),
                 proofs.verifier(),
+                MACHINE.parse().expect("machine"),
                 feed.clock.clone(),
             ),
             reader: Arc::new(session.connect()),
@@ -73,7 +73,11 @@ impl ReadRig {
     fn owner_proof(&self) -> String {
         self.proofs
             .issuer()
-            .issue(&OWNER.parse().expect("owner"), NOW_MS)
+            .issue(
+                &MACHINE.parse().expect("machine"),
+                &OWNER.parse().expect("owner"),
+                NOW_MS,
+            )
             .expect("proof")
     }
 

@@ -201,6 +201,8 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
             router_executable_observer: std::sync::Arc::new(tokio::sync::Mutex::new(
                 crate::RouterExecutableObserver::capture(Ok(executable), "test".to_owned()),
             )),
+            local_owner_proofs: &switchboard_ticket_authority::LocalOwnerProofAuthority::new(0)
+                .expect("proof key"),
             interactive_admission: None,
             connection_tasks: &mut connection_tasks,
         },

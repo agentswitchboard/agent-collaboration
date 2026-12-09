@@ -27,6 +27,7 @@ use switchboard_ticket_authority::{
     TicketAuthorityGate,
 };
 use workspace_capability_ticket::MAX_SWITCHBOARD_TICKET_BYTES;
+use workspace_ids::MachineId;
 
 const BEARER_SCHEME: &str = "Bearer ";
 const SWITCHBOARD_TICKET_SCHEME: &str = "SwitchboardTicket ";
@@ -40,6 +41,8 @@ pub struct SessionReadAdmission {
     ticket_authority: Arc<TicketAuthorityGate>,
     feed_binding: FeedBinding,
     local_owner_proofs: LocalOwnerProofVerifier,
+    /// The enrolled machine this Router reads for: a local owner proof must name it.
+    machine_id: MachineId,
     clock: Arc<dyn RuntimeClock>,
 }
 
@@ -49,12 +52,14 @@ impl SessionReadAdmission {
         ticket_authority: Arc<TicketAuthorityGate>,
         feed_binding: FeedBinding,
         local_owner_proofs: LocalOwnerProofVerifier,
+        machine_id: MachineId,
         clock: Arc<dyn RuntimeClock>,
     ) -> Self {
         Self {
             ticket_authority,
             feed_binding,
             local_owner_proofs,
+            machine_id,
             clock,
         }
     }
@@ -198,7 +203,7 @@ async fn ticket_reader(
     };
     admission
         .local_owner_proofs
-        .verify(proof, admission.now_ms())
+        .verify(proof, &admission.machine_id, admission.now_ms())
         .ok()
         .and_then(|verified| verified.local_owner_with_ticket_principal(&admitted).ok())
         .map_or(
@@ -212,7 +217,7 @@ fn local_owner_reader(admission: &SessionReadAdmission, token: &str) -> ReadCall
         .and_then(|token| {
             admission
                 .local_owner_proofs
-                .verify(token, admission.now_ms())
+                .verify(token, &admission.machine_id, admission.now_ms())
                 .ok()
         })
         .and_then(|verified| verified.local_owner_principal().ok())

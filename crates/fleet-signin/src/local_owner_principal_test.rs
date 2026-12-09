@@ -12,10 +12,13 @@ const NOW_MS: u64 = 1_800_000_000_000;
 
 fn verified_owner_proof() -> VerifiedLocalOwnerProof {
     let machine: MachineId = "019f0000-0000-7000-8000-000000000005".parse().unwrap();
-    let authority = LocalOwnerProofAuthority::new(&machine, 501).unwrap();
+    let authority = LocalOwnerProofAuthority::new(501).unwrap();
     let owner: PersonId = OWNER.parse().unwrap();
-    let token = authority.issuer().issue(&owner, NOW_MS).unwrap();
-    authority.verifier().verify(&token, NOW_MS).unwrap()
+    let token = authority.issuer().issue(&machine, &owner, NOW_MS).unwrap();
+    authority
+        .verifier()
+        .verify(&token, &machine, NOW_MS)
+        .unwrap()
 }
 
 fn admitted_ticket_of(person: &str) -> AdmittedTicket {

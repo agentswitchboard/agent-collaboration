@@ -37,7 +37,7 @@ fn fixed_claims() -> ProofClaims {
 }
 
 fn fixed_authority() -> LocalOwnerProofAuthority {
-    LocalOwnerProofAuthority::with_key(&machine(), OWNER_UID, Zeroizing::new(fixed_key()))
+    LocalOwnerProofAuthority::with_key(OWNER_UID, Zeroizing::new(fixed_key()))
 }
 
 /// The payload written field by field from the transcript, not by the code under test.
@@ -89,7 +89,9 @@ fn fixed_key_and_payload_give_the_fixed_tag_and_token() {
 #[test]
 fn the_known_token_verifies_to_its_claims_until_it_expires() {
     let verifier = fixed_authority().verifier();
-    let verified = verifier.verify(KNOWN_TOKEN, ISSUED_AT_MS + 59_999).unwrap();
+    let verified = verifier
+        .verify(KNOWN_TOKEN, &machine(), ISSUED_AT_MS + 59_999)
+        .unwrap();
     assert_eq!(
         verified,
         VerifiedLocalOwnerProof {
@@ -102,7 +104,7 @@ fn the_known_token_verifies_to_its_claims_until_it_expires() {
         }
     );
     assert_eq!(
-        verifier.verify(KNOWN_TOKEN, ISSUED_AT_MS + 60_000),
+        verifier.verify(KNOWN_TOKEN, &machine(), ISSUED_AT_MS + 60_000),
         Err(LocalOwnerProofRefusal::Expired)
     );
 }
@@ -124,7 +126,7 @@ fn every_single_bit_flip_in_prefix_payload_or_tag_is_refused_before_any_claim_is
                 continue;
             };
             let refusal = verifier
-                .verify(&text, ISSUED_AT_MS)
+                .verify(&text, &machine(), ISSUED_AT_MS)
                 .expect_err("a tampered token must be refused");
             let region = if index < TOKEN_PREFIX.len() {
                 0
@@ -167,17 +169,17 @@ fn a_foreign_or_truncated_tag_is_refused() {
     foreign_key[0] ^= 0xff;
     let foreign = encode_token(&foreign_key, fixed_claims());
     assert_eq!(
-        verifier.verify(&foreign, ISSUED_AT_MS),
+        verifier.verify(&foreign, &machine(), ISSUED_AT_MS),
         Err(LocalOwnerProofRefusal::TagMismatch)
     );
     let truncated = KNOWN_TOKEN.get(..KNOWN_TOKEN.len() - 22).unwrap();
     assert_eq!(
-        verifier.verify(truncated, ISSUED_AT_MS),
+        verifier.verify(truncated, &machine(), ISSUED_AT_MS),
         Err(LocalOwnerProofRefusal::WrongLength)
     );
     let padded = format!("{KNOWN_TOKEN}=");
     assert_eq!(
-        verifier.verify(&padded, ISSUED_AT_MS),
+        verifier.verify(&padded, &machine(), ISSUED_AT_MS),
         Err(LocalOwnerProofRefusal::NotCanonicalBase64)
     );
 }
@@ -244,7 +246,7 @@ fn correctly_tagged_wrong_claims_are_each_refused() {
     for (claims, refusal) in cases {
         let token = encode_token(&fixed_key(), claims);
         assert_eq!(
-            verifier.verify(&token, ISSUED_AT_MS),
+            verifier.verify(&token, &machine(), ISSUED_AT_MS),
             Err(refusal),
             "{claims:?}"
         );
@@ -253,21 +255,21 @@ fn correctly_tagged_wrong_claims_are_each_refused() {
 
 #[test]
 fn a_proof_issued_before_a_rotation_is_refused_and_a_fresh_one_admitted() {
-    let authority = LocalOwnerProofAuthority::new(&machine(), OWNER_UID).unwrap();
+    let authority = LocalOwnerProofAuthority::new(OWNER_UID).unwrap();
     let (issuer, verifier) = (authority.issuer(), authority.verifier());
-    let before = issuer.issue(&owner(), ISSUED_AT_MS).unwrap();
-    assert!(verifier.verify(&before, ISSUED_AT_MS).is_ok());
+    let before = issuer.issue(&machine(), &owner(), ISSUED_AT_MS).unwrap();
+    assert!(verifier.verify(&before, &machine(), ISSUED_AT_MS).is_ok());
 
     authority.rotate().unwrap();
 
     assert_eq!(
-        verifier.verify(&before, ISSUED_AT_MS),
+        verifier.verify(&before, &machine(), ISSUED_AT_MS),
         Err(LocalOwnerProofRefusal::TagMismatch)
     );
-    let after = issuer.issue(&owner(), ISSUED_AT_MS).unwrap();
+    let after = issuer.issue(&machine(), &owner(), ISSUED_AT_MS).unwrap();
     assert_eq!(
         verifier
-            .verify(&after, ISSUED_AT_MS)
+            .verify(&after, &machine(), ISSUED_AT_MS)
             .unwrap()
             .enrolled_owner_person_id,
         owner()
@@ -276,11 +278,14 @@ fn a_proof_issued_before_a_rotation_is_refused_and_a_fresh_one_admitted() {
 
 #[test]
 fn two_authorities_never_admit_each_others_proofs() {
-    let first = LocalOwnerProofAuthority::new(&machine(), OWNER_UID).unwrap();
-    let second = LocalOwnerProofAuthority::new(&machine(), OWNER_UID).unwrap();
-    let token = first.issuer().issue(&owner(), ISSUED_AT_MS).unwrap();
+    let first = LocalOwnerProofAuthority::new(OWNER_UID).unwrap();
+    let second = LocalOwnerProofAuthority::new(OWNER_UID).unwrap();
+    let token = first
+        .issuer()
+        .issue(&machine(), &owner(), ISSUED_AT_MS)
+        .unwrap();
     assert_eq!(
-        second.verifier().verify(&token, ISSUED_AT_MS),
+        second.verifier().verify(&token, &machine(), ISSUED_AT_MS),
         Err(LocalOwnerProofRefusal::TagMismatch)
     );
 }
@@ -298,7 +303,7 @@ fn hegel_issued_proofs_round_trip_for_their_lifetime_and_refuse_tampering() {
         "refused_exactly_at_expiry",
         "tamper_refused",
     ]);
-    let authority = LocalOwnerProofAuthority::new(&machine(), OWNER_UID).unwrap();
+    let authority = LocalOwnerProofAuthority::new(OWNER_UID).unwrap();
     let (issuer, verifier) = (authority.issuer(), authority.verifier());
     hegel::Hegel::new(|case: hegel::TestCase| {
         let millis = case.draw(gs::integers::<u64>().min_value(1).max_value(1 << 47));
@@ -311,7 +316,7 @@ fn hegel_issued_proofs_round_trip_for_their_lifetime_and_refuse_tampering() {
         .into_uuid();
         let person: PersonId = person.hyphenated().to_string().parse().unwrap();
         let issued_at = case.draw(gs::integers::<u64>().min_value(1).max_value(1 << 47));
-        let token = issuer.issue(&person, issued_at).unwrap();
+        let token = issuer.issue(&machine(), &person, issued_at).unwrap();
         assert_eq!(token.len(), LOCAL_OWNER_PROOF_TOKEN_CHARS);
 
         // Half the draws sit on the expiry boundary itself: one before, at and one after.
@@ -323,7 +328,7 @@ fn hegel_issued_proofs_round_trip_for_their_lifetime_and_refuse_tampering() {
         if elapsed == LOCAL_OWNER_PROOF_TTL_MS {
             reach.mark("refused_exactly_at_expiry");
         }
-        let outcome = verifier.verify(&token, issued_at + elapsed);
+        let outcome = verifier.verify(&token, &machine(), issued_at + elapsed);
         if elapsed < LOCAL_OWNER_PROOF_TTL_MS {
             reach.mark("admitted_inside_lifetime");
             let verified = outcome.expect("inside its lifetime");
@@ -352,7 +357,7 @@ fn hegel_issued_proofs_round_trip_for_their_lifetime_and_refuse_tampering() {
         tampered[index] ^= 1 << bit;
         if let Ok(text) = String::from_utf8(tampered) {
             reach.mark("tamper_refused");
-            assert!(verifier.verify(&text, issued_at).is_err());
+            assert!(verifier.verify(&text, &machine(), issued_at).is_err());
         }
     })
     .settings(hegel::Settings::new().test_cases(300))

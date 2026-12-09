@@ -220,16 +220,11 @@ fn decode_exact<const N: usize>(text: &str) -> Result<[u8; N], LocalOwnerProofRe
     <[u8; N]>::try_from(bytes.as_slice()).map_err(|_| LocalOwnerProofRefusal::WrongLength)
 }
 
-/// What a verifier expects of every proof it admits.
-struct ProofScope {
-    machine_id: MachineId,
-    machine_bytes: [u8; 16],
-    owner_os_uid: u32,
-}
-
-/// Step 6: the claims of an authenticated payload, checked against this Router and `now_ms`.
+/// Step 6: the claims of an authenticated payload, checked against this machine, the owner's
+/// OS user and `now_ms`.
 fn checked_claims(
-    scope: &ProofScope,
+    machine_id: &MachineId,
+    owner_os_uid: u32,
     payload: &[u8; LOCAL_OWNER_PROOF_PAYLOAD_BYTES],
     now_ms: u64,
 ) -> Result<VerifiedLocalOwnerProof, LocalOwnerProofRefusal> {
@@ -237,10 +232,10 @@ fn checked_claims(
     if claims.version != PAYLOAD_VERSION {
         return Err(LocalOwnerProofRefusal::UnsupportedVersion);
     }
-    if claims.machine_id != scope.machine_bytes {
+    if claims.machine_id != id_bytes(machine_id.as_str()) {
         return Err(LocalOwnerProofRefusal::WrongMachine);
     }
-    if claims.os_uid != scope.owner_os_uid {
+    if claims.os_uid != owner_os_uid {
         return Err(LocalOwnerProofRefusal::WrongOsUser);
     }
     let proof_id = uuid_v7(claims.proof_id).ok_or(LocalOwnerProofRefusal::NotUuidV7)?;
@@ -255,7 +250,7 @@ fn checked_claims(
         return Err(LocalOwnerProofRefusal::Expired);
     }
     Ok(VerifiedLocalOwnerProof {
-        machine_id: scope.machine_id.clone(),
+        machine_id: machine_id.clone(),
         os_uid: claims.os_uid,
         enrolled_owner_person_id,
         issued_at_ms: claims.issued_at_ms,
@@ -283,7 +278,8 @@ fn fresh_key() -> Result<ProofKey, LocalOwnerProofRandomnessError> {
 
 struct AuthorityState {
     key: RwLock<ProofKey>,
-    scope: ProofScope,
+    /// The Mac owner's OS user, the only peer the operator socket issues proofs to.
+    owner_os_uid: u32,
 }
 
 impl AuthorityState {
@@ -299,28 +295,23 @@ pub struct LocalOwnerProofAuthority {
 }
 
 impl LocalOwnerProofAuthority {
-    /// An authority for proofs about `machine_id` and its owner's OS user `owner_os_uid`, with a
-    /// fresh key from the CSPRNG.
+    /// An authority for proofs to the owner's OS user `owner_os_uid`, with a fresh key from the
+    /// CSPRNG. It is made when the Host starts, before the Mac may be enrolled: each proof
+    /// names the machine it is for when it is issued, and is checked against the machine the
+    /// verifier reads for.
     ///
     /// # Errors
     ///
     /// The CSPRNG gave no key.
-    pub fn new(
-        machine_id: &MachineId,
-        owner_os_uid: u32,
-    ) -> Result<Self, LocalOwnerProofRandomnessError> {
-        Ok(Self::with_key(machine_id, owner_os_uid, fresh_key()?))
+    pub fn new(owner_os_uid: u32) -> Result<Self, LocalOwnerProofRandomnessError> {
+        Ok(Self::with_key(owner_os_uid, fresh_key()?))
     }
 
-    fn with_key(machine_id: &MachineId, owner_os_uid: u32, key: ProofKey) -> Self {
+    fn with_key(owner_os_uid: u32, key: ProofKey) -> Self {
         Self {
             state: Arc::new(AuthorityState {
                 key: RwLock::new(key),
-                scope: ProofScope {
-                    machine_bytes: id_bytes(machine_id.as_str()),
-                    machine_id: machine_id.clone(),
-                    owner_os_uid,
-                },
+                owner_os_uid,
             }),
         }
     }
@@ -365,15 +356,16 @@ pub struct LocalOwnerProofIssuer {
 }
 
 impl LocalOwnerProofIssuer {
-    /// A proof for `enrolled_owner_person_id`, issued at `now_ms` and living 60 seconds. The
-    /// caller has already checked that the peer is this Mac's owner OS user and that the Mac is
-    /// enrolled.
+    /// A proof for `enrolled_owner_person_id` on the enrolled machine `machine_id`, issued at
+    /// `now_ms` and living 60 seconds. The caller has already checked that the peer is this
+    /// Mac's owner OS user and that the Mac is enrolled as `machine_id`.
     ///
     /// # Errors
     ///
     /// The CSPRNG gave no randomness for the proof id.
     pub fn issue(
         &self,
+        machine_id: &MachineId,
         enrolled_owner_person_id: &PersonId,
         now_ms: u64,
     ) -> Result<String, LocalOwnerProofRandomnessError> {
@@ -381,11 +373,10 @@ impl LocalOwnerProofIssuer {
         getrandom::fill(&mut random)
             .map_err(|error| LocalOwnerProofRandomnessError(error.to_string()))?;
         let proof_id = uuid::Builder::from_unix_timestamp_millis(now_ms, &random).into_uuid();
-        let scope = &self.state.scope;
         let claims = ProofClaims {
             version: PAYLOAD_VERSION,
-            machine_id: scope.machine_bytes,
-            os_uid: scope.owner_os_uid,
+            machine_id: id_bytes(machine_id.as_str()),
+            os_uid: self.state.owner_os_uid,
             enrolled_owner_person_id: id_bytes(enrolled_owner_person_id.as_str()),
             issued_at_ms: now_ms,
             expires_at_ms: now_ms.saturating_add(LOCAL_OWNER_PROOF_TTL_MS),
@@ -402,8 +393,8 @@ pub struct LocalOwnerProofVerifier {
 }
 
 impl LocalOwnerProofVerifier {
-    /// The claims of `token` when it was issued under the current key for this machine and owner
-    /// OS user, and has not expired at `now_ms`.
+    /// The claims of `token` when it was issued under the current key for `machine_id` and the
+    /// owner's OS user, and has not expired at `now_ms`.
     ///
     /// # Errors
     ///
@@ -411,10 +402,11 @@ impl LocalOwnerProofVerifier {
     pub fn verify(
         &self,
         token: &str,
+        machine_id: &MachineId,
         now_ms: u64,
     ) -> Result<VerifiedLocalOwnerProof, LocalOwnerProofRefusal> {
         let payload = authenticated_payload(&self.state.key(), token)?;
-        checked_claims(&self.state.scope, &payload, now_ms)
+        checked_claims(machine_id, self.state.owner_os_uid, &payload, now_ms)
     }
 }
 

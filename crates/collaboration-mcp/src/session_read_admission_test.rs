@@ -21,7 +21,7 @@ impl Rig {
     }
 
     fn over(feed: ReadTicketFixture) -> Self {
-        let proofs = LocalOwnerProofAuthority::new(&MACHINE.parse().unwrap(), 501).unwrap();
+        let proofs = LocalOwnerProofAuthority::new(501).unwrap();
         Self { feed, proofs }
     }
 
@@ -30,6 +30,7 @@ impl Rig {
             Arc::clone(&self.feed.gate),
             ReadTicketFixture::binding(),
             self.proofs.verifier(),
+            MACHINE.parse().expect("machine"),
             self.feed.clock.clone(),
         )
     }
@@ -37,7 +38,11 @@ impl Rig {
     fn owner_proof(&self) -> String {
         self.proofs
             .issuer()
-            .issue(&OWNER.parse().unwrap(), NOW_MS)
+            .issue(
+                &MACHINE.parse().expect("machine"),
+                &OWNER.parse().unwrap(),
+                NOW_MS,
+            )
             .unwrap()
     }
 
@@ -193,10 +198,14 @@ async fn the_owners_proof_with_their_own_ticket_reads_both_reaches() {
 #[tokio::test]
 async fn every_failed_read_credential_is_the_one_refusal() {
     let rig = Rig::synced(1);
-    let outsider = LocalOwnerProofAuthority::new(&MACHINE.parse().unwrap(), 501).unwrap();
+    let outsider = LocalOwnerProofAuthority::new(501).unwrap();
     let outside_proof = outsider
         .issuer()
-        .issue(&OWNER.parse().unwrap(), NOW_MS)
+        .issue(
+            &MACHINE.parse().expect("machine"),
+            &OWNER.parse().unwrap(),
+            NOW_MS,
+        )
         .unwrap();
     let owner_ticket = ReadTicketFixture::ticket(OWNER, 1);
     let mut tampered = owner_ticket.clone().into_bytes();

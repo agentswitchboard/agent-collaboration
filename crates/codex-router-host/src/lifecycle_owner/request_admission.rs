@@ -122,6 +122,8 @@ pub(super) struct OperatorRuntimeContext<'a> {
     pub(super) update_drain_active: bool,
     pub(super) router_executable_observer:
         std::sync::Arc<tokio::sync::Mutex<crate::RouterExecutableObserver>>,
+    /// The Host's one local owner proof key; every child-only Router restart rotates it.
+    pub(super) local_owner_proofs: &'a switchboard_ticket_authority::LocalOwnerProofAuthority,
     pub(super) interactive_admission: Option<
         std::sync::Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
     >,
@@ -456,6 +458,17 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                     TerminalClassification::Failed,
                     snapshot,
                     error.to_string(),
+                );
+                return;
+            }
+            // pq-cryptography/R10: a proof minted before this restart is refused after it.
+            if context.local_owner_proofs.rotate().is_err() {
+                send_terminal_response(
+                    work.response,
+                    work.request,
+                    TerminalClassification::Failed,
+                    snapshot,
+                    "the local owner proof key could not be rotated; the Router was not restarted",
                 );
                 return;
             }

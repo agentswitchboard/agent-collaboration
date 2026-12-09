@@ -161,6 +161,9 @@ pub enum HostError {
     /// Router compatibility observation failed.
     #[error(transparent)]
     RouterProbe(#[from] RouterProbeError),
+    /// The local owner proof key could not be drawn at Host start.
+    #[error(transparent)]
+    LocalOwnerProofKey(#[from] switchboard_ticket_authority::LocalOwnerProofRandomnessError),
     /// No compatible router was available and no owned launch command was supplied.
     #[error("no compatible Codex router is available")]
     RouterUnavailable,
@@ -315,6 +318,10 @@ impl HostRuntime {
         let router_executable_observer = std::sync::Arc::new(tokio::sync::Mutex::new(
             crate::RouterExecutableObserver::capture(std::env::current_exe(), running_version),
         ));
+        // pq-cryptography/R10: one key for this Host, from the CSPRNG, for the owner's OS user.
+        let local_owner_proofs = switchboard_ticket_authority::LocalOwnerProofAuthority::new(
+            rustix::process::geteuid().as_raw(),
+        )?;
         let mut interrupt =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
                 .map_err(HostError::Signal)?;
@@ -539,6 +546,7 @@ impl HostRuntime {
                         active_status: &mut active_status,
                         update_drain_active,
                         router_executable_observer: std::sync::Arc::clone(&router_executable_observer),
+                        local_owner_proofs: &local_owner_proofs,
                         interactive_admission: collaboration.as_ref().and_then(|owner| owner.interactive_session_admission()),
                         connection_tasks: &mut connection_tasks,
                     }).await;
