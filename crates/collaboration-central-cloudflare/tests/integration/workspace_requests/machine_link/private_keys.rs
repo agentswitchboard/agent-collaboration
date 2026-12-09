@@ -112,7 +112,9 @@ async fn cold_missing_private_keys_binding_is_unavailable() -> Result<()> {
 
 async fn assert_cold_unavailable(fixture_url: Option<&str>, private_gets: usize) -> Result<()> {
     let (host, _, _plan_root) = open_sign_in(fixture_url, false, true).await?;
-    let client = reqwest::Client::builder().no_proxy().build()?;
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()?;
     // The public trap has the key that could verify this stamp.
     let stamp = signed::stamp_under_second_key(ORGANIZATION, signed::NOW_SECONDS)?;
     let status = provision(&client, &host, &stamp).await?;

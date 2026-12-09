@@ -1,6 +1,11 @@
 //! Non-publishable compiled entry for hermetic quota-reset PTY proof.
 
 fn main() {
+    // First, before any runtime, thread or client: this process's TLS provider.
+    if let Err(conflict) = switchboard_outbound_tls::install_post_quantum_tls_provider() {
+        eprintln!("{conflict}");
+        std::process::exit(2);
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--sessions-picker")) {
         std::process::exit(
             codex_router_quota_reset_test_harness::run_sessions_picker_test_harness(),

@@ -82,6 +82,8 @@ tempfile = "3.27.0"
 reqwest = {workspace=true,features=["json"]}
 tokio.workspace = true
 rustix.workspace = true
+# Native integration tests only: their reqwest clients need the process provider.
+switchboard-outbound-tls.workspace = true
 
 [[test]]
 name = "integration"

@@ -58,6 +58,17 @@ pub struct MachineLinkFixture {
     _root: tempfile::TempDir,
 }
 
+/// Installs the process TLS provider, as every entry does before any client.
+/// A host's sign-in key client cannot be built without it.
+///
+/// # Errors
+///
+/// Returns the conflict when another provider was installed first.
+pub fn install_tls_provider() -> Result<()> {
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
+    Ok(())
+}
+
 /// Opens Central's host over the stores under `root`, reopening any organization already on
 /// disk, with the fixture's sign-in trust.
 async fn open_host(
@@ -66,6 +77,7 @@ async fn open_host(
     keys: &signed::SignInKeys,
     fixture_link_calls: bool,
 ) -> Result<Arc<TokioWorkspaceHost>> {
+    install_tls_provider()?;
     let host = TokioWorkspaceHost::open_with_signin(
         &root.join("modern"),
         clock,

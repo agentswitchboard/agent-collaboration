@@ -36,6 +36,8 @@ struct ReadinessHttpFixture {
 
 impl ReadinessHttpFixture {
     async fn start() -> Self {
+        // Readiness's client needs the TLS provider every process entry installs first.
+        switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener");
@@ -293,6 +295,7 @@ async fn actual_mcp_readiness(
 ) -> io::Result<()> {
     use collaboration_mcp::{CollaborationApiConfig, CollaborationApiListener};
     use collaboration_service::ApplicationFixture;
+    switchboard_outbound_tls::install_post_quantum_tls_provider().map_err(io::Error::other)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bound listener");

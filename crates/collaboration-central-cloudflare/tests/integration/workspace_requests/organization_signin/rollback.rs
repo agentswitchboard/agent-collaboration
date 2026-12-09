@@ -36,7 +36,7 @@ async fn floor_write_failure_is_unavailable_unchanged_and_a_healthy_retry_acknow
     let counts_before = f.counts().await;
     schema_statement(&f,"CREATE TRIGGER signin_floor_failure BEFORE UPDATE ON signin_authorization_floors BEGIN SELECT RAISE(ABORT,'fixture authorization floor failure'); END").await;
     let incoming = org_revision(4, "stopped");
-    let failed = reqwest::Client::builder()
+    let failed = crate::workspace_requests::support::http_client_builder()
         .no_proxy()
         .build()
         .unwrap()

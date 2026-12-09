@@ -7,9 +7,10 @@ use std::{
 };
 
 use central_tool_port::{
-    CentralSubmission, LinkRefusal, MessageFrontRefusal, ReplyPayload, WorkspaceReply,
+    CentralMailRefusal, CentralMailResult, CentralSubmission, LinkRefusal, MessageFrontRefusal,
+    RefusalReason, ReplyPayload, WorkspaceReply, WorkspaceResult,
 };
-use hegel::generators as gs;
+use hegel::generators::{self as gs, Generator};
 use router_clock::ManualClock;
 use serde_json::{Value, json};
 use switchboard_coordination_ports::message_tools::{SessionId, SessionRef};
@@ -125,6 +126,84 @@ pub(super) fn expected_result(answer: ScriptedAnswer) -> LinkToolResult {
         Ok(CentralSubmission::Uncertain { request_id }) => LinkToolResult::Uncertain { request_id },
         Err(code) => LinkToolResult::Refused { code },
     }
+}
+
+/// The exact text an agent reads for each non-success answer the link families script: the
+/// state, then the next step. Written out literally so a change to any wording fails here.
+pub(super) fn non_success_text(answer: &ScriptedAnswer) -> String {
+    let unavailable =
+        "Central unavailable: it answered without deciding. Try again shortly, or check the link.";
+    match answer {
+        Ok(CentralSubmission::Answered(ReplyPayload::Workspace(WorkspaceReply {
+            result, ..
+        }))) => match result {
+            WorkspaceResult::NotFound { workspace_id, .. } => format!(
+                "Not found: Central has no such item in workspace {workspace_id}. Check the workspaceId and the item's ID, then try again."
+            ),
+            WorkspaceResult::Refused(RefusalReason::WorkspaceNotAllowed) => {
+                "Refused by Central: workspace is not allowed. Check the workspaceId, or ask the workspace's owner to allow this Mac.".into()
+            }
+            WorkspaceResult::Refused(RefusalReason::NotMember { thread_id }) => format!(
+                "Refused by Central: actor is not a current member of {thread_id}. Join the thread, then try again."
+            ),
+            WorkspaceResult::Refused(RefusalReason::RequestIdReused) => {
+                "Refused by Central: request id was reused by another caller or operation. Send this request with a new request ID.".into()
+            }
+            WorkspaceResult::Conflict => {
+                "Conflict: Central found the request at odds with the item's current state. Read the item again, then decide whether to retry.".into()
+            }
+            WorkspaceResult::OutcomeUnknown => {
+                "Outcome unknown: Central could not say whether the request applied. Read the item again before retrying.".into()
+            }
+            WorkspaceResult::CentralUnavailable => unavailable.into(),
+            other => panic!("no scripted non-success wording for workspace result {other:?}"),
+        },
+        Ok(CentralSubmission::Answered(ReplyPayload::Mail(result))) => match result {
+            CentralMailResult::Refused(CentralMailRefusal::NotSession) => {
+                "Refused by Central: Central requires a session caller. Call from an agent session.".into()
+            }
+            CentralMailResult::Conflict => {
+                "Conflict: Central found the request at odds with what it holds. Check the request's status before retrying.".into()
+            }
+            CentralMailResult::OutcomeUnknown => {
+                "Outcome unknown: Central could not say whether the request applied. Check its status before retrying.".into()
+            }
+            CentralMailResult::CentralUnavailable => unavailable.into(),
+            other => panic!("no scripted non-success wording for mail result {other:?}"),
+        },
+        Ok(CentralSubmission::ReadAnswerLost) => {
+            "Read failed: the request left this Mac and its answer was lost. Reading again is safe.".into()
+        }
+        Ok(CentralSubmission::Uncertain { request_id }) => format!(
+            "Uncertain: request {request_id} left this Mac and its answer was lost, so it may have applied. Check its status, or resend with the same request ID within 24 hours."
+        ),
+        Err(LinkRefusal::CentralUnavailable) => {
+            "Central unavailable: nothing was sent. Try again, or check the link.".into()
+        }
+        Err(LinkRefusal::RouterNotReady {
+            state: MessageFrontRefusal::Restarting,
+        }) => "Router not ready: the link is restarting; nothing was sent. Try again shortly.".into(),
+        Err(LinkRefusal::RequestIdConflict) => {
+            "Request ID conflict: this ID already names a different write. Use a new request ID for a new write, or resend the original content with this ID.".into()
+        }
+        other => panic!("no scripted non-success wording for {other:?}"),
+    }
+}
+
+/// Draws text `Domain` accepts from the whole Unicode range (punctuation, escapes, other
+/// scripts, whitespace and any controls it allows), filtered only by `Domain`'s own contract.
+pub(super) fn draw_domain_text<Domain>(case: &hegel::TestCase, max_chars: usize) -> Domain
+where
+    Domain: TryFrom<String>,
+    Domain::Error: std::fmt::Debug,
+{
+    let text = case.draw(
+        gs::text()
+            .min_size(1)
+            .max_size(max_chars)
+            .filter(|text: &String| Domain::try_from(text.clone()).is_ok()),
+    );
+    Domain::try_from(text).unwrap()
 }
 
 /// Draws one UUIDv7-shaped ID whose last eight hex digits vary; `stem` keeps kinds apart.

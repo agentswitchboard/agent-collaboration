@@ -45,8 +45,16 @@ use std::{
 };
 use tokio::process::Command;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+/// Installs the post-quantum TLS provider before the Tokio runtime exists.
+fn main() -> Result<(), Box<dyn Error>> {
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(Box::pin(run_acceptance()))
+}
+
+async fn run_acceptance() -> Result<(), Box<dyn Error>> {
     let router_cli = std::fs::canonicalize(
         std::env::args_os()
             .nth(1)

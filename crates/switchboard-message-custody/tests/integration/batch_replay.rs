@@ -708,15 +708,21 @@ async fn check_partial_replay(answers: &[bool]) {
     lane.set_connected(Some(new_admission(machine, clock.clone())));
     let replay = worker.advance(Duration::from_secs(60)).await.unwrap();
     assert!(replay.issues.is_empty());
-    let (sent_again, decisions) = {
+    let (attempts, decisions) = {
         let history = lane.history.lock().unwrap();
-        assert_eq!(history.attempts.len(), 2);
-        (
-            history.attempts.get(1).cloned().unwrap(),
-            history.decisions.clone(),
-        )
+        (history.attempts.clone(), history.decisions.clone())
     };
-    assert_eq!(sent_again, lost.into_iter().collect::<Vec<_>>());
+    // Only the members whose answers were lost are sent again; with none lost, nothing is.
+    let replayed: Vec<_> = attempts.iter().skip(1).cloned().collect();
+    let lost: Vec<_> = lost.into_iter().collect();
+    if lost.is_empty() {
+        assert!(
+            replayed.is_empty(),
+            "nothing lost, nothing replayed: {replayed:?}"
+        );
+    } else {
+        assert_eq!(replayed, vec![lost]);
+    }
     assert_eq!(decisions.len(), items.len());
     for item in items {
         let status = observed
@@ -735,14 +741,40 @@ async fn check_partial_replay(answers: &[bool]) {
     worker.stop().await;
 }
 
-#[hegel::test(test_cases = 64)]
-fn a_drop_replays_only_the_batch_members_whose_answers_were_lost(case: TestCase) {
-    let count = case.draw(generators::integers::<u8>().min_value(0).max_value(5));
-    let mut answers = vec![true, false];
-    answers.extend((0..count).map(|_| case.draw(generators::booleans())));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(check_partial_replay(&answers));
+/// Batches the campaign replayed and judged, by how many of their answers were lost.
+#[derive(Debug, Default)]
+struct LossReach {
+    zero_loss: usize,
+    partial_loss: usize,
+    all_loss: usize,
+}
+
+#[test]
+fn a_drop_replays_only_the_batch_members_whose_answers_were_lost() {
+    let mut reach = LossReach::default();
+    hegel::Hegel::new(|case: TestCase| {
+        let answers = case.draw(
+            generators::vecs(generators::booleans())
+                .min_size(1)
+                .max_size(7),
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(check_partial_replay(&answers));
+        // Counted only once the history's assertions passed.
+        match answers.iter().filter(|answered| **answered).count() {
+            answered if answered == answers.len() => reach.zero_loss += 1,
+            0 => reach.all_loss += 1,
+            _ => reach.partial_loss += 1,
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(128))
+    .run();
+
+    eprintln!("batch replay reach: {reach:?}");
+    assert!(reach.zero_loss > 0, "{reach:?}");
+    assert!(reach.partial_loss > 0, "{reach:?}");
+    assert!(reach.all_loss > 0, "{reach:?}");
 }

@@ -112,6 +112,7 @@ mod account_provider_cli_tests {
 
     #[test]
     fn login_refuses_a_label_owned_by_another_provider_before_device_request() {
+        crate::install_tls_provider_for_test();
         let temporary_root = tempfile::tempdir().expect("temporary router root should exist");
         let runtime = account_command_runtime().expect("test runtime should initialize");
         let state = runtime

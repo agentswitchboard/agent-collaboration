@@ -504,12 +504,8 @@ fn reference_link_add_submits_one_add_link_with_and_without_details() {
         let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
         let link_id: LinkId = draw_id(&case, "019f0000-0000-7000-8028");
         let source = draw_reference_source(&case);
-        let slug = case.draw(
-            gs::text()
-                .alphabet("abcdefghijklmnopqrstuvwxyz0123456789")
-                .min_size(1)
-                .max_size(24),
-        );
+        // The Router passes url and title through as plain strings; Central judges them.
+        let slug = case.draw(gs::text().min_size(1).max_size(24));
         let url = format!("https://example.invalid/{slug}");
         let title = format!("Doc {slug}");
         let details = draw_details(&case);

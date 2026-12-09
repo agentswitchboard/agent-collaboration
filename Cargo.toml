@@ -114,12 +114,14 @@ members = [
     "crates/codex-router-state",
     "crates/codex-router-test-support",
     "crates/owned-process-test-support",
+    "crates/switchboard-outbound-tls",
+    "crates/outbound-tls-peer-test-support",
     "prototypes/ux_prototype",
     "crates/workspace-architecture-check",
 ]
 
 [workspace.package]
-version = "0.1.199"
+version = "0.1.200"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -185,11 +187,14 @@ switchboard-session-log = { path = "crates/switchboard-session-log", version = "
 switchboard-session-payloads = { path = "crates/switchboard-session-payloads", version = "0.1.181" }
 switchboard-session-calls = { path = "crates/switchboard-session-calls", version = "0.1.192" }
 switchboard-session-ports = { path = "crates/switchboard-session-ports", version = "0.1.192" }
-switchboard-session-read-service = { path = "crates/switchboard-session-read-service", version = "0.1.199" }
-switchboard-ticket-authority = { path = "crates/switchboard-ticket-authority", version = "0.1.199" }
+switchboard-session-read-service = { path = "crates/switchboard-session-read-service", version = "0.1.200" }
+switchboard-ticket-authority = { path = "crates/switchboard-ticket-authority", version = "0.1.200" }
 switchboard-session-read-version = { path = "crates/switchboard-session-read-version", version = "0.1.181" }
 switchboard-session-store = { path = "crates/switchboard-session-store", version = "0.1.158" }
 switchboard-session-registration = { path = "crates/switchboard-session-registration", version = "0.1.179" }
+# The one installer of each native process's rustls provider (pq-cryptography/DEL-03).
+switchboard-outbound-tls = { path = "crates/switchboard-outbound-tls", version = "0.1.194" }
+outbound-tls-peer-test-support = { path = "crates/outbound-tls-peer-test-support", version = "0.1.194" }
 runtime-primitives = { version = "0.4.0", git = "https://github.com/agent-collaboration/agent-fleet-sync.git", rev = "b75d072c116afa46cfa82facd34db6317f380687", default-features = false }
 aes-gcm = { version = "=0.11.1", features = ["zeroize"] }
 apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = ["keychain"] }
@@ -230,7 +235,7 @@ http-body-util = "0.1.3"
 httparse = "1.10.1"
 hyper = { version = "1.8.1", features = ["http1", "http2", "client", "server"] }
 hyper-tungstenite = "0.20.0"
-hyper-rustls = { version = "0.27.7", default-features = false, features = ["http1", "http2", "tls12", "webpki-roots"] }
+hyper-rustls = { version = "0.27.7", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12", "webpki-roots"] }
 hyper-util = { version = "0.1.19", features = ["client", "client-legacy", "server", "http1", "http2", "tokio"] }
 indicatif = "0.18.3"
 # Keep fullscreen diffs inside the current terminal after a height shrink.
@@ -240,10 +245,14 @@ jsonc-parser = { version = "0.34.0", features = ["serde_json"] }
 nix = { version = "0.28", features = ["user", "hostname"] }
 opentelemetry = { version = "0.31.0", features = ["logs", "metrics", "trace"] }
 opentelemetry-appender-tracing = "0.31.1"
-opentelemetry-otlp = { version = "0.31.0", features = ["http-proto", "logs", "metrics", "reqwest-blocking-client", "reqwest-rustls", "trace"] }
+opentelemetry-otlp = { version = "0.31.0", features = ["http-proto", "logs", "metrics", "reqwest-blocking-client", "trace"] }
 opentelemetry_sdk = { version = "0.31.0", features = ["logs", "metrics", "rt-tokio", "trace"] }
 proptest = "1.11.0"
-reqwest = { version = "0.12.24", default-features = false, features = ["blocking", "rustls-tls"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+reqwest = { version = "0.12.24", default-features = false, features = ["blocking", "rustls-tls-webpki-roots-no-provider"] }
+# Every native TLS client: aws-lc-rs preferring X25519MLKEM768, never ring or FIPS
+# (pq-cryptography/DEL-03). The provider is installed by switchboard-outbound-tls.
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustix = { version = "1.1.6", features = ["fs", "process", "stdio"] }
 rusqlite = { version = "0.37.0", default-features = false, features = ["bundled"] }
 serde = { version = "1.0.228", features = ["derive"] }
@@ -269,6 +278,7 @@ sqlx-macros-core = { version = "=0.9.0", default-features = false }
 syn = { version = "2.0.118", features = ["full", "parsing"] }
 thiserror = "2.0.18"
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "process", "io-util"] }
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7.17", features = ["codec", "compat", "rt"] }
 tracing = "0.1.44"

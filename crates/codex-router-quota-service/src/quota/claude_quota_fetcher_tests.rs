@@ -12,6 +12,7 @@ use std::thread;
 
 #[tokio::test]
 async fn fake_usage_endpoint_receives_oauth_headers_and_returns_windows() {
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake usage listener");
     let endpoint = format!(
         "http://{}/api/oauth/usage",
@@ -86,6 +87,7 @@ async fn fake_usage_endpoint_receives_oauth_headers_and_returns_windows() {
 
 #[tokio::test]
 async fn fake_usage_endpoint_accepts_overlapping_legacy_and_limits_windows() {
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake usage listener");
     listener
         .set_nonblocking(true)

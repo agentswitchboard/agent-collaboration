@@ -180,7 +180,9 @@ pub(super) async fn run_on(
 ) -> Result<()> {
     let host = WorkerdEdgeHost {
         inner,
-        public_client: reqwest::Client::builder().no_proxy().build()?,
+        public_client: crate::workspace_requests::support::http_client_builder()
+            .no_proxy()
+            .build()?,
     };
     let result = check(&host).await;
     host.inner.close().await;

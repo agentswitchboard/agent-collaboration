@@ -149,7 +149,9 @@ pub(super) async fn relocate_authority(
         panic!("organization statement")
     };
     let renewed = signed::renewal(caller.organization_id.as_str(), predecessor, now, 0).unwrap();
-    let response = reqwest::Client::new()
+    let response = http_client_builder()
+        .build()
+        .expect("reqwest client")
         .post(format!("{}/internal/organization-provisioning", host.signin_origin()))
         .json(&serde_json::json!({"organizationId":caller.organization_id,"organizationStatement":renewed}))
         .send().await.unwrap();
@@ -158,6 +160,16 @@ pub(super) async fn relocate_authority(
         GuardedStatement { statement: Statement { sql: "UPDATE login_machine_approvals SET last_grant_at=?,updated_at=? WHERE approval_id=? AND state='enrolled'", args: vec![text(&at), text(&at), text(&caller.enrollment_id)] }, expect: RowExpectation::Exactly(1) },
     ], alarm: AlarmUpdate::Unchanged }).await.unwrap(), BatchOutcome::Applied { .. }));
     fresh_auth(host, caller)
+}
+/// The builder every reqwest client in these tests starts from. reqwest's rustls
+/// backend panics with "No provider set" unless this process's crypto provider is
+/// installed first, so this installs the post-quantum provider (pq-cryptography
+/// DEL-03) before handing back `reqwest::Client::builder()`. Each nextest test is
+/// its own process, so every client path goes through here.
+pub(super) fn http_client_builder() -> reqwest::ClientBuilder {
+    switchboard_outbound_tls::install_post_quantum_tls_provider()
+        .expect("install post-quantum TLS provider");
+    reqwest::Client::builder()
 }
 pub(super) async fn call(
     host: &WorkerdHost,

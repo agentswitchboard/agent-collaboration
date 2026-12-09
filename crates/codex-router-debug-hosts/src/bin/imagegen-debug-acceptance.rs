@@ -66,8 +66,16 @@ struct IsolationReceipt<'a> {
     diagnostics_directory: &'a Path,
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// Installs the post-quantum TLS provider before the Tokio runtime exists.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(Box::pin(run_imagegen_acceptance()))
+}
+
+async fn run_imagegen_acceptance() -> Result<(), Box<dyn std::error::Error>> {
     let Some(options) = parse_options()? else {
         return Ok(());
     };

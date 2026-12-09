@@ -159,7 +159,7 @@ impl MachineFixture {
         let origin = self.inner.host.signin_origin();
         let body = first.clone();
         let first = tokio::spawn(async move {
-            let response = reqwest::Client::builder()
+            let response = crate::workspace_requests::support::http_client_builder()
                 .no_proxy()
                 .build()
                 .unwrap()
@@ -188,7 +188,7 @@ impl MachineFixture {
         let origin = self.inner.host.signin_origin();
         let body = second.clone();
         let mut second = tokio::spawn(async move {
-            let response = reqwest::Client::builder()
+            let response = crate::workspace_requests::support::http_client_builder()
                 .no_proxy()
                 .build()
                 .unwrap()

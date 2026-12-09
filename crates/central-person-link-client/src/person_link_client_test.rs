@@ -72,6 +72,8 @@ async fn decide_with_failed_write(mode: ReadyReplies) -> (ApprovalDecisionOutcom
     let clock = Arc::new(ManualClock::new(
         chrono::DateTime::from_timestamp(INITIAL_SECONDS, 0).unwrap(),
     ));
+    // The Person Link client needs the TLS provider every process entry installs first.
+    switchboard_outbound_tls::install_post_quantum_tls_provider().unwrap();
     let mut client = PersonLinkClient::new(target, FixtureCredential::new(), clock).unwrap();
     client.state = Some(ConnectionState::Connected(None));
     client.socket = Some(PersonSocket::FailedWrite {

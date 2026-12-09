@@ -30,6 +30,7 @@ chrono.workspace = true
 getrandom = "0.3.4"
 futures-util.workspace = true
 tokio-tungstenite.workspace = true
+rustls.workspace = true
 central-tool-port.workspace = true
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
 switchboard-coordination-ports.workspace = true
@@ -48,6 +49,7 @@ thiserror.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+switchboard-outbound-tls.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 switchboard-session-events.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }

@@ -5,7 +5,6 @@ use approval_request_protocol::{
     OptionEffect, OptionLifetime, ProviderHolder, ProviderStopCause, Raise, RaiseReply,
     StopReceiptEnding, StopReply, StopRequest,
 };
-use hegel::generators as gs;
 use state_machine_core::{EventTag, StateMachine, StateTag, Transition, TransitionError};
 
 use super::{
@@ -291,8 +290,17 @@ fn finished_and_released_exact_offer_is_not_held_and_never_writes_twice() {
     );
 }
 
-#[hegel::test(test_cases = 240)]
-fn one_capability_across_ending_local_negative_withdrawal_and_fence(case: hegel::TestCase) {
+/// The race is one of four fixed orders, so every order runs on every build.
+#[test]
+fn one_capability_across_ending_local_negative_withdrawal_and_fence() {
+    for race in 0..=3 {
+        check_one_capability_race(race);
+    }
+}
+
+/// Race 0: withdrawal before start; 1: authority ends before start; 2: a local Stop displaces
+/// the ending with a local negative; 3: the ending starts, then Stop and authority end race it.
+fn check_one_capability_race(race: u8) {
     let (mut state, _, ending) = claimed();
     assert_eq!(
         Wait::transition(
@@ -306,7 +314,6 @@ fn one_capability_across_ending_local_negative_withdrawal_and_fence(case: hegel:
     );
     permit(&mut state, &ending);
 
-    let race = case.draw(gs::integers::<u8>().max_value(3));
     match race {
         0 => {
             let effects = apply(

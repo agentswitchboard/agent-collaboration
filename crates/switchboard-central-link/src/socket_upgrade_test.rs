@@ -9,6 +9,9 @@ use super::{MAX_OUTBOUND_TEXT_BYTES, socket_config};
 #[path = "http_upgrade_budget_test.rs"]
 mod http_upgrade_budget;
 
+#[path = "socket_upgrade_tls_matrix_test.rs"]
+mod tls_matrix;
+
 #[tokio::test]
 async fn default_connector_opens_raw_tcp_for_the_https_layer() {
     use hyper_util::{client::legacy::connect::HttpConnector, rt::TokioIo};

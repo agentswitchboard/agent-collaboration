@@ -7,7 +7,7 @@ use switchboard_machine_enrollment::{
 
 use super::scripted_sign_in::{
     INITIAL_ACCESS, INITIAL_REFRESH, Reply, ScriptStore, SignInScript, enrollment_request,
-    machine_id, token_reply,
+    install_tls_provider, machine_id, token_reply,
 };
 
 #[tokio::test]
@@ -33,6 +33,7 @@ async fn shipping_constructor_refuses_all_plain_loopback_origins() {
 #[tokio::test]
 async fn declared_oversized_reply_is_invalid_before_collecting_the_body() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    install_tls_provider();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("loopback listener");

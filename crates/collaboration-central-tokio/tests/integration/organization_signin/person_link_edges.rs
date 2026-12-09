@@ -335,6 +335,7 @@ async fn native_link_routes_refuse_malformed_and_foreign_requests_before_admissi
 #[tokio::test]
 async fn native_front_door_keeps_refused_organizations_unopened() -> Result {
     let keys = signed::SignInKeys::start().await?;
+    collaboration_central_tokio::test_support::install_tls_provider()?;
     let client = reqwest::Client::builder().no_proxy().build()?;
     for (trust, expected) in [(Some(settings(&keys.url)?), 401), (None, 503)] {
         let root = tempfile::tempdir()?;

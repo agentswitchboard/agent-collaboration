@@ -1,11 +1,10 @@
-//! The owning request paths and the frozen queries agree after each generated step.
+//! The owning request paths and the frozen queries agree after each step of every history.
 use super::super::support::*;
 use super::engine_event_support::{at, due_batch_at, open_notice_window, set_wake};
 use super::engine_probe_support::{integer, runtime};
 use central_storage::{EngineAlarmTimes, SqlValue, Statement};
 use fleet_contracts::mail_link::MailReceiptSettlement;
 use fleet_runtime_ports::{CentralStore, DueListKind};
-use hegel::{TestCase, generators as gs};
 use router_clock::RuntimeClock;
 use workspace_model::central_mail::{
     CentralMailAnswer as Answer, CentralMailOperation as Op, CentralMailRequest, CentralMailResult,
@@ -113,11 +112,23 @@ async fn assert_due_projection(fixture: &Fixture, stage: &str) {
     );
 }
 
-#[hegel::test(test_cases = 8, suppress_health_check = [hegel::HealthCheck::TooSlow])]
-fn real_writes_and_dispatch_keep_the_due_projection_in_step(tc: TestCase) {
-    let wake_minutes = tc.draw(gs::integers::<i64>().min_value(1).max_value(2)) * 5;
-    let schedule_minutes = tc.draw(gs::integers::<i64>().min_value(1).max_value(2)) * 5;
-    let initial_receipt = tc.draw(gs::booleans());
+/// The history's inputs are eight fixed combinations (a wake and a schedule at minute 5 or 10,
+/// with or without an initial receipt), so every combination runs on every build.
+#[test]
+fn real_writes_and_dispatch_keep_the_due_projection_in_step() {
+    for wake_minutes in [5, 10] {
+        for schedule_minutes in [5, 10] {
+            for initial_receipt in [false, true] {
+                eprintln!(
+                    "due history: wake {wake_minutes}, schedule {schedule_minutes}, receipt {initial_receipt}"
+                );
+                check_due_history(wake_minutes, schedule_minutes, initial_receipt);
+            }
+        }
+    }
+}
+
+fn check_due_history(wake_minutes: i64, schedule_minutes: i64, initial_receipt: bool) {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

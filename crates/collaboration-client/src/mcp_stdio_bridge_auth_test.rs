@@ -81,6 +81,8 @@ fn bearer_token_file_loader_validates_and_never_echoes_secret() {
 
 #[tokio::test]
 async fn stdio_bridge_attaches_bearer_token_header_on_every_post() {
+    // The bridge's HTTP client needs the process TLS provider its entry installs.
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
     let dir = tempfile::tempdir().expect("tempdir");
     let token_path = dir.path().join("session.token");
     write_token_file(&token_path, "sb_mcp_bridge_secret_token", 0o600);

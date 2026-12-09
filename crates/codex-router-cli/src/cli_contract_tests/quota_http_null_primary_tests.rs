@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn quota_refresh_http_provider_projects_weekly_window_when_primary_is_null() {
+    crate::install_tls_provider_for_test();
     let test_root = TestRoot::new("quota-http-null-primary-window");
     must_ok(fs::create_dir(test_root.path()));
     let router_root = test_root.path().join("router");

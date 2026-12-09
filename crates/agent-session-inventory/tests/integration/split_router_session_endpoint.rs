@@ -30,6 +30,8 @@ struct SplitRouter {
 )]
 impl SplitRouter {
     async fn start() -> Self {
+        // The inventory client needs the TLS provider every process entry installs first.
+        switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
         let endpoint: EndpointRef = serde_json::from_value(
             serde_json::json!({"serviceId": SERVICE_ID, "endpointId": "codex-local"}),
         )

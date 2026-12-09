@@ -137,8 +137,23 @@ async fn launch() -> LauncherResult {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// Installs the post-quantum TLS provider before the Tokio runtime exists.
+fn main() -> ExitCode {
+    if let Err(conflict) = switchboard_outbound_tls::install_post_quantum_tls_provider() {
+        eprintln!("central launcher failed: {conflict}");
+        return ExitCode::FAILURE;
+    }
+    let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    else {
+        eprintln!("central launcher failed: Tokio runtime unavailable");
+        return ExitCode::FAILURE;
+    };
+    runtime.block_on(Box::pin(launch_and_report()))
+}
+
+async fn launch_and_report() -> ExitCode {
     match launch().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {

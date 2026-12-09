@@ -8,7 +8,8 @@ use switchboard_workspace_ports::workspace_list_tools::{
 use switchboard_workspace_ports::workspace_tools::WorkspaceId;
 
 use super::test_fixture::{
-    CALLER, admitted_caller, draw_answer, draw_id, expected_result, link_tools, read_answers, run,
+    CALLER, admitted_caller, draw_answer, draw_id, expected_result, link_tools, non_success_text,
+    read_answers, run,
 };
 
 #[hegel::test(test_cases = 100)]
@@ -65,7 +66,7 @@ fn workspace_list_submits_one_directory_list_that_names_no_workspace(case: hegel
         )),
         "the directory query carries no workspace ID"
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(
@@ -75,6 +76,6 @@ fn workspace_list_submits_one_directory_list_that_names_no_workspace(case: hegel
             )
         );
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }

@@ -51,6 +51,11 @@ fn run() -> DriverResult<()> {
 }
 
 fn main() {
+    // First, before any runtime, thread or client: this process's TLS provider.
+    if let Err(conflict) = switchboard_outbound_tls::install_post_quantum_tls_provider() {
+        eprintln!("{conflict}");
+        std::process::exit(1);
+    }
     if let Err(error) = run() {
         eprintln!("{}: {error}", error.category());
         std::process::exit(1);

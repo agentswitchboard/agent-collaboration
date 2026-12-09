@@ -49,7 +49,10 @@ async fn object_calls(client: &reqwest::Client, origin: &str, organization: &str
 #[tokio::test]
 async fn an_object_refuses_requests_no_entry_built() {
     let f = Fixture::new().await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     let owner = Person::owner(COLD_ORGANIZATION, NOW_SECONDS).unwrap();
     let origin = f.host.public_origin().to_owned();
     for (route, token) in [
@@ -121,7 +124,7 @@ async fn an_object_refuses_requests_no_entry_built() {
 #[tokio::test]
 async fn public_worker_ignores_caller_supplied_entry_markers() {
     let f = Fixture::new().await;
-    let client = reqwest::Client::builder()
+    let client = crate::workspace_requests::support::http_client_builder()
         .no_proxy()
         .pool_max_idle_per_host(0)
         .build()
@@ -175,7 +178,10 @@ async fn person_only_object_auto_pongs_without_dispatching_the_heartbeat() {
     let f = Fixture::new().await;
     assert_eq!(f.provision().await.0, 200);
     f.floors().await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     let owner = Person::owner(ORG, NOW_SECONDS).unwrap();
     let url = format!("{}/v1/organizations/{ORG}/ws/cli", f.host.public_origin());
     let token = client_link_bearer(&owner, LinkRoute::Cli, NOW_SECONDS, 30, 60).unwrap();
@@ -207,7 +213,10 @@ async fn person_only_object_auto_pongs_without_dispatching_the_heartbeat() {
 #[tokio::test]
 async fn bearer_expired_while_the_front_door_waited_for_keys_is_not_forwarded() {
     let f = Fixture::new().await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     let origin = f.host.public_origin();
     let url = format!("{origin}/v1/organizations/{ORG}/ws/cli");
     let owner = Person::owner(ORG, NOW_SECONDS).unwrap();
@@ -233,7 +242,10 @@ async fn bearer_expired_while_the_front_door_waited_for_keys_is_not_forwarded() 
 #[tokio::test]
 async fn workerd_refuses_a_key_document_over_64_kib_before_forwarding() {
     let f = Fixture::new().await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     let origin = f.host.public_origin();
     let url = format!("{origin}/v1/organizations/{ORG}/ws/cli");
     let owner = Person::owner(ORG, NOW_SECONDS).unwrap();

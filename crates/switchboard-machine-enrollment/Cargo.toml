@@ -13,6 +13,7 @@ test-support = []
 futures-util.workspace = true
 httpdate = "1.0.3"
 reqwest.workspace = true
+rustls.workspace = true
 router-clock.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -26,6 +27,8 @@ workspace-ids.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+outbound-tls-peer-test-support.workspace = true
+switchboard-outbound-tls.workspace = true
 axum = { workspace = true, features = ["http1", "tokio"] }
 chrono.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

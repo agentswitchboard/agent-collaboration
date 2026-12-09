@@ -8,7 +8,8 @@ use switchboard_workspace_ports::workspace_list_tools::{
 use switchboard_workspace_ports::workspace_tools::WorkspaceId;
 
 use super::test_fixture::{
-    CALLER, admitted_caller, draw_answer, draw_id, expected_result, link_tools, read_answers, run,
+    CALLER, admitted_caller, draw_answer, draw_domain_text, draw_id, expected_result, link_tools,
+    non_success_text, read_answers, run,
 };
 
 const ACTOR: &str = "019a0000-0000-7000-8000-000000000076";
@@ -21,26 +22,16 @@ fn work_trail_show_submits_one_list_of_the_project_s_work_log_with_the_generated
     // Arrange
     let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
     let project: ProjectId = draw_id(&case, "019f0000-0000-7000-8006");
-    let tags = case.draw(
-        gs::vecs(
-            gs::text()
-                .alphabet("abcdefghijklmnopqrstuvwxyz-")
-                .min_size(1)
-                .max_size(16),
-        )
-        .max_size(3),
-    );
+    let tag_count = case.draw(gs::integers::<usize>().min_value(0).max_value(3));
+    let tags: Vec<TrailTag> = (0..tag_count)
+        .map(|_| draw_domain_text(&case, 16))
+        .collect();
     let order = if case.draw(gs::booleans()) {
         ListOrder::NewestFirst
     } else {
         ListOrder::OldestFirst
     };
     let limit = PageLimit::try_from(case.draw(gs::integers::<u16>().min_value(1))).unwrap();
-    let trail_tags = |tags: &[String]| {
-        tags.iter()
-            .map(|tag| TrailTag::try_from(tag.clone()).unwrap())
-            .collect::<Vec<_>>()
-    };
     let done = json!({"kind":"done","answer":{"kind":"page","nextCursor":null,"items":[
         {"kind":"workLogEntry","item":{"entryId":ENTRY,"projectId":project,"author":ACTOR,
             "body":"Chose the shared port","tags":["decision"],"category":"decisionAgent",
@@ -51,7 +42,7 @@ fn work_trail_show_submits_one_list_of_the_project_s_work_log_with_the_generated
         caller_session_id: CALLER.parse().unwrap(),
         workspace_id: workspace.clone(),
         project_id: project.clone(),
-        tags: trail_tags(&tags),
+        tags: tags.clone(),
         cursor: ListCursor::start(order),
         limit,
     };
@@ -70,7 +61,7 @@ fn work_trail_show_submits_one_list_of_the_project_s_work_log_with_the_generated
                 operation: WorkspaceOperation::List {
                     query: ListQuery::WorkLog {
                         project_id: project.clone(),
-                        tags: trail_tags(&tags),
+                        tags,
                     },
                     cursor: ListCursor::start(order),
                     limit,
@@ -79,7 +70,7 @@ fn work_trail_show_submits_one_list_of_the_project_s_work_log_with_the_generated
         )],
         "exactly one List of the work log, with no write ID"
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(
@@ -89,7 +80,7 @@ fn work_trail_show_submits_one_list_of_the_project_s_work_log_with_the_generated
             )
         );
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 

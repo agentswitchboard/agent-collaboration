@@ -9,7 +9,7 @@ use signed::machine_lifecycle::{
     GrantRevokeOrder, MachineLifecycleHost, MachineLifecycleTrace, ReplayProbe,
 };
 
-#[hegel::test(test_cases = 12, seed = Some(20261122), suppress_health_check = [hegel::HealthCheck::TooSlow])]
+#[hegel::test(test_cases = 12, suppress_health_check = [hegel::HealthCheck::TooSlow])]
 fn generated_machine_login_routes_preserve_enrollment_and_allowance_lifecycle(tc: hegel::TestCase) {
     use hegel::generators as gs;
 
@@ -112,7 +112,9 @@ impl MachineLifecycleHost for MachineFixture {
             "{}/v1/organizations/{ORG}/ws/web",
             self.inner.host.public_origin()
         );
-        let client = reqwest::Client::builder().no_proxy().build()?;
+        let client = crate::workspace_requests::support::http_client_builder()
+            .no_proxy()
+            .build()?;
         let answer = signed::person_link::revoke_on_person_link(
             &client,
             &person_url,
@@ -149,7 +151,9 @@ async fn person_revocation_with_live_link(
     enrollment: &str,
     operation: &str,
 ) -> Result<Value> {
-    let client = reqwest::Client::builder().no_proxy().build()?;
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()?;
     let mut socket = client
         .get(url)
         .bearer_auth(bearer)

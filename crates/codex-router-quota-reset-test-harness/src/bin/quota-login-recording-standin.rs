@@ -33,6 +33,8 @@ struct LoginStandinReceipt {
 }
 
 fn main() -> io::Result<ExitCode> {
+    // Every native entry installs the TLS provider first, even one that opens no TLS.
+    switchboard_outbound_tls::install_post_quantum_tls_provider().map_err(io::Error::other)?;
     let destination = std::env::var_os("QUOTA_LOGIN_STANDIN_RECEIPT")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())

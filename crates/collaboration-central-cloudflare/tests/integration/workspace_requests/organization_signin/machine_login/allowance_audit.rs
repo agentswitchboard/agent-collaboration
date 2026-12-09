@@ -9,7 +9,9 @@ async fn change_page(fixture: &MachineFixture) -> Result<Value> {
     let mut auditor = signed::Person::owner(ORG, now)?;
     auditor.permissions = vec!["organization:readAudit".to_owned()];
     auditor.second_factor_at = None;
-    let client = reqwest::Client::builder().no_proxy().build()?;
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()?;
     let url = format!(
         "{}/v1/organizations/{ORG}/ws/web",
         fixture.inner.host.public_origin()

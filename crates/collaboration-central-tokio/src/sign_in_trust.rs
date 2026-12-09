@@ -35,9 +35,28 @@ pub struct NativeSignInTrust {
 
 impl NativeSignInTrust {
     pub fn new(settings: SignInTrustSettings) -> Result<Self, reqwest::Error> {
+        Self::with_client_builder(settings, reqwest::Client::builder())
+    }
+
+    /// [`Self::new`], whose key fetches also trust `root`.
+    #[cfg(test)]
+    fn also_trusting(
+        settings: SignInTrustSettings,
+        root: reqwest::Certificate,
+    ) -> Result<Self, reqwest::Error> {
+        Self::with_client_builder(
+            settings,
+            reqwest::Client::builder().add_root_certificate(root),
+        )
+    }
+
+    fn with_client_builder(
+        settings: SignInTrustSettings,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self, reqwest::Error> {
         Ok(Self {
             settings,
-            client: reqwest::Client::builder()
+            client: builder
                 .no_proxy()
                 // The configured key URL is the only source: a redirect is a refusal.
                 .redirect(reqwest::redirect::Policy::none())
@@ -191,3 +210,7 @@ impl IssuerKeySource for NativeSignInKeys {
 #[cfg(test)]
 #[path = "sign_in_trust_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sign_in_trust_tls_matrix_test.rs"]
+mod tls_matrix_tests;

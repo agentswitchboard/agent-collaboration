@@ -170,18 +170,26 @@ jobs:
         working-directory: release-source
         run: |
           set -euo pipefail
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo test --locked --release -p acp-client-runtime --test integration --no-run --message-format=json --timings
           cargo test --locked --release -p acp-client-runtime --test integration \
             --no-run --message-format=json --timings > "$RUNNER_TEMP/transport-build.jsonl"
           transport_binary="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "integration" and .executable != null) | .executable' "$RUNNER_TEMP/transport-build.jsonl")"
           test -x "$transport_binary"
           echo "transport_binary=$transport_binary" >> "$GITHUB_OUTPUT"
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo build --locked --release -p collaboration-protocol --example export_protocol_types --timings
           cargo build --locked --release -p collaboration-protocol --example export_protocol_types --timings
 
+      # The graph gate holds the post-quantum TLS provider features; the artifact check
+      # proves the provider owner's negative-control test target is not in the release.
       - name: Build release binaries
         id: release_binaries
         background: true
         working-directory: release-source
-        run: cargo build --locked --release -p codex-router-cli -p agent-collaboration --bins --timings
+        run: |
+          set -euo pipefail
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked --release -p codex-router-cli -p agent-collaboration --bins --timings --message-format=json-render-diagnostics
+          cargo build --locked --release -p codex-router-cli -p agent-collaboration --bins --timings --message-format=json-render-diagnostics > "$RUNNER_TEMP/release-build.jsonl"
+          node verification/tooling/assert-tls-provider-graph.ts artifacts "$RUNNER_TEMP/release-build.jsonl" codex-router-cli agent-collaboration
 
       # Optimized macOS code generation reproduces the FuturesUnordered
       # waker-identity regression; a development-profile test cannot replace it.

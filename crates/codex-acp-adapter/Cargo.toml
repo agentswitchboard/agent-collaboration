@@ -33,6 +33,7 @@ acp-provider-adapters = { path = "../acp-provider-adapters", version = "0.1.114"
 codex-router-test-support = { path = "../codex-router-test-support", version = "0.1.4" }
 tokio.workspace = true
 tokio-tungstenite.workspace = true
+rustls.workspace = true
 futures-util.workspace = true
 
 [[test]]

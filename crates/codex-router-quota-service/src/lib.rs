@@ -1,6 +1,7 @@
 //! Quota status, refresh, and reset services.
 pub mod credential_resolution;
 pub mod credit_usage_summary;
+mod outbound_http;
 pub mod quota;
 pub mod quota_display_facts;
 pub mod quota_display_model;
