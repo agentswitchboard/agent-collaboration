@@ -331,7 +331,7 @@ async fn v6_workerd_commit_before_floor_install_then_rewrap_preserves_derived_ke
         "F1: workerd fenced key creation must append a TicketKeyStaged revocation-log row atomically"
     );
     let rev_log: Result<Vec<CentralRevocationLogEntry>, StoreFailure> =
-        post_org(origin, &org, "revocation-log", &()).await;
+        post_org(origin, &org, "list-revocation-log", &()).await;
     let rev_log = rev_log.expect("list revocation log");
     assert_eq!(rev_log.len(), 1);
     assert_eq!(rev_log[0].seq, created.log_seq);
