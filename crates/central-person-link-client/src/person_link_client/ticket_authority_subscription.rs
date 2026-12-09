@@ -10,8 +10,7 @@
 //! subscription on a new link is a fresh authenticated resync. The process that keeps one
 //! open per target machine belongs to the daemon (`gw/DEL-08`).
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use central_link_protocol::ticket_authority_feed::SubscribeTicketAuthority;
 use switchboard_central_link::ticket_authority_lane::TicketAuthoritySink;
@@ -73,19 +72,42 @@ impl Drop for PersonTicketAuthoritySubscription {
 }
 
 /// The one loss of a subscription's link, told to its sink exactly once: by whichever comes
-/// first of the subscription's drop and the reading task's end. A later firing does nothing,
-/// so a task that settles after its subscription was dropped never fences a newer session the
-/// sink has begun since.
+/// first of the subscription's drop and the reading task's end.
+///
+/// Every firing returns only after the sink's `link_lost` has returned, whoever made that call.
+/// The lock is held across the call, so a drop that races the reading task waits for the task's
+/// call to finish instead of returning while the sink still authorizes reads. A later firing
+/// does nothing, so a task that settles after its subscription was dropped never fences a newer
+/// session the sink has begun since.
 struct SinkFence {
-    sink: Arc<dyn TicketAuthoritySink>,
-    fired: AtomicBool,
+    /// The sink until it has been told; `None` once its `link_lost` has returned.
+    unfenced: Mutex<Option<Arc<dyn TicketAuthoritySink>>>,
+    /// Firings waiting for the lock, so a test can see a racing drop held behind a running call.
+    #[cfg(test)]
+    waiting: std::sync::atomic::AtomicUsize,
 }
 
 impl SinkFence {
-    fn fire(&self) {
-        if !self.fired.swap(true, Ordering::SeqCst) {
-            self.sink.link_lost();
+    fn new(sink: Arc<dyn TicketAuthoritySink>) -> Self {
+        Self {
+            unfenced: Mutex::new(Some(sink)),
+            #[cfg(test)]
+            waiting: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    fn fire(&self) {
+        #[cfg(test)]
+        self.waiting
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut unfenced = self.unfenced.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(test)]
+        self.waiting
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(sink) = unfenced.take() {
+            sink.link_lost();
+        }
+        drop(unfenced);
     }
 }
 
@@ -115,10 +137,7 @@ impl PersonLinkClient {
         let sync_id =
             TicketAuthoritySyncId::try_from(clock_uuid(self.clock.now().unix_millis()).to_string())
                 .map_err(|_| PersonLinkError::RequestId)?;
-        let shared_fence = Arc::new(SinkFence {
-            sink: Arc::clone(&sink),
-            fired: AtomicBool::new(false),
-        });
+        let shared_fence = Arc::new(SinkFence::new(Arc::clone(&sink)));
         let fence = FenceOnEnd(Arc::clone(&shared_fence));
         let mut socket = self.open_socket(deadline).await?;
         sink.begin(sync_id.clone());
@@ -160,3 +179,7 @@ async fn read_feed(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ticket_authority_subscription_test.rs"]
+mod tests;
