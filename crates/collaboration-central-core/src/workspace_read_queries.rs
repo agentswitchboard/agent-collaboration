@@ -188,3 +188,7 @@ pub(crate) fn read_statement(
         args: vec![text(workspace), first, second, text(actor)],
     })
 }
+
+#[cfg(test)]
+#[path = "workspace_read_queries_test.rs"]
+mod tests;

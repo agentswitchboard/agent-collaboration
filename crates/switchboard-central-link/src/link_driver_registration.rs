@@ -1,8 +1,8 @@
 //! Writes the driver's registration frame and settles its exact socket reply.
 
 use central_link_client::{
-    ConnectionAttempt, LinkLocalFault, UntouchedCommand, link_frame_answer_deadline,
-    link_frame_write_deadline,
+    ConnectionAttempt, LinkLocalFault, UntouchedCommand, link_frame_write_deadline,
+    link_registration_answer_deadline,
 };
 use central_link_protocol::{CentralCallReply, CorrelationId, TypedCallResult};
 use futures_util::Sink;
@@ -150,7 +150,7 @@ where
             FrameWrite::Flushed
                 if self
                     .registration
-                    .written(&frame, link_frame_answer_deadline(now, completed_at)) => {}
+                    .written(&frame, link_registration_answer_deadline(now, completed_at)) => {}
             FrameWrite::Untouched(cause) => {
                 self.registration
                     .fail(completed_at, RegistrationFailure::NotWritten(cause));
