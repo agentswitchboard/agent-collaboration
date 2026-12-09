@@ -351,15 +351,31 @@ class ShellLineLexer {
       this.words = [];
       return index + 1;
     }
-    const negated = this.negated && this.words.length === 0;
+    const negated = this.negated && (this.words.length === 0 || this.isTimePrefix());
     this.close("(");
     this.events.push({ kind: "subshell-open", line: this.line, negated });
     return index;
   }
 
+  /**
+   * Whether the words so far are only a `time` keyword and its `-p` / `--` options, after which
+   * bash still accepts a pipeline's `!` (Review DR7: `time ! cargo build …`).
+   */
+  private isTimePrefix(): boolean {
+    return (
+      this.words.length > 0 &&
+      this.words[0] === "time" &&
+      this.words.slice(1).every((word) => word === "-p" || word === "--")
+    );
+  }
+
   /** A plain word: a reserved word or header at a command's start, else part of the command. */
   private word(token: string, index: number): number {
     this.emitSubstitutions(token);
+    if (token === "!" && this.header === undefined && this.isTimePrefix()) {
+      this.negated = true;
+      return index;
+    }
     if (this.words.length === 0 && this.header === undefined) {
       if ((reservedWords as readonly string[]).includes(token)) {
         this.events.push({
