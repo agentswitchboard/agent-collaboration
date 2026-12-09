@@ -17,6 +17,19 @@
   `review-codex-router`, `sunstack-review-checks`) and in
   `sunstack-dev:debug-investigation`.
 
+## Standards
+
+Whose standards: the owner's (sunstack-dev). Load these before the work they
+govern; where this file is stricter, this file wins.
+
+- `sunstack-dev:domain-code-standards` and `sunstack-dev:domain-rust` (Rust),
+  `sunstack-dev:domain-typescript` (TypeScript).
+- `sunstack-dev:principle-types-are-communication` for every state, id or
+  shape that crosses a boundary.
+- `sunstack-dev:practices-testing` for what tests a change needs, and
+  `sunstack-dev:practices-verification` for proof on a declared target.
+- `sunstack-dev:hegel` and `sunstack-dev:hegel-review` for property tests.
+
 ## Module Cycle Ratchet
 
 With cargo-modules 0.28.0 installed, run `cargo nextest run -p workspace-architecture-check --run-ignored only`.

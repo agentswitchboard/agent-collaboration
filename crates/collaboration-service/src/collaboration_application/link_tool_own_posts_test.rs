@@ -17,16 +17,16 @@ use switchboard_workspace_ports::workspace_tools::{ThreadId, ThreadShowArguments
 use super::test_fixture::{CALLER, admitted_caller, draw_id, link_tools, run, workspace_reply};
 use crate::{FakeCentralToolPort, RecordedPendingRead};
 
-const WORKSPACE: &str = "019a0000-0000-7000-8000-000000000081";
+pub(super) const WORKSPACE: &str = "019a0000-0000-7000-8000-000000000081";
 const OTHER_WORKSPACE: &str = "019a0000-0000-7000-8000-000000000082";
-const THREAD: &str = "019a0000-0000-7000-8000-000000000083";
+pub(super) const THREAD: &str = "019a0000-0000-7000-8000-000000000083";
 const OTHER_THREAD: &str = "019a0000-0000-7000-8000-000000000084";
 const AREA: &str = "019a0000-0000-7000-8000-000000000085";
 const ACTOR: &str = "019a0000-0000-7000-8000-000000000086";
 const SHOWN_POST: &str = "019a0000-0000-7000-8000-000000000087";
 const UNSHOWN_POST: &str = "019a0000-0000-7000-8000-000000000088";
 
-fn body(text: &str) -> PostText {
+pub(super) fn body(text: &str) -> PostText {
     PostText::try_from(text.to_owned()).unwrap()
 }
 
@@ -54,7 +54,7 @@ fn confirmed(post: &str) -> PendingPostState {
     }
 }
 
-fn post_item(post: &str, thread: &str) -> Value {
+pub(super) fn post_item(post: &str, thread: &str) -> Value {
     json!({"kind":"post","item":{"postId":post,"threadId":thread,"author":ACTOR,
         "body":"Already in Central","addressees":[]}})
 }
@@ -65,7 +65,7 @@ fn page(items: Vec<Value>) -> CentralSubmission {
     ))
 }
 
-fn post_list(scope: PostScope) -> PostListArguments {
+pub(super) fn post_list(scope: PostScope) -> PostListArguments {
     PostListArguments {
         caller_session_id: CALLER.parse().unwrap(),
         workspace_id: WORKSPACE.parse().unwrap(),
@@ -75,7 +75,7 @@ fn post_list(scope: PostScope) -> PostListArguments {
     }
 }
 
-fn thread_scope() -> PostScope {
+pub(super) fn thread_scope() -> PostScope {
     PostScope::Thread {
         thread_id: THREAD.parse().unwrap(),
     }
@@ -390,136 +390,6 @@ fn an_unadmitted_caller_or_an_unready_router_reads_no_outbox() {
         assert!(port.pending_reads().is_empty());
         assert!(port.submitted().is_empty());
     }
-}
-
-fn history_post(number: u64, state: PendingPostState) -> PendingThreadPost {
-    PendingThreadPost {
-        request_id: format!("019a0000-0000-7000-8003-{number:012x}")
-            .parse()
-            .unwrap(),
-        workspace_id: Some(WORKSPACE.parse().unwrap()),
-        thread_id: THREAD.parse().unwrap(),
-        flush_at: "2026-11-28T12:01:00Z".parse().unwrap(),
-        state,
-    }
-}
-
-fn history_post_id(number: u64) -> String {
-    format!("019a0000-0000-7000-8004-{number:012x}")
-}
-
-fn confirmed_at(number: u64, position: u64) -> PendingPostState {
-    PendingPostState::Confirmed {
-        post_id: history_post_id(number).parse().unwrap(),
-        position: ChangePosition::try_from(position).unwrap(),
-    }
-}
-
-fn page_with_next(items: Vec<Value>, order: &str, next_position: u64) -> CentralSubmission {
-    CentralSubmission::Answered(workspace_reply(
-        json!({"kind":"done","answer":{"kind":"page",
-        "items":items,"nextCursor":{"order":order,"position":next_position}}}),
-    ))
-}
-
-fn request_ids(own: Option<OwnPendingPosts>) -> Vec<String> {
-    let Some(OwnPendingPosts::Listed { posts }) = own else {
-        panic!("expected listed posts, got {own:?}");
-    };
-    posts
-        .into_iter()
-        .map(|post| post.request_id.as_str().to_owned())
-        .collect()
-}
-
-#[test]
-fn a_short_newest_first_page_lists_no_confirmed_history_older_than_its_window() {
-    // Arrange: 100 posts confirmed at positions 1..=100; the newest-first page of five shows
-    // 96..=100 and more remain. One post landed at 105 after the read; two are still on
-    // their way.
-    let mut outbox: Vec<PendingThreadPost> = (1..=100)
-        .map(|number| history_post(number, confirmed_at(number, number)))
-        .collect();
-    outbox.push(history_post(105, confirmed_at(105, 105)));
-    outbox.push(history_post(
-        200,
-        PendingPostState::InOutbox {
-            body: body("Draft"),
-        },
-    ));
-    outbox.push(history_post(
-        201,
-        PendingPostState::SentAwaitingConfirmation {
-            body: body("In flight"),
-        },
-    ));
-    let items = (96..=100)
-        .rev()
-        .map(|number| post_item(&history_post_id(number), THREAD))
-        .collect();
-    let port = Arc::new(
-        FakeCentralToolPort::answering([Ok(page_with_next(items, "newestFirst", 96))])
-            .with_pending_posts([Ok(outbox.clone())]),
-    );
-    let arguments = PostListArguments {
-        cursor: ListCursor::start(ListOrder::NewestFirst),
-        limit: PageLimit::try_from(5).unwrap(),
-        ..post_list(thread_scope())
-    };
-
-    // Act
-    let output = run(link_tools(port).list_posts(arguments));
-
-    // Assert
-    assert_eq!(
-        request_ids(output.own_pending_posts),
-        [105, 200, 201]
-            .map(|number| outbox
-                .iter()
-                .find(|post| post
-                    .request_id
-                    .as_str()
-                    .ends_with(&format!("{number:012x}")))
-                .unwrap()
-                .request_id
-                .as_str()
-                .to_owned())
-            .to_vec(),
-        "only the post confirmed after the read and the two on their way are listed"
-    );
-}
-
-#[test]
-fn a_continued_oldest_first_page_lists_only_confirmed_posts_missing_inside_its_window() {
-    // Arrange: the page continues after position 10 and reaches 15 with more to come. Posts
-    // confirmed at 5 and 20 lie outside it; 12 is shown; 13 lies inside but is missing, so it
-    // landed after the read.
-    let outbox: Vec<PendingThreadPost> = [5, 12, 13, 20]
-        .into_iter()
-        .map(|number| history_post(number, confirmed_at(number, number)))
-        .collect();
-    let port = Arc::new(
-        FakeCentralToolPort::answering([Ok(page_with_next(
-            vec![post_item(&history_post_id(12), THREAD)],
-            "oldestFirst",
-            15,
-        ))])
-        .with_pending_posts([Ok(outbox.clone())]),
-    );
-    let arguments = PostListArguments {
-        cursor: ListCursor::start(ListOrder::OldestFirst)
-            .continue_past(ChangePosition::try_from(10).unwrap()),
-        ..post_list(thread_scope())
-    };
-
-    // Act
-    let output = run(link_tools(port).list_posts(arguments));
-
-    // Assert
-    assert_eq!(
-        request_ids(output.own_pending_posts),
-        vec![outbox[2].request_id.as_str().to_owned()]
-    );
 }
 
 /// Draws an outbox of posts to two threads in two workspaces, in drawn states.

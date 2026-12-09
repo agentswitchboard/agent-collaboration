@@ -73,23 +73,83 @@ fn submitter_paused_after_admission_cannot_enqueue_after_final_withdrawal() {
     assert!(handle.watch_admitted().borrow().is_none());
 }
 
+#[test]
+fn the_queue_admits_exactly_its_capacity_and_refuses_the_next_as_writer_busy() {
+    // Arrange
+    let (handle, mut owner) = link_lane_channel();
+    let admitted = admitted_connection();
+    let write_fence = WireWriteFence::new(Arc::new(ManualClock::new(
+        admitted.clock_anchor.central_time,
+    )));
+    let mut socket = AdmittedSocketLane::new(&owner, &write_fence);
+    assert!(socket.admit(admitted.clone()));
+
+    // Act
+    let admissions: Vec<_> = (0..OPERATION_CAPACITY)
+        .map(|_| {
+            let (request, _) = prepared(admitted.connection.clone());
+            handle.intake.enqueue(&handle.commands, request)
+        })
+        .collect();
+    let (overflow, _) = prepared(admitted.connection.clone());
+    let refused = handle.intake.enqueue(&handle.commands, overflow);
+
+    // Assert
+    assert!(admissions.iter().all(Result::is_ok), "{admissions:?}");
+    assert_eq!(refused, Err(UntouchedCommand::WriterBusy));
+    let mut queued = 0;
+    while owner.commands.try_recv().is_ok() {
+        queued += 1;
+    }
+    assert_eq!(
+        queued, OPERATION_CAPACITY,
+        "the refused command never entered the queue"
+    );
+}
+
 #[derive(Clone, Copy, Debug)]
 enum IntakeStep {
     AdmitFirst,
     AdmitSecond,
     SubmitFirst,
     SubmitSecond,
+    /// Up to 20 submissions on the connection currently admitted, enough to fill the queue.
+    Burst,
     Withdraw,
 }
 
-#[hegel::test(test_cases = 125)]
-fn generated_handoffs_settle_every_accepted_command_after_withdrawal(case: hegel::TestCase) {
+/// How many generated submissions reached each intake outcome across the whole campaign.
+#[derive(Debug, Default)]
+struct IntakeReach {
+    accepted: usize,
+    queue_full: usize,
+    connection_unavailable: usize,
+    settled_at_withdrawal: usize,
+}
+
+#[test]
+fn generated_handoffs_settle_every_accepted_command_and_reach_every_intake_outcome() {
+    // Act
+    let mut reached = IntakeReach::default();
+    hegel::Hegel::new(|case: hegel::TestCase| intake_history(&case, &mut reached))
+        .settings(hegel::Settings::new().test_cases(125))
+        .run();
+
+    // Assert: the campaign filled the queue, not only kept the model.
+    assert!(reached.accepted > 0, "{reached:?}");
+    assert!(reached.queue_full > 0, "{reached:?}");
+    assert!(reached.connection_unavailable > 0, "{reached:?}");
+    assert!(reached.settled_at_withdrawal > 0, "{reached:?}");
+}
+
+fn intake_history(case: &hegel::TestCase, reached: &mut IntakeReach) {
     let generated = case.draw(
         gs::vecs(gs::sampled_from(vec![
             IntakeStep::AdmitFirst,
             IntakeStep::AdmitSecond,
             IntakeStep::SubmitFirst,
             IntakeStep::SubmitSecond,
+            IntakeStep::Burst,
             IntakeStep::Withdraw,
         ]))
         .max_size(40),
@@ -116,27 +176,37 @@ fn generated_handoffs_settle_every_accepted_command_after_withdrawal(case: hegel
                 owner_socket = Some(socket);
                 current = Some(&view.connection);
             }
-            IntakeStep::SubmitFirst | IntakeStep::SubmitSecond => {
-                let connection = if matches!(step, IntakeStep::SubmitFirst) {
-                    &first.connection
-                } else {
-                    &second.connection
+            IntakeStep::SubmitFirst | IntakeStep::SubmitSecond | IntakeStep::Burst => {
+                let (connection, submissions) = match step {
+                    IntakeStep::SubmitFirst => (&first.connection, 1),
+                    IntakeStep::SubmitSecond => (&second.connection, 1),
+                    _ => (
+                        current.unwrap_or(&first.connection),
+                        case.draw(gs::integers::<usize>().min_value(1).max_value(20)),
+                    ),
                 };
-                let (request, disposition) = prepared(connection.clone());
-                let expected = if current != Some(connection) {
-                    Err(UntouchedCommand::ConnectionUnavailable)
-                } else if accepted.len() >= OPERATION_CAPACITY {
-                    Err(UntouchedCommand::WriterBusy)
-                } else {
-                    Ok(())
-                };
-                assert_eq!(
-                    handle.intake.enqueue(&handle.commands, request),
-                    expected,
-                    "{step:?}"
-                );
-                if expected.is_ok() {
-                    accepted.push(disposition);
+                for _ in 0..submissions {
+                    let (request, disposition) = prepared(connection.clone());
+                    let expected = if current != Some(connection) {
+                        Err(UntouchedCommand::ConnectionUnavailable)
+                    } else if accepted.len() >= OPERATION_CAPACITY {
+                        Err(UntouchedCommand::WriterBusy)
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(
+                        handle.intake.enqueue(&handle.commands, request),
+                        expected,
+                        "{step:?}"
+                    );
+                    match expected {
+                        Ok(()) => {
+                            reached.accepted += 1;
+                            accepted.push(disposition);
+                        }
+                        Err(UntouchedCommand::WriterBusy) => reached.queue_full += 1,
+                        Err(_) => reached.connection_unavailable += 1,
+                    }
                 }
             }
             IntakeStep::Withdraw => {
@@ -151,6 +221,7 @@ fn generated_handoffs_settle_every_accepted_command_after_withdrawal(case: hegel
                         )),
                         "accepted commands must settle at retirement"
                     );
+                    reached.settled_at_withdrawal += 1;
                 }
             }
             IntakeStep::AdmitFirst | IntakeStep::AdmitSecond => {}

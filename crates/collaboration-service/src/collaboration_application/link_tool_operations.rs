@@ -455,6 +455,9 @@ mod notice_cadence_tests;
 #[path = "link_tool_own_posts_test.rs"]
 mod own_posts_tests;
 #[cfg(test)]
+#[path = "link_tool_own_posts_window_test.rs"]
+mod own_posts_window_tests;
+#[cfg(test)]
 #[path = "link_tool_relation_writes_test.rs"]
 mod relation_write_tests;
 #[cfg(test)]

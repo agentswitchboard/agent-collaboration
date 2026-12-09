@@ -466,12 +466,9 @@ async fn handle_tool(
                     let mut stop = stop.clone();
                     pending_requests.spawn(async move {
                         let mut reply = reply;
-                        if reply.is_closed() {
-                            return;
-                        }
                         let request = command.request.clone();
-                        // A caller that stops waiting drops its lane request, so a
-                        // command still queued for the socket never leaves.
+                        // A caller that stops waiting, even before this task runs, drops
+                        // its lane request, so a command still queued never leaves.
                         let disposition = tokio::select! {
                             biased;
                             () = wait_for_stop(&mut stop) => return,
@@ -504,9 +501,6 @@ async fn handle_tool(
                     let mut stop = stop.clone();
                     pending_requests.spawn(async move {
                         let mut reply = reply;
-                        if reply.is_closed() {
-                            return;
-                        }
                         let correlation = command.correlation_id.clone();
                         let disposition = tokio::select! {
                             biased;
