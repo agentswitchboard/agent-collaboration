@@ -241,6 +241,7 @@ impl MacReplyExpectation {
             | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::PersonSessionApproval(_)
             | CentralCall::ListPersonSessions(_)
+            | CentralCall::IssueMachineCapabilityTicket(_)
             | CentralCall::AuthorizeSessionReattachment(_) => {
                 return Err(NonMacWorkCall::Person);
             }

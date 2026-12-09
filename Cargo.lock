@@ -3052,8 +3052,11 @@ name = "fleet-signin"
 version = "0.1.197"
 dependencies = [
  "approval-request-protocol",
+ "aws-lc-rs",
  "base64 0.22.1",
  "central-engine-model",
+ "central-engine-test-support",
+ "central-link-protocol",
  "central-storage",
  "chrono",
  "fleet-contracts",
@@ -3073,12 +3076,14 @@ dependencies = [
  "specta-typescript",
  "sqlx",
  "state-machine-core",
+ "switchboard-session-ports",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "trybuild",
  "url",
  "uuid",
+ "workspace-capability-ticket",
  "workspace-ids",
  "workspace-model",
 ]

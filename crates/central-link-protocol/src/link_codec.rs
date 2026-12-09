@@ -4,6 +4,10 @@ use crate::{
     ReceiptBatch, ReceiptResult, ReplyPayload, RequestStatusAnswer, RequestStatusQuery,
     SessionRequestProof, TimeLeft, TokenRenewalResult, TypedCallResult,
     link_typed_calls::{named_map, unregistered_call},
+    ticket_authority_feed::{
+        RevocationPush, RevocationSyncChunk, RevocationSyncReady, SubscribeTicketAuthority,
+        TicketAuthorityRefused,
+    },
 };
 use fleet_identity_protocol::AttachmentGeneration;
 use serde::{
@@ -124,7 +128,16 @@ define_data_frame! {
         correlation_id: CorrelationId,
         result: TokenRenewalResult,
     },
-
+    /// Router or daemon to Central: open one ticket-authority sync session.
+    SubscribeTicketAuthority(SubscribeTicketAuthority),
+    /// Central to subscriber: the sync session was not opened.
+    TicketAuthorityRefused(TicketAuthorityRefused),
+    /// Central to subscriber: one page of the consistent snapshot.
+    RevocationSyncChunk(RevocationSyncChunk),
+    /// Central to subscriber: the next relevant committed change, numbered for this session.
+    RevocationPush(RevocationPush),
+    /// Central to subscriber: every relevant change through the durable cut has been sent.
+    RevocationSyncReady(RevocationSyncReady),
 }
 
 impl LinkFrame {
@@ -140,7 +153,8 @@ impl LinkFrame {
                 | DataFrame::Batch { .. }
                 | DataFrame::RequestStatus { .. }
                 | DataFrame::Receipts { .. }
-                | DataFrame::RenewMachineToken { .. } => direction == FrameDirection::ToCentral,
+                | DataFrame::RenewMachineToken { .. }
+                | DataFrame::SubscribeTicketAuthority(_) => direction == FrameDirection::ToCentral,
                 DataFrame::CallMac { .. }
                 | DataFrame::CentralCallReply { .. }
                 | DataFrame::Welcome { .. }
@@ -148,7 +162,11 @@ impl LinkFrame {
                 | DataFrame::RequestStatusReply { .. }
                 | DataFrame::Deliver { .. }
                 | DataFrame::ReceiptResults { .. }
-                | DataFrame::MachineTokenRenewal { .. } => direction == FrameDirection::ToRouter,
+                | DataFrame::MachineTokenRenewal { .. }
+                | DataFrame::TicketAuthorityRefused(_)
+                | DataFrame::RevocationSyncChunk(_)
+                | DataFrame::RevocationPush(_)
+                | DataFrame::RevocationSyncReady(_) => direction == FrameDirection::ToRouter,
             },
         };
         if valid {

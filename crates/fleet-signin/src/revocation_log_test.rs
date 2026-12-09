@@ -49,10 +49,18 @@ fn every_kind_round_trips_through_its_stored_form() {
             kid: KID.to_owned(),
             public_key_b64url,
         },
-        CentralRevocationEvent::TicketKeyActivated { kid: KID.to_owned() },
-        CentralRevocationEvent::TicketKeyGraced { kid: KID.to_owned() },
-        CentralRevocationEvent::TicketKeyRetired { kid: KID.to_owned() },
-        CentralRevocationEvent::TicketKeyRevoked { kid: KID.to_owned() },
+        CentralRevocationEvent::TicketKeyActivated {
+            kid: KID.to_owned(),
+        },
+        CentralRevocationEvent::TicketKeyGraced {
+            kid: KID.to_owned(),
+        },
+        CentralRevocationEvent::TicketKeyRetired {
+            kid: KID.to_owned(),
+        },
+        CentralRevocationEvent::TicketKeyRevoked {
+            kid: KID.to_owned(),
+        },
         CentralRevocationEvent::MembershipChanged(membership(
             MembershipState::Active,
             WorkspaceRole::WorkspaceOperator,
@@ -90,7 +98,10 @@ fn a_membership_payload_written_from_stored_codes_decodes() {
     assert_eq!(change.workspace_auth_epoch, 4);
     assert_eq!(change.state, MembershipState::Removed);
     assert_eq!(change.role, WorkspaceRole::WorkspaceManager);
-    assert!(!change.reads_sessions(), "a removed membership reads nothing");
+    assert!(
+        !change.reads_sessions(),
+        "a removed membership reads nothing"
+    );
 }
 
 /// `ReadSessions` comes from the one role resolver: both assignable roles read while active,
@@ -201,8 +212,12 @@ fn key_ids_must_be_canonical_uuid_v7() {
         "not-a-uuid",
     ] {
         for event in [
-            CentralRevocationEvent::TicketKeyActivated { kid: kid.to_owned() },
-            CentralRevocationEvent::TicketKeyRevoked { kid: kid.to_owned() },
+            CentralRevocationEvent::TicketKeyActivated {
+                kid: kid.to_owned(),
+            },
+            CentralRevocationEvent::TicketKeyRevoked {
+                kid: kid.to_owned(),
+            },
         ] {
             let json = serde_json::to_string(&event).unwrap();
             assert_eq!(
@@ -245,8 +260,14 @@ fn authority_appends_derive_from_exactly_one_owning_row() {
     let workspace = WORKSPACE.parse().unwrap();
     let person = PERSON.parse().unwrap();
     for (statement, table) in [
-        (append.membership(&workspace, &person), "FROM workspace_members"),
-        (append.allowance(MACHINE, WORKSPACE), "FROM login_machine_allowances"),
+        (
+            append.membership(&workspace, &person),
+            "FROM workspace_members",
+        ),
+        (
+            append.allowance(MACHINE, WORKSPACE),
+            "FROM login_machine_allowances",
+        ),
         (
             append.person_floor("019f0000-0000-7000-8000-00000000d001", PERSON),
             "FROM signin_person_authorization_floors",
@@ -257,7 +278,11 @@ fn authority_appends_derive_from_exactly_one_owning_row() {
         ),
     ] {
         assert_eq!(statement.expect, RowExpectation::Exactly(1));
-        assert!(statement.statement.sql.contains(table), "{}", statement.statement.sql);
+        assert!(
+            statement.statement.sql.contains(table),
+            "{}",
+            statement.statement.sql
+        );
         assert!(
             statement
                 .statement

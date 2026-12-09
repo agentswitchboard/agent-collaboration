@@ -22,7 +22,10 @@ test-support = ["fleet-runtime/test-support"]
 
 [dependencies]
 approval-request-protocol.workspace = true
+central-link-protocol.workspace = true
+switchboard-session-ports.workspace = true
 url.workspace = true
+workspace-capability-ticket.workspace = true
 fleet-lent-transaction.workspace = true
 base64 = "0.22.1"
 central-storage.workspace = true
@@ -44,6 +47,9 @@ workspace-ids.workspace = true
 workspace-model.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# Real ML-DSA-65 signatures for ticket admission tests (the Central signer's library).
+aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["alloc", "non-fips"] }
+central-engine-test-support.workspace = true
 fleet-storage-schema.workspace = true
 sqlx = { workspace = true, features = ["sqlite", "macros", "migrate"] }
 tempfile = "3.27.0"

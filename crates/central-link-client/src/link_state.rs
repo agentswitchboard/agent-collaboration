@@ -6,11 +6,11 @@ use crate::{
 use central_link_protocol::{
     CentralCallReply, CorrelationId, DataFrame, DeliveryMessage, LinkFrame, LinkRequest, MacCall,
     ReceiptBatch, ReceiptResult, ReplyPayload, RequestPayload, TimeLeft, TokenRenewalResult,
-    TypedCallResult,
+    TypedCallResult, ticket_authority_feed::TicketAuthorityFeedFrame,
 };
 use router_clock::{ClockInstant, RuntimeClock};
 use std::{sync::Arc, time::Duration};
-use workspace_ids::{IdValidationError, MachineId, RouterRunId};
+use workspace_ids::{IdValidationError, MachineId, RouterRunId, TicketAuthoritySyncId};
 use workspace_model::{Caller, ResolvedSender, Timestamp};
 
 const PING_INTERVAL: Duration = Duration::from_secs(20);
@@ -159,6 +159,8 @@ pub enum ClientEvent {
         correlation_id: CorrelationId,
         result: Box<TypedCallResult<CentralCallReply>>,
     },
+    /// A frame of the ticket-authority sync session the Host opened on this connection.
+    TicketAuthority(Box<TicketAuthorityFeedFrame>),
 }
 
 struct PendingReceiptFrame {
@@ -531,6 +533,18 @@ impl LinkClient {
                 correlation_id,
                 result,
             }),
+            LinkFrame::Data(DataFrame::TicketAuthorityRefused(frame)) => Ok(
+                ClientEvent::TicketAuthority(Box::new(TicketAuthorityFeedFrame::Refused(frame))),
+            ),
+            LinkFrame::Data(DataFrame::RevocationSyncChunk(frame)) => Ok(
+                ClientEvent::TicketAuthority(Box::new(TicketAuthorityFeedFrame::SyncChunk(frame))),
+            ),
+            LinkFrame::Data(DataFrame::RevocationPush(frame)) => Ok(ClientEvent::TicketAuthority(
+                Box::new(TicketAuthorityFeedFrame::Push(frame)),
+            )),
+            LinkFrame::Data(DataFrame::RevocationSyncReady(frame)) => Ok(
+                ClientEvent::TicketAuthority(Box::new(TicketAuthorityFeedFrame::Ready(frame))),
+            ),
             LinkFrame::Ping
             | LinkFrame::Data(
                 DataFrame::Welcome { .. }
@@ -542,7 +556,8 @@ impl LinkClient {
                 | DataFrame::CallCentral { .. }
                 | DataFrame::MacCallReply { .. }
                 | DataFrame::MacCapabilities(_)
-                | DataFrame::RenewMachineToken { .. },
+                | DataFrame::RenewMachineToken { .. }
+                | DataFrame::SubscribeTicketAuthority(_),
             ) => Err(ClientError::UnexpectedFrame),
         }
     }
@@ -565,6 +580,13 @@ impl LinkClient {
 
     /// Mint the run identifier before the binding owner attempts its first connection.
     pub fn mint_router_run(&self) -> Result<RouterRunId, IdValidationError> {
+        uuid::Uuid::new_v7(self.id_timestamp())
+            .to_string()
+            .try_into()
+    }
+
+    /// Mint the identity of one ticket-authority sync session on the current connection.
+    pub fn mint_ticket_authority_sync(&self) -> Result<TicketAuthoritySyncId, IdValidationError> {
         uuid::Uuid::new_v7(self.id_timestamp())
             .to_string()
             .try_into()

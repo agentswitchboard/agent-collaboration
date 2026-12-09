@@ -88,6 +88,7 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::EndedSessionsSince(_)
             | CentralCall::UpdateSessionTitle(_)
             | CentralCall::ListPersonSessions(_)
+            | CentralCall::IssueMachineCapabilityTicket(_)
             | CentralCall::CreateSession(_)
             | CentralCall::AuthorizeSessionReattachment(_)
             | CentralCall::ReattachSession(_)

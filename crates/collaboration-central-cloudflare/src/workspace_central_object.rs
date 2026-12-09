@@ -100,7 +100,8 @@ pub struct CentralObject {
     state: Arc<SendWrapper<State>>,
     env: Env,
     connection: DoConnection,
-    custody_tx_gate: Mutex<()>,
+    custody_tx_gate: Arc<Mutex<()>>,
+    ticket_feeds: Arc<workspace_ticket_feeds::WorkerTicketFeeds>,
     kek_floor_synced: Mutex<bool>,
     runtime: Mutex<Option<Arc<OrgRuntime>>>,
     clock: WorkspaceClock,
@@ -327,6 +328,9 @@ impl CentralObject {
         } else {
             central.with_link_call_dispatcher(dispatcher)
         };
+        let central = central
+            .with_ticket_custody(Arc::new(self.ticket_custody(organization.clone())))
+            .with_revocation_feed_observer(self.ticket_feeds.observer());
         let central = match CloudflareSignInTrust::from_env(&self.env, organization, clock) {
             CloudflareSignInTrustLoad::NotConfigured => central,
             CloudflareSignInTrustLoad::Ready(check) => central.with_sign_in_verification(check),
@@ -384,12 +388,34 @@ impl CentralObject {
         ending_transport.install_runtime(&central);
         schedule_transactions.install_runtime(&central);
         remote_create_transport.install_runtime(&central);
+        self.ticket_feeds.install_runtime(&central);
+        workspace_ticket_feeds::close_marked_after_cold_start(&self.state, &self.pending_mac_calls);
         match startup {
             ColdAlarmStart::DriveFollows => central.recompute_alarm().await?,
             ColdAlarmStart::RecoverOverdueWakes => Box::pin(central.recover_cold_alarm()).await?,
         }
         *initialized = Some(central.clone());
         Ok(central)
+    }
+
+    fn ticket_custody(
+        &self,
+        organization: OrganizationId,
+    ) -> crate::worker_ticket_custody::WorkerTicketCustody {
+        use crate::worker_ticket_custody::{KekSource, WorkerTicketCustody};
+        let keks = KekSource {
+            env: Arc::new(SendWrapper::new(self.env.clone())),
+            #[cfg(feature = "test-support")]
+            test_override: SendWrapper::new(self.controls.ticket_custody.kek_doc_override()),
+        };
+        WorkerTicketCustody::new(
+            DoConnection::new(self.state.storage()),
+            self.custody_tx_gate.clone(),
+            keks,
+            organization,
+            self.clock.clone(),
+            self.link_ids.clone(),
+        )
     }
 
     #[cfg(feature = "test-support")]
@@ -492,16 +518,23 @@ impl DurableObject for CentralObject {
             state.set_websocket_auto_response(&heartbeat);
         }
         let clock = WorkspaceClock::default();
+        let connection = DoConnection::new(state.storage());
+        let state = Arc::new(SendWrapper::new(state));
+        let pending_mac_calls = workspace_pending_mac_calls::PendingMacCalls::default();
         Self {
-            connection: DoConnection::new(state.storage()),
-            custody_tx_gate: Mutex::new(()),
+            connection,
+            custody_tx_gate: Arc::new(Mutex::new(())),
+            ticket_feeds: workspace_ticket_feeds::WorkerTicketFeeds::new(
+                state.clone(),
+                pending_mac_calls.clone(),
+            ),
             kek_floor_synced: Mutex::new(false),
-            state: Arc::new(SendWrapper::new(state)),
+            state,
             env,
             runtime: Mutex::new(None),
             link_ids: Arc::new(ClockIds::new(clock.clone())),
             clock,
-            pending_mac_calls: workspace_pending_mac_calls::PendingMacCalls::default(),
+            pending_mac_calls,
             due_batches: Arc::new(fleet_runtime::DueBatchState::default()),
             mail_pushes: Default::default(),
             mail_backlogs: Default::default(),
@@ -719,3 +752,6 @@ mod workspace_link_text;
 
 #[path = "workspace_person_socket.rs"]
 mod workspace_person_socket;
+
+#[path = "workspace_ticket_feeds.rs"]
+mod workspace_ticket_feeds;

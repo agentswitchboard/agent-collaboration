@@ -7,11 +7,11 @@ use central_storage::{GuardedStatement, StoreFailure};
 use fleet_runtime_ports::CentralStore;
 use fleet_runtime_ports::guarded_statements::{exact, text};
 use fleet_runtime_ports::stored_values::format_utc_millis;
-use fleet_signin::revocation_log::RevocationLogAppend;
 use fleet_signin::authorization_floor_store::{
     integer, organization_guard, organization_state, person_guard, person_state,
     read_organization_floor, read_person_floor,
 };
+use fleet_signin::revocation_log::RevocationLogAppend;
 use workspace_model::Timestamp;
 
 pub(crate) struct AuthorizationRevisionPlan {

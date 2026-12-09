@@ -27,6 +27,8 @@ mod link_io;
 mod link_ops;
 #[path = "workspace_person_socket.rs"]
 mod person_socket;
+#[path = "workspace_ticket_feeds.rs"]
+mod ticket_feeds;
 #[path = "workspace_typed_link.rs"]
 mod typed_link;
 use link_io::{
@@ -165,6 +167,7 @@ async fn serve_link(
     let mut retirement_observed = false;
     let (deferred_typed_tx, mut deferred_typed_rx) = mpsc::unbounded_channel();
     let mut deferred_typed_tasks: JoinSet<()> = JoinSet::new();
+    let mut ticket_feeds = ticket_feeds::SocketTicketFeeds::new();
     loop {
         while deferred_typed_tasks.try_join_next().is_some() {}
         if (offers.has_deferred() || retirement_observed)
@@ -192,6 +195,18 @@ async fn serve_link(
             }
             () = registration.claim_retired.notified() => {
                 retirement_observed = true;
+                continue;
+            }
+            () = ticket_feeds.changed() => {
+                let Some(frames) = ticket_feeds.advance(&runtime).await else {
+                    writes.close(&mut socket, close_code::ERROR, "central unavailable").await;
+                    return;
+                };
+                for frame in frames {
+                    if !writes.send(&mut socket, &frame).await {
+                        return;
+                    }
+                }
                 continue;
             }
             Some(deferred) = deferred_typed_rx.recv() => {
@@ -302,6 +317,29 @@ async fn serve_link(
             }
         };
         match frame {
+            // A Router subscribes for its own machine only (`sessions/DEL-23`).
+            LinkFrame::Data(DataFrame::SubscribeTicketAuthority(subscribe)) => {
+                let frames = if &subscribe.target_machine_id == connection.machine_id() {
+                    ticket_feeds
+                        .open(
+                            &state.host.ticket_feed_wakes,
+                            &runtime,
+                            connection.organization_id(),
+                            subscribe.sync_id,
+                            collaboration_central_core::ticket_authority_feed::TicketAuthorityScope::Machine {
+                                machine: subscribe.target_machine_id,
+                            },
+                        )
+                        .await
+                } else {
+                    ticket_feeds::refused_not_permitted(subscribe.sync_id)
+                };
+                for frame in frames {
+                    if !writes.send(&mut socket, &frame).await {
+                        return;
+                    }
+                }
+            }
             LinkFrame::Data(DataFrame::MacCapabilities(announcement)) => {
                 let recover_notices = announcement
                     .handled_calls

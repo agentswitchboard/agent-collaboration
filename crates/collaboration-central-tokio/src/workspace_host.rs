@@ -7,8 +7,10 @@ use crate::{
         direct_mail::{NativeDirectMessageStore, NativeS4aWakeTransactions},
     },
     sign_in_trust::NativeSignInTrust,
+    workspace_ticket_custody::{NativeTicketCustody, TicketFeedWakes, TicketKeyDocument},
 };
 use collaboration_central_core::WorkspaceCaller;
+use collaboration_central_core::ticket_key_envelope::KekDocument;
 use fleet_contracts::{
     WorkspaceRequest as WorkspaceRpcRequest, WorkspaceResponse, WorkspaceServiceProtocol,
     WorkspaceStatusFailure,
@@ -163,6 +165,8 @@ pub struct TokioWorkspaceHost {
     pub(crate) push_registry: MachinePushRegistry,
     pub(crate) person_sockets: collaboration_central_core::PersonConnectionRegistry,
     approval_deadline_tasks: workspace_approval_delivery::ApprovalDeadlineTasks,
+    ticket_keys: TicketKeyDocument,
+    pub(crate) ticket_feed_wakes: TicketFeedWakes,
     #[cfg(feature = "test-support")]
     fixture_link_calls: bool,
 }
@@ -216,6 +220,8 @@ impl TokioWorkspaceHost {
             push_registry: MachinePushRegistry::default(),
             person_sockets: Default::default(),
             approval_deadline_tasks: Default::default(),
+            ticket_keys: TicketKeyDocument::default(),
+            ticket_feed_wakes: TicketFeedWakes::default(),
             #[cfg(feature = "test-support")]
             fixture_link_calls: false,
         };
@@ -336,6 +342,17 @@ impl TokioWorkspaceHost {
                 clock: self.clock.clone(),
             },
         ));
+        let custody = NativeTicketCustody::new(
+            storage.clone(),
+            self.ticket_keys.clone(),
+            organization.clone(),
+            clock.clone(),
+            ids.clone(),
+        );
+        let (wakes, waking) = (self.ticket_feed_wakes.clone(), organization.clone());
+        let central = central
+            .with_ticket_custody(Arc::new(custody))
+            .with_revocation_feed_observer(Arc::new(move || wakes.wake(&waking)));
         let ending_transport = Arc::new(workspace_approval_delivery::NativeApprovalDelivery::new(
             self.push_registry.clone(),
             self.clock.clone(),
@@ -419,6 +436,11 @@ impl TokioWorkspaceHost {
     }
     pub(crate) fn link_clock(&self) -> &dyn RuntimeClock {
         self.clock.as_ref()
+    }
+
+    /// Installs the operator's KEK document; until then no ticket is issued and no feed opens.
+    pub fn install_ticket_key_document(&self, document: KekDocument) {
+        self.ticket_keys.install(document);
     }
 
     /// Verify a public upgrade without opening the organization runtime or its store.

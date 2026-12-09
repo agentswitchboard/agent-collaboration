@@ -59,7 +59,10 @@ impl CentralObject {
             Err(_) => return Response::empty().map(|response| response.with_status(503)),
         };
         let pair = WebSocketPair::new()?;
-        pair.server.serialize_attachment(&attachment)?;
+        pair.server.serialize_attachment(&PersonSocketRecord {
+            person: attachment.clone(),
+            ticket_feed_open: false,
+        })?;
         let physical_tag = format!("{SOCKET_TAG_PREFIX}{}", self.link_ids.new_id());
         match runtime
             .register_person_socket(&attachment, || {
@@ -132,6 +135,17 @@ impl CentralObject {
                 Ok(())
             }
             Ok(PersonLinkReply::Reconnect) => self.close_person_reconnect(&socket),
+            Ok(PersonLinkReply::OpenTicketAuthority { sync_id, scope }) => {
+                self.ticket_feeds
+                    .open(
+                        &runtime,
+                        &socket,
+                        || mark_ticket_feed(&socket),
+                        sync_id,
+                        scope,
+                    )
+                    .await
+            }
             Ok(PersonLinkReply::ProtocolViolation) => self.pending_mac_calls.close(
                 &self.state,
                 &socket,
@@ -188,10 +202,34 @@ fn is_person_create_session_call(text: &str) -> bool {
     )
 }
 
-fn read_attachment(socket: &WebSocket) -> Option<PersonSocketAttachment> {
+/// What a person socket keeps across hibernation: its admitted facts, and whether a ticket
+/// authority session was opened on it (see `workspace_ticket_feeds`).
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersonSocketRecord {
+    person: PersonSocketAttachment,
+    ticket_feed_open: bool,
+}
+
+fn read_record(socket: &WebSocket) -> Option<PersonSocketRecord> {
     socket
-        .deserialize_attachment::<PersonSocketAttachment>()
+        .deserialize_attachment::<PersonSocketRecord>()
         .ok()
         .flatten()
-        .filter(PersonSocketAttachment::is_well_formed)
+        .filter(|record| record.person.is_well_formed())
+}
+
+fn read_attachment(socket: &WebSocket) -> Option<PersonSocketAttachment> {
+    read_record(socket).map(|record| record.person)
+}
+
+fn mark_ticket_feed(socket: &WebSocket) -> Result<()> {
+    let mut record = read_record(socket)
+        .ok_or_else(|| worker::Error::RustError("person attachment missing".to_owned()))?;
+    record.ticket_feed_open = true;
+    socket.serialize_attachment(&record)
+}
+
+pub(super) fn person_ticket_feed_marked(socket: &WebSocket) -> bool {
+    read_record(socket).is_some_and(|record| record.ticket_feed_open)
 }

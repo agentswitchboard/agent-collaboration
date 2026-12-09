@@ -73,7 +73,12 @@ pub fn encode_central_egress(frame: &LinkFrame) -> Result<CentralEgress, Protoco
             | DataFrame::CallMac { .. }
             | DataFrame::MacCallReply { .. }
             | DataFrame::RenewMachineToken { .. }
-            | DataFrame::MachineTokenRenewal { .. },
+            | DataFrame::MachineTokenRenewal { .. }
+            | DataFrame::SubscribeTicketAuthority(_)
+            | DataFrame::TicketAuthorityRefused(_)
+            | DataFrame::RevocationSyncChunk(_)
+            | DataFrame::RevocationPush(_)
+            | DataFrame::RevocationSyncReady(_),
         ) => return Err(ProtocolError::EgressTooBig { bytes }),
     };
     let text = encode_text(&LinkFrame::Data(fallback), FrameDirection::ToRouter)?;

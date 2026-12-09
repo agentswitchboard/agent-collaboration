@@ -317,6 +317,11 @@ const LAYER_POLICY: [(&str, &[&str]); 63] = [
             "workspace-ids",
             // The revocation feed decodes membership roles through the one resolver (DEL-23).
             "workspace-model",
+            // Ticket admission: the feed frames, the shared v1 decoder, and the read principal
+            // sign-in alone may mint (DEL-23, BD5).
+            "central-link-protocol",
+            "switchboard-session-ports",
+            "workspace-capability-ticket",
         ],
     ),
     (

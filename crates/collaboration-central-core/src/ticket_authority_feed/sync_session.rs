@@ -1,0 +1,328 @@
+//! One subscriber's ticket authority sync session, host-independent (`sessions/DEL-23`, plan §3).
+//!
+//! The host registers the subscriber's live wake first, then calls [`TicketAuthoritySyncSession::open`]:
+//! it reads the snapshot at `snapshot_seq`, reads the durable high-water mark `durable_cut`,
+//! sends every relevant row in `(snapshot_seq, durable_cut]` straight from the durable log, and
+//! only then `RevocationSyncReady`. After that the host calls [`TicketAuthoritySyncSession::advance`]
+//! on every wake; it reads the log after the session's cursor, so a delayed or repeated wake
+//! never duplicates a row and never skips one. Every value is sent as a floor, so the snapshot
+//! overlapping the catch-up changes nothing at the receiver.
+
+use super::authority_reads::{
+    LoggedChange, read_durable_cut, read_logged_changes, read_machine_allowances,
+    read_person_authority, read_workspace_authority,
+};
+use super::custody_port::TicketCustodyPort;
+use super::feed_scope::{
+    ScopeStep, ScopeTracker, TicketAuthorityScope, allowance_floor, membership_floor,
+};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use central_link_protocol::ticket_authority_feed::{
+    AuthorityDelta, AuthorityFloor, MAX_AUTHORITY_FLOORS_PER_CHUNK, PublishedKeyState,
+    PublishedTicketKey, RevocationPush, RevocationSyncChunk, RevocationSyncReady,
+    TicketAuthorityFeedFrame, TicketAuthorityRefusal,
+};
+use central_storage::StoreFailure;
+use fleet_runtime_ports::CentralStore;
+use fleet_signin::{
+    authorization_floor_store::{read_organization_floor, read_person_floor},
+    person_proof::{OrganizationFloorState, PersonFloorState},
+    revocation_log::AllowanceAuthorityState,
+};
+use workspace_ids::{PersonId, TicketAuthoritySyncId, WorkspaceId};
+
+use crate::ticket_key_custody::TicketKeyLifecycle;
+
+/// Why a session could not be opened.
+#[derive(Debug)]
+pub enum SessionOpenFailure {
+    Refused(TicketAuthorityRefusal),
+    Store(StoreFailure),
+}
+
+impl From<StoreFailure> for SessionOpenFailure {
+    fn from(failure: StoreFailure) -> Self {
+        Self::Store(failure)
+    }
+}
+
+/// An open session: its scope, its cursor into the log, and its last `stream_seq`.
+pub struct TicketAuthoritySyncSession {
+    sync_id: TicketAuthoritySyncId,
+    tracker: ScopeTracker,
+    cursor: u64,
+    stream_seq: u64,
+}
+
+impl TicketAuthoritySyncSession {
+    /// Opens the session and returns its snapshot chunks, catch-up pushes and `Ready`, in order.
+    ///
+    /// # Errors
+    ///
+    /// A daemon person with no readable workspace on the machine is refused; a store or
+    /// custody failure is returned to the host, which answers `Unavailable`.
+    pub async fn open(
+        host: &impl CentralStore,
+        custody: &dyn TicketCustodyPort,
+        organization: &str,
+        sync_id: TicketAuthoritySyncId,
+        scope: TicketAuthorityScope,
+    ) -> Result<(Self, Vec<TicketAuthorityFeedFrame>), SessionOpenFailure> {
+        let snapshot_seq = read_durable_cut(host).await?;
+        let mut session = Self {
+            sync_id,
+            tracker: ScopeTracker::new(scope),
+            cursor: snapshot_seq,
+            stream_seq: 0,
+        };
+        let keys = custody
+            .published_keys()
+            .await
+            .map_err(|_| SessionOpenFailure::Refused(TicketAuthorityRefusal::Unavailable {}))?;
+        let floors = session.snapshot_floors(host, organization).await?;
+        let mut frames = session.chunks(snapshot_seq, published(&keys.derived_keys), floors);
+        let durable_cut = read_durable_cut(host).await?;
+        frames.extend(
+            session
+                .deliver_through(host, organization, durable_cut)
+                .await?,
+        );
+        frames.push(TicketAuthorityFeedFrame::Ready(RevocationSyncReady {
+            sync_id: session.sync_id.clone(),
+            last_stream_seq: session.stream_seq,
+            ready_durable_seq: durable_cut,
+        }));
+        Ok((session, frames))
+    }
+
+    /// The pushes for every relevant row committed since the last call.
+    ///
+    /// # Errors
+    ///
+    /// A store failure; the host ends the session and the subscriber resyncs.
+    pub async fn advance(
+        &mut self,
+        host: &impl CentralStore,
+        organization: &str,
+    ) -> Result<Vec<TicketAuthorityFeedFrame>, StoreFailure> {
+        let cut = read_durable_cut(host).await?;
+        self.deliver_through(host, organization, cut).await
+    }
+
+    #[must_use]
+    pub fn sync_id(&self) -> &TicketAuthoritySyncId {
+        &self.sync_id
+    }
+
+    async fn snapshot_floors(
+        &mut self,
+        host: &impl CentralStore,
+        organization: &str,
+    ) -> Result<Vec<AuthorityFloor>, SessionOpenFailure> {
+        let mut floors = Vec::new();
+        let organization_floor = read_organization_floor(host, organization).await?.ok_or(
+            SessionOpenFailure::Refused(TicketAuthorityRefusal::Unavailable {}),
+        )?;
+        floors.push(AuthorityFloor::Organization {
+            revision: organization_floor.revision.get(),
+            admits: organization_floor.state == OrganizationFloorState::Active,
+        });
+        let mut persons = Vec::new();
+        match self.tracker.scope().clone() {
+            TicketAuthorityScope::Machine { machine } => {
+                for allowance in read_machine_allowances(host, &machine).await? {
+                    self.tracker.hold_workspace(allowance.workspace_id.clone());
+                    floors.push(allowance_floor(&allowance));
+                    for member in read_workspace_authority(host, &allowance.workspace_id).await? {
+                        persons.push(member.person_id.clone());
+                        floors.push(membership_floor(&member));
+                    }
+                }
+            }
+            TicketAuthorityScope::PersonOnMachine { person, machine } => {
+                let memberships = read_person_authority(host, &person).await?;
+                let allowances = read_machine_allowances(host, &machine).await?;
+                let readable = memberships.iter().any(|member| {
+                    member.reads_sessions()
+                        && allowances.iter().any(|allowance| {
+                            allowance.workspace_id == member.workspace_id
+                                && allowance.state == AllowanceAuthorityState::Active
+                        })
+                });
+                if !readable {
+                    return Err(SessionOpenFailure::Refused(
+                        TicketAuthorityRefusal::NotPermitted {},
+                    ));
+                }
+                for member in &memberships {
+                    self.tracker.hold_workspace(member.workspace_id.clone());
+                    floors.push(membership_floor(member));
+                }
+                for allowance in allowances.iter().filter(|allowance| {
+                    memberships
+                        .iter()
+                        .any(|m| m.workspace_id == allowance.workspace_id)
+                }) {
+                    floors.push(allowance_floor(allowance));
+                }
+                persons.push(person);
+            }
+        }
+        persons.sort();
+        persons.dedup();
+        for person in persons {
+            if let Some(floor) = person_floor(host, organization, &person).await? {
+                floors.push(floor);
+            }
+            self.tracker.hold_person(person);
+        }
+        Ok(floors)
+    }
+
+    fn chunks(
+        &self,
+        snapshot_seq: u64,
+        keys: Vec<PublishedTicketKey>,
+        floors: Vec<AuthorityFloor>,
+    ) -> Vec<TicketAuthorityFeedFrame> {
+        let mut pages: Vec<Vec<AuthorityFloor>> = floors
+            .chunks(MAX_AUTHORITY_FLOORS_PER_CHUNK)
+            .map(<[AuthorityFloor]>::to_vec)
+            .collect();
+        if pages.is_empty() {
+            pages.push(Vec::new());
+        }
+        let last = pages.len() - 1;
+        let mut keys = Some(keys);
+        pages
+            .into_iter()
+            .enumerate()
+            .map(|(index, floors)| {
+                TicketAuthorityFeedFrame::SyncChunk(RevocationSyncChunk {
+                    sync_id: self.sync_id.clone(),
+                    snapshot_seq,
+                    chunk_index: u32::try_from(index).unwrap_or(u32::MAX),
+                    is_last_chunk: index == last,
+                    ticket_keys: keys.take().unwrap_or_default(),
+                    floors,
+                })
+            })
+            .collect()
+    }
+
+    /// Projects every row in `(cursor, through]` and advances the cursor past them.
+    async fn deliver_through(
+        &mut self,
+        host: &impl CentralStore,
+        organization: &str,
+        through: u64,
+    ) -> Result<Vec<TicketAuthorityFeedFrame>, StoreFailure> {
+        if through <= self.cursor {
+            return Ok(Vec::new());
+        }
+        let rows = read_logged_changes(host, self.cursor, through).await?;
+        let mut frames = Vec::new();
+        for LoggedChange { seq, event } in rows {
+            let mut pending = self.tracker.project(&event);
+            while let Some(step) = pending.first().cloned() {
+                pending.remove(0);
+                match step {
+                    ScopeStep::Push(delta) => frames.push(self.push(delta)),
+                    ScopeStep::ExpandWorkspace(workspace) => {
+                        pending.extend(self.expand_workspace(host, &workspace).await?);
+                    }
+                    ScopeStep::ExpandPerson(person) => {
+                        if let Some(floor) = person_floor(host, organization, &person).await? {
+                            frames.push(self.push(AuthorityDelta::Floor { floor }));
+                        }
+                    }
+                }
+            }
+            self.cursor = seq;
+        }
+        self.cursor = self.cursor.max(through);
+        Ok(frames)
+    }
+
+    /// What a workspace entering scope needs sent, read now. Values read now are at least as
+    /// new as the row that brought the workspace in, and every later row follows.
+    async fn expand_workspace(
+        &mut self,
+        host: &impl CentralStore,
+        workspace: &WorkspaceId,
+    ) -> Result<Vec<ScopeStep>, StoreFailure> {
+        match self.tracker.scope().clone() {
+            TicketAuthorityScope::Machine { .. } => {
+                let mut steps = Vec::new();
+                for member in read_workspace_authority(host, workspace).await? {
+                    steps.extend(self.tracker.project(
+                        &fleet_signin::revocation_log::CentralRevocationEvent::MembershipChanged(
+                            member,
+                        ),
+                    ));
+                }
+                Ok(steps)
+            }
+            TicketAuthorityScope::PersonOnMachine { machine, .. } => {
+                Ok(read_machine_allowances(host, &machine)
+                    .await?
+                    .iter()
+                    .filter(|allowance| &allowance.workspace_id == workspace)
+                    .map(|allowance| {
+                        ScopeStep::Push(AuthorityDelta::Floor {
+                            floor: allowance_floor(allowance),
+                        })
+                    })
+                    .collect())
+            }
+        }
+    }
+
+    fn push(&mut self, delta: AuthorityDelta) -> TicketAuthorityFeedFrame {
+        self.stream_seq += 1;
+        TicketAuthorityFeedFrame::Push(RevocationPush {
+            sync_id: self.sync_id.clone(),
+            stream_seq: self.stream_seq,
+            delta,
+        })
+    }
+}
+
+async fn person_floor(
+    host: &impl CentralStore,
+    organization: &str,
+    person: &PersonId,
+) -> Result<Option<AuthorityFloor>, StoreFailure> {
+    Ok(read_person_floor(host, organization, person.as_str())
+        .await?
+        .map(|floor| AuthorityFloor::Person {
+            person_id: person.clone(),
+            revision: floor.revision.get(),
+            admits: floor.state == PersonFloorState::Active,
+        }))
+}
+
+fn published(
+    keys: &[(
+        String,
+        TicketKeyLifecycle,
+        Box<fleet_runtime_ports::MlDsa65PublicKey>,
+    )],
+) -> Vec<PublishedTicketKey> {
+    keys.iter()
+        .filter_map(|(kid, lifecycle, public_key)| {
+            let lifecycle = match lifecycle {
+                TicketKeyLifecycle::Staged => PublishedKeyState::Staged,
+                TicketKeyLifecycle::Active => PublishedKeyState::Active,
+                TicketKeyLifecycle::Grace => PublishedKeyState::Grace,
+                TicketKeyLifecycle::Retired | TicketKeyLifecycle::Revoked => return None,
+            };
+            Some(PublishedTicketKey {
+                kid: kid.parse().ok()?,
+                lifecycle,
+                public_key: URL_SAFE_NO_PAD.encode(public_key.as_ref()),
+            })
+        })
+        .collect()
+}

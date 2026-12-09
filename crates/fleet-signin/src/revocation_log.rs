@@ -371,7 +371,10 @@ impl RevocationLogAppend<'_> {
     /// # Errors
     ///
     /// A payload that cannot be encoded is refused as corrupt.
-    pub fn ticket_key(&self, event: &CentralRevocationEvent) -> Result<GuardedStatement, StoreFailure> {
+    pub fn ticket_key(
+        &self,
+        event: &CentralRevocationEvent,
+    ) -> Result<GuardedStatement, StoreFailure> {
         if event.ticket_key_id().is_none() {
             return Err(bad("event_kind"));
         }
