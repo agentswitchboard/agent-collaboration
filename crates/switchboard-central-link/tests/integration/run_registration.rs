@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use central_link_client::{EnrollmentEnd, ReadyLinkLane};
+use central_link_client::{EnrollmentEnd, ReadyLinkLane, link_frame_answer_deadline};
 use central_link_protocol::{
     CorrelationId, LinkCallRefusal, MachineLinkCloseCode,
     approval_rpc::{ApprovalServiceTarget, RegisterRunReply},
@@ -130,12 +130,19 @@ async fn verify_mismatch(kind: Mismatch, answer_before_limit: bool) {
         super::credential_diagnostics::registration_mismatches(),
         before + 1
     );
-    fixture.clock.advance(Duration::from_secs(20)).unwrap();
-    pong(&mut socket).await;
-    fixture.clock.not_due_check_now(tick(30)).await;
+    // RegisterRun shares every frame's answer limit; the first heartbeat falls due at the
+    // same instant.
+    let answer_due = link_frame_answer_deadline(tick(0), tick(0));
+    fixture.clock.not_due_check_now(answer_due).await;
     assert_open_and_pending(&fixture);
 
     if answer_before_limit {
+        let just_before = answer_due
+            .saturating_duration_since(tick(0))
+            .saturating_sub(Duration::from_secs(1));
+        fixture.clock.advance(just_before).unwrap();
+        fixture.clock.not_due_check_now(answer_due).await;
+        assert_open_and_pending(&fixture);
         reply_registration(
             &mut socket,
             correlation,
@@ -144,7 +151,10 @@ async fn verify_mismatch(kind: Mismatch, answer_before_limit: bool) {
         )
         .await;
     } else {
-        fixture.clock.advance(Duration::from_secs(10)).unwrap();
+        fixture
+            .clock
+            .advance(answer_due.saturating_duration_since(tick(0)))
+            .unwrap();
         fixture
             .status
             .wait_for(|status| {
@@ -155,7 +165,9 @@ async fn verify_mismatch(kind: Mismatch, answer_before_limit: bool) {
             })
             .await
             .unwrap();
-        fixture.clock.not_due_check_now(tick(31)).await;
+        pong(&mut socket).await;
+        let retry_due = answer_due.after(Duration::from_secs(1));
+        fixture.clock.not_due_check_now(retry_due).await;
         assert!(socket.next().now_or_never().is_none());
         fixture.clock.advance(Duration::from_secs(1)).unwrap();
         let (retry, retry_target, retry_run) = registration_request(&mut socket).await;
