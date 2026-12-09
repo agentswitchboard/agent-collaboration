@@ -179,6 +179,21 @@ impl TicketAuthorityFeedFrame {
             Self::Ready(frame) => crate::DataFrame::RevocationSyncReady(frame),
         }
     }
+
+    /// The feed frame a link frame carries, or the frame back when it carries none.
+    ///
+    /// # Errors
+    ///
+    /// Returns `frame` unchanged when it is not one of the four feed frames.
+    pub fn from_data_frame(frame: crate::DataFrame) -> Result<Self, crate::DataFrame> {
+        match frame {
+            crate::DataFrame::TicketAuthorityRefused(frame) => Ok(Self::Refused(frame)),
+            crate::DataFrame::RevocationSyncChunk(frame) => Ok(Self::SyncChunk(frame)),
+            crate::DataFrame::RevocationPush(frame) => Ok(Self::Push(frame)),
+            crate::DataFrame::RevocationSyncReady(frame) => Ok(Self::Ready(frame)),
+            other => Err(other),
+        }
+    }
 }
 
 #[cfg(test)]

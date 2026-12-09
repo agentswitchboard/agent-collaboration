@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-test-support = ["central-link-call-composition/test-support", "dep:collaboration-central-conformance", "collaboration-central-conformance/crypto-port-vectors", "fleet-runtime-ports/test-support", "dep:reqwest-websocket", "dep:tempfile", "central-link-protocol/test-support", "fleet-engine/test-support", "fleet-runtime/test-support", "fleet-storage-schema/test-support", "fleet-store-sqlx/test-support", "collaboration-central-core/test-support", "router-clock/test-support"]
+test-support = ["central-link-call-composition/test-support", "dep:collaboration-central-conformance", "collaboration-central-conformance/crypto-port-vectors", "collaboration-central-conformance/ticket-authority-test-support", "fleet-runtime-ports/test-support", "dep:reqwest-websocket", "dep:tempfile", "central-link-protocol/test-support", "fleet-engine/test-support", "fleet-runtime/test-support", "fleet-storage-schema/test-support", "fleet-store-sqlx/test-support", "collaboration-central-core/test-support", "router-clock/test-support"]
 
 [dependencies]
 central-link-call-composition.workspace = true

@@ -17,7 +17,12 @@ session-link-test-support = ["dep:tokio", "dep:approval-request-protocol", "dep:
 # Pinned pq/DEL-01 crypto known answers and the suites each host runs on its real adapters.
 crypto-port-vectors = ["dep:base64", "dep:fleet-runtime-ports", "fleet-runtime-ports/test-support", "dep:serde", "dep:workspace-capability-ticket", "dep:zeroize"]
 
+# The workspace-capability ticket and its authority feed on either host (sessions/DEL-23), read
+# through the receiver and admission a Router and a daemon run.
+ticket-authority-test-support = ["signin-test-support", "session-link-test-support", "dep:fleet-signin", "dep:fleet-runtime-ports", "dep:workspace-capability-ticket"]
+
 [dependencies]
+fleet-signin = { workspace = true, optional = true }
 fleet-runtime-ports = { workspace = true, optional = true }
 workspace-capability-ticket = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }

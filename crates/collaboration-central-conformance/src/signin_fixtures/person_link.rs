@@ -60,6 +60,12 @@ pub use client_routes::{
 };
 mod route_gate;
 pub use route_gate::check_link_request_gate;
+#[cfg(feature = "ticket-authority-test-support")]
+mod ticket_authority;
+#[cfg(feature = "ticket-authority-test-support")]
+pub use ticket_authority::{
+    TicketAuthorityHost, check_workspace_capability_ticket_fences_and_reconnect_sync,
+};
 
 const REVISIONS: &str = "/internal/organization-authorization-revisions";
 

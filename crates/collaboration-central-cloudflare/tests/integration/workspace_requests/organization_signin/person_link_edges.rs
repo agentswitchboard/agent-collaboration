@@ -29,12 +29,12 @@ use std::{sync::Arc, time::Duration};
 
 const AFTER_SAMPLE: &str = "afterSignInSample";
 
-struct WorkerdEdgeHost {
-    inner: Fixture,
-    public_client: reqwest::Client,
+pub(super) struct WorkerdEdgeHost {
+    pub(super) inner: Fixture,
+    pub(super) public_client: reqwest::Client,
 }
 
-struct WorkerdHold(Arc<RemoteRuntime>);
+pub(super) struct WorkerdHold(Arc<RemoteRuntime>);
 
 impl HeldCentralTurn for WorkerdHold {
     async fn until_held(&mut self) -> Result<()> {
@@ -170,7 +170,9 @@ fn person_url(fixture: &Fixture, organization: &str) -> String {
     )
 }
 
-async fn with_host(check: impl AsyncFnOnce(&WorkerdEdgeHost) -> Result<()>) -> Result<()> {
+pub(super) async fn with_host(
+    check: impl AsyncFnOnce(&WorkerdEdgeHost) -> Result<()>,
+) -> Result<()> {
     let host = WorkerdEdgeHost {
         inner: Fixture::new().await,
         public_client: reqwest::Client::builder().no_proxy().build()?,

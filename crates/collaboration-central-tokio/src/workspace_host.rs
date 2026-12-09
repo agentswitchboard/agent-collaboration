@@ -259,6 +259,12 @@ impl TokioWorkspaceHost {
         self.stores.store(workspace).await
     }
 
+    /// The host's KEK ledger, so a ticket case can stage a signing key through custody.
+    #[cfg(feature = "test-support")]
+    pub fn fixture_kek_ledger(&self) -> Arc<NativeKekLedger> {
+        self.kek_ledger.clone()
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn with_fixture_link_calls(mut self) -> Self {
         self.fixture_link_calls = true;

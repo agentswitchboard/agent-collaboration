@@ -7,12 +7,13 @@
 -- was issued under, so advancing it cuts that workspace on every cached
 -- ticket. membership_generation keeps its separate meaning: which incarnation
 -- of the membership, advanced only on removed -> active.
-ALTER TABLE workspace_members
-    ADD COLUMN workspace_auth_epoch INTEGER NOT NULL DEFAULT 1;
-
+--
 -- central_revocation_log (0031) gains its authority kinds without a schema
 -- change: 'membership_changed', 'allowance_changed', 'person_floor_changed'
 -- and 'organization_floor_changed', each appended by INSERT ... SELECT from
 -- the owning row in the same transaction as that row's write, and decoded in
 -- Rust (no CHECK). Subscribers read it by position through the UNIQUE seq
--- index 0031 already holds.
+-- index 0031 already holds. Nothing follows the statement: workerd runs any
+-- trailing text as a statement of its own.
+ALTER TABLE workspace_members
+    ADD COLUMN workspace_auth_epoch INTEGER NOT NULL DEFAULT 1;

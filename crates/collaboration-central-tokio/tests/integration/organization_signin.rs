@@ -16,6 +16,7 @@ mod rollback;
 mod setup;
 mod stamp_trace;
 mod support;
+mod ticket_authority_edges;
 mod trust_trace;
 
 mod carry_edges;
