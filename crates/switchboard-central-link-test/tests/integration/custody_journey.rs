@@ -50,16 +50,17 @@ use workspace_model::{
 #[path = "custody_arrival.rs"]
 mod custody_arrival;
 
-struct CustodyJourney {
-    central: Arc<MachineLinkFixture>,
+/// The real Mac link driver connected to an in-process Tokio Central on one manual clock.
+pub(super) struct CustodyJourney {
+    pub(super) central: Arc<MachineLinkFixture>,
     shutdown: watch::Sender<bool>,
     _settings: watch::Sender<DriverSettings<u8>>,
-    lane: LinkLaneHandle,
+    pub(super) lane: LinkLaneHandle,
     driver: JoinHandle<()>,
 }
 
 impl CustodyJourney {
-    async fn start(clock: Arc<ManualClock>) -> Self {
+    pub(super) async fn start(clock: Arc<ManualClock>) -> Self {
         let central = Arc::new(start_machine_link_fixture(clock.clone()).await.unwrap());
         let address = format!(
             "ws://{}/v1/organizations/{}/link",
@@ -120,7 +121,7 @@ impl CustodyJourney {
         }
     }
 
-    async fn close(self) {
+    pub(super) async fn close(self) {
         self.shutdown.send_replace(true);
         self.driver.await.unwrap();
         let central = Arc::into_inner(self.central);

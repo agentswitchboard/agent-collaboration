@@ -188,6 +188,7 @@ async fn first_message_local(journey: FirstMessageCase) {
         calls: takes.clone(),
         offers,
         result: notice_result,
+        outcome_entries: Arc::default(),
     });
     let mut mac_a = start_mac(
         &sender_mac,
