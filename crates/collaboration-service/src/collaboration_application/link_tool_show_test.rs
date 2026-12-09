@@ -6,7 +6,8 @@ use switchboard_workspace_ports::workspace_tools::{
 };
 
 use super::test_fixture::{
-    CALLER, admitted_caller, draw_answer, draw_id, expected_result, link_tools, read_answers, run,
+    CALLER, admitted_caller, draw_answer, draw_id, expected_result, link_tools, non_success_text,
+    read_answers, run,
 };
 
 const AREA: &str = "019a0000-0000-7000-8000-000000000071";
@@ -48,7 +49,7 @@ fn project_show_submits_one_show_of_the_generated_project_and_returns_central_s_
         )],
         "exactly one Show of the project, with no write ID"
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(
@@ -58,7 +59,7 @@ fn project_show_submits_one_show_of_the_generated_project_and_returns_central_s_
             )
         );
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 
@@ -98,7 +99,7 @@ fn post_show_submits_one_show_of_the_generated_post_and_returns_central_s_answer
         )],
         "exactly one Show of the post, with no write ID"
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(
@@ -108,6 +109,6 @@ fn post_show_submits_one_show_of_the_generated_post_and_returns_central_s_answer
             )
         );
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }

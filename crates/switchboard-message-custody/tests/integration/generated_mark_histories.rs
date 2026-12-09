@@ -1,4 +1,8 @@
 //! Generated timelines exercise the custody worker, SQLite and the admitted lane boundary.
+//!
+//! One property per history family, each drawing its own input in that family's domain, so a
+//! failure names the family and shrinks inside it. Every generated input runs one real SQLite
+//! history; the explicit case pins each family's smallest input.
 
 use hegel::{TestCase, generators};
 
@@ -16,45 +20,121 @@ use super::{
     },
 };
 
-// Keep one real SQLite history per generated input. Explicit examples pin
-// every family, including the three interacting histories added by the review.
-#[hegel::test(test_cases = 24)]
-#[hegel::explicit_test_case(family = 0_u8, parameter = 0_u16)]
-#[hegel::explicit_test_case(family = 1_u8, parameter = 0_u16)]
-#[hegel::explicit_test_case(family = 2_u8, parameter = 0_u16)]
-#[hegel::explicit_test_case(family = 3_u8, parameter = 0_u16)]
-#[hegel::explicit_test_case(family = 4_u8, parameter = 0_u16)]
-#[hegel::explicit_test_case(family = 5_u8, parameter = 0_u16)]
-#[hegel::explicit_test_case(family = 6_u8, parameter = 0_u16)]
-#[hegel::explicit_test_case(family = 7_u8, parameter = 0_u16)]
-#[hegel::explicit_test_case(family = 8_u8, parameter = 0_u16)]
-#[hegel::explicit_test_case(family = 9_u8, parameter = 0_u16)]
-#[hegel::explicit_test_case(family = 10_u8, parameter = 0_u16)]
-#[hegel::explicit_test_case(family = 11_u8, parameter = 0_u16)]
-fn generated_mark_histories_preserve_cutoffs_receipts_and_request_identity(case: TestCase) {
-    let family = case.draw(generators::integers::<u8>().min_value(0).max_value(11));
-    let parameter = case.draw(generators::integers::<u16>().min_value(0).max_value(1_899));
-    case.note(&format!("mark history {family}, parameter {parameter}"));
-    let offset = u64::from(parameter);
-    let count = 65 + parameter % 5;
+/// A fresh runtime for one history; each family runs four generated histories.
+fn history_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
+}
+
+#[hegel::test(test_cases = 4)]
+#[hegel::explicit_test_case(before_cutoff_ms = 1_u64)]
+fn generated_hidden_member_cutoff_histories_keep_the_cutoff(case: TestCase) {
+    let before_cutoff_ms = case.draw(generators::integers::<u64>().min_value(1).max_value(900));
+    history_runtime()
         .unwrap()
-        .block_on(async {
-            match family {
-                0 => check_hidden_member_cutoff(1 + offset % 900).await,
-                1 => check_active_cutoff_fault(2 + u32::from(parameter % 999)).await,
-                2 => check_untouched_intake(1 + parameter % 8).await,
-                3 => check_waiting_read_fault(count).await,
-                4 => check_rebased_admission(count).await,
-                5 => check_empty_retry_before_claim_recovery(1_100 + i64::from(parameter)).await,
-                6 => check_repeated_welcome(false, 1 + parameter % 4).await,
-                7 => check_repeated_welcome(true, 1 + parameter % 4).await,
-                8 => check_worker_waiting_cutoff(1 + u32::from(parameter % 1_000)).await,
-                9 => check_cutoff_during_orphan_probe(1 + u32::from(parameter % 1_000)).await,
-                10 => check_closed_claim(offset % 21).await,
-                _ => check_subsequent_claim_recovery(count).await,
-            }
-        });
+        .block_on(check_hidden_member_cutoff(before_cutoff_ms));
+}
+
+#[hegel::test(test_cases = 4)]
+#[hegel::explicit_test_case(gap_ms = 2_u32)]
+fn generated_active_cutoff_fault_histories_keep_the_cutoff(case: TestCase) {
+    let gap_ms = case.draw(generators::integers::<u32>().min_value(2).max_value(1_000));
+    history_runtime()
+        .unwrap()
+        .block_on(check_active_cutoff_fault(gap_ms));
+}
+
+#[hegel::test(test_cases = 4)]
+#[hegel::explicit_test_case(count = 1_u16)]
+fn generated_untouched_intake_histories_keep_their_receipts(case: TestCase) {
+    let count = case.draw(generators::integers::<u16>().min_value(1).max_value(8));
+    history_runtime()
+        .unwrap()
+        .block_on(check_untouched_intake(count));
+}
+
+#[hegel::test(test_cases = 4)]
+#[hegel::explicit_test_case(count = 65_u16)]
+fn generated_waiting_read_fault_histories_keep_their_receipts(case: TestCase) {
+    let count = case.draw(generators::integers::<u16>().min_value(65).max_value(69));
+    history_runtime()
+        .unwrap()
+        .block_on(check_waiting_read_fault(count));
+}
+
+#[hegel::test(test_cases = 4)]
+#[hegel::explicit_test_case(count = 65_u16)]
+fn generated_rebased_admission_histories_keep_request_identity(case: TestCase) {
+    let count = case.draw(generators::integers::<u16>().min_value(65).max_value(69));
+    history_runtime()
+        .unwrap()
+        .block_on(check_rebased_admission(count));
+}
+
+#[hegel::test(test_cases = 4)]
+#[hegel::explicit_test_case(first_cutoff_gap_ms = 1_100_i64)]
+fn generated_empty_retry_histories_recover_the_claim(case: TestCase) {
+    let first_cutoff_gap_ms = case.draw(
+        generators::integers::<i64>()
+            .min_value(1_100)
+            .max_value(2_999),
+    );
+    history_runtime()
+        .unwrap()
+        .block_on(check_empty_retry_before_claim_recovery(first_cutoff_gap_ms));
+}
+
+#[hegel::test(test_cases = 4)]
+#[hegel::explicit_test_case(older_suffix = 1_u16)]
+fn generated_repeated_welcome_histories_without_the_named_mark_keep_receipts(case: TestCase) {
+    let older_suffix = case.draw(generators::integers::<u16>().min_value(1).max_value(4));
+    history_runtime()
+        .unwrap()
+        .block_on(check_repeated_welcome(false, older_suffix));
+}
+
+#[hegel::test(test_cases = 4)]
+#[hegel::explicit_test_case(older_suffix = 1_u16)]
+fn generated_repeated_welcome_histories_visiting_the_named_mark_keep_receipts(case: TestCase) {
+    let older_suffix = case.draw(generators::integers::<u16>().min_value(1).max_value(4));
+    history_runtime()
+        .unwrap()
+        .block_on(check_repeated_welcome(true, older_suffix));
+}
+
+#[hegel::test(test_cases = 4)]
+#[hegel::explicit_test_case(gap_ms = 1_u32)]
+fn generated_worker_waiting_cutoff_histories_keep_the_cutoff(case: TestCase) {
+    let gap_ms = case.draw(generators::integers::<u32>().min_value(1).max_value(1_000));
+    history_runtime()
+        .unwrap()
+        .block_on(check_worker_waiting_cutoff(gap_ms));
+}
+
+#[hegel::test(test_cases = 4)]
+#[hegel::explicit_test_case(gap_ms = 1_u32)]
+fn generated_orphan_probe_cutoff_histories_keep_the_cutoff(case: TestCase) {
+    let gap_ms = case.draw(generators::integers::<u32>().min_value(1).max_value(1_000));
+    history_runtime()
+        .unwrap()
+        .block_on(check_cutoff_during_orphan_probe(gap_ms));
+}
+
+#[hegel::test(test_cases = 4)]
+#[hegel::explicit_test_case(after_close_ms = 0_u64)]
+fn generated_closed_claim_histories_keep_their_receipts(case: TestCase) {
+    let after_close_ms = case.draw(generators::integers::<u64>().min_value(0).max_value(20));
+    history_runtime()
+        .unwrap()
+        .block_on(check_closed_claim(after_close_ms));
+}
+
+#[hegel::test(test_cases = 4)]
+#[hegel::explicit_test_case(count = 65_u16)]
+fn generated_subsequent_claim_recovery_histories_keep_request_identity(case: TestCase) {
+    let count = case.draw(generators::integers::<u16>().min_value(65).max_value(69));
+    history_runtime()
+        .unwrap()
+        .block_on(check_subsequent_claim_recovery(count));
 }

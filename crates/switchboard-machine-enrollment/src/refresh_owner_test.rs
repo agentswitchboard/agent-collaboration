@@ -671,7 +671,7 @@ fn an_expired_access_answer_keeps_the_rotated_refresh_credential() {
     );
 }
 
-#[hegel::test(seed = Some(1351), test_cases = 100)]
+#[hegel::test(test_cases = 100)]
 fn generated_refresh_callers_match_the_rotation_model(case: hegel::TestCase) {
     let fixture = Fixture::new();
     let steps = case.draw(gs::integers::<u8>().min_value(1).max_value(20));

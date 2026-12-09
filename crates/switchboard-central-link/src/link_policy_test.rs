@@ -152,8 +152,15 @@ fn unauthorized_has_one_newer_token_retry_then_a_recoverable_fault(case: hegel::
     );
 }
 
-#[hegel::test(test_cases = 120)]
-fn current_renewal_alone_can_move_the_elapsed_link_deadline(case: hegel::TestCase) {
+/// Accepted and refused are the only two answers, so both run on every build.
+#[test]
+fn current_renewal_alone_can_move_the_elapsed_link_deadline() {
+    for accept in [true, false] {
+        check_current_renewal_answer(accept);
+    }
+}
+
+fn check_current_renewal_answer(accept: bool) {
     let (attempt, other) = attempt_pair();
     let mut state = waiting();
     dial(&mut state, &attempt, lease(1), 0);
@@ -227,7 +234,6 @@ fn current_renewal_alone_can_move_the_elapsed_link_deadline(case: hegel::TestCas
             "an unrelated renewal cannot extend authority"
         );
     }
-    let accept = case.draw(gs::booleans());
     if accept {
         apply(
             &mut state,
@@ -270,16 +276,21 @@ fn current_renewal_alone_can_move_the_elapsed_link_deadline(case: hegel::TestCas
     }
 }
 
-#[hegel::test(test_cases = 80)]
-fn final_close_fences_its_exact_binding_until_a_different_binding_appears(case: hegel::TestCase) {
+/// Revoked and inactive are the only two final close codes, so both run on every build.
+#[test]
+fn final_close_fences_its_exact_binding_until_a_different_binding_appears() {
+    for (code, cause) in [
+        (MachineLinkCloseCode::Revoked, EnrollmentEnd::Revoked),
+        (MachineLinkCloseCode::Inactive, EnrollmentEnd::Inactive),
+    ] {
+        check_final_close(code, cause);
+    }
+}
+
+fn check_final_close(code: MachineLinkCloseCode, cause: EnrollmentEnd) {
     let (attempt, other) = attempt_pair();
     let mut state = waiting();
     dial(&mut state, &attempt, lease(1), 0);
-    let (code, cause) = if case.draw(gs::booleans()) {
-        (MachineLinkCloseCode::Revoked, EnrollmentEnd::Revoked)
-    } else {
-        (MachineLinkCloseCode::Inactive, EnrollmentEnd::Inactive)
-    };
     assert_eq!(
         Policy::transition(
             &state,
@@ -315,18 +326,22 @@ fn final_close_fences_its_exact_binding_until_a_different_binding_appears(case: 
     );
 }
 
-#[hegel::test(test_cases = 120)]
-fn dial_retries_busy_and_lost_connections_but_holds_a_bad_address(case: hegel::TestCase) {
+/// The three dial failures are the whole domain, so each runs on every build.
+#[test]
+fn dial_retries_busy_and_lost_connections_but_holds_a_bad_address() {
+    for reason in [
+        DialFailure::InvalidAddress,
+        DialFailure::Busy,
+        DialFailure::Transport,
+    ] {
+        check_dial_failure(reason);
+    }
+}
+
+fn check_dial_failure(reason: DialFailure) {
     let (attempt, _) = attempt_pair();
     let mut state = waiting();
-    let is_bad = case.draw(gs::booleans());
-    let reason = if is_bad {
-        DialFailure::InvalidAddress
-    } else if case.draw(gs::booleans()) {
-        DialFailure::Busy
-    } else {
-        DialFailure::Transport
-    };
+    let is_bad = matches!(reason, DialFailure::InvalidAddress);
     dial(&mut state, &attempt, lease(1), 0);
     let effects = apply(
         &mut state,

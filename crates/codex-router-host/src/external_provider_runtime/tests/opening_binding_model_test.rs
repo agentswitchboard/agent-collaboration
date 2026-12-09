@@ -62,18 +62,45 @@ fn production_binding_tracks_opening_routes_payloads_and_admissible_calls(case: 
     let steps: Vec<_> = (0..case.draw(gs::integers::<u8>().min_value(6).max_value(20)))
         .map(|_| case.draw(gs::integers::<u8>().max_value(9)))
         .collect();
-    let schedule = case.draw(gs::integers::<u8>().max_value(8));
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("test runtime")
         .block_on(run_sequence(steps));
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()
-        .expect("causal test runtime")
-        .block_on(run_transient_schedule(schedule));
+}
+
+// The fixed causal schedules the model campaign used to draw, each its own deterministic test
+// on the four-worker runtime it ran on there. The three close-race schedules already run on
+// that runtime in `opening_close_race_test.rs`.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn causal_schedule_setter_take_untaken() {
+    super::setter_claim::setter_take_schedule(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn causal_schedule_setter_take_taken() {
+    super::setter_claim::setter_take_schedule(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn causal_schedule_reader_retirement() {
+    super::reader_retirement::reader_retirement_schedule().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn causal_schedule_readmission_keeping_the_route() {
+    super::readmission::readmission_schedule(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn causal_schedule_readmission_losing_the_route() {
+    super::readmission::readmission_schedule(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn causal_schedule_reentrant_setter() {
+    super::setter_claim::exercise_setter(true).await;
 }
 
 async fn run_sequence(steps: Vec<u8>) {
@@ -266,19 +293,4 @@ async fn run_sequence(steps: Vec<u8>) {
     fixture.runtime.shutdown().await;
     tasks.close();
     tasks.wait().await;
-}
-
-async fn run_transient_schedule(schedule: u8) {
-    use super::close_race::{CloseRace, run_close_race};
-    match schedule {
-        0 => run_close_race(CloseRace::WriterFull).await,
-        1 => run_close_race(CloseRace::Accepted).await,
-        2 => run_close_race(CloseRace::RetiredFirst).await,
-        3 => super::setter_claim::setter_take_schedule(false).await,
-        4 => super::setter_claim::setter_take_schedule(true).await,
-        5 => super::reader_retirement::reader_retirement_schedule().await,
-        6 => super::readmission::readmission_schedule(false).await,
-        7 => super::readmission::readmission_schedule(true).await,
-        _ => super::setter_claim::exercise_setter(true).await,
-    }
 }

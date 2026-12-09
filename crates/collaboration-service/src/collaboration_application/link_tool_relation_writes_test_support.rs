@@ -20,7 +20,8 @@ use switchboard_workspace_ports::workspace_tools::WorkspaceId;
 
 use super::super::LinkToolOperations;
 use super::super::test_fixture::{
-    CALLER, MACHINE, draw_id, expected_result, link_tools_at, workspace_reply,
+    CALLER, MACHINE, draw_domain_text, draw_id, expected_result, link_tools_at, non_success_text,
+    workspace_reply,
 };
 use super::super::write_tests::{
     assert_write_id, draw_clock, draw_requested, submitted_write, write_answers,
@@ -297,7 +298,7 @@ pub(super) fn assert_one_write(
             operation,
         })
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     reach.outcomes[outcome_idx].fetch_add(1, Ordering::SeqCst);
     if success {
@@ -308,7 +309,7 @@ pub(super) fn assert_one_write(
         }
         assert_eq!(output.text, done.text);
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 
@@ -319,23 +320,11 @@ pub(super) fn run_campaign(body: impl FnMut(hegel::TestCase)) {
 }
 
 pub(super) fn draw_name(case: &hegel::TestCase) -> ResourceName {
-    let name = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz")
-            .min_size(1)
-            .max_size(40),
-    );
-    ResourceName::try_from(name).unwrap()
+    draw_domain_text(case, 40)
 }
 
 pub(super) fn draw_required_description(case: &hegel::TestCase) -> RequiredDescription {
-    let text = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz ")
-            .min_size(0)
-            .max_size(80),
-    );
-    RequiredDescription::try_from(format!("d{text}")).unwrap()
+    draw_domain_text(case, 80)
 }
 
 pub(super) fn draw_actor_ref(case: &hegel::TestCase) -> ActorRef {
@@ -414,12 +403,8 @@ pub(super) fn draw_optional_reference_target(case: &hegel::TestCase) -> Option<R
 }
 
 pub(super) fn draw_details(case: &hegel::TestCase) -> Option<Value> {
-    let note = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz")
-            .min_size(1)
-            .max_size(24),
-    );
+    // Details are free JSON: any Unicode string, escapes and controls included.
+    let note = case.draw(gs::text().min_size(1).max_size(24));
     match case.draw(gs::integers::<u8>().min_value(0).max_value(5)) {
         0 => None,
         1 => Some(json!({"reason": note})),
