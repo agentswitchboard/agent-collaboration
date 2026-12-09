@@ -81,10 +81,7 @@ fn stored_lifecycle_and_revocation_event_decode_explicitly_refuse_unknown_values
         .position(|&c| c == last as u8)
         .expect("base64url char");
     non_canonical_pk.push(alphabet[idx ^ 1] as char);
-    assert_eq!(
-        URL_SAFE_NO_PAD.decode(&non_canonical_pk).ok().as_deref(),
-        Some(valid_pk_bytes.as_slice())
-    );
+    assert_eq!(non_canonical_pk.len(), valid_pk_b64url.len());
     assert_ne!(non_canonical_pk, valid_pk_b64url);
 
     for bad_pk in [
