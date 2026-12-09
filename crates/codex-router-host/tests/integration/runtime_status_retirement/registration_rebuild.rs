@@ -221,7 +221,7 @@ async fn changed_native_schema_closes_the_old_socket_and_registers_a_new_run_in_
         assert_eq!(retried.run, first.run);
         assert_ne!(retried.correlation, first.correlation);
         send_registered(&mut first_socket, &retried).await?;
-        expect_capabilities(&mut first_socket).await?;
+        expect_announcements(&mut first_socket).await?;
         status
             .wait_for(|status| status.status == MessageSystemStatus::Connected)
             .await?;
@@ -278,7 +278,7 @@ async fn changed_native_schema_closes_the_old_socket_and_registers_a_new_run_in_
         assert_eq!(sampled, MessageSystemStatus::Registering);
         assert_operator_status(&paths, MessageSystemStatus::Registering).await?;
         send_registered(&mut replacement_socket, &replacement).await?;
-        expect_capabilities(&mut replacement_socket).await?;
+        expect_announcements(&mut replacement_socket).await?;
         status
             .wait_for(|status| status.status == MessageSystemStatus::Connected)
             .await?;
@@ -394,11 +394,15 @@ async fn send_welcome(
     Ok(())
 }
 
-/// The capabilities a socket announces once Central answers its run registration.
-async fn expect_capabilities(socket: &mut WebSocketStream<TcpStream>) -> TestResult {
+/// What a registered socket announces: its capabilities, then its ticket authority subscription.
+async fn expect_announcements(socket: &mut WebSocketStream<TcpStream>) -> TestResult {
+    let announced = [read_frame(socket).await?, read_frame(socket).await?];
     assert!(matches!(
-        read_frame(socket).await?,
-        LinkFrame::Data(DataFrame::MacCapabilities(_))
+        announced,
+        [
+            LinkFrame::Data(DataFrame::MacCapabilities(_)),
+            LinkFrame::Data(DataFrame::SubscribeTicketAuthority(_)),
+        ]
     ));
     Ok(())
 }
