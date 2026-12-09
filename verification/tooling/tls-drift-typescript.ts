@@ -11,17 +11,19 @@
  * - a file holding a compiling site outside `runGatedBuild(…)` may not import
  *   `node:child_process`: it must hand its commands to a `CommandRunner`, whose production
  *   form is `process-command.ts`'s gated `runProcess`;
- * - an `exec`/`execSync` literal shell string is lexed like a workflow script, and every command
- *   in it (any list operator, substitutions, a literal `sh -c` string) that runs a Rust build
- *   executable is classified the same way and fails when it compiles or cannot be classified;
- *   `eval` or an unlexable string fails closed (Review DR2);
+ * - an `exec`/`execSync` literal shell string is decoded as ECMAScript evaluates it (escapes,
+ *   line continuations, template line terminators; Verifier VR1) and lexed like a workflow
+ *   script, and every command in it (any list operator or newline, substitutions, a literal
+ *   `sh -c` string) that runs a Rust build executable is classified the same way and fails when
+ *   it compiles or cannot be classified; `eval`, an unlexable string or a legacy octal or
+ *   malformed escape fails closed (Review DR2);
  * - only `process-command.ts` and the gate's own modules may import `ungated-process.ts`;
  * - `process-command.ts` must build `runProcess` with `gatedRunner(runUngatedProcess)`.
  *
  * Not covered: an executable computed at run time (not a literal anywhere on its path to the
  * spawn); the gated `runProcess` checks those it runs, a direct spawn is not checked.
  */
-import { shellEvents } from "./shell-script-events.ts";
+import { stepEvents } from "./shell-script-events.ts";
 import { classifyBuildCommand, isBuildToolName } from "./tls-build-classification.ts";
 import { executableName, withoutEnvironment } from "./tls-graph-projection.ts";
 
@@ -45,12 +47,108 @@ export const ungatedImporters: readonly string[] = [
 ];
 
 interface Literal {
+  /** The string the literal evaluates to, its escapes decoded. */
   readonly value: string;
   readonly start: number;
   readonly end: number;
+  /** A legacy octal or malformed `\x` / `\u` escape left `value` unknown (Verifier VR1). */
+  readonly undecodable: boolean;
 }
 
-/** Source with comments and string contents blanked, and its plain string literals. */
+const singleCharacterEscapes: Readonly<Record<string, string>> = {
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  b: "\b",
+  f: "\f",
+  v: "\v",
+};
+/** LF, CR, LINE SEPARATOR and PARAGRAPH SEPARATOR: an escaped one is a line continuation. */
+const lineTerminators = new Set([
+  "\n",
+  "\r",
+  String.fromCharCode(0x2028),
+  String.fromCharCode(0x2029),
+]);
+
+/** The hex digits a sticky `pattern` captures at `from`, or undefined. */
+function hexAt(source: string, from: number, pattern: RegExp): string | undefined {
+  pattern.lastIndex = from;
+  return pattern.exec(source)?.[1];
+}
+
+/**
+ * Decodes the ECMAScript escape whose backslash is at `at` (Verifier VR1): the text it stands
+ * for (`undefined` for a legacy octal or malformed `\x` / `\u` escape) and the offset after it.
+ * A line continuation stands for nothing; any other character stands for itself.
+ */
+function decodeEscape(source: string, at: number): { text: string | undefined; next: number } {
+  const escaped = source[at + 1];
+  if (escaped === undefined) return { text: undefined, next: at + 1 };
+  if (lineTerminators.has(escaped))
+    return { text: "", next: at + (escaped === "\r" && source[at + 2] === "\n" ? 3 : 2) };
+  const single = singleCharacterEscapes[escaped];
+  if (single !== undefined) return { text: single, next: at + 2 };
+  if (escaped === "0" && !/[0-9]/.test(source[at + 2] ?? "")) return { text: "\0", next: at + 2 };
+  if (/[0-9]/.test(escaped)) return { text: undefined, next: at + 2 };
+  if (escaped === "x") {
+    const hex = hexAt(source, at + 2, /([0-9A-Fa-f]{2})/y);
+    if (hex === undefined) return { text: undefined, next: at + 2 };
+    return { text: String.fromCharCode(Number.parseInt(hex, 16)), next: at + 4 };
+  }
+  if (escaped === "u") {
+    const braced = hexAt(source, at + 2, /\{([0-9A-Fa-f]+)\}/y);
+    if (braced !== undefined) {
+      const codePoint = Number.parseInt(braced, 16);
+      const next = at + 4 + braced.length;
+      if (codePoint > 0x10ffff) return { text: undefined, next };
+      return { text: String.fromCodePoint(codePoint), next };
+    }
+    const hex = hexAt(source, at + 2, /([0-9A-Fa-f]{4})/y);
+    if (hex === undefined) return { text: undefined, next: at + 2 };
+    return { text: String.fromCharCode(Number.parseInt(hex, 16)), next: at + 6 };
+  }
+  const itself = String.fromCodePoint(source.codePointAt(at + 1) ?? 0);
+  return { text: itself, next: at + 1 + itself.length };
+}
+
+/**
+ * The quoted literal opening at `start`: the literal when it is plain (no `${…}`), with the
+ * value it evaluates to, and the offset of its closing quote.
+ */
+function quotedLiteral(
+  source: string,
+  start: number,
+): { literal: Literal | undefined; close: number } {
+  const quote = source[start];
+  let end = start + 1;
+  let value = "";
+  let plain = true;
+  let undecodable = false;
+  while (end < source.length && source[end] !== quote) {
+    const character = source[end] ?? "";
+    if (character === "\\") {
+      const escape = decodeEscape(source, end);
+      if (escape.text === undefined) undecodable = true;
+      else value += escape.text;
+      end = escape.next;
+    } else if (quote === "`" && character === "\r") {
+      // A template literal's raw CR or CRLF evaluates to LF.
+      value += "\n";
+      end += source[end + 1] === "\n" ? 2 : 1;
+    } else {
+      if (quote === "`" && source.slice(end, end + 2) === "${") plain = false;
+      value += character;
+      end++;
+    }
+  }
+  return { literal: plain ? { value, start, end: end + 1, undecodable } : undefined, close: end };
+}
+
+/**
+ * Source with comments and string contents blanked, and its plain string literals, each with
+ * the value it evaluates to.
+ */
 export function lexTypeScript(source: string): { code: string; literals: Literal[] } {
   let code = "";
   const literals: Literal[] = [];
@@ -69,22 +167,10 @@ export function lexTypeScript(source: string): { code: string; literals: Literal
       code += source.slice(index, stop).replace(/[^\n]/g, " ");
       index = stop;
     } else if (character === '"' || character === "'" || character === "`") {
-      let end = index + 1;
-      let value = "";
-      let plain = true;
-      while (end < source.length && source[end] !== character) {
-        if (source[end] === "\\") {
-          value += source[end + 1] ?? "";
-          end += 2;
-          continue;
-        }
-        if (character === "`" && source.slice(end, end + 2) === "${") plain = false;
-        value += source[end];
-        end++;
-      }
-      if (plain) literals.push({ value, start: index, end: end + 1 });
-      code += character + source.slice(index + 1, end).replace(/[^\n]/g, " ") + character;
-      index = end + 1;
+      const { literal, close } = quotedLiteral(source, index);
+      if (literal !== undefined) literals.push(literal);
+      code += character + source.slice(index + 1, close).replace(/[^\n]/g, " ") + character;
+      index = close + 1;
     } else {
       code += character;
       index++;
@@ -136,6 +222,10 @@ function siteWords(code: string, literals: readonly Literal[], site: number): st
 }
 
 const shells = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+
+function shellRefusal(where: string, callee: string, what: string): string {
+  return `${where}: ${callee} runs ${what}; run it through runGatedBuild(…) or a CommandRunner`;
+}
 /** How deep `sh -c '… sh -c …'` strings are followed before failing closed. */
 const nestedShellLimit = 3;
 
@@ -147,11 +237,12 @@ const nestedShellLimit = 3;
  * closed.
  */
 function shellStringViolations(where: string, callee: string, script: string, depth = 0): string[] {
-  const refuse = (what: string) =>
-    `${where}: ${callee} runs ${what}; run it through runGatedBuild(…) or a CommandRunner`;
-  let events: ReturnType<typeof shellEvents>;
+  const refuse = (what: string) => shellRefusal(where, callee, what);
+  let events: ReturnType<typeof stepEvents>;
   try {
-    events = shellEvents(script, 1);
+    // Lexed like a workflow step: one line per newline, backslash continuations joined.
+    const lines = script.split(/\r?\n/).map((text, index) => ({ line: index + 1, text }));
+    events = stepEvents({ file: where, lines });
   } catch {
     return [refuse("a shell string that cannot be lexed, so its commands cannot be established")];
   }
@@ -279,8 +370,16 @@ export function typeScriptViolations(file: string, source: string): string[] {
   );
   for (const spawn of spawns) {
     if (spawn.literal === undefined || !shellStringFunctions.has(spawn.callee)) continue;
-    const line = source.slice(0, spawn.call).split("\n").length;
-    violations.push(...shellStringViolations(`${file}:${line}`, spawn.callee, spawn.literal.value));
+    const where = `${file}:${source.slice(0, spawn.call).split("\n").length}`;
+    if (spawn.literal.undecodable)
+      violations.push(
+        shellRefusal(
+          where,
+          spawn.callee,
+          "a string with a legacy octal or malformed escape, so its commands cannot be established",
+        ),
+      );
+    else violations.push(...shellStringViolations(where, spawn.callee, spawn.literal.value));
   }
   if (
     literals.some((literal) => /(^|\/)ungated-process(\.ts)?$/.test(literal.value)) &&

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 import { driftViolations } from "./check-tls-provider-drift.ts";
 import { classifyBuildCommand } from "./tls-build-classification.ts";
-import { typeScriptViolations } from "./tls-drift-typescript.ts";
+import { lexTypeScript, typeScriptViolations } from "./tls-drift-typescript.ts";
 import { workflowViolations } from "./tls-drift-workflows.ts";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
@@ -555,6 +555,77 @@ test("every command in a literal exec shell string is classified (DR2)", () => {
     'execSync("cargo metadata --no-deps")',
     'execSync("cd . && git status")',
     'execSync("echo ok; ls -la | wc -l")',
+  ])
+    assert.equal(scanned(call), "", call);
+});
+
+test("a literal is decoded as ECMAScript evaluates it before its shell string is lexed (VR1)", () => {
+  // Each source literal (as it appears in the scanned TypeScript) and the string it evaluates to.
+  const decoded: [string, string][] = [
+    ['"a\\nb"', "a\nb"],
+    ['"a\\r\\nb"', "a\r\nb"],
+    ['"a\\tb\\bc\\fd\\ve\\0f"', "a\tb\bc\fd\ve\0f"],
+    ['"\\x3b\\x26\\x0a"', ";&\n"],
+    ['"\\u003b\\u000a"', ";\n"],
+    ['"\\u{3b}\\u{a}\\u{1F600}"', ";\n\u{1F600}"],
+    ['"a\\\nb"', "ab"],
+    ['"a\\\r\nb"', "ab"],
+    ['"a\\\rb"', "ab"],
+    ['"a\\\u2028b\\\u2029c"', "abc"],
+    ['"\\\\ \\" \\\' \\` \\$ \\q"', "\\ \" ' ` $ q"],
+    ['"C:\\\\cargo\\\\bin\\\\cargo.exe"', "C:\\cargo\\bin\\cargo.exe"],
+    ["`a\r\nb\rc\nd`", "a\nb\nc\nd"],
+  ];
+  for (const [literal, value] of decoded)
+    assert.deepEqual(
+      lexTypeScript(literal).literals.map((entry) => [entry.value, entry.undecodable]),
+      [[value, false]],
+      literal,
+    );
+  for (const literal of [
+    '"\\101"',
+    '"\\1"',
+    '"\\08"',
+    '"\\8"',
+    '"\\xZ1"',
+    '"\\u12"',
+    '"\\u{110000}"',
+    '"\\u{zz}"',
+  ])
+    assert.equal(lexTypeScript(literal).literals[0]?.undecodable, true, literal);
+
+  const source = (call: string) => `import { exec, execSync } from "node:child_process";\n${call};`;
+  const scanned = (call: string) =>
+    typeScriptViolations("verification/tooling/example.ts", source(call)).join("\n");
+  // The Verifier's VR1 probe: an escaped newline, not the letter n, ends the metadata command.
+  assert.match(
+    scanned('execSync("cargo metadata --no-deps\\ncargo build --locked -p codex-router-cli")'),
+    /example.ts:2: execSync runs graph-build `cargo build --locked` through a shell/,
+  );
+  const build = /execSync runs graph-build `cargo build -p` through a shell/;
+  const rejected: [string, RegExp][] = [
+    ['execSync("cargo metadata --no-deps\\r\\ncargo build -p x")', build],
+    ['execSync("cargo metadata --no-deps\\x0acargo build -p x")', build],
+    ['execSync("cargo metadata --no-deps\\x3b cargo build -p x")', build],
+    ['execSync("cargo metadata --no-deps\\u000acargo build -p x")', build],
+    ['execSync("cargo metadata --no-deps\\u003b cargo build -p x")', build],
+    ['execSync("cargo metadata --no-deps\\u{a}cargo build -p x")', build],
+    ['execSync("cargo metadata --no-deps\\u{3b} cargo build -p x")', build],
+    ['execSync("cd\\t.\\t&&\\tcargo\\tbuild\\t-p\\tx")', build],
+    // A JavaScript line continuation: the string holds no newline.
+    ['execSync("cd . && \\\ncargo build -p x")', build],
+    // A shell line continuation: the string holds a backslash and a newline.
+    ['execSync("cargo \\\\\\nbuild -p x")', build],
+    ["execSync(`cargo metadata --no-deps\ncargo build -p x`)", build],
+    ["execSync(`cargo metadata --no-deps\r\ncargo build -p x`)", build],
+    ['execSync("echo \\101 && cargo build -p x")', /legacy octal or malformed escape/],
+    ['execSync("echo \\xZZ")', /legacy octal or malformed escape/],
+  ];
+  for (const [call, expected] of rejected) assert.match(scanned(call), expected, call);
+  for (const call of [
+    'execSync("cargo metadata --no-deps\\ngit status")',
+    'execSync("echo ok\\x3b git status")',
+    'execSync("echo ok\\u000a git status")',
   ])
     assert.equal(scanned(call), "", call);
 });
