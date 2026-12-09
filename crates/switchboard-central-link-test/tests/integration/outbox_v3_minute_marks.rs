@@ -1,11 +1,15 @@
 //! V3 / R6 against a real Tokio Central: over an hour of sends on the injected clock, every
-//! frame that carries outbox writes starts within three seconds of a minute mark, no write
-//! leaves before the mark its receipt named, and one frame a mark carries every write waiting.
+//! frame that carries outbox writes is written to the socket within three seconds of a minute
+//! mark, no write leaves before the mark its receipt named, and one frame a mark carries every
+//! write waiting.
 //!
-//! The Mac's real link driver, custody and SQLite store run against in-process Central. A thin
-//! lane in front of the driver's records each write frame custody hands it: when, which writes,
-//! and whether it reached the socket. The clock moves to custody's own wake for each mark, then
-//! in quarter seconds while the link needs time (its renewals and redials run on this clock).
+//! The Mac's real link driver, custody and SQLite store run against in-process Central. The
+//! driver dials through a socket that decodes each WebSocket frame as the driver writes it to
+//! TCP and stamps it with the injected clock at that write, so the times checked are transport
+//! writes, not hand-offs to the driver's lane. A frame the driver's send fence refuses never
+//! reaches the socket and is never recorded. The clock moves to custody's own wake for each
+//! mark, then in quarter seconds while the link needs time (its renewals and redials run on this
+//! clock).
 #![expect(
     clippy::panic,
     reason = "The journey reports the exact unexpected custody or wire outcome."
@@ -13,23 +17,15 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    future::Future,
-    pin::Pin,
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
     time::Duration,
 };
 
-use central_link_client::{
-    AdmittedConnection, CorrelatedReceiptResults, CorrelatedRequestReply, CorrelatedStatusReply,
-    ImmediateRequestCommand, LinkLaneDisposition, LinkLaneEvent, ReadyLinkLane,
-    RegisteredConnection, RequestStatusCommand, SubmitReceiptsCommand, WriteBatchCommand,
-    WriteBatchDisposition,
-};
-use central_link_protocol::ReplyPayload;
+use central_link_client::ReadyLinkLane;
+use central_link_protocol::{DataFrame, FrameDirection, LinkFrame, ReplyPayload, decode_text};
 use collaboration_central_tokio::test_support::MACHINE_LINK_FIXTURE_MACHINE;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use runtime_primitives::{Clock, SyncTime};
-use switchboard_central_link::link_lane::LinkLaneHandle;
 use switchboard_machine_core_store::{InboxStore, MachineLocalOutbox, MachineLocalStore};
 use switchboard_message_custody::{
     custody_link::CustodyLink,
@@ -42,7 +38,8 @@ use switchboard_message_custody::{
     recipient_inbox::RecipientInbox,
 };
 use switchboard_message_system::test_support::RecordCustody;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
+use tungstenite::Message;
 use workspace_ids::{MachineId, RequestId, SessionRef};
 use workspace_model::{
     Caller, PostText,
@@ -52,6 +49,7 @@ use workspace_model::{
 use super::{
     custody_journey::{CustodyJourney, KnownDeliverySession},
     quiet_link_clock::advance_quietly,
+    simulated_link::central_receive::SocketFrameTrace,
 };
 
 const MARKS: u16 = 60;
@@ -60,87 +58,53 @@ const MINUTE_MS: i64 = 60_000;
 const WINDOW_MS: i64 = 3_000;
 const STEP: Duration = Duration::from_millis(250);
 
-/// One write frame custody handed the driver.
-#[derive(Clone, Debug)]
-struct WriteFrame {
-    started: SyncTime,
+/// One frame of outbox writes as the driver wrote it to the TCP socket.
+#[derive(Debug)]
+struct WireWrite {
+    /// When the driver wrote the frame, in milliseconds after the first mark.
+    written_ms: i64,
     writes: Vec<RequestId>,
-    /// Whether it reached the socket, rather than being refused before any byte left.
-    left: bool,
 }
 
-impl WriteFrame {
-    /// The minute mark nearest the frame's start.
-    fn mark(&self) -> i64 {
-        (self.started.unix_millis() + MINUTE_MS / 2).div_euclid(MINUTE_MS) * MINUTE_MS
+impl WireWrite {
+    /// The minute mark nearest the write, in milliseconds after the first mark.
+    fn mark_ms(&self) -> i64 {
+        (self.written_ms + MINUTE_MS / 2).div_euclid(MINUTE_MS) * MINUTE_MS
     }
 }
 
-/// The driver's lane, recording each write frame custody hands it.
-struct FrameRecorder {
-    lane: LinkLaneHandle,
-    clock: Arc<ManualClock>,
-    frames: Mutex<Vec<WriteFrame>>,
+fn millis_after(at: ClockInstant, base: ClockInstant) -> i64 {
+    if at >= base {
+        i64::try_from(at.saturating_duration_since(base).as_millis()).unwrap()
+    } else {
+        -i64::try_from(base.saturating_duration_since(at).as_millis()).unwrap()
+    }
 }
 
-type Pending<'lane, T> = Pin<Box<dyn Future<Output = T> + Send + 'lane>>;
-
-impl ReadyLinkLane for FrameRecorder {
-    fn watch_admitted(&self) -> watch::Receiver<Option<AdmittedConnection>> {
-        self.lane.watch_admitted()
-    }
-
-    fn watch_registered(&self) -> watch::Receiver<Option<RegisteredConnection>> {
-        self.lane.watch_registered()
-    }
-
-    fn submit_write_batch(&self, command: WriteBatchCommand) -> Pending<'_, WriteBatchDisposition> {
-        let started = self.clock.now();
-        let writes = command
-            .requests
-            .requests()
-            .iter()
-            .filter_map(|request| request.payload().write_request_id().cloned())
-            .collect();
-        let sent = self.lane.submit_write_batch(command);
-        Box::pin(async move {
-            let disposition = sent.await;
-            self.frames
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(WriteFrame {
-                    started,
-                    writes,
-                    left: !matches!(disposition, WriteBatchDisposition::NotReached { .. }),
-                });
-            disposition
+/// Every write batch in the driver's socket writes, timed from the first mark.
+fn wire_writes(trace: &SocketFrameTrace, first_mark: ClockInstant) -> Vec<WireWrite> {
+    trace
+        .snapshot()
+        .into_iter()
+        .filter_map(|frame| {
+            let Message::Text(text) = &frame.message else {
+                return None;
+            };
+            let LinkFrame::Data(DataFrame::Batch { requests }) =
+                decode_text(text.as_str(), FrameDirection::ToCentral).unwrap()
+            else {
+                return None;
+            };
+            Some(WireWrite {
+                written_ms: millis_after(frame.at, first_mark),
+                writes: requests
+                    .requests()
+                    .iter()
+                    .filter_map(|request| request.payload().write_request_id().cloned())
+                    .collect(),
+            })
         })
-    }
-
-    fn submit_receipts(
-        &self,
-        command: SubmitReceiptsCommand,
-    ) -> Pending<'_, LinkLaneDisposition<CorrelatedReceiptResults>> {
-        self.lane.submit_receipts(command)
-    }
-
-    fn request_status(
-        &self,
-        command: RequestStatusCommand,
-    ) -> Pending<'_, LinkLaneDisposition<CorrelatedStatusReply>> {
-        self.lane.request_status(command)
-    }
-
-    fn submit_immediate_request(
-        &self,
-        command: ImmediateRequestCommand,
-    ) -> Pending<'_, LinkLaneDisposition<CorrelatedRequestReply>> {
-        self.lane.submit_immediate_request(command)
-    }
-
-    fn next_event(&self) -> Pending<'_, Option<LinkLaneEvent>> {
-        self.lane.next_event()
-    }
+        .collect()
 }
 
 /// The seconds into minute `minute` at which the hour's schedule sends: one or two sends a
@@ -176,7 +140,8 @@ async fn next_flush(events: &mut mpsc::UnboundedReceiver<CustodyTaskEvent>) -> F
 async fn v3_r6_an_hour_of_sends_leaves_the_mac_only_on_minute_marks() {
     // Arrange
     let clock = Arc::new(ManualClock::new("2030-03-17T17:46:40Z".parse().unwrap()));
-    let journey = CustodyJourney::start(clock.clone()).await;
+    let written = SocketFrameTrace::default();
+    let journey = CustodyJourney::start_traced(clock.clone(), Some(written.clone())).await;
     let machine: MachineId = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
     let session = SessionRef {
         machine_id: machine.clone(),
@@ -185,13 +150,8 @@ async fn v3_r6_an_hour_of_sends_leaves_the_mac_only_on_minute_marks() {
     let caller = Caller::Session(session.clone());
     let jitter = Arc::new(MachineFlushJitter::new(&machine));
     let database = journey.central.root_path().join("v3-r6.sqlite");
-    let recorder = Arc::new(FrameRecorder {
-        lane: journey.lane.clone(),
-        clock: clock.clone(),
-        frames: Mutex::new(Vec::new()),
-    });
     let custody = CustodyLink::new(
-        recorder.clone(),
+        Arc::new(journey.lane.clone()),
         clock.clone(),
         jitter.clone(),
         OutboxWork::new(
@@ -216,6 +176,7 @@ async fn v3_r6_an_hour_of_sends_leaves_the_mac_only_on_minute_marks() {
     let (sink, mut events) = mpsc::unbounded_channel();
     let (calls, group) = custody_task(custody, Arc::new(RecordCustody(sink)));
     let first_mark = next_mark_after(next_mark_after(clock.now()));
+    let first_mark_at = clock.wall_deadline(first_mark);
     let admitted = journey.lane.watch_admitted();
     let mut waits = journey.driver_waits.clone();
     let mut anchor = admitted.borrow().clone().unwrap().clock_anchor;
@@ -283,46 +244,39 @@ async fn v3_r6_an_hour_of_sends_leaves_the_mac_only_on_minute_marks() {
     }
 
     // Assert
-    let frames = recorder
-        .frames
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let frames = wire_writes(&written, first_mark_at);
     let sent: BTreeSet<RequestId> = named_marks.keys().cloned().collect();
-    assert_eq!(answered, sent, "every write was answered");
-    // A frame custody handed over after its window is refused by the driver's send fence before
-    // any byte leaves (`left: false`); its writes go at a later mark. Only frames that reached
-    // the socket started on the wire, so the window is checked on those.
-    let mut left_marks = BTreeSet::new();
-    for frame in frames.iter().filter(|frame| frame.left) {
-        let from_mark = (frame.started.unix_millis() - frame.mark()).abs();
+    assert!(!frames.is_empty(), "the socket trace saw the write frames");
+    let mut written_marks = BTreeSet::new();
+    for frame in &frames {
+        let from_mark = (frame.written_ms - frame.mark_ms()).abs();
         assert!(
             from_mark <= WINDOW_MS,
-            "a frame started {from_mark} ms from a minute mark: {frame:?}"
+            "a write frame was written to the socket {from_mark} ms from a minute mark: {frame:?}"
         );
         for write in &frame.writes {
+            let named = named_marks[write].unix_millis() - first_mark.unix_millis();
             assert!(
-                frame.mark() >= named_marks[write].unix_millis(),
+                frame.mark_ms() >= named,
                 "{write} left before the mark its receipt named: {frame:?}"
             );
         }
         assert!(
-            left_marks.insert(frame.mark()),
+            written_marks.insert(frame.mark_ms()),
             "a second frame left at one mark; pending writes leave together: {frame:?}"
         );
     }
-    let left: BTreeSet<&RequestId> = frames
+    let left: BTreeSet<RequestId> = frames
         .iter()
-        .filter(|frame| frame.left)
-        .flat_map(|frame| &frame.writes)
+        .flat_map(|frame| frame.writes.iter().cloned())
         .collect();
-    assert_eq!(left.len(), sent.len(), "every write left in a frame");
+    assert_eq!(left, sent, "every write reached the socket in a frame");
+    assert_eq!(answered, sent, "every write was answered");
     assert!(
         clock.now().unix_millis() - first_mark.unix_millis() >= i64::from(MARKS - 1) * MINUTE_MS,
         "the journey covered the full hour"
     );
     group.request_stop();
     group.join().await.unwrap();
-    drop(recorder);
     journey.close().await;
 }

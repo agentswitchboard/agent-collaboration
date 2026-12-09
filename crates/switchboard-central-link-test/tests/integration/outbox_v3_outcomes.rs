@@ -404,3 +404,110 @@ async fn v3_r10_an_offline_recipient_never_gets_a_cancelled_message_and_the_send
     assert_eq!(mac_a.system.close().await, CloseReport::Closed);
     central.close().await.unwrap();
 }
+
+/// Central's five-minute due grid, in milliseconds.
+const DUE_GRID_MS: i64 = 5 * 60_000;
+
+#[tokio::test]
+async fn v3_r10_an_online_sender_is_told_on_central_s_first_grid_mark_after_the_cutoff() {
+    // Arrange: the recipient's Mac registers its session, then stays offline. The sender sends
+    // at twenty seconds past a minute, two minutes after a grid mark, so its cutoff (sent_at +
+    // 15m) falls between grid marks.
+    let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
+    let central = start_machine_link_fixture(clock.clone()).await.unwrap();
+    let mut sender = enroll(&central, "v3-r10-online-sender", request(0xd141)).await;
+    let mut recipient = enroll(&central, "v3-r10-online-recipient", request(0xd142)).await;
+    let to = recipient.mac.address.clone();
+    let (port, _open) = sender_session(&clock, true);
+    let from = sender.session();
+    let offline = recipient.start(&central, None).await;
+    assert_eq!(offline.system.close().await, CloseReport::Closed);
+    let mut mac_a = sender.start(&central, Some(port.clone())).await;
+    let grid = (clock.now().unix_millis() / DUE_GRID_MS + 1) * DUE_GRID_MS;
+    let send_at = SyncTime::from_unix_millis(grid + 2 * 60_000 + 20_000);
+    advance_quietly(
+        &clock,
+        &mut [&mut mac_a.driver_waits],
+        clock.wall_deadline(send_at),
+    )
+    .await;
+
+    // Act 1: the message leaves on its mark and Central accepts it.
+    let sent_at = clock.now().unix_millis();
+    let mark = send(&mac_a, &from, request(0xd140), &to).await;
+    to_flush_wake(&clock, &mut mac_a, &sender.mac.address.machine_id, mark).await;
+    let accepted = flush_where(&mut mac_a.events, |report| !report.answered.is_empty()).await;
+    let cancelled = queued_message(&accepted, &request(0xd140));
+    let first_entry = entries_by_next_mark(&clock, &mut mac_a, &port, 1).await;
+
+    // Act 2: the sender stays online and moves one minute mark at a time, its bearer renewed
+    // each minute as sign-in would, up to and exactly onto Central's deadline grid mark.
+    // Central's deadline grid (`message_deadline.rs:29-31`) fires on the first five-minute grid
+    // mark at or after `sent_at + 15m`. The clock then stays on that mark until the sender is
+    // told: a settlement due any later could never arrive, so no jump can hide a late one.
+    let cutoff = sent_at + 15 * 60_000;
+    let deadline = (cutoff + DUE_GRID_MS - 1).div_euclid(DUE_GRID_MS) * DUE_GRID_MS;
+    while clock.now().unix_millis() < deadline {
+        let next = next_mark_after(clock.now());
+        sender
+            .refresh
+            .as_ref()
+            .unwrap()
+            .renew(grant_for_enrollment(&central, &sender.machine, sender.enrollment).await);
+        advance_quietly(
+            &clock,
+            &mut [&mut mac_a.driver_waits],
+            clock.wall_deadline(next),
+        )
+        .await;
+    }
+    let on_grid = clock.now().unix_millis();
+    let notice = flush_where(&mut mac_a.events, |report| {
+        report
+            .sender_notices
+            .iter()
+            .any(|applied| applied.notice.message_id == cancelled)
+    })
+    .await;
+    let told_at = clock.now().unix_millis();
+    let told = notice
+        .sender_notices
+        .into_iter()
+        .find(|applied| applied.notice.message_id == cancelled)
+        .unwrap();
+    sender
+        .refresh
+        .as_ref()
+        .unwrap()
+        .renew(grant_for_enrollment(&central, &sender.machine, sender.enrollment).await);
+    let entries = entries_by_next_mark(&clock, &mut mac_a, &port, 2).await;
+
+    // Assert: Central settled on its grid mark, neither at the cutoff nor later, and the sender
+    // was told while the clock stood on that mark.
+    assert!(deadline > cutoff, "the cutoff falls between grid marks");
+    assert_eq!(on_grid, deadline, "the walk stopped on the grid mark");
+    assert_eq!(
+        told_at, deadline,
+        "the sender was told with the clock on the grid mark"
+    );
+    assert_eq!(
+        told.notice.reported_at.timestamp_millis(),
+        deadline,
+        "Central settled at its grid mark (cutoff {cutoff})"
+    );
+    assert_eq!(
+        told.notice.outcome,
+        workspace_model::central_mail::MessageOutcome::DeliveryNotConfirmed
+    );
+    assert_eq!(first_entry, vec!["Outbox outcomes: 1 accepted.".to_owned()]);
+    assert_eq!(
+        entries[1],
+        format!(
+            "Outbox outcomes: 0 accepted; delivery {}: not delivered, cancelled.",
+            request(0xd140)
+        )
+    );
+    assert_no_further_entry(&clock, &mut mac_a, &port, 2).await;
+    assert_eq!(mac_a.system.close().await, CloseReport::Closed);
+    central.close().await.unwrap();
+}

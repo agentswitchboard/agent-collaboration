@@ -7,7 +7,10 @@ use switchboard_machine_core_store::{BoardNoticeHandoff, BoardNoticeHandoffRow};
 use workspace_ids::WorkspaceId;
 use workspace_model::{ChangeEvent, ChangePosition, ItemRef, Timestamp, central_mail::NoticeItem};
 
-use super::{ClaimedNotice, MessageId, NoticeAttemptId, NoticeAuthority, SessionRef};
+use super::{
+    ClaimedNotice, EmptyNoticeClaim, MessageId, NoticeAttemptId, NoticeAuthority, SessionRef,
+    WriteOutcomeSummary,
+};
 
 const FIRST_WORKSPACE: &str = "019f0000-0000-7000-8000-0000000000f1";
 const SECOND_WORKSPACE: &str = "019f0000-0000-7000-8000-0000000000f2";
@@ -152,4 +155,36 @@ fn a_board_claim_has_no_delivery_cutoff_and_a_direct_claim_keeps_its_own() {
         "You have 1 new message. Read them with message_inbox."
     );
     assert!(direct.board_notices().is_empty());
+}
+
+#[test]
+fn an_empty_outcome_summary_is_refused_and_a_filled_one_is_one_entry_without_a_cutoff() {
+    // Arrange
+    let clock = ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap());
+    let claim = |summary: WriteOutcomeSummary| {
+        ClaimedNotice::outcomes(
+            reader(),
+            NoticeAttemptId::mint(clock.utc_now()),
+            summary,
+            clock
+                .monotonic_now()
+                .after(std::time::Duration::from_secs(60)),
+            Arc::new(NoticeAuthority::new()),
+        )
+    };
+    let mut filled = WriteOutcomeSummary::default();
+    filled.record_accepted("019f0000-0000-7000-8003-000000000011".parse().unwrap());
+    let late: Timestamp = "2030-01-01T01:00:00Z".parse().unwrap();
+
+    // Act
+    let empty = claim(WriteOutcomeSummary::default());
+    let entry = claim(filled.clone()).unwrap();
+
+    // Assert
+    assert!(matches!(empty, Err(EmptyNoticeClaim)));
+    assert_eq!(entry.text(), "Outbox outcomes: 1 accepted.");
+    assert_eq!(entry.write_outcomes(), Some(&filled));
+    assert_eq!(entry.count(), 1);
+    assert!(entry.board_notices().is_empty());
+    assert!(entry.can_take_at(&clock, late), "an entry has no cutoff");
 }

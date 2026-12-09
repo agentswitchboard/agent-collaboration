@@ -60,6 +60,7 @@ mod outbox_v3_outcomes;
 mod quiet_link_clock;
 mod registered_session_fixture;
 mod simulated_link;
+mod wire_write_trace;
 
 struct RealLeases {
     central: Arc<MachineLinkFixture>,

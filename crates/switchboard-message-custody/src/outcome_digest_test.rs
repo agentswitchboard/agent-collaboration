@@ -166,6 +166,29 @@ fn a_mixed_minute_lists_each_refusal_and_ending_with_its_reason_and_no_body() {
 }
 
 #[test]
+fn a_delivered_message_central_never_saw_read_is_worded_delivered_not_confirmed_seen() {
+    // Arrange
+    let sender = session(1);
+    let mut digest = OutcomeDigest::default();
+    let seen_unconfirmed = MessageOutcome::DeliveredSeenNotConfirmed {
+        arrived_at: "2030-01-01T00:00:00Z".parse().unwrap(),
+    };
+
+    // Act
+    digest.record_flush_report(&FlushReport {
+        sender_notices: vec![delivery(&sender, 8, seen_unconfirmed)],
+        ..FlushReport::default()
+    });
+
+    // Assert: the literal words, with no arrival time or body.
+    assert_eq!(
+        digest.take_all()[&sender].format_text(),
+        "Outbox outcomes: 0 accepted; delivery 019f0000-0000-7000-8000-000000000108: \
+         delivered, not confirmed seen."
+    );
+}
+
+#[test]
 fn failures_alone_still_state_zero_accepted_and_workspace_refusals_use_their_reason() {
     // Arrange
     let sender = session(2);

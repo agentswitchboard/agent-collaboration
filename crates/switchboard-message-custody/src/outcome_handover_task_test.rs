@@ -22,6 +22,9 @@ use workspace_model::{
 };
 
 use super::super::{MarkPass, mark_order};
+
+#[path = "outcome_handover_property_test.rs"]
+mod property;
 use crate::{
     custody_link::outbox_driver::{FlushReport, FlushedWriteAnswer},
     custody_run_group::CustodyRunState,
