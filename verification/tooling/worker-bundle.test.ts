@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { z } from "zod";
-import { checkDeployTemplate, checkWorkerBundle } from "./check-central-worker-bundle.ts";
+import {
+  checkDeployTemplate,
+  checkWorkerBundle,
+  tlsProviderMarkers,
+} from "./check-central-worker-bundle.ts";
 import { engineFixtureSqlMarkers } from "./central-engine-fixture-markers.ts";
 import { testSupportMarkers } from "./worker-test-support-markers.ts";
 
@@ -108,6 +112,32 @@ test("every Central fixture SQL marker is rejected from a production Wasm", (): 
           message: `Worker production bundle contains fixture SQL: ${marker}`,
         });
       }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a Worker bundle of either mode carrying TLS provider code is refused", (): void => {
+  const { root, selectedDirectory } = selectionFixture();
+  try {
+    for (const mode of ["production", "faults"] as const) {
+      for (const marker of tlsProviderMarkers) {
+        writeFileSync(
+          join(selectedDirectory, "index_bg.wasm"),
+          `panicked at /cargo/registry/src${marker}0.23.46/src/lib.rs`,
+        );
+        assert.deepEqual(checkWorkerBundle(mode, root, selectedDirectory), {
+          status: 1,
+          message: `Worker bundle contains native TLS provider code (${marker}); the Worker graph must stay TLS-free`,
+        });
+      }
+      // Ordinary Rust text that merely contains the letters of a marker passes.
+      writeFileSync(join(selectedDirectory, "index_bg.wasm"), "alloc::string::String::from");
+      assert.notEqual(
+        checkWorkerBundle(mode, root, selectedDirectory).message.includes("TLS provider"),
+        true,
+      );
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

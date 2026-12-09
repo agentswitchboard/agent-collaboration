@@ -11,8 +11,10 @@ import {
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
+import { runGatedBuild } from "./assert-tls-provider-graph.ts";
 import { engineFixtureSqlMarkers, findEngineFixtureSql } from "./central-engine-fixture-markers.ts";
 import { runChecked } from "./process-command.ts";
+import { checkProductionBuildArtifacts } from "./tls-build-artifacts.ts";
 
 const centralProgramPackage = "codex-router-cli";
 const centralProgramTarget = "codex-router";
@@ -213,28 +215,47 @@ async function checkCentralNativeBuild(evidenceParent: string): Promise<void> {
 
   const messages = openSync(messagesFile, "wx");
   try {
-    const result = spawnSync(
-      "cargo",
-      [
-        "build",
-        "--locked",
-        "-p",
-        centralProgramPackage,
-        "--bin",
-        centralProgramTarget,
-        "--no-default-features",
-        "--target",
-        host,
-        "--message-format=json-render-diagnostics",
-      ],
-      { env, stdio: ["ignore", messages, "inherit"] },
+    // The TLS provider graph gate approves this exact build before it compiles (DEL-03 C11).
+    runGatedBuild(
+      {
+        command: [
+          "cargo",
+          "build",
+          "--locked",
+          "-p",
+          centralProgramPackage,
+          "--bin",
+          centralProgramTarget,
+          "--no-default-features",
+          "--target",
+          host,
+          "--message-format=json-render-diagnostics",
+        ],
+        env,
+      },
+      "native-tls",
+      ({ command }) => {
+        const [executable, ...arguments_] = command;
+        if (executable === undefined) throw new Error("the native Central build names no program");
+        const result = spawnSync(executable, arguments_, {
+          env,
+          stdio: ["ignore", messages, "inherit"],
+        });
+        if (result.error !== undefined) throw result.error;
+        if (result.status !== 0)
+          throw new Error(`Native Central Cargo build failed: ${result.status ?? result.signal}`);
+      },
     );
-    if (result.error !== undefined) throw result.error;
-    if (result.status !== 0)
-      throw new Error(`Native Central Cargo build failed: ${result.status ?? result.signal}`);
   } finally {
     closeSync(messages);
   }
+  console.log(
+    checkProductionBuildArtifacts(
+      readFileSync(messagesFile, "utf8"),
+      new Map(cargoMetadata.parse(JSON.parse(metadata)).packages.map(({ id, name }) => [id, name])),
+      [centralProgramPackage],
+    ),
+  );
   const count = await checkCentralNativeArtifacts(metadataFile, messagesFile, host, productionTree);
   console.log(
     `Native Central checked ${count} workspace archives and the ${centralProgramTarget} executable for fixture SQL`,

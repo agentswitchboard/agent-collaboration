@@ -14,6 +14,26 @@ export const proofCaseSchema = z.object({
   observed: z.array(z.string()),
 });
 export type ProofCase = z.infer<typeof proofCaseSchema>;
+
+/** The file name the recorded cargo is found under on the fixture's `PATH`. */
+const cargoExecutable = "cargo";
+
+function cargoTreeAnsweringWrapper(recorded: string): string {
+  return [
+    "#!/bin/sh",
+    'if [ "$1" = tree ]; then',
+    "  previous=",
+    '  for argument in "$@"; do',
+    '    if [ "$previous" = -p ]; then printf \'%s v0.0.0 (/fixture)|\\n\' "$argument"; fi',
+    '    previous="$argument"',
+    "  done",
+    "  exit 0",
+    "fi",
+    `exec '${recorded}' "$@"`,
+    "",
+  ].join("\n");
+}
+
 export function runProofReceiptCase(input: ProofCase): unknown {
   const root = createFixtureDirectory("proof-receipt");
   const map = (value: string): string => value.replaceAll("<ROOT>", root);
@@ -25,8 +45,23 @@ export function runProofReceiptCase(input: ProofCase): unknown {
     }
     const bin = join(root, "bin");
     mkdirSync(bin);
-    for (const [name, content] of Object.entries(input.commands))
-      writeFileSync(join(bin, name), map(content), { mode: 0o700 });
+    for (const [name, content] of Object.entries(input.commands)) {
+      if (name !== cargoExecutable) {
+        writeFileSync(join(bin, name), map(content), { mode: 0o700 });
+        continue;
+      }
+      // The recorded cargo stands in for real cargo; the TLS provider graph gate in front of
+      // every compiling command first asks it for `cargo tree`, which it answers with a graph
+      // of just the selected roots. Every other call reaches the recorded script unchanged.
+      writeFileSync(join(bin, "cargo-recorded"), map(content), { mode: 0o700 });
+      writeFileSync(
+        join(bin, cargoExecutable),
+        cargoTreeAnsweringWrapper(join(bin, "cargo-recorded")),
+        {
+          mode: 0o700,
+        },
+      );
+    }
     // Wait for the child and its captured output before inspecting the receipt.
     const result = spawnSync(
       process.execPath,
