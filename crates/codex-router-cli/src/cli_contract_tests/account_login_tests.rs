@@ -81,6 +81,7 @@ fn account_login_rejects_legacy_codex_child_options() {
 
 #[test]
 pub(super) fn openai_device_login_activates_fake_issuer_tokens_without_plaintext_files() {
+    crate::install_tls_provider_for_test();
     let test_root = TestRoot::new("openai-device-login-activation");
     must_ok(fs::create_dir(test_root.path()));
     let router_root = test_root.path().join("router");
@@ -236,11 +237,13 @@ pub(super) fn openai_device_login_activates_fake_issuer_tokens_without_plaintext
 
 #[test]
 fn openai_device_login_reauthenticates_the_same_account() {
+    crate::install_tls_provider_for_test();
     exercise_openai_relogin("acct_device_primary");
 }
 
 #[test]
 fn openai_device_login_reauthenticates_account_with_non_derived_id() {
+    crate::install_tls_provider_for_test();
     exercise_openai_relogin("acct_imported_stable_identity");
 }
 
@@ -335,6 +338,7 @@ fn exercise_openai_relogin(stored_id: &str) {
 #[cfg(unix)]
 #[test]
 fn openai_device_login_does_not_spawn_a_codex_child() {
+    crate::install_tls_provider_for_test();
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
@@ -381,6 +385,7 @@ fn openai_device_login_does_not_spawn_a_codex_child() {
 
 #[test]
 fn openai_login_label_guard_runs_before_device_authorization() {
+    crate::install_tls_provider_for_test();
     let test_root = TestRoot::new("openai-login-label-guard");
     must_ok(fs::create_dir(test_root.path()));
     let router_root = test_root.path().join("router");
@@ -424,6 +429,7 @@ fn openai_login_label_guard_runs_before_device_authorization() {
 
 #[test]
 fn claude_login_label_guard_runs_before_prompt_or_oauth() {
+    crate::install_tls_provider_for_test();
     let test_root = TestRoot::new("claude-login-label-guard");
     must_ok(fs::create_dir(test_root.path()));
     let router_root = test_root.path().join("router");

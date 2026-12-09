@@ -35,8 +35,16 @@ fn validate_debug_directory(directory: &Path, port: u16) -> io::Result<PathBuf> 
     Ok(directory)
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+/// Installs the post-quantum TLS provider before the Tokio runtime exists.
+fn main() -> Result<(), Box<dyn Error>> {
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(Box::pin(run_board_runtime()))
+}
+
+async fn run_board_runtime() -> Result<(), Box<dyn Error>> {
     if !cfg!(debug_assertions) {
         return Err("board-debug-runtime requires a debug build".into());
     }

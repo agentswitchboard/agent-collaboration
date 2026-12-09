@@ -29,6 +29,7 @@ fn loopback_oauth_outcomes_keep_retry_safety_and_redacted_failure_class() {
     use crate::resolver::CredentialRefreshFailure;
     use codex_router_state::credential_maintenance::CredentialFailureClass;
 
+    install_tls_provider();
     for (response, expected) in [
         (
             "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 2\r\n\r\n{}",
@@ -89,6 +90,7 @@ fn loopback_oauth_outcomes_keep_retry_safety_and_redacted_failure_class() {
 
 #[test]
 fn loopback_oauth_response_without_replacement_reuses_refresh_token() {
+    install_tls_provider();
     let listener = must_ok(TcpListener::bind("127.0.0.1:0"));
     let address = must_ok(listener.local_addr());
     let server_thread = thread::spawn(move || {
@@ -119,6 +121,7 @@ async fn truncated_429_body_preserves_retry_after_and_blocks_refresh_before_cool
     use codex_router_state::credential_maintenance::CredentialFailureClass;
     use codex_router_state::credential_maintenance::CredentialMaintenanceState;
 
+    install_tls_provider();
     let temp_dir = AuthTestTempDir::new("truncated-429-cooldown");
     let state = must_ok(AsyncSqliteStateStore::open(&temp_dir.path().join("state.sqlite")).await);
     let secrets = must_ok(

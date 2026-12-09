@@ -32,6 +32,12 @@ use tokio::{
 use url::Url;
 use workspace_ids::MachineId;
 
+/// Installs the TLS provider every process entry installs before any client;
+/// a sign-in client cannot be built without it.
+pub fn install_tls_provider() {
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
+}
+
 pub const ROUTER_CLIENT: &str = "019a0000-0000-7000-8000-000000000001";
 pub const ENROLLMENT_ID: &str = "019a0000-0000-7000-8000-000000000002";
 const MACHINE: &str = "019a0000-0000-7000-8000-000000000005";
@@ -513,6 +519,7 @@ impl SignInScript {
     }
 
     pub async fn from_replies(replies: impl FnOnce(&str) -> VecDeque<Reply>) -> Self {
+        install_tls_provider();
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("loopback listener");

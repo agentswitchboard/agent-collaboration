@@ -1,9 +1,12 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 63] = [
+const LAYER_POLICY: [(&str, &[&str]); 65] = [
     ("workspace-capability-ticket", &[]),
     ("workspace-ids", &[]),
+    // The native-only owner of each process's rustls provider: a leaf that only
+    // native entrypoints and hosts depend on, never a Worker crate.
+    ("switchboard-outbound-tls", &[]),
     (
         "workspace-model",
         &[
@@ -165,6 +168,8 @@ const LAYER_POLICY: [(&str, &[&str]); 63] = [
             "switchboard-machine-enrollment-store",
             "switchboard-message-custody",
             "state-machine-core",
+            // The ticket authority feed sink's session id (sessions/DEL-23).
+            "workspace-ids",
         ],
     ),
     (
@@ -234,6 +239,8 @@ const LAYER_POLICY: [(&str, &[&str]); 63] = [
             "fleet-store-sqlx",
             "fleet-workspace-service",
             "router-clock",
+            // Its test-support fixtures install the process TLS provider (optional, test-only).
+            "switchboard-outbound-tls",
             "workspace-ids",
             "workspace-model",
         ],
@@ -315,6 +322,13 @@ const LAYER_POLICY: [(&str, &[&str]); 63] = [
             "fleet-runtime-ports",
             "state-machine-core",
             "workspace-ids",
+            // The revocation feed decodes membership roles through the one resolver (DEL-23).
+            "workspace-model",
+            // Ticket admission: the feed frames, the shared v1 decoder, and the read principal
+            // sign-in alone may mint (DEL-23, BD5).
+            "central-link-protocol",
+            "switchboard-session-ports",
+            "workspace-capability-ticket",
         ],
     ),
     (
@@ -437,6 +451,8 @@ const LAYER_POLICY: [(&str, &[&str]); 63] = [
             "collaboration-contracts",
             "collaboration-runtime",
             "collaboration-service",
+            // Its test-support fixtures install the process TLS provider (optional, test-only).
+            "switchboard-outbound-tls",
         ],
     ),
     (
@@ -459,10 +475,27 @@ const LAYER_POLICY: [(&str, &[&str]); 63] = [
             "collaboration-contracts",
             "collaboration-runtime",
             "collaboration-service",
+            // Its binaries install the post-quantum TLS provider first.
+            "switchboard-outbound-tls",
         ],
     ),
     session_owner_layers::SESSION_REGISTRATION,
     session_owner_layers::SESSION_READ_SERVICE,
+    // The Mac's ticket authority receiver (sessions/DEL-23): it applies Central's feed with
+    // sign-in's shared receiver and admission, mirrors it into the read service's release
+    // barrier, and is the machine link's feed sink.
+    (
+        "switchboard-ticket-authority",
+        &[
+            "central-link-protocol",
+            "fleet-runtime-ports",
+            "fleet-signin",
+            "router-clock",
+            "switchboard-central-link",
+            "switchboard-session-read-service",
+            "workspace-ids",
+        ],
+    ),
     // The Router's session log store saves DEL-11's typed items; it sits below the session hub.
     (
         "switchboard-session-log",
@@ -481,6 +514,10 @@ const LAYER_POLICY: [(&str, &[&str]); 63] = [
             "switchboard-credentials-store",
             "switchboard-message-system",
             "switchboard-session-registration",
+            // The Host makes the read release barrier and the machine link's ticket authority
+            // receiver that drives it (sessions/DEL-23).
+            "switchboard-session-read-service",
+            "switchboard-ticket-authority",
             "switchboard-coordination-ports",
             "workspace-ids",
             "acp-client-runtime",
@@ -514,6 +551,8 @@ const LAYER_POLICY: [(&str, &[&str]); 63] = [
             "codex-router-selection",
             "collaboration-runtime",
             "collaboration-service",
+            // Every entry installs the post-quantum TLS provider first.
+            "switchboard-outbound-tls",
         ],
     ),
 ];

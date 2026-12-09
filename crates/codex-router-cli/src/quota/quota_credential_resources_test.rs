@@ -77,6 +77,7 @@ impl KeychainAccess for CountingKeychainAccess {
 
 #[tokio::test]
 async fn quota_status_reload_and_reset_session_reuse_the_process_credential_store() {
+    crate::install_tls_provider_for_test();
     let test_root = TempDir::new().expect("quota status root");
     let router_root = test_root.path().join("router");
     std::fs::create_dir_all(&router_root).expect("router root");

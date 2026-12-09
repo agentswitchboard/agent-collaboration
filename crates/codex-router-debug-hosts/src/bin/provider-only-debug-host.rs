@@ -12,8 +12,16 @@ use std::{
 
 type ExampleResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-#[tokio::main]
-async fn main() -> ExampleResult<()> {
+/// Installs the post-quantum TLS provider before the Tokio runtime exists.
+fn main() -> ExampleResult<()> {
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(Box::pin(run_provider_host()))
+}
+
+async fn run_provider_host() -> ExampleResult<()> {
     // Debug apparatus: worker and loop events go to stderr, filtered by RUST_LOG,
     // while unconditionally suppressing raw ACP JSON-RPC wire frames that may carry
     // Hop 1 bearer headers.

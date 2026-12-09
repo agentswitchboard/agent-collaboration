@@ -20,6 +20,7 @@ codex-router-secret-store = { path = "../codex-router-secret-store", version = "
 codex-router-state = { path = "../codex-router-state", version = "0.1.4" }
 getrandom.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -31,5 +32,7 @@ tracing.workspace = true
 [dev-dependencies]
 codex-router-secret-store = { path = "../codex-router-secret-store", version = "0.1.4", features = ["keychain-test-guard", "test-support"] }
 codex-router-state = { path = "../codex-router-state", version = "0.1.4", features = ["sync-rusqlite-fixtures"] }
+outbound-tls-peer-test-support.workspace = true
 sqlx = { workspace = true, features = ["sqlite"] }
+switchboard-outbound-tls.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

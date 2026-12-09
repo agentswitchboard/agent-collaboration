@@ -30,7 +30,10 @@ impl fleet_runtime_ports::Clock for SignInTestClock {
     }
 }
 
+/// Sign-in trust for a key client under test; that client needs the process TLS
+/// provider every entry installs first, so it is installed here.
 fn settings(jwks_url: String) -> SignInTrustSettings {
+    crate::test_support::install_tls_provider().unwrap();
     SignInTrustSettings {
         issuer: "https://sign-in.example.invalid".into(),
         audience: "https://central.example.invalid/identity".into(),

@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { runGatedBuild } from "./assert-tls-provider-graph.ts";
 
 const workspaceRoot = resolve(import.meta.dirname, "../..");
 const outputRoot = resolve(workspaceRoot, "tmp/tui-input-ownership");
-const cargoArguments = [
+const clippyCommand: readonly string[] = [
+  "cargo",
   "clippy",
   "--keep-going",
   "-p",
@@ -120,12 +122,22 @@ function main(): void {
       writeFileSync(controlPath, source, { flag: "wx" });
       installed.push({ path: controlPath, source });
     }
-    const result = spawnSync("cargo", cargoArguments, {
-      cwd: workspaceRoot,
-      env: { ...process.env, CARGO_TERM_COLOR: "never" },
-      encoding: "utf8",
-      maxBuffer: 32 * 1024 * 1024,
-    });
+    const env = { ...process.env, CARGO_TERM_COLOR: "never" };
+    // Clippy compiles the TUI crates, so the TLS provider graph gate approves it first.
+    const result = runGatedBuild(
+      { command: clippyCommand, cwd: workspaceRoot, env },
+      "native-no-ring",
+      ({ command }) => {
+        const [executable, ...arguments_] = command;
+        if (executable === undefined) throw new Error("the Clippy command names no program");
+        return spawnSync(executable, arguments_, {
+          cwd: workspaceRoot,
+          env,
+          encoding: "utf8",
+          maxBuffer: 32 * 1024 * 1024,
+        });
+      },
+    );
     output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
     if (result.error !== undefined) throw result.error;
     if (result.signal !== null || result.status === null)

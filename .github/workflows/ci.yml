@@ -240,18 +240,25 @@ jobs:
       - name: Lint Rust workspace
         id: rust_lint
         if: needs.plan.outputs.run_rust == 'true'
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring --per-package -- cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --workspace --all-targets -- -D warnings
       - name: Lint the non-default sign-in launcher
         if: needs.plan.outputs.run_rust == 'true'
-        run: cargo clippy --locked -p codex-router-debug-hosts --features signin-test-support --all-targets -- -D warnings
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo clippy --locked -p codex-router-debug-hosts --features signin-test-support --all-targets -- -D warnings
+          cargo clippy --locked -p codex-router-debug-hosts --features signin-test-support --all-targets -- -D warnings
       - name: Challenge TUI terminal input ownership
         if: needs.plan.outputs.run_rust == 'true'
         run: node verification/tooling/check-tui-input-ownership.ts
       - name: Check the shared asynchronous core on native and wasm
         if: needs.plan.outputs.run_rust == 'true'
         run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo check --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine
           cargo check --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo check --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown
           cargo check --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo clippy --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown --lib -- -D warnings
           cargo clippy --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown --lib -- -D warnings
       - name: Check SQLx query metadata against native migrations
         id: sqlite_metadata
@@ -277,9 +284,16 @@ jobs:
           CODEX_ROUTER_E2E_PARENT: /tmp/router-board-e2e-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           mkdir -m 700 "$CODEX_ROUTER_E2E_PARENT"
-          cargo build --locked -p agent-collaboration --all-features --bins
-          cargo build --locked -p codex-router-debug-hosts --features runtime-test-support --bin board-debug-runtime
-          cargo build --locked -p codex-router-debug-hosts --features signin-test-support --bin central_sign_in_launcher
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p agent-collaboration --all-features --bins --message-format=json-render-diagnostics
+          cargo build --locked -p agent-collaboration --all-features --bins --message-format=json-render-diagnostics > "$CODEX_ROUTER_E2E_PARENT/agent-collaboration-build.jsonl"
+          node verification/tooling/assert-tls-provider-graph.ts artifacts "$CODEX_ROUTER_E2E_PARENT/agent-collaboration-build.jsonl" agent-collaboration
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p codex-router-debug-hosts --features runtime-test-support --bin board-debug-runtime --message-format=json-render-diagnostics
+          cargo build --locked -p codex-router-debug-hosts --features runtime-test-support --bin board-debug-runtime --message-format=json-render-diagnostics > "$CODEX_ROUTER_E2E_PARENT/runtime-host-build.jsonl"
+          node verification/tooling/assert-tls-provider-graph.ts artifacts "$CODEX_ROUTER_E2E_PARENT/runtime-host-build.jsonl" codex-router-debug-hosts
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p codex-router-debug-hosts --features signin-test-support --bin central_sign_in_launcher --message-format=json-render-diagnostics
+          cargo build --locked -p codex-router-debug-hosts --features signin-test-support --bin central_sign_in_launcher --message-format=json-render-diagnostics > "$CODEX_ROUTER_E2E_PARENT/signin-launcher-build.jsonl"
+          node verification/tooling/assert-tls-provider-graph.ts artifacts "$CODEX_ROUTER_E2E_PARENT/signin-launcher-build.jsonl" codex-router-debug-hosts
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --color never --status-level all --final-status-level all --no-run
           cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --color never --status-level all --final-status-level all --no-run
       - name: Run deterministic local process journeys
         if: needs.plan.outputs.run_e2e == 'true'
@@ -289,9 +303,11 @@ jobs:
           CODEX_ROUTER_E2E_PARENT: /tmp/router-board-e2e-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -o pipefail
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all
           cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all 2>&1 | tee -a "$CODEX_ROUTER_E2E_PARENT/nextest.log"
           # This integration target rebuilds sibling debug-host bins without runtime-test-support.
           # Run it after all journeys that consume the prebuilt board-debug-runtime.
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo nextest run --locked --profile ci -p codex-router-debug-hosts --features signin-test-support --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all
           cargo nextest run --locked --profile ci -p codex-router-debug-hosts --features signin-test-support --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all 2>&1 | tee "$CODEX_ROUTER_E2E_PARENT/signin-launcher.log"
           if grep -Eq '^[[:space:]]*LEAK[[:space:]]' "$CODEX_ROUTER_E2E_PARENT/nextest.log" "$CODEX_ROUTER_E2E_PARENT/signin-launcher.log"; then
             echo "End-to-end child lifecycle leak detected" >&2
@@ -395,23 +411,49 @@ jobs:
           check_graph -p collaboration-central-tokio --no-default-features
           check_graph --target wasm32-unknown-unknown -p collaboration-central-cloudflare --no-default-features
           check_graph --target wasm32-unknown-unknown -p collaboration-central-cloudflare --no-default-features --features link
+      - name: Gate post-quantum TLS provider ownership and standalone TLS roots
+        run: |
+          node verification/tooling/check-tls-provider-drift.ts
+          node verification/tooling/assert-tls-provider-graph.ts source-rule
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p codex-router-proxy
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p switchboard-central-link
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p central-person-link-client
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p central-person-link-client --features test-support
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p agent-session-inventory
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p collaboration-client
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p switchboard-machine-enrollment
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p agent-collaboration --bins
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p collaboration-central-tokio --no-default-features
       - name: Check central engine native property-test dependency offline
-        run: cargo check --locked --offline -p central-engine-model --tests
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo check --locked --offline -p central-engine-model --tests
+          cargo check --locked --offline -p central-engine-model --tests
       - name: Verify workspace crate layer boundaries
-        run: cargo nextest run --locked --offline -p workspace-architecture-check
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p workspace-architecture-check
+          cargo nextest run --locked --offline -p workspace-architecture-check
       - name: Ratchet full workspace module cycles
         if: needs.plan.outputs.mode == 'full'
-        run: cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
+          cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
       - name: Ratchet edited crate module cycles
         if: needs.plan.outputs.mode == 'scoped' && needs.plan.outputs.cycle_packages != ''
         env:
           ARCHITECTURE_PACKAGES: ${{ needs.plan.outputs.cycle_packages }}
-        run: cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
+          cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
       - name: Build codex-router variants and verify install shape
         run: |
-          cargo build -p codex-router-cli --bin codex-router
-          cargo build -p codex-router-cli --all-features --bin codex-router
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build -p codex-router-cli --bin codex-router --message-format=json-render-diagnostics
+          cargo build -p codex-router-cli --bin codex-router --message-format=json-render-diagnostics > "${RUNNER_TEMP}/codex-router-default-build.jsonl"
+          node verification/tooling/assert-tls-provider-graph.ts artifacts "${RUNNER_TEMP}/codex-router-default-build.jsonl" codex-router-cli
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build -p codex-router-cli --all-features --bin codex-router --message-format=json-render-diagnostics
+          cargo build -p codex-router-cli --all-features --bin codex-router --message-format=json-render-diagnostics > "${RUNNER_TEMP}/codex-router-all-features-build.jsonl"
+          node verification/tooling/assert-tls-provider-graph.ts artifacts "${RUNNER_TEMP}/codex-router-all-features-build.jsonl" codex-router-cli
           install_root="${RUNNER_TEMP}/codex-router-cli-all-features-install"
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo install --debug --target-dir target --path crates/codex-router-cli --all-features --root "${install_root}"
           cargo install --debug --target-dir target --path crates/codex-router-cli --all-features --root "${install_root}"
           test -x "${install_root}/bin/codex-router"
           test "$(find "${install_root}/bin" -maxdepth 1 -type f | wc -l | tr -d ' ')" = "1"
@@ -431,7 +473,9 @@ jobs:
       - name: Build and test quota-reset terminal integration
         if: needs.plan.outputs.run_quota == 'true'
         run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build -p codex-router-quota-reset-test-harness --bin codex-router-quota-reset-test-harness
           cargo build -p codex-router-quota-reset-test-harness --bin codex-router-quota-reset-test-harness
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo nextest run --profile ci --status-level all --final-status-level all -p codex-router-quota-reset-test-harness
           cargo nextest run --profile ci --status-level all --final-status-level all -p codex-router-quota-reset-test-harness
 
   test-builder:
@@ -514,10 +558,12 @@ jobs:
             [[ "$CI_MODE" == "full" ]] || [[ " $TEST_PACKAGES_ARGS " == *" -p $1 "* ]]
           }
           if has_package "fleet-contracts"; then
+            node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo check --locked --offline -p fleet-contracts --features wire-export
             cargo check --locked --offline -p fleet-contracts --features wire-export
           fi
           for wire_export_crate in workspace-model fleet-engine fleet-signin; do
             if has_package "$wire_export_crate"; then
+              node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo check --locked --offline -p "$wire_export_crate" --features wire-export
               cargo check --locked --offline -p "$wire_export_crate" --features wire-export
             fi
           done
@@ -529,33 +575,44 @@ jobs:
               signin_wire_export_test::signin_wire_numbers_accept_only_safe_integers \
               signin_wire_export_test::signin_schema_parity_test::provisioning_wire_contracts \
               person_request::signed_claims::tests::signed_claims_decode_only_exact_nonnegative_timestamps_and_positive_revisions; do
+              node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p collaboration-central-core --features wire-export --lib --no-tests fail -E "test(=$wire_test)"
               cargo nextest run --locked --offline -p collaboration-central-core --features wire-export \
                 --lib --no-tests fail -E "test(=$wire_test)"
             done
           fi
           if has_package "approval-request-protocol"; then
+            node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p approval-request-protocol --features wire-export --test integration --no-tests fail -E "test(=typescript_export::approval_typescript_contains_expected_roots_and_matches_generation)"
             cargo nextest run --locked --offline -p approval-request-protocol --features wire-export --test integration --no-tests fail -E "test(=typescript_export::approval_typescript_contains_expected_roots_and_matches_generation)"
           fi
           if has_package "central-link-protocol"; then
+            node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=mac_call_capabilities::typescript_tests::mac_capabilities_typescript_matches_the_serde_wire)"
             cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=mac_call_capabilities::typescript_tests::mac_capabilities_typescript_matches_the_serde_wire)"
+            node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=link_delivery::message_settlement_typescript_test::message_settlement_typescript_matches_the_serde_wire)"
             cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=link_delivery::message_settlement_typescript_test::message_settlement_typescript_matches_the_serde_wire)"
+            node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::workspace_governance_typescript_tests::workspace_governance_typescript_matches_the_serde_wire)"
             cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::workspace_governance_typescript_tests::workspace_governance_typescript_matches_the_serde_wire)"
+            node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=request_status::typescript_tests::unavailable_status_typescript_matches_the_serde_wire)"
             cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=request_status::typescript_tests::unavailable_status_typescript_matches_the_serde_wire)"
           fi
           if has_package "fleet-identity-protocol"; then
+            node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p fleet-identity-protocol --features wire-export --test integration --no-tests fail -E "test(=session_typescript::session_lifecycle_types_match_generated_typescript)"
             cargo nextest run --locked --offline -p fleet-identity-protocol --features wire-export --test integration --no-tests fail -E "test(=session_typescript::session_lifecycle_types_match_generated_typescript)"
           fi
           if has_package "fleet-actor-identity"; then
+            node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo test --locked -p fleet-actor-identity --doc
             cargo test --locked -p fleet-actor-identity --doc
           fi
           if has_package "fleet-mail"; then
+            node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo test --locked -p fleet-mail --doc AdmittedReceipt
             cargo test --locked -p fleet-mail --doc AdmittedReceipt
           fi
           if has_package "fleet-signin"; then
+            node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo test --locked -p fleet-signin --doc
             cargo test --locked -p fleet-signin --doc
           fi
           if has_package "fleet-runtime-ports"; then
             # The deterministic-nonce seal must not compile without test-support.
+            node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo test --locked -p fleet-runtime-ports --doc
             cargo test --locked -p fleet-runtime-ports --doc
           fi
       - name: Build and archive workspace test binaries
@@ -571,6 +628,7 @@ jobs:
           if [[ "$NEEDS_KEYCHAIN_FEATURE" == "true" ]]; then
             extra_features=(--features codex-router-cli/keychain-test-support)
           fi
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring --per-package -- cargo nextest archive --locked "${package_args[@]}" "${extra_features[@]}" --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst"
           cargo nextest archive --locked "${package_args[@]}" "${extra_features[@]}" --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst"
           ls -lh "$RUNNER_TEMP/workspace-tests.tar.zst"
           archive_sha256="$(sha256sum "$RUNNER_TEMP/workspace-tests.tar.zst" | awk '{print $1}')"
@@ -784,15 +842,19 @@ jobs:
       - name: Check workspace wasm shell, portable conformance, and workerd bridge
         run: |
           cargo fmt --manifest-path crates/collaboration-central-cloudflare/Cargo.toml -- --check
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --all-features -- -D warnings
           cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --all-features -- -D warnings
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown
           cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown
           pnpm --dir verification exec oxlint --deny-warnings "$GITHUB_WORKSPACE/crates/collaboration-central-cloudflare/tests/support/workerd-bridge.mts"
           pnpm --dir verification exec oxfmt --check "$GITHUB_WORKSPACE/crates/collaboration-central-cloudflare/tests/support/workerd-bridge.mts"
           pnpm --dir verification exec tsc --ignoreConfig --noEmit --strict --target esnext --module nodenext --allowImportingTsExtensions --skipLibCheck --typeRoots node_modules/@types "$GITHUB_WORKSPACE/crates/collaboration-central-cloudflare/tests/support/workerd-bridge.mts"
       - name: Build deployment WASM bundles once without test features
         run: |
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
           worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
           node verification/tooling/check-central-worker-bundle.ts production
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt --out-dir build-link -- --locked --no-default-features --features link
           worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt --out-dir build-link -- --locked --no-default-features --features link
           node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link
       - name: Restore pinned Rust tools
@@ -811,7 +873,9 @@ jobs:
       - name: Build the storage boundary test bundles once
         shell: bash
         run: |
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- worker-build crates/collaboration-central-cloudflare --dev --no-opt --out-dir build-test-support -- --locked --features test-support
           CARGO_PROFILE_DEV_OPT_LEVEL=1 worker-build crates/collaboration-central-cloudflare --dev --no-opt --out-dir build-test-support -- --locked --features test-support
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- worker-build crates/collaboration-central-cloudflare --dev --no-opt --out-dir build-link-test-support -- --locked --no-default-features --features link,test-support
           CARGO_PROFILE_DEV_OPT_LEVEL=1 worker-build crates/collaboration-central-cloudflare --dev --no-opt --out-dir build-link-test-support -- --locked --no-default-features --features link,test-support
       - name: Run TypeScript workerd targets
         run: pnpm --dir verification run test:workerd
@@ -821,6 +885,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/worker-artifacts"
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest archive --locked -p collaboration-central-cloudflare --features test-support --test integration --archive-file "$RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst"
           cargo nextest archive --locked -p collaboration-central-cloudflare --features test-support --test integration --archive-file "$RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst"
           tar --zstd -cf "$RUNNER_TEMP/worker-artifacts/worker-bundles.tar.zst" -C "$GITHUB_WORKSPACE" \
             crates/collaboration-central-cloudflare/build \

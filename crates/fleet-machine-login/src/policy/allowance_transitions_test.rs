@@ -82,9 +82,13 @@ fn person_grants_and_withdrawals_insert_once_then_toggle_one_pair_over_traces(
 ) {
     let new_pair = allowance(52, StoredAllowanceState::Active);
     let mut observed: Option<StoredAllowance> = None;
+    // Independent model: a pair exists once any grant has been seen, and it is
+    // active exactly when the latest operation was a grant.
+    let mut seen_allow = false;
     let operations = case.draw(gs::integers::<u8>().min_value(1).max_value(40));
     for _ in 0..operations {
         let allow = case.draw(gs::booleans());
+        seen_allow |= allow;
         let event = if allow {
             AllowanceEvent::PersonAllowedWorkspace
         } else {
@@ -116,8 +120,14 @@ fn person_grants_and_withdrawals_insert_once_then_toggle_one_pair_over_traces(
         }
         // A withdrawal never creates a pair; once created, one pair is toggled.
         assert_eq!(
-            observed.as_ref().map(|pair| pair.id).is_some(),
-            observed.is_some()
+            observed.as_ref().map(|pair| pair.id),
+            seen_allow.then_some(new_pair.id)
+        );
+        assert_eq!(
+            observed
+                .as_ref()
+                .map(|pair| pair.state == StoredAllowanceState::Active),
+            seen_allow.then_some(allow)
         );
     }
 }

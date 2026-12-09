@@ -246,6 +246,7 @@ mod transport_error_tests {
     use super::*;
     #[tokio::test]
     async fn connection_failure_preserves_the_safe_root_cause_in_the_visible_error() {
+        switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(1))

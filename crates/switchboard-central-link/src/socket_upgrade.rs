@@ -106,6 +106,43 @@ impl DialAddress {
         clock: Arc<dyn RuntimeClock>,
         make_connector: &impl Fn() -> Connector,
     ) -> Result<(Socket, Arc<WireWriteFence>), DialFailure> {
+        self.dial_trusting(
+            token,
+            clock,
+            make_connector,
+            HttpsConnectorBuilder::new().with_webpki_roots(),
+        )
+        .await
+    }
+
+    /// [`Self::dial`] trusting only `roots` instead of Mozilla's.
+    #[cfg(test)]
+    pub(super) async fn dial_trusting_only<Connector: LinkConnector>(
+        &self,
+        token: &MachineTokenText,
+        clock: Arc<dyn RuntimeClock>,
+        make_connector: &impl Fn() -> Connector,
+        roots: rustls::RootCertStore,
+    ) -> Result<(Socket, Arc<WireWriteFence>), DialFailure> {
+        let tls = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        self.dial_trusting(
+            token,
+            clock,
+            make_connector,
+            HttpsConnectorBuilder::new().with_tls_config(tls),
+        )
+        .await
+    }
+
+    async fn dial_trusting<Connector: LinkConnector>(
+        &self,
+        token: &MachineTokenText,
+        clock: Arc<dyn RuntimeClock>,
+        make_connector: &impl Fn() -> Connector,
+        trust: HttpsConnectorBuilder<hyper_rustls::builderstates::WantsSchemes>,
+    ) -> Result<(Socket, Arc<WireWriteFence>), DialFailure> {
         if token.expose().len() > MAX_CREDENTIAL_BYTES {
             return Err(DialFailure::Unauthorized);
         }
@@ -134,7 +171,7 @@ impl DialAddress {
             .header(SEC_WEBSOCKET_VERSION, "13")
             .body(Empty::<Bytes>::new())
             .map_err(|_| DialFailure::InvalidAddress)?;
-        let connector = HttpsConnectorBuilder::new().with_webpki_roots();
+        let connector = trust;
         #[cfg(feature = "test-support")]
         let connector = connector.https_or_http();
         #[cfg(not(feature = "test-support"))]

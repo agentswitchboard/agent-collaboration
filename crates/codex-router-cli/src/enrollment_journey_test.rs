@@ -198,6 +198,7 @@ async fn run_approved_enrollment(
     save: ScriptedSave,
     closing: Result<(), EnrollmentStoreCloseError>,
 ) -> (String, Result<(), EnrollCommandError>) {
+    crate::install_tls_provider_for_test();
     let clock = fixture_clock();
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -274,6 +275,7 @@ async fn run_approved_enrollment(
 
 #[tokio::test]
 async fn existing_scope_refusal_reports_remove_first_without_contacting_sign_in() {
+    crate::install_tls_provider_for_test();
     let client = SignInClient::new_loopback_for_test(
         "http://127.0.0.1:1/".parse().expect("loopback origin"),
         fixture_clock(),

@@ -23,6 +23,7 @@ pub struct RecordedApiListener {
 
 impl RecordedApiListener {
     pub async fn start(api_url: String, shutdown: CancellationToken) -> std::io::Result<Self> {
+        super::install_tls_provider().map_err(std::io::Error::other)?;
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let address = listener.local_addr()?;
         let state = Arc::new(RecorderState {
@@ -59,6 +60,7 @@ impl RecordedApiListener {
         path: &std::path::Path,
         shutdown: CancellationToken,
     ) -> std::io::Result<Self> {
+        super::install_tls_provider().map_err(std::io::Error::other)?;
         let listener = tokio::net::UnixListener::bind(path)?;
         let routes: Vec<(String, String)> = collaboration_client::protocol::McpEndpoint::ALL
             .into_iter()

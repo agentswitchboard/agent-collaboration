@@ -27,7 +27,10 @@ pub(super) use collaboration_central_conformance::signin_fixtures as signed;
 pub(super) fn organization() -> fleet_identity_protocol::OrganizationId {
     id::<m::WorkspaceId>(1).to_string().try_into().unwrap()
 }
+/// Sign-in trust for a host this test opens. The host's key client needs the
+/// process TLS provider every entry installs first, so it is installed here.
 pub(super) fn settings(url: &str) -> collaboration_central_core::SignInTrustSettings {
+    collaboration_central_tokio::test_support::install_tls_provider().unwrap();
     collaboration_central_core::SignInTrustSettings {
         issuer: signed::ISSUER.into(),
         audience: signed::AUDIENCE.into(),

@@ -326,7 +326,10 @@ pub(super) async fn post(
         body: response.bytes().await?.to_vec(),
     })
 }
+/// Sign-in trust for a host this test opens. The host's key client needs the
+/// process TLS provider every entry installs first, so it is installed here.
 pub(super) fn settings(url: &str) -> Result<SignInTrustSettings> {
+    collaboration_central_tokio::test_support::install_tls_provider()?;
     Ok(SignInTrustSettings {
         issuer: signed::ISSUER.into(),
         audience: signed::AUDIENCE.into(),

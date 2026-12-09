@@ -10,7 +10,8 @@ use switchboard_workspace_ports::workspace_list_tools::{
 use switchboard_workspace_ports::workspace_tools::WorkspaceId;
 
 use super::test_fixture::{
-    CALLER, admitted_caller, draw_answer, draw_id, expected_result, link_tools, read_answers, run,
+    CALLER, admitted_caller, draw_answer, draw_domain_text, draw_id, expected_result, link_tools,
+    non_success_text, read_answers, run,
 };
 
 const AREA: &str = "019a0000-0000-7000-8000-000000000073";
@@ -137,7 +138,7 @@ fn thread_list_submits_one_list_of_threads_with_the_generated_scope_cursor_and_l
         )],
         "exactly one List of threads, with no write ID"
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(
@@ -147,7 +148,7 @@ fn thread_list_submits_one_list_of_threads_with_the_generated_scope_cursor_and_l
             ))
         );
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 
@@ -184,12 +185,12 @@ fn post_list_submits_one_list_of_posts_in_the_generated_scope(case: hegel::TestC
         )],
         "exactly one List of posts, with no write ID"
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(output.text, paged(POST_TEXT));
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 
@@ -200,12 +201,7 @@ fn post_search_submits_one_search_of_the_generated_text_in_the_generated_scope(
     // Arrange
     let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
     let scope = draw_scope(&case);
-    let text = case.draw(
-        gs::text()
-            .alphabet("abcdefghijklmnopqrstuvwxyz0123456789")
-            .min_size(1)
-            .max_size(64),
-    );
+    let text: SearchQuery = draw_domain_text(&case, 64);
     let cursor = draw_cursor(&case);
     let limit = draw_limit(&case);
     let answers = read_answers(
@@ -218,7 +214,7 @@ fn post_search_submits_one_search_of_the_generated_text_in_the_generated_scope(
         caller_session_id: CALLER.parse().unwrap(),
         workspace_id: workspace.clone(),
         scope: scope.clone(),
-        text: SearchQuery::try_from(text.clone()).unwrap(),
+        text: text.clone(),
         cursor,
         limit,
     };
@@ -233,22 +229,19 @@ fn post_search_submits_one_search_of_the_generated_text_in_the_generated_scope(
             admitted_caller(),
             list_request(
                 workspace,
-                ListQuery::SearchPosts {
-                    scope,
-                    text: SearchQuery::try_from(text).unwrap()
-                },
+                ListQuery::SearchPosts { scope, text },
                 cursor,
                 limit
             )
         )],
         "exactly one search of posts, with no write ID"
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(output.text, paged(POST_TEXT));
     } else {
-        assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }
 
@@ -292,7 +285,7 @@ fn area_list_submits_one_list_of_the_workspace_s_areas_and_words_each_area(case:
         )],
         "exactly one List of areas, with no write ID"
     );
-    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result, expected_result(answer.clone()));
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         assert_eq!(
@@ -301,5 +294,7 @@ fn area_list_submits_one_list_of_the_workspace_s_areas_and_words_each_area(case:
                 "Area: Releases\nState: open\nArea ID: {AREA}\nDescription: Release coordination"
             ))
         );
+    } else {
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
     }
 }

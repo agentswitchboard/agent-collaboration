@@ -269,10 +269,8 @@ struct GeneratedReach {
     retry_absent: usize,
 }
 
-/// Hegel draws adaptively rather than uniformly, so an unseeded campaign can
-/// miss one status. A pinned seed makes the reach asserted below the same on
-/// every run and machine.
-const CAMPAIGN_SEED: u64 = 0xde14;
+/// Unseeded: every run explores new inputs, and the reach asserted below must
+/// hold for any of them.
 const CAMPAIGN_CASES: u64 = 300;
 
 #[test]
@@ -280,11 +278,7 @@ fn generated_statuses_are_unavailable_exactly_for_the_transient_set() {
     // Act
     let mut reach = GeneratedReach::default();
     hegel::Hegel::new(|case: hegel::TestCase| check_generated_status(&case, &mut reach))
-        .settings(
-            hegel::Settings::new()
-                .test_cases(CAMPAIGN_CASES)
-                .seed(Some(CAMPAIGN_SEED)),
-        )
+        .settings(hegel::Settings::new().test_cases(CAMPAIGN_CASES))
         .run();
 
     // Assert: the campaign reached every transient status, a non-transient

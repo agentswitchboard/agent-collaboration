@@ -106,10 +106,12 @@ futures-util.workspace = true
 message-board = { path = "../message-board", version = "0.1.20" }
 node-test-fixture = { path = "../node-test-fixture", version = "0.1.105" }
 rustix = { workspace = true, features = ["event", "pipe"] }
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 switchboard-session-events.workspace = true
 switchboard-session-payloads.workspace = true
+switchboard-outbound-tls.workspace = true
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["io-std"] }
 tokio-tungstenite.workspace = true

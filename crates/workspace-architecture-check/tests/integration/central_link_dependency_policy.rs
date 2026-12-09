@@ -80,7 +80,13 @@ const DRIVER_NORMAL: &[Edge] = &[
     registry(
         "hyper-rustls",
         false,
-        &["http1", "http2", "tls12", "webpki-roots", "ring"],
+        &["aws-lc-rs", "http1", "http2", "tls12", "webpki-roots"],
+    ),
+    // The process provider is aws-lc-rs preferring X25519MLKEM768 (pq-cryptography/DEL-03).
+    registry(
+        "rustls",
+        false,
+        &["aws_lc_rs", "prefer-post-quantum", "std", "tls12"],
     ),
     registry(
         "hyper-util",
@@ -118,6 +124,9 @@ const DRIVER_NORMAL: &[Edge] = &[
 ];
 const DRIVER_DEV: &[Edge] = &[
     workspace("router-clock", &["test-support"]),
+    // Local TLS peers and the provider owner, for the dialer's post-quantum proof.
+    workspace("outbound-tls-peer-test-support", &[]),
+    workspace("switchboard-outbound-tls", &[]),
     registry("hegeltest", true, &["static-engine"]),
     registry("tracing", true, &[]),
     registry("tracing-subscriber", true, &["env-filter", "fmt", "json"]),
@@ -195,7 +204,18 @@ const REAL_TEST_DEV: &[Edge] = &[
             "io-util",
         ],
     ),
-    registry("reqwest", false, &["blocking", "rustls-tls"]),
+    registry(
+        "reqwest",
+        false,
+        &["blocking", "rustls-tls-webpki-roots-no-provider"],
+    ),
+    registry(
+        "rustls",
+        false,
+        &["aws_lc_rs", "prefer-post-quantum", "std", "tls12"],
+    ),
+    // Its tests install the process TLS provider before any client, as each entry does.
+    workspace("switchboard-outbound-tls", &[]),
     registry("serde_json", true, &[]),
     registry("tempfile", true, &[]),
     registry("turmoil", true, &[]),
@@ -303,7 +323,14 @@ fn test_constructor_scope(
             MESSAGE_SYSTEM => "the enrolled message system fixture",
             _ => continue,
         };
+        // Central's native host tests run the Router's real link client against their own
+        // sign-in harness (sessions/DEL-23), so they may enable the link's loopback
+        // constructor as a dev edge; nothing else of the real-Central test crate's is open.
+        let journey_dev = package.name == TOKIO_CENTRAL
+            && dependency.name == DRIVER
+            && dependency.kind == Some(DependencyKind::Dev);
         if feature_enabled
+            && !journey_dev
             && (package.name != REAL_TEST || dependency.kind != Some(DependencyKind::Dev))
         {
             return Err(format!("BD1: {} enables {test_api}", package.name,).into());

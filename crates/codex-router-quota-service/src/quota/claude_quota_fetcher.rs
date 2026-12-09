@@ -35,7 +35,7 @@ impl ClaudeQuotaFetcher {
         timeout: Duration,
         usage_endpoint: impl Into<String>,
     ) -> Self {
-        let client = reqwest::Client::builder()
+        let client = crate::outbound_http::client_builder()
             .user_agent("codex-router-claude-quota-refresh")
             .timeout(timeout)
             .build()

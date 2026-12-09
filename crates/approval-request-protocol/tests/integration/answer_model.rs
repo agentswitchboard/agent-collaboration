@@ -151,20 +151,45 @@ fn filled_question_matches_the_independent_choice_set_and_presence_oracle(case: 
     );
 }
 
+/// Option ordinals run 1 through 16, and an offer holds one to sixteen distinct options.
+const MAX_OPTION_ORDINAL: u8 = 16;
+
 #[hegel::test]
 fn request_kind_and_option_membership_are_both_required(case: TestCase) {
-    let chooses_approval = case.draw(gs::booleans());
-    let selected = case.draw(gs::integers::<usize>().min_value(0).max_value(3));
-    let offered = [1, 2];
-    let options = json!([
-        {"id":offered[0],"label":"Allow","effect":"allow","lasts":{"kind":"thisRequest"}},
-        {"id":offered[1],"label":"Decline","effect":"decline","lasts":{"kind":"thisRequest"}}
-    ]);
+    // Arrange: any non-empty set of distinct offered IDs, in either order, with any effect.
+    let first = case.draw(
+        gs::integers::<u8>()
+            .min_value(1)
+            .max_value(MAX_OPTION_ORDINAL),
+    );
+    let mut offered: Vec<u8> = (1..=MAX_OPTION_ORDINAL)
+        .filter(|id| *id == first || case.draw(gs::booleans()))
+        .collect();
+    if case.draw(gs::booleans()) {
+        offered.reverse();
+    }
+    let options: Vec<Value> = offered
+        .iter()
+        .map(|id| {
+            let effect = if case.draw(gs::booleans()) {
+                "allow"
+            } else {
+                "decline"
+            };
+            json!({"id":id,"label":format!("Option {id}"),"effect":effect,
+                "lasts":{"kind":"thisRequest"}})
+        })
+        .collect();
     let offer = decoded_offer(
         json!({"kind":"providerApproval","offer":{"title":"Allow a tool","options":options}}),
     )
     .unwrap();
-    let selected_id = [1, 2, 3, 4][selected];
+    let chooses_approval = case.draw(gs::booleans());
+    let selected_id = case.draw(
+        gs::integers::<u8>()
+            .min_value(1)
+            .max_value(MAX_OPTION_ORDINAL),
+    );
     let answer = if chooses_approval {
         decoded_answer(json!({"kind":"approval","optionId":selected_id}))
     } else {
@@ -172,14 +197,18 @@ fn request_kind_and_option_membership_are_both_required(case: TestCase) {
     }
     .unwrap();
 
-    let expected = match (chooses_approval, selected) {
-        (true, 0 | 1) => Ok(()),
-        (true, _) => Err(InvalidAnswer::UnofferedOption {
+    // Act
+    let checked = check_answer(&offer, &answer);
+
+    // Assert: an approval answer must name an offered ID; any other kind is the wrong kind.
+    let expected = match (chooses_approval, offered.contains(&selected_id)) {
+        (true, true) => Ok(()),
+        (true, false) => Err(InvalidAnswer::UnofferedOption {
             option_id: serde_json::from_value(json!(selected_id)).unwrap(),
         }),
         (false, _) => Err(InvalidAnswer::WrongKind {}),
     };
-    assert_eq!(check_answer(&offer, &answer), expected);
+    assert_eq!(checked, expected, "offered {offered:?}");
 }
 
 #[test]

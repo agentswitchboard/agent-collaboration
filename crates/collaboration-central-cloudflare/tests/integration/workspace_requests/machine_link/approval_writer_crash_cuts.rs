@@ -266,7 +266,9 @@ async fn crash_cut_once(family: WriterFamily, cut: CrashCut) -> Result<()> {
     let arranged = family.arrange(&fixture).await?;
     fixture.host.close().await;
     let store = fixture.persistence().ok_or("persistent store")?.to_owned();
-    let client = reqwest::Client::builder().no_proxy().build()?;
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()?;
     let pre = owner_images(&store)?;
     let known = known_ids(&pre);
     let cut_owner = family.cut_owner(&pre)?;

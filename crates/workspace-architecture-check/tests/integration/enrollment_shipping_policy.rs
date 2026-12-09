@@ -66,12 +66,17 @@ fn resolved_feature_set(name: &str) -> Option<&'static [&'static str]> {
         ],
         "reqwest" => &[
             "__rustls",
-            "__rustls-ring",
             "__tls",
             "blocking",
-            "rustls-tls",
-            "rustls-tls-webpki-roots",
             "rustls-tls-webpki-roots-no-provider",
+        ],
+        // aws-lc-rs preferring X25519MLKEM768; never ring or FIPS (pq-cryptography/DEL-03).
+        "rustls" => &[
+            "aws-lc-rs",
+            "aws_lc_rs",
+            "prefer-post-quantum",
+            "std",
+            "tls12",
         ],
         "serde" => &["alloc", "default", "derive", "serde_derive", "std"],
         "serde_json" => &["alloc", "default", "std"],

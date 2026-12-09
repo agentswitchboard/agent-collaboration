@@ -163,7 +163,7 @@ fn poll_waits_follow_the_server_and_stop_at_the_local_deadline() {
     );
 }
 
-#[hegel::test(seed = Some(1350), test_cases = 100)]
+#[hegel::test(test_cases = 100)]
 fn generated_poll_and_clock_orders_match_the_device_attempt_model(case: hegel::TestCase) {
     let lifetime = case.draw(gs::integers::<u64>().min_value(6).max_value(220));
     let steps = case.draw(gs::integers::<u8>().min_value(1).max_value(40));

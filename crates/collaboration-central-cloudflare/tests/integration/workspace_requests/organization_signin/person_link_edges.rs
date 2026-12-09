@@ -173,7 +173,9 @@ fn person_url(fixture: &Fixture, organization: &str) -> String {
 async fn with_host(check: impl AsyncFnOnce(&WorkerdEdgeHost) -> Result<()>) -> Result<()> {
     let host = WorkerdEdgeHost {
         inner: Fixture::new().await,
-        public_client: reqwest::Client::builder().no_proxy().build()?,
+        public_client: crate::workspace_requests::support::http_client_builder()
+            .no_proxy()
+            .build()?,
     };
     let result = check(&host).await;
     host.inner.close().await;

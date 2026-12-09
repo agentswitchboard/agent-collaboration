@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { z } from "zod";
+import { runGatedBuild } from "./assert-tls-provider-graph.ts";
 
 /**
  * Chooses the Rust test shards from what the built test binaries actually
@@ -133,24 +134,37 @@ function runNextestList(
   packageArguments: readonly string[],
   extra: readonly string[],
 ): NextestList {
-  const result = spawnSync(
-    "cargo",
-    [
-      "nextest",
-      "list",
-      "--locked",
-      "--profile",
-      "ci",
-      "--message-format",
-      "json",
-      ...packageArguments,
-      ...extra,
-    ],
-    { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"] },
+  // `nextest list` compiles the selection, so the TLS provider graph gate approves it first.
+  const stdout = runGatedBuild(
+    {
+      command: [
+        "cargo",
+        "nextest",
+        "list",
+        "--locked",
+        "--profile",
+        "ci",
+        "--message-format",
+        "json",
+        ...packageArguments,
+        ...extra,
+      ],
+    },
+    "native-no-ring",
+    ({ command }) => {
+      const [executable, ...arguments_] = command;
+      if (executable === undefined) throw new Error("the nextest listing names no program");
+      const result = spawnSync(executable, arguments_, {
+        encoding: "utf8",
+        maxBuffer: 256 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      if (result.error !== undefined) throw result.error;
+      if (result.status !== 0) throw new Error(`cargo nextest list exited ${result.status}`);
+      return result.stdout;
+    },
   );
-  if (result.error !== undefined) throw result.error;
-  if (result.status !== 0) throw new Error(`cargo nextest list exited ${result.status}`);
-  return nextestListSchema.parse(JSON.parse(result.stdout));
+  return nextestListSchema.parse(JSON.parse(stdout));
 }
 
 function totalMatching(list: NextestList): number {

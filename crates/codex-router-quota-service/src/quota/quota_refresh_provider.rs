@@ -196,7 +196,7 @@ impl HttpQuotaRefreshProvider {
 
     /// Creates an HTTP quota refresh provider with a bounded request timeout.
     pub fn new_with_timeout(timeout: Duration) -> Result<Self, QuotaServiceError> {
-        let client = reqwest::Client::builder()
+        let client = crate::outbound_http::client_builder()
             .user_agent("codex-router-quota-refresh")
             .timeout(timeout)
             .build()
@@ -214,7 +214,7 @@ impl HttpQuotaRefreshProvider {
         timeout: Duration,
         usage_endpoint: impl Into<String>,
     ) -> Result<Self, QuotaServiceError> {
-        let client = reqwest::Client::builder()
+        let client = crate::outbound_http::client_builder()
             .user_agent("codex-router-quota-refresh")
             .timeout(timeout)
             .build()
@@ -480,3 +480,7 @@ fn quota_provider_window_from_usage_window(
         effective,
     })
 }
+
+#[cfg(test)]
+#[path = "quota_refresh_provider_tls_matrix_test.rs"]
+mod tls_matrix_tests;

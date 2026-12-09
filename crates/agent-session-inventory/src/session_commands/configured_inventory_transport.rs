@@ -330,3 +330,7 @@ fn source_read_client_error(error: super::source_ssh_protocol::SourceReadError) 
 #[cfg(test)]
 #[path = "configured_inventory_transport_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "configured_inventory_tls_matrix_tests.rs"]
+mod tls_matrix_tests;

@@ -36,8 +36,10 @@ agent-collaboration = { version = "0.1.105", path = "../agent-collaboration", op
 codex-router-cli = { path = "../codex-router-cli", version = "0.1.4", optional = true, default-features = false, features = ["quota-reset-test-harness", "keychain-test-support"] }
 tokio.workspace = true
 nix = { workspace = true, optional = true, features = ["term", "process"] }
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+switchboard-outbound-tls.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
