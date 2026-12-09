@@ -71,7 +71,7 @@ This skill supplies the repository-specific criteria for reviewing a `codex-rout
 | --- | --- |
 | `review/sunstack.lint.json`, `review/rules/review.rules.json`, or `R001`–`R004` in `REVIEW.md` | Automated rulebook pointers and `review/` test contracts |
 | `.github/workflows/ci.yml` jobs or guard steps | CI job list in `REVIEW.md` and gate steps in all three references |
-| `Cargo.toml` workspace members, lints, `worker-release`, or `jiff`/`jiff-croner`/`jiff-tzdb` | Routing tables covering the 108 crates under `crates/` plus `prototypes/ux_prototype` (109 workspace members) in `REVIEW.md` and `SKILL.md`, plus `architecture-and-runtime.md` & `storage-and-central-parity.md` |
+| `Cargo.toml` workspace members, lints, `worker-release`, or `jiff`/`jiff-croner`/`jiff-tzdb` | Routing tables covering the 113 crates under `crates/` plus `prototypes/ux_prototype` (114 workspace members) in `REVIEW.md` and `SKILL.md`, plus `architecture-and-runtime.md` & `storage-and-central-parity.md` |
 | `docs/upstream-workarounds/uw-21-croner-jiff-0-2-seam.md` or `croner_seam.rs` | Timezone seam rules and intentional non-findings |
 | `crates/codex-router-cli/Cargo.toml` or `crates/codex-router-secret-store/src/data_key_custody.rs` | `keychain-test-guard` feature-unification rules |
 | `scripts/cargo_debug_signing_runner.sh` | Debug signing team/identifier rules |
