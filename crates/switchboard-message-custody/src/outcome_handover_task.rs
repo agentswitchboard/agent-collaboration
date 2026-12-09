@@ -13,7 +13,7 @@ use workspace_ids::SessionRef;
 use super::{HandoverRunner, RecipientTurn, in_pass_order};
 use crate::{
     custody_run_group::wait_for_stop, handover::NoticeWriteOutcome, handover_notice::ClaimedNotice,
-    outcome_digest::WriteOutcomeSummary,
+    outcome_summary::WriteOutcomeSummary,
 };
 
 /// One mark's sender sessions with their outcomes, in this pass's order.

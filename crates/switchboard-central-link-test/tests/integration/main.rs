@@ -57,6 +57,7 @@ mod outbox_v3_central_down;
 mod outbox_v3_minute_marks;
 #[cfg(debug_assertions)]
 mod outbox_v3_outcomes;
+mod quiet_link_clock;
 mod registered_session_fixture;
 mod simulated_link;
 

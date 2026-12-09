@@ -49,7 +49,10 @@ use workspace_model::{
     central_mail::{CentralMailResult, MessageDelivery, SendMessageRequest},
 };
 
-use super::custody_journey::{CustodyJourney, KnownDeliverySession};
+use super::{
+    custody_journey::{CustodyJourney, KnownDeliverySession},
+    quiet_link_clock::advance_quietly,
+};
 
 const MARKS: u16 = 60;
 const DRAIN_MARKS: u16 = 3;
@@ -158,21 +161,6 @@ fn request(minute: u16, index: usize) -> RequestId {
         .unwrap()
 }
 
-fn move_clock(clock: &ManualClock, to: SyncTime) {
-    let deadline = clock.wall_deadline(to);
-    clock
-        .advance(deadline.saturating_duration_since(clock.monotonic_now()))
-        .unwrap();
-}
-
-/// Lets every task run, then moves the clock a quarter second.
-async fn step(clock: &ManualClock) {
-    for _ in 0..256 {
-        tokio::task::yield_now().await;
-    }
-    clock.advance(STEP).unwrap();
-}
-
 async fn next_flush(events: &mut mpsc::UnboundedReceiver<CustodyTaskEvent>) -> FlushReport {
     loop {
         match events.recv().await {
@@ -229,6 +217,7 @@ async fn v3_r6_an_hour_of_sends_leaves_the_mac_only_on_minute_marks() {
     let (calls, group) = custody_task(custody, Arc::new(RecordCustody(sink)));
     let first_mark = next_mark_after(next_mark_after(clock.now()));
     let admitted = journey.lane.watch_admitted();
+    let mut waits = journey.driver_waits.clone();
     let mut anchor = admitted.borrow().clone().unwrap().clock_anchor;
     let mut named_marks: BTreeMap<RequestId, SyncTime> = BTreeMap::new();
     let mut answered: BTreeSet<RequestId> = BTreeSet::new();
@@ -244,12 +233,10 @@ async fn v3_r6_an_hour_of_sends_leaves_the_mac_only_on_minute_marks() {
             Vec::new()
         };
         for (index, offset) in offsets.iter().enumerate() {
-            move_clock(
-                &clock,
-                SyncTime::from_unix_millis(
-                    mark.unix_millis() - MINUTE_MS + i64::from(*offset) * 1_000,
-                ),
-            );
+            let send_at = clock.wall_deadline(SyncTime::from_unix_millis(
+                mark.unix_millis() - MINUTE_MS + i64::from(*offset) * 1_000,
+            ));
+            advance_quietly(&clock, &mut [&mut waits], send_at).await;
             let id = request(minute, index);
             let sent = calls
                 .submit(
@@ -274,11 +261,11 @@ async fn v3_r6_an_hour_of_sends_leaves_the_mac_only_on_minute_marks() {
             anchor = current.clock_anchor;
         }
         let wake = wake_for_mark(anchor, mark, jitter.jitter_millis(mark));
-        clock
-            .advance(wake.saturating_duration_since(clock.monotonic_now()))
-            .unwrap();
+        advance_quietly(&clock, &mut [&mut waits], wake).await;
         let window_end = SyncTime::from_unix_millis(mark.unix_millis() + WINDOW_MS + 500);
         while answered.len() < named_marks.len() && clock.now() < window_end {
+            let step_to = clock.monotonic_now().after(STEP);
+            let mut drivers = [&mut waits];
             tokio::select! {
                 biased;
                 flush = next_flush(&mut events) => {
@@ -290,7 +277,7 @@ async fn v3_r6_an_hour_of_sends_leaves_the_mac_only_on_minute_marks() {
                         answered.insert(answer.request.clone());
                     }
                 }
-                () = step(&clock) => {}
+                () = advance_quietly(&clock, &mut drivers, step_to) => {}
             }
         }
     }
@@ -303,8 +290,11 @@ async fn v3_r6_an_hour_of_sends_leaves_the_mac_only_on_minute_marks() {
         .clone();
     let sent: BTreeSet<RequestId> = named_marks.keys().cloned().collect();
     assert_eq!(answered, sent, "every write was answered");
+    // A frame custody handed over after its window is refused by the driver's send fence before
+    // any byte leaves (`left: false`); its writes go at a later mark. Only frames that reached
+    // the socket started on the wire, so the window is checked on those.
     let mut left_marks = BTreeSet::new();
-    for frame in &frames {
+    for frame in frames.iter().filter(|frame| frame.left) {
         let from_mark = (frame.started.unix_millis() - frame.mark()).abs();
         assert!(
             from_mark <= WINDOW_MS,
@@ -316,12 +306,10 @@ async fn v3_r6_an_hour_of_sends_leaves_the_mac_only_on_minute_marks() {
                 "{write} left before the mark its receipt named: {frame:?}"
             );
         }
-        if frame.left {
-            assert!(
-                left_marks.insert(frame.mark()),
-                "a second frame left at one mark; pending writes leave together: {frame:?}"
-            );
-        }
+        assert!(
+            left_marks.insert(frame.mark()),
+            "a second frame left at one mark; pending writes leave together: {frame:?}"
+        );
     }
     let left: BTreeSet<&RequestId> = frames
         .iter()

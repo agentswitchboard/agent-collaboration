@@ -2,7 +2,7 @@
 
 pub use crate::handover::EmptyNoticeClaim;
 use crate::handover::NoticeWriteOutcome;
-pub use crate::outcome_digest::WriteOutcomeSummary;
+pub use crate::outcome_summary::WriteOutcomeSummary;
 use router_clock::{ClockInstant, RuntimeClock};
 #[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicUsize, Ordering};

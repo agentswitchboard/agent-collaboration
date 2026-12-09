@@ -4,7 +4,8 @@
 //! Two fixture Macs enter at the real message-system front with fixture-admitted sessions. The
 //! sender's managed session is a fixture writer that keeps each write-outcome entry it is
 //! offered. Clock jumps longer than a minute happen only while the Macs that would otherwise
-//! need a live link are closed.
+//! need a live link are closed; a running sender's clock moves only while its link driver is
+//! parked on time (`quiet_link_clock`).
 #![expect(
     clippy::panic,
     reason = "The journey reports the exact unexpected wire or custody outcome."
@@ -47,6 +48,7 @@ use super::{
     first_message_local::move_clock,
     managed_prompt_fixture::{ManagedPromptPort, NoticeResultScript},
     message_unit_fixture::{grant_at_central, grant_for_enrollment, start_mac},
+    quiet_link_clock::advance_quietly,
 };
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -158,8 +160,14 @@ async fn send(
     SyncTime::from_unix_millis(flush_at.timestamp_millis())
 }
 
-/// Moves to the Mac's flush wake for `mark` once its custody waits for it.
-async fn to_flush_wake(clock: &ManualClock, machine: &workspace_ids::MachineId, mark: SyncTime) {
+/// Moves to the Mac's flush wake for `mark` once its custody waits for it, while its link is
+/// parked on time.
+async fn to_flush_wake(
+    clock: &ManualClock,
+    mac: &mut RunningFixtureMac,
+    machine: &workspace_ids::MachineId,
+    mark: SyncTime,
+) {
     let anchor = WelcomeClockAnchor {
         central_time: clock.utc_now(),
         observed_at: clock.monotonic_now(),
@@ -170,7 +178,7 @@ async fn to_flush_wake(clock: &ManualClock, machine: &workspace_ids::MachineId, 
         MachineFlushJitter::new(machine).jitter_millis(mark),
     );
     clock.not_due_check_now(wake).await;
-    move_clock(clock, wake);
+    advance_quietly(clock, &mut [&mut mac.driver_waits], wake).await;
 }
 
 /// The next flush report that satisfies `wanted`, passing over receipts, diagnostics and
@@ -205,13 +213,16 @@ fn queued_message(report: &FlushReport, request: &RequestId) -> MessageId {
     message_id.clone()
 }
 
-/// Moves to the next mark, then waits until the sender session holds `count` entries.
+/// Moves to the next mark while the sender's link is parked, then waits until the sender
+/// session holds `count` entries.
 async fn entries_by_next_mark(
     clock: &ManualClock,
+    mac: &mut RunningFixtureMac,
     port: &ManagedPromptPort,
     count: usize,
 ) -> Vec<String> {
-    move_clock(clock, clock.wall_deadline(next_mark_after(clock.now())));
+    let mark = clock.wall_deadline(next_mark_after(clock.now()));
+    advance_quietly(clock, &mut [&mut mac.driver_waits], mark).await;
     loop {
         let entries = port.outcome_entries();
         if entries.len() >= count {
@@ -222,9 +233,19 @@ async fn entries_by_next_mark(
 }
 
 /// Runs the following mark and checks no further entry is offered.
-async fn assert_no_further_entry(clock: &ManualClock, port: &ManagedPromptPort, count: usize) {
+async fn assert_no_further_entry(
+    clock: &ManualClock,
+    mac: &mut RunningFixtureMac,
+    port: &ManagedPromptPort,
+    count: usize,
+) {
     let mark = next_mark_after(clock.now());
-    move_clock(clock, clock.wall_deadline(mark));
+    advance_quietly(
+        clock,
+        &mut [&mut mac.driver_waits],
+        clock.wall_deadline(mark),
+    )
+    .await;
     clock
         .not_due_check_now(clock.wall_deadline(next_mark_after(mark)))
         .await;
@@ -264,9 +285,9 @@ async fn v3_r13_ten_sends_in_one_minute_reach_the_sender_as_one_outcome_entry() 
             .await,
         );
     }
-    to_flush_wake(&clock, &sender.mac.address.machine_id, marks[0]).await;
+    to_flush_wake(&clock, &mut mac_a, &sender.mac.address.machine_id, marks[0]).await;
     let flush = flush_where(&mut mac_a.events, |report| !report.answered.is_empty()).await;
-    let entries = entries_by_next_mark(&clock, &port, 1).await;
+    let entries = entries_by_next_mark(&clock, &mut mac_a, &port, 1).await;
 
     // Assert
     assert!(marks.iter().all(|mark| *mark == marks[0]), "{marks:?}");
@@ -275,7 +296,7 @@ async fn v3_r13_ten_sends_in_one_minute_reach_the_sender_as_one_outcome_entry() 
         queued_message(&flush, &request(0xd100 + index));
     }
     assert_eq!(entries, vec!["Outbox outcomes: 10 accepted.".to_owned()]);
-    assert_no_further_entry(&clock, &port, 1).await;
+    assert_no_further_entry(&clock, &mut mac_a, &port, 1).await;
     assert_eq!(mac_a.system.close().await, CloseReport::Closed);
     assert_eq!(mac_b.system.close().await, CloseReport::Closed);
     central.close().await.unwrap();
@@ -298,20 +319,20 @@ async fn v3_r10_an_offline_recipient_never_gets_a_cancelled_message_and_the_send
     // Act 1: the message leaves on its mark and Central accepts it.
     let mut mac_a = sender.start(&central, Some(port.clone())).await;
     let mark = send(&mac_a, &from, request(0xd110), &to).await;
-    to_flush_wake(&clock, &sender.mac.address.machine_id, mark).await;
+    to_flush_wake(&clock, &mut mac_a, &sender.mac.address.machine_id, mark).await;
     let accepted = flush_where(&mut mac_a.events, |report| !report.answered.is_empty()).await;
     let cancelled = queued_message(&accepted, &request(0xd110));
-    let first_entry = entries_by_next_mark(&clock, &port, 1).await;
+    let first_entry = entries_by_next_mark(&clock, &mut mac_a, &port, 1).await;
     assert_eq!(mac_a.system.close().await, CloseReport::Closed);
 
     // Act 2: ten minutes on, a second message leaves while the recipient is still offline.
     clock.advance(10 * MINUTE).unwrap();
     let mut mac_a = sender.start(&central, Some(port.clone())).await;
     let mark = send(&mac_a, &from, request(0xd111), &to).await;
-    to_flush_wake(&clock, &sender.mac.address.machine_id, mark).await;
+    to_flush_wake(&clock, &mut mac_a, &sender.mac.address.machine_id, mark).await;
     let later = flush_where(&mut mac_a.events, |report| !report.answered.is_empty()).await;
     let still_open = queued_message(&later, &request(0xd111));
-    let second_entry = entries_by_next_mark(&clock, &port, 2).await;
+    let second_entry = entries_by_next_mark(&clock, &mut mac_a, &port, 2).await;
     assert_eq!(mac_a.system.close().await, CloseReport::Closed);
 
     // Act 3: sixteen minutes after the first send the recipient comes back.
@@ -355,10 +376,10 @@ async fn v3_r10_an_offline_recipient_never_gets_a_cancelled_message_and_the_send
             .any(|applied| applied.notice.message_id == cancelled)
     })
     .await;
-    to_flush_wake(&clock, &sender.mac.address.machine_id, mark).await;
+    to_flush_wake(&clock, &mut mac_a, &sender.mac.address.machine_id, mark).await;
     flush_where(&mut mac_a.events, |report| report.answered.len() == 2).await;
     open.store(true, Ordering::SeqCst);
-    let entries = entries_by_next_mark(&clock, &port, 3).await;
+    let entries = entries_by_next_mark(&clock, &mut mac_a, &port, 3).await;
 
     // Assert
     let one = "Outbox outcomes: 1 accepted.".to_owned();
@@ -379,7 +400,7 @@ async fn v3_r10_an_offline_recipient_never_gets_a_cancelled_message_and_the_send
             request(0xd113)
         )
     );
-    assert_no_further_entry(&clock, &port, 3).await;
+    assert_no_further_entry(&clock, &mut mac_a, &port, 3).await;
     assert_eq!(mac_a.system.close().await, CloseReport::Closed);
     central.close().await.unwrap();
 }

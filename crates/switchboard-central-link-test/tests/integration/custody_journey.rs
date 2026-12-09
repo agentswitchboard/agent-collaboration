@@ -13,6 +13,7 @@ use router_clock::{ManualClock, RuntimeClock};
 use std::{future::Future, pin::Pin, sync::Arc};
 use switchboard_central_link::{
     DialAddress,
+    driver_wait::{DriverWait, observe_driver_waits},
     link_driver::{DriverSettings, LinkDriver},
     link_lane::{LinkLaneHandle, link_lane_channel},
     link_policy::LinkStatus,
@@ -57,6 +58,8 @@ pub(super) struct CustodyJourney {
     _settings: watch::Sender<DriverSettings<u8>>,
     pub(super) lane: LinkLaneHandle,
     driver: JoinHandle<()>,
+    /// What the driver waits for, so a journey moves the clock only while it is parked on time.
+    pub(super) driver_waits: watch::Receiver<DriverWait>,
 }
 
 impl CustodyJourney {
@@ -76,7 +79,9 @@ impl CustodyJourney {
         let (inbox, lane) = link_lane_channel();
         let (acquired_tx, mut acquisitions) = mpsc::unbounded_channel();
         let (ended_tx, _endings) = mpsc::unbounded_channel();
-        let driver = tokio::spawn(
+        let (waits, driver_waits) = watch::channel(DriverWait::Busy);
+        let driver = tokio::spawn(Box::pin(observe_driver_waits(
+            waits,
             LinkDriver {
                 machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
                 clock: clock.clone(),
@@ -92,7 +97,7 @@ impl CustodyJourney {
                 lane,
             }
             .run(),
-        );
+        )));
         assert_eq!(acquisitions.recv().await, Some(None));
         let actual = status
             .wait_for(|status| {
@@ -118,6 +123,7 @@ impl CustodyJourney {
             _settings: settings,
             lane: inbox,
             driver,
+            driver_waits,
         }
     }
 

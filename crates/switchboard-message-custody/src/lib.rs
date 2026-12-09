@@ -31,6 +31,7 @@ pub mod outbox_flush {
 mod outbox_settlement_map;
 mod outbox_wire;
 pub mod outcome_digest;
+pub mod outcome_summary;
 pub mod session_proof;
 pub mod outbox_work {
     pub use crate::custody_link::outbox_driver::{FlushSelection, OutboxWork, OutboxWorkError};

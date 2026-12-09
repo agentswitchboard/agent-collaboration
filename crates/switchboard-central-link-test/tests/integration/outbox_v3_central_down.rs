@@ -27,8 +27,8 @@ use workspace_model::{
 };
 
 use super::{
-    first_message_local::move_clock,
     message_unit_fixture::{enroll_mac, start_mac},
+    quiet_link_clock::advance_quietly,
 };
 
 fn request(tail: u16) -> RequestId {
@@ -57,7 +57,7 @@ async fn v3_r7_a_command_while_central_is_down_is_refused_at_once_and_never_sent
     let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
     let mut central = start_machine_link_fixture(clock.clone()).await.unwrap();
     let mac = enroll_mac(&central, "v3-r7-sender", request(0xd171)).await;
-    let running = start_mac(
+    let mut running = start_mac(
         &mac,
         &central,
         Arc::new(KnownRecipient(mac.address.session_id.clone())),
@@ -104,8 +104,8 @@ async fn v3_r7_a_command_while_central_is_down_is_refused_at_once_and_never_sent
             .unwrap(),
     );
     for _ in 0..2 {
-        move_clock(&clock, clock.wall_deadline(next_mark_after(clock.now())));
-        tokio::task::yield_now().await;
+        let mark = clock.wall_deadline(next_mark_after(clock.now()));
+        advance_quietly(&clock, &mut [&mut running.driver_waits], mark).await;
     }
     let custody = running.front.custody().unwrap();
     let control = custody
