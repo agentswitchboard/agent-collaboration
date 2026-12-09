@@ -636,65 +636,68 @@ test("a workflow command behind a prefix that cannot be followed fails closed (D
     assert.deepEqual(workflowViolations("ci.yml", step(...lines)), [], lines.join("\n"));
 });
 
-test("a build after time and a pipeline negation is still discovered (DR7)", () => {
+test("a build behind time prefixes, negation and assignments is discovered (DR7, DR8)", () => {
   const scanned = (...lines: string[]) => workflowViolations("ci.yml", step(...lines)).join("\n");
-  // The Reviewer's DR7 workflow probes, each an ungated build.
-  for (const line of [
-    "time ! cargo build --locked -p x",
-    "time ! cargo build --locked -p x || true",
-    "time -p ! cargo build --locked -p x",
-    "time -- ! cargo build --locked -p x",
-    "! time cargo build --locked -p x",
-  ])
+  const typeScript = (script: string) =>
+    typeScriptViolations(
+      "verification/tooling/example.ts",
+      `import { execSync } from "node:child_process";\nexecSync("${script}");`,
+    ).join("\n");
+  const build = "cargo build --locked -p x";
+  // The Reviewer's DR7 and DR8 probes, each an ungated build, as a workflow step and as a
+  // literal execSync string.
+  const prefixes = ["time !", "time -p !", "time -- !", "! time", "time time !"];
+  prefixes.push(
+    "time -p time !",
+    "time -p time -- !",
+    "time ! time !",
+    "time FOO=1",
+    "time ! FOO=1",
+  );
+  const probes = prefixes.map((prefix) => `${prefix} ${build}`);
+  probes.push(`time ! ${build} || true`, `time time ! ${build} || true`);
+  for (const line of probes) {
     assert.match(
       scanned(line),
       /ci\.yml:6: missing gate before graph-build time .*cargo build --locked -p x/,
       line,
     );
-  // An unknown time option before `!` is not a pipeline negation, so it fails closed.
-  assert.match(
-    scanned("time -x ! cargo build --locked -p x"),
-    /execution prefix cannot be followed \(unsupported time option -x\)/,
-  );
-  // `time !` negates the call, so errexit is off inside the function and in the subshell.
-  const body = ["go() {", cliGate, cliBuild, "}"];
-  assert.match(
-    scanned(...body, "time ! go"),
-    /it runs in function go, which is called as a condition, negated/,
-  );
-  assert.match(
-    scanned(`time ! ( ${cliGate}; ${cliBuild} )`),
-    /it runs in a subshell block that is negated or followed by \|\| or &&/,
-  );
-  assert.equal(scanned("set -e", ...body, "time go"), "", "time without negation");
-  for (const line of [
-    "time ! cargo metadata --no-deps",
-    "time -p ! cargo metadata --no-deps",
-    "time cargo metadata --no-deps",
-    "! cargo metadata --no-deps",
-  ])
-    assert.equal(scanned(line), "", line);
-
-  const source = (call: string) => `import { execSync } from "node:child_process";\n${call};`;
-  const typeScript = (call: string) =>
-    typeScriptViolations("verification/tooling/example.ts", source(call)).join("\n");
-  // The Reviewer's DR7 TypeScript probes.
-  for (const call of [
-    'execSync("time ! cargo build --locked -p x")',
-    'execSync("time ! cargo build --locked -p x || true")',
-    'execSync("time -p ! cargo build --locked -p x")',
-    'execSync("! time cargo build --locked -p x")',
-  ])
     assert.match(
-      typeScript(call),
+      typeScript(line),
       /example.ts:2: execSync runs graph-build `cargo build --locked` through a shell/,
+      line,
+    );
+  }
+  // An unknown time option before `!` is not a pipeline negation, so it fails closed.
+  for (const line of [`time -x ! ${build}`, `time -x time ! ${build}`])
+    assert.match(
+      scanned(line),
+      /execution prefix cannot be followed \(unsupported time option -x\)/,
+      line,
+    );
+  // A (stacked) `time !` negates the call: errexit is off in the function and the subshell.
+  const body = ["go() {", cliGate, cliBuild, "}"];
+  for (const call of ["time ! go", "time time ! go", "time ! time ! go"])
+    assert.match(
+      scanned(...body, call),
+      /it runs in function go, which is called as a condition, negated/,
       call,
     );
-  for (const call of [
-    'execSync("time ! cargo metadata --no-deps")',
-    'execSync("time -p ! cargo metadata --no-deps")',
-  ])
-    assert.equal(typeScript(call), "", call);
+  for (const prefix of ["time !", "time time !"])
+    assert.match(
+      scanned(`${prefix} ( ${cliGate}; ${cliBuild} )`),
+      /it runs in a subshell block that is negated or followed by \|\| or &&/,
+      prefix,
+    );
+  for (const call of ["time go", "time time go"])
+    assert.equal(scanned("set -e", ...body, call), "", call);
+  const metadata = "cargo metadata --no-deps";
+  const readOnlyPrefixes = ["time !", "time -p !", "time", "!", "time time !"];
+  readOnlyPrefixes.push("time -p time -- !", "time ! FOO=1");
+  for (const line of readOnlyPrefixes.map((prefix) => `${prefix} ${metadata}`)) {
+    assert.equal(scanned(line), "", line);
+    assert.equal(typeScript(line), "", line);
+  }
 });
 
 test("every command in a literal exec shell string is classified (DR2)", () => {

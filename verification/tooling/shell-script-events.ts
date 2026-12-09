@@ -358,15 +358,20 @@ class ShellLineLexer {
   }
 
   /**
-   * Whether the words so far are only a `time` keyword and its `-p` / `--` options, after which
-   * bash still accepts a pipeline's `!` (Review DR7: `time ! cargo build …`).
+   * Whether the words so far are only `time` keywords, each with its `-p` / `--` options, after
+   * which bash still accepts a pipeline's `!` (Review DR7: `time ! cargo build …`; DR8:
+   * `time -p time -- ! cargo build …`).
    */
   private isTimePrefix(): boolean {
-    return (
-      this.words.length > 0 &&
-      this.words[0] === "time" &&
-      this.words.slice(1).every((word) => word === "-p" || word === "--")
-    );
+    if (this.words.length === 0) return false;
+    let index = 0;
+    while (index < this.words.length) {
+      if (this.words[index] !== "time") return false;
+      index++;
+      while (index < this.words.length && this.words[index] === "-p") index++;
+      if (this.words[index] === "--") index++;
+    }
+    return true;
   }
 
   /** A plain word: a reserved word or header at a command's start, else part of the command. */

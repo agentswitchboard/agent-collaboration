@@ -333,7 +333,8 @@ export function unwrapExecutionPrefixes(words: readonly string[]): UnwrappedComm
       else if (prefix.valued.test(word) && index + 1 < words.length) index += 2;
       else return { kind: "unprovable", reason: `unsupported ${name} option ${word}` };
     }
-    if (prefix.assignments) skipAssignments();
+    // `time` prefixes a whole simple command, assignments included (Review DR8).
+    if (prefix.assignments || name === "time") skipAssignments();
   }
 }
 
