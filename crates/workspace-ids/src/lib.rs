@@ -159,7 +159,6 @@ workspace_identifiers!(
     AreaId,
     ProjectId,
     InitiativeId,
-    /// One canonical actor: a person, a session or a Workspace bot.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     ActorIdentityId,
     ProjectRoleId,
@@ -167,11 +166,9 @@ workspace_identifiers!(
     DeliverableRoleId,
     DependencyId,
     IssueId,
-    /// One Board thread in one workspace.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     ThreadId,
     ThreadMemberId,
-    /// One post on a Board thread.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     PostId,
     WorkLogEntryId,
