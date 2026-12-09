@@ -6,13 +6,9 @@ use crate::ticket_key_envelope::{
     EnvelopeCustodyError, KekDocument, KekId, StoredTicketKeyRow, TICKET_KEY_ALGORITHM,
     TICKET_KEY_PURPOSE, ValidatedUnwrappedKey,
 };
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use central_storage::{CorruptReason, StoreFailure};
 use fleet_identity_protocol::OrganizationId;
-use fleet_runtime_ports::{
-    ML_DSA_65_PUBLIC_KEY_BYTES, MlDsa65PublicKey, MlDsa65SigningKey, canonical_uuid_v7,
-};
+use fleet_runtime_ports::{MlDsa65PublicKey, MlDsa65SigningKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -79,115 +75,8 @@ impl TicketKeyLifecycle {
     }
 }
 
-/// Key-lifecycle event rows written by DEL-01 into `central_revocation_log`.
-/// Unknown stored `event_kind` strings are refused explicitly on decode.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum CentralRevocationEvent {
-    TicketKeyStaged {
-        kid: String,
-        public_key_b64url: String,
-    },
-    TicketKeyActivated {
-        kid: String,
-    },
-    TicketKeyGraced {
-        kid: String,
-    },
-    TicketKeyRetired {
-        kid: String,
-    },
-    TicketKeyRevoked {
-        kid: String,
-    },
-}
-
-impl CentralRevocationEvent {
-    #[must_use]
-    pub const fn event_kind(&self) -> &'static str {
-        match self {
-            Self::TicketKeyStaged { .. } => "ticket_key_staged",
-            Self::TicketKeyActivated { .. } => "ticket_key_activated",
-            Self::TicketKeyGraced { .. } => "ticket_key_graced",
-            Self::TicketKeyRetired { .. } => "ticket_key_retired",
-            Self::TicketKeyRevoked { .. } => "ticket_key_revoked",
-        }
-    }
-
-    pub fn decode_stored(event_kind: &str, payload_json: &str) -> Result<Self, StoreFailure> {
-        match event_kind {
-            "ticket_key_staged"
-            | "ticket_key_activated"
-            | "ticket_key_graced"
-            | "ticket_key_retired"
-            | "ticket_key_revoked" => {}
-            _ => {
-                return Err(StoreFailure::Corrupt {
-                    reason: CorruptReason::UnknownKind {
-                        column: "event_kind".to_owned(),
-                    },
-                });
-            }
-        }
-        let parsed: Self =
-            serde_json::from_str(payload_json).map_err(|_| StoreFailure::Corrupt {
-                reason: CorruptReason::BadValue {
-                    column: "payload_json".to_owned(),
-                },
-            })?;
-        if parsed.event_kind() != event_kind {
-            return Err(StoreFailure::Corrupt {
-                reason: CorruptReason::BadValue {
-                    column: "event_kind".to_owned(),
-                },
-            });
-        }
-        let kid = match &parsed {
-            Self::TicketKeyStaged { kid, .. }
-            | Self::TicketKeyActivated { kid }
-            | Self::TicketKeyGraced { kid }
-            | Self::TicketKeyRetired { kid }
-            | Self::TicketKeyRevoked { kid } => kid,
-        };
-        if kid.len() != 36 || !canonical_uuid_v7(kid) {
-            return Err(StoreFailure::Corrupt {
-                reason: CorruptReason::BadValue {
-                    column: "payload_json".to_owned(),
-                },
-            });
-        }
-        if let Self::TicketKeyStaged {
-            public_key_b64url, ..
-        } = &parsed
-        {
-            if public_key_b64url.contains('=') {
-                return Err(StoreFailure::Corrupt {
-                    reason: CorruptReason::BadValue {
-                        column: "payload_json".to_owned(),
-                    },
-                });
-            }
-            let decoded =
-                URL_SAFE_NO_PAD
-                    .decode(public_key_b64url)
-                    .map_err(|_| StoreFailure::Corrupt {
-                        reason: CorruptReason::BadValue {
-                            column: "payload_json".to_owned(),
-                        },
-                    })?;
-            if decoded.len() != ML_DSA_65_PUBLIC_KEY_BYTES
-                || URL_SAFE_NO_PAD.encode(&decoded) != *public_key_b64url
-            {
-                return Err(StoreFailure::Corrupt {
-                    reason: CorruptReason::BadValue {
-                        column: "payload_json".to_owned(),
-                    },
-                });
-            }
-        }
-        Ok(parsed)
-    }
-}
+/// The one owner of `central_revocation_log` events (key lifecycle and every authority change).
+pub use fleet_signin::revocation_log::CentralRevocationEvent;
 
 /// One validated row from `central_revocation_log`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

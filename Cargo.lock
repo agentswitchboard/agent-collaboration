@@ -3080,6 +3080,7 @@ dependencies = [
  "url",
  "uuid",
  "workspace-ids",
+ "workspace-model",
 ]
 
 [[package]]

@@ -6,6 +6,8 @@ use crate::{
 use central_storage::{GuardedStatement, StoreFailure};
 use fleet_runtime_ports::CentralStore;
 use fleet_runtime_ports::guarded_statements::{exact, text};
+use fleet_runtime_ports::stored_values::format_utc_millis;
+use fleet_signin::revocation_log::RevocationLogAppend;
 use fleet_signin::authorization_floor_store::{
     integer, organization_guard, organization_state, person_guard, person_state,
     read_organization_floor, read_person_floor,
@@ -19,10 +21,13 @@ pub(crate) struct AuthorizationRevisionPlan {
     pub statements: Vec<GuardedStatement>,
 }
 
+/// A stored floor also appends its row, as written, to `central_revocation_log` under `log_id`,
+/// so every ticket issued under an older revision is cut in the same commit (`sessions/DEL-23`).
 pub(crate) async fn prepare_authorization_revision(
     host: &impl CentralStore,
     incoming: &AuthorizationRevision,
     now: Timestamp,
+    log_id: &str,
 ) -> Result<AuthorizationRevisionPlan, StoreFailure> {
     let organization_id = incoming.organization_id().as_str();
     let organization = read_organization_floor(host, organization_id).await?;
@@ -56,6 +61,11 @@ pub(crate) async fn prepare_authorization_revision(
             statements,
         });
     };
+    let logged_at = format_utc_millis(now);
+    let logged = RevocationLogAppend {
+        log_id,
+        at: &logged_at,
+    };
     let now = integer(now.timestamp_millis(), "authorization_floors.updated_at")?;
     match &revision {
         AuthorizationRevision::Organization {
@@ -78,6 +88,7 @@ pub(crate) async fn prepare_authorization_revision(
                     vec![text(organization_id),integer(revision.get(), "minimum_revision")?,text(state),text(permission_policy_digest.as_str()),now],
                 ));
             }
+            statements.push(logged.organization_floor(organization_id));
         }
         AuthorizationRevision::Person {
             person_id,
@@ -98,6 +109,7 @@ pub(crate) async fn prepare_authorization_revision(
                     vec![text(subject_id.as_str()),text(organization_id),text(person_id.as_str()),integer(revision.get(), "minimum_revision")?,text(state),now],
                 ));
             }
+            statements.push(logged.person_floor(organization_id, person_id.as_str()));
         }
     }
     Ok(AuthorizationRevisionPlan {

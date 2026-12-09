@@ -34,6 +34,7 @@ mod stamp_standing_cache;
 pub use stamp_standing_cache::{StampStanding, StandingCache};
 
 pub mod organization_change;
+pub mod revocation_log;
 pub mod stamp_store;
 
 mod stamp_signin_service;

@@ -1,7 +1,7 @@
 use super::{central_migrator, kek_ledger_migrator};
 
 /// A non-test-support build returns `migrations/central` unchanged, so that
-/// directory must hold exactly 0001–0031. test-support appends only the probe
+/// directory must hold exactly 0001–0032. test-support appends only the probe
 /// fixture after it, so no probe migration can ship.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
@@ -14,7 +14,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        (1..=31).collect::<Vec<_>>(),
+        (1..=32).collect::<Vec<_>>(),
         "{production:?}"
     );
     assert_eq!(production[0].1, "workspace requests");
@@ -59,6 +59,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
     );
     assert_eq!(production[29].1, "session titles");
     assert_eq!(production[30].1, "ticket signing keys and key lifecycle");
+    assert_eq!(production[31].1, "workspace auth epoch and revocation log");
     assert!(
         production
             .iter()
@@ -76,7 +77,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(32, "engine probe fixture".to_owned())])
+            .chain([(33, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]

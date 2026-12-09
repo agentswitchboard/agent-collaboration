@@ -65,6 +65,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             self.execution.statement_host(),
             revision,
             now,
+            &self.execution.mint::<String>()?,
         )
         .await?;
         let pushed_person = match revision {

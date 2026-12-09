@@ -7,6 +7,7 @@
 mod join_request_endings;
 mod join_requests;
 mod membership_requests;
+mod membership_revocation_planner;
 mod org_settings_requests;
 mod replay;
 mod session_approval_decisions;
@@ -34,7 +35,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         now: Timestamp,
     ) -> Result<Vec<GuardedStatement>, StoreFailure> {
         let manager = WorkspaceRole::WorkspaceManager;
-        let planned = membership_store::plan_member(
+        let planned = self.plan_member_authority_write(
             None,
             workspace,
             creator,
@@ -44,11 +45,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 added_via: MembershipAddedVia::Creator,
             },
             creator,
-            self.execution.mint()?,
             now,
         )?;
+        let [member, logged] = planned.statements;
         Ok(vec![
-            planned.statement,
+            member,
+            logged,
             membership_store::plan_member_event(
                 &self.execution.mint::<String>()?,
                 workspace,

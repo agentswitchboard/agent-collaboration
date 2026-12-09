@@ -315,6 +315,8 @@ const LAYER_POLICY: [(&str, &[&str]); 63] = [
             "fleet-runtime-ports",
             "state-machine-core",
             "workspace-ids",
+            // The revocation feed decodes membership roles through the one resolver (DEL-23).
+            "workspace-model",
         ],
     ),
     (

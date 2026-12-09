@@ -8,7 +8,7 @@ use crate::WorkspaceRuntime;
 use crate::workspace_governance_store::caller::{GovernanceCaller, second_factor_window};
 use crate::workspace_governance_store::join_request_store::GovernanceActor;
 use crate::workspace_governance_store::membership_store::{
-    MemberRow, other_org_active_managers, plan_member, plan_member_event, read_member_page,
+    MemberRow, other_org_active_managers, plan_member_event, read_member_page,
     read_workspace_members,
 };
 use central_link_protocol::person_link_rpc::{
@@ -319,16 +319,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 return Err(corrupt("workspace_members.unchanged"));
             }
             (MembershipEffect::Changed(change), existing) => {
-                let planned = plan_member(
+                let planned = self.plan_member_authority_write(
                     existing,
                     workspace_id,
                     target,
                     next,
                     caller.person(),
-                    self.execution.mint()?,
                     now,
                 )?;
-                statements.push(planned.statement);
+                statements.extend(planned.statements);
                 statements.push(plan_member_event(
                     &self.execution.mint::<String>()?,
                     workspace_id,
