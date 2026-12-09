@@ -24,6 +24,12 @@ journey belong to other deliverables.
   a lost feed ends a ticket follow at once and refuses new ticket requests, the local owner
   reads on, and a ticket still current reads again once the feed is ready. `support.rs`
   starts every rig with a ready feed, in the feed session fixture tickets are admitted under.
+- `v22_guarded_hand_over`: the guarded port a network server hands replies over through
+  (`mac-cutover/DEL-15`): pages, a multi-workspace search and follow frames prepared before an
+  advance are refused at hand-over exactly where the advance cuts (A's workspace values spare
+  B; ticket-wide values cut both), a refused frame becomes a refused end at its own ordinal,
+  the hand-over runs while every advance must wait for the gate's lock, and refusals made
+  before authorization are unfenced.
 - `v22_ticket_binding`: a read under a ticket is bound to the ticket itself (`sessions/DEL-23`
   F2): at equal floors, removing its signing key, reaching its expiry on the injected clock,
   or replacing the ready feed session each cut a held page, a held follow frame and an idle

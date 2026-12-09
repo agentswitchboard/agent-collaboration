@@ -10,6 +10,7 @@ mod approval_history;
 mod attempt_client;
 mod follow_queue;
 mod follow_stream;
+mod gate_barrier;
 mod live_text_batcher;
 mod page_reader;
 mod pin_table;
