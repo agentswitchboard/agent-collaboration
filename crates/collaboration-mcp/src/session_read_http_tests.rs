@@ -20,6 +20,35 @@ use crate::read_ticket_fixture::{
 };
 use crate::{LOCAL_OWNER_PROOF_HEADER, SessionReadAdmission, SessionReadServing};
 
+/// The saved records the Host would give a load: here, the reader's one session.
+struct SavedSessionRecords(crate::SavedLoad);
+
+impl crate::SavedSessionLoads for SavedSessionRecords {
+    fn saved_load<'call>(
+        &'call self,
+        session_id: &'call workspace_ids::SessionId,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<crate::SavedLoad>> + Send + 'call>>
+    {
+        let found = (String::from(self.0.target.session_id.clone()) == session_id.as_str())
+            .then(|| self.0.clone());
+        Box::pin(async move { found })
+    }
+}
+
+fn saved_record(session: &OneSessionReader) -> crate::SavedLoad {
+    crate::SavedLoad {
+        target: serde_json::from_value(json!({
+            "endpoint": {"serviceId": "019abcde-f001-7a23-8b45-6789abcdef20", "endpointId": "claude-local"},
+            "sessionId": session.address().session_id.as_str(),
+        }))
+        .expect("target"),
+        working_directory: "/fixture/project".to_owned().try_into().expect("directory"),
+        requested_policy: collaboration_protocol::ProviderRequestedPolicy {
+            access: collaboration_protocol::RouterAccess::WriteRestricted,
+        },
+    }
+}
+
 /// The session the reader holds is bound to workspace 2; the other person reads only workspace 1.
 struct ReadRig {
     feed: ReadTicketFixture,
@@ -58,6 +87,11 @@ impl ReadRig {
                 feed.clock.clone(),
             ),
             reader: Arc::new(session.connect()),
+            loads: Arc::new(SavedSessionRecords(saved_record(&session))),
+            local_owner: collaboration_protocol::ProviderIdentity::try_human(
+                "fixture-owner".to_owned(),
+            )
+            .expect("owner identity"),
         });
         let api = ServedApi::tcp_with_proxy_authority(&config, "127.0.0.1:0", None, proxy).await;
         Self {
@@ -549,4 +583,78 @@ async fn a_follow_streams_frames_and_ends_refused_when_its_workspace_is_revoked(
         json!({"kind": "refused"}),
         "{end}"
     );
+}
+
+fn load_arguments(rig: &ReadRig) -> Value {
+    serde_json::to_value(switchboard_session_payloads::LoadRequest {
+        address: rig.session.address().clone(),
+        operation_id: "019abcde-f001-7a23-8b45-6789abcdef99"
+            .parse()
+            .expect("operation id"),
+    })
+    .expect("load request")
+}
+
+/// G6, G8: a ticket alone never loads, the local owner alone never loads a workspace session,
+/// and the owner with their own ticket is admitted. This listener's application has no
+/// provider backend, so the admitted load cannot start and ends as an authorized
+/// unavailable, addressed to the session (G8: a failed load is `StoreUnavailable`).
+#[tokio::test]
+async fn only_the_local_owner_with_their_ticket_loads_a_workspace_session() {
+    let rig = ReadRig::open().await;
+    let token = ReadTicketFixture::ticket(OWNER, 2);
+    let proof = rig.owner_proof();
+    let arguments = load_arguments(&rig);
+    let refused = json!({"kind": "ending", "ending": {"kind": "refused"}});
+    let (_, _, ticket_alone) = rig
+        .call("session_read_load", &arguments, &[ticket(&token)])
+        .await;
+    assert_eq!(structured(&ticket_alone), refused, "{ticket_alone}");
+    let (_, _, owner_alone) = rig
+        .call(
+            "session_read_load",
+            &arguments,
+            &[(AUTHORIZATION.as_str(), format!("LocalOwner {proof}"))],
+        )
+        .await;
+    assert_eq!(structured(&owner_alone), refused, "{owner_alone}");
+    let (_, _, admitted) = rig
+        .call(
+            "session_read_load",
+            &arguments,
+            &[ticket(&token), (LOCAL_OWNER_PROOF_HEADER, proof)],
+        )
+        .await;
+    let reply = structured(&admitted);
+    assert_eq!(reply["ending"]["kind"], "authorized", "{admitted}");
+    assert_eq!(
+        reply["ending"]["ending"]["kind"], "unavailable",
+        "{admitted}"
+    );
+    assert_eq!(
+        reply["ending"]["ending"]["reason"], "storeUnavailable",
+        "{admitted}"
+    );
+}
+
+/// A load query reads back only a load of this session: an operation the Router never ran is
+/// the one refusal, the same bytes as a caller who may not read the session at all.
+#[tokio::test]
+async fn a_load_query_for_an_unknown_operation_is_the_one_refusal() {
+    let rig = ReadRig::open().await;
+    let mut query = load_arguments(&rig);
+    query["operationId"] = json!("019abcde-f001-7a23-8b45-6789abcdef98");
+    let owner = ReadTicketFixture::ticket(OWNER, 2);
+    let other = ReadTicketFixture::ticket(OTHER_PERSON, 1);
+    let known_reader = rig
+        .call("session_read_load_query", &query, &[ticket(&owner)])
+        .await;
+    let outsider = rig
+        .call("session_read_load_query", &query, &[ticket(&other)])
+        .await;
+    assert_eq!(
+        structured(&known_reader.2),
+        json!({"kind": "ending", "ending": {"kind": "refused"}})
+    );
+    assert_eq!(known_reader, outsider);
 }

@@ -27,6 +27,8 @@ use crate::session_read_admission::{SessionReadTool, VerifiedHttpCaller};
 #[derive(Clone)]
 pub(crate) struct SessionReadIntercept {
     pub(crate) serving: Option<SessionReadServing>,
+    /// The Router's conversation operations, which run an admitted load.
+    pub(crate) application: collaboration_service::CollaborationApplication,
     pub(crate) max_request_body_bytes: usize,
     pub(crate) shutdown: CancellationToken,
 }
@@ -57,6 +59,7 @@ pub(crate) async fn serve_session_reads(
     }
     answer(
         serving,
+        &intercept.application,
         call,
         parts.extensions.get::<VerifiedHttpCaller>(),
         parts.extensions.get::<CallAdmission>().cloned(),

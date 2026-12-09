@@ -12,7 +12,7 @@ mod router_executable_check;
 mod session_read_admission;
 mod tool_call_registry;
 
-pub use mcp_server::SessionReadServing;
+pub use mcp_server::{SavedLoad, SavedSessionLoads, SessionReadServing};
 pub use session_read_admission::{LOCAL_OWNER_PROOF_HEADER, SessionReadAdmission};
 #[cfg(test)]
 mod read_ticket_fixture;

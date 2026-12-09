@@ -58,9 +58,11 @@ mod provider_observation_schema_test;
 mod result_converters;
 mod schema_binding;
 mod session_read_http;
+mod session_read_loads;
 mod session_read_tools;
 mod session_tools;
 pub(crate) use session_read_http::{SessionReadIntercept, serve_session_reads};
+pub use session_read_loads::{SavedLoad, SavedSessionLoads};
 #[cfg(test)]
 pub(crate) use session_read_tools::FOLLOW_FRAME_NOTIFICATION as FOLLOW_FRAME_NOTIFICATION_FOR_TESTS;
 pub use session_read_tools::SessionReadServing;

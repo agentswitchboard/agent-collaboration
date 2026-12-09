@@ -185,3 +185,20 @@ async fn unknown_sessions_and_foreign_log_keys_are_not_found() {
         assert_eq!(rig.directory.address_of(&key).await, None, "{key:?}");
     }
 }
+
+/// G10: a load starts a saved session from its own record: its endpoint, working directory
+/// and requested policy; an unknown session has none.
+#[tokio::test]
+async fn a_saved_session_gives_the_record_a_load_starts_from() {
+    let rig = Rig::open().await;
+    let target = rig.record("local-only").await;
+    let saved = rig
+        .directory
+        .saved_session(&read_id("local-only"))
+        .await
+        .expect("saved record");
+    assert_eq!(saved.target, target);
+    assert_eq!(String::from(saved.working_directory), "/fixture/project");
+    assert_eq!(saved.requested_policy.access, RouterAccess::WriteRestricted);
+    assert_eq!(rig.directory.saved_session(&read_id("no-such")).await, None);
+}

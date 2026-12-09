@@ -47,6 +47,19 @@ impl StoredSessionReadDirectory {
         }
     }
 
+    /// The saved record a load of the session at `session_id` starts it from: the endpoint that
+    /// holds it, its working directory and its requested policy (Lead decisions G8, G10). The
+    /// same scoped lookup as [`ReadSessionDirectory::locate`]; a store that cannot be read
+    /// finds nothing.
+    pub async fn saved_session(
+        &self,
+        session_id: &SessionId,
+    ) -> Option<switchboard_session_store::ProviderSessionRecord> {
+        let mut sessions = self.sessions.lock().await;
+        let target = sessions.session_target(session_id).await.ok()??;
+        sessions.session_record(&target).await.ok()?
+    }
+
     /// The session's current attachment generation: its credential's when it is bound to a
     /// workspace, the first otherwise. A store that cannot be read, or a generation it holds
     /// that no address could carry, finds nothing.

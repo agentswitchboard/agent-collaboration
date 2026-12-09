@@ -161,6 +161,7 @@ pub fn collaboration_api_router(
         .layer(middleware::from_fn_with_state(
             crate::mcp_server::SessionReadIntercept {
                 serving: config.session_read.clone(),
+                application: config.application.clone(),
                 max_request_body_bytes: MAX_REQUEST_BODY_BYTES,
                 shutdown: config.shutdown.clone(),
             },

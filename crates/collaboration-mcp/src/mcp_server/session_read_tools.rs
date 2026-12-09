@@ -14,17 +14,20 @@ use std::sync::Arc;
 
 use axum::{
     body::{Body, Bytes},
-    http::{StatusCode, header},
-    response::{IntoResponse, Response},
+    http::header,
+    response::Response,
 };
+use collaboration_protocol::ProviderIdentity;
+use collaboration_service::CollaborationApplication;
 use rmcp::model::{CallToolResult, RequestId, ServerJsonRpcMessage, ServerResult, Tool};
 use serde::{Serialize, de::DeserializeOwned};
 use switchboard_session_calls::{
     FollowEnd, FollowFrame, FollowRequest, FrameOrdinal, InspectRequest, InspectResponse,
-    MachineReadEnding, PageRequest, PageResponse, SearchRequest, SearchResponse,
+    LoadResponse, MachineReadEnding, PageRequest, PageResponse, SearchRequest, SearchResponse,
     SessionCallResponse, SessionReadEnding, UnavailableReason, WaitingApprovalsRequest,
     WaitingApprovalsResponse,
 };
+use switchboard_session_payloads::{LoadQuery, LoadRequest};
 use switchboard_session_ports::{
     GuardedFollowFrames, GuardedReply, GuardedSessionReadPort, VerifiedReadPrincipal,
 };
@@ -33,6 +36,7 @@ use tokio_util::sync::CancellationToken;
 use workspace_ids::MachineId;
 
 use super::guarded_release::{GuardedHttpRelease, HandedOver};
+use super::session_read_loads::{LoadContext, SavedSessionLoads, load, load_query};
 use crate::SessionReadAdmission;
 use crate::session_read_admission::{ReadCaller, SessionReadTool, VerifiedHttpCaller};
 
@@ -48,16 +52,14 @@ pub struct SessionReadServing {
     pub admission: SessionReadAdmission,
     /// The listener's one reader connection: page pins outlive a single HTTP request.
     pub reader: Arc<ReadConnection>,
+    /// Where a load finds the saved session's record.
+    pub loads: Arc<dyn SavedSessionLoads>,
+    /// The Mac's owner, who requests and approves every admitted load.
+    pub local_owner: ProviderIdentity,
 }
 
 /// The read tools this handler answers, and the ones it lists.
-pub(crate) const SERVED_READ_TOOLS: [SessionReadTool; 5] = [
-    SessionReadTool::Inspect,
-    SessionReadTool::Page,
-    SessionReadTool::Follow,
-    SessionReadTool::Search,
-    SessionReadTool::WaitingApprovals,
-];
+pub(crate) const SERVED_READ_TOOLS: [SessionReadTool; 7] = SessionReadTool::ALL;
 
 /// One read tool call as it arrived.
 pub(crate) struct ReadCall {
@@ -167,6 +169,7 @@ fn follow_event(id: &RequestId, frame: &FollowFrame) -> Bytes {
 /// call, a follow's whole stream included, has ended.
 pub(crate) async fn answer<Slot: Send + 'static>(
     serving: &SessionReadServing,
+    application: &CollaborationApplication,
     call: ReadCall,
     caller: Option<&VerifiedHttpCaller>,
     admission: Slot,
@@ -215,7 +218,24 @@ pub(crate) async fn answer<Slot: Send + 'static>(
             follow_stream(id, follow, admission, shutdown).await
         }
         SessionReadTool::Load | SessionReadTool::LoadQuery => {
-            (StatusCode::NOT_FOUND, "the load tools are not served yet").into_response()
+            let context = LoadContext {
+                reader,
+                loads: serving.loads.as_ref(),
+                application,
+                local_owner: &serving.local_owner,
+            };
+            let reply = if call.tool == SessionReadTool::Load {
+                match admitted::<LoadRequest>(read_as, call.arguments) {
+                    Ok((principal, request)) => load(&context, &principal, request).await,
+                    Err(ended) => GuardedReply::unfenced(targeted_ending(ended, machine_id)),
+                }
+            } else {
+                match admitted::<LoadQuery>(read_as, call.arguments) {
+                    Ok((principal, query)) => load_query(&context, &principal, query).await,
+                    Err(ended) => GuardedReply::unfenced(targeted_ending(ended, machine_id)),
+                }
+            };
+            unary::<LoadResponse>(&id, reply).await
         }
     }
 }
@@ -310,10 +330,20 @@ pub(crate) fn read_tool_catalog() -> Vec<Tool> {
                     schema::<SearchResponse>(),
                     "Searches the sessions the caller may read on this machine.",
                 ),
-                SessionReadTool::WaitingApprovals | SessionReadTool::Load | SessionReadTool::LoadQuery => (
+                SessionReadTool::WaitingApprovals => (
                     schema::<WaitingApprovalsRequest>(),
                     schema::<WaitingApprovalsResponse>(),
                     "Lists the approvals a session was waiting on as of one pinned event; live actionable approvals are unavailable here.",
+                ),
+                SessionReadTool::Load => (
+                    schema::<LoadRequest>(),
+                    schema::<LoadResponse>(),
+                    "Loads a saved session under an operation id the caller holds. Only the Mac's local owner may load.",
+                ),
+                SessionReadTool::LoadQuery => (
+                    schema::<LoadQuery>(),
+                    schema::<LoadResponse>(),
+                    "Reads where one load of a session stands, by the operation id its caller holds.",
                 ),
             };
             let mut definition = Tool::new(tool.name(), description, Arc::new(input));

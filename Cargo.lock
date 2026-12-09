@@ -2003,6 +2003,7 @@ dependencies = [
  "switchboard-outbound-tls",
  "switchboard-session-calls",
  "switchboard-session-events",
+ "switchboard-session-payloads",
  "switchboard-session-ports",
  "switchboard-session-read-service",
  "switchboard-session-store",

@@ -52,6 +52,7 @@ mod remote_create_registration;
 mod remote_create_submit;
 mod session_approval_status;
 mod session_read_directory;
+mod session_read_disclosure;
 mod session_title_calls;
 mod session_title_lanes;
 mod session_title_producer;
@@ -86,6 +87,7 @@ pub use session_approval_status::{
     SessionApprovalCallRefusal, SessionApprovalStanding, SessionApprovalSummary,
 };
 pub use session_read_directory::{LiveSessions, StoredSessionReadDirectory};
+pub use session_read_disclosure::MacApprovalWaitDisclosure;
 pub use session_title_calls::TitleUpdateNotAnswered;
 pub use session_title_producer::{IgnoredProviderTitle, SessionTitleProducer};
 pub use session_title_projection::{
