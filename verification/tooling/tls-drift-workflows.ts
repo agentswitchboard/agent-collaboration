@@ -3,7 +3,9 @@
  * Verifier O1, O2, RC1, RC2).
  *
  * Reads every step's `run:` script, finds every `cargo …` / `worker-build …` simple command
- * (including inside `$(…)` substitutions, loops and conditionals) and classifies it
+ * (including inside `$(…)` substitutions, loops and conditionals, and behind execution prefixes
+ * such as `command -p` or `env FOO=1`, Review DR4; a prefix that cannot be followed before a
+ * build tool fails) and classifies it
  * (`tls-build-classification.ts`). A compiling command needs a gate
  *   node verification/tooling/assert-tls-provider-graph.ts <role> [--per-package] -- <same words>
  * whose words equal the build's words (environment assignments and redirections aside), whose
@@ -22,8 +24,9 @@
  *   array subscripts, slices, nested and arithmetic expansions; an indirect or assigning
  *   expansion cannot be bounded and approves nothing;
  * - the working directory cannot change between it and the build (`cd`, `pushd`, `popd`,
- *   `eval`, `source`, a function that can, or a dynamic call when one exists), whatever the
- *   argv reads (Review DR1).
+ *   `eval`, `source`, also behind `command` / `builtin` and other execution prefixes, a prefix
+ *   that cannot be followed, a function that can, or a dynamic call when one exists), whatever
+ *   the argv reads (Review DR1, DR4).
  * A step whose control flow cannot be followed approves nothing.
  */
 import {
@@ -38,6 +41,7 @@ import {
   referencedVariables,
   referencesVolatile,
   unboundedReference,
+  unwrapExecutionPrefixes,
   type Block,
   type ScopedCommand,
 } from "./shell-control-flow.ts";
@@ -276,12 +280,22 @@ function stepViolations(file: string, flow: StepFlow): string[] {
     .map((command) => gateCall(command, stepIgnoresErrors))
     .filter((gate): gate is GateCall => gate !== undefined);
   for (const command of commands) {
-    if (!isBuildTool(command.words)) continue;
+    const where = `${file}:${command.line}`;
+    const unwrapped = unwrapExecutionPrefixes(command.words);
+    if (unwrapped.kind === "unprovable") {
+      if (command.words.some((word) => isBuildTool([word])))
+        violations.push(
+          `${where}: a build tool runs behind an execution prefix that cannot be followed (${unwrapped.reason}): ${command.words.join(" ")}`,
+        );
+      continue;
+    }
+    if (unwrapped.kind === "introspection" || !isBuildTool(unwrapped.words)) continue;
+    // Matched against gates as written (assignments aside): a prefixed build needs a gate with
+    // the same prefix, so `env -C dir cargo …` cannot borrow a plain gate (Review DR4).
     const words = withoutEnvironment(command.words);
     const classification = classifyBuildCommand(
-      words.map((word) => word.replace(/^["']|["']$/g, "")),
+      unwrapped.words.map((word) => word.replace(/^["']|["']$/g, "")),
     );
-    const where = `${file}:${command.line}`;
     if (classification.kind === "unclassified") {
       violations.push(
         `${where}: unclassified invocation (${classification.reason}): ${words.join(" ")}`,

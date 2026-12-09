@@ -524,6 +524,79 @@ test("a gate stops approving once the working directory can change before the bu
     assert.deepEqual(workflowViolations("ci.yml", workflow), [], name);
 });
 
+test("a directory change or build behind an execution prefix is still seen (DR4)", () => {
+  const probeBuild = "cargo build --locked -p tls-cwd-probe";
+  const probeGate = `${gate} native-tls -- ${probeBuild}`;
+  const scanned = (workflow: string) => workflowViolations("ci.yml", workflow).join("\n");
+  // The Reviewer's three DR4 probes.
+  for (const between of ["command -p cd ../b", "command -- cd ../b", "builtin -- cd ../b"])
+    assert.match(
+      scanned(step(probeGate, between, probeBuild)),
+      /the working directory can change at line 7 \(cd\), between the gate and the build/,
+      between,
+    );
+  const rejected: [string, string, RegExp][] = [
+    ["command -p --", step(probeGate, "command -p -- cd ../b", probeBuild), /line 7 \(cd\)/],
+    [
+      "command then builtin",
+      step(probeGate, "command -- builtin -- cd ../b", probeBuild),
+      /line 7 \(cd\)/,
+    ],
+    ["command -p pushd", step(probeGate, "command -p pushd ../b", probeBuild), /line 7 \(pushd\)/],
+    ["builtin -- popd", step(probeGate, "builtin -- popd", probeBuild), /line 7 \(popd\)/],
+    ["command -- eval", step(probeGate, 'command -- eval "$x"', probeBuild), /line 7 \(eval\)/],
+    [
+      "unsupported command option",
+      step(probeGate, "command -x cd ../b", probeBuild),
+      /line 7 \(command\)/,
+    ],
+    [
+      "unsupported builtin option",
+      step(probeGate, "builtin -x cd ../b", probeBuild),
+      /line 7 \(builtin\)/,
+    ],
+    [
+      "prefixed cd in a helper",
+      step("hop() { command -p cd ../b; }", probeGate, "hop", probeBuild),
+      /line 8 \(hop\)/,
+    ],
+    [
+      "prefixed cd in a loop the build repeats in",
+      step(probeGate, "for x in a b; do", probeBuild, "builtin -- cd ../b", "done"),
+      /line 9 \(cd\)/,
+    ],
+    [
+      "prefixed build without a gate",
+      step("command -p cargo build --locked -p x"),
+      /missing gate before graph-build command -p cargo build --locked -p x/,
+    ],
+    [
+      "env-prefixed build without a gate",
+      step("env FOO=1 cargo build --locked -p x"),
+      /missing gate before graph-build env FOO=1 cargo build --locked -p x/,
+    ],
+    [
+      "env -C build cannot borrow a plain gate",
+      step(probeGate, `env -C ../b ${probeBuild}`),
+      /mismatched gate: no earlier gate has the argv env -C \.\.\/b cargo build/,
+    ],
+    [
+      "build behind an unsupported prefix option",
+      step("command -x cargo build -p x"),
+      /a build tool runs behind an execution prefix that cannot be followed \(unsupported command option -x\)/,
+    ],
+  ];
+  for (const [name, workflow, expected] of rejected)
+    assert.match(scanned(workflow), expected, name);
+  for (const between of ["command -v cd", "command -V cd", "command -pv cd"])
+    assert.deepEqual(
+      workflowViolations("ci.yml", step(probeGate, between, probeBuild)),
+      [],
+      between,
+    );
+  assert.deepEqual(workflowViolations("ci.yml", step("command -v cargo")), [], "command -v cargo");
+});
+
 test("every command in a literal exec shell string is classified (DR2)", () => {
   const source = (call: string) => `import { exec, execSync } from "node:child_process";\n${call};`;
   const scanned = (call: string) =>
@@ -626,6 +699,49 @@ test("a literal is decoded as ECMAScript evaluates it before its shell string is
     'execSync("cargo metadata --no-deps\\ngit status")',
     'execSync("echo ok\\x3b git status")',
     'execSync("echo ok\\u000a git status")',
+  ])
+    assert.equal(scanned(call), "", call);
+});
+
+test("a build behind an execution prefix in a literal exec string is classified (DR5)", () => {
+  const source = (call: string) => `import { exec, execSync } from "node:child_process";\n${call};`;
+  const scanned = (call: string) =>
+    typeScriptViolations("verification/tooling/example.ts", source(call)).join("\n");
+  const locked = /example.ts:2: execSync runs graph-build `cargo build --locked` through a shell/;
+  // The Reviewer's three DR5 probes.
+  for (const call of [
+    'execSync("command cargo build --locked -p x")',
+    'execSync("command -p cargo build --locked -p x")',
+    'execSync("command -- cargo build --locked -p x")',
+  ])
+    assert.match(scanned(call), locked, call);
+  const unfollowable = /execSync runs a command behind a prefix that cannot be followed/;
+  const rejected: [string, RegExp][] = [
+    ['execSync("command -p -- cargo build --locked -p x")', locked],
+    ['execSync("env FOO=1 cargo build --locked -p x")', locked],
+    ['execSync("env -i cargo build --locked -p x")', locked],
+    ['execSync("/usr/bin/env -u HOME -C . cargo build --locked -p x")', locked],
+    ['execSync("nohup cargo build --locked -p x")', locked],
+    ['execSync("exec -- cargo build --locked -p x")', locked],
+    ['execSync("time -p cargo build --locked -p x")', locked],
+    ['execSync("exec -x cargo build -p x")', unfollowable],
+    ['execSync("nice -n 5 time -p cargo build --locked -p x")', locked],
+    [
+      "execSync(\"command -p bash -c 'cargo build -p x'\")",
+      /execSync runs graph-build `cargo build -p` through a shell/,
+    ],
+    ['execSync("command -x cargo build -p x")', unfollowable],
+    ["execSync(\"env -S 'cargo build -p x'\")", unfollowable],
+    ['execSync("env -u")', unfollowable],
+    ['exec("command -p cargo test -p x")', /exec runs graph-build `cargo test -p`/],
+  ];
+  for (const [call, expected] of rejected) assert.match(scanned(call), expected, call);
+  for (const call of [
+    'execSync("command cargo metadata --no-deps")',
+    'execSync("command -v cargo")',
+    'execSync("command -V cargo")',
+    'execSync("command -pv cargo")',
+    'execSync("env FOO=1 cargo metadata --no-deps")',
   ])
     assert.equal(scanned(call), "", call);
 });

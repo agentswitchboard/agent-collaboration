@@ -250,13 +250,115 @@ export function followControlFlow(events: readonly ShellEvent[]): ControlFlow {
 
 const assignment = /^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?\+?=/;
 
-/** The command a simple command runs: past assignments and `command` / `builtin`. */
-export function invokedName(command: ShellCommand): string {
-  const words = command.words.map((word) => word.replace(/^["']|["']$/g, ""));
+function unquoted(word: string | undefined): string {
+  return (word ?? "").replace(/^["']|["']$/g, "");
+}
+
+/**
+ * What a simple command runs once its execution prefixes are removed (Review DR4, DR5): the
+ * wrapped command's words; a `command -v` / `-V` that only describes a command; or a prefix
+ * whose options cannot be followed, which fails closed.
+ */
+export type UnwrappedCommand =
+  | { readonly kind: "command"; readonly words: readonly string[] }
+  | { readonly kind: "introspection" }
+  | { readonly kind: "unprovable"; readonly reason: string };
+
+/** The options one execution prefix accepts before the command it runs. */
+interface ExecutionPrefix {
+  /** Options that take no value. */
+  readonly flags: RegExp;
+  /** Options whose value is the next word. */
+  readonly valued: RegExp;
+  /** `NAME=VALUE` words among and after the options set the command's environment (`env`). */
+  readonly assignments: boolean;
+  /** An option cluster that describes the command instead of running it (`command -v`). */
+  readonly introspection?: RegExp;
+}
+
+const noOption = /(?!)/;
+const executionPrefixes: ReadonlyMap<string, ExecutionPrefix> = new Map([
+  [
+    "command",
+    {
+      flags: /^-p+$/,
+      valued: noOption,
+      assignments: false,
+      introspection: /^-[pvV]*[vV][pvV]*$/,
+    },
+  ],
+  ["builtin", { flags: noOption, valued: noOption, assignments: false }],
+  [
+    "env",
+    {
+      flags: /^(?:-[i0v]+|--ignore-environment|--null|--verbose|--unset=.+|--chdir=.+)$/,
+      valued: /^-[uC]$/,
+      assignments: true,
+    },
+  ],
+  ["exec", { flags: /^-[cl]+$/, valued: /^-a$/, assignments: false }],
+  ["time", { flags: /^-p$/, valued: noOption, assignments: false }],
+  ["nohup", { flags: noOption, valued: noOption, assignments: false }],
+  ["nice", { flags: /^(?:-\d+|-n-?\d+|--adjustment=-?\d+)$/, valued: /^-n$/, assignments: false }],
+]);
+/**
+ * The lexer (`shell-script-events.ts`) drops a command's leading `exec` or `time` word but not
+ * its options, so a command that starts with an option word is read with their options.
+ */
+const strippedExecOrTime: ExecutionPrefix = {
+  flags: /^-(?:[cl]+|p)$/,
+  valued: /^-a$/,
+  assignments: false,
+};
+
+/**
+ * Removes leading `NAME=VALUE` assignments and every stacked execution prefix (`command`,
+ * `builtin`, `env`, `exec`, `time`, `nohup`, `nice`) with the options each supports, so
+ * `command -p -- builtin -- cd ../b` runs `cd ../b` (Review DR4, DR5). An unsupported option
+ * makes the command unprovable. Words are inspected unquoted; the returned words keep their
+ * quotes.
+ */
+export function unwrapExecutionPrefixes(words: readonly string[]): UnwrappedCommand {
   let index = 0;
-  while (index < words.length && assignment.test(words[index] ?? "")) index++;
-  while (words[index] === "command" || words[index] === "builtin") index++;
-  return words[index] ?? "";
+  const skipAssignments = () => {
+    while (index < words.length && assignment.test(unquoted(words[index]))) index++;
+  };
+  skipAssignments();
+  const startsWithOption = unquoted(words[index]).startsWith("-");
+  for (let first = true; ; first = false) {
+    const named = unquoted(words[index]).split("/").at(-1) ?? "";
+    const stripped = first && startsWithOption;
+    const prefix = stripped ? strippedExecOrTime : executionPrefixes.get(named);
+    const name = stripped ? "exec or time" : named;
+    if (prefix === undefined) return { kind: "command", words: words.slice(index) };
+    if (!stripped) index++;
+    for (;;) {
+      const word = unquoted(words[index]);
+      if (word === "--") {
+        index++;
+        break;
+      }
+      if (prefix.assignments && assignment.test(word)) index++;
+      else if (!word.startsWith("-")) break;
+      else if (prefix.introspection?.test(word) === true) return { kind: "introspection" };
+      else if (prefix.flags.test(word)) index++;
+      else if (prefix.valued.test(word) && index + 1 < words.length) index += 2;
+      else return { kind: "unprovable", reason: `unsupported ${name} option ${word}` };
+    }
+    if (prefix.assignments) skipAssignments();
+  }
+}
+
+/**
+ * The command a simple command runs, past assignments and execution prefixes: empty for a
+ * `command -v` introspection, the prefix itself when its options cannot be followed.
+ */
+export function invokedName(command: ShellCommand): string {
+  const unwrapped = unwrapExecutionPrefixes(command.words);
+  if (unwrapped.kind === "introspection") return "";
+  if (unwrapped.kind === "unprovable")
+    return unquoted(command.words.find((word) => !assignment.test(unquoted(word))));
+  return unquoted(unwrapped.words[0]);
 }
 
 /**
@@ -308,9 +410,14 @@ export function invokesDynamically(command: ShellCommand): boolean {
 /** Builtins that change the shell's working directory, or run text that can. */
 const directoryChangers = new Set(["cd", "pushd", "popd", "eval", "source", "."]);
 
-/** Whether `command` itself can change the running shell's working directory (Review DR1). */
+/**
+ * Whether `command` itself can change the running shell's working directory (Review DR1, DR4),
+ * through any execution prefix. A prefix that cannot be followed counts as a change.
+ */
 export function changesWorkingDirectory(command: ShellCommand): boolean {
-  return directoryChangers.has(invokedName(command));
+  const unwrapped = unwrapExecutionPrefixes(command.words);
+  if (unwrapped.kind === "unprovable") return true;
+  return unwrapped.kind === "command" && directoryChangers.has(unquoted(unwrapped.words[0]));
 }
 
 /**
@@ -460,16 +567,22 @@ const declaringBuiltins = new Set(["export", "declare", "local", "typeset", "rea
 const nameListBuiltins = new Set(["unset", "read", "mapfile", "readarray"]);
 const opaqueBuiltins = new Set(["eval", "source", ".", "let"]);
 
-/** The variables `command` can change in the running shell; `*` when it could be any. */
+/**
+ * The variables `command` can change in the running shell, through any execution prefix
+ * (Review DR4); `*` when it could be any, including behind a prefix that cannot be followed.
+ */
 export function mutatedVariables(command: ShellCommand): Set<string> {
   const names = new Set<string>();
-  const words = command.words.map((word) => word.replace(/^["']|["']$/g, ""));
-  let index = 0;
-  for (; index < words.length; index++) {
-    const name = assignment.exec(words[index] ?? "")?.[1];
+  for (const word of command.words) {
+    const name = assignment.exec(unquoted(word))?.[1];
     if (name === undefined) break;
     names.add(name);
   }
+  const unwrapped = unwrapExecutionPrefixes(command.words);
+  if (unwrapped.kind === "introspection") return names;
+  if (unwrapped.kind === "unprovable") return names.add(anyVariable);
+  const words = unwrapped.words.map(unquoted);
+  const index = 0;
   const builtin = words[index] ?? "";
   const operands = words.slice(index + 1).filter((word) => !word.startsWith("-"));
   const plainName = (word: string) => /^([A-Za-z_][A-Za-z0-9_]*)/.exec(word)?.[1];

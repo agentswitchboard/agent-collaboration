@@ -23,9 +23,10 @@
  * Not covered: an executable computed at run time (not a literal anywhere on its path to the
  * spawn); the gated `runProcess` checks those it runs, a direct spawn is not checked.
  */
+import { unwrapExecutionPrefixes } from "./shell-control-flow.ts";
 import { stepEvents } from "./shell-script-events.ts";
 import { classifyBuildCommand, isBuildToolName } from "./tls-build-classification.ts";
-import { executableName, withoutEnvironment } from "./tls-graph-projection.ts";
+import { executableName } from "./tls-graph-projection.ts";
 
 const spawnFunctions = new Set([
   "spawn",
@@ -226,15 +227,17 @@ const shells = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 function shellRefusal(where: string, callee: string, what: string): string {
   return `${where}: ${callee} runs ${what}; run it through runGatedBuild(…) or a CommandRunner`;
 }
+
 /** How deep `sh -c '… sh -c …'` strings are followed before failing closed. */
 const nestedShellLimit = 3;
 
 /**
  * Every violation in a literal shell string an `exec` / `execSync` runs (Review DR2): each
  * command in it, whatever joins it (`;`, `&&`, `||`, `|`, `&`, newline) and inside `$(…)` or
- * backticks, is classified after its environment assignments; a literal `sh -c` / `bash -c`
- * string is followed; `eval`, a string that cannot be lexed, or nesting past the limit fails
- * closed.
+ * backticks, is classified after its environment assignments and execution prefixes
+ * (`command -p`, `env FOO=1`, `nohup`, …; Review DR5), a `command -v` introspection aside; a
+ * literal `sh -c` / `bash -c` string is followed; `eval`, a string that cannot be lexed, a prefix
+ * that cannot be followed, or nesting past the limit fails closed.
  */
 function shellStringViolations(where: string, callee: string, script: string, depth = 0): string[] {
   const refuse = (what: string) => shellRefusal(where, callee, what);
@@ -249,9 +252,16 @@ function shellStringViolations(where: string, callee: string, script: string, de
   const violations: string[] = [];
   for (const event of events) {
     if (event.kind !== "command") continue;
-    const words = withoutEnvironment(event.command.words).map((word) =>
-      word.replace(/^(["'])(.*)\1$/s, "$2"),
-    );
+    // Review DR5: `command`, `env`, `nohup` and other prefixes run the words after them.
+    const unwrapped = unwrapExecutionPrefixes(event.command.words);
+    if (unwrapped.kind === "introspection") continue;
+    if (unwrapped.kind === "unprovable") {
+      violations.push(
+        refuse(`a command behind a prefix that cannot be followed (${unwrapped.reason})`),
+      );
+      continue;
+    }
+    const words = unwrapped.words.map((word) => word.replace(/^(["'])(.*)\1$/s, "$2"));
     const name = executableName(words[0]);
     if (name === "eval") {
       violations.push(refuse("eval through a shell, which cannot be shown free of builds"));
