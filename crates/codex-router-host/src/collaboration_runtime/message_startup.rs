@@ -48,6 +48,8 @@ pub(super) struct HostMessageInventory {
     pub(super) session_log: Arc<switchboard_session_events::SessionLogWriter>,
     /// The owner of approval custody's log effects, drained before the writer stops.
     pub(super) approval_log_effects: super::approval_startup::ApprovalLogEffects,
+    /// The resolved owner the session read tools answer saved loads for.
+    pub(super) owner_human_id: Option<message_board::HumanId>,
 }
 
 /// The services `start_message_services` composes for the collaboration application.
@@ -61,6 +63,8 @@ pub(super) struct HostMessageServices {
     pub(super) approvals: ApprovalOperations,
     pub(super) interactive_admission:
         Option<Arc<switchboard_session_registration::InteractiveSessionAdmissionService>>,
+    /// The session read tools, when this Mac is enrolled at Host start (`mac-cutover/DEL-15`).
+    pub(super) session_read: Option<collaboration_mcp::SessionReadServing>,
 }
 
 pub(super) fn provider_schedule_executor(
@@ -94,6 +98,7 @@ pub(super) async fn start_message_services(
             keep_warm: KeepWarmOperations::default(),
             approvals: ApprovalOperations::default(),
             interactive_admission: None,
+            session_read: None,
         });
     };
     let antigravity_directory = inventories
@@ -159,7 +164,7 @@ pub(super) async fn start_message_services(
         )),
         clock.clone(),
     ));
-    let mut events = MessageSystemEvents::new(events, ticket_authority)
+    let mut events = MessageSystemEvents::new(events, ticket_authority.clone())
         .with_request_session_proofs(proof_provider.clone());
     if let Some(executor) = inventories.schedule_executor {
         events = events.with_schedule_run_executor(executor);
@@ -192,6 +197,7 @@ pub(super) async fn start_message_services(
         .with_managed_notice(move |machine| push.notice_port(machine))
         .with_wake_delivery(move |machine| wake_push.wake_port(machine));
     let key_custody = startup.session_key_custody();
+    let session_read_facts = startup.session_read_facts.clone();
     let router_root = startup.router_root().to_owned();
     let system = startup
         .start(clock.clone(), directory.clone(), events)
@@ -210,6 +216,19 @@ pub(super) async fn start_message_services(
         .map_err(io::Error::other)?,
     ));
     let _notice_store_installed = notice_credentials.set(Arc::clone(&credentials_store));
+    let session_read = super::session_read_composition::compose_session_read(
+        super::session_read_composition::SessionReadInputs {
+            facts: session_read_facts,
+            ticket_authority,
+            session_log: Arc::clone(&inventories.session_log),
+            provider_store: provider_store_for_warm.clone(),
+            credentials: Arc::clone(&credentials_store),
+            supervisor: inventories.provider_supervisor.clone(),
+            owner_human_id: inventories.owner_human_id.clone(),
+            clock: clock.clone(),
+        },
+    )
+    .await;
     let _installed = interactive_sessions.set(
         switchboard_session_registration::InteractiveSessionCredentials::new(
             system.central_calls(),
@@ -315,6 +334,7 @@ pub(super) async fn start_message_services(
         approvals: ApprovalOperations::new(admission.clone(), Arc::new(approval), clock),
         keep_warm: KeepWarmOperations::new(admission, Arc::new(keep_warm)),
         interactive_admission: Some(interactive_admission),
+        session_read,
     })
 }
 
@@ -355,6 +375,7 @@ pub(super) fn log_bearer_reload(
 pub(crate) struct HostMessageStartup {
     router_root: std::path::PathBuf,
     secrets_root: std::path::PathBuf,
+    session_read_facts: Option<super::session_read_composition::SessionReadHostFacts>,
     #[cfg(test)]
     session_custody_fixture:
         Option<codex_router_secret_store::data_key_custody::KeychainDataKeyCustody>,
@@ -367,12 +388,22 @@ impl HostMessageStartup {
         Self {
             router_root,
             secrets_root,
+            session_read_facts: None,
             #[cfg(test)]
             session_custody_fixture: None,
             #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
             fixture: None,
         }
     }
+    /// The Host-start facts the session read tools are served with.
+    pub(crate) fn with_session_read_facts(
+        mut self,
+        facts: super::session_read_composition::SessionReadHostFacts,
+    ) -> Self {
+        self.session_read_facts = Some(facts);
+        self
+    }
+
     pub(super) fn router_root(&self) -> &std::path::Path {
         &self.router_root
     }

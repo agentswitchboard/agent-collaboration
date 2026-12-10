@@ -164,6 +164,9 @@ pub enum HostError {
     /// The local owner proof key could not be drawn at Host start.
     #[error(transparent)]
     LocalOwnerProofKey(#[from] switchboard_ticket_authority::LocalOwnerProofRandomnessError),
+    /// The session read run id minted at Host start was not a UUIDv7.
+    #[error("session read run id: {0}")]
+    SessionReadRun(workspace_ids::IdValidationError),
     /// No compatible router was available and no owned launch command was supplied.
     #[error("no compatible Codex router is available")]
     RouterUnavailable,
@@ -344,6 +347,13 @@ impl HostRuntime {
         )
         .await;
         let host_clock = Arc::new(router_clock::SystemRuntimeClock::new());
+        // mac-cutover/G11: one read run per Host start; positions survive link reconnects.
+        let session_read_facts =
+            crate::collaboration_runtime::session_read_composition::SessionReadHostFacts::mint(
+                local_owner_proofs.verifier(),
+                host_clock.as_ref(),
+            )
+            .map_err(HostError::SessionReadRun)?;
         let (router_result, app_server_result) = tokio::join!(
             startup_convergence::start_router(
                 &config,
@@ -394,6 +404,7 @@ impl HostRuntime {
             readiness.remote_control_server_name().cloned(),
             router_executable_check,
             host_clock,
+            session_read_facts,
         )
         .await
         {

@@ -329,6 +329,8 @@ mod provider_session_faces;
 mod schema_bundle_retention;
 #[path = "collaboration_runtime/session_log_lifecycle.rs"]
 mod session_log_lifecycle;
+#[path = "collaboration_runtime/session_read_composition.rs"]
+pub(crate) mod session_read_composition;
 #[path = "collaboration_runtime/startup_composition.rs"]
 mod startup_composition;
 
