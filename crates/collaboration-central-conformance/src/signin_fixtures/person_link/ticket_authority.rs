@@ -489,6 +489,34 @@ async fn router_link(
     ))
 }
 
+/// `person`, on a CLI person link of their own at `now`, asks Central for a workspace capability
+/// ticket for `machine` over every workspace they may read there: the call a daemon or a direct
+/// reader makes. `person_url` is any person link route of the organization.
+///
+/// # Errors
+///
+/// The link could not be opened, or the call was not answered.
+pub async fn issue_machine_capability_ticket(
+    client: &reqwest::Client,
+    person_url: &str,
+    person: &Person,
+    now: i64,
+    machine: MachineId,
+) -> Result<IssueMachineCapabilityTicketResult> {
+    let url = LinkRoute::Cli.sibling(person_url)?;
+    let bearer = client_link_bearer(person, LinkRoute::Cli, now, 100, 140)?;
+    let mut link = FeedSocket::new(dial(client, &url, &bearer).await?);
+    link.issue(
+        &person.organization,
+        &correlation(1)?,
+        IssueMachineCapabilityTicket {
+            machine_id: machine,
+            workspace_ids: None,
+        },
+    )
+    .await
+}
+
 async fn daemon_link(host: &impl TicketAuthorityHost, person: &Person) -> Result<FeedSocket> {
     let url = LinkRoute::Cli.sibling(&host.person_url(host.organization()))?;
     let bearer = client_link_bearer(person, LinkRoute::Cli, NOW_SECONDS, 100, 140)?;

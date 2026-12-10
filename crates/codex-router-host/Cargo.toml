@@ -97,7 +97,7 @@ switchboard-session-registration = { workspace = true, features = ["test-support
 central-storage.workspace = true
 central-tool-port.workspace = true
 central-person-link-client = { workspace = true, features = ["test-support"] }
-collaboration-central-conformance = { workspace = true, features = ["session-link-test-support", "signin-test-support"] }
+collaboration-central-conformance = { workspace = true, features = ["session-link-test-support", "signin-test-support", "ticket-authority-test-support"] }
 collaboration-central-tokio = { workspace = true, features = ["test-support"] }
 # Central's pause points and a raw holder machine socket, for the joined parent-approval
 # cases (approvals/DEL-15).
