@@ -229,6 +229,7 @@ impl TypedItemView {
         let placed = PlacedRouterUserMessage {
             id: item.id.clone(),
             order: item.order,
+            first_seen_at_ms: item.first_seen_at_ms,
         };
         let _no_subscribers = self.sender.send(TypedItemChange::Placed(item));
         let _no_subscribers = self
@@ -290,6 +291,7 @@ impl TypedItemView {
         let adopted = PlacedRouterUserMessage {
             id: item.id.clone(),
             order: item.order,
+            first_seen_at_ms: item.first_seen_at_ms,
         };
         let _no_subscribers = self.sender.send(TypedItemChange::Updated(item));
         if newly_completed {

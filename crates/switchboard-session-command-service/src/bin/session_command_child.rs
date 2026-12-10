@@ -44,8 +44,8 @@ use switchboard_session_calls::{
 use switchboard_session_command_service::{
     AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
     CommandAgentPort, CommandLimits, CommandServiceParts, CommandStep, CommandStepProbe,
-    ForkOutcome, ForkedChild, PlacementOutcome, PortCall, RestoreOutcome, SessionCommandService,
-    StopOutcome, sha256_hex,
+    ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome,
+    SessionCommandService, StopOutcome, sha256_hex,
 };
 use switchboard_session_events::{RecordingBudget, SessionLogWriter};
 use switchboard_session_log::{
@@ -171,12 +171,14 @@ impl CommandAgentPort for EffectAgent {
         *next += 1;
         let turn_id = turn_id.clone();
         let item_id = prompt.item_id.clone();
+        let first_seen_at_ms = prompt.user_message.first_seen_at_ms;
         Box::pin(async move {
-            PlacementOutcome::Placed {
+            PlacementOutcome::Placed(HubPlacement {
                 turn_id,
                 place,
                 item_id,
-            }
+                first_seen_at_ms,
+            })
         })
     }
 

@@ -8,11 +8,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use switchboard_session_command_service::{
     AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, ForkOutcome, ForkedChild, PlacementOutcome, PortCall, RestoreOutcome,
-    StopOutcome,
+    CommandAgentPort, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall,
+    RestoreOutcome, StopOutcome,
 };
 use switchboard_session_log::SessionLogKey;
-use switchboard_session_payloads::{CommandRefusalCode, ItemId, ItemOrder, TurnId};
+use switchboard_session_payloads::{CommandRefusalCode, FirstSeenAtMs, ItemId, ItemOrder, TurnId};
 use workspace_ids::{CentralSessionId, RequestId};
 
 /// How the agent answers a start or a steer.
@@ -73,8 +73,8 @@ struct AgentScript {
     restore: RestoreOutcome,
     forks: VecDeque<ForkOutcome>,
     next_place: u64,
-    /// The item id the next placement answers instead of the prompt's own.
-    answered_item_id: Option<ItemId>,
+    /// The item id and first sight the next placement answers instead of the prompt's own.
+    answered_echo: Option<(ItemId, FirstSeenAtMs)>,
     calls: Vec<AgentCall>,
     /// Every prompt handed to a start or a steer, whole.
     prompts: Vec<AgentPrompt>,
@@ -109,7 +109,7 @@ impl MadeUpAgent {
                 restore: RestoreOutcome::Restored,
                 forks: VecDeque::new(),
                 next_place: first_place,
-                answered_item_id: None,
+                answered_echo: None,
                 calls: Vec::new(),
                 prompts: Vec::new(),
             }),
@@ -132,9 +132,10 @@ impl MadeUpAgent {
         self.script().placement = placement;
     }
 
-    /// The next placement answers `item_id` as the id the hub knows the message by.
-    pub fn answer_item_id_once(&self, item_id: ItemId) {
-        self.script().answered_item_id = Some(item_id);
+    /// The next placement answers as the hub does for an echo it placed first: the message is
+    /// known by the echo's `item_id` and keeps the echo's `first_seen_at_ms`.
+    pub fn answer_echo_once(&self, item_id: ItemId, first_seen_at_ms: FirstSeenAtMs) {
+        self.script().answered_echo = Some((item_id, first_seen_at_ms));
     }
 
     pub fn set_steer_starts(&self, turn: Option<TurnId>) {
@@ -210,19 +211,22 @@ impl MadeUpAgent {
             .count()
     }
 
-    /// The next place, under the prompt's own item id unless the test named the id the hub
-    /// answers instead, as it does for an echo placed before the Router's message (R25).
+    /// The next place, under the prompt's own item id and first sight unless the test named
+    /// the echo's the hub answers instead, as it does for an echo placed before the Router's
+    /// message (R25).
     fn place(script: &mut AgentScript, turn_id: TurnId, prompt: &AgentPrompt) -> PlacementOutcome {
         let place = ItemOrder::from(script.next_place);
         script.next_place += 1;
-        PlacementOutcome::Placed {
+        let (item_id, first_seen_at_ms) = script
+            .answered_echo
+            .take()
+            .unwrap_or_else(|| (prompt.item_id.clone(), prompt.user_message.first_seen_at_ms));
+        PlacementOutcome::Placed(HubPlacement {
             turn_id,
             place,
-            item_id: script
-                .answered_item_id
-                .take()
-                .unwrap_or_else(|| prompt.item_id.clone()),
-        }
+            item_id,
+            first_seen_at_ms,
+        })
     }
 }
 

@@ -140,8 +140,9 @@ fn a_router_message_takes_its_place_between_agent_items() {
         PlacedRouterUserMessage {
             id: router_id.clone(),
             order: ItemOrder::from(2),
+            first_seen_at_ms: FirstSeenAtMs::try_from(42_u64).expect("first seen"),
         },
-        "placed first, the message keeps the caller's id"
+        "placed first, the message keeps the caller's id and first sight"
     );
     let items = view.snapshot(0).items;
     assert_eq!(orders(&items), [1, 2, 4]);
@@ -312,16 +313,23 @@ fn an_echo_before_placement_becomes_the_router_message_under_its_first_id() {
         message_body("hi"),
     );
 
-    // Assert: the hub answers the echo's id and place 0; the reply's group is 1, the reply 2.
+    // Assert: the hub answers the echo's id, place 0 and first sight; the reply's group is 1,
+    // the reply 2.
     assert_eq!(
         placed_at,
         PlacedRouterUserMessage {
             id: echoed.id.clone(),
             order: ItemOrder::from(0),
+            first_seen_at_ms: echoed.first_seen_at_ms,
         },
-        "the id and place the echo was first given"
+        "the id, place and first sight the echo was first given"
     );
     assert_ne!(placed_at.id, router_id);
+    assert_ne!(
+        placed_at.first_seen_at_ms,
+        FirstSeenAtMs::try_from(42_u64).expect("first seen"),
+        "never the Router's own first sight"
+    );
     let items = view.snapshot(0).items;
     assert_eq!(orders(&items), [0, 2]);
     let users = user_items(&items);
@@ -430,13 +438,16 @@ fn a_whole_body_echo_longer_than_the_saved_preview_binds_to_the_router_message()
             draft(&mut view, &echo, echo_body(whole));
         }
 
-        // Assert: the id the hub answers is the one the item was first given.
+        // Assert: the id and first sight the hub answers are the ones the item was first given:
+        // the echo's draft was seen at 7, the Router's message carries 42.
         let first_id = echoed_id.unwrap_or_else(|| router_id.clone());
+        let first_seen = if echo_first { 7_u64 } else { 42_u64 };
         assert_eq!(
             placed_at,
             PlacedRouterUserMessage {
                 id: first_id.clone(),
                 order: ItemOrder::from(0),
+                first_seen_at_ms: FirstSeenAtMs::try_from(first_seen).expect("first seen"),
             },
             "echo first: {echo_first}"
         );
@@ -486,6 +497,7 @@ async fn the_hub_places_a_router_message_once() {
         PlacedRouterUserMessage {
             id: message.item_id.clone(),
             order: ItemOrder::from(0),
+            first_seen_at_ms: message.first_seen_at_ms,
         }
     );
     assert!(matches!(

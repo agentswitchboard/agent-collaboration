@@ -18,8 +18,8 @@ use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use provider_session_machines::session_turn_machine::{SessionTurn, TurnId as OwnerTurnId};
 use switchboard_session_command_service::{
     AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, CommandSender, ForkOutcome, ForkedChild, PlacementOutcome, PortCall,
-    RestoreOutcome, StopOutcome,
+    CommandAgentPort, CommandSender, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome,
+    PortCall, RestoreOutcome, StopOutcome,
 };
 use switchboard_session_events::{ProviderSessionEventHub, RouterUserMessage};
 use switchboard_session_log::SessionLogKey;
@@ -190,7 +190,8 @@ impl HostSessionCommandAdapter {
         };
         let message = &prompt.user_message;
         // B1: the hub, the one owner of places, gives the user message its place, and the id
-        // it keeps: the prompt's, or that of the agent's echo placed before it (R25).
+        // and first sight it keeps: the prompt's, or those of the agent's echo placed before
+        // it (R25).
         let placed = self
             .hub
             .place_router_user_message(
@@ -213,11 +214,12 @@ impl HostSessionCommandAdapter {
             Ok(placed) => {
                 // The session's history is in the hub now; its agent output is watched.
                 self.turn_ends.watch(session);
-                PlacementOutcome::Placed {
+                PlacementOutcome::Placed(HubPlacement {
                     turn_id: placed_turn,
                     place: placed.order,
                     item_id: placed.id,
-                }
+                    first_seen_at_ms: placed.first_seen_at_ms,
+                })
             }
             Err(_) => PlacementOutcome::Lost,
         }

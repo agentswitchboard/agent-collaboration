@@ -8,26 +8,18 @@ use switchboard_session_log::{
     QueuePauseReason, SessionLogEventPayload, SessionLogKey,
 };
 use switchboard_session_payloads::{
-    CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, ItemOrder, TurnId, UserBody,
+    CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, UserBody,
 };
 
 use crate::agent_output_correlation::{AnsweringOutput, steered_into};
 use crate::command_core::{CommandCore, EffectCheck};
-use crate::command_ports::{AgentPrompt, PlacementOutcome, PromptUserMessage};
+use crate::command_ports::{AgentPrompt, HubPlacement, PlacementOutcome, PromptUserMessage};
 use crate::command_steps::CommandStep;
 use crate::command_values::{
     Delivered, Delivery, SteerAnswer, command, command_sender, message_text, next_move,
     refused_event, unrecorded,
 };
 use crate::content_digest::sha256_hex;
-
-/// Where the hub put a prompt's user message: its turn, its place and the id it is known by
-/// there, which the log saves exactly (M12, R25).
-struct HubPlacement {
-    turn_id: TurnId,
-    place: ItemOrder,
-    item_id: ItemId,
-}
 
 impl CommandCore {
     pub(crate) async fn deliver(&self, delivery: Delivery) -> Delivered {
@@ -165,17 +157,8 @@ impl CommandCore {
         };
         self.step(CommandStep::AgentAnswered);
         Delivered::Answered(match outcome {
-            PlacementOutcome::Placed {
-                turn_id,
-                place,
-                item_id,
-            } => {
-                let steered = steered_into(&delivery.prompt.verb, &turn_id);
-                let placed = HubPlacement {
-                    turn_id,
-                    place,
-                    item_id,
-                };
+            PlacementOutcome::Placed(placed) => {
+                let steered = steered_into(&delivery.prompt.verb, &placed.turn_id);
                 self.place(&delivery, &agent_prompt, placed, steered)
                     .await
                     .unwrap_or(CommandEnding::MayHaveHappened {
@@ -206,8 +189,9 @@ impl CommandCore {
         })
     }
 
-    /// R71, R78: the placement and the user message, under the id and at the place the hub
-    /// gave it and with the same fields the agent port was handed, in one forced save. Only
+    /// R71, R78: the placement and the user message, under the id, at the place and with the
+    /// first sight the hub gave it and with the body fields the agent port was handed, in one
+    /// forced save. Only
     /// once that is saved does the prompt await the agent's answering output, and is seen at
     /// the agent if that output already came (R62).
     async fn place(
@@ -221,6 +205,7 @@ impl CommandCore {
             turn_id,
             place,
             item_id,
+            first_seen_at_ms,
         } = placed;
         // R62: a steer is answered only by output after its own message; a prompt that
         // started its turn (or that the agent started one for) by any on it.
@@ -234,7 +219,7 @@ impl CommandCore {
             id: item_id.clone(),
             turn: Some(turn_id.clone()),
             order: place,
-            first_seen_at_ms: message.first_seen_at_ms,
+            first_seen_at_ms,
             body: ItemBody::User {
                 body: UserBody::Message {
                     text: message.text,

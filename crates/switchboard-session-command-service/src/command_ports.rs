@@ -68,17 +68,23 @@ pub struct AgentPrompt {
     pub user_message: PromptUserMessage,
 }
 
+/// Where the hub put a prompt's user message, which the log saves exactly (M12): the turn the
+/// agent took the prompt into, its place, the id the hub knows it by and when the hub first saw
+/// it. The id and first sight are the prompt's own unless the agent's echo of it was placed
+/// first, whose id and first sight the message then keeps (R25).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HubPlacement {
+    pub turn_id: TurnId,
+    pub place: ItemOrder,
+    pub item_id: ItemId,
+    pub first_seen_at_ms: FirstSeenAtMs,
+}
+
 /// How a start or a steer ended at the agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlacementOutcome {
-    /// The agent took the prompt into `turn_id`; the hub gave its user message `place` and
-    /// knows it by `item_id` (M12). That is the prompt's own item id unless the agent's echo
-    /// of it was placed first, whose id the message then keeps (R25).
-    Placed {
-        turn_id: TurnId,
-        place: ItemOrder,
-        item_id: ItemId,
-    },
+    /// The agent took the prompt and the hub placed its user message.
+    Placed(HubPlacement),
     /// The agent refused before any effect.
     Refused(CommandRefusalCode),
     /// No answer came back: it may have happened (R61).

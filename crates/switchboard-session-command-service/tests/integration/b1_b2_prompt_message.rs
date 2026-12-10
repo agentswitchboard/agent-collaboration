@@ -6,7 +6,7 @@
 use switchboard_session_calls::CommandEnding;
 use switchboard_session_command_service::CommandSender;
 use switchboard_session_log::{CommandEvent, SessionLogEventPayload};
-use switchboard_session_payloads::{Item, ItemBody, ItemId, ItemOrder, UserBody};
+use switchboard_session_payloads::{FirstSeenAtMs, Item, ItemBody, ItemId, ItemOrder, UserBody};
 use workspace_ids::RequestId;
 
 use crate::support::command_rig::{Rig, TestSession, auto, driver, local_owner, person, workspace};
@@ -65,8 +65,9 @@ async fn the_log_keeps_the_user_message_the_port_was_handed_at_the_place_it_answ
 }
 
 /// Oracle: R25, M12 — when the hub answers another id for the user message (the agent's echo
-/// was placed first and keeps its id), the log saves the message, its placement and the
-/// prompt's answer under the hub's id, never the id the prompt was handed.
+/// was placed first and keeps its id and first sight), the log saves the message, its placement
+/// and the prompt's answer under the hub's id and first sight, never the ones the prompt was
+/// handed.
 #[tokio::test]
 async fn the_log_keeps_the_user_message_under_the_id_the_hub_answered() {
     // Arrange
@@ -76,7 +77,8 @@ async fn the_log_keeps_the_user_message_under_the_id_the_hub_answered() {
     let hub_id: ItemId = "01a22cde-9655-7901-9dfd-3bd58f3b40e1"
         .parse()
         .expect("item id");
-    rig.agent.answer_item_id_once(hub_id.clone());
+    let echo_first_seen = FirstSeenAtMs::try_from(7_u64).expect("first sight");
+    rig.agent.answer_echo_once(hub_id.clone(), echo_first_seen);
 
     // Act
     let started = rig
@@ -89,11 +91,17 @@ async fn the_log_keeps_the_user_message_under_the_id_the_hub_answered() {
     // Assert
     let handed = rig.agent.prompt_for(&id).expect("the agent was handed it");
     assert_ne!(handed.item_id, hub_id);
+    assert_ne!(handed.user_message.first_seen_at_ms, echo_first_seen);
     let CommandEnding::Started { item_id, .. } = started else {
         panic!("expected a start, got {started:?}");
     };
     assert_eq!(item_id, hub_id, "the answer names the hub's id");
-    assert_eq!(saved_user_item(&rig, &session, &id).await.id, hub_id);
+    let saved = saved_user_item(&rig, &session, &id).await;
+    assert_eq!(saved.id, hub_id);
+    assert_eq!(
+        saved.first_seen_at_ms, echo_first_seen,
+        "the log keeps the first sight the hub kept for the echo"
+    );
     let placed_ids = rig
         .writer
         .request_events(&session.key, id.as_str())

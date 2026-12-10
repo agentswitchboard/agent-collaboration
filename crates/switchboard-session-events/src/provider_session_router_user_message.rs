@@ -34,14 +34,16 @@ pub struct RouterUserMessage {
     pub echo_match_text: String,
 }
 
-/// Where the hub placed the Router's user message, and the item id it is known by there. The
-/// id is the caller's, unless the agent echoed the message before the Router placed it: then
-/// the echo's item, already given its id and place, becomes the Router's message and keeps both
-/// (R25, M12). The command owner saves the message under exactly this id and place.
+/// Where the hub placed the Router's user message, the item id it is known by there and when
+/// the hub first saw it. The id and first sight are the caller's, unless the agent echoed the
+/// message before the Router placed it: then the echo's item, already given its id, place and
+/// first sight, becomes the Router's message and keeps all three (R25, M12). The command owner
+/// saves the message under exactly these.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlacedRouterUserMessage {
     pub id: ItemId,
     pub order: ItemOrder,
+    pub first_seen_at_ms: FirstSeenAtMs,
 }
 
 /// Whether the agent's echoed user text is the Router's message: the whole text the agent was
