@@ -362,17 +362,24 @@ impl V10Stack {
             .expect("unavailable provider"),
         ];
         if let Some(receipt) = &self.live_agent {
-            providers.push(codex_router_host::ExternalProviderStartup::Launch(
-                codex_router_host::ExternalProviderLaunchBinding::claude(
-                    PathBuf::from("node"),
-                    vec![
-                        BEHAVIOR_AGENT.to_owned(),
-                        receipt.display().to_string(),
-                        "lifecycle".to_owned(),
-                    ],
-                )
-                .expect("live agent launch"),
-            ));
+            let mut binding = codex_router_host::ExternalProviderLaunchBinding::claude(
+                PathBuf::from("node"),
+                vec![
+                    BEHAVIOR_AGENT.to_owned(),
+                    receipt.display().to_string(),
+                    "lifecycle".to_owned(),
+                ],
+            )
+            .expect("live agent launch");
+            // A Claude launch starts only when a global `claude` is on its PATH; the stack
+            // declares its own, so `claude-local` gets its binding on a machine without Claude
+            // Code installed (Linux CI) exactly as on one with it.
+            codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
+                &self.router_root,
+                &mut binding.launch.environment,
+            )
+            .expect("test-owned global Claude executable");
+            providers.push(codex_router_host::ExternalProviderStartup::Launch(binding));
         }
         providers
     }
