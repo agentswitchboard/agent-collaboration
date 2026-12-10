@@ -444,6 +444,7 @@ impl CollaborationRuntime {
                 mcp_tokens: std::sync::Arc::clone(&mcp_tokens),
                 session_log,
                 approval_log_effects: session_log_lifecycle.approval_log_effects(),
+                owner_human_id: owner_human_id.clone(),
             },
         )
         .await?;
@@ -471,6 +472,7 @@ impl CollaborationRuntime {
                 native_definitions,
                 router_executable_check,
                 mcp_token_authenticator,
+                session_read: message_services.session_read,
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             });

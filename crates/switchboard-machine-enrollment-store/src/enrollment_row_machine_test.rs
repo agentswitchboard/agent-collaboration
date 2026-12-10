@@ -92,6 +92,7 @@ fn active(generation: i64, enrollment: &str) -> StoredEnrollmentRow {
         deployment: DEPLOYMENT.into(),
         enrollment_id: enrollment.into(),
         sealed,
+        owner_person_id: None,
     }
 }
 

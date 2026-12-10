@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant};
+use workspace_ids::PersonId;
 
 const SEALED_FORMAT_VERSION: u8 = 1;
 const MINIMUM_SEALED_LENGTH: usize = 1 + 12 + 16 + 1;
@@ -15,6 +16,8 @@ pub enum StoredEnrollmentRow {
         organization_id: String,
         deployment: String,
         enrollment_id: String,
+        /// The person who enrolled the machine (`initiative/D135`), when a grant named one.
+        owner_person_id: Option<PersonId>,
         sealed: Vec<u8>,
     },
     Ended {
@@ -35,6 +38,7 @@ impl std::fmt::Debug for StoredEnrollmentRow {
                 organization_id,
                 deployment,
                 enrollment_id,
+                owner_person_id,
                 sealed,
             } => formatter
                 .debug_struct("Active")
@@ -42,6 +46,7 @@ impl std::fmt::Debug for StoredEnrollmentRow {
                 .field("organization_id", organization_id)
                 .field("deployment", deployment)
                 .field("enrollment_id", enrollment_id)
+                .field("owner_person_id", owner_person_id)
                 .field("sealed", &format_args!("<redacted {} bytes>", sealed.len()))
                 .finish(),
             Self::Ended {
@@ -114,6 +119,7 @@ impl StoredEnrollmentRow {
                 organization_id,
                 deployment,
                 enrollment_id,
+                owner_person_id,
                 sealed,
                 ..
             } => (
@@ -121,6 +127,7 @@ impl StoredEnrollmentRow {
                     organization_id: organization_id.as_str().into(),
                     deployment: deployment.as_str().into(),
                     enrollment_id: enrollment_id.as_str().into(),
+                    owner_person_id: owner_person_id.as_ref().map(|owner| owner.as_str().into()),
                 },
                 Some(sealed.as_slice()),
             ),
@@ -158,6 +165,7 @@ impl StoredEnrollmentRow {
                     organization_id,
                     deployment,
                     enrollment_id,
+                    owner_person_id,
                     ..
                 },
                 Some(sealed),
@@ -172,6 +180,7 @@ impl StoredEnrollmentRow {
                     organization_id,
                     deployment,
                     enrollment_id,
+                    owner_person_id,
                     sealed,
                 })
             }
@@ -205,6 +214,8 @@ pub enum StoredEnrollmentRowMetadata {
         organization_id: String,
         deployment: String,
         enrollment_id: String,
+        /// The person who enrolled the machine (`initiative/D135`), when a grant named one.
+        owner_person_id: Option<PersonId>,
     },
     Ended {
         generation: i64,
@@ -246,16 +257,22 @@ impl StoredEnrollmentRowMetadata {
                 organization_id,
                 deployment,
                 enrollment_id,
+                owner_person_id,
             } => {
                 if generation == i64::MAX {
                     return Err(EnrollmentRowCorruption::Generation);
                 }
                 validate_ids(&organization_id, &enrollment_id)?;
+                let owner_person_id = owner_person_id
+                    .map(|owner| PersonId::try_from(owner.into_owned()))
+                    .transpose()
+                    .map_err(|_| EnrollmentRowCorruption::OwnerPersonId)?;
                 Ok(Self::Active {
                     generation,
                     organization_id: organization_id.into_owned(),
                     deployment: deployment.into_owned(),
                     enrollment_id: enrollment_id.into_owned(),
+                    owner_person_id,
                 })
             }
             EnrollmentMetadata::Ended {
@@ -304,6 +321,8 @@ enum EnrollmentMetadata<'row> {
         organization_id: std::borrow::Cow<'row, str>,
         deployment: std::borrow::Cow<'row, str>,
         enrollment_id: std::borrow::Cow<'row, str>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_person_id: Option<std::borrow::Cow<'row, str>>,
     },
     Ended {
         organization_id: std::borrow::Cow<'row, str>,
@@ -367,6 +386,12 @@ pub enum EnrollmentRowCorruption {
     EnrollmentId,
     #[error("enrollment metadata contains an invalid deployment")]
     Deployment,
+    #[error("enrollment metadata names an invalid owner")]
+    OwnerPersonId,
     #[error("enrollment ciphertext has an invalid structure")]
     SealedFormat,
 }
+
+#[cfg(test)]
+#[path = "enrollment_row_test.rs"]
+mod tests;

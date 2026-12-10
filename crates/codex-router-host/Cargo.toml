@@ -16,6 +16,7 @@ test-support = [
     "switchboard-session-events/test-support",
     "switchboard-session-registration/test-support",
     "switchboard-session-store/test-support",
+    "router-clock/test-support",
 ]
 runtime-test-support = [
     "router-clock/test-support",
@@ -97,7 +98,7 @@ switchboard-session-registration = { workspace = true, features = ["test-support
 central-storage.workspace = true
 central-tool-port.workspace = true
 central-person-link-client = { workspace = true, features = ["test-support"] }
-collaboration-central-conformance = { workspace = true, features = ["session-link-test-support", "signin-test-support"] }
+collaboration-central-conformance = { workspace = true, features = ["session-link-test-support", "signin-test-support", "ticket-authority-test-support"] }
 collaboration-central-tokio = { workspace = true, features = ["test-support"] }
 # Central's pause points and a raw holder machine socket, for the joined parent-approval
 # cases (approvals/DEL-15).
@@ -112,6 +113,7 @@ switchboard-message-system = { workspace = true, features = ["test-support"] }
 switchboard-machine-core-store.workspace = true
 workspace-model.workspace = true
 switchboard-session-events = { workspace = true, features = ["test-support"] }
+switchboard-session-calls.workspace = true
 switchboard-session-log.workspace = true
 switchboard-session-payloads.workspace = true
 switchboard-session-store = { workspace = true, features = ["test-support"] }

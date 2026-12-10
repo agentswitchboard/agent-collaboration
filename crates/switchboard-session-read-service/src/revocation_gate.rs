@@ -195,6 +195,62 @@ impl RevocationGate {
         }
     }
 
+    /// Runs `deliver` only while `fence` still holds, under the gate's read lock: every
+    /// advance takes the write lock, so none can fall between the check and the hand-over
+    /// `deliver` makes (`mac-cutover/DEL-15`). `deliver` must not wait.
+    ///
+    /// # Errors
+    ///
+    /// [`Revoked`] when any value the read was admitted under has advanced; `deliver` then
+    /// never runs.
+    pub fn try_release_into<Delivered>(
+        &self,
+        fence: &ReleaseFence,
+        deliver: impl FnOnce() -> Delivered,
+    ) -> Result<Delivered, Revoked> {
+        let now_ms = self.now_ms();
+        let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
+        if current.holds(fence, now_ms) {
+            Ok(deliver())
+        } else {
+            Err(Revoked)
+        }
+    }
+
+    /// [`Self::try_release_into`] after the test hold every release passes, so a test can
+    /// revoke between a reply's preparation and its hand-over.
+    ///
+    /// # Errors
+    ///
+    /// [`Revoked`] when any value the read was admitted under has advanced.
+    #[cfg_attr(
+        not(feature = "test-support"),
+        expect(
+            clippy::unused_async,
+            reason = "only a test hold awaits here; callers keep one signature"
+        )
+    )]
+    pub async fn hand_over<Delivered>(
+        &self,
+        fence: &ReleaseFence,
+        deliver: impl FnOnce() -> Delivered,
+    ) -> Result<Delivered, Revoked> {
+        #[cfg(feature = "test-support")]
+        let _held = self.release_hold.pass().await;
+        self.try_release_into(fence, deliver)
+    }
+
+    /// Test support: whether an advance would have to wait now, because a release holds the
+    /// gate's read lock.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn advance_would_wait(&self) -> bool {
+        matches!(
+            self.current.try_write(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
     /// When, on the injected clock's elapsed time, the ticket `fence` was admitted under
     /// expires, so an idle follow wakes and re-checks at that moment; none for a read under no
     /// ticket.

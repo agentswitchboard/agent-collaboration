@@ -8,6 +8,7 @@ use switchboard_session_calls::{
 };
 use switchboard_session_payloads::{LoadQuery, LoadRequest};
 
+use crate::guarded_release::GuardedReply;
 use crate::read_principal::VerifiedReadPrincipal;
 
 /// The frames of one follow call, in order. The last frame is always a `FollowFrame::End`.
@@ -50,6 +51,52 @@ pub trait SessionReadPort: Send + Sync {
         principal: &VerifiedReadPrincipal,
         request: WaitingApprovalsRequest,
     ) -> impl Future<Output = WaitingApprovalsResponse> + Send;
+}
+
+/// The frames of one follow call as prepared replies, for a server that hands each over itself.
+/// After a frame's barrier refuses, the server sends the frame's refusal and stops reading.
+pub trait GuardedFollowFrames: Send {
+    /// The next frame and its guard, or `None` after the end frame was returned.
+    fn next_guarded_frame(
+        &mut self,
+    ) -> impl Future<Output = Option<GuardedReply<FollowFrame>>> + Send;
+}
+
+/// The five session read calls for a server that hands replies over itself: each reply comes
+/// with the barrier of the exact authority it was admitted under (the queried workspaces only),
+/// so the server's hand-over and the revocation check are one operation.
+pub trait GuardedSessionReadPort: Send + Sync {
+    type GuardedFollow: GuardedFollowFrames;
+
+    fn inspect_guarded(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: InspectRequest,
+    ) -> impl Future<Output = GuardedReply<InspectResponse>> + Send;
+
+    fn page_guarded(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: PageRequest,
+    ) -> impl Future<Output = GuardedReply<PageResponse>> + Send;
+
+    fn follow_guarded(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: FollowRequest,
+    ) -> impl Future<Output = Self::GuardedFollow> + Send;
+
+    fn search_guarded(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: SearchRequest,
+    ) -> impl Future<Output = GuardedReply<SearchResponse>> + Send;
+
+    fn waiting_approvals_guarded(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: WaitingApprovalsRequest,
+    ) -> impl Future<Output = GuardedReply<WaitingApprovalsResponse>> + Send;
 }
 
 /// The admitted load of a saved session, under an operation ID the caller already holds.

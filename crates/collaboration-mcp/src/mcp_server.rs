@@ -47,6 +47,7 @@ mod conversation_tool_results;
 mod coordination_approval_tools;
 mod coordination_keep_warm_tools;
 mod coordination_schedule_tools;
+mod guarded_release;
 mod interaction_tools;
 mod link_tools;
 mod message_tools;
@@ -54,9 +55,19 @@ mod notice_tools;
 #[cfg(test)]
 #[path = "mcp_server/provider_observation_schema_test.rs"]
 mod provider_observation_schema_test;
+mod read_connection_pool;
 mod result_converters;
 mod schema_binding;
+mod session_read_http;
+mod session_read_loads;
+mod session_read_tools;
 mod session_tools;
+pub use read_connection_pool::{ReadConnectionPool, ReaderPoolLimits};
+pub(crate) use session_read_http::{SessionReadIntercept, serve_session_reads};
+pub use session_read_loads::{SavedLoad, SavedSessionLoads};
+#[cfg(test)]
+pub(crate) use session_read_tools::FOLLOW_FRAME_NOTIFICATION as FOLLOW_FRAME_NOTIFICATION_FOR_TESTS;
+pub use session_read_tools::SessionReadServing;
 mod tool_output_contract;
 mod wake_tools;
 use application_tool_results::{
@@ -100,10 +111,15 @@ impl ToolSurface {
         native_definitions: Option<&NativeSchemaDefinitions>,
     ) -> Self {
         let router = endpoint_tool_router(endpoint);
-        let tools = resolve_tool_schemas(
+        let mut tools = resolve_tool_schemas(
             &router,
             native_definitions.map(NativeSchemaDefinitions::definitions),
         );
+        // The session read tools are answered in front of the MCP library, so the reply's
+        // hand-over runs inside the revocation gate's lock; they are listed here all the same.
+        if endpoint == McpEndpoint::Session {
+            tools.extend(session_read_tools::read_tool_catalog());
+        }
         Self {
             endpoint,
             router,
@@ -149,6 +165,11 @@ pub fn endpoint_tool_names(endpoint: McpEndpoint) -> Vec<String> {
         .list_all()
         .into_iter()
         .map(|tool| tool.name.to_string())
+        .chain(
+            read_tools_served_on(endpoint)
+                .iter()
+                .map(|tool| tool.name().to_owned()),
+        )
         .collect();
     names.sort();
     names
@@ -157,9 +178,23 @@ pub fn endpoint_tool_names(endpoint: McpEndpoint) -> Vec<String> {
 /// The endpoint that serves `tool`, read from the same routers the endpoints are built from.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn endpoint_serving(tool: &str) -> Option<McpEndpoint> {
-    McpEndpoint::ALL
-        .into_iter()
-        .find(|endpoint| endpoint_tool_router(*endpoint).has_route(tool))
+    McpEndpoint::ALL.into_iter().find(|endpoint| {
+        endpoint_tool_router(*endpoint).has_route(tool)
+            || read_tools_served_on(*endpoint)
+                .iter()
+                .any(|read| read.name() == tool)
+    })
+}
+
+/// The session read tools `endpoint` serves in front of the MCP library: all of them on
+/// `/mcp/session`, none elsewhere.
+fn read_tools_served_on(
+    endpoint: McpEndpoint,
+) -> &'static [crate::session_read_admission::SessionReadTool] {
+    match endpoint {
+        McpEndpoint::Session => &session_read_tools::SERVED_READ_TOOLS,
+        McpEndpoint::Coordination | McpEndpoint::Workspace => &[],
+    }
 }
 
 /// The MCP server name an endpoint reports at initialize.
@@ -419,7 +454,10 @@ impl ServerHandler for CollaborationMcpServer {
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
         let caller = context.ct.clone();
-        let authenticated = caller_auth::authenticated_caller(&context);
+        let authenticated = match caller_auth::agent_caller(&context) {
+            Ok(authenticated) => authenticated,
+            Err(refused) => return Ok(CallToolResponse::Complete(*refused)),
+        };
         if matches!(self.surface.endpoint, McpEndpoint::Coordination)
             && coordination_approval_tools::is_approval_tool(request.name.as_ref())
             && let Err(refused) = caller_auth::require_verified_session_caller(&authenticated)

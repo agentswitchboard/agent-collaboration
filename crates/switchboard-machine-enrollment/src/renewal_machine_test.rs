@@ -89,6 +89,7 @@ fn binding(version: u64, id: &str, token: &str) -> EnrollmentBinding {
             enrollment_id: id.parse().unwrap(),
             refresh_token: SecretValue::new(token.to_owned()).unwrap(),
         },
+        owner_person_id: None,
     }
 }
 
@@ -97,6 +98,7 @@ fn grant(id: &str) -> RefreshAnswer {
         credential: binding(2, id, "rotated").credential,
         access_token: SecretValue::new("access".to_owned()).unwrap(),
         expires_in: Duration::from_secs(10),
+        owner_person_id: None,
     })
 }
 

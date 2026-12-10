@@ -127,4 +127,29 @@ impl SessionLogKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The key of a hub session's log: its endpoint's service id and endpoint id, then the
+    /// agent's session id. This is the one place the form is written; neither id of the
+    /// endpoint holds a `/`, so the session id is everything after the second one.
+    #[must_use]
+    pub fn for_hub_session(service_id: &str, endpoint_id: &str, session_id: &str) -> Self {
+        Self(format!("{service_id}/{endpoint_id}/{session_id}"))
+    }
+
+    /// The service id, endpoint id and agent session id this key names, when it is a hub
+    /// session's key.
+    #[must_use]
+    pub fn hub_session(&self) -> Option<(&str, &str, &str)> {
+        let (service_id, rest) = self.0.split_once('/')?;
+        let (endpoint_id, session_id) = rest.split_once('/')?;
+        (!service_id.is_empty() && !endpoint_id.is_empty() && !session_id.is_empty()).then_some((
+            service_id,
+            endpoint_id,
+            session_id,
+        ))
+    }
 }
+
+#[cfg(test)]
+#[path = "session_log_ids_test.rs"]
+mod tests;

@@ -66,6 +66,7 @@ fn approval() -> PollAnswer {
         },
         access_token: SecretValue::new("fictional-access".into()).unwrap(),
         expires_in: Duration::from_secs(60),
+        owner_person_id: None,
     })
 }
 

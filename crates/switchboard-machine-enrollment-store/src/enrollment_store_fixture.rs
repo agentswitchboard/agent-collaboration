@@ -167,6 +167,7 @@ impl Fixture {
                 enrollment_id: enrollment.parse().unwrap(),
                 refresh_token: token_value(token),
             },
+            owner_person_id: None,
         }
     }
 

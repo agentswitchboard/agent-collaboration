@@ -38,6 +38,14 @@ message-board = { path = "../message-board", version = "0.1.20" }
 rmcp.workspace = true
 router-clock.workspace = true
 session-event-model = { path = "../session-event-model", version = "0.1.39", optional = true }
+# The session read tools: their verified callers, ticket and local owner admission (DEL-15).
+switchboard-session-calls.workspace = true
+switchboard-session-payloads.workspace = true
+switchboard-session-ports.workspace = true
+switchboard-session-read-service.workspace = true
+switchboard-ticket-authority.workspace = true
+workspace-capability-ticket.workspace = true
+workspace-ids.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -69,7 +77,13 @@ tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 # A canonical signed worst-case ticket for the listener's header budget (sessions/DEL-23 F4).
 aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["alloc", "non-fips"] }
-workspace-capability-ticket.workspace = true
+# A real ticket authority feed and release gate for the session read admission tests (DEL-15).
+base64 = "0.22.1"
+central-link-protocol.workspace = true
+chrono.workspace = true
+switchboard-central-link.workspace = true
+switchboard-session-read-service = { workspace = true, features = ["test-support"] }
+switchboard-session-ports = { workspace = true, features = ["test-support"] }
 tokio-tungstenite.workspace = true
 rustls.workspace = true
 switchboard-outbound-tls.workspace = true

@@ -29,21 +29,35 @@ const SESSION_WORKSPACE_SEEDED_AT: &str = "2030-03-17T17:46:40.000Z";
 /// The directory row of [`SESSION_WORKSPACE`] and the enrolled `machine_id`'s
 /// active allowance to use it.
 pub fn session_workspace_batch(machine_id: &str) -> StatementBatch {
+    served_workspace_batch(SESSION_WORKSPACE, machine_id)
+}
+
+/// The directory row of `workspace_id` and the enrolled `machine_id`'s active allowance to
+/// serve it. Distinct workspace ids must differ in their last twelve characters, from which
+/// the allowance id is derived.
+pub fn served_workspace_batch(workspace_id: &str, machine_id: &str) -> StatementBatch {
     let text = |value: &str| SqlValue::Text(value.to_owned());
+    // Workspace names are unique in the directory; the session workspace keeps its own.
+    let name = if workspace_id == SESSION_WORKSPACE {
+        "Fixture session workspace".to_owned()
+    } else {
+        format!("Fixture workspace {workspace_id}")
+    };
     StatementBatch {
         statements: vec![
             GuardedStatement {
                 statement: Statement {
-                    sql: "INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?,'Fixture session workspace','active',?,?)",
+                    sql: "INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?,?,'active',?,?)",
                     args: vec![
-                        text(SESSION_WORKSPACE),
+                        text(workspace_id),
+                        text(&name),
                         text(SESSION_WORKSPACE_SEEDED_AT),
                         text(SESSION_WORKSPACE_SEEDED_AT),
                     ],
                 },
                 expect: RowExpectation::Exactly(1),
             },
-            session_workspace_allowance(machine_id),
+            workspace_allowance(workspace_id, machine_id),
         ],
         alarm: central_storage::AlarmUpdate::Unchanged,
     }
@@ -81,21 +95,21 @@ pub fn workspace_member_batch(workspace_id: &str, person_id: &str) -> StatementB
 /// [`session_workspace_batch`] has created it.
 pub fn session_workspace_allowance_batch(machine_id: &str) -> StatementBatch {
     StatementBatch {
-        statements: vec![session_workspace_allowance(machine_id)],
+        statements: vec![workspace_allowance(SESSION_WORKSPACE, machine_id)],
         alarm: central_storage::AlarmUpdate::Unchanged,
     }
 }
 
 /// The allowance id is derived from the machine, as the shared allowance
 /// fixture derives it, so each machine's row is distinct and repeatable.
-fn session_workspace_allowance(machine_id: &str) -> GuardedStatement {
+fn workspace_allowance(workspace_id: &str, machine_id: &str) -> GuardedStatement {
     let text = |value: &str| SqlValue::Text(value.to_owned());
     GuardedStatement {
         statement: Statement {
             sql: "INSERT INTO login_machine_allowances (allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at) VALUES (substr(?1,25,8)||'-'||substr(?1,33,4)||'-7000-8000-'||substr(?2,25,12),?1,?2,'active','verification-seed','automatic',?3,?3) ON CONFLICT (machine_id,workspace_id) DO UPDATE SET state='active'",
             args: vec![
                 text(machine_id),
-                text(SESSION_WORKSPACE),
+                text(workspace_id),
                 text(SESSION_WORKSPACE_SEEDED_AT),
             ],
         },

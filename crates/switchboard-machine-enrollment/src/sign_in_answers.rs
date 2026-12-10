@@ -21,12 +21,16 @@ pub struct DeviceAuthorization {
     pub interval: Duration,
 }
 
-/// Sign-in issues one token grant. The store receives only the refresh credential.
+/// Sign-in issues one token grant. The store receives the refresh credential and the person
+/// the access token names as having enrolled the machine.
 #[derive(Debug)]
 pub struct TokenGrant {
     pub credential: RefreshCredential,
     pub access_token: SecretValue,
     pub expires_in: Duration,
+    /// The enrolling person the access token's `sub` names (`initiative/D135`), or `None`
+    /// when it names no one.
+    pub owner_person_id: Option<workspace_ids::PersonId>,
 }
 
 /// The sign-in decoder produces one of these outcomes for a device-token poll.
@@ -159,6 +163,7 @@ fn decode_grant(body: &[u8]) -> Result<TokenGrant, DecodeAnswerError> {
     if !(1..=3_600).contains(&expires_in) {
         return Err(DecodeAnswerError::Malformed);
     }
+    let owner_person_id = crate::access_token_subject::enrolling_person(&access_token);
     Ok(TokenGrant {
         credential: RefreshCredential {
             enrollment_id: machine_client_id,
@@ -166,6 +171,7 @@ fn decode_grant(body: &[u8]) -> Result<TokenGrant, DecodeAnswerError> {
         },
         access_token,
         expires_in: Duration::from_secs(expires_in),
+        owner_person_id,
     })
 }
 

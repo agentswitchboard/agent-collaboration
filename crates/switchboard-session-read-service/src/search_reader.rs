@@ -14,7 +14,9 @@ use switchboard_session_calls::{
     SearchBody, SearchHit, SearchHitRef, SearchMatchedField, SearchNext,
 };
 use switchboard_session_log::{SearchHit as LoggedHit, SearchSpeaker, SessionLogKey};
-use workspace_ids::{MachineId, SearchResultId, SessionReadAddress};
+use workspace_ids::{
+    AttachmentGeneration, MachineId, SearchResultId, SessionId, SessionReadAddress,
+};
 
 use crate::read_authorization::SearchScopeDigest;
 use crate::read_limits::ReadLimits;
@@ -47,37 +49,45 @@ pub(crate) struct SearchResults {
 
 /// Turns the log's hits, already filtered by the caller's scope, into wire hits. A hit whose
 /// session this Router no longer addresses is dropped before anything is counted.
-pub(crate) fn wire_hits(
+pub(crate) async fn wire_hits(
     logged: Vec<LoggedHit>,
     machine_id: &MachineId,
     directory: &dyn ReadSessionDirectory,
 ) -> Vec<SearchHit> {
-    logged
-        .into_iter()
-        .filter_map(|hit| {
-            let (session_id, attachment_generation) =
-                directory.address_of(&SessionLogKey::new(hit.session_key.clone()))?;
-            Some(SearchHit {
-                address: SessionReadAddress {
-                    machine_id: machine_id.clone(),
-                    session_id,
-                    attachment_generation,
-                },
-                hit: SearchHitRef {
-                    history_id: hit.history_id.parse().ok()?,
-                    item_id: hit.item_id.parse().ok()?,
-                    place: hit.place.into(),
-                    revision: hit.event_number.into(),
-                },
-                matched_field: match hit.speaker {
-                    SearchSpeaker::Person => SearchMatchedField::UserMessage,
-                    SearchSpeaker::Agent => SearchMatchedField::AssistantText,
-                    SearchSpeaker::ToolRequest => SearchMatchedField::ToolRequest,
-                },
-                snippet: Some(bounded(&hit.snippet, SNIPPET_MAX_BYTES)),
-            })
-        })
-        .collect()
+    let mut hits = Vec::with_capacity(logged.len());
+    for hit in logged {
+        let log_key = SessionLogKey::new(hit.session_key.clone());
+        if let Some(address) = directory.address_of(&log_key).await {
+            hits.extend(wire_hit(hit, machine_id, address));
+        }
+    }
+    hits
+}
+
+fn wire_hit(
+    hit: LoggedHit,
+    machine_id: &MachineId,
+    (session_id, attachment_generation): (SessionId, AttachmentGeneration),
+) -> Option<SearchHit> {
+    Some(SearchHit {
+        address: SessionReadAddress {
+            machine_id: machine_id.clone(),
+            session_id,
+            attachment_generation,
+        },
+        hit: SearchHitRef {
+            history_id: hit.history_id.parse().ok()?,
+            item_id: hit.item_id.parse().ok()?,
+            place: hit.place.into(),
+            revision: hit.event_number.into(),
+        },
+        matched_field: match hit.speaker {
+            SearchSpeaker::Person => SearchMatchedField::UserMessage,
+            SearchSpeaker::Agent => SearchMatchedField::AssistantText,
+            SearchSpeaker::ToolRequest => SearchMatchedField::ToolRequest,
+        },
+        snippet: Some(bounded(&hit.snippet, SNIPPET_MAX_BYTES)),
+    })
 }
 
 impl SearchResults {

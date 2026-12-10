@@ -46,6 +46,7 @@ impl RefreshSource for SignedRefresh {
                 refresh_token: SecretValue::new("fictional-rotated-refresh".to_owned()).unwrap(),
             },
             expires_in: Duration::from_secs(600),
+            owner_person_id: None,
         })
     }
 }
@@ -153,6 +154,7 @@ async fn real_central_revocation_ends_the_sqlite_enrollment_and_never_redials_it
             enrollment_id,
             refresh_token: SecretValue::new("fictional-initial-refresh".to_owned()).unwrap(),
         },
+        owner_person_id: None,
     };
     let key = binding.key();
     assert_eq!(

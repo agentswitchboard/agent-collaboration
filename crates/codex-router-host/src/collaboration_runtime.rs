@@ -321,6 +321,13 @@ mod collaboration_api_serving;
 use collaboration_api_serving::{BoundCollaborationApi, ServedCollaborationApi};
 #[path = "collaboration_runtime/lifecycle.rs"]
 mod lifecycle;
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[path = "collaboration_runtime/message_system_test_start.rs"]
+mod message_system_test_start;
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+pub use message_system_test_start::{
+    MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT, TestTailscaleExposure,
+};
 #[path = "collaboration_runtime/native_backend.rs"]
 mod native_backend;
 #[path = "collaboration_runtime/provider_session_faces.rs"]
@@ -329,6 +336,8 @@ mod provider_session_faces;
 mod schema_bundle_retention;
 #[path = "collaboration_runtime/session_log_lifecycle.rs"]
 mod session_log_lifecycle;
+#[path = "collaboration_runtime/session_read_composition.rs"]
+pub(crate) mod session_read_composition;
 #[path = "collaboration_runtime/startup_composition.rs"]
 mod startup_composition;
 

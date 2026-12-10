@@ -10,17 +10,47 @@ use rmcp::model::CallToolResult;
 use serde_json::{Map, Value};
 
 use super::structured_tool_error;
+use crate::session_read_admission::VerifiedHttpCaller;
 
-/// Extracts the Hop 1 authenticated caller injected by the HTTP auth middleware.
-pub(super) fn authenticated_caller(
+/// The caller the HTTP auth middleware verified. A request it never saw is unproven.
+fn verified_http_caller(
     context: &rmcp::service::RequestContext<rmcp::service::RoleServer>,
-) -> McpAuthenticatedCaller {
+) -> VerifiedHttpCaller {
     context
         .extensions
         .get::<http::request::Parts>()
-        .and_then(|parts| parts.extensions.get::<McpAuthenticatedCaller>())
+        .and_then(|parts| parts.extensions.get::<VerifiedHttpCaller>())
         .cloned()
-        .unwrap_or(McpAuthenticatedCaller::Unproven)
+        .unwrap_or(VerifiedHttpCaller::Agent(McpAuthenticatedCaller::Unproven))
+}
+
+/// The agent caller inside an agent tool's handler. `call_tool` already refused every read
+/// credential through [`agent_caller`] before any handler runs, so a reader never gets here;
+/// if one did, it would be no more than unproven.
+pub(super) fn authenticated_caller(
+    context: &rmcp::service::RequestContext<rmcp::service::RoleServer>,
+) -> McpAuthenticatedCaller {
+    match verified_http_caller(context) {
+        VerifiedHttpCaller::Agent(caller) => caller,
+        VerifiedHttpCaller::Reader(_) => McpAuthenticatedCaller::Unproven,
+    }
+}
+
+/// The agent caller of an agent tool. A read credential (a workspace ticket or a local owner
+/// proof) reaches only the session read tools, so every other tool refuses it here, before
+/// caller binding, admission or any effect.
+pub(super) fn agent_caller(
+    context: &rmcp::service::RequestContext<rmcp::service::RoleServer>,
+) -> Result<McpAuthenticatedCaller, Box<CallToolResult>> {
+    match verified_http_caller(context) {
+        VerifiedHttpCaller::Agent(caller) => Ok(caller),
+        VerifiedHttpCaller::Reader(_) => Err(Box::new(structured_tool_error(serde_json::json!({
+            "kind": "readCredentialNotAccepted",
+            "stage": "authentication",
+            "effect": "none",
+            "message": "a workspace ticket or local owner proof reaches only the session read tools",
+        })))),
+    }
 }
 
 /// Owner-socket-only keep-warm management tools. On `LoopbackTcp`, these are

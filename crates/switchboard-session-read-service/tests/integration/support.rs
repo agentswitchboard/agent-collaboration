@@ -23,8 +23,8 @@ use switchboard_session_ports::{
     },
 };
 use switchboard_session_read_service::{
-    ApprovalWaitDisclosure, ReadConnection, ReadLimits, ReadServiceParts, ReadSessionDirectory,
-    RevocationGate, SessionDirectoryEntry, SessionReadService,
+    ApprovalWaitDisclosure, DirectoryLookup, ReadConnection, ReadLimits, ReadServiceParts,
+    ReadSessionDirectory, RevocationGate, SessionDirectoryEntry, SessionReadService,
 };
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{
@@ -111,21 +111,31 @@ impl MapDirectory {
 }
 
 impl ReadSessionDirectory for MapDirectory {
-    fn locate(&self, session_id: &SessionId) -> Option<SessionDirectoryEntry> {
-        self.entries
+    fn locate<'call>(
+        &'call self,
+        session_id: &'call SessionId,
+    ) -> DirectoryLookup<'call, SessionDirectoryEntry> {
+        let found = self
+            .entries
             .lock()
             .expect("directory")
             .get(session_id)
-            .cloned()
+            .cloned();
+        Box::pin(async move { found })
     }
 
-    fn address_of(&self, log_key: &SessionLogKey) -> Option<(SessionId, AttachmentGeneration)> {
-        self.entries
+    fn address_of<'call>(
+        &'call self,
+        log_key: &'call SessionLogKey,
+    ) -> DirectoryLookup<'call, (SessionId, AttachmentGeneration)> {
+        let found = self
+            .entries
             .lock()
             .expect("directory")
             .iter()
             .find(|(_, entry)| entry.log_key == *log_key)
-            .map(|(session_id, entry)| (session_id.clone(), entry.attachment_generation))
+            .map(|(session_id, entry)| (session_id.clone(), entry.attachment_generation));
+        Box::pin(async move { found })
     }
 }
 

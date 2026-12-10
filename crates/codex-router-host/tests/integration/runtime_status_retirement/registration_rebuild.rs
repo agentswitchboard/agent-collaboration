@@ -552,6 +552,7 @@ async fn open_enrollment(
                 .expect("valid deployment"),
             },
             credential: scripted_refresh_credential("fixture-original-refresh".to_owned()),
+            owner_person_id: None,
         };
         assert_eq!(
             store
@@ -583,6 +584,7 @@ impl RefreshSource for ScriptedSignIn {
                 .expect("scripted bearer"),
             expires_in: Duration::from_secs(600),
             credential: scripted_refresh_credential("fixture-rotated-refresh".to_owned()),
+            owner_person_id: None,
         })
     }
 }

@@ -672,3 +672,38 @@ use codex_router_secret_store::{
     session_secret_sealer::{SessionSecret, SessionSecretContext, SessionSecretSealer},
     test_support::MemoryDataKeyCustody,
 };
+
+/// `mac-cutover/DEL-15` (G6): the read directory finds a session by its provider session id
+/// alone. A recorded session is found with its endpoint; a launch still waiting on Central is
+/// withheld like any read outside the registered scope; an unknown id is not found.
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "A wrong lookup is a test failure."
+)]
+async fn a_session_is_found_by_its_provider_session_id_alone() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut store =
+        ProviderOperationStore::open(&root.path().join("provider-operations.sqlite")).await?;
+    let local = record("claude-local", "local-only")?;
+    store.record_session(&local).await?;
+    let launched = record("claude-local", "still-launching")?;
+    store
+        .record_provider_launch(&launched, &attachment()?, &launch(StoredHarness::Claude))
+        .await?;
+
+    let read_id = |text: &str| text.parse::<workspace_ids::SessionId>();
+    assert_eq!(
+        store.session_target(&read_id("local-only")?).await?,
+        Some(local.target.clone())
+    );
+    assert_eq!(
+        store.session_target(&read_id("still-launching")?).await?,
+        None
+    );
+    assert_eq!(
+        store.session_target(&read_id("no-such-session")?).await?,
+        None
+    );
+    Ok(())
+}

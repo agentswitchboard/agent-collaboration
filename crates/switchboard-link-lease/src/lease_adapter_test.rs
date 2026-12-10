@@ -220,6 +220,7 @@ impl Fixture {
                 enrollment_id: "019a0000-0000-7000-8000-000000000003".parse().unwrap(),
                 refresh_token: SecretValue::new("initial-fictional-refresh".into()).unwrap(),
             },
+            owner_person_id: None,
         };
         let store = RowStore {
             row: watch::channel(StoredEnrollment::Active(binding.clone())).0,
@@ -263,6 +264,7 @@ impl Fixture {
             },
             access_token: SecretValue::new("fictional-access-token".into()).unwrap(),
             expires_in: Duration::from_secs(60),
+            owner_person_id: None,
         })
     }
 }

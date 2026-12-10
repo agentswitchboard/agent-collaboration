@@ -334,6 +334,7 @@ impl MacNode {
                 RouterExecutableRelation::Match,
             )),
             mcp_token_authenticator: Some(mcp_tokens.clone()),
+            session_read: None,
             concurrent_requests: 32,
             shutdown: api_shutdown.clone(),
         };

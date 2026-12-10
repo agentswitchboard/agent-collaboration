@@ -210,6 +210,7 @@ async fn a_fresh_mcp_initialize_reports_an_atomically_replaced_router_as_stale()
             std::sync::Arc::clone(&observer),
         )),
         mcp_token_authenticator: None,
+        session_read: None,
         concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
         shutdown: shutdown.clone(),
     };

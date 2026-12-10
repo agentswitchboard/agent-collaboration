@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT target_service_id,target_endpoint_id,\n                    registration_phase,registration_attachment_json,registration_launch_json,\n                    central_session_id,central_settlement_json\n             FROM provider_session_records\n             WHERE target_session_id=?\n             LIMIT 2",
+  "describe": {
+    "columns": [
+      {
+        "name": "target_service_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "target_service_id"
+          }
+        }
+      },
+      {
+        "name": "target_endpoint_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "target_endpoint_id"
+          }
+        }
+      },
+      {
+        "name": "registration_phase",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "registration_phase"
+          }
+        }
+      },
+      {
+        "name": "registration_attachment_json",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "registration_attachment_json"
+          }
+        }
+      },
+      {
+        "name": "registration_launch_json",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "registration_launch_json"
+          }
+        }
+      },
+      {
+        "name": "central_session_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "central_session_id"
+          }
+        }
+      },
+      {
+        "name": "central_settlement_json",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "central_settlement_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "47251e954f854b250aaac5065c2a8e27e1423ffe7478619864ede61f89c712c8"
+}

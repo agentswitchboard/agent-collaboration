@@ -32,6 +32,7 @@ fn previous_binding(script: &SignInScript, version: u64, id: &str) -> Enrollment
             refresh_token: SecretValue::new("test-preexisting-refresh".to_owned())
                 .expect("fictional secret"),
         },
+        owner_person_id: None,
     }
 }
 

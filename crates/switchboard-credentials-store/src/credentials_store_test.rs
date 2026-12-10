@@ -337,6 +337,7 @@ fn stored_enrollment_row_debug_redacts_sealed_secret() {
         deployment: "https://switchboard.example".to_owned(),
         enrollment_id: uuid7_string(),
         sealed: secret,
+        owner_person_id: None,
     };
     let rendered = format!("{row:?}");
     assert!(

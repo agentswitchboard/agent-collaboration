@@ -34,6 +34,7 @@ impl CollaborationLifecycle {
         remote_control_server_name: Option<RemoteControlServerName>,
         router_executable_check: std::sync::Arc<dyn collaboration_mcp::RouterExecutableCheck>,
         clock: Arc<router_clock::SystemRuntimeClock>,
+        session_read_facts: crate::collaboration_runtime::session_read_composition::SessionReadHostFacts,
     ) -> io::Result<Option<Self>> {
         let Some(directory) = config.collaboration_directory() else {
             return Ok(None);
@@ -63,7 +64,8 @@ impl CollaborationLifecycle {
                     let startup = crate::collaboration_runtime::HostMessageStartup::new(
                         root.to_owned(),
                         secrets,
-                    );
+                    )
+                    .with_session_read_facts(session_read_facts);
                     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
                     let startup = startup.with_fixture(config.message_system_fixture());
                     startup

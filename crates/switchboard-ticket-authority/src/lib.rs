@@ -15,5 +15,15 @@
 mod ml_dsa_65;
 mod ticket_authority_gate;
 
+pub use fleet_signin::ticket_authority::{FeedBinding, TicketAdmissionRefusal};
 pub use ml_dsa_65::MacMlDsa65Verifier;
 pub use ticket_authority_gate::TicketAuthorityGate;
+
+/// The local owner proof the Host issues over its operator socket and the session endpoint
+/// verifies (`pq-cryptography/R10`), re-exported so the Router's assembly takes it from the
+/// crate it already composes.
+pub use fleet_signin::local_owner_proof::{
+    IssuedLocalOwnerProof, LocalOwnerProofAuthority, LocalOwnerProofIssuer,
+    LocalOwnerProofRandomnessError, LocalOwnerProofRefusal, LocalOwnerProofVerifier,
+    VerifiedLocalOwnerProof,
+};

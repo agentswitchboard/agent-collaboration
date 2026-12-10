@@ -162,6 +162,39 @@ pagination, failed turns, timeouts, overlap, three retries, skipped disabled
 marks, and the inclusive schedule end. One `ManualClock` drives every mark and
 the live bearer renewals.
 
+`v10_session_read_serving` runs `mac-cutover/V10` (DEL-15) through the session
+read tools the collaboration runtime composes for its enrollment: a real local
+Central with an active ticket signing key, a Mac enrolled with it whose root is
+the runtime's router root, the Mac's real machine link and ticket authority
+feed, one registered session seeded through the real provider store and session
+log before start, and real loopback HTTP on `/mcp/session`, all on one
+`ManualClock` through the `runtime-test-support` start that takes the message
+system (Lead decision G13). A Central-issued ticket reads the kept history
+(inspect, page, baseline follow); refused callers, an unknown session,
+three-part forms and a 16,385-byte ticket get the same refusal; after a restart
+the history keeps its id, and positions from another run or history start
+again. With a Tailscale CLI stand-in (`verification/fixtures/tailscale-serve-agent.ts`)
+the runtime serves remote access as in production, and Central's ticket for the
+owner's 160 served workspaces reads on loopback and on the Tailscale route
+(case 7). The ignored `a_160_workspace_ticket_reads_over_real_tailscale_serve`
+is case 7's real-route freeze gate: the real `tailscale` CLI on the isolated
+HTTPS port `V10_REAL_TAILSCALE_HTTPS_PORT` names, over HTTPS with normal
+certificate checks, leaving the Serve configuration as found; the Lead or
+Verifier runs it on an allocated port. `host_socket_owner_proof` runs the whole
+Host (`HostRuntime::run`, its message system injected, a Host-owned Router
+child): the owner's proof issued over the real `host.sock` reads a local-only
+session alone, a completed child-only `RestartRouter` replaces the Router child
+while the Host stays, the old proof is then refused like a tampered one and a
+fresh one reads; a Host whose enrollment names no owner issues none (case 8).
+`live_session` runs a live agent at `claude-local` (the behavior agent's
+lifecycle profile, in-memory key custody): an operator start registered with
+Central is prompted and closed, reads saved but not loaded, is loaded only by the
+owner's ticket with their local owner proof, and is then live with its history as
+of the saved head (case 3), creating no session. Types-crate builds and schema
+round trips (V10 cases 5 and 6) are owned elsewhere; the live Claude exchange
+is the Verifier's journey. No production code yet records items into the session log
+(G15), so no item frame follows a baseline here.
+
 `joined_approval_stack::v26_approval_custody` runs V26's custody, restart and
 merger half through the shipped `compose_approval_core`, the Router's
 session-log writer and a real local Central link. A wait reaches Central only

@@ -17,6 +17,7 @@ use crate::HostSnapshot;
 use switchboard_session_registration::{
     AdmittedSessionSummary, PendingSessionAdmissionSummary, SessionApprovalSummary,
 };
+use switchboard_ticket_authority::IssuedLocalOwnerProof;
 
 /// Current private operator protocol version.
 pub const OPERATOR_PROTOCOL_VERSION: u16 = 1;
@@ -72,6 +73,11 @@ pub enum OperatorRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    /// Issue a 60-second local owner proof (`pq-cryptography/R10`) for the person this Mac's
+    /// current enrollment names as its owner (`initiative/D135`), to the owner's OS user
+    /// only. Refused when the Mac is not enrolled or the enrollment names no owner. Not a
+    /// lifecycle mutation.
+    IssueLocalOwnerProof,
 }
 
 /// The one create or elevation a full-access request names.
@@ -173,6 +179,9 @@ pub struct HostTerminalResponse {
     /// `CheckSessionApproval` that Central answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_approval: Option<Box<SessionApprovalSummary>>,
+    /// The proof, on a successful `IssueLocalOwnerProof` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_owner_proof: Option<Box<IssuedLocalOwnerProof>>,
 }
 
 impl HostTerminalResponse {
@@ -192,7 +201,21 @@ impl HostTerminalResponse {
             admitted_session: None,
             pending_session_admission: None,
             session_approval: None,
+            local_owner_proof: None,
         }
+    }
+
+    /// Attaches the proof a successful `IssueLocalOwnerProof` issued.
+    #[must_use]
+    pub fn with_local_owner_proof(mut self, proof: IssuedLocalOwnerProof) -> Self {
+        self.local_owner_proof = Some(Box::new(proof));
+        self
+    }
+
+    /// The proof a successful `IssueLocalOwnerProof` issued.
+    #[must_use]
+    pub fn local_owner_proof(&self) -> Option<&IssuedLocalOwnerProof> {
+        self.local_owner_proof.as_deref()
     }
 
     /// Attaches the session approval a `RequestFullAccess` raised or a
@@ -292,6 +315,7 @@ impl OperatorFrame {
             admitted_session: None,
             pending_session_admission: None,
             session_approval: None,
+            local_owner_proof: None,
         })
     }
 }
