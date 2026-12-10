@@ -3,17 +3,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "tsc --noEmit && pnpm run check:behavior-peer",
+    "check": "tsc --noEmit && pnpm run check:behavior-peer && pnpm run check:agy-profiles",
     "codex:generate": "node tooling/codex-bindings/generate-codex-bindings.ts --write",
     "codex:check": "node tooling/codex-bindings/generate-codex-bindings.ts --check",
     "check:behavior-peer": "tsc --noEmit -p tsconfig.behavior-peer.json",
-    "lint": "oxlint --deny-warnings . \"${PWD%/*}/crates/acp-client-runtime/tests/support/behavior-agent.ts\" \"${PWD%/*}/crates/acp-client-runtime/tests/support/behavior-agent.test.ts\" \"${PWD%/*}/scripts/one-off\"",
-    "format": "oxfmt . \"${PWD%/*}/crates/acp-client-runtime/tests/support/behavior-agent.ts\" \"${PWD%/*}/crates/acp-client-runtime/tests/support/behavior-agent.test.ts\" \"${PWD%/*}/scripts/one-off\"",
-    "format:check": "oxfmt --check . \"${PWD%/*}/crates/acp-client-runtime/tests/support/behavior-agent.ts\" \"${PWD%/*}/crates/acp-client-runtime/tests/support/behavior-agent.test.ts\" \"${PWD%/*}/scripts/one-off\"",
+    "check:agy-profiles": "tsc --ignoreConfig --noEmit --strict --erasableSyntaxOnly --allowImportingTsExtensions --module ESNext --moduleResolution Bundler --noUncheckedIndexedAccess --exactOptionalPropertyTypes --target ES2024 --types node --typeRoots ./node_modules/@types --skipLibCheck ../scripts/agy-profiles.ts ../scripts/tests/agy-profiles.test.ts ../scripts/tests/fixtures/agy-profile-child.ts",
+    "lint": "oxlint --deny-warnings . \"${PWD%/*}/crates/acp-client-runtime/tests/support/behavior-agent.ts\" \"${PWD%/*}/crates/acp-client-runtime/tests/support/behavior-agent.test.ts\" \"${PWD%/*}/scripts/one-off\" \"${PWD%/*}/scripts/agy-profiles.ts\" \"${PWD%/*}/scripts/tests/agy-profiles.test.ts\" \"${PWD%/*}/scripts/tests/fixtures/agy-profile-child.ts\"",
+    "format": "oxfmt . \"${PWD%/*}/crates/acp-client-runtime/tests/support/behavior-agent.ts\" \"${PWD%/*}/crates/acp-client-runtime/tests/support/behavior-agent.test.ts\" \"${PWD%/*}/scripts/one-off\" \"${PWD%/*}/scripts/agy-profiles.ts\" \"${PWD%/*}/scripts/tests/agy-profiles.test.ts\" \"${PWD%/*}/scripts/tests/fixtures/agy-profile-child.ts\"",
+    "format:check": "oxfmt --check . \"${PWD%/*}/crates/acp-client-runtime/tests/support/behavior-agent.ts\" \"${PWD%/*}/crates/acp-client-runtime/tests/support/behavior-agent.test.ts\" \"${PWD%/*}/scripts/one-off\" \"${PWD%/*}/scripts/agy-profiles.ts\" \"${PWD%/*}/scripts/tests/agy-profiles.test.ts\" \"${PWD%/*}/scripts/tests/fixtures/agy-profile-child.ts\"",
     "test:tooling": "node --test \"tooling/**/*.test.ts\"",
     "test:fixtures": "node --test \"fixtures/**/*.test.ts\"",
     "test:observations": "node --test \"observations/**/*.test.ts\"",
-    "test": "node --test \"*.test.ts\" \"tooling/**/*.test.ts\" \"fixtures/**/*.test.ts\" \"observations/**/*.test.ts\" \"access/**/*.test.ts\" \"clients/**/*.test.ts\" \"machines/**/*.test.ts\"",
+    "test": "node --test \"*.test.ts\" \"tooling/**/*.test.ts\" \"fixtures/**/*.test.ts\" \"observations/**/*.test.ts\" \"access/**/*.test.ts\" \"clients/**/*.test.ts\" \"machines/**/*.test.ts\" ../scripts/tests/agy-profiles.test.ts",
     "test:workerd": "node --test \"targets/**/*.test.ts\""
   },
   "dependencies": {
