@@ -129,8 +129,7 @@ fn token_grant_trusts_the_body_and_keeps_it_closed() {
 /// access token's `sub` names; an opaque token still enrolls, naming no one.
 #[test]
 fn a_grant_carries_the_person_its_access_token_names() {
-    use base64::Engine as _;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use crate::access_token_subject::encode_base64url_for_test as encode;
 
     let PollAnswer::Enrolled(opaque) = decode_poll(200, None, GRANT.as_bytes()) else {
         panic!("an opaque access token still enrolls");
@@ -138,7 +137,7 @@ fn a_grant_carries_the_person_its_access_token_names() {
     assert_eq!(opaque.owner_person_id, None);
 
     let person = "019a0000-0000-7000-8000-0000000000b7";
-    let claims = URL_SAFE_NO_PAD.encode(format!(r#"{{"sub":"{person}","aud":"machine"}}"#));
+    let claims = encode(format!(r#"{{"sub":"{person}","aud":"machine"}}"#).as_bytes());
     let jwt = format!("eyJhbGciOiJFZERTQSJ9.{claims}.c2lnbmF0dXJl");
     let named = GRANT.replacen("opaque-access-token-not-jwt", &jwt, 1);
     let PollAnswer::Enrolled(enrolled) = decode_poll(200, None, named.as_bytes()) else {

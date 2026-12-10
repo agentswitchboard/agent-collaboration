@@ -1,19 +1,17 @@
 use std::cell::Cell;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hegel::generators as gs;
 use serde_json::json;
 
-use super::enrolling_person;
+use super::{decode_base64url, encode_base64url_for_test as encode, enrolling_person};
 use crate::SecretValue;
 
 const PERSON: &str = "019a3dce-2000-7000-8000-0000000000b7";
 
 /// A token shaped as sign-in mints it: header, claims and signature segments.
 fn token_with_claims(claims: &serde_json::Value) -> SecretValue {
-    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","typ":"JWT"}"#);
-    let claims = URL_SAFE_NO_PAD.encode(claims.to_string());
+    let header = encode(br#"{"alg":"EdDSA","typ":"JWT"}"#);
+    let claims = encode(claims.to_string().as_bytes());
     SecretValue::new(format!("{header}.{claims}.c2lnbmF0dXJl")).expect("token")
 }
 
@@ -33,8 +31,8 @@ fn a_token_whose_subject_is_a_uuidv7_names_that_person() {
 fn a_token_that_is_not_a_jwt_or_names_no_canonical_person_names_no_one() {
     let two_segments = format!(
         "{}.{}",
-        URL_SAFE_NO_PAD.encode("{}"),
-        URL_SAFE_NO_PAD.encode(json!({"sub": PERSON}).to_string())
+        encode(b"{}"),
+        encode(json!({"sub": PERSON}).to_string().as_bytes())
     );
     let four_segments = format!("{two_segments}.sig.extra");
     for (case, access_token) in [
@@ -42,10 +40,7 @@ fn a_token_that_is_not_a_jwt_or_names_no_canonical_person_names_no_one() {
         ("two segments", token(&two_segments)),
         ("four segments", token(&four_segments)),
         ("claims not base64url", token("aGVhZGVy.not base64!.c2ln")),
-        (
-            "claims not JSON",
-            token(&format!("h.{}.s", URL_SAFE_NO_PAD.encode("sub"))),
-        ),
+        ("claims not JSON", token(&format!("h.{}.s", encode(b"sub")))),
         ("no sub", token_with_claims(&json!({"aud": "machine"}))),
         ("sub not a string", token_with_claims(&json!({"sub": 7}))),
         (
@@ -87,4 +82,49 @@ fn generated_subjects_name_a_person_exactly_when_they_are_canonical_uuidv7() {
     .run();
     assert!(named.get() > 0, "no drawn subject named a person");
     assert!(refused.get() > 0, "no drawn subject was refused");
+}
+
+/// RFC 4648 §10's vectors, in the URL-safe alphabet without padding.
+#[test]
+fn the_decoder_reads_the_rfc_4648_vectors() {
+    for (encoded, plain) in [
+        ("", ""),
+        ("Zg", "f"),
+        ("Zm8", "fo"),
+        ("Zm9v", "foo"),
+        ("Zm9vYg", "foob"),
+        ("Zm9vYmE", "fooba"),
+        ("Zm9vYmFy", "foobar"),
+    ] {
+        assert_eq!(
+            decode_base64url(encoded).as_deref(),
+            Some(plain.as_bytes()),
+            "{encoded}"
+        );
+    }
+    // The two characters base64url has instead of base64's '+' and '/'.
+    assert_eq!(decode_base64url("-_8").as_deref(), Some(&[0xfb, 0xff][..]));
+}
+
+#[test]
+fn the_decoder_refuses_what_no_unpadded_base64url_encoder_writes() {
+    for (case, segment) in [
+        ("padding", "Zg=="),
+        ("standard alphabet", "+/8"),
+        ("one character left over", "Zm9vY"),
+        ("unused bits not zero", "Zh"),
+        ("space", "Zm 9v"),
+    ] {
+        assert_eq!(decode_base64url(segment), None, "{case}");
+    }
+}
+
+/// Every byte string round-trips through the test encoder and the decoder.
+#[hegel::test(test_cases = 200)]
+fn generated_bytes_round_trip_through_base64url(case: hegel::TestCase) {
+    let length = case.draw(gs::integers::<usize>().max_value(64));
+    let bytes: Vec<u8> = (0..length)
+        .map(|_| case.draw(gs::integers::<u8>()))
+        .collect();
+    assert_eq!(decode_base64url(&encode(&bytes)), Some(bytes));
 }

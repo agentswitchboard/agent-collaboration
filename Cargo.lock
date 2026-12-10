@@ -6398,7 +6398,6 @@ name = "switchboard-machine-enrollment"
 version = "0.1.202"
 dependencies = [
  "axum",
- "base64 0.22.1",
  "chrono",
  "futures-util",
  "hegeltest",
