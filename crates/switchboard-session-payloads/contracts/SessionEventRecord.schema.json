@@ -938,7 +938,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "An item's whole body at this event.",
+          "description": "An item's whole body at this event. Boxed so a receipt step does not carry an\nitem's size.",
           "properties": {
             "item": {
               "$ref": "#/$defs/Item"
