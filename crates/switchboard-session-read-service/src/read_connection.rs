@@ -8,18 +8,19 @@ use switchboard_session_calls::{
     InspectResponse, MachineReadEnding, PageRequest, PageResponse, PageSelector, SearchRequest,
     SearchResponse, SearchSelector, SessionCallResponse, SessionPosition, SessionReadiness,
     SessionTargetError, StartAgainReason, UnavailableReason, WaitingApprovalsRequest,
-    WaitingApprovalsResponse,
+    WaitingApprovalsResponse, WaitingPromptSummary,
 };
 use switchboard_session_log::{SessionLogHistoryId, SessionLogKey};
-use switchboard_session_ports::VerifiedReadPrincipal;
+use switchboard_session_ports::{VerifiedReadPrincipal, WorkspaceSessionPermission};
 use workspace_ids::{HistoryId, PinId, SessionReadAddress};
 
 use crate::approval_history::WaitsCut;
 use crate::follow_queue::StreamEnding;
-use crate::follow_stream::{AdmittedFollow, FollowFrom, FollowRelease, ReadFollow};
+use crate::follow_stream::{AdmittedFollow, FollowFrom, FollowRelease, ReadFollow, ReceiptDetail};
 use crate::page_reader::{PageCut, PageOutcome, PageSlice};
 use crate::pin_table::{ConnectionId, PinLookup, PinReservation, PinnedCut};
-use crate::read_authorization::authorize_search;
+use crate::read_authorization::{authorize_search, authorize_session_for};
+use crate::waiting_prompts::waiting_at;
 use crate::read_core::{
     AdmittedAuthority, AdmittedSession, AuthorizedEnd, Ended, ReadCore, authorized_ending, refused,
     serves, store_unavailable, unavailable_reason,
@@ -50,10 +51,14 @@ fn keep_pin_if_answered<Body>(
     }
 }
 
-fn ok<Body>(address: &SessionReadAddress, body: Body) -> SessionCallResponse<Body> {
+fn ok<Body>(
+    address: &SessionReadAddress,
+    waiting_prompts: Vec<WaitingPromptSummary>,
+    body: Body,
+) -> SessionCallResponse<Body> {
     SessionCallResponse::Ok {
         address: address.clone(),
-        waiting_prompts: Vec::new(),
+        waiting_prompts,
         body,
     }
 }
@@ -174,6 +179,17 @@ impl ReadConnection {
             Ok(admitted) => admitted,
             Err(ended) => return self.core.ending_reply(ended).await,
         };
+        let Ok(waiting) = waiting_at(
+            &self.core.writer,
+            &admitted.head.history_id,
+            admitted.head.newest_event_number,
+        )
+        .await
+        else {
+            return self
+                .release(&admitted, authorized_ending(store_unavailable(address)))
+                .await;
+        };
         let saved_head = admitted.head.newest_event_number.into();
         let history_id = admitted.wire_history.clone();
         let readiness = if admitted.entry.running {
@@ -188,7 +204,7 @@ impl ReadConnection {
                 saved_head,
             }
         };
-        self.release(&admitted, ok(address, InspectBody { readiness }))
+        self.release(&admitted, ok(address, waiting, InspectBody { readiness }))
             .await
     }
 
@@ -254,13 +270,17 @@ impl ReadConnection {
             )
             .read(&self.core.writer, slice)
             .await;
-        let response = match outcome {
-            Ok(PageOutcome::Page(body)) => ok(address, body),
-            Ok(PageOutcome::TooLarge { needed_bytes }) => SessionCallResponse::TargetError {
+        // The waiting list is read at the page's own cut (R72).
+        let waiting = waiting_at(&self.core.writer, &found.history_id, found.as_of).await;
+        let response = match (outcome, waiting) {
+            (Ok(PageOutcome::Page(body)), Ok(waiting)) => ok(address, waiting, body),
+            (Ok(PageOutcome::TooLarge { needed_bytes }), _) => SessionCallResponse::TargetError {
                 address: address.clone(),
                 error: SessionTargetError::ItemTooLarge { needed_bytes },
             },
-            Err(_) => authorized_ending(store_unavailable(address)),
+            (Ok(PageOutcome::Page(_)), Err(_)) | (Err(_), _) => {
+                authorized_ending(store_unavailable(address))
+            }
         };
         let response = self.release(&admitted, response).await;
         keep_pin_if_answered(reservation, &response);
@@ -320,10 +340,17 @@ impl ReadConnection {
             ),
             // The fresh pin is taken only for a page, and kept only once it is delivered.
             Ok(Some(PageOutcome::Page(body))) => {
+                let Ok(waiting) =
+                    waiting_at(&self.core.writer, &admitted.head.history_id, as_of).await
+                else {
+                    return self
+                        .release(admitted, authorized_ending(store_unavailable(address)))
+                        .await;
+                };
                 let Some(reserved) = self.reserve_pin(principal, address, admitted, pin_id) else {
                     return refused();
                 };
-                (ok(address, body), Some(reserved))
+                (ok(address, waiting, body), Some(reserved))
             }
             Err(_) => (authorized_ending(store_unavailable(address)), None),
         };
@@ -358,12 +385,13 @@ impl ReadConnection {
             as_of: found.as_of,
             replay_batch: self.core.limits.replay_batch_events,
         };
-        match cut
+        let read = cut
             .read(&self.core.writer, principal, self.core.disclosure.as_ref())
-            .await
-        {
-            Ok(body) => self.release(&admitted, ok(address, body)).await,
-            Err(_) => {
+            .await;
+        let waiting = waiting_at(&self.core.writer, &found.history_id, found.as_of).await;
+        match (read, waiting) {
+            (Ok(body), Ok(waiting)) => self.release(&admitted, ok(address, waiting, body)).await,
+            _ => {
                 self.release(&admitted, authorized_ending(store_unavailable(address)))
                     .await
             }
@@ -520,7 +548,21 @@ impl ReadConnection {
         };
         #[cfg(feature = "test-support")]
         drop(self.core.gate.follow_join_hold().pass().await);
+        // A receipt's detail goes only to a follower who may drive the session (R80, D43).
+        let receipt_detail = if authorize_session_for(
+            principal,
+            admitted.head.workspace_id.as_ref(),
+            &self.core.gate,
+            &[WorkspaceSessionPermission::DriveSessions],
+        )
+        .is_some()
+        {
+            ReceiptDetail::Status
+        } else {
+            ReceiptDetail::StepOnly
+        };
         ReadFollow::start(AdmittedFollow {
+            receipt_detail,
             writer: Arc::clone(&self.core.writer),
             gate: Arc::clone(&self.core.gate),
             clock: Arc::clone(&self.core.clock),

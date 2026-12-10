@@ -19,10 +19,10 @@ use switchboard_session_events::{
     LivePartKind, LiveTextAddition, OpenPartText, SessionLiveChange, SessionLiveCut,
     SessionLogWriter,
 };
-use switchboard_session_log::{PlaceWindow, SessionLogEventPayload, SessionLogHistoryId};
-use switchboard_session_payloads::{
-    BoundedText, ItemId, SessionEventEncoding, SessionEventPayload, SessionEventRecord,
+use switchboard_session_log::{
+    PlaceWindow, SessionLogEventPayload, SessionLogEventRecord, SessionLogHistoryId,
 };
+use switchboard_session_payloads::{BoundedText, ItemId};
 use switchboard_session_ports::FollowFrames;
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -31,6 +31,8 @@ use workspace_ids::{HistoryId, SessionReadAddress};
 use crate::follow_queue::{FollowQueue, FrameBody, StreamEnding};
 use crate::live_text_batcher::LiveTextBatcher;
 use crate::read_limits::ReadLimits;
+pub(crate) use crate::receipt_frames::ReceiptDetail;
+use crate::receipt_frames::published_record;
 use crate::revocation_gate::{ReleaseFence, RevocationGate};
 use crate::text_bounds::bounded_tail;
 
@@ -57,6 +59,8 @@ pub(crate) struct AdmittedFollow {
     pub(crate) from: FollowFrom,
     pub(crate) max_bytes: usize,
     pub(crate) limits: ReadLimits,
+    /// Whether this follower may drive the session, decided at admission (R71, R80).
+    pub(crate) receipt_detail: ReceiptDetail,
 }
 
 /// The authority a follow was admitted under: every frame, its end frame included, is
@@ -76,6 +80,7 @@ struct FollowRun {
     replay_batch: u32,
     open_texts: Option<Vec<FrameBody>>,
     live: Arc<FollowQueue>,
+    receipt_detail: ReceiptDetail,
     _pump: DropGuard,
 }
 
@@ -122,6 +127,7 @@ impl ReadFollow {
             from,
             max_bytes,
             limits,
+            receipt_detail,
         } = admitted;
         let SessionLiveCut {
             history_id,
@@ -143,6 +149,7 @@ impl ReadFollow {
                 limits.tool_output_cap_bytes,
             ),
             last_saved: durable_head,
+            receipt_detail,
         };
         tokio::spawn(pump.run(changes, stop.clone()));
         let mut staged = VecDeque::new();
@@ -172,6 +179,7 @@ impl ReadFollow {
             replay_batch: limits.replay_batch_events.max(1),
             open_texts: Some(open_texts),
             live,
+            receipt_detail,
             _pump: stop.drop_guard(),
         };
         Self {
@@ -397,7 +405,8 @@ impl FollowRun {
             if let Some(body) = event_frame(
                 &self.wire_history,
                 event.event_number,
-                &event.record.payload,
+                &event.record,
+                self.receipt_detail,
             ) {
                 self.staged.push_back(body);
             }
@@ -420,25 +429,23 @@ fn item_ended_or_replaced(payload: &SessionLogEventPayload) -> Option<&ItemId> {
         | SessionLogEventPayload::TurnStarted { .. }
         | SessionLogEventPayload::TurnEnded { .. }
         | SessionLogEventPayload::TurnInterrupted { .. }
-        | SessionLogEventPayload::Refilled { .. } => None,
+        | SessionLogEventPayload::Refilled { .. }
+        | SessionLogEventPayload::Command { .. }
+        | SessionLogEventPayload::TitleChanged { .. }
+        | SessionLogEventPayload::Forked { .. } => None,
     }
 }
 
 fn event_frame(
     history_id: &HistoryId,
     event_number: u64,
-    payload: &SessionLogEventPayload,
+    record: &SessionLogEventRecord,
+    detail: ReceiptDetail,
 ) -> Option<FrameBody> {
-    let item = payload.item()?.clone();
     Some(FrameBody::Event {
         history_id: history_id.clone(),
         event: event_number,
-        record: SessionEventRecord {
-            format_version: switchboard_session_log::SESSION_LOG_FORMAT_VERSION,
-            encoding: SessionEventEncoding::PlainJson,
-            request_id: String::new(),
-            payload: SessionEventPayload::Item { item },
-        },
+        record: published_record(&record.request_id, &record.payload, detail)?,
     })
 }
 
@@ -474,6 +481,7 @@ struct LivePump {
     wire_history: HistoryId,
     batcher: LiveTextBatcher,
     last_saved: u64,
+    receipt_detail: ReceiptDetail,
 }
 
 impl LivePump {
@@ -560,7 +568,8 @@ impl LivePump {
                 match event_frame(
                     &self.wire_history,
                     event.event_number,
-                    &event.record.payload,
+                    &event.record,
+                    self.receipt_detail,
                 ) {
                     Some(frame) => self.queue.push(frame),
                     None => true,

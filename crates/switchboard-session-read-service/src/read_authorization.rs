@@ -20,6 +20,25 @@ pub(crate) fn authorize_session(
     session_workspace: Option<&WorkspaceId>,
     gate: &RevocationGate,
 ) -> Option<ReleaseFence> {
+    authorize_session_for(
+        principal,
+        session_workspace,
+        gate,
+        &[WorkspaceSessionPermission::ReadSessions],
+    )
+}
+
+/// The fence a call on a session is released under when the caller holds every one of
+/// `needed` for the session's workspace (D43): read for reads, drive for commands, both for a
+/// fork (R76). A session bound to no workspace is reached only by the verified local owner.
+/// `None` for every other caller, alike, and when the gate no longer holds the authority.
+#[must_use]
+pub fn authorize_session_for(
+    principal: &VerifiedReadPrincipal,
+    session_workspace: Option<&WorkspaceId>,
+    gate: &RevocationGate,
+    needed: &[WorkspaceSessionPermission],
+) -> Option<ReleaseFence> {
     let fence = match session_workspace {
         None => principal.is_local_owner().then(|| ReleaseFence {
             person_id: principal.person_id().clone(),
@@ -28,8 +47,12 @@ pub(crate) fn authorize_session(
         })?,
         Some(workspace_id) => {
             let ticket = principal.workspace_ticket()?;
-            let grant = readable_grants(ticket.grants())
-                .find(|grant| grant.workspace_id == *workspace_id)?;
+            let grant = ticket.grants().iter().find(|grant| {
+                grant.workspace_id == *workspace_id
+                    && needed
+                        .iter()
+                        .all(|permission| grant.permissions.contains(permission))
+            })?;
             ReleaseFence {
                 person_id: principal.person_id().clone(),
                 ticket: Some(ticket.fence()),

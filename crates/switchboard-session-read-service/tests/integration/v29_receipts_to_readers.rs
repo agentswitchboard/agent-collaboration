@@ -1,0 +1,237 @@
+//! What readers are told of commands (R71, R72, R80): every read reply lists the waiting
+//! prompts read at its own cut, never one whose placement is in the log at or before that cut;
+//! a follower who may drive sees each receipt's status with its request id, and a follower who
+//! may only read sees a numbered step with no content, so the numbers stay continuous.
+
+use switchboard_session_calls::{
+    FollowFrame, FollowRequest, FollowStart, InspectRequest, ReadContractVersion,
+    SessionCallResponse, SessionPosition, WaitingPromptState,
+};
+use switchboard_session_log::{
+    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, ReceiptAction,
+    SessionLogEventPayload, WaitingState,
+};
+use switchboard_session_payloads::{CommandReceiptState, SessionEventPayload};
+use switchboard_session_ports::{SessionReadPort, VerifiedReadPrincipal};
+
+use crate::support::{
+    Rig, TestSession, limit, newest_page, next_within_turns, person, ticket_driver,
+    ticket_reader, workspace,
+};
+
+const QUEUED: &str = "019f0000-0000-7000-8000-000000000101";
+
+fn queued_prompt() -> SessionLogEventPayload {
+    SessionLogEventPayload::Command {
+        command: CommandEvent::Queued {
+            receipt: CommandReceipt {
+                sender: person(2).to_string().parse().expect("sender"),
+                content_sha256: "a".repeat(64).parse().expect("digest"),
+                action: ReceiptAction::Prompt {
+                    prompt: AdmittedPrompt {
+                        verb: PromptVerb::Queue,
+                        model: None,
+                        mode: None,
+                        parts: vec![AdmittedPart::Text {
+                            text: "run the tests next".into(),
+                        }],
+                        display_alias: Some("row-3".into()),
+                        sender_sequence: None,
+                        expires_at_ms: u64::MAX,
+                    },
+                },
+            },
+            queue_order: 1,
+            state: WaitingState::Queued,
+        },
+    }
+}
+
+async fn waiting_ids(
+    rig: &Rig,
+    principal: &VerifiedReadPrincipal,
+    session: &TestSession,
+) -> Vec<(String, WaitingPromptState)> {
+    let response = rig
+        .connect()
+        .inspect(
+            principal,
+            InspectRequest {
+                address: session.address.clone(),
+                read_version: ReadContractVersion::FIRST,
+            },
+        )
+        .await;
+    let SessionCallResponse::Ok {
+        waiting_prompts, ..
+    } = response
+    else {
+        panic!("inspect answered {response:?}");
+    };
+    waiting_prompts
+        .into_iter()
+        .map(|prompt| (prompt.request_id.to_string(), prompt.state))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_waiting_list_rides_every_reply_at_that_reply_s_own_cut() {
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("waiting", Some(&shared), true).await;
+    let reader = ticket_reader(person(3), &[&shared]);
+    rig.save_command(&session, QUEUED, vec![queued_prompt()]).await;
+    assert_eq!(
+        waiting_ids(&rig, &reader, &session).await,
+        [(QUEUED.to_owned(), WaitingPromptState::Queued)],
+        "a reader who may read sees the waiting prompt with its id (R58)"
+    );
+    // A page pinned now keeps its cut.
+    let pinned = newest_page(&rig.connect(), &reader, &session, 10).await;
+    // The prompt is claimed and placed.
+    rig.save_command(
+        &session,
+        QUEUED,
+        vec![
+            SessionLogEventPayload::Command {
+                command: CommandEvent::Claimed {
+                    turn_id: Some("turn-1".parse().expect("turn")),
+                    admission_id: "admission".into(),
+                },
+            },
+            SessionLogEventPayload::Command {
+                command: CommandEvent::Placed {
+                    turn_id: "turn-1".parse().expect("turn"),
+                    item_id: "message-1".parse().expect("item"),
+                },
+            },
+        ],
+    )
+    .await;
+    assert_eq!(
+        waiting_ids(&rig, &reader, &session).await,
+        [],
+        "a prompt whose placement is in the log is never listed (R72)"
+    );
+    let SessionCallResponse::Ok {
+        waiting_prompts, ..
+    } = pinned
+    else {
+        panic!("page answered {pinned:?}");
+    };
+    assert_eq!(
+        waiting_prompts.len(),
+        1,
+        "the page pinned before the placement still lists the prompt at its cut"
+    );
+    let stranger = ticket_reader(person(4), &[&workspace(9)]);
+    let refused = rig
+        .connect()
+        .inspect(
+            &stranger,
+            InspectRequest {
+                address: session.address.clone(),
+                read_version: ReadContractVersion::FIRST,
+            },
+        )
+        .await;
+    assert!(
+        matches!(refused, SessionCallResponse::Ending { .. }),
+        "no list and no sign of the session for a reader who may not read it"
+    );
+}
+
+/// Every saved-event frame a follow from the start replays: its number and record.
+async fn replayed(
+    rig: &Rig,
+    principal: &VerifiedReadPrincipal,
+    session: &TestSession,
+) -> Vec<(u64, String, SessionEventPayload)> {
+    let head = rig
+        .writer
+        .head(&session.key)
+        .await
+        .expect("head")
+        .expect("log");
+    let mut frames = rig
+        .connect()
+        .follow(
+            principal,
+            FollowRequest {
+                address: session.address.clone(),
+                start: FollowStart::AfterPosition {
+                    position: SessionPosition::SavedHistory {
+                        history_id: head.history_id.as_str().parse().expect("history"),
+                        event: 0.into(),
+                    },
+                },
+                max_bytes: limit(1 << 20),
+                read_version: ReadContractVersion::FIRST,
+            },
+        )
+        .await;
+    let mut seen = Vec::new();
+    while let Some(frame) = next_within_turns(&mut frames, 200).await {
+        if let FollowFrame::Event {
+            position: SessionPosition::SavedHistory { event, .. },
+            record,
+            ..
+        } = frame
+        {
+            seen.push((event.get(), record.request_id, record.payload));
+        }
+    }
+    seen
+}
+
+#[tokio::test]
+async fn a_receipt_is_a_status_for_a_driver_and_an_empty_step_for_a_reader() {
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("receipts", Some(&shared), true).await;
+    rig.save_command(&session, QUEUED, vec![queued_prompt()]).await;
+    rig.save_command(
+        &session,
+        QUEUED,
+        vec![SessionLogEventPayload::TitleChanged {
+            title: "Release prep".into(),
+        }],
+    )
+    .await;
+
+    let driver = replayed(&rig, &ticket_driver(person(2), &[&shared]), &session).await;
+    assert_eq!(
+        driver,
+        [
+            (
+                1,
+                QUEUED.to_owned(),
+                SessionEventPayload::ReceiptStatus {
+                    status: switchboard_session_payloads::CommandReceiptStatus {
+                        state: CommandReceiptState::Queued,
+                        turn_id: None,
+                        refusal: None,
+                    }
+                }
+            ),
+            (
+                2,
+                QUEUED.to_owned(),
+                SessionEventPayload::TitleChanged {
+                    title: "Release prep".into()
+                }
+            ),
+        ]
+    );
+    let reader = replayed(&rig, &ticket_reader(person(3), &[&shared]), &session).await;
+    assert_eq!(
+        reader.first(),
+        Some(&(1, String::new(), SessionEventPayload::ReceiptStep)),
+        "a read-only follower sees the step at its number, with nothing else (R80)"
+    );
+    assert_eq!(
+        reader.iter().map(|(number, ..)| *number).collect::<Vec<_>>(),
+        [1, 2],
+        "the numbers stay continuous"
+    );
+}

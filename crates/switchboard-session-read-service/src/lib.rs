@@ -16,6 +16,7 @@ mod page_reader;
 mod pin_table;
 mod read_authorization;
 mod read_connection;
+mod receipt_frames;
 mod read_core;
 mod read_limits;
 mod read_service;
@@ -27,7 +28,9 @@ mod search_reader;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod text_bounds;
+mod waiting_prompts;
 
+pub use read_authorization::authorize_session_for;
 pub use attempt_client::{AttemptTicket, FollowAttemptOutcome, FollowReader, ReadAttempts};
 pub use follow_stream::ReadFollow;
 pub use read_connection::{AdmittedLoad, LoadAdmission, ReadConnection};
