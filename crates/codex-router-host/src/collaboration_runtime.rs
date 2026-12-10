@@ -325,7 +325,9 @@ mod lifecycle;
 #[path = "collaboration_runtime/message_system_test_start.rs"]
 mod message_system_test_start;
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-pub use message_system_test_start::{MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT};
+pub use message_system_test_start::{
+    MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT, TestTailscaleExposure,
+};
 #[path = "collaboration_runtime/native_backend.rs"]
 mod native_backend;
 #[path = "collaboration_runtime/provider_session_faces.rs"]

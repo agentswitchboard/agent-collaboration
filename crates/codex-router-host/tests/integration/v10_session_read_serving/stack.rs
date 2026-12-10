@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use codex_router_host::{
     ChildCommandSpec, CollaborationRuntime, CollaborationRuntimeInputs, HostMessageSystemFixture,
-    MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT,
+    MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT, TestTailscaleExposure,
 };
 use collaboration_central_conformance::session_link_scenarios::{
     SESSION_WORKSPACE, served_workspace_batch, session_workspace_member_batch,
@@ -83,7 +83,12 @@ impl codex_router_secret_store::data_key_custody::KeychainAccess for FixtureSess
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Exposure {
     LoopbackOnly,
+    /// Through the Tailscale CLI stand-in.
     Tailscale,
+    /// Through this machine's real Tailscale Serve, on an isolated HTTPS port.
+    RealTailscale {
+        https_port: std::num::NonZeroU16,
+    },
 }
 
 /// The Host, its enrolled Mac and Central, one seeded session, and a direct caller.
@@ -101,14 +106,14 @@ pub(super) struct V10Stack {
     mcp_bind: std::net::SocketAddr,
     owner_human: message_board::HumanId,
     proofs: LocalOwnerProofAuthority,
-    tailscale: Option<ChildCommandSpec>,
+    tailscale: Option<TestTailscaleExposure>,
     /// The live agent's receipt file, when the stack runs one at `claude-local`.
     live_agent: Option<PathBuf>,
     _root: tempfile::TempDir,
 }
 
 /// A private directory, owner-only, as the Host requires its roots.
-fn private_directory(path: &Path) -> PathBuf {
+pub(super) fn private_directory(path: &Path) -> PathBuf {
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(path)
@@ -117,7 +122,7 @@ fn private_directory(path: &Path) -> PathBuf {
 }
 
 /// Central with the owner's floors, the owner in the session workspace, and a ticket key.
-async fn central_with_ticket_key(clock: Arc<ManualClock>) -> MachineLinkFixture {
+pub(super) async fn central_with_ticket_key(clock: Arc<ManualClock>) -> MachineLinkFixture {
     let central = start_session_link_fixture(clock)
         .await
         .expect("local Central");
@@ -148,6 +153,80 @@ async fn central_with_ticket_key(clock: Arc<ManualClock>) -> MachineLinkFixture 
     central
 }
 
+/// A Mac enrolled with `central` at `<parent>/m`, whose enrollment names `owner` when the grant
+/// named one, and which Central lets serve the session workspace.
+pub(super) async fn enroll_mac(
+    central: &MachineLinkFixture,
+    parent: &Path,
+    clock: Arc<ManualClock>,
+    owner: Option<workspace_ids::PersonId>,
+) -> (EnrolledFixtureMac, MachineId) {
+    let enrolled = EnrolledFixtureMac::enroll_for_owner(
+        parent,
+        "m",
+        clock,
+        central
+            .organization_id
+            .as_str()
+            .parse()
+            .expect("organization"),
+        |machine| async move {
+            let (enrollment, token) = central
+                .grant_machine(machine.as_str(), "019f0000-0000-7000-8000-00000000da15")
+                .await
+                .expect("machine grant");
+            (
+                enrollment.parse().expect("enrollment"),
+                switchboard_machine_enrollment::SecretValue::new(token).expect("bearer"),
+            )
+        },
+        owner,
+    )
+    .await;
+    let machine: MachineId = enrolled
+        .address
+        .machine_id
+        .as_str()
+        .parse()
+        .expect("machine");
+    central
+        .allow_session_workspace(machine.as_str())
+        .await
+        .expect("session workspace allowance");
+    (enrolled, machine)
+}
+
+/// The Mac's link to `central`, on loopback.
+pub(super) fn loopback_link(central: &MachineLinkFixture) -> DialAddress {
+    DialAddress::test_loopback(
+        &central
+            .url(central.organization_id.as_str())
+            .replacen("http://", "ws://", 1),
+    )
+    .expect("loopback link")
+}
+
+/// The message system the Host starts: the enrolled Mac's, linked to Central on loopback, on
+/// `clock` (the one Central runs on).
+pub(super) fn message_system_fixture(
+    enrolled: Arc<EnrolledFixtureMac>,
+    link: DialAddress,
+    clock: Arc<ManualClock>,
+) -> HostMessageSystemFixture {
+    HostMessageSystemFixture::new(move |_, _, _, events| {
+        let enrolled = Arc::clone(&enrolled);
+        let link = link.clone();
+        let clock = Arc::clone(&clock);
+        Box::pin(async move {
+            let recipient = Arc::new(KnownRecipient(enrolled.address.session_id.clone()));
+            enrolled
+                .start_with_events(link, clock, recipient, |_| events)
+                .await
+                .system
+        })
+    })
+}
+
 impl V10Stack {
     pub(super) async fn start() -> Self {
         Self::start_with(Exposure::LoopbackOnly).await
@@ -175,38 +254,7 @@ impl V10Stack {
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .expect("private root");
-        let central_ref = &central;
-        let enrolled = EnrolledFixtureMac::enroll(
-            root.path(),
-            "m",
-            clock.clone(),
-            central
-                .organization_id
-                .as_str()
-                .parse()
-                .expect("organization"),
-            |machine| async move {
-                let (enrollment, token) = central_ref
-                    .grant_machine(machine.as_str(), "019f0000-0000-7000-8000-00000000da15")
-                    .await
-                    .expect("machine grant");
-                (
-                    enrollment.parse().expect("enrollment"),
-                    switchboard_machine_enrollment::SecretValue::new(token).expect("bearer"),
-                )
-            },
-        )
-        .await;
-        let machine: MachineId = enrolled
-            .address
-            .machine_id
-            .as_str()
-            .parse()
-            .expect("machine");
-        central
-            .allow_session_workspace(machine.as_str())
-            .await
-            .expect("session workspace allowance");
+        let (enrolled, machine) = enroll_mac(&central, root.path(), clock.clone(), None).await;
 
         let router_root = enrolled.root().to_owned();
         let collaboration = private_directory(&router_root.join("c"));
@@ -217,7 +265,7 @@ impl V10Stack {
             &collaboration,
             &service_id,
             SEEDED_SESSION,
-            &SESSION_WORKSPACE.parse().expect("workspace"),
+            Some(&SESSION_WORKSPACE.parse().expect("workspace")),
             ProviderIdentity::Human {
                 human_id: owner_human.clone(),
             },
@@ -225,22 +273,23 @@ impl V10Stack {
         )
         .await
         .expect("seeded session");
-        let link = DialAddress::test_loopback(
-            &central
-                .url(central.organization_id.as_str())
-                .replacen("http://", "ws://", 1),
-        )
-        .expect("loopback link");
+        let link = loopback_link(&central);
         let mcp_bind = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|reservation| reservation.local_addr())
             .expect("MCP port");
         let proofs = LocalOwnerProofAuthority::new(rustix::process::geteuid().as_raw())
             .expect("local owner proof key");
-        let tailscale = (exposure == Exposure::Tailscale).then(|| {
-            ChildCommandSpec::new(PathBuf::from("node"))
-                .with_arguments([TAILSCALE_SERVE_AGENT])
-                .with_environment("TAILNET_TEST_STATE", root.path().join("serve-state.json"))
-        });
+        let tailscale = match exposure {
+            Exposure::LoopbackOnly => None,
+            Exposure::Tailscale => Some(TestTailscaleExposure::StandIn(
+                ChildCommandSpec::new(PathBuf::from("node"))
+                    .with_arguments([TAILSCALE_SERVE_AGENT])
+                    .with_environment("TAILNET_TEST_STATE", root.path().join("serve-state.json")),
+            )),
+            Exposure::RealTailscale { https_port } => {
+                Some(TestTailscaleExposure::Real { https_port })
+            }
+        };
         let mut stack = Self {
             central,
             runtime: None,
@@ -265,19 +314,11 @@ impl V10Stack {
 
     /// Starts the Host's collaboration runtime over the stack's roots: a new Router run.
     async fn start_runtime(&mut self) {
-        let enrolled = Arc::clone(&self.enrolled);
-        let link = self.link.clone();
-        let fixture = HostMessageSystemFixture::new(move |_, clock, _, events| {
-            let enrolled = Arc::clone(&enrolled);
-            let link = link.clone();
-            Box::pin(async move {
-                let recipient = Arc::new(KnownRecipient(enrolled.address.session_id.clone()));
-                enrolled
-                    .start_with_events(link, clock, recipient, |_| events)
-                    .await
-                    .system
-            })
-        });
+        let fixture = message_system_fixture(
+            Arc::clone(&self.enrolled),
+            self.link.clone(),
+            self.clock.clone(),
+        );
         let runtime = CollaborationRuntime::runtime_test_start_with_message_system(
             CollaborationRuntimeInputs {
                 directory: self.collaboration.clone(),

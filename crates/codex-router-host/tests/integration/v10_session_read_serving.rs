@@ -5,8 +5,9 @@
 //!
 //! V10 case 5 (types crates build for the host and `wasm32-unknown-unknown`) is owned by
 //! `workspace-architecture-check/tests/integration/session_read_policy.rs`; case 6 (schema round
-//! trips, a position above 2^53) by `switchboard-session-calls`' contract tests. The live
-//! provider exchange of case 1 and the `RestartRouter` proof rotation of case 8 are not here.
+//! trips, a position above 2^53) by `switchboard-session-calls`' contract tests. Case 8's proof
+//! over `host.sock` across a completed `RestartRouter` runs the whole Host in
+//! `host_socket_owner_proof`. The live provider exchange of case 1 is not here.
 
 #![expect(
     clippy::expect_used,
@@ -18,8 +19,10 @@
     reason = "replies are read by indexing serde_json values; a missing key reads as null and fails the assertion that names it"
 )]
 
+mod host_socket_owner_proof;
 mod live_session;
 mod read_client;
+mod real_tailscale;
 mod seeded_session;
 mod stack;
 
@@ -300,4 +303,62 @@ async fn a_160_workspace_ticket_reads_on_loopback_and_through_tailscale() {
         );
     }
     stack.stop().await;
+}
+
+/// V10 case 7's real-route freeze gate (`pq-cryptography/R3`, V2; Reviewer A1): the same
+/// 160-workspace ticket and over-cap token, on loopback and over HTTPS through this machine's
+/// real Tailscale Serve with normal certificate checks. Serve runs on an isolated port the
+/// caller allocates, never the production Router's, and its configuration is left as found:
+/// `V10_REAL_TAILSCALE_HTTPS_PORT=<port> cargo nextest run -p codex-router-host --all-features
+/// --test integration --run-ignored only a_160_workspace_ticket_reads_over_real_tailscale_serve`.
+#[tokio::test]
+#[ignore = "real Tailscale Serve HTTPS freeze gate (PQ V2 / V10.7); requires V10_REAL_TAILSCALE_HTTPS_PORT"]
+async fn a_160_workspace_ticket_reads_over_real_tailscale_serve() {
+    let https_port = real_tailscale::allocated_https_port();
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
+    let serve_before = real_tailscale::tailscale_json(&["serve", "status", "--json"]);
+    let mut stack = V10Stack::start_with(Exposure::RealTailscale { https_port }).await;
+    stack.give_owner_workspaces(159).await;
+    let issued = stack.owner_issued_ticket().await;
+    assert_eq!(
+        issued.workspace_ids.len(),
+        160,
+        "the ticket names 160 workspaces"
+    );
+    assert!(issued.token.len() <= 16_384, "{} bytes", issued.token.len());
+    let ticket = ticket_credential(&issued.token);
+    let over_cap = ticket_credential(&"A".repeat(16_385));
+
+    let loopback = stack.inspect_when_ready(&ticket).await.structured();
+    assert_eq!(loopback["kind"], "ok", "{loopback}");
+    let tailnet = real_tailscale::tailnet_https_reader(https_port);
+    for (route, reader) in [("loopback", &stack.reader), ("tailscale https", &tailnet)] {
+        let page = reader
+            .call("session_read_page", &page_request(&stack), Some(&ticket))
+            .await
+            .unwrap_or_else(|error| panic!("{route} page exchange: {error}"));
+        assert_eq!(page.status, 200, "{route}: {}", page.body);
+        assert_eq!(
+            page.structured()["body"]["items"],
+            json!([seeded_item()]),
+            "{route}: {}",
+            page.body
+        );
+        let refused_page = reader
+            .call("session_read_page", &page_request(&stack), Some(&over_cap))
+            .await
+            .unwrap_or_else(|error| panic!("{route} over-cap exchange: {error}"));
+        assert_eq!(
+            refused_page.structured(),
+            refused(),
+            "{route}: {}",
+            refused_page.body
+        );
+    }
+    stack.stop().await;
+    assert_eq!(
+        real_tailscale::serve_status_after_stop(&serve_before),
+        serve_before,
+        "the stopped Host left Tailscale Serve as it found it"
+    );
 }

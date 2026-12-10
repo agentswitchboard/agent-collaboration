@@ -1,6 +1,6 @@
 //! One registered managed session, written through the real stores before the Host starts: its
 //! saved provider record (so the stored read directory finds it) and its session log, bound to
-//! one workspace with one saved reply (so a read has kept history to deliver).
+//! one workspace or to none, with one saved reply (so a read has kept history to deliver).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -46,12 +46,13 @@ fn saved_reply(id: &str, place: u64, text: &str) -> SeedResult<Item> {
 }
 
 /// Seeds `session` under the Host collaboration directory `collaboration`, whose service
-/// identity is `service_id`, bound to `workspace`; answers its hub address.
+/// identity is `service_id`, bound to `workspace` (none: a local-only session, which the Mac's
+/// owner reads with a local owner proof alone); answers its hub address.
 pub(super) async fn seed_registered_session(
     collaboration: &Path,
     service_id: &UuidIdentity,
     session: &str,
-    workspace: &WorkspaceId,
+    workspace: Option<&WorkspaceId>,
     owner: ProviderIdentity,
     clock: Arc<dyn RuntimeClock>,
 ) -> SeedResult<SessionRef> {
@@ -98,9 +99,7 @@ pub(super) async fn seed_registered_session(
         })
         .await?;
     let central: CentralSessionId = writer.mint_event_id().as_str().parse()?;
-    writer
-        .bind_registration(&key, &central, Some(workspace))
-        .await?;
+    writer.bind_registration(&key, &central, workspace).await?;
     writer
         .commit_events(
             key,

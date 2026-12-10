@@ -44,6 +44,12 @@ impl DirectReader {
         }
     }
 
+    /// A caller of the session endpoint at `url` from another machine, such as a tailnet peer
+    /// reaching it through Tailscale Serve over HTTPS.
+    pub(super) fn remote(url: String) -> Self {
+        Self::loopback(url)
+    }
+
     /// The same endpoint reached through Tailscale Serve, which forwards `authority` as `Host`.
     pub(super) fn through_proxy(url: String, authority: &str) -> Self {
         Self {

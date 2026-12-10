@@ -12,8 +12,19 @@ use super::{CollaborationRuntime, CollaborationRuntimeInputs, HostMessageStartup
 use crate::tailscale_exposure::PreparedTailscaleExposure;
 use crate::tailscale_process::TailscaleCommand;
 
-/// The Tailscale HTTPS port a test's remote access serves on.
+/// The Tailscale HTTPS port a test's remote access serves on through the stand-in.
 pub const TEST_TAILSCALE_HTTPS_PORT: u16 = 8443;
+
+/// How a runtime-test start serves remote access through Tailscale Serve.
+#[derive(Clone, Debug)]
+pub enum TestTailscaleExposure {
+    /// A Tailscale CLI stand-in, served on [`TEST_TAILSCALE_HTTPS_PORT`] exactly as with the
+    /// real CLI.
+    StandIn(crate::ChildCommandSpec),
+    /// This machine's real `tailscale` CLI, served on an isolated HTTPS port the caller
+    /// allocated.
+    Real { https_port: NonZeroU16 },
+}
 
 /// What a runtime-test start composes beyond [`CollaborationRuntimeInputs`].
 pub struct MessageSystemTestStart {
@@ -23,9 +34,8 @@ pub struct MessageSystemTestStart {
     pub message_system: crate::HostMessageSystemFixture,
     /// Checks the local owner proofs the session read tools admit.
     pub local_owner_proofs: switchboard_ticket_authority::LocalOwnerProofVerifier,
-    /// A Tailscale CLI stand-in: when given, the runtime serves remote access on
-    /// [`TEST_TAILSCALE_HTTPS_PORT`] through it, exactly as with the real CLI.
-    pub tailscale: Option<crate::ChildCommandSpec>,
+    /// When given, the runtime serves remote access through Tailscale Serve.
+    pub tailscale: Option<TestTailscaleExposure>,
     /// The key custody session secrets are sealed under, instead of the login Keychain.
     pub session_key_custody:
         Option<codex_router_secret_store::data_key_custody::KeychainDataKeyCustody>,
@@ -61,12 +71,19 @@ impl CollaborationRuntime {
             startup = startup.with_session_key_custody_fixture(custody);
         }
         let exposure = match tailscale {
-            Some(command) => {
+            Some(TestTailscaleExposure::StandIn(command)) => {
                 let port = NonZeroU16::new(TEST_TAILSCALE_HTTPS_PORT)
                     .ok_or_else(|| io::Error::other("test Tailscale port"))?;
                 PreparedTailscaleExposure::prepare_with_command(
                     Some(crate::RemoteAccess::tailscale(port)),
                     TailscaleCommand::fixture(command),
+                )
+                .await?
+            }
+            Some(TestTailscaleExposure::Real { https_port }) => {
+                PreparedTailscaleExposure::prepare_with_command(
+                    Some(crate::RemoteAccess::tailscale(https_port)),
+                    TailscaleCommand::default(),
                 )
                 .await?
             }

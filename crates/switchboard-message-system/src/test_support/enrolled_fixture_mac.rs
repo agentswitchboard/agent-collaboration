@@ -22,9 +22,11 @@ use switchboard_central_link::{
 };
 use switchboard_coordination_ports::message_tools::SessionRef;
 use switchboard_credentials_store::load_or_create_machine_id_with_clock;
-use switchboard_machine_enrollment::{EnrollmentId, MachineId, OrganizationId, SecretValue};
+use switchboard_machine_enrollment::{
+    EnrollmentId, MachineId, OrganizationId, PersonId, SecretValue,
+};
 use switchboard_machine_enrollment_store::test_support::{
-    open_fixture_store, write_fixture_enrollment,
+    open_fixture_store, write_fixture_enrollment_for_owner,
 };
 use switchboard_message_custody::{
     custody_task::CustodyTaskEvent, handover_notice::ManagedNoticePort,
@@ -126,13 +128,30 @@ impl EnrolledFixtureMac {
 
     /// Creates `<parent>/<name>` owner-only, its machine ID, and an enrollment Central granted
     /// through `grant`, which answers the enrollment ID and bearer for the machine ID it is
-    /// given.
+    /// given. The grant names no enrolling person.
     pub async fn enroll<Grant, Granted>(
         parent: &std::path::Path,
         name: &str,
         clock: Arc<dyn RuntimeClock + Send + Sync>,
         organization_id: OrganizationId,
         grant: Grant,
+    ) -> Self
+    where
+        Grant: FnOnce(MachineId) -> Granted,
+        Granted: Future<Output = (EnrollmentId, SecretValue)>,
+    {
+        Self::enroll_for_owner(parent, name, clock, organization_id, grant, None).await
+    }
+
+    /// [`Self::enroll`] for a grant whose access token named `owner_person_id` as the enrolling
+    /// person (`initiative/D135`), so the Mac's enrollment names its owner.
+    pub async fn enroll_for_owner<Grant, Granted>(
+        parent: &std::path::Path,
+        name: &str,
+        clock: Arc<dyn RuntimeClock + Send + Sync>,
+        organization_id: OrganizationId,
+        grant: Grant,
+        owner_person_id: Option<PersonId>,
     ) -> Self
     where
         Grant: FnOnce(MachineId) -> Granted,
@@ -152,7 +171,14 @@ impl EnrolledFixtureMac {
         .expect("fixture machine ID");
         let (enrollment_id, bearer) = grant(machine_id.clone()).await;
         let store = open_fixture_store(&root, machine_id.clone(), clock).await;
-        write_fixture_enrollment(&store, machine_id.clone(), organization_id, enrollment_id).await;
+        write_fixture_enrollment_for_owner(
+            &store,
+            machine_id.clone(),
+            organization_id,
+            enrollment_id,
+            owner_person_id,
+        )
+        .await;
         store.request_close();
         assert!(
             store
