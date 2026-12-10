@@ -119,6 +119,30 @@ impl OneSessionReader {
         gate: Arc<RevocationGate>,
         clock: Arc<dyn RuntimeClock>,
     ) -> Result<Self, ReaderError> {
+        Self::open_with_limits(
+            folder,
+            machine_id,
+            workspace,
+            gate,
+            clock,
+            ReadLimits::default(),
+        )
+        .await
+    }
+
+    /// [`Self::open`] with the read service held to `limits`.
+    ///
+    /// # Errors
+    ///
+    /// The log could not be opened or written.
+    pub async fn open_with_limits(
+        folder: &Path,
+        machine_id: MachineId,
+        workspace: &WorkspaceId,
+        gate: Arc<RevocationGate>,
+        clock: Arc<dyn RuntimeClock>,
+        limits: ReadLimits,
+    ) -> Result<Self, ReaderError> {
         let (writer, task) = SessionLogWriter::open(
             &folder.join("session-log.sqlite"),
             Arc::clone(&clock),
@@ -166,7 +190,7 @@ impl OneSessionReader {
             clock,
             machine_id: machine_id.clone(),
             router_run_id,
-            limits: ReadLimits::default(),
+            limits,
         });
         Ok(Self {
             service,
@@ -186,6 +210,12 @@ impl OneSessionReader {
     #[must_use]
     pub fn connect(&self) -> ReadConnection {
         self.service.connect()
+    }
+
+    /// The read service itself, for a server that opens a connection per reader.
+    #[must_use]
+    pub fn service(&self) -> SessionReadService {
+        self.service.clone()
     }
 
     /// The session's read address.

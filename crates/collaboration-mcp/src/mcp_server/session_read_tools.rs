@@ -8,7 +8,10 @@
 //! call's final result. A caller without a read credential for the tool, a refused credential
 //! and malformed arguments (an old three-part address included, at any depth) all get the one
 //! refusal, before anything is looked up; a ticket the authority cannot check now gets the
-//! machine-wide unavailable ending.
+//! machine-wide unavailable ending, a follow included (`MAC-CUTOVER-DEL-15-PLAN.md` §3.3).
+//!
+//! Each logical reader reads through its own connection from the listener's pool (R52), and a
+//! follow's body holds at most the caller's `max_bytes` of encoded frames (R39).
 
 use std::sync::Arc;
 
@@ -22,10 +25,10 @@ use collaboration_service::CollaborationApplication;
 use rmcp::model::{CallToolResult, RequestId, ServerJsonRpcMessage, ServerResult, Tool};
 use serde::{Serialize, de::DeserializeOwned};
 use switchboard_session_calls::{
-    FollowEnd, FollowFrame, FollowRequest, FrameOrdinal, InspectRequest, InspectResponse,
-    LoadResponse, MachineReadEnding, PageRequest, PageResponse, SearchRequest, SearchResponse,
-    SessionCallResponse, SessionReadEnding, UnavailableReason, WaitingApprovalsRequest,
-    WaitingApprovalsResponse,
+    AuthorizedSessionEnding, FollowEnd, FollowFrame, FollowRequest, FrameOrdinal, InspectRequest,
+    InspectResponse, LoadResponse, MachineReadEnding, PageRequest, PageResponse, SearchRequest,
+    SearchResponse, SessionCallResponse, SessionPosition, SessionReadEnding, UnavailableReason,
+    WaitingApprovalsRequest, WaitingApprovalsResponse,
 };
 use switchboard_session_payloads::{LoadQuery, LoadRequest};
 use switchboard_session_ports::{
@@ -33,25 +36,24 @@ use switchboard_session_ports::{
 };
 use switchboard_session_read_service::{ReadConnection, ReadFollow};
 use tokio_util::sync::CancellationToken;
-use workspace_ids::MachineId;
+use workspace_ids::{MachineId, SessionReadAddress};
 
 use super::guarded_release::{GuardedHttpRelease, HandedOver};
+use super::read_connection_pool::{McpSessionId, ReadConnectionPool, ReaderKey};
 use super::session_read_loads::{LoadContext, SavedSessionLoads, load, load_query};
 use crate::SessionReadAdmission;
 use crate::session_read_admission::{ReadCaller, SessionReadTool, VerifiedHttpCaller};
 
 /// The notification each follow frame but the end is sent as (Lead decision G2).
 pub(crate) const FOLLOW_FRAME_NOTIFICATION: &str = "notifications/switchboard/session_follow_frame";
-/// The follow frames one reader's body holds unsent before the follow waits for it.
-const FOLLOW_UNSENT_FRAMES: usize = 16;
 
 /// What `/mcp/session` serves the session read tools from, from the Router's assembly.
 #[derive(Clone)]
 pub struct SessionReadServing {
     /// What read credentials are checked against.
     pub admission: SessionReadAdmission,
-    /// The listener's one reader connection: page pins outlive a single HTTP request.
-    pub reader: Arc<ReadConnection>,
+    /// Every logical reader's own connection: page pins outlive a single HTTP request.
+    pub readers: Arc<ReadConnectionPool>,
     /// Where a load finds the saved session's record.
     pub loads: Arc<dyn SavedSessionLoads>,
     /// The Mac's owner, who requests and approves every admitted load.
@@ -165,31 +167,56 @@ fn follow_event(id: &RequestId, frame: &FollowFrame) -> Bytes {
     ))
 }
 
-/// Answers one read tool call. `admission` is the listener's request slot, held until the
-/// call, a follow's whole stream included, has ended.
+/// What a load needs besides the call, reading through `reader`.
+fn load_context<'serving>(
+    serving: &'serving SessionReadServing,
+    application: &'serving CollaborationApplication,
+    reader: &'serving ReadConnection,
+) -> LoadContext<'serving> {
+    LoadContext {
+        reader,
+        loads: serving.loads.as_ref(),
+        application,
+        local_owner: &serving.local_owner,
+    }
+}
+
+/// Answers one read tool call. `mcp_session` is the MCP session the caller's client named,
+/// which with the caller's person picks its reader; `admission` is the listener's request
+/// slot, held until the call, a follow's whole stream included, has ended.
 pub(crate) async fn answer<Slot: Send + 'static>(
     serving: &SessionReadServing,
     application: &CollaborationApplication,
     call: ReadCall,
     caller: Option<&VerifiedHttpCaller>,
+    mcp_session: Option<McpSessionId>,
     admission: Slot,
     shutdown: CancellationToken,
 ) -> Response {
-    let reader = &serving.reader;
-    let machine_id = reader.machine_id();
+    let readers = serving.readers.as_ref();
+    let reader = |principal: &VerifiedReadPrincipal| {
+        readers.reader(ReaderKey::new(principal, mcp_session.clone()))
+    };
+    let machine_id = readers.machine_id();
     let read_as = read_as(caller, call.tool);
     let id = call.id;
     match call.tool {
         SessionReadTool::Inspect => {
             let reply = match admitted::<InspectRequest>(read_as, call.arguments) {
-                Ok((principal, request)) => reader.inspect_guarded(&principal, request).await,
+                Ok((principal, request)) => {
+                    reader(&principal)
+                        .inspect_guarded(&principal, request)
+                        .await
+                }
                 Err(ended) => GuardedReply::unfenced(targeted_ending(ended, machine_id)),
             };
             unary::<InspectResponse>(&id, reply).await
         }
         SessionReadTool::Page => {
             let reply = match admitted::<PageRequest>(read_as, call.arguments) {
-                Ok((principal, request)) => reader.page_guarded(&principal, request).await,
+                Ok((principal, request)) => {
+                    reader(&principal).page_guarded(&principal, request).await
+                }
                 Err(ended) => GuardedReply::unfenced(targeted_ending(ended, machine_id)),
             };
             unary::<PageResponse>(&id, reply).await
@@ -197,7 +224,9 @@ pub(crate) async fn answer<Slot: Send + 'static>(
         SessionReadTool::WaitingApprovals => {
             let reply = match admitted::<WaitingApprovalsRequest>(read_as, call.arguments) {
                 Ok((principal, request)) => {
-                    reader.waiting_approvals_guarded(&principal, request).await
+                    reader(&principal)
+                        .waiting_approvals_guarded(&principal, request)
+                        .await
                 }
                 Err(ended) => GuardedReply::unfenced(targeted_ending(ended, machine_id)),
             };
@@ -205,35 +234,52 @@ pub(crate) async fn answer<Slot: Send + 'static>(
         }
         SessionReadTool::Search => {
             let reply = match admitted::<SearchRequest>(read_as, call.arguments) {
-                Ok((principal, request)) => reader.search_guarded(&principal, request).await,
+                Ok((principal, request)) => {
+                    reader(&principal).search_guarded(&principal, request).await
+                }
                 Err(ended) => GuardedReply::unfenced(search_ending(ended, machine_id)),
             };
             unary::<SearchResponse>(&id, reply).await
         }
-        SessionReadTool::Follow => {
-            let follow = match admitted::<FollowRequest>(read_as, call.arguments) {
-                Ok((principal, request)) => Some(reader.follow_guarded(&principal, request).await),
-                Err(_) => None,
+        SessionReadTool::Follow => match admitted::<FollowRequest>(read_as, call.arguments) {
+            Ok((principal, request)) => {
+                let address = request.address.clone();
+                let max_bytes = usize::try_from(request.max_bytes.get()).unwrap_or(usize::MAX);
+                let follow = reader(&principal).follow_guarded(&principal, request).await;
+                let transport = FollowTransport {
+                    follow,
+                    address,
+                    max_bytes,
+                };
+                follow_stream(id, Some(transport), admission, shutdown).await
+            }
+            // The machine-wide unavailable ending, as every other read tool answers it: the
+            // follow never started, so it has no stream to end.
+            Err(EndedBeforeLookup::Unavailable) => {
+                let ending = targeted_ending(EndedBeforeLookup::Unavailable, machine_id);
+                unary::<SessionCallResponse<()>>(&id, GuardedReply::unfenced(ending)).await
+            }
+            Err(EndedBeforeLookup::Refused) => follow_stream(id, None, admission, shutdown).await,
+        },
+        SessionReadTool::Load => {
+            let reply = match admitted::<LoadRequest>(read_as, call.arguments) {
+                Ok((principal, request)) => {
+                    let connection = reader(&principal);
+                    let context = load_context(serving, application, &connection);
+                    load(&context, &principal, request).await
+                }
+                Err(ended) => GuardedReply::unfenced(targeted_ending(ended, machine_id)),
             };
-            follow_stream(id, follow, admission, shutdown).await
+            unary::<LoadResponse>(&id, reply).await
         }
-        SessionReadTool::Load | SessionReadTool::LoadQuery => {
-            let context = LoadContext {
-                reader,
-                loads: serving.loads.as_ref(),
-                application,
-                local_owner: &serving.local_owner,
-            };
-            let reply = if call.tool == SessionReadTool::Load {
-                match admitted::<LoadRequest>(read_as, call.arguments) {
-                    Ok((principal, request)) => load(&context, &principal, request).await,
-                    Err(ended) => GuardedReply::unfenced(targeted_ending(ended, machine_id)),
+        SessionReadTool::LoadQuery => {
+            let reply = match admitted::<LoadQuery>(read_as, call.arguments) {
+                Ok((principal, query)) => {
+                    let connection = reader(&principal);
+                    let context = load_context(serving, application, &connection);
+                    load_query(&context, &principal, query).await
                 }
-            } else {
-                match admitted::<LoadQuery>(read_as, call.arguments) {
-                    Ok((principal, query)) => load_query(&context, &principal, query).await,
-                    Err(ended) => GuardedReply::unfenced(targeted_ending(ended, machine_id)),
-                }
+                Err(ended) => GuardedReply::unfenced(targeted_ending(ended, machine_id)),
             };
             unary::<LoadResponse>(&id, reply).await
         }
@@ -249,14 +295,57 @@ async fn unary<Reply: Serialize>(id: &RequestId, reply: GuardedReply<Reply>) -> 
     response(body, "application/json")
 }
 
+/// An admitted follow and what its transport needs: the session it reads, for a cut-off's
+/// ending, and the caller's byte budget.
+struct FollowTransport {
+    follow: ReadFollow,
+    address: SessionReadAddress,
+    max_bytes: usize,
+}
+
+fn ordinal_of(frame: &FollowFrame) -> FrameOrdinal {
+    match frame {
+        FollowFrame::Event { ordinal, .. }
+        | FollowFrame::Baseline { ordinal, .. }
+        | FollowFrame::OpenText { ordinal, .. }
+        | FollowFrame::TextAddition { ordinal, .. }
+        | FollowFrame::End { ordinal, .. } => *ordinal,
+    }
+}
+
+/// The ending of a reader cut off at the transport because a frame passed its whole budget: the
+/// same ending the follow's own queue sends a reader that passes its budget
+/// (`CancelledOrTimedOut`), at the ordinal of the frame it never got, with the last position
+/// it was given.
+fn cut_off_past_budget(
+    frame: &FollowFrame,
+    address: &SessionReadAddress,
+    last_delivered: Option<SessionPosition>,
+) -> FollowFrame {
+    FollowFrame::End {
+        ordinal: ordinal_of(frame),
+        end: FollowEnd::Ended {
+            ending: AuthorizedSessionEnding::CancelledOrTimedOut {
+                address: address.clone(),
+            },
+            last_position: last_delivered,
+        },
+    }
+}
+
 async fn follow_stream<Slot: Send + 'static>(
     id: RequestId,
-    follow: Option<ReadFollow>,
+    follow: Option<FollowTransport>,
     admission: Slot,
     shutdown: CancellationToken,
 ) -> Response {
-    let (release, body) = GuardedHttpRelease::channel(FOLLOW_UNSENT_FRAMES);
-    let Some(mut follow) = follow else {
+    let Some(FollowTransport {
+        mut follow,
+        address,
+        max_bytes,
+    }) = follow
+    else {
+        let (release, body) = GuardedHttpRelease::channel(1);
         let refused = FollowFrame::End {
             ordinal: FrameOrdinal::FIRST,
             end: FollowEnd::Refused,
@@ -269,17 +358,43 @@ async fn follow_stream<Slot: Send + 'static>(
         drop(release);
         return response(body, "text/event-stream");
     };
+    let (release, body) = GuardedHttpRelease::bounded_by_bytes(max_bytes);
     tokio::spawn(async move {
         let _admission = admission;
+        let mut last_delivered = None;
         loop {
+            // The next frame is taken only once the body has room for a frame of the whole
+            // budget, so no taken frame waits outside the count. Until then frames wait in the
+            // follow's own queue, which cuts a slow reader off at the same budget and never
+            // holds up the writer or another reader.
             let frame = tokio::select! {
-                frame = follow.next_guarded_frame() => frame,
+                frame = async {
+                    release.room_for_a_frame().await;
+                    follow.next_guarded_frame().await
+                } => frame,
                 () = release.reader_gone() => None,
                 () = shutdown.cancelled() => None,
             };
             let Some(frame) = frame else { break };
-            let end = matches!(frame.reply(), FollowFrame::End { .. });
-            let handed_over = release.send(frame, |frame| follow_event(&id, frame)).await;
+            let (frame, guard) = frame.into_parts();
+            let encode = |frame: &FollowFrame| follow_event(&id, frame);
+            let end = matches!(frame, FollowFrame::End { .. });
+            let bytes = encode(&frame);
+            if !end && bytes.len() > max_bytes {
+                // One frame larger than the whole budget is never queued: the reader is cut
+                // off instead, through the same barrier the frame would have passed.
+                let cut_off = encode(&cut_off_past_budget(&frame, &address, last_delivered));
+                let _handed_over = release.hand_over(cut_off, guard, encode).await;
+                break;
+            }
+            let position = match &frame {
+                FollowFrame::Event { position, .. } => Some(position.clone()),
+                _ => None,
+            };
+            let handed_over = release.hand_over(bytes, guard, encode).await;
+            if handed_over == HandedOver::Reply && position.is_some() {
+                last_delivered = position;
+            }
             if end || handed_over != HandedOver::Reply {
                 break;
             }
@@ -375,3 +490,7 @@ fn schema<Shape: schemars::JsonSchema>() -> serde_json::Map<String, serde_json::
         _ => serde_json::Map::new(),
     }
 }
+
+#[cfg(test)]
+#[path = "session_read_tools_test.rs"]
+mod tests;

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use crate::read_connection::ReadConnection;
 use crate::read_core::{ReadCore, ReadServiceParts};
 
-/// The read service.
+/// The read service. A clone is the same service: its connections share one pin table.
+#[derive(Clone)]
 pub struct SessionReadService {
     core: Arc<ReadCore>,
 }

@@ -55,12 +55,14 @@ mod notice_tools;
 #[cfg(test)]
 #[path = "mcp_server/provider_observation_schema_test.rs"]
 mod provider_observation_schema_test;
+mod read_connection_pool;
 mod result_converters;
 mod schema_binding;
 mod session_read_http;
 mod session_read_loads;
 mod session_read_tools;
 mod session_tools;
+pub use read_connection_pool::{ReadConnectionPool, ReaderPoolLimits};
 pub(crate) use session_read_http::{SessionReadIntercept, serve_session_reads};
 pub use session_read_loads::{SavedLoad, SavedSessionLoads};
 #[cfg(test)]

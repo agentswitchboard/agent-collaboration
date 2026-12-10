@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::body::Bytes;
-use futures_util::StreamExt as _;
+use futures_util::{FutureExt as _, StreamExt as _};
 use switchboard_session_ports::{GuardedReply, ReleaseBarrier, ReleaseRevoked};
 
 use super::{GuardedHttpRelease, HandedOver};
@@ -111,4 +111,46 @@ async fn nothing_is_sent_once_the_reader_is_gone() {
     drop(body);
     let guarded = GuardedReply::fenced("the reply", barrier(true), "the refusal");
     assert_eq!(release.send(guarded, encode).await, HandedOver::ReaderGone);
+    assert_eq!(release.queued_bytes(), 0, "nothing stays counted");
+}
+
+/// R39 at the transport (Reviewer R2 F2): every byte handed to a follow's body is counted until
+/// its connection takes it, a frame still waiting for a slot included, and the body has room
+/// for another frame only once its connection has taken everything.
+#[tokio::test]
+async fn a_budgeted_body_counts_every_byte_its_connection_has_not_taken() {
+    let (release, body) = GuardedHttpRelease::bounded_by_bytes(100);
+    let mut stream = body.into_data_stream();
+    for frame in ["one;", "two;"] {
+        assert_eq!(
+            release.send(GuardedReply::unfenced(frame), encode).await,
+            HandedOver::Reply
+        );
+    }
+    // The body's two slots are full: a third frame waits for one, and is counted already.
+    let mut third = std::pin::pin!(release.send(GuardedReply::unfenced("three;"), encode));
+    assert!(third.as_mut().now_or_never().is_none());
+    assert_eq!(release.queued_bytes(), "one;two;three;".len());
+    assert!(release.room_for_a_frame().now_or_never().is_none());
+
+    let first = stream.next().await.expect("chunk").expect("bytes");
+    assert_eq!(&first[..], b"one;");
+    assert_eq!(third.await, HandedOver::Reply);
+    assert_eq!(release.queued_bytes(), "two;three;".len());
+    assert!(release.room_for_a_frame().now_or_never().is_none());
+    for expected in ["two;", "three;"] {
+        let chunk = stream.next().await.expect("chunk").expect("bytes");
+        assert_eq!(&chunk[..], expected.as_bytes());
+    }
+    assert_eq!(release.queued_bytes(), 0);
+    assert!(release.room_for_a_frame().now_or_never().is_some());
+}
+
+/// A refused hand-over is not counted; only the refusal that went in its place is.
+#[tokio::test]
+async fn a_refused_hand_over_counts_only_its_refusal() {
+    let (release, _body) = GuardedHttpRelease::bounded_by_bytes(100);
+    let guarded = GuardedReply::fenced("the reply", barrier(false), "no");
+    assert_eq!(release.send(guarded, encode).await, HandedOver::Refusal);
+    assert_eq!(release.queued_bytes(), "no".len());
 }

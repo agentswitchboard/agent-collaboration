@@ -7,7 +7,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use collaboration_mcp::{SavedLoad, SavedSessionLoads, SessionReadAdmission, SessionReadServing};
+use collaboration_mcp::{
+    ReadConnectionPool, ReaderPoolLimits, SavedLoad, SavedSessionLoads, SessionReadAdmission,
+    SessionReadServing,
+};
 use collaboration_protocol::{ProviderIdentity, SessionRef};
 use router_clock::RuntimeClock;
 use switchboard_credentials_store::{CredentialsStore, StoredEnrollmentRowMetadata};
@@ -154,6 +157,7 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
         inputs.credentials,
         Arc::new(SupervisorLiveSessions(inputs.supervisor)),
     ));
+    let limits = ReadLimits::default();
     let service = SessionReadService::new(ReadServiceParts {
         writer: inputs.session_log,
         directory: Arc::clone(&directory) as _,
@@ -162,8 +166,19 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
         clock: Arc::clone(&inputs.clock),
         machine_id: machine_id.clone(),
         router_run_id: facts.router_run_id,
-        limits: ReadLimits::default(),
+        limits,
     });
+    // Each logical reader keeps its own connection, unused ones for no longer than a pin
+    // lasts, and no more readers than the Router holds pins in all (Reviewer R2 F1).
+    let readers = Arc::new(ReadConnectionPool::new(
+        service,
+        machine_id.clone(),
+        Arc::clone(&inputs.clock),
+        ReaderPoolLimits {
+            idle_after: limits.pin_lifetime,
+            readers: limits.pins_total,
+        },
+    ));
     Some(SessionReadServing {
         admission: SessionReadAdmission::new(
             inputs.ticket_authority,
@@ -172,7 +187,7 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
             machine_id,
             inputs.clock,
         ),
-        reader: Arc::new(service.connect()),
+        readers,
         loads: Arc::new(DirectorySavedLoads(directory)),
         local_owner: ProviderIdentity::Human {
             human_id: owner_human_id,

@@ -5,8 +5,9 @@
 //! own DNS-rebinding guard has already run. This intercept applies the library's other checks
 //! to the calls it answers, with the library's answers: `Accept` must take both JSON and SSE
 //! (406), `Content-Type` must be JSON (415), the body is bounded (413), and a present
-//! `MCP-Protocol-Version` must be one the library knows (400). Every other request goes on to
-//! the library untouched.
+//! `MCP-Protocol-Version` must be one the library knows (400). A read caller's `DELETE` that
+//! names its MCP session closes that reader and its pins (204; Reviewer R2 F1). Every other
+//! request goes on to the library untouched.
 
 use axum::{
     body::{Body, Bytes},
@@ -19,9 +20,13 @@ use collaboration_protocol::McpEndpoint;
 use rmcp::model::{ClientJsonRpcMessage, ClientRequest, ProtocolVersion};
 use tokio_util::sync::CancellationToken;
 
+use super::read_connection_pool::{McpSessionId, ReaderKey};
 use super::session_read_tools::{ReadCall, SERVED_READ_TOOLS, SessionReadServing, answer};
 use crate::collaboration_api_router::CallAdmission;
 use crate::session_read_admission::{SessionReadTool, VerifiedHttpCaller};
+
+/// The MCP session header a client names its session with.
+const MCP_SESSION_ID: &str = "mcp-session-id";
 
 /// What the intercept serves from.
 #[derive(Clone)]
@@ -42,7 +47,27 @@ pub(crate) async fn serve_session_reads(
     let Some(serving) = intercept.serving.as_ref() else {
         return next.run(request).await;
     };
-    if request.method() != Method::POST || request.uri().path() != McpEndpoint::Session.path() {
+    if request.uri().path() != McpEndpoint::Session.path() {
+        return next.run(request).await;
+    }
+    let mcp_session = mcp_session_id(request.headers());
+    if request.method() == Method::DELETE {
+        let reader = match request.extensions().get::<VerifiedHttpCaller>() {
+            Some(VerifiedHttpCaller::Reader(reader)) => reader,
+            _ => return next.run(request).await,
+        };
+        let Some(mcp_session) = mcp_session else {
+            return next.run(request).await;
+        };
+        // A credential that no longer admits closes nothing and learns nothing either way.
+        if let Some(principal) = reader.principal_for(SessionReadTool::Page) {
+            serving
+                .readers
+                .close(&ReaderKey::new(principal, Some(mcp_session)));
+        }
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    if request.method() != Method::POST {
         return next.run(request).await;
     }
     let (parts, body) = request.into_parts();
@@ -62,10 +87,21 @@ pub(crate) async fn serve_session_reads(
         &intercept.application,
         call,
         parts.extensions.get::<VerifiedHttpCaller>(),
+        mcp_session,
         parts.extensions.get::<CallAdmission>().cloned(),
         intercept.shutdown.child_token(),
     )
     .await
+}
+
+/// The MCP session the client named, when it named exactly one valid one.
+fn mcp_session_id(headers: &HeaderMap) -> Option<McpSessionId> {
+    let mut values = headers.get_all(MCP_SESSION_ID).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    McpSessionId::parse(value.as_bytes())
 }
 
 /// The read tool call `bytes` carries, if it is one this intercept answers.
