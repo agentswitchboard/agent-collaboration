@@ -27,6 +27,8 @@ impl ReadAnswer {
 pub(super) struct DirectReader {
     http: reqwest::Client,
     url: String,
+    /// The `Host` a request names when it arrives through Tailscale Serve, not loopback.
+    host: Option<String>,
 }
 
 impl DirectReader {
@@ -38,6 +40,15 @@ impl DirectReader {
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             url,
+            host: None,
+        }
+    }
+
+    /// The same endpoint reached through Tailscale Serve, which forwards `authority` as `Host`.
+    pub(super) fn through_proxy(url: String, authority: &str) -> Self {
+        Self {
+            host: Some(authority.to_owned()),
+            ..Self::loopback(url)
         }
     }
 
@@ -117,6 +128,9 @@ impl DirectReader {
             .header(ACCEPT, "application/json, text/event-stream")
             .header("mcp-protocol-version", PROTOCOL_VERSION)
             .body(body.to_string());
+        if let Some(host) = &self.host {
+            request = request.header(reqwest::header::HOST, host);
+        }
         if let Some(credential) = credential {
             request = request.header(AUTHORIZATION, credential);
         }

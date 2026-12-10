@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use codex_router_host::{
-    CollaborationRuntime, CollaborationRuntimeInputs, HostMessageSystemFixture,
+    ChildCommandSpec, CollaborationRuntime, CollaborationRuntimeInputs, HostMessageSystemFixture,
+    MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT,
 };
 use collaboration_central_conformance::session_link_scenarios::{
-    SESSION_WORKSPACE, session_workspace_member_batch,
+    SESSION_WORKSPACE, served_workspace_batch, session_workspace_member_batch,
+    workspace_member_batch,
 };
 use collaboration_central_conformance::signin_fixtures::person_link::issue_machine_capability_ticket;
 use collaboration_central_conformance::signin_fixtures::{
@@ -37,6 +39,22 @@ const FEED_READY_ATTEMPTS: usize = 2_000;
 /// The seeded session's id.
 pub(super) const SEEDED_SESSION: &str = "v10-session";
 
+/// The tailnet node the Tailscale stand-in names.
+const TAILNET_NODE: &str = "node.example.ts.net";
+
+/// The Tailscale CLI stand-in whose foreground Serve succeeds.
+const TAILSCALE_SERVE_AGENT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../verification/fixtures/tailscale-serve-agent.ts"
+);
+
+/// What the stack serves beyond loopback.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Exposure {
+    LoopbackOnly,
+    Tailscale,
+}
+
 /// The Host, its enrolled Mac and Central, one seeded session, and a direct caller.
 pub(super) struct V10Stack {
     pub(super) central: MachineLinkFixture,
@@ -52,6 +70,7 @@ pub(super) struct V10Stack {
     mcp_bind: std::net::SocketAddr,
     owner_human: message_board::HumanId,
     proofs: LocalOwnerProofAuthority,
+    tailscale: Option<ChildCommandSpec>,
     _root: tempfile::TempDir,
 }
 
@@ -98,6 +117,10 @@ async fn central_with_ticket_key(clock: Arc<ManualClock>) -> MachineLinkFixture 
 
 impl V10Stack {
     pub(super) async fn start() -> Self {
+        Self::start_with(Exposure::LoopbackOnly).await
+    }
+
+    pub(super) async fn start_with(exposure: Exposure) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
         let central = central_with_ticket_key(clock.clone()).await;
         let root = tempfile::Builder::new()
@@ -170,6 +193,11 @@ impl V10Stack {
             .expect("MCP port");
         let proofs = LocalOwnerProofAuthority::new(rustix::process::geteuid().as_raw())
             .expect("local owner proof key");
+        let tailscale = (exposure == Exposure::Tailscale).then(|| {
+            ChildCommandSpec::new(PathBuf::from("node"))
+                .with_arguments([TAILSCALE_SERVE_AGENT])
+                .with_environment("TAILNET_TEST_STATE", root.path().join("serve-state.json"))
+        });
         let mut stack = Self {
             central,
             runtime: None,
@@ -184,6 +212,7 @@ impl V10Stack {
             mcp_bind,
             owner_human,
             proofs,
+            tailscale,
             _root: root,
         };
         stack.start_runtime().await;
@@ -216,10 +245,22 @@ impl V10Stack {
                 remote_control_server_name: None,
                 owner_human_id: Some(self.owner_human.clone()),
             },
-            Vec::new(),
-            self.router_root.clone(),
-            fixture,
-            self.proofs.verifier(),
+            // A Host always serves its configured providers; one that cannot start still
+            // publishes its endpoint, as remote access requires.
+            vec![
+                codex_router_host::ExternalProviderStartup::unavailable(
+                    collaboration_protocol::ProviderKind::Cursor,
+                    "fixture provider is not installed".to_owned(),
+                    "none needed: the stack reads seeded sessions".to_owned(),
+                )
+                .expect("unavailable provider"),
+            ],
+            MessageSystemTestStart {
+                router_root: self.router_root.clone(),
+                message_system: fixture,
+                local_owner_proofs: self.proofs.verifier(),
+                tailscale: self.tailscale.clone(),
+            },
             self.clock.clone(),
         )
         .await
@@ -239,8 +280,53 @@ impl V10Stack {
         }
     }
 
+    /// The same session endpoint reached as through Tailscale Serve, which forwards the
+    /// tailnet authority it serves.
+    pub(super) fn tailnet_reader(&self) -> DirectReader {
+        DirectReader::through_proxy(
+            format!("http://{}/mcp/session", self.mcp_bind),
+            &format!("{TAILNET_NODE}:{TEST_TAILSCALE_HTTPS_PORT}"),
+        )
+    }
+
+    /// `extra` more workspaces this Mac serves with the owner a member of each, so the owner's
+    /// ticket names `extra + 1` workspaces.
+    pub(super) async fn give_owner_workspaces(&self, extra: u16) {
+        let organization = self
+            .central
+            .host
+            .central(&self.central.organization_id)
+            .await
+            .expect("organization");
+        for index in 1..=extra {
+            let workspace = format!("019f0000-0000-7000-8000-0000000c{index:04x}");
+            for batch in [
+                served_workspace_batch(&workspace, self.machine.as_str()),
+                workspace_member_batch(&workspace, OWNER),
+            ] {
+                let outcome = organization
+                    .runtime()
+                    .statement_host()
+                    .run_batch(batch)
+                    .await
+                    .expect("workspace batch ran");
+                assert!(
+                    matches!(outcome, central_storage::BatchOutcome::Applied { .. }),
+                    "workspace {workspace} seeded: {outcome:?}"
+                );
+            }
+        }
+    }
+
     /// The owner's Central-issued workspace capability ticket for this Mac.
     pub(super) async fn owner_ticket(&self) -> String {
+        self.owner_issued_ticket().await.token
+    }
+
+    /// The owner's ticket as Central issued it, with the workspaces it grants.
+    pub(super) async fn owner_issued_ticket(
+        &self,
+    ) -> central_link_protocol::person_link_rpc::IssuedMachineCapabilityTicket {
         let now = self.clock.utc_now().timestamp();
         let mut owner = Person::owner(ORGANIZATION, now).expect("owner");
         owner.second_factor_at = Some(now - 30);
@@ -256,7 +342,7 @@ impl V10Stack {
         match issued {
             central_link_protocol::person_link_rpc::IssueMachineCapabilityTicketResult::Issued {
                 ticket,
-            } => ticket.token,
+            } => ticket,
             central_link_protocol::person_link_rpc::IssueMachineCapabilityTicketResult::Refused {
                 reason,
             } => panic!("the owner's ticket was refused: {reason:?}"),

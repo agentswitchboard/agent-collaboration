@@ -248,8 +248,6 @@ mod backend_publication;
 pub use backend_publication::BackendPublication;
 mod collaboration_runtime;
 pub(crate) use collaboration_runtime::HostCollaborationInputs;
-#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-pub use collaboration_runtime::HostMessageSystemFixture;
 #[cfg(any(test, feature = "test-support"))]
 pub use collaboration_runtime::approval_startup::{
     ApprovalLogEffects, ComposedApprovalCore, compose_approval_core,
@@ -261,6 +259,10 @@ pub use collaboration_runtime::scratch_sweep::{
 pub use collaboration_runtime::{
     BackendSchemaEvidence, CollaborationFailure, CollaborationRuntime, CollaborationRuntimeInputs,
     ExternalProviderLaunchBinding, FULL_ACCESS_LAUNCH_REFUSAL,
+};
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+pub use collaboration_runtime::{
+    HostMessageSystemFixture, MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT,
 };
 
 mod native_schema_cache;

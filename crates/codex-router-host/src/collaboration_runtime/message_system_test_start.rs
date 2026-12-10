@@ -3,33 +3,68 @@
 //! lifecycle runs, without the lifecycle's system clock.
 
 use std::io;
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::session_read_composition::SessionReadHostFacts;
 use super::{CollaborationRuntime, CollaborationRuntimeInputs, HostMessageStartup};
+use crate::tailscale_exposure::PreparedTailscaleExposure;
+use crate::tailscale_process::TailscaleCommand;
+
+/// The Tailscale HTTPS port a test's remote access serves on.
+pub const TEST_TAILSCALE_HTTPS_PORT: u16 = 8443;
+
+/// What a runtime-test start composes beyond [`CollaborationRuntimeInputs`].
+pub struct MessageSystemTestStart {
+    /// The Router root the message system and its enrollment live under.
+    pub router_root: PathBuf,
+    /// Starts the message system, as the Host's own start does.
+    pub message_system: crate::HostMessageSystemFixture,
+    /// Checks the local owner proofs the session read tools admit.
+    pub local_owner_proofs: switchboard_ticket_authority::LocalOwnerProofVerifier,
+    /// A Tailscale CLI stand-in: when given, the runtime serves remote access on
+    /// [`TEST_TAILSCALE_HTTPS_PORT`] through it, exactly as with the real CLI.
+    pub tailscale: Option<crate::ChildCommandSpec>,
+}
 
 impl CollaborationRuntime {
-    /// Starts the runtime with the message system `message_system` starts under `router_root`,
-    /// and the session read tools served for that root's enrollment, checked by
-    /// `local_owner_proofs`; every time read comes from `worker_clock`.
+    /// Starts the runtime with the message system `start` describes and the session read tools
+    /// served for its Router root's enrollment; every time read comes from `worker_clock`.
     ///
     /// # Errors
     ///
-    /// Startup composition failed, or the read run id could not be minted.
+    /// Startup composition failed, Tailscale preflight refused, or the read run id could not
+    /// be minted.
     pub async fn runtime_test_start_with_message_system(
         inputs: CollaborationRuntimeInputs,
         providers: Vec<crate::ExternalProviderStartup>,
-        router_root: PathBuf,
-        message_system: crate::HostMessageSystemFixture,
-        local_owner_proofs: switchboard_ticket_authority::LocalOwnerProofVerifier,
+        start: MessageSystemTestStart,
         worker_clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> io::Result<Self> {
+        let MessageSystemTestStart {
+            router_root,
+            message_system,
+            local_owner_proofs,
+            tailscale,
+        } = start;
         let facts = SessionReadHostFacts::mint(local_owner_proofs, worker_clock.as_ref())
             .map_err(io::Error::other)?;
         let startup = HostMessageStartup::new(router_root.clone(), router_root.join("secrets"))
             .with_fixture(Some(message_system))
             .with_session_read_facts(facts);
+        let exposure = match tailscale {
+            Some(command) => {
+                let port = NonZeroU16::new(TEST_TAILSCALE_HTTPS_PORT)
+                    .ok_or_else(|| io::Error::other("test Tailscale port"))?;
+                PreparedTailscaleExposure::prepare_with_command(
+                    Some(crate::RemoteAccess::tailscale(port)),
+                    TailscaleCommand::fixture(command),
+                )
+                .await?
+            }
+            None => None,
+        };
         Box::pin(Self::start_with_optional_router_proxy_endpoint(
             inputs,
             providers,
@@ -37,7 +72,7 @@ impl CollaborationRuntime {
                 collaboration_protocol::RouterExecutableRelation::Match,
             )),
             None,
-            None,
+            exposure,
             worker_clock,
             Some(startup),
             None,

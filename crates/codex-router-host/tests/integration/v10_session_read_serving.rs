@@ -25,7 +25,7 @@ mod stack;
 use read_client::ticket_credential;
 use seeded_session::SEEDED_REPLY;
 use serde_json::{Value, json};
-use stack::V10Stack;
+use stack::{Exposure, V10Stack};
 use switchboard_session_calls::{
     FollowRequest, FollowStart, PageRequest, PageSelector, ReadContractVersion,
 };
@@ -251,5 +251,52 @@ async fn positions_from_another_run_or_history_start_again_after_a_restart() {
     }
     let inspected = stack.inspect(Some(&ticket)).await.structured();
     assert_eq!(inspected["body"]["readiness"]["kind"], "savedNotLoaded");
+    stack.stop().await;
+}
+
+/// V10 case 7 (`pq-cryptography/R3`, V2): Central's canonical ticket for the owner's 160
+/// served workspaces reads the session on loopback and on the Tailscale route the runtime
+/// serves through Tailscale Serve, with normal MCP headers; a 16,385-byte token gets the one
+/// refusal on both routes, before any decode or signature check could tell it apart.
+#[tokio::test]
+async fn a_160_workspace_ticket_reads_on_loopback_and_through_tailscale() {
+    let mut stack = V10Stack::start_with(Exposure::Tailscale).await;
+    stack.give_owner_workspaces(159).await;
+    let issued = stack.owner_issued_ticket().await;
+    assert_eq!(
+        issued.workspace_ids.len(),
+        160,
+        "the ticket names 160 workspaces"
+    );
+    assert!(issued.token.len() <= 16_384, "{} bytes", issued.token.len());
+    let ticket = ticket_credential(&issued.token);
+    let over_cap = ticket_credential(&"A".repeat(16_385));
+
+    let loopback = stack.inspect_when_ready(&ticket).await.structured();
+    assert_eq!(loopback["kind"], "ok", "{loopback}");
+    let tailnet = stack.tailnet_reader();
+    for (route, reader) in [("loopback", &stack.reader), ("tailscale", &tailnet)] {
+        let page = reader
+            .call("session_read_page", &page_request(&stack), Some(&ticket))
+            .await
+            .expect("page exchange");
+        assert_eq!(page.status, 200, "{route}: {}", page.body);
+        assert_eq!(
+            page.structured()["body"]["items"],
+            json!([seeded_item()]),
+            "{route}: {}",
+            page.body
+        );
+        let refused_page = reader
+            .call("session_read_page", &page_request(&stack), Some(&over_cap))
+            .await
+            .expect("over-cap exchange");
+        assert_eq!(
+            refused_page.structured(),
+            refused(),
+            "{route}: {}",
+            refused_page.body
+        );
+    }
     stack.stop().await;
 }
