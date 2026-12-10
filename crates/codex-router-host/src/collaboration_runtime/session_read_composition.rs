@@ -114,7 +114,7 @@ pub(super) struct SessionReadInputs {
 /// The session read serving, and the command owner beside it when managed providers run.
 pub(super) struct SessionServing {
     pub(super) read: SessionReadServing,
-    pub(super) commands: Option<switchboard_session_command_service::SessionCommandService>,
+    pub(super) commands: Option<super::session_command_composition::SessionCommandRuntime>,
 }
 
 /// The enrolled machine and organization the reads are served for, fixed for this Host's

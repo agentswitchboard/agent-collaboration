@@ -1455,6 +1455,7 @@ dependencies = [
  "switchboard-session-events",
  "switchboard-session-log",
  "switchboard-session-payloads",
+ "switchboard-session-ports",
  "switchboard-session-read-service",
  "switchboard-session-registration",
  "switchboard-session-store",

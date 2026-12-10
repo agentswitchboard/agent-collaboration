@@ -186,7 +186,7 @@ pub struct CollaborationRuntime {
     provider_delivery_route: Option<std::sync::Arc<crate::ProviderAcpDeliveryRoute>>,
     /// The command owner of every provider session (`session-stream/DEL-15`), when this Mac is
     /// enrolled and managed providers run; `mac-cutover/DEL-16` mounts its MCP tools on it.
-    session_commands: Option<switchboard_session_command_service::SessionCommandService>,
+    session_commands: Option<session_command_composition::SessionCommandRuntime>,
     session_delivery_router: Option<std::sync::Arc<collaboration_runtime::SessionDeliveryRouter>>,
     provider_retention: Option<tokio::task::JoinHandle<()>>,
     #[cfg(test)]
@@ -286,7 +286,9 @@ impl CollaborationRuntime {
     pub fn session_commands(
         &self,
     ) -> Option<&switchboard_session_command_service::SessionCommandService> {
-        self.session_commands.as_ref()
+        self.session_commands
+            .as_ref()
+            .map(session_command_composition::SessionCommandRuntime::service)
     }
 
     /// Delivery routes share the provider and native resources of this Host run.
@@ -347,7 +349,7 @@ mod provider_session_faces;
 #[path = "collaboration_runtime/schema_bundle_retention.rs"]
 mod schema_bundle_retention;
 #[path = "collaboration_runtime/session_command_composition.rs"]
-mod session_command_composition;
+pub(crate) mod session_command_composition;
 #[path = "collaboration_runtime/session_log_lifecycle.rs"]
 mod session_log_lifecycle;
 #[path = "collaboration_runtime/session_read_composition.rs"]

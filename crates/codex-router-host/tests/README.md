@@ -195,6 +195,24 @@ round trips (V10 cases 5 and 6) are owned elsewhere; the live Claude exchange
 is the Verifier's journey. No production code yet records items into the session log
 (G15), so no item frame follows a baseline here.
 
+`v32_session_commands` runs `session-stream/V32` (DEL-15) through the composed Host: the
+production command owner from `provider_test_support::compose_session_commands`, over the real
+Host adapter, a real `ExternalProviderSupervisor` whose hub writes the one session log, and a
+scripted ACP agent that records every frame it reads, all on one `ManualClock` (`rig`). The
+agents are the send-race agent, which steers by `_session/steering` or, with `no-steering`, not
+at all, and the Antigravity agent, which steers by a concurrent `session/prompt`; none echoes a
+prompt's user message back. `earlier_run_queue` saves two prompts in the log as an earlier run
+left them waiting (receipt and kept authority, nothing in memory) and, on each agent, has the
+owner run the first through the adapter while the second waits, then the turn-end watch run the
+second once the agent ends the first turn. Each user message is saved once, at the place the hub
+gave it, and the hub's typed view holds it once under the Router's item id. The port-driven
+cases call `SessionCommandPort` with verified principals (`commands`): `prompts` (an `auto` and
+an explicit start on an idle session), `steering` (a steer on each agent, and its refusal by the
+agent that cannot steer), `queue` (send now, delete and pull back by name and version, then the
+turn end running what waits), `actions` (an interrupt of the named turn only, a rename whose
+publish stays pending without Central, fork and rewind refused) and `sender_identity` (a
+workspace driver's message names the driver, the owner's names the owner).
+
 `joined_approval_stack::v26_approval_custody` runs V26's custody, restart and
 merger half through the shipped `compose_approval_core`, the Router's
 session-log writer and a real local Central link. A wait reaches Central only

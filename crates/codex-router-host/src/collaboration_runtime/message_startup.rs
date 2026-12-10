@@ -71,7 +71,7 @@ pub(super) struct HostMessageServices {
     /// The session read tools, when this Mac is enrolled at Host start (`mac-cutover/DEL-15`).
     pub(super) session_read: Option<collaboration_mcp::SessionReadServing>,
     /// The command owner beside them, when managed providers run (`session-stream/DEL-15`).
-    pub(super) session_commands: Option<switchboard_session_command_service::SessionCommandService>,
+    pub(super) session_commands: Option<super::session_command_composition::SessionCommandRuntime>,
 }
 
 pub(super) fn provider_schedule_executor(

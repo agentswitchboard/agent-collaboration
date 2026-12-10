@@ -14,34 +14,60 @@ use switchboard_session_read_service::{ReadSessionDirectory, RevocationGate};
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use workspace_ids::{MachineId, RouterRunId};
 
 use crate::session_command_adapter::HostSessionCommandAdapter;
 use crate::session_command_turn_ends::turn_end_channel;
 
 /// The provider side the command owner drives: present only when managed providers run.
-pub(super) struct CommandProviders {
-    pub(super) supervisor: Arc<crate::ExternalProviderSupervisor>,
-    pub(super) hub: Arc<ProviderSessionEventHub>,
-    pub(super) delivery: Arc<crate::ProviderAcpDeliveryRoute>,
-    pub(super) store: Arc<Mutex<ProviderOperationStore>>,
+pub struct CommandProviders {
+    pub supervisor: Arc<crate::ExternalProviderSupervisor>,
+    pub hub: Arc<ProviderSessionEventHub>,
+    pub delivery: Arc<crate::ProviderAcpDeliveryRoute>,
+    pub store: Arc<Mutex<ProviderOperationStore>>,
 }
 
 /// What the read composition shares with the command owner.
-pub(super) struct CommandInputs {
-    pub(super) providers: CommandProviders,
-    pub(super) writer: Arc<SessionLogWriter>,
-    pub(super) directory: Arc<dyn ReadSessionDirectory>,
-    pub(super) gate: Arc<RevocationGate>,
-    pub(super) machine_id: MachineId,
-    pub(super) router_run_id: RouterRunId,
-    pub(super) local_owner: ProviderIdentity,
-    pub(super) clock: Arc<dyn RuntimeClock>,
-    pub(super) shutdown: CancellationToken,
+pub struct CommandInputs {
+    pub providers: CommandProviders,
+    pub writer: Arc<SessionLogWriter>,
+    pub directory: Arc<dyn ReadSessionDirectory>,
+    pub gate: Arc<RevocationGate>,
+    pub machine_id: MachineId,
+    pub router_run_id: RouterRunId,
+    pub local_owner: ProviderIdentity,
+    pub clock: Arc<dyn RuntimeClock>,
+    pub shutdown: CancellationToken,
 }
 
-/// The command owner, with its title publisher and turn-end watches running until shutdown.
-pub(super) fn compose_session_commands(inputs: CommandInputs) -> SessionCommandService {
+/// The command owner and the tasks that serve it. It holds the provider supervisor, hub and
+/// store through its adapter, so the Host stops it before it releases them.
+pub struct SessionCommandRuntime {
+    service: SessionCommandService,
+    tasks: TaskTracker,
+    stop: CancellationToken,
+}
+
+impl SessionCommandRuntime {
+    #[must_use]
+    pub fn service(&self) -> &SessionCommandService {
+        &self.service
+    }
+
+    /// Stops the title publisher and every turn-end watch, waits for them, and lets the
+    /// command owner and its adapter go.
+    pub async fn stop(self) {
+        self.stop.cancel();
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
+}
+
+/// The command owner, with its title publisher and turn-end watches running until it stops
+/// or the Host shuts down.
+#[must_use]
+pub fn compose_session_commands(inputs: CommandInputs) -> SessionCommandRuntime {
     let (turn_ends, turn_end_requests) = turn_end_channel();
     let adapter = Arc::new(HostSessionCommandAdapter {
         supervisor: inputs.providers.supervisor,
@@ -63,7 +89,13 @@ pub(super) fn compose_session_commands(inputs: CommandInputs) -> SessionCommandS
         limits: CommandLimits::default(),
         steps: Arc::new(NoCommandSteps),
     });
-    tokio::spawn(service.clone().run_title_publisher(inputs.shutdown.clone()));
-    tokio::spawn(turn_end_requests.run(service.clone(), inputs.writer, inputs.shutdown));
-    service
+    let stop = inputs.shutdown.child_token();
+    let tasks = TaskTracker::new();
+    tasks.spawn(service.clone().run_title_publisher(stop.clone()));
+    tasks.spawn(turn_end_requests.run(service.clone(), inputs.writer, stop.clone(), tasks.clone()));
+    SessionCommandRuntime {
+        service,
+        tasks,
+        stop,
+    }
 }

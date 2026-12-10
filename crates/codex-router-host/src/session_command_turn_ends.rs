@@ -39,12 +39,14 @@ pub(crate) fn turn_end_channel() -> (TurnEndWatches, TurnEndRequests) {
 }
 
 impl TurnEndRequests {
-    /// Starts one watcher per requested session until `shutdown`.
+    /// Starts one watcher per requested session on `tasks` until `shutdown`, so whoever stops
+    /// the command owner can wait for every watcher.
     pub(crate) async fn run(
         mut self,
         service: SessionCommandService,
         writer: Arc<SessionLogWriter>,
         shutdown: CancellationToken,
+        tasks: tokio_util::task::TaskTracker,
     ) {
         let watched: Arc<Mutex<BTreeSet<SessionLogKey>>> = Arc::default();
         loop {
@@ -63,7 +65,7 @@ impl TurnEndRequests {
             {
                 continue;
             }
-            tokio::spawn(watch_turn_ends(
+            tasks.spawn(watch_turn_ends(
                 session,
                 service.clone(),
                 Arc::clone(&writer),
