@@ -1,36 +1,39 @@
-//! Tells the command owner each turn end the session log records (`session-stream/DEL-15`,
-//! R66, D37): one watcher per session the owner has asked about, on the log writer's live
-//! stream. Wiring only (R004): what a turn end means is decided in `SessionCommandService`.
+//! The command owner's own view of turn ends (R66, D37): one watcher per session it has been
+//! asked about, on the log writer's live stream, telling the owner each `TurnEnded` the log
+//! records. Whoever drives the agent (the Host's adapter) asks for a session to be watched;
+//! the watches run on a task tracker the composer stops.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use switchboard_session_command_service::SessionCommandService;
 use switchboard_session_events::{SessionLiveChange, SessionLogWriter};
 use switchboard_session_log::{SessionLogEventPayload, SessionLogKey};
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+use crate::command_service::SessionCommandService;
 
 /// Asks for a session's turn ends to be watched; asking again for a watched session does
 /// nothing.
 #[derive(Clone)]
-pub(crate) struct TurnEndWatches {
+pub struct TurnEndWatches {
     requests: mpsc::UnboundedSender<SessionLogKey>,
 }
 
 impl TurnEndWatches {
-    pub(crate) fn watch(&self, session: &SessionLogKey) {
+    pub fn watch(&self, session: &SessionLogKey) {
         let _sent = self.requests.send(session.clone());
     }
 }
 
-/// The receiving half, started once the command owner exists.
-pub(crate) struct TurnEndRequests {
+/// The receiving half, run once the command owner exists.
+pub struct TurnEndRequests {
     requests: mpsc::UnboundedReceiver<SessionLogKey>,
 }
 
 #[must_use]
-pub(crate) fn turn_end_channel() -> (TurnEndWatches, TurnEndRequests) {
+pub fn turn_end_channel() -> (TurnEndWatches, TurnEndRequests) {
     let (requests, receiver) = mpsc::unbounded_channel();
     (
         TurnEndWatches { requests },
@@ -41,12 +44,12 @@ pub(crate) fn turn_end_channel() -> (TurnEndWatches, TurnEndRequests) {
 impl TurnEndRequests {
     /// Starts one watcher per requested session on `tasks` until `shutdown`, so whoever stops
     /// the command owner can wait for every watcher.
-    pub(crate) async fn run(
+    pub async fn run(
         mut self,
         service: SessionCommandService,
         writer: Arc<SessionLogWriter>,
         shutdown: CancellationToken,
-        tasks: tokio_util::task::TaskTracker,
+        tasks: TaskTracker,
     ) {
         let watched: Arc<Mutex<BTreeSet<SessionLogKey>>> = Arc::default();
         loop {

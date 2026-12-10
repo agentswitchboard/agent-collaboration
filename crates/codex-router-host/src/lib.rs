@@ -53,7 +53,6 @@ pub mod provider_test_support;
 mod provider_work_roots;
 pub mod session_close_evidence;
 mod session_command_adapter;
-mod session_command_turn_ends;
 pub mod session_owner_calls;
 mod session_owner_delivery_evidence;
 pub mod session_owner_door;

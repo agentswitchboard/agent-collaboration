@@ -18,7 +18,7 @@ use tokio_util::task::TaskTracker;
 use workspace_ids::{MachineId, RouterRunId};
 
 use crate::session_command_adapter::HostSessionCommandAdapter;
-use crate::session_command_turn_ends::turn_end_channel;
+use switchboard_session_command_service::turn_end_channel;
 
 /// The provider side the command owner drives: present only when managed providers run.
 pub struct CommandProviders {

@@ -31,9 +31,9 @@ use workspace_ids::CentralSessionId;
 use crate::external_provider_supervisor::{
     OwnerPromptPlacement, PromptBusyPolicy, ProviderPromptContentsRequest,
 };
-use crate::session_command_turn_ends::TurnEndWatches;
 use crate::session_owner_calls::InputAcceptance;
 use crate::{ExternalProviderSupervisor, LiveSessionOwnershipCheck};
+use switchboard_session_command_service::TurnEndWatches;
 
 /// The Host's half of the command owner's ports.
 pub(crate) struct HostSessionCommandAdapter {
