@@ -55,10 +55,19 @@ impl SessionReadHostFacts {
 struct SupervisorLiveSessions(Option<Arc<ExternalProviderSupervisor>>);
 
 impl LiveSessions for SupervisorLiveSessions {
+    /// Running means the session's owner holds it live: an owner outlives its session's
+    /// close, and a session still loading or not loaded has no agent program to watch.
     fn is_running(&self, target: &SessionRef) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|supervisor| supervisor.owner_session_snapshot(target).is_some())
+        self.0.as_ref().is_some_and(|supervisor| {
+            supervisor
+                .owner_session_snapshot(target)
+                .is_some_and(|snapshot| {
+                    matches!(
+                        snapshot.lifecycle,
+                        provider_session_machines::session_lifecycle_machine::SessionLifecycle::Live { .. }
+                    )
+                })
+        })
     }
 }
 

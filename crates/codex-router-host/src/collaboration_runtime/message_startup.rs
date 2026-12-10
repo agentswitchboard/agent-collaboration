@@ -376,7 +376,7 @@ pub(crate) struct HostMessageStartup {
     router_root: std::path::PathBuf,
     secrets_root: std::path::PathBuf,
     session_read_facts: Option<super::session_read_composition::SessionReadHostFacts>,
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "runtime-test-support")))]
     session_custody_fixture:
         Option<codex_router_secret_store::data_key_custody::KeychainDataKeyCustody>,
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
@@ -389,7 +389,7 @@ impl HostMessageStartup {
             router_root,
             secrets_root,
             session_read_facts: None,
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "runtime-test-support")))]
             session_custody_fixture: None,
             #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
             fixture: None,
@@ -411,7 +411,7 @@ impl HostMessageStartup {
     pub(super) fn session_key_custody(
         &self,
     ) -> codex_router_secret_store::data_key_custody::KeychainDataKeyCustody {
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "runtime-test-support")))]
         if let Some(custody) = &self.session_custody_fixture {
             return custody.clone();
         }
@@ -420,8 +420,8 @@ impl HostMessageStartup {
         )
     }
 
-    #[cfg(all(test, debug_assertions, feature = "runtime-test-support"))]
-    pub(super) fn with_session_key_custody_fixture(
+    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+    pub(crate) fn with_session_key_custody_fixture(
         mut self,
         custody: codex_router_secret_store::data_key_custody::KeychainDataKeyCustody,
     ) -> Self {

@@ -61,29 +61,46 @@ impl DirectReader {
         credential: &str,
         events: usize,
     ) -> reqwest::Result<Vec<Value>> {
-        let mut response = self
-            .send("session_read_follow", arguments, Some(credential))
-            .await?;
-        let mut text = String::new();
+        let mut follow = self.open_follow(arguments, credential).await?;
         let mut messages = Vec::new();
         while messages.len() < events {
-            let Some(chunk) = response.chunk().await? else {
+            let Some(message) = follow.next_message().await? else {
                 break;
             };
-            text.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(end) = text.find("\n\n") {
-                let event: String = text.drain(..end + 2).collect();
-                if let Some(data) = event
-                    .lines()
-                    .find_map(|line| line.strip_prefix("data:"))
-                    .map(str::trim)
-                    .filter(|data| !data.is_empty())
-                {
-                    messages.push(serde_json::from_str(data).unwrap_or(Value::Null));
-                }
-            }
+            messages.push(message);
         }
         Ok(messages)
+    }
+
+    /// Opens a follow whose server-sent events the caller reads one at a time, so it can act
+    /// on the session between them.
+    pub(super) async fn open_follow(
+        &self,
+        arguments: &Value,
+        credential: &str,
+    ) -> reqwest::Result<FollowStream> {
+        Ok(FollowStream {
+            response: self
+                .send("session_read_follow", arguments, Some(credential))
+                .await?,
+            text: String::new(),
+        })
+    }
+
+    /// Calls read tool `tool` with the owner's ticket and their local owner proof, as a load
+    /// requires.
+    pub(super) async fn call_as_owner(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        ticket: &str,
+        proof: &str,
+    ) -> reqwest::Result<ReadAnswer> {
+        Self::answer(
+            self.send_with(tool, arguments, Some(ticket), Some(proof))
+                .await?,
+        )
+        .await
     }
 
     /// Calls read tool `tool` with `arguments`, presenting `credential` as the
@@ -94,7 +111,10 @@ impl DirectReader {
         arguments: &Value,
         credential: Option<&str>,
     ) -> reqwest::Result<ReadAnswer> {
-        let response = self.send(tool, arguments, credential).await?;
+        Self::answer(self.send(tool, arguments, credential).await?).await
+    }
+
+    async fn answer(response: reqwest::Response) -> reqwest::Result<ReadAnswer> {
         let status = response.status().as_u16();
         let content_type = response
             .headers()
@@ -115,6 +135,17 @@ impl DirectReader {
         arguments: &Value,
         credential: Option<&str>,
     ) -> reqwest::Result<reqwest::Response> {
+        self.send_with(tool, arguments, credential, None).await
+    }
+
+    /// One request, with the local owner proof header when `proof` is given.
+    async fn send_with(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        credential: Option<&str>,
+        proof: Option<&str>,
+    ) -> reqwest::Result<reqwest::Response> {
         let body = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -134,7 +165,39 @@ impl DirectReader {
         if let Some(credential) = credential {
             request = request.header(AUTHORIZATION, credential);
         }
+        if let Some(proof) = proof {
+            request = request.header(collaboration_mcp::LOCAL_OWNER_PROOF_HEADER, proof);
+        }
         request.send().await
+    }
+}
+
+/// One open follow's server-sent events.
+pub(super) struct FollowStream {
+    response: reqwest::Response,
+    text: String,
+}
+
+impl FollowStream {
+    /// The next event's JSON-RPC message, or `None` when the stream ended.
+    pub(super) async fn next_message(&mut self) -> reqwest::Result<Option<Value>> {
+        loop {
+            while let Some(end) = self.text.find("\n\n") {
+                let event: String = self.text.drain(..end + 2).collect();
+                if let Some(data) = event
+                    .lines()
+                    .find_map(|line| line.strip_prefix("data:"))
+                    .map(str::trim)
+                    .filter(|data| !data.is_empty())
+                {
+                    return Ok(Some(serde_json::from_str(data).unwrap_or(Value::Null)));
+                }
+            }
+            let Some(chunk) = self.response.chunk().await? else {
+                return Ok(None);
+            };
+            self.text.push_str(&String::from_utf8_lossy(&chunk));
+        }
     }
 }
 

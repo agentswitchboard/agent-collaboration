@@ -26,6 +26,9 @@ pub struct MessageSystemTestStart {
     /// A Tailscale CLI stand-in: when given, the runtime serves remote access on
     /// [`TEST_TAILSCALE_HTTPS_PORT`] through it, exactly as with the real CLI.
     pub tailscale: Option<crate::ChildCommandSpec>,
+    /// The key custody session secrets are sealed under, instead of the login Keychain.
+    pub session_key_custody:
+        Option<codex_router_secret_store::data_key_custody::KeychainDataKeyCustody>,
 }
 
 impl CollaborationRuntime {
@@ -47,12 +50,16 @@ impl CollaborationRuntime {
             message_system,
             local_owner_proofs,
             tailscale,
+            session_key_custody,
         } = start;
         let facts = SessionReadHostFacts::mint(local_owner_proofs, worker_clock.as_ref())
             .map_err(io::Error::other)?;
-        let startup = HostMessageStartup::new(router_root.clone(), router_root.join("secrets"))
+        let mut startup = HostMessageStartup::new(router_root.clone(), router_root.join("secrets"))
             .with_fixture(Some(message_system))
             .with_session_read_facts(facts);
+        if let Some(custody) = session_key_custody {
+            startup = startup.with_session_key_custody_fixture(custody);
+        }
         let exposure = match tailscale {
             Some(command) => {
                 let port = NonZeroU16::new(TEST_TAILSCALE_HTTPS_PORT)
@@ -79,5 +86,11 @@ impl CollaborationRuntime {
             false,
         ))
         .await
+    }
+
+    /// The runtime's managed provider supervisor, for tests that start sessions through it.
+    #[must_use]
+    pub fn provider_supervisor_for_test(&self) -> Option<Arc<crate::ExternalProviderSupervisor>> {
+        self.external_provider_supervisor.clone()
     }
 }

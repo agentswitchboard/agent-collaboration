@@ -48,6 +48,37 @@ const TAILSCALE_SERVE_AGENT: &str = concat!(
     "/../../verification/fixtures/tailscale-serve-agent.ts"
 );
 
+/// The ACP agent a live stack runs at `claude-local`: its lifecycle profile answers new,
+/// prompt, close and load, replaying a session's own messages on load.
+const BEHAVIOR_AGENT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../acp-client-runtime/tests/support/behavior-agent.ts"
+);
+
+/// The data key session secrets are sealed under in a live stack, instead of the login
+/// Keychain: fixed, and never written.
+struct FixtureSessionKey;
+
+impl codex_router_secret_store::data_key_custody::KeychainAccess for FixtureSessionKey {
+    fn read_secret(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<Option<Vec<u8>>, codex_router_secret_store::data_key_custody::KeychainAccessError>
+    {
+        Ok(Some(vec![0x5a; 32]))
+    }
+
+    fn add_secret(
+        &self,
+        _: &str,
+        _: &str,
+        _: &[u8],
+    ) -> Result<(), codex_router_secret_store::data_key_custody::KeychainAccessError> {
+        Err(codex_router_secret_store::data_key_custody::KeychainAccessError::Unavailable)
+    }
+}
+
 /// What the stack serves beyond loopback.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Exposure {
@@ -71,6 +102,8 @@ pub(super) struct V10Stack {
     owner_human: message_board::HumanId,
     proofs: LocalOwnerProofAuthority,
     tailscale: Option<ChildCommandSpec>,
+    /// The live agent's receipt file, when the stack runs one at `claude-local`.
+    live_agent: Option<PathBuf>,
     _root: tempfile::TempDir,
 }
 
@@ -121,6 +154,16 @@ impl V10Stack {
     }
 
     pub(super) async fn start_with(exposure: Exposure) -> Self {
+        Self::start_with_agent(exposure, false).await
+    }
+
+    /// A loopback stack that also runs a live agent at `claude-local`, whose sessions are
+    /// created, prompted, closed and loaded through the runtime's own supervisor.
+    pub(super) async fn start_live() -> Self {
+        Self::start_with_agent(Exposure::LoopbackOnly, true).await
+    }
+
+    async fn start_with_agent(exposure: Exposure, live: bool) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
         let central = central_with_ticket_key(clock.clone()).await;
         let root = tempfile::Builder::new()
@@ -213,6 +256,7 @@ impl V10Stack {
             owner_human,
             proofs,
             tailscale,
+            live_agent: live.then(|| root.path().join("agent-receipt")),
             _root: root,
         };
         stack.start_runtime().await;
@@ -247,25 +291,79 @@ impl V10Stack {
             },
             // A Host always serves its configured providers; one that cannot start still
             // publishes its endpoint, as remote access requires.
-            vec![
-                codex_router_host::ExternalProviderStartup::unavailable(
-                    collaboration_protocol::ProviderKind::Cursor,
-                    "fixture provider is not installed".to_owned(),
-                    "none needed: the stack reads seeded sessions".to_owned(),
-                )
-                .expect("unavailable provider"),
-            ],
+            self.providers(),
             MessageSystemTestStart {
                 router_root: self.router_root.clone(),
                 message_system: fixture,
                 local_owner_proofs: self.proofs.verifier(),
                 tailscale: self.tailscale.clone(),
+                session_key_custody: self.live_agent.as_ref().map(|_| {
+                    codex_router_secret_store::data_key_custody::KeychainDataKeyCustody::with_keychain(
+                        self.router_root.join("secrets"),
+                        Arc::new(FixtureSessionKey),
+                    )
+                }),
             },
             self.clock.clone(),
         )
         .await
         .expect("runtime");
         self.runtime = Some(runtime);
+    }
+
+    fn providers(&self) -> Vec<codex_router_host::ExternalProviderStartup> {
+        let mut providers = vec![
+            codex_router_host::ExternalProviderStartup::unavailable(
+                collaboration_protocol::ProviderKind::Cursor,
+                "fixture provider is not installed".to_owned(),
+                "none needed: the stack reads seeded sessions".to_owned(),
+            )
+            .expect("unavailable provider"),
+        ];
+        if let Some(receipt) = &self.live_agent {
+            providers.push(codex_router_host::ExternalProviderStartup::Launch(
+                codex_router_host::ExternalProviderLaunchBinding::claude(
+                    PathBuf::from("node"),
+                    vec![
+                        BEHAVIOR_AGENT.to_owned(),
+                        receipt.display().to_string(),
+                        "lifecycle".to_owned(),
+                    ],
+                )
+                .expect("live agent launch"),
+            ));
+        }
+        providers
+    }
+
+    /// The runtime's managed provider supervisor.
+    pub(super) fn supervisor(&self) -> Arc<codex_router_host::ExternalProviderSupervisor> {
+        self.runtime
+            .as_ref()
+            .and_then(CollaborationRuntime::provider_supervisor_for_test)
+            .expect("a live stack runs a provider supervisor")
+    }
+
+    /// The owner, as the person who requests and approves the stack's operator starts.
+    pub(super) fn owner(&self) -> ProviderIdentity {
+        ProviderIdentity::Human {
+            human_id: self.owner_human.clone(),
+        }
+    }
+
+    /// A local owner proof for the owner on this Mac, as the owner's `host.sock` request
+    /// issues it, under the key this runtime checks.
+    pub(super) fn owner_proof(&self) -> String {
+        let now_ms = u64::try_from(self.clock.utc_now().timestamp_millis()).expect("after 1970");
+        self.proofs
+            .issuer()
+            .issue(&self.machine, &OWNER.parse().expect("owner"), now_ms)
+            .expect("proof")
+    }
+
+    /// The router root a live session's working directory sits in.
+    pub(super) fn work_directory(&self) -> &Path {
+        &self.router_root
     }
 
     /// Stops the runtime and starts it again over the same roots.

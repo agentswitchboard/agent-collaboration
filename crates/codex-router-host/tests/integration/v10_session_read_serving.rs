@@ -18,6 +18,7 @@
     reason = "replies are read by indexing serde_json values; a missing key reads as null and fails the assertion that names it"
 )]
 
+mod live_session;
 mod read_client;
 mod seeded_session;
 mod stack;
