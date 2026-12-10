@@ -405,6 +405,7 @@ impl CollaborationRuntime {
             provider_delivery_route.as_ref(),
             provider_session_hub.as_ref(),
         );
+        let command_hub = provider_session_hub.clone();
         drop(provider_session_hub);
         let publication = publication.with_acp_listener()?;
         let manifest = collaboration_runtime::ManifestPublication::publish(
@@ -445,9 +446,13 @@ impl CollaborationRuntime {
                 session_log,
                 approval_log_effects: session_log_lifecycle.approval_log_effects(),
                 owner_human_id: owner_human_id.clone(),
+                provider_hub: command_hub,
+                provider_delivery: provider_delivery_route.clone(),
+                shutdown: shutdown.clone(),
             },
         )
         .await?;
+        let session_commands = message_services.session_commands;
         let message_system = message_services.system;
         let interactive_admission = message_services.interactive_admission;
         let application = application
@@ -512,6 +517,7 @@ impl CollaborationRuntime {
             interactive_admission,
             provider_cache_warms,
             provider_delivery_route,
+            session_commands,
             session_delivery_router,
             provider_retention: None,
             #[cfg(test)]

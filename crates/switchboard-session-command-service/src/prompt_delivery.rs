@@ -12,10 +12,11 @@ use switchboard_session_payloads::{
 };
 
 use crate::command_core::{CommandCore, EffectCheck};
-use crate::command_ports::{AgentPrompt, PlacementOutcome};
+use crate::command_ports::{AgentPrompt, PlacementOutcome, PromptUserMessage};
 use crate::command_steps::CommandStep;
 use crate::command_values::{
-    Delivered, Delivery, SteerAnswer, command, message_text, next_move, refused_event, unrecorded,
+    Delivered, Delivery, SteerAnswer, command, command_sender, message_text, next_move,
+    refused_event, unrecorded,
 };
 use crate::content_digest::sha256_hex;
 
@@ -122,12 +123,26 @@ impl CommandCore {
                 event_number: claim_number,
             });
         };
+        let Ok(first_seen_at_ms) = FirstSeenAtMs::try_from(self.now_ms()) else {
+            return Delivered::Answered(CommandEnding::MayHaveHappened {
+                event_number: claim_number,
+            });
+        };
+        let (message_text, body_ref) = message_text(&delivery.prompt.parts);
         let agent_prompt = AgentPrompt {
             request_id: request,
             item_id: item_id.clone(),
             text,
             model: delivery.prompt.model.clone(),
             mode: delivery.prompt.mode.clone(),
+            sender: command_sender(&delivery),
+            user_message: PromptUserMessage {
+                text: message_text,
+                sender: delivery.sender.to_string(),
+                display_alias: delivery.prompt.display_alias.clone(),
+                body_ref,
+                first_seen_at_ms,
+            },
         };
         let steer = matches!(delivery.prompt.verb, PromptVerb::Steer { .. });
         let outcome = if steer {
@@ -145,7 +160,7 @@ impl CommandCore {
                 turn_id: placed_turn,
                 place,
             } => self
-                .place(&delivery, &item_id, &placed_turn, place, claim_number)
+                .place(&delivery, &agent_prompt, &placed_turn, place)
                 .await
                 .unwrap_or(CommandEnding::MayHaveHappened {
                     event_number: claim_number,
@@ -174,29 +189,28 @@ impl CommandCore {
         })
     }
 
-    /// R71, R78: the placement and the user message, with its place, sender, display alias
-    /// and body reference, in one forced save.
+    /// R71, R78: the placement and the user message, at the place the hub gave it and with the
+    /// same fields the agent port was handed, in one forced save.
     async fn place(
         &self,
         delivery: &Delivery,
-        item_id: &ItemId,
+        prompt: &AgentPrompt,
         turn_id: &TurnId,
         place: ItemOrder,
-        claim_number: u64,
     ) -> Option<CommandEnding> {
-        let first_seen = FirstSeenAtMs::try_from(self.now_ms()).ok()?;
-        let (text, body_ref) = message_text(&delivery.prompt.parts);
+        let item_id = &prompt.item_id;
+        let message = prompt.user_message.clone();
         let item = Item {
             id: item_id.clone(),
             turn: Some(turn_id.clone()),
             order: place,
-            first_seen_at_ms: first_seen,
+            first_seen_at_ms: message.first_seen_at_ms,
             body: ItemBody::User {
                 body: UserBody::Message {
-                    text,
-                    sender: delivery.sender.to_string(),
-                    display_alias: delivery.prompt.display_alias.clone(),
-                    body_ref,
+                    text: message.text,
+                    sender: message.sender,
+                    display_alias: message.display_alias,
+                    body_ref: message.body_ref,
                 },
             },
         };
@@ -215,7 +229,6 @@ impl CommandCore {
             .await
             .ok()?;
         self.step(CommandStep::PlacementFlushed);
-        let _ = claim_number;
         Some(CommandEnding::Started {
             event_number: numbers.first().copied()?,
             turn_id: turn_id.clone(),

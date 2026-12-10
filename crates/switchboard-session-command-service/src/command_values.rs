@@ -63,6 +63,16 @@ pub(crate) struct Delivery {
     pub(crate) fence: Option<ReleaseFence>,
 }
 
+/// Who the agent is told sent `delivery` (Lead ruling B2): the local owner only when the
+/// sender was admitted without a workspace ticket, which only the local owner can be
+/// (`authorize_session_for`); a sender under a ticket is a person, never shown as the owner.
+pub(crate) fn command_sender(delivery: &Delivery) -> crate::command_ports::CommandSender {
+    match &delivery.fence {
+        Some(fence) if fence.ticket.is_none() => crate::command_ports::CommandSender::LocalOwner,
+        _ => crate::command_ports::CommandSender::Person(delivery.sender.clone()),
+    }
+}
+
 /// What came of a delivery attempt, for the owner's queue and its answer.
 pub(crate) enum Delivered {
     Answered(CommandEnding),

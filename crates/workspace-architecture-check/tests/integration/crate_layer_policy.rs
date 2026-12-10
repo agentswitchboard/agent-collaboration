@@ -518,8 +518,12 @@ const LAYER_POLICY: [(&str, &[&str]); 66] = [
             // The Host makes the read release barrier and the machine link's ticket authority
             // receiver that drives it (sessions/DEL-23).
             "switchboard-session-read-service",
-            // The Host wires the command owner's agent and Central ports (session-stream/DEL-15).
+            // The Host wires the command owner's agent and Central ports (session-stream/DEL-15),
+            // whose calls name the log's session keys and events and the payloads' turn and
+            // item types.
             "switchboard-session-command-service",
+            "switchboard-session-log",
+            "switchboard-session-payloads",
             "switchboard-ticket-authority",
             "switchboard-coordination-ports",
             "workspace-ids",

@@ -49,6 +49,13 @@ impl SessionQueuePlan {
 
 pub(crate) use collaboration_runtime::provider_cache_warm::WarmRun;
 
+/// An owner prompt's admission answer, with what the session owner said of its input.
+pub(crate) struct OwnerPromptPlacement {
+    pub(crate) submission: super::ConversationOperationSubmission,
+    /// `None` when the operation was already on record and nothing new reached the owner.
+    pub(crate) acceptance: Option<crate::session_owner_calls::InputAcceptance>,
+}
+
 impl ExternalProviderSupervisor {
     pub(super) fn owner_prompt(
         &self,
@@ -66,6 +73,44 @@ impl ExternalProviderSupervisor {
         let deadline = self.admission_deadline();
         let backend = self.clone();
         Box::pin(async move {
+            backend
+                .place_owner_prompt(deadline, request, None)
+                .await
+                .map(|placement| placement.submission)
+        })
+    }
+
+    /// The command owner's prompt or steer (`session-stream/DEL-15`): the same admission,
+    /// content preparation and settlement as every API prompt, on the turn the command owner
+    /// named, answering what the session owner said of the input.
+    pub(crate) fn owner_prompt_on_turn(
+        &self,
+        request: ProviderPromptContentsRequest,
+        turn: TurnId,
+    ) -> ProviderConversationFuture<'static, OwnerPromptPlacement> {
+        let deadline = self.admission_deadline();
+        let operation = request.operation_id.clone();
+        let target = Some(request.target.clone());
+        let backend = self.clone();
+        self.retain_operation(operation, target, async move {
+            backend
+                .place_owner_prompt(deadline, request, Some(turn))
+                .await
+        })
+    }
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "Keeps the operation's typed refusal."
+    )]
+    async fn place_owner_prompt(
+        &self,
+        deadline: router_clock::ClockInstant,
+        request: ProviderPromptContentsRequest,
+        named_turn: Option<TurnId>,
+    ) -> Result<OwnerPromptPlacement, ConversationOperationFailure> {
+        let backend = self;
+        {
             let target = request.target.clone();
             let (binding, runtime) = backend.runtime_binding(
                 &target.endpoint,
@@ -117,17 +162,22 @@ impl ExternalProviderSupervisor {
                 );
             }
             match prepared {
-                PreparedOperation::Existing(operation) => Ok(existing_submission(operation)),
+                PreparedOperation::Existing(operation) => Ok(OwnerPromptPlacement {
+                    submission: existing_submission(operation),
+                    acceptance: None,
+                }),
                 PreparedOperation::Admitted { mut snapshot, live } => {
                     let operation = request.operation_id.clone();
                     let input = request.input_id.clone();
                     match backend
-                        .start_admitted_prompt(request, &binding, &runtime)
+                        .start_admitted_prompt(request, &binding, &runtime, named_turn)
                         .await
                     {
                         Ok(receipt) => {
                             use crate::session_owner_calls::InputAcceptance;
-                            match receipt.accepted.await.unwrap_or(InputAcceptance::Unknown) {
+                            let acceptance =
+                                receipt.accepted.await.unwrap_or(InputAcceptance::Unknown);
+                            match acceptance {
                                 InputAcceptance::Started
                                 | InputAcceptance::ProviderStarted
                                 | InputAcceptance::Steered { .. } => {
@@ -176,7 +226,10 @@ impl ExternalProviderSupervisor {
                                     )),
                                 }
                             });
-                            Ok(admitted_submission(snapshot))
+                            Ok(OwnerPromptPlacement {
+                                submission: admitted_submission(snapshot),
+                                acceptance: Some(acceptance),
+                            })
                         }
                         Err(failure) => {
                             let clock = backend.inner.clock.as_ref();
@@ -196,9 +249,12 @@ impl ExternalProviderSupervisor {
                     }
                 }
             }
-        })
+        }
     }
 
+    /// Starts an admitted prompt on the owner. `named_turn`, when given, is the turn the
+    /// command owner minted for a start or named for a steer; the owner refuses a named steer
+    /// whose turn is no longer the running one.
     #[expect(
         clippy::result_large_err,
         reason = "Keeps the operation's typed refusal."
@@ -208,6 +264,7 @@ impl ExternalProviderSupervisor {
         request: ProviderPromptContentsRequest,
         binding: &collaboration_protocol::ProviderBindingIdentity,
         runtime: &super::RuntimeBinding,
+        named_turn: Option<TurnId>,
     ) -> Result<crate::session_owner_door::OwnerDeliveryHandle, ConversationOperationFailure> {
         use provider_session_machines::session_owner::SessionOwnerCommand;
         let target = request.target;
@@ -263,8 +320,13 @@ impl ExternalProviderSupervisor {
             .capabilities
             .as_ref()
             .is_some_and(|report| report.steer);
-        let turn = match (request.busy, snapshot.turn) {
-            (PromptBusyPolicy::Send(MessageDelivery::Steer), SessionTurn::Running { turn }) => turn,
+        let turn = match (named_turn, request.busy, snapshot.turn) {
+            (Some(named), _, _) => named,
+            (
+                None,
+                PromptBusyPolicy::Send(MessageDelivery::Steer),
+                SessionTurn::Running { turn },
+            ) => turn,
             _ => TurnId(Uuid::now_v7()),
         };
         let input = OwnerInput {

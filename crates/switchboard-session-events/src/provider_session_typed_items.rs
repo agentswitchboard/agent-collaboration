@@ -4,6 +4,8 @@
 //! the hub first sees it and later drafts replace only its body (R24). The agent's own id
 //! is kept beside the Router's id, per family, across a reload of the session (R25). This
 //! view sits beside the chronological event history; it never reorders `attach` (D11).
+//! The Router's own user message for a prompt it sent takes its place from the same count,
+//! and the agent's echo of it is bound to that place, never placed again (B1).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,6 +17,8 @@ use switchboard_session_payloads::{
     ItemOrder, SessionBody, TurnId, UserBody,
 };
 use tokio::sync::broadcast;
+
+use super::router_user_message::{AwaitedRouterEchoes, RouterUserMessage};
 
 /// The most an item may encode to: one watch frame carries it whole (D22).
 pub const ITEM_LIMIT_BYTES: usize = 384 * 1024;
@@ -52,10 +56,28 @@ pub(super) struct TypedItemRejected;
 
 struct PlacedItem {
     item: Item,
-    correlation: ItemCorrelation,
+    placed_by: PlacedBy,
     /// The group fixed at first sight, kept even if the last guard replaces the body.
     group: Option<GroupPlace>,
     completed: bool,
+}
+
+/// Who placed an item, and the agent's identity kept beside it.
+enum PlacedBy {
+    /// The agent's own item.
+    Agent(ItemCorrelation),
+    /// The Router's user message for a prompt it sent (B1); `echo` is the agent's copy of
+    /// it once seen. The agent's later drafts never change the Router's item.
+    Router { echo: Option<ItemCorrelation> },
+}
+
+impl PlacedBy {
+    const fn correlation(&self) -> Option<&ItemCorrelation> {
+        match self {
+            Self::Agent(correlation) => Some(correlation),
+            Self::Router { echo } => echo.as_ref(),
+        }
+    }
 }
 
 struct OpenGroup {
@@ -73,6 +95,8 @@ pub(super) struct TypedItemView {
     next_order: u64,
     open_group: Option<OpenGroup>,
     current_turn: Option<TurnId>,
+    /// The Router's placed messages whose agent echo is still to come.
+    router_echoes: AwaitedRouterEchoes,
     sender: broadcast::Sender<TypedItemChange>,
     subscriber_capacity: usize,
 }
@@ -88,6 +112,7 @@ impl TypedItemView {
             next_order: 0,
             open_group: None,
             current_turn: None,
+            router_echoes: AwaitedRouterEchoes::default(),
             sender: broadcast::channel(subscriber_capacity).0,
             subscriber_capacity,
         }
@@ -116,22 +141,80 @@ impl TypedItemView {
         self.items
             .values()
             .find(|placed| placed.item.id == *id)
-            .map(|placed| placed.correlation.clone())
+            .and_then(|placed| placed.placed_by.correlation().cloned())
     }
 
-    /// Turn boundaries from the chronological stream close the open assistant group.
+    /// Turn boundaries from the chronological stream close the open assistant group. A
+    /// turn's end also stops awaiting the echo of the Router's messages on it.
     pub(super) fn observe_event(&mut self, event: &SessionEvent) {
         match event {
             SessionEvent::TurnStarted { turn_id, .. } => {
                 self.current_turn = turn_id.parse().ok();
                 self.open_group = None;
             }
-            SessionEvent::TurnEnded { .. } => {
+            SessionEvent::TurnEnded { turn_id, .. } => {
+                let ended = turn_id.parse().ok().or_else(|| self.current_turn.take());
+                if let Some(ended) = ended {
+                    self.router_echoes.forget_turn(&ended);
+                }
                 self.current_turn = None;
                 self.open_group = None;
             }
             _ => {}
         }
+    }
+
+    /// Places the Router's own user message at the next place, from the same count agent
+    /// items use, as a finished item (B1). Its agent echo is awaited on its turn.
+    pub(super) fn place_router_user_message(
+        &mut self,
+        message: RouterUserMessage,
+    ) -> Result<ItemOrder, TypedItemRejected> {
+        let RouterUserMessage {
+            item_id,
+            turn,
+            text,
+            sender,
+            display_alias,
+            body_ref,
+            first_seen_at_ms,
+        } = message;
+        // One id names one item at one place (R24).
+        if self.items.values().any(|placed| placed.item.id == item_id) {
+            return Err(TypedItemRejected);
+        }
+        self.open_group = None;
+        let order = self.allocate_order();
+        let awaited_text = text.text().to_owned();
+        let mut item = Item {
+            id: item_id,
+            turn: Some(turn.clone()),
+            order: ItemOrder::from(order),
+            first_seen_at_ms,
+            body: ItemBody::User {
+                body: UserBody::Message {
+                    text,
+                    sender,
+                    display_alias,
+                    body_ref,
+                },
+            },
+        };
+        item.body = guarded_body(&item, item.body.clone());
+        self.items.insert(
+            order,
+            PlacedItem {
+                item: item.clone(),
+                placed_by: PlacedBy::Router { echo: None },
+                group: None,
+                completed: true,
+            },
+        );
+        self.router_echoes.await_echo(turn, awaited_text, order);
+        let id = item.id.clone();
+        let _no_subscribers = self.sender.send(TypedItemChange::Placed(item));
+        let _no_subscribers = self.sender.send(TypedItemChange::Completed(id));
+        Ok(ItemOrder::from(order))
     }
 
     /// A new history number: old subscribers must attach again. With `replace_items` the
@@ -141,6 +224,7 @@ impl TypedItemView {
         self.sender = broadcast::channel(self.subscriber_capacity).0;
         self.open_group = None;
         self.current_turn = None;
+        self.router_echoes.clear();
         if replace_items {
             self.items.clear();
             self.order_by_correlation.clear();
@@ -183,6 +267,14 @@ impl TypedItemView {
         observed_at_ms: u64,
     ) -> Result<(), TypedItemRejected> {
         if let Some(order) = self.order_by_correlation.get(&correlation).copied() {
+            if self
+                .items
+                .get(&order)
+                .is_some_and(|placed| matches!(placed.placed_by, PlacedBy::Router { .. }))
+            {
+                // The Router's message stands as it was placed; its echo never changes it.
+                return Ok(());
+            }
             let fixed_group = self
                 .items
                 .get(&order)
@@ -195,6 +287,9 @@ impl TypedItemView {
                     .sender
                     .send(TypedItemChange::Updated(placed.item.clone()));
             }
+            return Ok(());
+        }
+        if self.bind_router_echo(&correlation, &body) {
             return Ok(());
         }
         let (body, group) = self.place(body, None, true)?;
@@ -215,7 +310,7 @@ impl TypedItemView {
             order,
             PlacedItem {
                 item: item.clone(),
-                correlation,
+                placed_by: PlacedBy::Agent(correlation),
                 group,
                 completed: false,
             },
@@ -295,17 +390,45 @@ impl TypedItemView {
             return Ok(id);
         }
         let id = new_item_id()?;
+        self.remember_router_id(correlation, id.clone());
+        Ok(id)
+    }
+
+    fn remember_router_id(&mut self, correlation: &ItemCorrelation, id: ItemId) {
         match &correlation.source_key {
             SourceItemKey::AgentNamed(name) => {
                 self.named_ids
-                    .insert((correlation.family, name.clone()), id.clone());
+                    .insert((correlation.family, name.clone()), id);
             }
             SourceItemKey::LocalHandle(handle) => {
-                self.local_ids
-                    .insert((correlation.family, *handle), id.clone());
+                self.local_ids.insert((correlation.family, *handle), id);
             }
         }
-        Ok(id)
+    }
+
+    /// The agent's first sight of a user message on the current turn that echoes a message
+    /// the Router placed binds to the Router's item: no second place is given, and the
+    /// Router's id, place and fields stay. Returns whether the echo was bound.
+    fn bind_router_echo(&mut self, correlation: &ItemCorrelation, body: &DraftItemBody) -> bool {
+        let DraftItemBody::User(UserBody::Message { text, .. }) = body else {
+            return false;
+        };
+        let Some(turn) = self.current_turn.as_ref() else {
+            return false;
+        };
+        let Some(order) = self.router_echoes.take_echoed(turn, text.text()) else {
+            return false;
+        };
+        let Some(placed) = self.items.get_mut(&order) else {
+            return false;
+        };
+        placed.placed_by = PlacedBy::Router {
+            echo: Some(correlation.clone()),
+        };
+        let id = placed.item.id.clone();
+        self.order_by_correlation.insert(correlation.clone(), order);
+        self.remember_router_id(correlation, id);
+        true
     }
 
     fn allocate_order(&mut self) -> u64 {

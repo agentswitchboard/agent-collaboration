@@ -50,6 +50,11 @@ pub(super) struct HostMessageInventory {
     pub(super) approval_log_effects: super::approval_startup::ApprovalLogEffects,
     /// The resolved owner the session read tools answer saved loads for.
     pub(super) owner_human_id: Option<message_board::HumanId>,
+    /// The hub every provider session publishes to; the command owner asks it for places.
+    pub(super) provider_hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
+    pub(super) provider_delivery: Option<Arc<crate::ProviderAcpDeliveryRoute>>,
+    /// Stops the command owner's title publisher and turn-end watches.
+    pub(super) shutdown: tokio_util::sync::CancellationToken,
 }
 
 /// The services `start_message_services` composes for the collaboration application.
@@ -65,6 +70,8 @@ pub(super) struct HostMessageServices {
         Option<Arc<switchboard_session_registration::InteractiveSessionAdmissionService>>,
     /// The session read tools, when this Mac is enrolled at Host start (`mac-cutover/DEL-15`).
     pub(super) session_read: Option<collaboration_mcp::SessionReadServing>,
+    /// The command owner beside them, when managed providers run (`session-stream/DEL-15`).
+    pub(super) session_commands: Option<switchboard_session_command_service::SessionCommandService>,
 }
 
 pub(super) fn provider_schedule_executor(
@@ -99,6 +106,7 @@ pub(super) async fn start_message_services(
             approvals: ApprovalOperations::default(),
             interactive_admission: None,
             session_read: None,
+            session_commands: None,
         });
     };
     let antigravity_directory = inventories
@@ -216,19 +224,42 @@ pub(super) async fn start_message_services(
         .map_err(io::Error::other)?,
     ));
     let _notice_store_installed = notice_credentials.set(Arc::clone(&credentials_store));
-    let session_read = super::session_read_composition::compose_session_read(
-        super::session_read_composition::SessionReadInputs {
-            facts: session_read_facts,
-            ticket_authority,
-            session_log: Arc::clone(&inventories.session_log),
-            provider_store: provider_store_for_warm.clone(),
-            credentials: Arc::clone(&credentials_store),
-            supervisor: inventories.provider_supervisor.clone(),
-            owner_human_id: inventories.owner_human_id.clone(),
-            clock: clock.clone(),
-        },
-    )
-    .await;
+    let command_providers = match (
+        &inventories.provider_supervisor,
+        &inventories.provider_hub,
+        &inventories.provider_delivery,
+        &provider_store_for_warm,
+    ) {
+        (Some(supervisor), Some(hub), Some(delivery), Some(store)) => {
+            Some(super::session_command_composition::CommandProviders {
+                supervisor: Arc::clone(supervisor),
+                hub: Arc::clone(hub),
+                delivery: Arc::clone(delivery),
+                store: Arc::clone(store),
+            })
+        }
+        _ => None,
+    };
+    let (session_read, session_commands) =
+        match super::session_read_composition::compose_session_read(
+            super::session_read_composition::SessionReadInputs {
+                facts: session_read_facts,
+                ticket_authority,
+                session_log: Arc::clone(&inventories.session_log),
+                provider_store: provider_store_for_warm.clone(),
+                credentials: Arc::clone(&credentials_store),
+                supervisor: inventories.provider_supervisor.clone(),
+                owner_human_id: inventories.owner_human_id.clone(),
+                clock: clock.clone(),
+                command_providers,
+                shutdown: inventories.shutdown.clone(),
+            },
+        )
+        .await
+        {
+            Some(serving) => (Some(serving.read), serving.commands),
+            None => (None, None),
+        };
     let _installed = interactive_sessions.set(
         switchboard_session_registration::InteractiveSessionCredentials::new(
             system.central_calls(),
@@ -335,6 +366,7 @@ pub(super) async fn start_message_services(
         keep_warm: KeepWarmOperations::new(admission, Arc::new(keep_warm)),
         interactive_admission: Some(interactive_admission),
         session_read,
+        session_commands,
     })
 }
 

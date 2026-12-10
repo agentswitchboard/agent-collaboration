@@ -74,6 +74,8 @@ struct AgentScript {
     forks: VecDeque<ForkOutcome>,
     next_place: u64,
     calls: Vec<AgentCall>,
+    /// Every prompt handed to a start or a steer, whole.
+    prompts: Vec<AgentPrompt>,
 }
 
 /// The made-up agent of one session.
@@ -106,6 +108,7 @@ impl MadeUpAgent {
                 forks: VecDeque::new(),
                 next_place: first_place,
                 calls: Vec::new(),
+                prompts: Vec::new(),
             }),
         }
     }
@@ -174,6 +177,15 @@ impl MadeUpAgent {
             .count()
     }
 
+    /// The prompt a start or steer carrying `request_id` was handed.
+    pub fn prompt_for(&self, request_id: &RequestId) -> Option<AgentPrompt> {
+        self.script()
+            .prompts
+            .iter()
+            .find(|prompt| prompt.request_id == *request_id)
+            .cloned()
+    }
+
     pub fn interrupts(&self) -> usize {
         self.script()
             .calls
@@ -223,6 +235,7 @@ impl CommandAgentPort for MadeUpAgent {
     ) -> PortCall<'call, PlacementOutcome> {
         let mut script = self.script();
         let running_at_call = script.running.clone();
+        script.prompts.push(prompt.clone());
         script.calls.push(AgentCall::Start {
             request_id: prompt.request_id.clone(),
             turn_id: turn_id.clone(),
@@ -251,6 +264,7 @@ impl CommandAgentPort for MadeUpAgent {
     ) -> PortCall<'call, PlacementOutcome> {
         let mut script = self.script();
         let running_at_call = script.running.clone();
+        script.prompts.push(prompt.clone());
         script.calls.push(AgentCall::Steer {
             request_id: prompt.request_id.clone(),
             turn_id: turn_id.clone(),

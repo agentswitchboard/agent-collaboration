@@ -35,6 +35,10 @@ pub mod owner_inbox;
 mod title_observer;
 pub use title_observer::SessionTitleObserver;
 
+#[path = "provider_session_router_user_message.rs"]
+mod router_user_message;
+pub use router_user_message::RouterUserMessage;
+
 #[path = "provider_session_typed_items.rs"]
 mod typed_items;
 use typed_items::TypedItemView;

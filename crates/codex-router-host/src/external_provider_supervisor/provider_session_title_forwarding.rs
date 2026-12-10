@@ -48,6 +48,23 @@ impl ExternalProviderSupervisor {
         }
     }
 
+    /// Offers the Router's own title for `target` (R75, `session-stream/DEL-15`) to the same
+    /// lane that orders and numbers the harness's titles, so one owner numbers every title
+    /// Central sees for the session. `Err` until Central registration has started, or for a
+    /// title Central would not store; the command owner retries.
+    pub(crate) fn offer_router_title(
+        &self,
+        target: &collaboration_protocol::SessionRef,
+        title: &str,
+    ) -> Result<(), String> {
+        let Some(producer) = self.inner.title_producer.get() else {
+            return Err("Central registration has not started".to_owned());
+        };
+        producer
+            .observe_provider_title(target, Some(title))
+            .map_err(|ignored| ignored.to_string())
+    }
+
     /// Starts sending titles to Central once its registrar is composed. Its
     /// lanes stop with Central registration.
     pub(super) fn start_session_title_producer(&self, registrar: &ProviderSessionRegistration) {

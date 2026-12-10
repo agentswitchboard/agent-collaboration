@@ -7,8 +7,10 @@ use std::future::Future;
 use std::pin::Pin;
 
 use switchboard_session_log::SessionLogKey;
-use switchboard_session_payloads::{CommandRefusalCode, ItemId, ItemOrder, TurnId};
-use workspace_ids::{CentralSessionId, RequestId, SessionId, WorkspaceId};
+use switchboard_session_payloads::{
+    BoundedText, CommandRefusalCode, FirstSeenAtMs, ItemId, ItemOrder, LargeBodyRef, TurnId,
+};
+use workspace_ids::{CentralSessionId, PersonId, RequestId, SessionId, WorkspaceId};
 
 /// One call to a port.
 pub type PortCall<'call, Answer> = Pin<Box<dyn Future<Output = Answer> + Send + 'call>>;
@@ -31,15 +33,39 @@ pub struct AgentLiveState {
     pub capabilities: AgentCapabilities,
 }
 
+/// Who sent a prompt, as the agent is told (Lead ruling B2). Only a sender admitted without a
+/// workspace ticket is the Mac's local owner; anyone admitted under a ticket is a person and is
+/// never shown to the agent as the owner.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CommandSender {
+    LocalOwner,
+    Person(PersonId),
+}
+
+/// The user message a prompt becomes, field for field as the hub places it and the log keeps
+/// it (D25, Lead ruling B1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PromptUserMessage {
+    pub text: BoundedText,
+    /// The sender's person id, as the item names it.
+    pub sender: String,
+    pub display_alias: Option<String>,
+    pub body_ref: Option<LargeBodyRef>,
+    pub first_seen_at_ms: FirstSeenAtMs,
+}
+
 /// A prompt handed to the agent, already verified whole (R79).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentPrompt {
     pub request_id: RequestId,
     /// The Router's id for the user message it becomes (D44).
     pub item_id: ItemId,
+    /// The whole text the agent receives.
     pub text: String,
     pub model: Option<String>,
     pub mode: Option<String>,
+    pub sender: CommandSender,
+    pub user_message: PromptUserMessage,
 }
 
 /// How a start or a steer ended at the agent.

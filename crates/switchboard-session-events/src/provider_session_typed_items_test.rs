@@ -463,3 +463,6 @@ fn an_item_still_over_the_limit_becomes_a_notice_at_its_place() {
 
 #[path = "provider_session_typed_items_property_test.rs"]
 mod property;
+
+#[path = "provider_session_typed_items_router_user_test.rs"]
+mod router_user;

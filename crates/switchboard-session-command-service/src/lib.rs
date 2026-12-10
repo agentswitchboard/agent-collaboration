@@ -23,8 +23,8 @@ mod stop_and_status;
 pub use command_core::{CommandLimits, CommandServiceParts};
 pub use command_ports::{
     AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, ForkOutcome, ForkedChild, PlacementOutcome, PortCall, RestoreOutcome,
-    StopOutcome,
+    CommandAgentPort, CommandSender, ForkOutcome, ForkedChild, PlacementOutcome, PortCall,
+    PromptUserMessage, RestoreOutcome, StopOutcome,
 };
 pub use command_service::SessionCommandService;
 pub use command_steps::{CommandStep, CommandStepProbe, NoCommandSteps};
