@@ -2,9 +2,22 @@
 //! when its title has not reached Central. The publisher marks a title published only on `Ok`,
 //! so every case here leaves the title owed and the publisher retries it.
 
-use crate::session_title_calls::TitleUpdateNotAnswered;
 use crate::session_title_projection::TitleProjectionStop;
 use fleet_identity_protocol::SessionTitleError;
+
+/// Central gave no answer for the update. The projection still holds the
+/// title as its newest, so the caller observes it again once a link is up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum TitleUpdateNotAnswered {
+    #[error("no registered work link is available")]
+    NoLink,
+    #[error("the update may have reached Central but its answer was lost")]
+    AnswerLost,
+    #[error("the link or Central refused the call")]
+    Refused,
+    #[error("the update did not reach Central")]
+    NotReached,
+}
 
 /// Why the Router's title for a session is not known to be stored by Central.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
