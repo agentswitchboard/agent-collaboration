@@ -1,8 +1,8 @@
 //! Person link frames for the Board and the private nudge
 //! (`workspaces-boards-and-nudge/DEL-BN-1`, R1). Every call needs a current
 //! link and `organization:view`; a read needs the workspace's `viewWorkspace`
-//! and a write its `useBoard`, decided from the caller's live membership under
-//! the central turn. Neither needs a fresh second factor. A refused read is
+//! and a write its `useBoard`, decided from the caller's live membership (a
+//! nudge under the central turn). Neither needs a fresh second factor. A refused read is
 //! `notPermitted` at the link; a refused write is a typed `notPermitted`. A
 //! refusal writes nothing.
 use super::PersonLinkReply;
@@ -57,7 +57,16 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .handle_person_post_to_thread(connection, correlation, request)
                 .await;
         }
-        let turn = self.execution.take_central_turn().await;
+        // Only the nudge writes; Board reads answer from their own reads.
+        let turn = match &call {
+            PersonBoardCall::SendPersonDirectNudge(_) => {
+                Some(self.execution.take_central_turn().await)
+            }
+            PersonBoardCall::ListWorkspaceThreads(_)
+            | PersonBoardCall::ListThreadPosts(_)
+            | PersonBoardCall::FetchPersonInbox(_)
+            | PersonBoardCall::PostToThread(_) => None,
+        };
         let Some((organization, person, _)) = self.board_link_standing(connection).await? else {
             return Ok(PersonLinkReply::Reconnect);
         };
@@ -163,7 +172,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     }
 
     /// The person's link floors and Central's time, while the link is still
-    /// current. The caller holds the central turn.
+    /// current. A caller that writes holds the central turn.
     pub(super) async fn board_link_standing(
         &self,
         connection: &PersonSocketAttachment,

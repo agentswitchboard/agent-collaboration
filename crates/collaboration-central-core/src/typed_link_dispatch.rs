@@ -397,14 +397,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 | CentralCall::ReattachSession(_)
                 | CentralCall::UpdateSessionTitle(_)
         );
-        let apply_turn = if session_mutation
-            || matches!(
-                &request,
-                CentralCall::ListApprovalsForSession(_)
-                    | CentralCall::ReadApprovalForSession(_)
-                    | CentralCall::DecideApprovalAsSession(_)
-                    | CentralCall::PassOnApproval(_)
-            ) {
+        // A session mutation checks its socket and commits in one turn, so a
+        // same-enrollment replacement socket registers either before the check
+        // or after the commit. Parent approvals are serialized by their
+        // approval transaction alone.
+        let apply_turn = if session_mutation {
             Some(self.execution.take_central_turn_for_admission().await)
         } else {
             None

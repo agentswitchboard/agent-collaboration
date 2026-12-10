@@ -100,8 +100,8 @@ impl CentralObject {
     ) -> Result<()> {
         let mut cursor = None;
         loop {
+            // The page is a read; each offer below claims in its own turn.
             let page = {
-                let _turn = runtime.runtime().take_central_turn_for_admission().await;
                 let Some(attachment) = SocketAttachment::read(socket)? else {
                     return self.close_machine_link(
                         socket,

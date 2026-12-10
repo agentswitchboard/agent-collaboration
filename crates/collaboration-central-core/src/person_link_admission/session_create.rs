@@ -5,9 +5,9 @@
 //! requested workspace and binds it into the create grant. An Owner who is not
 //! such a member is refused `NotPermitted`, like any caller without the witness.
 //!
-//! Releases Central's organization turn before awaiting `CallMac(CreateSession)` so the target
+//! Holds no organization turn while awaiting `CallMac(CreateSession)`, so the target
 //! Mac's `RegisterFleetSession` callback can enter Central without deadlock. After the
-//! target registers, the reply is handed off under a fresh turn only if the caller still
+//! target registers, the reply is handed off on a fresh read only if the caller still
 //! stands (`data-and-access-spec` DA-R5): a stale Person link reconnects, and a membership
 //! removed, or removed and re-added, since the grant was minted is refused `NotPermitted`.
 //! The registered session stays committed either way.
@@ -46,9 +46,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 },
             ))
         };
-        // Verify live Person link floors under a brief turn, then drop the turn before
-        // dispatching `CallMac(CreateSession)` to the target Mac.
-        let turn = self.execution.take_central_turn().await;
+        // Verify live Person link floors from one read; no organization turn is
+        // held, so `CallMac(CreateSession)` never waits behind one.
         if self.current_person_link_floors(connection).await?.is_none() {
             return Ok(PersonLinkReply::Reconnect);
         }
@@ -69,7 +68,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             valid_until_ms: UnixMillis::try_from(connection.effective_valid_until_ms())
                 .map_err(|_| corrupt("person_link.effective_valid_until_ms"))?,
         };
-        drop(turn);
 
         let Some(dispatcher) = self.link_call_dispatcher.as_deref() else {
             return Ok(person_call_reply(
@@ -115,7 +113,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         ))
     }
 
-    /// DA-R5 final handoff: under one fresh turn, the caller's Person link must
+    /// DA-R5 final handoff: on a fresh read, the caller's Person link must
     /// still be current and the exact membership incarnation the grant was
     /// minted under must still be active with `UseMachines`.
     async fn hand_off_created_session(
@@ -123,7 +121,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         connection: &PersonSocketAttachment,
         created: PersonCreatedSession,
     ) -> Result<CreatedHandoff, StoreFailure> {
-        let _turn = self.execution.take_central_turn().await;
         if self.current_person_link_floors(connection).await?.is_none() {
             return Ok(CreatedHandoff::Reconnect);
         }

@@ -1,4 +1,5 @@
-//! The organization turn owns read-only connection admission and restoration.
+//! Connection admission, renewal and socket registration run in the
+//! organization turn; restoring a request's authority only reads.
 use crate::{WorkspaceRuntime, organization_authority::SignInVerification};
 use central_link_protocol::{MachineLinkCloseCode, TokenRenewalRefusal};
 use central_storage::StoreFailure;
@@ -195,11 +196,13 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             .map(|decision| decision.map_err(|refusal| refusal.reason))
     }
 
+    /// Reads the stored authority without the organization turn; callers that
+    /// must not interleave with a revocation hold the turn and use the
+    /// `_held` form.
     async fn restore_live_authority(
         &self,
         attachment: &MachineConnectionAttachment,
     ) -> LiveAdmission {
-        let _turn = self.execution.take_central_turn_for_admission().await;
         #[cfg(feature = "test-support")]
         if let Some(failure) = self.take_machine_restore_failure() {
             return Err(failure);

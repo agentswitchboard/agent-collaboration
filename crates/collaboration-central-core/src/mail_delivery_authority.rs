@@ -138,7 +138,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         cursor: Option<&WelcomeDeliveryCursor>,
         session_filter: Option<&workspace_ids::CentralSessionId>,
     ) -> Result<WelcomeDeliveryPage, StoreFailure> {
-        let _turn = self.execution.take_central_turn().await;
         self.windowed_welcome_page_in_held_turn(attachment, cursor, session_filter)
             .await
     }
@@ -313,7 +312,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         attachment: &MachineConnectionAttachment,
         message_id: &MessageId,
     ) -> Result<WindowedDeliveryDecision, StoreFailure> {
-        let _turn = self.execution.take_central_turn().await;
         self.read_mail_offer_in_held_turn(attachment, message_id, self.execution.now()?)
             .await
     }
@@ -422,7 +420,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         session: &SessionRef,
     ) -> Result<SessionQueue, StoreFailure> {
-        let _turn = self.execution.take_central_turn().await;
         fleet_mail::queued_for_session_held(self.execution.statement_host(), session).await
     }
 }

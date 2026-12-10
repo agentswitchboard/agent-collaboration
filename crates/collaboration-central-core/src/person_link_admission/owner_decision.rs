@@ -24,16 +24,23 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         request: Envelope<OrganizationId, OwnerDecisionRequest>,
     ) -> Result<PersonLinkReply, StoreFailure> {
         // Resolve the immutable route before locking. Normal Workspace writes
-        // always take the Workspace turn before taking the Central turn.
+        // always take the Workspace turn before taking the Central turn. A read
+        // takes neither: it answers from one read of the proposal and log.
         let workspace = self
             .owner_decision_workspace(request.body.entry_id())
             .await?;
-        let workspace_turn = if let Some(workspace) = &workspace {
-            Some(self.execution.workspace_turns().take(workspace).await)
+        let records = matches!(request.body, OwnerDecisionRequest::Record { .. });
+        let workspace_turn = match &workspace {
+            Some(workspace) if records => {
+                Some(self.execution.workspace_turns().take(workspace).await)
+            }
+            Some(_) | None => None,
+        };
+        let central_turn = if records {
+            Some(self.execution.take_central_turn().await)
         } else {
             None
         };
-        let central_turn = self.execution.take_central_turn().await;
         if self.current_person_link_floors(connection).await?.is_none() {
             return Ok(PersonLinkReply::Reconnect);
         }
@@ -78,7 +85,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .await;
         drop(central_turn);
         drop(workspace_turn);
-        if matches!(request.body, OwnerDecisionRequest::Record { .. }) {
+        if records {
             #[cfg(feature = "test-support")]
             {
                 let request_id = retained_entry.as_str().parse().map_err(|_| {

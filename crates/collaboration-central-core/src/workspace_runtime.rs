@@ -198,7 +198,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     /// Expose answers and hand holder effects off only after the owning transaction commits.
     pub(super) async fn commit_person_approval(
         &self,
-        turn: TurnGuard<'_>,
+        turn: Option<TurnGuard<'_>>,
         application: PersonApprovalApplication,
     ) -> Result<PersonApprovalAnswer, StoreFailure> {
         let transactions = self
