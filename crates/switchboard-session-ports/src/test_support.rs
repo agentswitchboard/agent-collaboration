@@ -69,6 +69,39 @@ pub fn read_grant(
     }
 }
 
+/// A read-and-drive grant for one workspace at the given fences (D43, M4).
+#[must_use]
+pub fn drive_grant(
+    workspace_id: WorkspaceId,
+    workspace_auth_epoch: u64,
+    allowance_generation: u64,
+) -> AuthorizedWorkspaceGrant {
+    AuthorizedWorkspaceGrant {
+        workspace_id,
+        permissions: BTreeSet::from([
+            WorkspaceSessionPermission::ReadSessions,
+            WorkspaceSessionPermission::DriveSessions,
+        ]),
+        workspace_auth_epoch,
+        allowance_generation,
+    }
+}
+
+/// A drive-only grant for one workspace: it may drive but not read (D43, R76).
+#[must_use]
+pub fn drive_only_grant(
+    workspace_id: WorkspaceId,
+    workspace_auth_epoch: u64,
+    allowance_generation: u64,
+) -> AuthorizedWorkspaceGrant {
+    AuthorizedWorkspaceGrant {
+        workspace_id,
+        permissions: BTreeSet::from([WorkspaceSessionPermission::DriveSessions]),
+        workspace_auth_epoch,
+        allowance_generation,
+    }
+}
+
 /// A person reading through a workspace ticket admitted under [`fixture_ticket_binding`].
 ///
 /// # Errors

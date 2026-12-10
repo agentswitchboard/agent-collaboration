@@ -1,6 +1,7 @@
 //! Private payloads for session loads and the typed items a session carries.
 
 mod bounded_text;
+mod command_receipt;
 mod decimal_count;
 mod first_seen_at_ms;
 mod item_identifiers;
@@ -13,6 +14,10 @@ mod tool_call;
 mod usage_reading;
 
 pub use bounded_text::{BoundedText, BoundedTextError};
+pub use command_receipt::{
+    BodyBlobId, CommandReceiptState, CommandReceiptStatus, CommandRefusalCode, CommandTextError,
+    LargeBodyRef, Sha256Hex, StageId,
+};
 pub use decimal_count::{DecimalCount, DecimalTextError};
 pub use first_seen_at_ms::{FirstSeenAtMs, FirstSeenAtMsError};
 pub use item_identifiers::{GroupId, ItemId, ItemIdentifierError, ItemOrder, PartId, TurnId};

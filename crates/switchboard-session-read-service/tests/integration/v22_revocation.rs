@@ -169,7 +169,9 @@ fn saved_event(frame: Option<&FollowFrame>) -> Option<(u64, String)> {
             record,
             ..
         }) => {
-            let SessionEventPayload::Item { item } = &record.payload;
+            let SessionEventPayload::Item { item } = &record.payload else {
+                return None;
+            };
             Some((event.get(), text_of(item).to_owned()))
         }
         _ => None,

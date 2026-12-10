@@ -1,4 +1,4 @@
-// Generated from the published schemas of session-read-contract-v1-r4. Do not edit.
+// Generated from the published schemas of session-read-contract-v1-r5. Do not edit.
 // Regenerate with UPDATE_SESSION_READ_CONTRACT=1 and the switchboard-session-payloads tests.
 // Patterns, lengths and numeric ranges are schema rules a type cannot carry.
 
@@ -22,9 +22,32 @@ export type AuthorityWaitingList = { kind: "unavailable" };
 export type AuthorizedSessionEnding = ({ address: SessionReadAddress; kind: "success" } | { address: SessionReadAddress; kind: "startAgain"; reason: StartAgainReason } | { address: SessionReadAddress; kind: "unavailable"; reason: UnavailableReason } | { address: SessionReadAddress; kind: "cancelledOrTimedOut" });
 
 /**
+ * The Router's UUIDv7 for one body kept by reference in the log's file store (R78).
+ */
+export type BodyBlobId = string;
+
+/**
  * Text as reported, or its kept part with the full UTF-8 size when the producer cut it.
  */
 export type BoundedText = ({ cut: true; fullBytes: DecimalCount; text: string } | { cut: false; text: string });
+
+/**
+ * Where a command stands, as its newest receipt event says (R62).
+ */
+export type CommandReceiptState = ("received" | "queued" | "paused" | "resumed" | "claimed" | "placed" | "seenAtAgent" | "ended" | "failedBeforeEffect" | "refused" | "cancelled" | "pulledBack" | "expired" | "retired");
+
+/**
+ * What a reader who may drive the session is told of one receipt event (R71): its
+ * state, the turn it named and, for a refusal, why. Never the prompt itself.
+ */
+export type CommandReceiptStatus = { refusal?: (CommandRefusalCode | null); state: CommandReceiptState; turnId?: (TurnId | null) };
+
+/**
+ * Why the Router refused a command it recorded, or would refuse it. A refusal for a
+ * caller who may not drive or may not see the session is never one of these: it is the
+ * one generic refusal and nothing is written (R70, D43).
+ */
+export type CommandRefusalCode = ("requestIdConflict" | "requestRetired" | "requestExpired" | "outOfOrder" | "stateExpired" | "sessionStateChanged" | "turnRunning" | "noRunningTurn" | "turnEnded" | "steerUnsupported" | "queueFull" | "versionMismatch" | "turnAlreadyEnded" | "recordingBehind" | "stopNotSettled" | "permissionWithdrawn" | "forkUnsupported" | "rewindUnsupported" | "emptyTitle" | "agentRenameUnsupported" | "contentUnsupported" | "promptTooLarge" | "stageRetired" | "stageMismatch" | "historyNotRestored" | "bodyHashMismatch" | "unknownEntry");
 
 /**
  * A nonnegative integer represented on the wire by its exact decimal digits.
@@ -126,6 +149,13 @@ export type ItemId = string;
  * An item's or group's fixed place, written as exact decimal text.
  */
 export type ItemOrder = DecimalCount;
+
+/**
+ * Where the full body of a large user message is kept (R78): its blob, type, name, size,
+ * hash and its order among the message's parts. A reader verifies the whole body against
+ * the hash before using it (R79).
+ */
+export type LargeBodyRef = { blobId: BodyBlobId; fullBytes: DecimalCount; mediaType: string; name: string; partOrder: number; sha256Hex: Sha256Hex };
 
 /**
  * A nonempty range starting at a one-based line number.
@@ -236,6 +266,11 @@ export type RawInput = ({ kind: "notReported" } | { kind: "value"; value: unknow
 export type ReadContractVersion = number;
 
 /**
+ * One idempotent caller-supplied request or operation identifier.
+ */
+export type RequestId = string;
+
+/**
  * One Router process run registered with central.
  */
 export type RouterRunId = string;
@@ -300,7 +335,7 @@ export type SessionEventEncoding = "plainJson";
 /**
  * What a saved event says. The session log adds its own event kinds beside these.
  */
-export type SessionEventPayload = { item: Item; kind: "item" };
+export type SessionEventPayload = ({ item: Item; kind: "item" } | { kind: "receiptStep" } | { kind: "receiptStatus"; status: CommandReceiptStatus } | { kind: "titleChanged"; title: string });
 
 /**
  * One saved event of a session's log.
@@ -353,6 +388,11 @@ export type SessionRef = { machineId: MachineId; sessionId: SessionId };
 export type SessionTargetError = ({ kind: "itemTooLarge"; neededBytes: number } | { kind: "hitExpired" });
 
 /**
+ * A whole body's SHA-256, as 64 lower-case hex digits.
+ */
+export type Sha256Hex = string;
+
+/**
  * Why an authorized reader must take a fresh cut instead of continuing.
  */
 export type StartAgainReason = ("pinExpired" | "historyReplaced" | "runRestarted" | "attachmentChanged" | "positionUnknown");
@@ -383,7 +423,7 @@ export type UsageReading = { amount: UsageAmount; metric: UsageMetric; scope: Us
 
 export type UsageScope = ("turn" | "session");
 
-export type UserBody = { kind: "message"; sender: string; text: BoundedText };
+export type UserBody = { bodyRef?: (LargeBodyRef | null); displayAlias?: (string | null); kind: "message"; sender: string; text: BoundedText };
 
 /**
  * What the log saw at the pinned event, beside the authority's current list.
@@ -400,4 +440,13 @@ export type WaitingApprovalsRequest = { address: SessionReadAddress; pinId: PinI
  */
 export type WaitingApprovalsResponse = ({ address: SessionReadAddress; body: WaitingApprovalsBody; kind: "ok"; waitingPrompts: Array<WaitingPromptSummary> } | { address: SessionReadAddress; error: SessionTargetError; kind: "targetError" } | { ending: SessionReadEnding; kind: "ending" } | { ending: MachineReadEnding; kind: "preTargetEnding" });
 
-export type WaitingPromptSummary = never;
+/**
+ * Whether a waiting prompt runs when its turn comes, or waits until someone acts.
+ */
+export type WaitingPromptState = ("queued" | "paused");
+
+/**
+ * A prompt waiting in the session's queue, with the id and version a change must name
+ * (R58, R67, R72). Read from the log at the same cut as the reply it rides in.
+ */
+export type WaitingPromptSummary = { displayAlias?: (string | null); order: number; preview: BoundedText; requestId: RequestId; state: WaitingPromptState; version: number };

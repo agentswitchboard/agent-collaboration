@@ -384,6 +384,8 @@ pub(crate) fn text_body(family: ItemFamily, text: BoundedText) -> DraftItemBody 
         ItemFamily::UserMessage => DraftItemBody::User(UserBody::Message {
             text,
             sender: String::new(),
+            display_alias: None,
+            body_ref: None,
         }),
         ItemFamily::AgentThought => DraftItemBody::Assistant(AssistantBody::Thinking { text }),
         _ => DraftItemBody::Assistant(AssistantBody::Message { text }),

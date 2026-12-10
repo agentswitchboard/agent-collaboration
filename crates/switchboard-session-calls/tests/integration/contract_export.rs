@@ -31,7 +31,7 @@ use super::read_call_examples::{
 };
 
 /// Must equal the manifest revision the payloads crate publishes.
-const REVISION: &str = "session-read-contract-v1-r4";
+const REVISION: &str = "session-read-contract-v1-r5";
 
 /// The read-call roots this crate publishes, in manifest order.
 const CALL_ROOTS: [&str; 12] = [

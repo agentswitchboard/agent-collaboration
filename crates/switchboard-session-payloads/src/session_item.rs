@@ -1,6 +1,7 @@
 //! The identity, stable place and typed body of a session item.
 
 use crate::bounded_text::BoundedText;
+use crate::command_receipt::LargeBodyRef;
 use crate::decimal_count::DecimalCount;
 use crate::first_seen_at_ms::FirstSeenAtMs;
 use crate::item_identifiers::{GroupId, ItemId, ItemOrder, TurnId};
@@ -42,8 +43,16 @@ wire_enum! {
     pub enum UserBody {
         Message {
             text: BoundedText,
-            /// Who sent the message. Always present; empty until senders are recorded (M4).
+            /// Who sent the message. Always present; empty when no command placed it.
             sender: String,
+            /// The sending screen's own row id, shown on every screen and replay and never
+            /// used to address the message (D44).
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            display_alias: Option<String>,
+            /// The full body, when the message is kept by reference (R78); `text` is then
+            /// its small preview.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            body_ref: Option<LargeBodyRef>,
         },
     }
 }

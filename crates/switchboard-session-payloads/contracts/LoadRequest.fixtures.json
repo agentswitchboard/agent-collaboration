@@ -1,3 +1,3 @@
 {"examples":[
 {"name":"load-request","value":{"address":{"attachmentGeneration":3,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"operationId":"01890f2e-7b4c-7cc0-98c4-000000000002"}}
-],"revision":"session-read-contract-v1-r4"}
+],"revision":"session-read-contract-v1-r5"}

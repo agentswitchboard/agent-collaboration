@@ -136,6 +136,8 @@ pub(super) fn user_message(text: &str, sender: &str) -> UserBody {
     UserBody::Message {
         text: whole(text),
         sender: sender.into(),
+        display_alias: None,
+        body_ref: None,
     }
 }
 
