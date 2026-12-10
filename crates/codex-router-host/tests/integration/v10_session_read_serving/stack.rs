@@ -1,0 +1,307 @@
+//! The V10 stack: a real Tokio Central with an active ticket signing key, a Mac enrolled with it
+//! whose root is the Host's router root, one registered session seeded through the real stores,
+//! and the Host's collaboration runtime on one injected clock (Lead decision G13), which can be
+//! restarted over the same roots.
+
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use codex_router_host::{
+    CollaborationRuntime, CollaborationRuntimeInputs, HostMessageSystemFixture,
+};
+use collaboration_central_conformance::session_link_scenarios::{
+    SESSION_WORKSPACE, session_workspace_member_batch,
+};
+use collaboration_central_conformance::signin_fixtures::person_link::issue_machine_capability_ticket;
+use collaboration_central_conformance::signin_fixtures::{
+    ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person,
+};
+use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
+use collaboration_protocol::{ProviderIdentity, SessionRef};
+use router_clock::{ManualClock, RuntimeClock};
+use serde_json::json;
+use switchboard_central_link::DialAddress;
+use switchboard_message_system::test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient};
+use switchboard_session_calls::{InspectRequest, ReadContractVersion};
+use switchboard_ticket_authority::LocalOwnerProofAuthority;
+use workspace_ids::{AttachmentGeneration, MachineId, SessionReadAddress};
+
+use super::read_client::{DirectReader, ReadAnswer};
+use super::seeded_session::seed_registered_session;
+
+/// Read attempts a case makes while the Mac's link reaches a ready ticket feed; each is one
+/// real HTTP exchange, so no clock moves while it waits.
+const FEED_READY_ATTEMPTS: usize = 2_000;
+
+/// The seeded session's id.
+pub(super) const SEEDED_SESSION: &str = "v10-session";
+
+/// The Host, its enrolled Mac and Central, one seeded session, and a direct caller.
+pub(super) struct V10Stack {
+    pub(super) central: MachineLinkFixture,
+    runtime: Option<CollaborationRuntime>,
+    pub(super) reader: DirectReader,
+    pub(super) session: SessionRef,
+    pub(super) machine: MachineId,
+    pub(super) clock: Arc<ManualClock>,
+    enrolled: Arc<EnrolledFixtureMac>,
+    link: DialAddress,
+    router_root: PathBuf,
+    collaboration: PathBuf,
+    mcp_bind: std::net::SocketAddr,
+    owner_human: message_board::HumanId,
+    proofs: LocalOwnerProofAuthority,
+    _root: tempfile::TempDir,
+}
+
+/// A private directory, owner-only, as the Host requires its roots.
+fn private_directory(path: &Path) -> PathBuf {
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .expect("private directory");
+    path.to_owned()
+}
+
+/// Central with the owner's floors, the owner in the session workspace, and a ticket key.
+async fn central_with_ticket_key(clock: Arc<ManualClock>) -> MachineLinkFixture {
+    let central = start_session_link_fixture(clock)
+        .await
+        .expect("local Central");
+    let organization = central
+        .host
+        .central(&central.organization_id)
+        .await
+        .expect("organization");
+    for floor in [
+        json!({"kind":"organization","organizationId":ORGANIZATION,"revision":3,"state":"active","permissionPolicyDigest":POLICY}),
+        json!({"kind":"person","organizationId":ORGANIZATION,"personId":OWNER,"subjectId":OWNER_SUBJECT,"revision":4,"state":"active"}),
+    ] {
+        organization
+            .deliver_authorization_revision(&serde_json::from_value(floor).expect("floor"))
+            .await
+            .expect("authorization floor");
+    }
+    organization
+        .runtime()
+        .statement_host()
+        .run_batch(session_workspace_member_batch(OWNER))
+        .await
+        .expect("owner joins the session workspace");
+    central
+        .activate_ticket_signing_key()
+        .await
+        .expect("ticket signing key");
+    central
+}
+
+impl V10Stack {
+    pub(super) async fn start() -> Self {
+        let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
+        let central = central_with_ticket_key(clock.clone()).await;
+        let root = tempfile::Builder::new()
+            .prefix("v10-")
+            .tempdir_in("/tmp")
+            .expect("short root for sockets");
+        std::fs::set_permissions(
+            root.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .expect("private root");
+        let central_ref = &central;
+        let enrolled = EnrolledFixtureMac::enroll(
+            root.path(),
+            "m",
+            clock.clone(),
+            central
+                .organization_id
+                .as_str()
+                .parse()
+                .expect("organization"),
+            |machine| async move {
+                let (enrollment, token) = central_ref
+                    .grant_machine(machine.as_str(), "019f0000-0000-7000-8000-00000000da15")
+                    .await
+                    .expect("machine grant");
+                (
+                    enrollment.parse().expect("enrollment"),
+                    switchboard_machine_enrollment::SecretValue::new(token).expect("bearer"),
+                )
+            },
+        )
+        .await;
+        let machine: MachineId = enrolled
+            .address
+            .machine_id
+            .as_str()
+            .parse()
+            .expect("machine");
+        central
+            .allow_session_workspace(machine.as_str())
+            .await
+            .expect("session workspace allowance");
+
+        let router_root = enrolled.root().to_owned();
+        let collaboration = private_directory(&router_root.join("c"));
+        let service_id =
+            collaboration_runtime::load_service_identity(&collaboration).expect("service id");
+        let owner_human = message_board::HumanId::try_from(OWNER.to_owned()).expect("owner");
+        let session = seed_registered_session(
+            &collaboration,
+            &service_id,
+            SEEDED_SESSION,
+            &SESSION_WORKSPACE.parse().expect("workspace"),
+            ProviderIdentity::Human {
+                human_id: owner_human.clone(),
+            },
+            clock.clone(),
+        )
+        .await
+        .expect("seeded session");
+        let link = DialAddress::test_loopback(
+            &central
+                .url(central.organization_id.as_str())
+                .replacen("http://", "ws://", 1),
+        )
+        .expect("loopback link");
+        let mcp_bind = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|reservation| reservation.local_addr())
+            .expect("MCP port");
+        let proofs = LocalOwnerProofAuthority::new(rustix::process::geteuid().as_raw())
+            .expect("local owner proof key");
+        let mut stack = Self {
+            central,
+            runtime: None,
+            reader: DirectReader::loopback(format!("http://{mcp_bind}/mcp/session")),
+            session,
+            machine,
+            clock,
+            enrolled: Arc::new(enrolled),
+            link,
+            router_root,
+            collaboration,
+            mcp_bind,
+            owner_human,
+            proofs,
+            _root: root,
+        };
+        stack.start_runtime().await;
+        stack
+    }
+
+    /// Starts the Host's collaboration runtime over the stack's roots: a new Router run.
+    async fn start_runtime(&mut self) {
+        let enrolled = Arc::clone(&self.enrolled);
+        let link = self.link.clone();
+        let fixture = HostMessageSystemFixture::new(move |_, clock, _, events| {
+            let enrolled = Arc::clone(&enrolled);
+            let link = link.clone();
+            Box::pin(async move {
+                let recipient = Arc::new(KnownRecipient(enrolled.address.session_id.clone()));
+                enrolled
+                    .start_with_events(link, clock, recipient, |_| events)
+                    .await
+                    .system
+            })
+        });
+        let runtime = CollaborationRuntime::runtime_test_start_with_message_system(
+            CollaborationRuntimeInputs {
+                directory: self.collaboration.clone(),
+                codex_home: self.router_root.join("codex"),
+                backend_socket: self.router_root.join("b.sock"),
+                mcp_bind: self.mcp_bind,
+                native_schema: None,
+                peer_registry_directory: Some(self.router_root.join("peers")),
+                remote_control_server_name: None,
+                owner_human_id: Some(self.owner_human.clone()),
+            },
+            Vec::new(),
+            self.router_root.clone(),
+            fixture,
+            self.proofs.verifier(),
+            self.clock.clone(),
+        )
+        .await
+        .expect("runtime");
+        self.runtime = Some(runtime);
+    }
+
+    /// Stops the runtime and starts it again over the same roots.
+    pub(super) async fn restart(&mut self) {
+        self.stop().await;
+        self.start_runtime().await;
+    }
+
+    pub(super) async fn stop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown().await.expect("runtime stops");
+        }
+    }
+
+    /// The owner's Central-issued workspace capability ticket for this Mac.
+    pub(super) async fn owner_ticket(&self) -> String {
+        let now = self.clock.utc_now().timestamp();
+        let mut owner = Person::owner(ORGANIZATION, now).expect("owner");
+        owner.second_factor_at = Some(now - 30);
+        let issued = issue_machine_capability_ticket(
+            &self.central.client().expect("client"),
+            &self.central.url(self.central.organization_id.as_str()),
+            &owner,
+            now,
+            self.machine.clone(),
+        )
+        .await
+        .expect("issuance answered");
+        match issued {
+            central_link_protocol::person_link_rpc::IssueMachineCapabilityTicketResult::Issued {
+                ticket,
+            } => ticket.token,
+            central_link_protocol::person_link_rpc::IssueMachineCapabilityTicketResult::Refused {
+                reason,
+            } => panic!("the owner's ticket was refused: {reason:?}"),
+        }
+    }
+
+    /// The read address of session `session_id` on this Mac.
+    pub(super) fn address_of(&self, session_id: &str) -> SessionReadAddress {
+        SessionReadAddress {
+            machine_id: self.machine.clone(),
+            session_id: session_id.parse().expect("session id"),
+            attachment_generation: AttachmentGeneration::INITIAL,
+        }
+    }
+
+    /// The seeded session's read address.
+    pub(super) fn address(&self) -> SessionReadAddress {
+        self.address_of(SEEDED_SESSION)
+    }
+
+    pub(super) async fn inspect(&self, credential: Option<&str>) -> ReadAnswer {
+        let request = InspectRequest {
+            address: self.address(),
+            read_version: ReadContractVersion::FIRST,
+        };
+        self.reader
+            .call(
+                "session_read_inspect",
+                &serde_json::to_value(request).expect("inspect request"),
+                credential,
+            )
+            .await
+            .expect("inspect exchange")
+    }
+
+    /// Inspect with `credential` until the Mac's ticket feed is ready, answering the first reply
+    /// that is not "unavailable".
+    pub(super) async fn inspect_when_ready(&self, credential: &str) -> ReadAnswer {
+        for _ in 0..FEED_READY_ATTEMPTS {
+            let answer = self.inspect(Some(credential)).await;
+            if answer.structured()["ending"]["kind"] != "unavailable" {
+                return answer;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the Mac's ticket feed never became ready");
+    }
+}

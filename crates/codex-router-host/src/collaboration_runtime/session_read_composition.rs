@@ -99,10 +99,18 @@ pub(super) struct SessionReadInputs {
 /// The enrolled machine and organization the reads are served for, fixed for this Host's
 /// lifetime (Lead decision G11): `None` when this Mac is not enrolled at Host start.
 async fn enrolled_machine(credentials: &Mutex<CredentialsStore>) -> Option<(MachineId, String)> {
-    match credentials.lock().await.read_any_enrollment_metadata().await {
-        Ok(Some((machine_id, StoredEnrollmentRowMetadata::Active { organization_id, .. }))) => {
-            Some((machine_id, organization_id))
-        }
+    match credentials
+        .lock()
+        .await
+        .read_any_enrollment_metadata()
+        .await
+    {
+        Ok(Some((
+            machine_id,
+            StoredEnrollmentRowMetadata::Active {
+                organization_id, ..
+            },
+        ))) => Some((machine_id, organization_id)),
         Ok(_) => None,
         Err(error) => {
             tracing::warn!(%error, "enrollment unreadable; session read tools are not served");

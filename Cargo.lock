@@ -1450,6 +1450,7 @@ dependencies = [
  "switchboard-message-custody",
  "switchboard-message-system",
  "switchboard-outbound-tls",
+ "switchboard-session-calls",
  "switchboard-session-events",
  "switchboard-session-log",
  "switchboard-session-payloads",

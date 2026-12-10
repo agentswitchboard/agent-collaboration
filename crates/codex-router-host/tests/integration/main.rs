@@ -78,6 +78,7 @@ mod session_message_route_composition;
 mod singleton_authority;
 mod stale_endpoint_sockets;
 mod update_reexec;
+mod v10_session_read_serving;
 
 /// Qualify a former libtest name with its retained Cargo-root namespace.
 fn child_test_selector(caller_module: &str, case_name: &str) -> String {

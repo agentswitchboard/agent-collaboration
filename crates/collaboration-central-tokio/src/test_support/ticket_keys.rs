@@ -44,7 +44,8 @@ impl MachineLinkFixture {
     pub async fn activate_ticket_signing_key(&self) -> Result<String> {
         let now_ms = self.clock.utc_now().timestamp_millis();
         let keys = fixture_kek_document()?;
-        self.host.install_ticket_key_document(fixture_kek_document()?);
+        self.host
+            .install_ticket_key_document(fixture_kek_document()?);
         let runtime = self.host.central(&self.organization_id).await?;
         let staged_at = PinnedClock(now_ms - STAGE_INTERVAL_MS);
         let staged = stage_ticket_signing_key(

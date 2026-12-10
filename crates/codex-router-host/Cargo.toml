@@ -112,6 +112,7 @@ switchboard-message-system = { workspace = true, features = ["test-support"] }
 switchboard-machine-core-store.workspace = true
 workspace-model.workspace = true
 switchboard-session-events = { workspace = true, features = ["test-support"] }
+switchboard-session-calls.workspace = true
 switchboard-session-log.workspace = true
 switchboard-session-payloads.workspace = true
 switchboard-session-store = { workspace = true, features = ["test-support"] }

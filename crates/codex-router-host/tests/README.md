@@ -162,6 +162,21 @@ pagination, failed turns, timeouts, overlap, three retries, skipped disabled
 marks, and the inclusive schedule end. One `ManualClock` drives every mark and
 the live bearer renewals.
 
+`v10_session_read_serving` runs `mac-cutover/V10` (DEL-15) through the session
+read tools the collaboration runtime composes for its enrollment: a real local
+Central with an active ticket signing key, a Mac enrolled with it whose root is
+the runtime's router root, the Mac's real machine link and ticket authority
+feed, one registered session seeded through the real provider store and session
+log before start, and real loopback HTTP on `/mcp/session`, all on one
+`ManualClock` through the `runtime-test-support` start that takes the message
+system (Lead decision G13). A Central-issued ticket reads the kept history
+(inspect, page, baseline follow); refused callers, an unknown session,
+three-part forms and a 16,385-byte ticket get the same refusal; after a restart
+the history keeps its id, and positions from another run or history start
+again. Types-crate builds and schema round trips (V10 cases 5 and 6) are owned
+elsewhere; the live provider exchange and `RestartRouter` proof rotation are not
+here.
+
 `joined_approval_stack::v26_approval_custody` runs V26's custody, restart and
 merger half through the shipped `compose_approval_core`, the Router's
 session-log writer and a real local Central link. A wait reaches Central only
