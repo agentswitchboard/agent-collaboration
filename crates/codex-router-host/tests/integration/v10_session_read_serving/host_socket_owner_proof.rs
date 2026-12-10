@@ -56,6 +56,8 @@ struct SocketHost {
     reader: DirectReader,
     machine: MachineId,
     router_log: PathBuf,
+    /// The one clock this case's own waits are bounded by: the system clock the Host runs on.
+    wait_clock: router_clock::SystemRuntimeClock,
     _central: collaboration_central_tokio::test_support::MachineLinkFixture,
     _root: tempfile::TempDir,
 }
@@ -170,6 +172,7 @@ impl SocketHost {
             reader: DirectReader::loopback(format!("http://{mcp_bind}/mcp/session")),
             machine,
             router_log,
+            wait_clock: router_clock::SystemRuntimeClock::new(),
             _central: central,
             _root: root,
         };
@@ -216,7 +219,7 @@ impl SocketHost {
 
     /// The Router child process ids in start order, once `count` have started.
     async fn router_process_ids(&self, count: usize) -> Vec<u32> {
-        tokio::time::timeout(BOUND, async {
+        router_clock::timeout(&self.wait_clock, BOUND, async {
             loop {
                 let ids: Vec<u32> = std::fs::read_to_string(&self.router_log)
                     .unwrap_or_default()
@@ -238,7 +241,7 @@ impl SocketHost {
         // Nextest isolates this process, whose Host owns the children and sockets.
         rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
             .expect("signal the Host");
-        tokio::time::timeout(BOUND, self.host)
+        router_clock::timeout(&self.wait_clock, BOUND, self.host)
             .await
             .expect("the Host stopped")
             .expect("the Host task joined")
