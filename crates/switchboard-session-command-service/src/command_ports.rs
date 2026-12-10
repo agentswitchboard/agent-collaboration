@@ -71,8 +71,14 @@ pub struct AgentPrompt {
 /// How a start or a steer ended at the agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlacementOutcome {
-    /// The agent took the prompt into `turn_id`; the hub gave its user message `place` (M12).
-    Placed { turn_id: TurnId, place: ItemOrder },
+    /// The agent took the prompt into `turn_id`; the hub gave its user message `place` and
+    /// knows it by `item_id` (M12). That is the prompt's own item id unless the agent's echo
+    /// of it was placed first, whose id the message then keeps (R25).
+    Placed {
+        turn_id: TurnId,
+        place: ItemOrder,
+        item_id: ItemId,
+    },
     /// The agent refused before any effect.
     Refused(CommandRefusalCode),
     /// No answer came back: it may have happened (R61).

@@ -5,20 +5,29 @@
 //!
 //! Right before the abort it forces two files the parent reads: the kill marker, holding
 //! exactly the name of the step it was killed at, so no other failure can pass for the kill;
-//! and the durability settings its own writer connection reported (V36).
+//! and the durability settings its own writer connection reported when it was opened (V36).
 //!
 //! Environment: `COMMAND_CHILD_FOLDER` (the log's folder), `COMMAND_CHILD_EFFECTS` (the
 //! effects file), `COMMAND_CHILD_MARKER` (the kill marker), `COMMAND_CHILD_DURABILITY` (the
-//! writer's settings), `COMMAND_CHILD_SCENARIO` (`auto`, `queue`, `rename`, `stage`, `fork`,
-//! `delete`, `repair`, `ask` or `unforced`), `COMMAND_CHILD_KILL_AT` (a `CommandStep` name, or
-//! one of the child's own cuts: `BeforeSubmit`, `AfterRestartRepair`, `BeforeChange`,
-//! `AfterQuestions`, `UnforcedSave`), and for `ask` `COMMAND_CHILD_ANSWERS` (the answers file)
-//! and `COMMAND_CHILD_QUESTIONS` (how many to ask).
+//! writer's settings when opened), `COMMAND_CHILD_POST_COMMIT` (the writer connection's
+//! settings read right after a confirmed save, for `durable`), `COMMAND_CHILD_SCENARIO`
+//! (`auto`, `queue`, `rename`, `stage`, `fork`, `delete`, `pullback`, `repair`, `ask`,
+//! `pending` or `durable`), `COMMAND_CHILD_KILL_AT` (a `CommandStep` name; one of the child's
+//! own cuts: `BeforeSubmit`, `AfterRestartRepair`, `BeforeChange`, `AfterQuestions`,
+//! `PendingSave`, `AfterCommittedSave`; or a cut inside a save, `<save>:<fault point>`, see
+//! `save_cuts`), and for `ask` `COMMAND_CHILD_ANSWERS` (the answers file) and
+//! `COMMAND_CHILD_QUESTIONS` (how many to ask).
+//!
+//! Argument `--unforced-control` (V36's sensitivity control only): forcing is turned off on the
+//! writer connection before any save, so the saves complete unforced as a wrong build's would.
 #![expect(
     clippy::expect_used,
     clippy::panic,
     reason = "a crash child fails loudly on a broken setup; the parent reads its exit"
 )]
+
+#[path = "session_command_child/save_cuts.rs"]
+mod save_cuts;
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -40,8 +49,8 @@ use switchboard_session_command_service::{
 };
 use switchboard_session_events::{RecordingBudget, SessionLogWriter};
 use switchboard_session_log::{
-    CommandEvent, CommandReceipt, ReceiptAction, SessionLogEventPayload, SessionLogKey,
-    SessionLogSessionInput, SessionLogStore,
+    CommandEvent, CommandReceipt, ReceiptAction, SessionLogDurability, SessionLogEventPayload,
+    SessionLogKey, SessionLogSessionInput, SessionLogStore,
 };
 use switchboard_session_payloads::{ItemId, ItemOrder, TurnId};
 use switchboard_session_ports::{
@@ -90,8 +99,19 @@ fn effect(line: &str) {
 }
 
 /// The settings the writer's own connection reported when the child opened it, before the
-/// writer took that connection over; nothing in the writer sets a pragma afterwards.
+/// writer took that connection over.
 static WRITER_DURABILITY: OnceLock<String> = OnceLock::new();
+
+/// One line per durability setting, as the parent reads them.
+fn durability_lines(durability: &SessionLogDurability) -> String {
+    format!(
+        "journal_mode={}\nsynchronous={}\nfullfsync={}\ncheckpoint_fullfsync={}\n",
+        durability.journal_mode,
+        durability.synchronous,
+        u8::from(durability.fullfsync),
+        u8::from(durability.checkpoint_fullfsync),
+    )
+}
 
 /// Forces the writer's settings and the kill marker naming `cut`, then aborts the process.
 fn abort_at(cut: &str) -> ! {
@@ -107,6 +127,7 @@ struct KillAt(String);
 
 impl CommandStepProbe for KillAt {
     fn reached(&self, step: CommandStep) {
+        save_cuts::follow_step(step);
         let step = format!("{step:?}");
         if step == self.0 {
             abort_at(&step);
@@ -149,7 +170,14 @@ impl CommandAgentPort for EffectAgent {
         let place = ItemOrder::from(*next);
         *next += 1;
         let turn_id = turn_id.clone();
-        Box::pin(async move { PlacementOutcome::Placed { turn_id, place } })
+        let item_id = prompt.item_id.clone();
+        Box::pin(async move {
+            PlacementOutcome::Placed {
+                turn_id,
+                place,
+                item_id,
+            }
+        })
     }
 
     fn steer_turn<'call>(
@@ -258,14 +286,15 @@ fn main() {
     let folder = PathBuf::from(std::env::var_os("COMMAND_CHILD_FOLDER").expect("folder"));
     let scenario = std::env::var("COMMAND_CHILD_SCENARIO").expect("scenario");
     let kill_at = std::env::var("COMMAND_CHILD_KILL_AT").expect("kill point");
+    let unforced_control = std::env::args().any(|argument| argument == "--unforced-control");
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(run(folder, &scenario, kill_at));
+        .block_on(run(folder, &scenario, kill_at, unforced_control));
 }
 
-async fn run(folder: PathBuf, scenario: &str, kill_at: String) {
+async fn run(folder: PathBuf, scenario: &str, kill_at: String, unforced_control: bool) {
     let clock = Arc::new(ManualClock::new(
         chrono::DateTime::from_timestamp_millis(START_MS).expect("time"),
     ));
@@ -276,20 +305,22 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String) {
         .expect("store");
     let durability = store.durability().await.expect("durability");
     WRITER_DURABILITY
-        .set(format!(
-            "journal_mode={}\nsynchronous={}\nfullfsync={}\ncheckpoint_fullfsync={}\n",
-            durability.journal_mode,
-            durability.synchronous,
-            u8::from(durability.fullfsync),
-            u8::from(durability.checkpoint_fullfsync),
-        ))
+        .set(durability_lines(&durability))
         .expect("read once");
+    if unforced_control {
+        store.stop_forcing_commits().await.expect("forcing off");
+    }
+    if let Some(probe) = save_cuts::probe(&kill_at) {
+        store = store.with_probe(probe);
+    }
     let (writer, task) = SessionLogWriter::with_store(
         store,
         Arc::clone(&clock) as Arc<dyn RuntimeClock>,
         RecordingBudget::default(),
     );
+    save_cuts::open_save(save_cuts::RESTART_REPAIR);
     writer.run_startup_recovery().await.expect("repair");
+    save_cuts::close_save();
     if kill_at == "AfterRestartRepair" {
         abort_at(&kill_at);
     }
@@ -322,7 +353,10 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String) {
         Arc::clone(&clock) as Arc<dyn RuntimeClock>
     ));
     gate.authority_ready(fixture_feed_epoch());
-    let queues_behind_a_turn = matches!(scenario, "queue" | "delete" | "unforced");
+    let queues_behind_a_turn = matches!(
+        scenario,
+        "queue" | "delete" | "pullback" | "pending" | "durable"
+    );
     let agent = EffectAgent {
         running: Mutex::new(queues_behind_a_turn.then(|| "turn-running".parse().expect("turn"))),
         next_place: Mutex::new(1),
@@ -356,89 +390,144 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String) {
     if kill_at == "BeforeSubmit" {
         abort_at(&kill_at);
     }
-    let text = |words: &str| {
-        vec![PromptPart::Text {
-            text: words.to_owned(),
-        }]
+    let child = ChildRun {
+        writer: &writer,
+        service: &service,
+        sender: &sender,
+        address: &address,
+        kill_at: &kill_at,
     };
-    match scenario {
-        "auto" => {
-            let action = CommandAction::AutoPrompt {
-                parts: text("first"),
-                settings: PromptSettings::unchanged(),
-            };
-            service
-                .submit_command(&sender, command(&address, 1, action))
-                .await;
+    child.play(scenario).await;
+}
+
+/// What a scenario drives: the writer, the command owner over it and the sender's address.
+struct ChildRun<'run> {
+    writer: &'run SessionLogWriter,
+    service: &'run SessionCommandService,
+    sender: &'run switchboard_session_ports::VerifiedReadPrincipal,
+    address: &'run SessionReadAddress,
+    kill_at: &'run str,
+}
+
+impl ChildRun<'_> {
+    /// Aborts at `cut` when it is the kill point the parent asked for.
+    fn cut(&self, cut: &str) {
+        if self.kill_at == cut {
+            abort_at(cut);
         }
-        "queue" => {
-            queue_waits(&service, &sender, &address).await;
-        }
-        "delete" => {
-            let version = queue_waits(&service, &sender, &address).await;
-            if kill_at == "BeforeChange" {
-                abort_at(&kill_at);
+    }
+
+    async fn submit(&self, number: u64, action: CommandAction) -> CommandResponse {
+        self.service
+            .submit_command(self.sender, command(self.address, number, action))
+            .await
+    }
+
+    async fn play(&self, scenario: &str) {
+        let (service, sender, address) = (self.service, self.sender, self.address);
+        match scenario {
+            "auto" => {
+                save_cuts::open_save(save_cuts::CLAIM_SAVE);
+                let action = CommandAction::AutoPrompt {
+                    parts: text("first"),
+                    settings: PromptSettings::unchanged(),
+                };
+                self.submit(1, action).await;
             }
-            let action = CommandAction::DeleteQueued {
-                target_request_id: request_id(1),
-                expected_version: version,
-            };
-            service
-                .submit_command(&sender, command(&address, 2, action))
-                .await;
-        }
-        // The kill comes right after the startup repair; nothing is asked of the owner.
-        "repair" => {}
-        "ask" => {
-            ask(&service, &sender, &address).await;
-            if kill_at == "AfterQuestions" {
-                abort_at(&kill_at);
+            "queue" => {
+                queue_waits(service, sender, address).await;
             }
+            "delete" => {
+                let version = queue_waits(service, sender, address).await;
+                self.cut("BeforeChange");
+                let action = CommandAction::DeleteQueued {
+                    target_request_id: request_id(1),
+                    expected_version: version,
+                };
+                self.submit(2, action).await;
+            }
+            "pullback" => {
+                let version = queue_waits(service, sender, address).await;
+                save_cuts::open_save(save_cuts::PULL_BACK_SAVE);
+                let action = CommandAction::PullBackQueued {
+                    target_request_id: request_id(1),
+                    expected_version: version,
+                };
+                self.submit(2, action).await;
+            }
+            // The kill comes in or right after the startup repair; nothing is asked of the owner.
+            "repair" => {}
+            "ask" => {
+                ask(service, sender, address).await;
+                self.cut("AfterQuestions");
+            }
+            "pending" => self.pending().await,
+            "durable" => self.durable().await,
+            "rename" => {
+                let action = CommandAction::RenameSession {
+                    title: "Release prep".into(),
+                };
+                self.submit(1, action).await;
+            }
+            "fork" => {
+                let action = CommandAction::ForkSession { cut_item_id: None };
+                self.submit(1, action).await;
+            }
+            "stage" => stage(service, sender, address).await,
+            other => panic!("unknown scenario {other}"),
         }
-        "unforced" => {
-            queue_waits(&service, &sender, &address).await;
-            // A second receipt handed to the writer and never forced: the abort comes before
-            // this thread yields, so the writer's task never runs its group.
-            let unforced = writer.new_command_event(
-                request_id(2).as_str(),
-                SessionLogEventPayload::Command {
-                    command: CommandEvent::Received {
-                        receipt: CommandReceipt {
-                            sender: PERSON.parse().expect("person"),
-                            content_sha256: sha256_hex(b"never forced"),
-                            action: ReceiptAction::ResumeQueue,
-                        },
+    }
+
+    /// A receipt queued behind the running turn and confirmed, then a second receipt handed to
+    /// the writer and never run: the abort comes before this thread yields, so the writer's
+    /// task never takes it up.
+    async fn pending(&self) {
+        queue_waits(self.service, self.sender, self.address).await;
+        let pending = self.writer.new_command_event(
+            request_id(2).as_str(),
+            SessionLogEventPayload::Command {
+                command: CommandEvent::Received {
+                    receipt: CommandReceipt {
+                        sender: PERSON.parse().expect("person"),
+                        content_sha256: sha256_hex(b"never saved"),
+                        action: ReceiptAction::ResumeQueue,
                     },
                 },
-            );
-            let _pending = writer
-                .submit_events(
-                    SessionLogKey::new(format!("service/endpoint/{SESSION}")),
-                    None,
-                    vec![unforced],
-                )
-                .expect("handed to the writer");
-            if kill_at == "UnforcedSave" {
-                abort_at(&kill_at);
-            }
-        }
-        "rename" => {
-            let action = CommandAction::RenameSession {
-                title: "Release prep".into(),
-            };
-            service
-                .submit_command(&sender, command(&address, 1, action))
-                .await;
-        }
-        "fork" => {
-            let action = CommandAction::ForkSession { cut_item_id: None };
-            service
-                .submit_command(&sender, command(&address, 1, action))
-                .await;
-        }
-        "stage" => stage(&service, &sender, &address).await,
-        other => panic!("unknown scenario {other}"),
+            },
+        );
+        let _pending = self
+            .writer
+            .submit_events(
+                SessionLogKey::new(format!("service/endpoint/{SESSION}")),
+                None,
+                vec![pending],
+            )
+            .expect("handed to the writer");
+        self.cut("PendingSave");
     }
+
+    /// V36: a receipt queued behind the running turn and confirmed, so its commit completed;
+    /// then the settings of the very connection that committed it, read on it at once and
+    /// forced beside the marker before the kill.
+    async fn durable(&self) {
+        queue_waits(self.service, self.sender, self.address).await;
+        let after_commit = self
+            .writer
+            .live_durability()
+            .await
+            .expect("the writer connection's settings");
+        write_forced(
+            "COMMAND_CHILD_POST_COMMIT",
+            &durability_lines(&after_commit),
+        );
+        self.cut("AfterCommittedSave");
+    }
+}
+
+fn text(words: &str) -> Vec<PromptPart> {
+    vec![PromptPart::Text {
+        text: words.to_owned(),
+    }]
 }
 
 /// Queues request 1 behind the running turn; the version its answer names.
@@ -448,9 +537,7 @@ async fn queue_waits(
     address: &SessionReadAddress,
 ) -> NonZeroU32 {
     let action = CommandAction::QueuePrompt {
-        parts: vec![PromptPart::Text {
-            text: "waits".to_owned(),
-        }],
+        parts: text("waits"),
         settings: PromptSettings::unchanged(),
     };
     match service

@@ -12,7 +12,7 @@ use switchboard_session_payloads::{
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use super::super::RouterUserMessage;
+use super::super::{PlacedRouterUserMessage, RouterUserMessage};
 use super::{HubStand, TypedItemChange, TypedItemView, group_of, message_body, named};
 
 fn new_turn() -> TurnId {
@@ -135,7 +135,14 @@ fn a_router_message_takes_its_place_between_agent_items() {
     );
 
     // Assert: group 0 and item 1 before; the Router's message at 2; group 3 and item 4 after.
-    assert_eq!(placed_at, ItemOrder::from(2));
+    assert_eq!(
+        placed_at,
+        PlacedRouterUserMessage {
+            id: router_id.clone(),
+            order: ItemOrder::from(2),
+        },
+        "placed first, the message keeps the caller's id"
+    );
     let items = view.snapshot(0).items;
     assert_eq!(orders(&items), [1, 2, 4]);
     assert_eq!(items[1].id, router_id);
@@ -252,12 +259,25 @@ fn an_unmatched_or_late_echo_places_its_own_item() {
     assert_eq!(items[2].turn.as_ref(), Some(&second_turn));
 }
 
+/// The item ids every change a reader saw names, in order.
+fn changed_ids(changes: &[TypedItemChange]) -> Vec<&ItemId> {
+    changes
+        .iter()
+        .filter_map(|change| match change {
+            TypedItemChange::Placed(item) | TypedItemChange::Updated(item) => Some(&item.id),
+            TypedItemChange::Completed(id) => Some(id),
+            TypedItemChange::Reset { .. } => None,
+        })
+        .collect()
+}
+
 /// The agent echoes the prompt, in two streamed chunks, before the Router places its message:
-/// the Router's message takes the echo's place, with the Router's id, alias and body
-/// reference; no second place is given, and the echo's completion and later drafts stay
-/// with that one item.
+/// the echo's item becomes the Router's message. Its id, place and first sight stay as the hub
+/// first gave them (R25, M12); only its body becomes the Router's, with alias and body
+/// reference. No second place is given, the Router's own id is never shown, and the echo's
+/// completion and later drafts stay with that one item.
 #[test]
-fn an_echo_before_placement_gives_the_router_message_its_place() {
+fn an_echo_before_placement_becomes_the_router_message_under_its_first_id() {
     // Arrange
     let mut view = TypedItemView::new(16);
     let turn = new_turn();
@@ -266,6 +286,10 @@ fn an_echo_before_placement_gives_the_router_message_its_place() {
     let echo = named(ItemFamily::UserMessage, "agent-user-1");
     draft(&mut view, &echo, echo_body("hello"));
     draft(&mut view, &echo, echo_body("hello world"));
+    let first_sight = view.snapshot(0).items;
+    let [echoed] = first_sight.as_slice() else {
+        panic!("expected the echo alone, got {first_sight:?}");
+    };
     let message = router_message(&turn, "hello world");
     let router_id = message.item_id.clone();
     let body_ref = message.body_ref.clone();
@@ -288,20 +312,28 @@ fn an_echo_before_placement_gives_the_router_message_its_place() {
         message_body("hi"),
     );
 
-    // Assert: the echo's place 0 is the Router's; the reply's group is 1, the reply 2.
-    assert_eq!(placed_at, ItemOrder::from(0));
+    // Assert: the hub answers the echo's id and place 0; the reply's group is 1, the reply 2.
+    assert_eq!(
+        placed_at,
+        PlacedRouterUserMessage {
+            id: echoed.id.clone(),
+            order: ItemOrder::from(0),
+        },
+        "the id and place the echo was first given"
+    );
+    assert_ne!(placed_at.id, router_id);
     let items = view.snapshot(0).items;
     assert_eq!(orders(&items), [0, 2]);
     let users = user_items(&items);
     let [user] = users.as_slice() else {
         panic!("expected one user item, got {users:?}");
     };
-    assert_eq!(user.id, router_id);
-    assert_eq!(user.turn.as_ref(), Some(&turn));
     assert_eq!(
-        user.first_seen_at_ms,
-        FirstSeenAtMs::try_from(42_u64).expect("first seen")
+        (&user.id, user.order, user.first_seen_at_ms),
+        (&echoed.id, echoed.order, echoed.first_seen_at_ms),
+        "id, place and first sight never change (R25, M12)"
     );
+    assert_eq!(user.turn.as_ref(), Some(&turn));
     assert_eq!(
         user.body,
         ItemBody::User {
@@ -313,28 +345,52 @@ fn an_echo_before_placement_gives_the_router_message_its_place() {
             },
         }
     );
-    assert_eq!(view.correlation_of(&router_id), Some(echo));
+    assert_eq!(view.correlation_of(&echoed.id), Some(echo));
+    assert_eq!(view.correlation_of(&router_id), None);
     let changes = drain(&mut changes);
-    let user_places = changes
+    let placed_users = changes
         .iter()
-        .filter(|change| {
-            matches!(change, TypedItemChange::Placed(item) if matches!(item.body, ItemBody::User { .. }))
+        .filter_map(|change| match change {
+            TypedItemChange::Placed(item) if matches!(item.body, ItemBody::User { .. }) => {
+                Some(item)
+            }
+            _ => None,
         })
-        .count();
+        .collect::<Vec<_>>();
+    let [placed_user] = placed_users.as_slice() else {
+        panic!("one place for the user message: {changes:?}");
+    };
+    let updated_users = changes
+        .iter()
+        .filter_map(|change| match change {
+            TypedItemChange::Updated(item) if matches!(item.body, ItemBody::User { .. }) => {
+                Some(item)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
-        user_places, 1,
-        "one place for the user message: {changes:?}"
+        updated_users.last().copied(),
+        Some(*user),
+        "readers see the Router's body at the echo's place: {changes:?}"
     );
+    for updated in &updated_users {
+        assert_eq!(
+            (&updated.id, updated.order),
+            (&placed_user.id, placed_user.order),
+            "an update never changes the id or place it was placed with: {changes:?}"
+        );
+    }
     assert!(
-        changes.contains(&TypedItemChange::Updated((*user).clone())),
-        "readers see the Router's id and body at the echo's place: {changes:?}"
+        !changed_ids(&changes).contains(&&router_id),
+        "no reader ever sees a second id for the item: {changes:?}"
     );
     assert_eq!(
         changes
             .iter()
             .filter(|change| matches!(change, TypedItemChange::Completed(_)))
             .collect::<Vec<_>>(),
-        [&TypedItemChange::Completed(router_id)]
+        [&TypedItemChange::Completed(placed_user.id.clone())]
     );
 }
 
@@ -363,9 +419,10 @@ fn a_whole_body_echo_longer_than_the_saved_preview_binds_to_the_router_message()
         let echo = named(ItemFamily::UserMessage, "agent-user-whole");
 
         // Act
-        if echo_first {
+        let echoed_id = echo_first.then(|| {
             draft(&mut view, &echo, echo_body(whole));
-        }
+            view.snapshot(0).items[0].id.clone()
+        });
         let placed_at = view
             .place_router_user_message(message)
             .expect("router message placed");
@@ -373,17 +430,25 @@ fn a_whole_body_echo_longer_than_the_saved_preview_binds_to_the_router_message()
             draft(&mut view, &echo, echo_body(whole));
         }
 
-        // Assert
-        assert_eq!(placed_at, ItemOrder::from(0), "echo first: {echo_first}");
+        // Assert: the id the hub answers is the one the item was first given.
+        let first_id = echoed_id.unwrap_or_else(|| router_id.clone());
+        assert_eq!(
+            placed_at,
+            PlacedRouterUserMessage {
+                id: first_id.clone(),
+                order: ItemOrder::from(0),
+            },
+            "echo first: {echo_first}"
+        );
         let items = view.snapshot(0).items;
         let users = user_items(&items);
         let [user] = users.as_slice() else {
             panic!("echo first {echo_first}: expected one user item, got {users:?}");
         };
         assert_eq!(orders(&items), [0], "echo first: {echo_first}");
-        assert_eq!(user.id, router_id, "echo first: {echo_first}");
+        assert_eq!(user.id, first_id, "echo first: {echo_first}");
         assert_eq!(user_text(user), preview.text(), "the saved preview stays");
-        assert_eq!(view.correlation_of(&router_id), Some(echo));
+        assert_eq!(view.correlation_of(&first_id), Some(echo));
     }
 }
 
@@ -416,7 +481,13 @@ async fn the_hub_places_a_router_message_once() {
         .await;
 
     // Assert
-    assert_eq!(placed_at.expect("placed"), ItemOrder::from(0));
+    assert_eq!(
+        placed_at.expect("placed"),
+        PlacedRouterUserMessage {
+            id: message.item_id.clone(),
+            order: ItemOrder::from(0),
+        }
+    );
     assert!(matches!(
         placed_again,
         Err(SessionEventHubError::Unavailable)

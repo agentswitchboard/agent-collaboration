@@ -35,7 +35,7 @@ pub use command_events::{
     QueueChangeKind, QueuePauseReason, QueuedAuthority, QueuedTicket, QueuedWorkspace,
     ReceiptAction, RetiredStageEnd, WaitingEntryChange, WaitingState,
 };
-pub use command_store::{StoredReceipt, StoredTitle};
+pub use command_store::{PlacedUnseenPrompt, StoredReceipt, StoredTitle};
 pub use draft_journal::{
     DraftBounds, DraftRefusal, DraftRowInput, DraftSaved, DraftText, fold_draft_rows,
 };

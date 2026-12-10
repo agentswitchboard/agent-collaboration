@@ -34,6 +34,16 @@ pub struct RouterUserMessage {
     pub echo_match_text: String,
 }
 
+/// Where the hub placed the Router's user message, and the item id it is known by there. The
+/// id is the caller's, unless the agent echoed the message before the Router placed it: then
+/// the echo's item, already given its id and place, becomes the Router's message and keeps both
+/// (R25, M12). The command owner saves the message under exactly this id and place.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlacedRouterUserMessage {
+    pub id: ItemId,
+    pub order: ItemOrder,
+}
+
 /// Whether the agent's echoed user text is the Router's message: the whole text the agent was
 /// sent, or the start of it as a streamed echo has it so far. An empty echo says nothing.
 pub(super) fn echoes(echo_match_text: &str, echo_text: &str) -> bool {
@@ -85,8 +95,8 @@ impl AwaitedRouterEchoes {
 
 impl ProviderSessionEventHub {
     /// Places the Router's own user message at the next place of the session's typed items
-    /// and returns that place; the command owner saves the message there. Nothing is saved to
-    /// the session log here.
+    /// and returns its id and place; the command owner saves the message under both. Nothing
+    /// is saved to the session log here.
     ///
     /// # Errors
     ///
@@ -97,7 +107,7 @@ impl ProviderSessionEventHub {
         &self,
         session: &SessionRef,
         message: RouterUserMessage,
-    ) -> Result<ItemOrder, SessionEventHubError> {
+    ) -> Result<PlacedRouterUserMessage, SessionEventHubError> {
         let history = self.visible_history(session).await?;
         let mut history = history.lock().await;
         history

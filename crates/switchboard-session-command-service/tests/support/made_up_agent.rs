@@ -73,6 +73,8 @@ struct AgentScript {
     restore: RestoreOutcome,
     forks: VecDeque<ForkOutcome>,
     next_place: u64,
+    /// The item id the next placement answers instead of the prompt's own.
+    answered_item_id: Option<ItemId>,
     calls: Vec<AgentCall>,
     /// Every prompt handed to a start or a steer, whole.
     prompts: Vec<AgentPrompt>,
@@ -107,6 +109,7 @@ impl MadeUpAgent {
                 restore: RestoreOutcome::Restored,
                 forks: VecDeque::new(),
                 next_place: first_place,
+                answered_item_id: None,
                 calls: Vec::new(),
                 prompts: Vec::new(),
             }),
@@ -127,6 +130,11 @@ impl MadeUpAgent {
 
     pub fn set_placement(&self, placement: Placement) {
         self.script().placement = placement;
+    }
+
+    /// The next placement answers `item_id` as the id the hub knows the message by.
+    pub fn answer_item_id_once(&self, item_id: ItemId) {
+        self.script().answered_item_id = Some(item_id);
     }
 
     pub fn set_steer_starts(&self, turn: Option<TurnId>) {
@@ -202,10 +210,19 @@ impl MadeUpAgent {
             .count()
     }
 
-    fn place(script: &mut AgentScript, turn_id: TurnId) -> PlacementOutcome {
+    /// The next place, under the prompt's own item id unless the test named the id the hub
+    /// answers instead, as it does for an echo placed before the Router's message (R25).
+    fn place(script: &mut AgentScript, turn_id: TurnId, prompt: &AgentPrompt) -> PlacementOutcome {
         let place = ItemOrder::from(script.next_place);
         script.next_place += 1;
-        PlacementOutcome::Placed { turn_id, place }
+        PlacementOutcome::Placed {
+            turn_id,
+            place,
+            item_id: script
+                .answered_item_id
+                .take()
+                .unwrap_or_else(|| prompt.item_id.clone()),
+        }
     }
 }
 
@@ -245,7 +262,7 @@ impl CommandAgentPort for MadeUpAgent {
         let answer = match script.placement {
             Placement::Place => {
                 script.running = Some(turn_id.clone());
-                Self::place(&mut script, turn_id.clone())
+                Self::place(&mut script, turn_id.clone(), prompt)
             }
             Placement::Refuse(reason) => PlacementOutcome::Refused(reason),
             Placement::Lost => {
@@ -274,10 +291,10 @@ impl CommandAgentPort for MadeUpAgent {
         let answer = match (script.placement, script.steer_starts.clone()) {
             (Placement::Place, Some(new_turn)) => {
                 script.running = Some(new_turn.clone());
-                Self::place(&mut script, new_turn)
+                Self::place(&mut script, new_turn, prompt)
             }
             (Placement::Place, None) if running_at_call.as_ref() == Some(turn_id) => {
-                Self::place(&mut script, turn_id.clone())
+                Self::place(&mut script, turn_id.clone(), prompt)
             }
             (Placement::Place, None) => PlacementOutcome::Refused(CommandRefusalCode::TurnEnded),
             (Placement::Refuse(reason), _) => PlacementOutcome::Refused(reason),

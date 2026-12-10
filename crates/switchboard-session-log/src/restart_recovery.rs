@@ -131,6 +131,8 @@ async fn pause_waiting_prompts(
         .execute(&mut *transaction)
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
+        #[cfg(feature = "test-support")]
+        crate::session_log_probe::hit(scope.probe, SessionLogFaultPoint::RestartPauseBeforeCommit);
         transaction
             .commit()
             .await

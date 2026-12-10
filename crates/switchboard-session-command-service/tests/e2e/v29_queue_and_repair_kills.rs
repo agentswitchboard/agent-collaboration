@@ -5,33 +5,14 @@
 
 use switchboard_session_calls::{
     CommandAction, CommandEnding, PromptPart, PromptSettings, QueueChange, RequestStanding,
-    RequestStatusOutcome,
 };
-use switchboard_session_log::{
-    CommandEvent, QueuePauseReason, SessionLogEventPayload, WaitingEntry, WaitingState,
-};
-use workspace_ids::RequestId;
+use switchboard_session_log::WaitingState;
 
-use crate::child_runs::{ask, first_request, kill_child, resend, resend_as, second_request};
-use crate::support::command_rig::{
-    Rig, TestSession, count_events_of_request, saved_commands, version,
+use crate::child_runs::{
+    ask, command_kinds, entries, first_request, kill_child, resend, resend_as, restart_pauses,
+    second_request, standing,
 };
-
-/// How many restart pauses (D35) the killed session's log file holds, read without repair.
-async fn restart_pauses(path: &std::path::Path) -> usize {
-    saved_commands(path, "killed")
-        .await
-        .iter()
-        .filter(|command| {
-            matches!(
-                command,
-                CommandEvent::QueuePaused {
-                    reason: QueuePauseReason::Restart
-                }
-            )
-        })
-        .count()
-}
+use crate::support::command_rig::{count_events_of_request, version};
 
 fn queue_waits() -> CommandAction {
     CommandAction::QueuePrompt {
@@ -48,34 +29,6 @@ fn delete_first() -> CommandAction {
         target_request_id: first_request(),
         expected_version: version(1),
     }
-}
-
-fn entries(waiting: &[WaitingEntry]) -> Vec<(RequestId, WaitingState)> {
-    waiting
-        .iter()
-        .map(|entry| (entry.request_id.clone(), entry.state))
-        .collect()
-}
-
-fn standing(outcome: &RequestStatusOutcome) -> Option<RequestStanding> {
-    match outcome {
-        RequestStatusOutcome::OnRecord { standing, .. } => Some(*standing),
-        _ => None,
-    }
-}
-
-/// The command events `request`'s own events in the log are, in order.
-async fn command_kinds(rig: &Rig, session: &TestSession, request: &str) -> Vec<&'static str> {
-    rig.writer
-        .request_events(&session.key, request)
-        .await
-        .expect("events")
-        .iter()
-        .map(|event| match &event.record.payload {
-            SessionLogEventPayload::Command { command } => command.kind(),
-            _ => "not a command event",
-        })
-        .collect()
 }
 
 #[tokio::test]

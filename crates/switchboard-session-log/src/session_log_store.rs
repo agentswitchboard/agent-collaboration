@@ -535,6 +535,20 @@ impl SessionLogStore {
             .map_err(SessionLogStoreError::from_sqlx)
     }
 
+    /// Test support, V36's sensitivity control only: turns forcing off on the writer
+    /// connection (`synchronous = OFF`, `fullfsync = 0`), so every later commit completes
+    /// without a forced write, as a wrong build's would. Production never calls it.
+    #[cfg(feature = "test-support")]
+    pub async fn stop_forcing_commits(&mut self) -> Result<(), SessionLogStoreError> {
+        for pragma in ["PRAGMA synchronous = OFF", "PRAGMA fullfsync = 0"] {
+            sqlx::query(pragma)
+                .execute(&mut self.connection)
+                .await
+                .map_err(SessionLogStoreError::from_sqlx)?;
+        }
+        Ok(())
+    }
+
     /// Installs the probe every later save calls at its fault points.
     #[cfg(feature = "test-support")]
     #[must_use]

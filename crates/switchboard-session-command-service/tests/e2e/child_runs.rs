@@ -5,11 +5,18 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
 
-use switchboard_session_calls::{CommandAction, CommandEnding, RequestStatusOutcome};
+use switchboard_session_calls::{
+    CommandAction, CommandEnding, RequestStanding, RequestStatusOutcome,
+};
+use switchboard_session_log::{
+    CommandEvent, QueuePauseReason, SessionLogEventPayload, WaitingEntry, WaitingState,
+};
 use switchboard_session_ports::VerifiedReadPrincipal;
 use workspace_ids::RequestId;
 
-use crate::support::command_rig::{Rig, TestSession, driver, person, request_id, workspace};
+use crate::support::command_rig::{
+    Rig, TestSession, driver, person, request_id, saved_commands, workspace,
+};
 use crate::support::made_up_agent::MadeUpAgent;
 
 /// The signal `std::process::abort` raises on macOS and Linux.
@@ -34,7 +41,17 @@ impl KilledRun {
     /// Runs `scenario` in another child on this run's log until it aborts at `kill_at`, as the
     /// next Router run killed in its turn.
     pub fn kill_again(&self, scenario: &str, kill_at: &str) {
-        self.run_child(scenario, kill_at, &[]);
+        self.run_child(scenario, kill_at, &[], &[]);
+    }
+
+    /// Runs `scenario` in a child on a new log with forcing turned off on its writer
+    /// connection before any save (V36's sensitivity control), until it aborts at `kill_at`.
+    pub fn kill_unforced(scenario: &str, kill_at: &str) -> Self {
+        let run = Self {
+            folder: Arc::new(tempfile::tempdir().expect("folder")),
+        };
+        run.run_child(scenario, kill_at, &[], &["--unforced-control"]);
+        run
     }
 
     /// A child asks `questions` times what happened to its first request, forcing each answer,
@@ -49,12 +66,19 @@ impl KilledRun {
                 ("COMMAND_CHILD_ANSWERS", answers.as_os_str()),
                 ("COMMAND_CHILD_QUESTIONS", std::ffi::OsStr::new(&questions)),
             ],
+            &[],
         );
     }
 
     /// Fails loudly unless the child died of the abort and its marker names exactly `kill_at`:
     /// a child that finished, panicked or aborted elsewhere never passes for the kill.
-    fn run_child(&self, scenario: &str, kill_at: &str, extra: &[(&str, &std::ffi::OsStr)]) {
+    fn run_child(
+        &self,
+        scenario: &str,
+        kill_at: &str,
+        extra: &[(&str, &std::ffi::OsStr)],
+        arguments: &[&str],
+    ) {
         let marker = self.file("kill-marker");
         match std::fs::remove_file(&marker) {
             Ok(()) => {}
@@ -67,8 +91,13 @@ impl KilledRun {
             .env("COMMAND_CHILD_EFFECTS", self.file("effects.log"))
             .env("COMMAND_CHILD_MARKER", &marker)
             .env("COMMAND_CHILD_DURABILITY", self.file("writer-durability"))
+            .env(
+                "COMMAND_CHILD_POST_COMMIT",
+                self.file("post-commit-durability"),
+            )
             .env("COMMAND_CHILD_SCENARIO", scenario)
-            .env("COMMAND_CHILD_KILL_AT", kill_at);
+            .env("COMMAND_CHILD_KILL_AT", kill_at)
+            .args(arguments);
         for (name, value) in extra {
             child.env(name, value);
         }
@@ -99,9 +128,16 @@ impl KilledRun {
         read_lines(&self.file("answers.log"))
     }
 
-    /// The durability settings the last killed child's own writer connection reported.
+    /// The durability settings the last killed child's own writer connection reported when the
+    /// child opened it.
     pub fn writer_durability(&self) -> Vec<String> {
         read_lines(&self.file("writer-durability"))
+    }
+
+    /// The settings the last `durable` child's writer connection reported right after the save
+    /// it committed, read on that connection.
+    pub fn post_commit_durability(&self) -> Vec<String> {
+        read_lines(&self.file("post-commit-durability"))
     }
 
     /// The next Router run on the same log, with a fresh made-up agent counting its calls.
@@ -157,6 +193,52 @@ pub async fn ask(rig: &Rig, session: &TestSession) -> RequestStatusOutcome {
 /// Sends the child's first request again, with the same content.
 pub async fn resend(rig: &Rig, session: &TestSession, action: CommandAction) -> CommandEnding {
     resend_as(rig, session, &first_request(), action).await
+}
+
+/// The standing a status answer gives, if the request is on record.
+pub fn standing(outcome: &RequestStatusOutcome) -> Option<RequestStanding> {
+    match outcome {
+        RequestStatusOutcome::OnRecord { standing, .. } => Some(*standing),
+        _ => None,
+    }
+}
+
+/// The command events among `request`'s own events in the log, in order.
+pub async fn command_kinds(rig: &Rig, session: &TestSession, request: &str) -> Vec<&'static str> {
+    rig.writer
+        .request_events(&session.key, request)
+        .await
+        .expect("events")
+        .iter()
+        .map(|event| match &event.record.payload {
+            SessionLogEventPayload::Command { command } => command.kind(),
+            _ => "not a command event",
+        })
+        .collect()
+}
+
+/// Each waiting entry's request and state, in queue order.
+pub fn entries(waiting: &[WaitingEntry]) -> Vec<(RequestId, WaitingState)> {
+    waiting
+        .iter()
+        .map(|entry| (entry.request_id.clone(), entry.state))
+        .collect()
+}
+
+/// How many restart pauses (D35) the killed session's log file holds, read without repair.
+pub async fn restart_pauses(path: &Path) -> usize {
+    saved_commands(path, "killed")
+        .await
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                CommandEvent::QueuePaused {
+                    reason: QueuePauseReason::Restart
+                }
+            )
+        })
+        .count()
 }
 
 /// Sends the child's request `request` again, with the same content.

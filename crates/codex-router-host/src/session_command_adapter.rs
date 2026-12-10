@@ -189,7 +189,8 @@ impl HostSessionCommandAdapter {
             return PlacementOutcome::Lost;
         };
         let message = &prompt.user_message;
-        // B1: the hub, the one owner of places, gives the user message its place.
+        // B1: the hub, the one owner of places, gives the user message its place, and the id
+        // it keeps: the prompt's, or that of the agent's echo placed before it (R25).
         let placed = self
             .hub
             .place_router_user_message(
@@ -209,12 +210,13 @@ impl HostSessionCommandAdapter {
             )
             .await;
         match placed {
-            Ok(place) => {
+            Ok(placed) => {
                 // The session's history is in the hub now; its agent output is watched.
                 self.turn_ends.watch(session);
                 PlacementOutcome::Placed {
                     turn_id: placed_turn,
-                    place,
+                    place: placed.order,
+                    item_id: placed.id,
                 }
             }
             Err(_) => PlacementOutcome::Lost,

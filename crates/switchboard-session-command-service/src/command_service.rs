@@ -13,12 +13,13 @@ use switchboard_session_calls::{
 };
 use switchboard_session_log::{AdmittedPart, BodyBlobRead, QueueChangeKind, SessionLogKey};
 use switchboard_session_payloads::{
-    CommandReceiptState, CommandRefusalCode, ItemOrder, Sha256Hex, TurnId,
+    CommandReceiptState, CommandRefusalCode, Item, ItemOrder, Sha256Hex, TurnId,
 };
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 use tokio_util::sync::CancellationToken;
 use workspace_ids::SessionReadAddress;
 
+use crate::agent_output_correlation::{RecordedPlacement, steered_into};
 use crate::command_core::{
     Admitted, CommandCore, CommandServiceParts, DRIVE, NotAdmitted, OwnerState, READ,
     READ_AND_DRIVE,
@@ -88,6 +89,34 @@ impl SessionCommandService {
         {
             self.agent_output_seen(session, &request_id).await;
         }
+    }
+
+    /// The hub's typed view of `session` was attached anew holding `view`, the first time in
+    /// this Router run or after a reset (R62). Every prompt the log still reads as placed is
+    /// awaited again, so one placed before a restart is seen at its first answering output
+    /// after it, and every awaited steer is anchored to the view's new numbering. Call it
+    /// before telling the owner any output the view holds. When the log cannot be read, only
+    /// the prompts already awaited in this run are anchored again.
+    pub async fn agent_output_attached(&self, session: &SessionLogKey, view: &[Item]) {
+        let recorded = self
+            .core
+            .writer
+            .placed_unseen_prompts(session)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|prompt| RecordedPlacement {
+                steered: steered_into(&prompt.verb, &prompt.turn_id),
+                request_id: prompt.request_id,
+                turn: prompt.turn_id,
+                user_item: prompt.user_item_id,
+            })
+            .collect();
+        let places = view
+            .iter()
+            .map(|item| (item.id.clone(), item.order.get()))
+            .collect::<Vec<_>>();
+        self.core.outputs.view_attached(session, recorded, &places);
     }
 
     /// Publishes every title Central's list does not yet match (R75).

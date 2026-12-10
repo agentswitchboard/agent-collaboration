@@ -2,14 +2,16 @@
 //! goes through the log's one connection between forced saves.
 
 use sqlx::Row;
-use switchboard_session_payloads::{BodyBlobId, CommandReceiptState, CommandRefusalCode};
+use switchboard_session_payloads::{
+    BodyBlobId, CommandReceiptState, CommandRefusalCode, ItemId, TurnId,
+};
 
 use crate::{
     SessionLogEventPayload, SessionLogHistoryId, SessionLogKey, SessionLogStore,
     SessionLogStoreError,
     body_blobs::{self, BodyBlobInput, BodyBlobRead},
-    command_events::{CommandEvent, WaitingState},
-    command_projection::{decode_state, sender_last_sequence},
+    command_events::{CommandEvent, CommandReceipt, PromptVerb, ReceiptAction, WaitingState},
+    command_projection::{decode_state, sender_last_sequence, stored_state},
     session_rows::{stored_count, stored_flag},
     waiting_list::{WaitingEntry, WaitingList},
 };
@@ -28,6 +30,20 @@ pub struct StoredReceipt {
     pub latest_event_number: u64,
     pub turn_id: Option<String>,
     pub refusal: Option<CommandRefusalCode>,
+}
+
+/// A prompt the agent took that no agent output has yet been seen answering (R62): its
+/// receipt reads `placed`. Read from its own receipt and placement events, so a Router that
+/// restarted awaits its answer again.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlacedUnseenPrompt {
+    pub request_id: String,
+    /// The verb it was admitted with; a steer names the turn it was sent into.
+    pub verb: PromptVerb,
+    /// The turn the agent took it into.
+    pub turn_id: TurnId,
+    /// The id of the user message it became.
+    pub user_item_id: ItemId,
 }
 
 /// The Router's own title for a session (R75), and which title event Central last matched.
@@ -173,6 +189,85 @@ impl SessionLogStore {
                         .codec
                         .decode(row.get(2), row.get(3), row.get(4), row.get(5), row.get(6))
                         .map_err(SessionLogStoreError::Decode)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Every prompt of the session's current history whose receipt reads `placed`, in the
+    /// order they were placed (R62). A placed receipt's newest event is its placement, so the
+    /// turn and user message come from that event and the verb from the receipt that opened it.
+    pub async fn placed_unseen_prompts(
+        &mut self,
+        session_key: &SessionLogKey,
+    ) -> Result<Vec<PlacedUnseenPrompt>, SessionLogStoreError> {
+        let rows = sqlx::query(
+            "SELECT receipts.request_id, \
+                    opened.format_version, opened.encoding, opened.event_kind, opened.body, \
+                    placed.format_version, placed.encoding, placed.event_kind, placed.body \
+             FROM session_command_receipts AS receipts \
+             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
+             JOIN session_events AS opened ON opened.event_id = receipts.receipt_event_id \
+             JOIN session_events AS placed ON placed.event_id = receipts.latest_event_id \
+             WHERE headers.session_key = ? AND receipts.receipt_state = ? \
+               AND placed.history_id = headers.current_history_id \
+             ORDER BY placed.event_number",
+        )
+        .bind(session_key.as_str())
+        .bind(stored_state(CommandReceiptState::Placed))
+        .fetch_all(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                let request_id: String = row.get(0);
+                let opened = self
+                    .codec
+                    .decode(
+                        row.get(1),
+                        row.get(2),
+                        row.get(3),
+                        request_id.clone(),
+                        row.get(4),
+                    )
+                    .map_err(SessionLogStoreError::Decode)?;
+                let placed = self
+                    .codec
+                    .decode(
+                        row.get(5),
+                        row.get(6),
+                        row.get(7),
+                        request_id.clone(),
+                        row.get(8),
+                    )
+                    .map_err(SessionLogStoreError::Decode)?;
+                let SessionLogEventPayload::Command {
+                    command:
+                        CommandEvent::Received { receipt } | CommandEvent::Queued { receipt, .. },
+                } = opened.payload
+                else {
+                    return Err(SessionLogStoreError::InvalidRow("placed prompt's receipt"));
+                };
+                let CommandReceipt {
+                    action: ReceiptAction::Prompt { prompt },
+                    ..
+                } = receipt
+                else {
+                    return Err(SessionLogStoreError::InvalidRow("placed prompt's action"));
+                };
+                let SessionLogEventPayload::Command {
+                    command: CommandEvent::Placed { turn_id, item_id },
+                } = placed.payload
+                else {
+                    return Err(SessionLogStoreError::InvalidRow(
+                        "placed prompt's placement",
+                    ));
+                };
+                Ok(PlacedUnseenPrompt {
+                    request_id,
+                    verb: prompt.verb,
+                    turn_id,
+                    user_item_id: item_id,
                 })
             })
             .collect()

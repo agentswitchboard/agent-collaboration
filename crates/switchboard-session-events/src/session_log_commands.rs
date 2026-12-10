@@ -4,7 +4,7 @@
 //! a body is flushed in a save of its own before any receipt names it (R78).
 
 use switchboard_session_log::{
-    BodyBlobInput, BodyBlobRead, NewSessionLogEvent, SessionLogEventContext,
+    BodyBlobInput, BodyBlobRead, NewSessionLogEvent, PlacedUnseenPrompt, SessionLogEventContext,
     SessionLogEventPayload, SessionLogHistoryId, SessionLogKey, StoredReceipt, StoredTitle,
     WaitingEntry,
 };
@@ -106,6 +106,21 @@ impl SessionLogWriter {
             .lock()
             .await
             .request_events(session, request_id)
+            .await?)
+    }
+
+    /// Every prompt the agent took and no output has yet been seen answering, in the order
+    /// they were placed (R62).
+    pub async fn placed_unseen_prompts(
+        &self,
+        session: &SessionLogKey,
+    ) -> Result<Vec<PlacedUnseenPrompt>, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self
+            .store
+            .lock()
+            .await
+            .placed_unseen_prompts(session)
             .await?)
     }
 

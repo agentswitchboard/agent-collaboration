@@ -13,6 +13,7 @@ mod support;
 mod child_runs;
 mod v29_command_kills;
 mod v29_queue_and_repair_kills;
+mod v29_save_internal_cuts;
 mod v31_status_across_kills;
 mod v36_durability_controls;
 mod v39_rename_fork_kills;

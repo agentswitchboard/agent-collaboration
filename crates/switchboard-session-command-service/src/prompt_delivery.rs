@@ -11,7 +11,7 @@ use switchboard_session_payloads::{
     CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, ItemOrder, TurnId, UserBody,
 };
 
-use crate::agent_output_correlation::AnsweringOutput;
+use crate::agent_output_correlation::{AnsweringOutput, steered_into};
 use crate::command_core::{CommandCore, EffectCheck};
 use crate::command_ports::{AgentPrompt, PlacementOutcome, PromptUserMessage};
 use crate::command_steps::CommandStep;
@@ -20,6 +20,14 @@ use crate::command_values::{
     refused_event, unrecorded,
 };
 use crate::content_digest::sha256_hex;
+
+/// Where the hub put a prompt's user message: its turn, its place and the id it is known by
+/// there, which the log saves exactly (M12, R25).
+struct HubPlacement {
+    turn_id: TurnId,
+    place: ItemOrder,
+    item_id: ItemId,
+}
 
 impl CommandCore {
     pub(crate) async fn deliver(&self, delivery: Delivery) -> Delivered {
@@ -158,18 +166,17 @@ impl CommandCore {
         self.step(CommandStep::AgentAnswered);
         Delivered::Answered(match outcome {
             PlacementOutcome::Placed {
-                turn_id: placed_turn,
+                turn_id,
                 place,
+                item_id,
             } => {
-                let steered = steer && placed_turn == turn_id;
-                // R62: a steer is answered only by output after its own message; a prompt
-                // that started its turn (or that the agent started one for) by any on it.
-                let answering = if steered {
-                    AnsweringOutput::AfterPlace(place.get())
-                } else {
-                    AnsweringOutput::AnyOnTurn
+                let steered = steered_into(&delivery.prompt.verb, &turn_id);
+                let placed = HubPlacement {
+                    turn_id,
+                    place,
+                    item_id,
                 };
-                self.place(&delivery, &agent_prompt, &placed_turn, place, answering)
+                self.place(&delivery, &agent_prompt, placed, steered)
                     .await
                     .unwrap_or(CommandEnding::MayHaveHappened {
                         event_number: claim_number,
@@ -199,19 +206,29 @@ impl CommandCore {
         })
     }
 
-    /// R71, R78: the placement and the user message, at the place the hub gave it and with the
-    /// same fields the agent port was handed, in one forced save. Only once that is saved does
-    /// the prompt await the agent's answering output, and is seen at the agent if that output
-    /// already came (R62).
+    /// R71, R78: the placement and the user message, under the id and at the place the hub
+    /// gave it and with the same fields the agent port was handed, in one forced save. Only
+    /// once that is saved does the prompt await the agent's answering output, and is seen at
+    /// the agent if that output already came (R62).
     async fn place(
         &self,
         delivery: &Delivery,
         prompt: &AgentPrompt,
-        turn_id: &TurnId,
-        place: ItemOrder,
-        answering: AnsweringOutput,
+        placed: HubPlacement,
+        steered: bool,
     ) -> Option<CommandEnding> {
-        let item_id = &prompt.item_id;
+        let HubPlacement {
+            turn_id,
+            place,
+            item_id,
+        } = placed;
+        // R62: a steer is answered only by output after its own message; a prompt that
+        // started its turn (or that the agent started one for) by any on it.
+        let answering = if steered {
+            AnsweringOutput::AfterPlace(place.get())
+        } else {
+            AnsweringOutput::AnyOnTurn
+        };
         let message = prompt.user_message.clone();
         let item = Item {
             id: item_id.clone(),
@@ -242,17 +259,20 @@ impl CommandCore {
             .await
             .ok()?;
         self.step(CommandStep::PlacementFlushed);
-        if self
-            .outputs
-            .placed(&delivery.log_key, &delivery.request_id, turn_id, answering)
-        {
+        if self.outputs.placed(
+            &delivery.log_key,
+            &delivery.request_id,
+            &turn_id,
+            &item_id,
+            answering,
+        ) {
             self.output_seen(&delivery.log_key, &delivery.request_id)
                 .await;
         }
         Some(CommandEnding::Started {
             event_number: numbers.first().copied()?,
-            turn_id: turn_id.clone(),
-            item_id: item_id.clone(),
+            turn_id,
+            item_id,
         })
     }
 

@@ -20,9 +20,9 @@ pub use durable_publication::{
 pub use provider_session_event_hub::HeldSessionHistory;
 pub use provider_session_event_hub::owner_inbox;
 pub use provider_session_event_hub::{
-    HubReceiveError, ITEM_LIMIT_BYTES, ProviderSessionEventHub, RouterUserMessage,
-    SessionTitleObserver, TypedItemChange, TypedItemsAttachment, TypedItemsSnapshot,
-    receive_hub_event,
+    HubReceiveError, ITEM_LIMIT_BYTES, PlacedRouterUserMessage, ProviderSessionEventHub,
+    RouterUserMessage, SessionTitleObserver, TypedItemChange, TypedItemsAttachment,
+    TypedItemsSnapshot, receive_hub_event,
 };
 pub use recording_health::{
     BUSY_RECOVERY_PROBE_INTERVAL, NewTurnAdmission, RecordingBehindReason, RecordingBudget,

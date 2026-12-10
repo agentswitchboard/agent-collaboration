@@ -8,10 +8,13 @@ autotests = false
 
 [features]
 # Kill points for the crash child and the test agent; never a production dependency. The crash
-# child takes the injected manual clock and the fixture principals from the same test features.
+# child takes the injected manual clock and the fixture principals from the same test features,
+# the log's fault probe for cuts inside a save, and the writer's live durability read (V36).
 test-support = [
     "dep:chrono",
     "router-clock/test-support",
+    "switchboard-session-events/test-support",
+    "switchboard-session-log/test-support",
     "switchboard-session-ports/test-support",
 ]
 

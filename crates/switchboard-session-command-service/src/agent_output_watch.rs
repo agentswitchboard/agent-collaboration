@@ -5,7 +5,9 @@
 //! The hub is the one allocator of item places, the same count the Router's own user message
 //! took its place from (B1), so an output's place says whether it came after a steered
 //! prompt. Each attach starts with the snapshot, so output the hub placed before the watcher
-//! joined is still told; a reset or a lagging reader attaches again.
+//! joined is still told; a reset or a lagging reader attaches again. Every attach first tells
+//! the owner the view it attached to, so prompts placed before a restart are awaited again and
+//! no steer is matched against a place of the view's old numbering.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -31,6 +33,9 @@ pub(crate) async fn watch_agent_output(
 ) {
     if let Some(hub_session) = hub_session_for_log_key(&session) {
         while let Ok(attachment) = hub.subscribe_typed_items(hub_session.clone()).await {
+            service
+                .agent_output_attached(&session, &attachment.snapshot.items)
+                .await;
             for item in &attachment.snapshot.items {
                 tell_agent_output(&service, &session, item).await;
             }
@@ -62,6 +67,7 @@ async fn follow_changes(
         match change {
             Ok(TypedItemChange::Placed(item)) => tell_agent_output(service, session, &item).await,
             Ok(TypedItemChange::Updated(_) | TypedItemChange::Completed(_)) => {}
+            // A reset numbers the view afresh: attaching again anchors every steer anew.
             Ok(TypedItemChange::Reset { .. })
             | Err(broadcast::error::RecvError::Lagged(_) | broadcast::error::RecvError::Closed) => {
                 return true;

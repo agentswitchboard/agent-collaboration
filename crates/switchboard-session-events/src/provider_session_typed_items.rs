@@ -6,7 +6,8 @@
 //! view sits beside the chronological event history; it never reorders `attach` (D11).
 //! The Router's own user message for a prompt it sent takes its place from the same count,
 //! and the agent's echo of it is bound to that place, never placed again (B1). An echo the
-//! agent sent before the Router placed its message gives the message its own place instead.
+//! agent sent before the Router placed its message becomes the message: its id and place stay
+//! as first given, and only its body is replaced (R25, M12).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -19,7 +20,9 @@ use switchboard_session_payloads::{
 };
 use tokio::sync::broadcast;
 
-use super::router_user_message::{AwaitedRouterEchoes, RouterUserMessage, echoes};
+use super::router_user_message::{
+    AwaitedRouterEchoes, PlacedRouterUserMessage, RouterUserMessage, echoes,
+};
 
 /// The most an item may encode to: one watch frame carries it whole (D22).
 pub const ITEM_LIMIT_BYTES: usize = 384 * 1024;
@@ -37,9 +40,7 @@ pub struct TypedItemsSnapshot {
 pub enum TypedItemChange {
     /// The hub saw the item for the first time and gave it its id and place.
     Placed(Item),
-    /// A later body of an item already placed; place and group are unchanged. The id is
-    /// unchanged too, except once: when the Router's own user message takes the place of
-    /// the agent's earlier echo of it, that place carries the Router's id from then on (B1).
+    /// A later body of an item already placed; its id, place and group are unchanged (R25).
     Updated(Item),
     /// The agent finished the item.
     Completed(ItemId),
@@ -168,12 +169,13 @@ impl TypedItemView {
     }
 
     /// Places the Router's own user message at the next place, from the same count agent
-    /// items use, as a finished item (B1). Its agent echo is awaited on its turn. When the
-    /// agent already echoed it, the message takes the echo's place instead of a new one.
+    /// items use, as a finished item under the caller's id (B1). Its agent echo is awaited on
+    /// its turn. When the agent already echoed it, the echo's item becomes the message and
+    /// keeps the id and place it was given.
     pub(super) fn place_router_user_message(
         &mut self,
         message: RouterUserMessage,
-    ) -> Result<ItemOrder, TypedItemRejected> {
+    ) -> Result<PlacedRouterUserMessage, TypedItemRejected> {
         // One id names one item at one place (R24).
         if self
             .items
@@ -183,7 +185,9 @@ impl TypedItemView {
             return Err(TypedItemRejected);
         }
         if let Some(order) = self.earlier_echo_of(&message) {
-            return Ok(self.adopt_earlier_echo(order, message));
+            return self
+                .adopt_earlier_echo(order, message)
+                .ok_or(TypedItemRejected);
         }
         let RouterUserMessage {
             item_id,
@@ -222,10 +226,15 @@ impl TypedItemView {
             },
         );
         self.router_echoes.await_echo(turn, echo_match_text, order);
-        let id = item.id.clone();
+        let placed = PlacedRouterUserMessage {
+            id: item.id.clone(),
+            order: item.order,
+        };
         let _no_subscribers = self.sender.send(TypedItemChange::Placed(item));
-        let _no_subscribers = self.sender.send(TypedItemChange::Completed(id));
-        Ok(ItemOrder::from(order))
+        let _no_subscribers = self
+            .sender
+            .send(TypedItemChange::Completed(placed.id.clone()));
+        Ok(placed)
     }
 
     /// The place of the oldest agent user message on the message's turn that echoes it and
@@ -247,28 +256,25 @@ impl TypedItemView {
         })
     }
 
-    /// The Router's message takes the place of the agent's earlier echo of it: one item at
-    /// that place, with the Router's id, body and first sight, and the echo's identity kept
-    /// beside it so the echo's later drafts and completion stay with it. Readers see its id
-    /// and body change at the same place, then its completion.
-    fn adopt_earlier_echo(&mut self, order: u64, message: RouterUserMessage) -> ItemOrder {
+    /// The agent's earlier echo becomes the Router's message: the item keeps the id, place and
+    /// first sight the hub gave it (R25, M12), only its body is replaced by the Router's, and
+    /// the echo's identity stays beside it so its later drafts and completion stay with it.
+    /// Readers see the body change under the same id and place, then its completion.
+    fn adopt_earlier_echo(
+        &mut self,
+        order: u64,
+        message: RouterUserMessage,
+    ) -> Option<PlacedRouterUserMessage> {
         let RouterUserMessage {
-            item_id,
             text,
             sender,
             display_alias,
             body_ref,
-            first_seen_at_ms,
             ..
         } = message;
-        let Some(placed) = self.items.get_mut(&order) else {
-            return ItemOrder::from(order);
-        };
+        let placed = self.items.get_mut(&order)?;
         let echo = placed.placed_by.correlation().cloned();
-        placed.placed_by = PlacedBy::Router { echo: echo.clone() };
-        placed.completed = true;
-        placed.item.id = item_id.clone();
-        placed.item.first_seen_at_ms = first_seen_at_ms;
+        placed.placed_by = PlacedBy::Router { echo };
         let body = ItemBody::User {
             body: UserBody::Message {
                 text,
@@ -278,13 +284,20 @@ impl TypedItemView {
             },
         };
         placed.item.body = guarded_body(&placed.item, body);
+        let newly_completed = !placed.completed;
+        placed.completed = true;
         let item = placed.item.clone();
-        if let Some(echo) = echo {
-            self.remember_router_id(&echo, item_id.clone());
-        }
+        let adopted = PlacedRouterUserMessage {
+            id: item.id.clone(),
+            order: item.order,
+        };
         let _no_subscribers = self.sender.send(TypedItemChange::Updated(item));
-        let _no_subscribers = self.sender.send(TypedItemChange::Completed(item_id));
-        ItemOrder::from(order)
+        if newly_completed {
+            let _no_subscribers = self
+                .sender
+                .send(TypedItemChange::Completed(adopted.id.clone()));
+        }
+        Some(adopted)
     }
 
     /// A new history number: old subscribers must attach again. With `replace_items` the
