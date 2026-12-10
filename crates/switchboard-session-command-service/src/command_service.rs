@@ -12,7 +12,9 @@ use switchboard_session_calls::{
     StageResponse,
 };
 use switchboard_session_log::{AdmittedPart, BodyBlobRead, QueueChangeKind, SessionLogKey};
-use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId};
+use switchboard_session_payloads::{
+    CommandReceiptState, CommandRefusalCode, ItemOrder, Sha256Hex, TurnId,
+};
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 use tokio_util::sync::CancellationToken;
 use workspace_ids::SessionReadAddress;
@@ -23,7 +25,7 @@ use crate::command_core::{
 };
 use crate::command_values::{EntryChange, NewPrompt, PromptAsk, StageRefusal, unrecorded};
 use crate::content_digest::{command_digest, manifest_digest};
-use crate::saved_answer::saved_answer;
+use crate::saved_answer::{pulled_back_target, queued_parts, saved_answer};
 
 /// The command owner of every session on this Router.
 #[derive(Clone)]
@@ -69,6 +71,23 @@ impl SessionCommandService {
         let owner = self.core.owner(session);
         let _state = owner.lock().await;
         self.core.output_seen(session, request_id).await;
+    }
+
+    /// The agent's own output was placed at `place` on `turn_id` (R62): every placed prompt
+    /// it is the first answering output of is seen at the agent. Placement alone never is.
+    pub async fn agent_output_placed(
+        &self,
+        session: &SessionLogKey,
+        turn_id: &TurnId,
+        place: ItemOrder,
+    ) {
+        for request_id in self
+            .core
+            .outputs
+            .agent_output(session, turn_id, place.get())
+        {
+            self.agent_output_seen(session, &request_id).await;
+        }
     }
 
     /// Publishes every title Central's list does not yet match (R75).
@@ -146,8 +165,20 @@ impl SessionCommandService {
             .waiting_prompts(&admitted.log_key)
             .await
             .unwrap_or_default();
+        // A repeated pull-back gets back the parts it first returned, from the entry's own
+        // queued receipt, though the entry has left the waiting list (R60, R67).
+        let pulled_back_parts = match pulled_back_target(&events) {
+            Some(target) => self
+                .core
+                .writer
+                .request_events(&admitted.log_key, &target)
+                .await
+                .ok()
+                .and_then(|target_events| queued_parts(&target_events)),
+            None => None,
+        };
         Some(
-            saved_answer(&events, &waiting, None).unwrap_or(CommandEnding::Received {
+            saved_answer(&events, &waiting, pulled_back_parts).unwrap_or(CommandEnding::Received {
                 event_number: receipt.receipt_event_number,
             }),
         )

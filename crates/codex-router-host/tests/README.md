@@ -201,7 +201,13 @@ Host adapter, a real `ExternalProviderSupervisor` whose hub writes the one sessi
 scripted ACP agent that records every frame it reads, all on one `ManualClock` (`rig`). The
 agents are the send-race agent, which steers by `_session/steering` or, with `no-steering`, not
 at all, and the Antigravity agent, which steers by a concurrent `session/prompt`; none echoes a
-prompt's user message back. `earlier_run_queue` saves two prompts in the log as an earlier run
+prompt's user message back. `agent_output` drives a `scripted-acp-agent.ts` script that holds its
+turn's output until the case signals it on a Unix socket (and, in its echo case, first echoes the
+prompt back as a `user_message_chunk`): a placed prompt reads `Placed` until the agent's own
+output on its turn and `SeenAtAgent` after it, recorded once (R62), and the echo leaves one user
+message in the hub, bound to the Router's item, and one in the whole log (B1). `prompts` also
+refuses a prompt naming a model or mode `ContentUnsupported` before the agent reads any prompt
+for it. `earlier_run_queue` saves two prompts in the log as an earlier run
 left them waiting (receipt and kept authority, nothing in memory) and, on each agent, has the
 owner run the first through the adapter while the second waits, then the turn-end watch run the
 second once the agent ends the first turn. Each user message is saved once, at the place the hub

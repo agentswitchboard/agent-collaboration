@@ -29,12 +29,22 @@ pub struct RouterUserMessage {
     /// The full body, when the message is kept by reference (R78).
     pub body_ref: Option<LargeBodyRef>,
     pub first_seen_at_ms: FirstSeenAtMs,
+    /// The whole text the agent was sent, which its echo repeats. Held in memory only to
+    /// recognise that echo; never placed or saved, as `text` may be a cut preview (B1).
+    pub echo_match_text: String,
+}
+
+/// Whether the agent's echoed user text is the Router's message: the whole text the agent was
+/// sent, or the start of it as a streamed echo has it so far. An empty echo says nothing.
+pub(super) fn echoes(echo_match_text: &str, echo_text: &str) -> bool {
+    !echo_text.is_empty() && echo_match_text.starts_with(echo_text)
 }
 
 /// One Router-placed message still waiting for the agent's echo of it.
 struct AwaitedEcho {
     turn: TurnId,
-    text: String,
+    /// The whole text the agent was sent.
+    echo_match_text: String,
     order: u64,
 }
 
@@ -45,17 +55,21 @@ pub(super) struct AwaitedRouterEchoes {
 }
 
 impl AwaitedRouterEchoes {
-    pub(super) fn await_echo(&mut self, turn: TurnId, text: String, order: u64) {
-        self.awaited.push_back(AwaitedEcho { turn, text, order });
+    pub(super) fn await_echo(&mut self, turn: TurnId, echo_match_text: String, order: u64) {
+        self.awaited.push_back(AwaitedEcho {
+            turn,
+            echo_match_text,
+            order,
+        });
     }
 
     /// The place of the oldest awaited message on `turn` that `echo_text` echoes, removed
-    /// from the waiting list. A streamed echo's first chunk is the start of the message.
+    /// from the waiting list. A streamed echo's first chunk is the start of the whole text
+    /// the agent was sent, never of the saved preview.
     pub(super) fn take_echoed(&mut self, turn: &TurnId, echo_text: &str) -> Option<u64> {
-        let position = self
-            .awaited
-            .iter()
-            .position(|awaited| awaited.turn == *turn && awaited.text.starts_with(echo_text))?;
+        let position = self.awaited.iter().position(|awaited| {
+            awaited.turn == *turn && echoes(&awaited.echo_match_text, echo_text)
+        })?;
         self.awaited.remove(position).map(|awaited| awaited.order)
     }
 

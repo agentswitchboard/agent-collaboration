@@ -6,4 +6,5 @@
 )]
 
 pub mod command_rig;
+pub mod file_lock;
 pub mod made_up_agent;

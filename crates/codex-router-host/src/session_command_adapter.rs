@@ -202,14 +202,21 @@ impl HostSessionCommandAdapter {
                     display_alias: message.display_alias.clone(),
                     body_ref: message.body_ref.clone(),
                     first_seen_at_ms: message.first_seen_at_ms,
+                    // The whole text the agent was sent, so its echo is recognised even
+                    // when the saved message is a cut preview.
+                    echo_match_text: prompt.text.clone(),
                 },
             )
             .await;
         match placed {
-            Ok(place) => PlacementOutcome::Placed {
-                turn_id: placed_turn,
-                place,
-            },
+            Ok(place) => {
+                // The session's history is in the hub now; its agent output is watched.
+                self.turn_ends.watch(session);
+                PlacementOutcome::Placed {
+                    turn_id: placed_turn,
+                    place,
+                }
+            }
             Err(_) => PlacementOutcome::Lost,
         }
     }
@@ -347,7 +354,8 @@ impl CentralSessionCommandPort for HostSessionCommandAdapter {
             let target = provider_session(session)
                 .ok_or_else(|| CentralRefused("not a provider session".to_owned()))?;
             self.supervisor
-                .offer_router_title(&target, title)
+                .publish_router_title(&target, title)
+                .await
                 .map_err(CentralRefused)
         })
     }

@@ -221,12 +221,10 @@ async fn pull_back_returns_the_parts_and_a_stale_version_changes_nothing() {
         )
         .await;
     let waiting_after_stale = rig.waiting(&session).await;
-    let pulled = rig
-        .ending(
-            &sender,
-            rig.command(&session, &rig.new_request_id(), change(&target, 1, "pull")),
-        )
-        .await;
+    let pull_request = rig.command(&session, &rig.new_request_id(), change(&target, 1, "pull"));
+    let pulled = rig.ending(&sender, pull_request.clone()).await;
+    // R60: a repeat gets the first answer, the same parts, though the entry has left the list.
+    let repeated = rig.ending(&sender, pull_request).await;
 
     assert!(
         matches!(
@@ -247,6 +245,7 @@ async fn pull_back_returns_the_parts_and_a_stale_version_changes_nothing() {
         ),
         "{pulled:?}"
     );
+    assert_eq!(repeated, pulled, "the repeat gets the same parts back");
     assert!(rig.waiting(&session).await.is_empty());
     assert_eq!(rig.agent.call_count(), 0);
 }

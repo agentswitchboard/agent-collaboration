@@ -57,6 +57,7 @@ mod session_title_calls;
 mod session_title_lanes;
 mod session_title_producer;
 mod session_title_projection;
+mod session_title_settlement;
 mod wake_link_refusal;
 mod wake_session_proof;
 
@@ -94,6 +95,7 @@ pub use session_title_projection::{
     LocalTitleVersion, PendingTitleUpdate, SessionTitleProjection, TitleProjectionStop,
     TitleUpdateSettlement,
 };
+pub use session_title_settlement::RouterTitlePublishError;
 pub use wake_session_proof::WakeSessionProof;
 
 #[derive(Clone)]

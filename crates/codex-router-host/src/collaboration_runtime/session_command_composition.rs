@@ -55,8 +55,8 @@ impl SessionCommandRuntime {
         &self.service
     }
 
-    /// Stops the title publisher and every turn-end watch, waits for them, and lets the
-    /// command owner and its adapter go.
+    /// Stops the title publisher and every turn-end and agent-output watch, waits for them,
+    /// and lets the command owner and its adapter go.
     pub async fn stop(self) {
         self.stop.cancel();
         self.tasks.close();
@@ -64,11 +64,13 @@ impl SessionCommandRuntime {
     }
 }
 
-/// The command owner, with its title publisher and turn-end watches running until it stops
-/// or the Host shuts down.
+/// The command owner, with its title publisher and turn-end and agent-output watches running
+/// until it stops or the Host shuts down.
 #[must_use]
 pub fn compose_session_commands(inputs: CommandInputs) -> SessionCommandRuntime {
     let (turn_ends, turn_end_requests) = turn_end_channel();
+    // The hub's typed items carry the agent's output a placed prompt is seen at (R62).
+    let turn_end_requests = turn_end_requests.with_agent_output(Arc::clone(&inputs.providers.hub));
     let adapter = Arc::new(HostSessionCommandAdapter {
         supervisor: inputs.providers.supervisor,
         hub: inputs.providers.hub,

@@ -63,6 +63,16 @@ pub(super) enum FixtureAgent {
     /// `agy acp` does. Its first prompt's turn runs until `<receipt>.release`. It never echoes
     /// the user message back.
     Antigravity,
+    /// `scripted-acp-agent.ts` playing one prompt's turn: it holds the turn's output until the
+    /// rig signals it over [`Rig::output_signal_path`], then answers and ends the turn. With
+    /// `echo_prompt` it first echoes that text back as a `user_message_chunk`, as real agents
+    /// do. It records no frames.
+    HeldOutput { echo_prompt: Option<&'static str> },
+}
+
+/// Where a [`FixtureAgent::HeldOutput`] agent waits to be told to output.
+fn output_signal_path(receipt: &Path) -> PathBuf {
+    receipt.with_file_name("output.sock")
 }
 
 impl FixtureAgent {
@@ -91,6 +101,13 @@ impl FixtureAgent {
                     vec!["reactive".to_owned(), receipt],
                 ),
                 Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
+            ),
+            Self::HeldOutput { echo_prompt } => (
+                super::agent_output::held_output_agent(
+                    &output_signal_path(Path::new(&receipt)),
+                    echo_prompt,
+                ),
+                Arc::new(acp_provider_adapters::StandardAcpBehavior),
             ),
         }
     }
@@ -361,6 +378,12 @@ impl Rig {
             .waiting_prompts(&session.key)
             .await
             .expect("waiting prompts")
+    }
+
+    /// Where a [`FixtureAgent::HeldOutput`] agent waits to be told to output; the case listens
+    /// there before it prompts.
+    pub(super) fn output_signal_path(&self) -> PathBuf {
+        output_signal_path(&self.receipt)
     }
 
     /// Lets the fixture end what it holds behind `<receipt>.<name>`.

@@ -1,78 +1,91 @@
 //! V30 (R64, R65, R66, R67, R68, R69, R70, R72, R74): generated schedules of prompts, steers,
-//! queue changes, interrupts, turn ends, out-of-order sends and a withdrawn sender, against a
-//! made-up agent. After every step: text only ever goes into the turn running when it arrived,
-//! a stop only ever reaches the turn it names, no request reaches the agent twice, a withdrawn
-//! sender's queued prompt is never delivered, and the waiting list equals what the events
-//! alone rebuild. The campaign records how often it reached each race it is meant to reach,
-//! and the test fails if any was never reached.
+//! explicit starts, queue changes (delete, pull back, send now, resume), interrupts, turn ends,
+//! out-of-order sends and a withdrawn sender, against a made-up agent.
+//!
+//! The test keeps its own reference model: the waiting list in FIFO order with each entry's
+//! sender and pause, every request the agent should have been handed in order, and the senders
+//! whose drive was withdrawn. After every step the real waiting list equals the model's, the
+//! agent was handed exactly the model's requests in the model's order, no request reached it
+//! twice, text only went into the turn running when it arrived, a stop only reached the turn it
+//! names, no request a withdrawn sender left waiting ever reached the agent, and the waiting
+//! list equals what the events alone rebuild. Each race is counted only after its own outcome
+//! was asserted, and the test fails if the campaign never reached one.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+mod reference_model;
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Mutex;
 
 use hegel::generators as gs;
-use switchboard_session_calls::{CommandAction, CommandEnding};
+use switchboard_session_calls::{CommandAction, CommandEnding, CommandResponse, QueueChange};
+use switchboard_session_log::WaitingState;
 use switchboard_session_payloads::{CommandRefusalCode, TurnId};
 use workspace_ids::RequestId;
 
+use self::reference_model::{Dispatch, ModelEntry, ReferenceModel};
 use crate::support::command_rig::{
-    Rig, auto, driver, interrupt, person, queue, steer, version, workspace,
+    Rig, TestSession, auto, driver, interrupt, person, queue, start, steer, text, version,
+    workspace,
 };
 use crate::support::made_up_agent::AgentCall;
+
+/// The races the campaign is meant to reach.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Race {
+    SteerIntoRunning,
+    SteerRefusedTurnEnded,
+    InterruptStaleRefused,
+    /// A turn end ran the model's FIFO head while two or more entries could run.
+    QueuedDispatchedFifo,
+    ParkedAfterInterrupt,
+    /// A withdrawn sender's waiting prompt refused at effect, never handed to the agent.
+    WithdrawnNotDelivered,
+    OutOfOrderRefused,
+    /// A delete naming an entry that had left the queue for the agent.
+    DeleteLostToClaim,
+    SendNowReleased,
+    PulledBackFromQueue,
+    ExplicitStartStarted,
+}
+
+const RACES: [Race; 11] = [
+    Race::SteerIntoRunning,
+    Race::SteerRefusedTurnEnded,
+    Race::InterruptStaleRefused,
+    Race::QueuedDispatchedFifo,
+    Race::ParkedAfterInterrupt,
+    Race::WithdrawnNotDelivered,
+    Race::OutOfOrderRefused,
+    Race::DeleteLostToClaim,
+    Race::SendNowReleased,
+    Race::PulledBackFromQueue,
+    Race::ExplicitStartStarted,
+];
 
 /// How often the campaign reached each race.
 #[derive(Default)]
 struct ReachTracker {
-    steer_into_running: AtomicU64,
-    steer_refused_turn_ended: AtomicU64,
-    interrupt_stale_refused: AtomicU64,
-    queued_dispatched_fifo: AtomicU64,
-    parked_after_interrupt: AtomicU64,
-    withdrawn_not_delivered: AtomicU64,
-    out_of_order_refused: AtomicU64,
-    delete_lost_to_claim: AtomicU64,
+    reached: Mutex<BTreeMap<Race, u64>>,
 }
 
 impl ReachTracker {
-    fn counts(&self) -> BTreeMap<&'static str, u64> {
-        BTreeMap::from([
-            (
-                "steer_into_running",
-                self.steer_into_running.load(Ordering::SeqCst),
-            ),
-            (
-                "steer_refused_turn_ended",
-                self.steer_refused_turn_ended.load(Ordering::SeqCst),
-            ),
-            (
-                "interrupt_stale_refused",
-                self.interrupt_stale_refused.load(Ordering::SeqCst),
-            ),
-            (
-                "queued_dispatched_fifo",
-                self.queued_dispatched_fifo.load(Ordering::SeqCst),
-            ),
-            (
-                "parked_after_interrupt",
-                self.parked_after_interrupt.load(Ordering::SeqCst),
-            ),
-            (
-                "withdrawn_not_delivered",
-                self.withdrawn_not_delivered.load(Ordering::SeqCst),
-            ),
-            (
-                "out_of_order_refused",
-                self.out_of_order_refused.load(Ordering::SeqCst),
-            ),
-            (
-                "delete_lost_to_claim",
-                self.delete_lost_to_claim.load(Ordering::SeqCst),
-            ),
-        ])
+    /// Counts `race`; called only after the race's outcome was asserted.
+    fn hit(&self, race: Race) {
+        *self
+            .reached
+            .lock()
+            .expect("tracker")
+            .entry(race)
+            .or_default() += 1;
     }
-}
 
-fn hit(counter: &AtomicU64) {
-    counter.fetch_add(1, Ordering::SeqCst);
+    fn counts(&self) -> BTreeMap<Race, u64> {
+        let reached = self.reached.lock().expect("tracker");
+        RACES
+            .iter()
+            .map(|race| (*race, reached.get(race).copied().unwrap_or_default()))
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -80,38 +93,41 @@ enum Step {
     Auto,
     SteerRunning,
     SteerStale,
+    ExplicitStart,
     Queue { by_withdrawn: bool },
     InterruptRunning,
     InterruptStale,
     EndTurn,
     TurnBeginsElsewhere,
-    Delete,
-    SendNow,
+    Delete { pick: u8 },
+    PullBack { pick: u8 },
+    SendNow { pick: u8 },
     Resume,
     Withdraw,
     OutOfOrder,
 }
 
 fn draw_step(case: &hegel::TestCase) -> Step {
-    match case.draw(gs::integers::<u8>().max_value(16)) {
+    let pick = |case: &hegel::TestCase| case.draw(gs::integers::<u8>().max_value(15));
+    match case.draw(gs::integers::<u8>().max_value(24)) {
         0 => Step::Auto,
         1 => Step::SteerRunning,
         2 => Step::SteerStale,
-        3 | 4 => Step::Queue {
+        3..=5 => Step::Queue {
             by_withdrawn: false,
         },
-        5 | 6 => Step::Queue { by_withdrawn: true },
-        7 => Step::InterruptRunning,
-        8 => Step::InterruptStale,
-        9..=11 => Step::EndTurn,
-        12 => Step::TurnBeginsElsewhere,
-        13 => match case.draw(gs::integers::<u8>().max_value(2)) {
-            0 => Step::Delete,
-            1 => Step::SendNow,
-            _ => Step::Resume,
-        },
-        14 | 15 => Step::Withdraw,
-        _ => Step::OutOfOrder,
+        6..=8 => Step::Queue { by_withdrawn: true },
+        9 => Step::InterruptRunning,
+        10 => Step::InterruptStale,
+        11..=13 | 23 => Step::EndTurn,
+        14 => Step::TurnBeginsElsewhere,
+        15 | 24 => Step::Delete { pick: pick(case) },
+        16 => Step::PullBack { pick: pick(case) },
+        17 => Step::SendNow { pick: pick(case) },
+        18 => Step::Resume,
+        19 | 20 => Step::Withdraw,
+        21 => Step::OutOfOrder,
+        _ => Step::ExplicitStart,
     }
 }
 
@@ -126,185 +142,205 @@ fn race_campaign(case: hegel::TestCase, reach: &ReachTracker) {
     runtime.block_on(run_schedule(steps, reach));
 }
 
+/// The parties of one schedule.
+struct Schedule {
+    rig: Rig,
+    session: TestSession,
+    sender: switchboard_session_ports::VerifiedReadPrincipal,
+    withdrawn_sender: switchboard_session_ports::VerifiedReadPrincipal,
+    model: ReferenceModel,
+    ended_turns: Vec<TurnId>,
+    outside: u32,
+}
+
 async fn run_schedule(steps: Vec<Step>, reach: &ReachTracker) {
     let rig = Rig::open().await;
     let shared = workspace(1);
     let session = rig.add_session("raced", Some(&shared)).await;
-    let sender = driver(person(2), &shared);
-    let withdrawn_sender = driver(person(3), &shared);
-    let mut withdrawn = false;
-    let mut ended_turns: Vec<TurnId> = Vec::new();
-    let mut withdrawn_requests: Vec<RequestId> = Vec::new();
-    let mut queued_requests: Vec<RequestId> = Vec::new();
-    let mut outside = 0_u32;
+    let mut schedule = Schedule {
+        rig,
+        session,
+        sender: driver(person(2), &shared),
+        withdrawn_sender: driver(person(3), &shared),
+        model: ReferenceModel::default(),
+        ended_turns: Vec::new(),
+        outside: 0,
+    };
     for step in steps {
-        let request = rig.new_request_id();
-        let running = rig.agent.running();
+        schedule.run(step, reach).await;
+        check_invariants(&schedule).await;
+    }
+}
+
+impl Schedule {
+    async fn ending(&self, request: &RequestId, action: CommandAction) -> CommandEnding {
+        self.rig
+            .ending(
+                &self.sender,
+                self.rig.command(&self.session, request, action),
+            )
+            .await
+    }
+
+    async fn run(&mut self, step: Step, reach: &ReachTracker) {
+        let request = self.rig.new_request_id();
+        let running = self.rig.agent.running();
         match step {
             Step::Auto => {
-                rig.ending(&sender, rig.command(&session, &request, auto("auto")))
-                    .await;
+                let ending = self.ending(&request, auto("auto")).await;
+                match &running {
+                    Some(turn) => assert!(
+                        matches!(&ending, CommandEnding::Steered { turn_id, .. } if turn_id == turn),
+                        "auto steers the running turn (R74): {ending:?}"
+                    ),
+                    None => assert!(
+                        matches!(ending, CommandEnding::Started { .. }),
+                        "auto starts on an idle session (R74): {ending:?}"
+                    ),
+                }
+                self.model.delivered.push(request);
             }
             Step::SteerRunning => {
                 if let Some(turn) = &running {
-                    let ending = rig
-                        .ending(&sender, rig.command(&session, &request, steer("mid", turn)))
-                        .await;
-                    if matches!(ending, CommandEnding::Steered { .. }) {
-                        hit(&reach.steer_into_running);
-                    }
+                    let ending = self.ending(&request, steer("mid", turn)).await;
+                    assert!(
+                        matches!(&ending, CommandEnding::Steered { turn_id, .. } if turn_id == turn),
+                        "{ending:?}"
+                    );
+                    self.model.delivered.push(request);
+                    reach.hit(Race::SteerIntoRunning);
                 }
             }
             Step::SteerStale => {
-                if let Some(stale) = ended_turns.last() {
-                    let ending = rig
-                        .ending(
-                            &sender,
-                            rig.command(&session, &request, steer("late", stale)),
-                        )
-                        .await;
+                if let Some(stale) = self.ended_turns.last().cloned() {
+                    let ending = self.ending(&request, steer("late", &stale)).await;
+                    let expected = if running.is_some() {
+                        CommandRefusalCode::TurnEnded
+                    } else {
+                        CommandRefusalCode::NoRunningTurn
+                    };
                     assert!(
-                        !matches!(
-                            ending,
-                            CommandEnding::Started { .. } | CommandEnding::Steered { .. }
-                        ),
-                        "a steer to an ended turn never becomes a turn: {ending:?}"
+                        matches!(ending, CommandEnding::Refused { reason, .. } if reason == expected),
+                        "a steer to an ended turn never becomes a turn (R65): {ending:?}"
                     );
-                    if matches!(
-                        ending,
-                        CommandEnding::Refused {
-                            reason: CommandRefusalCode::TurnEnded
-                                | CommandRefusalCode::NoRunningTurn,
-                            ..
-                        }
-                    ) {
-                        hit(&reach.steer_refused_turn_ended);
-                    }
-                    assert_eq!(rig.agent.prompt_calls_for(&request), 0);
+                    reach.hit(Race::SteerRefusedTurnEnded);
+                }
+            }
+            Step::ExplicitStart => {
+                let idle = self.rig.idle_state(&self.session).await;
+                let ending = self.ending(&request, start("explicit", idle)).await;
+                if running.is_some() {
+                    assert!(
+                        matches!(
+                            ending,
+                            CommandEnding::Refused {
+                                reason: CommandRefusalCode::TurnRunning,
+                                ..
+                            }
+                        ),
+                        "an explicit start never acts over a running turn (R64): {ending:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(ending, CommandEnding::Started { .. }),
+                        "{ending:?}"
+                    );
+                    self.model.delivered.push(request);
+                    reach.hit(Race::ExplicitStartStarted);
                 }
             }
             Step::Queue { by_withdrawn } => {
-                let who = if by_withdrawn {
-                    &withdrawn_sender
-                } else {
-                    &sender
-                };
-                rig.submit(who, rig.command(&session, &request, queue("waits")))
-                    .await;
-                queued_requests.push(request.clone());
-                if by_withdrawn {
-                    withdrawn_requests.push(request.clone());
-                }
+                self.queue(request, by_withdrawn, running.is_some()).await
             }
             Step::InterruptRunning => {
                 if let Some(turn) = &running {
-                    rig.ending(&sender, rig.command(&session, &request, interrupt(turn)))
-                        .await;
-                    if rig.agent.end_turn().is_some() {
-                        rig.service.turn_ended(&session.key, turn).await;
-                        ended_turns.push(turn.clone());
-                        if rig.waiting(&session).await.iter().any(|entry| {
-                            entry.state == switchboard_session_log::WaitingState::Paused
-                        }) {
-                            hit(&reach.parked_after_interrupt);
-                        }
-                        assert!(
-                            rig.waiting(&session).await.iter().all(|entry| {
-                                entry.state == switchboard_session_log::WaitingState::Paused
-                            }),
-                            "after a stop the waiting prompts wait until someone sends (D37)"
-                        );
+                    let ending = self.ending(&request, interrupt(turn)).await;
+                    assert!(
+                        matches!(&ending, CommandEnding::StopRequested { turn_id, .. } if turn_id == turn),
+                        "{ending:?}"
+                    );
+                    let ended = self.rig.agent.end_turn().expect("the named turn ran");
+                    self.rig.service.turn_ended(&self.session.key, &ended).await;
+                    self.ended_turns.push(ended);
+                    self.model.pause_all();
+                    assert_waiting_matches(self).await;
+                    if !self.model.queue.is_empty() {
+                        reach.hit(Race::ParkedAfterInterrupt);
                     }
                 }
             }
             Step::InterruptStale => {
-                if let Some(stale) = ended_turns.last() {
-                    let ending = rig
-                        .ending(&sender, rig.command(&session, &request, interrupt(stale)))
-                        .await;
-                    if matches!(
-                        ending,
-                        CommandEnding::Refused {
-                            reason: CommandRefusalCode::TurnAlreadyEnded,
-                            ..
-                        }
-                    ) {
-                        hit(&reach.interrupt_stale_refused);
-                    }
+                if let Some(stale) = self.ended_turns.last().cloned() {
+                    let ending = self.ending(&request, interrupt(&stale)).await;
+                    assert!(
+                        matches!(
+                            ending,
+                            CommandEnding::Refused {
+                                reason: CommandRefusalCode::TurnAlreadyEnded,
+                                ..
+                            }
+                        ),
+                        "a stop never reaches a turn it does not name (R68): {ending:?}"
+                    );
+                    reach.hit(Race::InterruptStaleRefused);
                 }
             }
             Step::EndTurn => {
-                if let Some(turn) = rig.agent.end_turn() {
-                    let calls_before = rig.agent.call_count();
-                    rig.service.turn_ended(&session.key, &turn).await;
-                    ended_turns.push(turn);
-                    if rig
-                        .agent
-                        .calls()
-                        .iter()
-                        .skip(calls_before)
-                        .any(|call| matches!(call, AgentCall::Start { .. }))
-                    {
-                        hit(&reach.queued_dispatched_fifo);
+                if let Some(turn) = self.rig.agent.end_turn() {
+                    let calls_before = self.rig.agent.call_count();
+                    self.rig.service.turn_ended(&self.session.key, &turn).await;
+                    self.ended_turns.push(turn);
+                    let dispatch = self.model.dispatch(None);
+                    self.assert_dispatch(&dispatch, calls_before, reach).await;
+                    if dispatch.started.is_some() && dispatch.runnable >= 2 {
+                        reach.hit(Race::QueuedDispatchedFifo);
                     }
                 }
             }
             Step::TurnBeginsElsewhere => {
                 if running.is_none() {
-                    outside += 1;
-                    rig.agent
-                        .begin_turn(format!("outside-{outside}").parse().expect("turn"));
+                    self.outside += 1;
+                    self.rig
+                        .agent
+                        .begin_turn(format!("outside-{}", self.outside).parse().expect("turn"));
                 }
             }
-            Step::Delete | Step::SendNow => {
-                // The change names a prompt the sender queued, which may since have been
-                // claimed or placed: the delete then races the delivery and loses (R67).
-                if let Some(target) = queued_requests.last().cloned() {
-                    let current = rig
-                        .waiting(&session)
-                        .await
-                        .into_iter()
-                        .find(|entry| entry.request_id == target)
-                        .map_or(1, |entry| entry.version);
-                    let action = if matches!(step, Step::Delete) {
-                        CommandAction::DeleteQueued {
-                            target_request_id: target,
-                            expected_version: version(current),
-                        }
-                    } else {
-                        CommandAction::SendQueuedNow {
-                            target_request_id: target,
-                            expected_version: version(current),
-                        }
-                    };
-                    let ending = rig
-                        .ending(&sender, rig.command(&session, &request, action))
+            Step::Delete { pick } | Step::PullBack { pick } | Step::SendNow { pick } => {
+                if let Some(target) = self.model.pick_target(pick) {
+                    self.change(step, request, target, running.is_some(), reach)
                         .await;
-                    if matches!(
-                        ending,
-                        CommandEnding::BeingDelivered { .. } | CommandEnding::AlreadyPlaced { .. }
-                    ) {
-                        hit(&reach.delete_lost_to_claim);
-                    }
                 }
             }
             Step::Resume => {
-                rig.ending(
-                    &sender,
-                    rig.command(&session, &request, CommandAction::ResumeQueue),
-                )
-                .await;
+                let calls_before = self.rig.agent.call_count();
+                let ending = self.ending(&request, CommandAction::ResumeQueue).await;
+                assert!(
+                    matches!(
+                        ending,
+                        CommandEnding::QueueChanged {
+                            change: QueueChange::Resumed,
+                            ..
+                        }
+                    ),
+                    "{ending:?}"
+                );
+                self.model.resume_all();
+                if running.is_none() {
+                    let dispatch = self.model.dispatch(None);
+                    self.assert_dispatch(&dispatch, calls_before, reach).await;
+                }
             }
             Step::Withdraw => {
-                if !withdrawn {
-                    withdrawn = true;
-                    rig.gate.advance_person_revision(&person(3), 2);
+                let withdrawn = person(3);
+                if !self.model.revoked_senders.contains(&withdrawn) {
+                    self.rig.gate.advance_person_revision(&withdrawn, 2);
+                    self.model.revoke(&withdrawn);
                 }
             }
             Step::OutOfOrder => {
-                let mut ahead = rig.command(&session, &request, auto("ahead"));
+                let mut ahead = self.rig.command(&self.session, &request, auto("ahead"));
                 ahead.sender_sequence = std::num::NonZeroU64::new(5);
-                let ending = rig.ending(&sender, ahead).await;
+                let ending = self.rig.ending(&self.sender, ahead).await;
                 assert!(
                     matches!(
                         ending,
@@ -314,24 +350,215 @@ async fn run_schedule(steps: Vec<Step>, reach: &ReachTracker) {
                             ..
                         }
                     ),
-                    "a gap is named, not held: {ending:?}"
+                    "a gap is named, not held (R69): {ending:?}"
                 );
-                hit(&reach.out_of_order_refused);
+                reach.hit(Race::OutOfOrderRefused);
             }
         }
-        check_invariants(&rig, &session, withdrawn, &withdrawn_requests, reach).await;
+    }
+
+    async fn queue(&mut self, request: RequestId, by_withdrawn: bool, running: bool) {
+        let (principal, sender) = if by_withdrawn {
+            (&self.withdrawn_sender, person(3))
+        } else {
+            (&self.sender, person(2))
+        };
+        let response = self
+            .rig
+            .submit(
+                principal,
+                self.rig.command(&self.session, &request, queue("waits")),
+            )
+            .await;
+        if self.model.revoked_senders.contains(&sender) {
+            assert!(
+                matches!(response, CommandResponse::Refused),
+                "a sender who may no longer drive is refused at admission (R70): {response:?}"
+            );
+            self.model.never_deliverable.insert(request);
+            return;
+        }
+        let CommandResponse::Answered { ending, .. } = response else {
+            panic!("a driver's queued prompt is answered: {response:?}");
+        };
+        self.model.queued_history.push(request.clone());
+        if self.model.idle_now(running) {
+            assert!(
+                matches!(ending, CommandEnding::Started { .. }),
+                "R66: a queued prompt on an idle session with nothing waiting starts: {ending:?}"
+            );
+            self.model.delivered.push(request);
+        } else {
+            assert!(matches!(ending, CommandEnding::Queued { .. }), "{ending:?}");
+            let paused = self.model.any_paused();
+            self.model.queue.push_back(ModelEntry {
+                request,
+                sender,
+                paused,
+            });
+        }
+    }
+
+    /// A delete, pull-back or send-now naming `target` and its current version (R67).
+    async fn change(
+        &mut self,
+        step: Step,
+        request: RequestId,
+        target: RequestId,
+        running: bool,
+        reach: &ReachTracker,
+    ) {
+        let current = self
+            .rig
+            .waiting(&self.session)
+            .await
+            .into_iter()
+            .find(|entry| entry.request_id == target)
+            .map_or(1, |entry| entry.version);
+        let (target_request_id, expected_version) = (target.clone(), version(current));
+        let action = match step {
+            Step::Delete { .. } => CommandAction::DeleteQueued {
+                target_request_id,
+                expected_version,
+            },
+            Step::PullBack { .. } => CommandAction::PullBackQueued {
+                target_request_id,
+                expected_version,
+            },
+            _ => CommandAction::SendQueuedNow {
+                target_request_id,
+                expected_version,
+            },
+        };
+        let calls_before = self.rig.agent.call_count();
+        let ending = self.ending(&request, action).await;
+        if self.model.waits(&target) {
+            match (step, ending) {
+                (
+                    Step::Delete { .. },
+                    CommandEnding::QueueChanged {
+                        change: QueueChange::Deleted,
+                        ..
+                    },
+                ) => self.model.remove(&target),
+                (
+                    Step::PullBack { .. },
+                    CommandEnding::QueueChanged {
+                        change: QueueChange::PulledBack { parts },
+                        ..
+                    },
+                ) => {
+                    assert_eq!(parts, text("waits"), "the entry's prompt comes back whole");
+                    self.model.remove(&target);
+                    reach.hit(Race::PulledBackFromQueue);
+                }
+                (
+                    Step::SendNow { .. },
+                    CommandEnding::QueueChanged {
+                        change: QueueChange::Released,
+                        ..
+                    },
+                ) => {
+                    self.model.release(&target);
+                    if !running {
+                        let dispatch = self.model.dispatch(Some(&target));
+                        self.assert_dispatch(&dispatch, calls_before, reach).await;
+                    }
+                    reach.hit(Race::SendNowReleased);
+                }
+                (step, ending) => panic!("{step:?} of a waiting entry: {ending:?}"),
+            }
+        } else if self.model.delivered.contains(&target) {
+            assert!(
+                matches!(&ending, CommandEnding::AlreadyPlaced { target_request_id } if *target_request_id == target),
+                "a change loses to the delivery and says where it stands (R67): {ending:?}"
+            );
+            if matches!(step, Step::Delete { .. })
+                && self.model.dispatched_from_queue.contains(&target)
+            {
+                reach.hit(Race::DeleteLostToClaim);
+            }
+        } else {
+            assert!(
+                matches!(
+                    ending,
+                    CommandEnding::Refused {
+                        reason: CommandRefusalCode::UnknownEntry,
+                        ..
+                    }
+                ),
+                "an entry that left without running is unknown: {ending:?}"
+            );
+        }
+    }
+
+    /// The agent was handed exactly the model's pick since `calls_before`, and each withdrawn
+    /// entry the model refused was refused at effect and never handed on.
+    async fn assert_dispatch(
+        &self,
+        dispatch: &Dispatch,
+        calls_before: usize,
+        reach: &ReachTracker,
+    ) {
+        let started: Vec<RequestId> = self
+            .rig
+            .agent
+            .calls()
+            .iter()
+            .skip(calls_before)
+            .filter_map(|call| match call {
+                AgentCall::Start { request_id, .. } => Some(request_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            started,
+            dispatch.started.iter().cloned().collect::<Vec<_>>(),
+            "the waiting prompt that runs is the model's FIFO head (R66)"
+        );
+        for refused in &dispatch.refused {
+            let receipt = self
+                .rig
+                .writer
+                .receipt(&self.session.key, refused.as_str())
+                .await
+                .expect("receipt")
+                .expect("the refused entry is on record");
+            assert_eq!(
+                receipt.refusal,
+                Some(CommandRefusalCode::PermissionWithdrawn),
+                "R70: refused at effect"
+            );
+            assert_eq!(self.rig.agent.prompt_calls_for(refused), 0);
+            reach.hit(Race::WithdrawnNotDelivered);
+        }
     }
 }
 
-async fn check_invariants(
-    rig: &Rig,
-    session: &crate::support::command_rig::TestSession,
-    withdrawn: bool,
-    withdrawn_requests: &[RequestId],
-    reach: &ReachTracker,
-) {
+async fn assert_waiting_matches(schedule: &Schedule) {
+    let waiting: Vec<(RequestId, bool)> = schedule
+        .rig
+        .waiting(&schedule.session)
+        .await
+        .into_iter()
+        .map(|entry| (entry.request_id, entry.state == WaitingState::Paused))
+        .collect();
+    let expected: Vec<(RequestId, bool)> = schedule
+        .model
+        .queue
+        .iter()
+        .map(|entry| (entry.request.clone(), entry.paused))
+        .collect();
+    assert_eq!(
+        waiting, expected,
+        "the waiting list and its pauses are the model's, first in first out"
+    );
+}
+
+async fn check_invariants(schedule: &Schedule) {
+    let rig = &schedule.rig;
     let calls = rig.agent.calls();
-    let mut prompts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut handed: Vec<RequestId> = Vec::new();
     for call in &calls {
         match call {
             AgentCall::Steer {
@@ -357,36 +584,35 @@ async fn check_invariants(
             AgentCall::Restore | AgentCall::Fork { .. } => {}
         }
         if let Some(request) = call.prompt_request() {
-            *prompts.entry(request.to_string()).or_default() += 1;
+            handed.push(request.clone());
         }
     }
-    assert!(
-        prompts.values().all(|count| *count == 1),
-        "no request reaches the agent twice: {prompts:?}"
+    let distinct: HashSet<&RequestId> = handed.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        handed.len(),
+        "no request reaches the agent twice: {handed:?}"
     );
-    if withdrawn {
-        for request in withdrawn_requests {
-            let receipt = rig
-                .writer
-                .receipt(&session.key, request.as_str())
-                .await
-                .expect("receipt");
-            if receipt.as_ref().is_some_and(|receipt| {
-                receipt.refusal == Some(CommandRefusalCode::PermissionWithdrawn)
-            }) {
-                hit(&reach.withdrawn_not_delivered);
-                assert_eq!(rig.agent.prompt_calls_for(request), 0);
-            }
-        }
+    assert_eq!(
+        handed, schedule.model.delivered,
+        "the agent was handed exactly the model's requests, in order"
+    );
+    for request in &schedule.model.never_deliverable {
+        assert_eq!(
+            rig.agent.prompt_calls_for(request),
+            0,
+            "a withdrawn sender's waiting prompt never reaches the agent (R70)"
+        );
     }
+    assert_waiting_matches(schedule).await;
     let waiting: Vec<_> = rig
-        .waiting(session)
+        .waiting(&schedule.session)
         .await
         .into_iter()
         .map(|entry| (entry.request_id, entry.version, entry.state))
         .collect();
     let rebuilt: Vec<_> = rig
-        .rebuilt(session)
+        .rebuilt(&schedule.session)
         .await
         .into_iter()
         .map(|entry| (entry.request_id, entry.version, entry.state))
@@ -406,7 +632,7 @@ fn generated_races_never_misdirect_text_or_stops_and_reach_every_race() {
     for (race, reached) in &counts {
         assert!(
             *reached > 0,
-            "the campaign never reached {race}: {counts:?}"
+            "the campaign never reached {race:?}: {counts:?}"
         );
     }
 }

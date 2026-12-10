@@ -5,10 +5,14 @@
 use switchboard_session_calls::{
     CommandEnding, RequestStanding, RequestStatusOutcome, RequestStatusResponse,
 };
+use switchboard_session_events::{RecordingBehindReason, RecordingHealth, SessionLogCommitFailure};
+use switchboard_session_log::{CommandEvent, SessionLogEventPayload};
+use switchboard_session_payloads::CommandRefusalCode;
 
 use crate::support::command_rig::{
-    Rig, auto, driver, person, queue, reader, request_id, workspace,
+    Rig, TestSession, auto, driver, person, queue, reader, request_id, workspace,
 };
+use crate::support::file_lock::{lock_the_file, unlock_the_file};
 use crate::support::made_up_agent::Placement;
 
 fn standing(outcome: &RequestStatusOutcome) -> Option<RequestStanding> {
@@ -170,4 +174,89 @@ async fn a_retired_request_id_is_refused_forever_inline_and_after_a_restart() {
     );
     assert_eq!(rig.agent.call_count(), 0);
     assert_eq!(rig.outcome(&sender, &session, &late).await, first);
+}
+
+/// One save fails busy behind another connection's lock, which is then released: the writer
+/// still reports recording behind, since nothing has saved since.
+async fn fall_behind(rig: &Rig, session: &TestSession) {
+    let holder = lock_the_file(&rig.path).await;
+    let refused = rig
+        .writer
+        .commit_events(
+            session.key.clone(),
+            None,
+            vec![rig.writer.new_event(SessionLogEventPayload::Command {
+                command: CommandEvent::QueueResumed,
+            })],
+        )
+        .await;
+    unlock_the_file(holder).await;
+    assert_eq!(
+        refused.map(|_| ()),
+        Err(SessionLogCommitFailure::NotSaved(
+            RecordingBehindReason::Busy
+        ))
+    );
+    assert_eq!(
+        rig.writer.recording_health(&session.key),
+        RecordingHealth::Behind(RecordingBehindReason::Busy)
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_request_asked_while_recording_is_behind_is_not_retired() {
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("behind", Some(&shared)).await;
+    let sender = driver(person(2), &shared);
+    let unknown = rig.new_request_id();
+    fall_behind(&rig, &session).await;
+
+    for _ in 0..3 {
+        let answer = rig.status(&sender, &session, &unknown).await;
+        assert!(
+            matches!(
+                answer,
+                RequestStatusResponse::Answered {
+                    outcome: RequestStatusOutcome::CannotTellYet,
+                    ..
+                }
+            ),
+            "the log cannot be read to its confirmed end, so nothing is final (R62): {answer:?}"
+        );
+    }
+    assert_eq!(
+        rig.writer
+            .receipt(&session.key, unknown.as_str())
+            .await
+            .expect("receipt"),
+        None,
+        "the unknown id was not retired"
+    );
+
+    // Recording recovers: a prompt refused as behind records its refusal, the next save that
+    // succeeds.
+    let other = rig.new_request_id();
+    let refused = rig
+        .ending(&sender, rig.command(&session, &other, auto("while behind")))
+        .await;
+    assert!(
+        matches!(
+            refused,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::RecordingBehind,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert!(!rig.writer.recording_health(&session.key).is_behind());
+    let ending = rig
+        .ending(&sender, rig.command(&session, &unknown, auto("now")))
+        .await;
+    assert!(
+        matches!(ending, CommandEnding::Started { .. }),
+        "the same id is still a new request once recording is current: {ending:?}"
+    );
+    assert_eq!(rig.agent.prompt_calls_for(&unknown), 1);
 }

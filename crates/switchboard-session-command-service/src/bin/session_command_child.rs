@@ -1,11 +1,19 @@
-//! The crash child of the command owner's kill tests (V29, V39). It runs the real
+//! The crash child of the command owner's kill tests (V29, V31, V36, V39). It runs the real
 //! `SessionCommandService` on the real session log file with a made-up agent and a stand-in for
 //! Central that write every effect to an append-only file, forced to disk before the call
 //! returns, then runs one scenario and aborts the process outright at the named step.
 //!
+//! Right before the abort it forces two files the parent reads: the kill marker, holding
+//! exactly the name of the step it was killed at, so no other failure can pass for the kill;
+//! and the durability settings its own writer connection reported (V36).
+//!
 //! Environment: `COMMAND_CHILD_FOLDER` (the log's folder), `COMMAND_CHILD_EFFECTS` (the
-//! effects file), `COMMAND_CHILD_SCENARIO` (`auto`, `queue`, `rename`, `stage` or `fork`) and
-//! `COMMAND_CHILD_KILL_AT` (a `CommandStep` name, or `BeforeSubmit`).
+//! effects file), `COMMAND_CHILD_MARKER` (the kill marker), `COMMAND_CHILD_DURABILITY` (the
+//! writer's settings), `COMMAND_CHILD_SCENARIO` (`auto`, `queue`, `rename`, `stage`, `fork`,
+//! `delete`, `repair`, `ask` or `unforced`), `COMMAND_CHILD_KILL_AT` (a `CommandStep` name, or
+//! one of the child's own cuts: `BeforeSubmit`, `AfterRestartRepair`, `BeforeChange`,
+//! `AfterQuestions`, `UnforcedSave`), and for `ask` `COMMAND_CHILD_ANSWERS` (the answers file)
+//! and `COMMAND_CHILD_QUESTIONS` (how many to ask).
 #![expect(
     clippy::expect_used,
     clippy::panic,
@@ -14,15 +22,15 @@
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use router_clock::{ManualClock, RuntimeClock};
 use switchboard_session_calls::{
-    AppendStagePieceRequest, BeginStageRequest, CommandAction, CommandRequest,
-    FinalizeStageRequest, PromptPart, PromptSettings, ReadContractVersion, StageResponse,
-    StagedVerb,
+    AppendStagePieceRequest, BeginStageRequest, CommandAction, CommandEnding, CommandRequest,
+    CommandResponse, FinalizeStageRequest, PromptPart, PromptSettings, ReadContractVersion,
+    RequestStatusOutcome, RequestStatusRequest, RequestStatusResponse, StageResponse, StagedVerb,
 };
 use switchboard_session_command_service::{
     AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
@@ -31,7 +39,10 @@ use switchboard_session_command_service::{
     StopOutcome, sha256_hex,
 };
 use switchboard_session_events::{RecordingBudget, SessionLogWriter};
-use switchboard_session_log::{SessionLogKey, SessionLogSessionInput};
+use switchboard_session_log::{
+    CommandEvent, CommandReceipt, ReceiptAction, SessionLogEventPayload, SessionLogKey,
+    SessionLogSessionInput, SessionLogStore,
+};
 use switchboard_session_payloads::{ItemId, ItemOrder, TurnId};
 use switchboard_session_ports::{
     SessionCommandPort, TicketAuthorityFloors,
@@ -54,23 +65,51 @@ const PERSON: &str = "01a22cde-9655-7901-9dfd-3bd58f3b1002";
 const WORKSPACE: &str = "01a22cde-9655-7901-9dfd-3bd58f3b2001";
 const FORKED_CHILD: &str = "forked-child";
 
-fn effect(line: &str) {
-    let path = std::env::var_os("COMMAND_CHILD_EFFECTS").expect("effects file");
+/// Appends `line` to the file named by `variable`, forced to disk before it returns.
+fn append_forced(variable: &str, line: &str) {
+    let path = std::env::var_os(variable).expect("file named");
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(PathBuf::from(path))
-        .expect("effects");
-    writeln!(file, "{line}").expect("effect written");
-    file.sync_all().expect("effect forced");
+        .expect("file opened");
+    writeln!(file, "{line}").expect("line written");
+    file.sync_all().expect("line forced");
+}
+
+/// Replaces the file named by `variable` with `text`, forced to disk before it returns.
+fn write_forced(variable: &str, text: &str) {
+    let path = std::env::var_os(variable).expect("file named");
+    let mut file = std::fs::File::create(PathBuf::from(path)).expect("file created");
+    file.write_all(text.as_bytes()).expect("text written");
+    file.sync_all().expect("text forced");
+}
+
+fn effect(line: &str) {
+    append_forced("COMMAND_CHILD_EFFECTS", line);
+}
+
+/// The settings the writer's own connection reported when the child opened it, before the
+/// writer took that connection over; nothing in the writer sets a pragma afterwards.
+static WRITER_DURABILITY: OnceLock<String> = OnceLock::new();
+
+/// Forces the writer's settings and the kill marker naming `cut`, then aborts the process.
+fn abort_at(cut: &str) -> ! {
+    write_forced(
+        "COMMAND_CHILD_DURABILITY",
+        WRITER_DURABILITY.get().map_or("", String::as_str),
+    );
+    write_forced("COMMAND_CHILD_MARKER", cut);
+    std::process::abort();
 }
 
 struct KillAt(String);
 
 impl CommandStepProbe for KillAt {
     fn reached(&self, step: CommandStep) {
-        if format!("{step:?}") == self.0 {
-            std::process::abort();
+        let step = format!("{step:?}");
+        if step == self.0 {
+            abort_at(&step);
         }
     }
 }
@@ -230,14 +269,30 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String) {
     let clock = Arc::new(ManualClock::new(
         chrono::DateTime::from_timestamp_millis(START_MS).expect("time"),
     ));
-    let (writer, task) = SessionLogWriter::open(
-        &folder.join("session-log.sqlite"),
+    // The writer is opened as `SessionLogWriter::open` opens it, with the settings its own
+    // connection reports read first, for the kill marker's sibling (V36).
+    let mut store = SessionLogStore::open(&folder.join("session-log.sqlite"))
+        .await
+        .expect("store");
+    let durability = store.durability().await.expect("durability");
+    WRITER_DURABILITY
+        .set(format!(
+            "journal_mode={}\nsynchronous={}\nfullfsync={}\ncheckpoint_fullfsync={}\n",
+            durability.journal_mode,
+            durability.synchronous,
+            u8::from(durability.fullfsync),
+            u8::from(durability.checkpoint_fullfsync),
+        ))
+        .expect("read once");
+    let (writer, task) = SessionLogWriter::with_store(
+        store,
         Arc::clone(&clock) as Arc<dyn RuntimeClock>,
         RecordingBudget::default(),
-    )
-    .await
-    .expect("writer");
+    );
     writer.run_startup_recovery().await.expect("repair");
+    if kill_at == "AfterRestartRepair" {
+        abort_at(&kill_at);
+    }
     tokio::spawn(task.run(CancellationToken::new()));
     let key = SessionLogKey::new(format!("service/endpoint/{SESSION}"));
     writer
@@ -267,12 +322,13 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String) {
         Arc::clone(&clock) as Arc<dyn RuntimeClock>
     ));
     gate.authority_ready(fixture_feed_epoch());
+    let queues_behind_a_turn = matches!(scenario, "queue" | "delete" | "unforced");
     let agent = EffectAgent {
-        running: Mutex::new((scenario == "queue").then(|| "turn-running".parse().expect("turn"))),
+        running: Mutex::new(queues_behind_a_turn.then(|| "turn-running".parse().expect("turn"))),
         next_place: Mutex::new(1),
     };
     let service = SessionCommandService::new(CommandServiceParts {
-        writer,
+        writer: Arc::clone(&writer),
         directory: Arc::new(directory),
         gate,
         agent: Arc::new(agent),
@@ -298,7 +354,7 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String) {
         attachment_generation: AttachmentGeneration::INITIAL,
     };
     if kill_at == "BeforeSubmit" {
-        std::process::abort();
+        abort_at(&kill_at);
     }
     let text = |words: &str| {
         vec![PromptPart::Text {
@@ -316,13 +372,55 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String) {
                 .await;
         }
         "queue" => {
-            let action = CommandAction::QueuePrompt {
-                parts: text("waits"),
-                settings: PromptSettings::unchanged(),
+            queue_waits(&service, &sender, &address).await;
+        }
+        "delete" => {
+            let version = queue_waits(&service, &sender, &address).await;
+            if kill_at == "BeforeChange" {
+                abort_at(&kill_at);
+            }
+            let action = CommandAction::DeleteQueued {
+                target_request_id: request_id(1),
+                expected_version: version,
             };
             service
-                .submit_command(&sender, command(&address, 1, action))
+                .submit_command(&sender, command(&address, 2, action))
                 .await;
+        }
+        // The kill comes right after the startup repair; nothing is asked of the owner.
+        "repair" => {}
+        "ask" => {
+            ask(&service, &sender, &address).await;
+            if kill_at == "AfterQuestions" {
+                abort_at(&kill_at);
+            }
+        }
+        "unforced" => {
+            queue_waits(&service, &sender, &address).await;
+            // A second receipt handed to the writer and never forced: the abort comes before
+            // this thread yields, so the writer's task never runs its group.
+            let unforced = writer.new_command_event(
+                request_id(2).as_str(),
+                SessionLogEventPayload::Command {
+                    command: CommandEvent::Received {
+                        receipt: CommandReceipt {
+                            sender: PERSON.parse().expect("person"),
+                            content_sha256: sha256_hex(b"never forced"),
+                            action: ReceiptAction::ResumeQueue,
+                        },
+                    },
+                },
+            );
+            let _pending = writer
+                .submit_events(
+                    SessionLogKey::new(format!("service/endpoint/{SESSION}")),
+                    None,
+                    vec![unforced],
+                )
+                .expect("handed to the writer");
+            if kill_at == "UnforcedSave" {
+                abort_at(&kill_at);
+            }
         }
         "rename" => {
             let action = CommandAction::RenameSession {
@@ -340,6 +438,63 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String) {
         }
         "stage" => stage(&service, &sender, &address).await,
         other => panic!("unknown scenario {other}"),
+    }
+}
+
+/// Queues request 1 behind the running turn; the version its answer names.
+async fn queue_waits(
+    service: &SessionCommandService,
+    sender: &switchboard_session_ports::VerifiedReadPrincipal,
+    address: &SessionReadAddress,
+) -> NonZeroU32 {
+    let action = CommandAction::QueuePrompt {
+        parts: vec![PromptPart::Text {
+            text: "waits".to_owned(),
+        }],
+        settings: PromptSettings::unchanged(),
+    };
+    match service
+        .submit_command(sender, command(address, 1, action))
+        .await
+    {
+        CommandResponse::Answered {
+            ending: CommandEnding::Queued { version, .. },
+            ..
+        } => version,
+        other => panic!("request 1 waits behind the running turn: {other:?}"),
+    }
+}
+
+/// Asks what happened to request 1 as many times as the parent says, forcing each answer's
+/// standing to the answers file.
+async fn ask(
+    service: &SessionCommandService,
+    sender: &switchboard_session_ports::VerifiedReadPrincipal,
+    address: &SessionReadAddress,
+) {
+    let questions: usize = std::env::var("COMMAND_CHILD_QUESTIONS")
+        .expect("questions")
+        .parse()
+        .expect("a count");
+    for _ in 0..questions {
+        let answer = service
+            .query_request_status(
+                sender,
+                RequestStatusRequest {
+                    address: address.clone(),
+                    read_version: ReadContractVersion::FIRST,
+                    request_id: request_id(1),
+                },
+            )
+            .await;
+        let line = match answer {
+            RequestStatusResponse::Answered {
+                outcome: RequestStatusOutcome::OnRecord { standing, .. },
+                ..
+            } => format!("{standing:?}"),
+            other => format!("{other:?}"),
+        };
+        append_forced("COMMAND_CHILD_ANSWERS", &line);
     }
 }
 

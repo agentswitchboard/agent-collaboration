@@ -55,7 +55,15 @@ fn router_message(turn: &TurnId, text: &str) -> RouterUserMessage {
             part_order: 0,
         }),
         first_seen_at_ms: FirstSeenAtMs::try_from(42_u64).expect("first seen"),
+        echo_match_text: text.to_owned(),
     }
+}
+
+fn user_items(items: &[Item]) -> Vec<&Item> {
+    items
+        .iter()
+        .filter(|item| matches!(item.body, ItemBody::User { .. }))
+        .collect()
 }
 
 fn echo_body(text: &str) -> DraftItemBody {
@@ -242,6 +250,141 @@ fn an_unmatched_or_late_echo_places_its_own_item() {
     assert_ne!(items[1].id, items[2].id);
     assert_eq!(items[1].turn.as_ref(), Some(&first_turn));
     assert_eq!(items[2].turn.as_ref(), Some(&second_turn));
+}
+
+/// The agent echoes the prompt, in two streamed chunks, before the Router places its message:
+/// the Router's message takes the echo's place, with the Router's id, alias and body
+/// reference; no second place is given, and the echo's completion and later drafts stay
+/// with that one item.
+#[test]
+fn an_echo_before_placement_gives_the_router_message_its_place() {
+    // Arrange
+    let mut view = TypedItemView::new(16);
+    let turn = new_turn();
+    start_turn(&mut view, &turn);
+    let mut changes = view.attach(0).receiver;
+    let echo = named(ItemFamily::UserMessage, "agent-user-1");
+    draft(&mut view, &echo, echo_body("hello"));
+    draft(&mut view, &echo, echo_body("hello world"));
+    let message = router_message(&turn, "hello world");
+    let router_id = message.item_id.clone();
+    let body_ref = message.body_ref.clone();
+
+    // Act
+    let placed_at = view
+        .place_router_user_message(message)
+        .expect("router message placed");
+    draft(&mut view, &echo, echo_body("hello world"));
+    view.apply(
+        TypedItemFact::Completed {
+            correlation: echo.clone(),
+        },
+        8,
+    )
+    .expect("completed");
+    draft(
+        &mut view,
+        &named(ItemFamily::AgentMessage, "reply"),
+        message_body("hi"),
+    );
+
+    // Assert: the echo's place 0 is the Router's; the reply's group is 1, the reply 2.
+    assert_eq!(placed_at, ItemOrder::from(0));
+    let items = view.snapshot(0).items;
+    assert_eq!(orders(&items), [0, 2]);
+    let users = user_items(&items);
+    let [user] = users.as_slice() else {
+        panic!("expected one user item, got {users:?}");
+    };
+    assert_eq!(user.id, router_id);
+    assert_eq!(user.turn.as_ref(), Some(&turn));
+    assert_eq!(
+        user.first_seen_at_ms,
+        FirstSeenAtMs::try_from(42_u64).expect("first seen")
+    );
+    assert_eq!(
+        user.body,
+        ItemBody::User {
+            body: UserBody::Message {
+                text: BoundedText::whole("hello world"),
+                sender: "owner".to_owned(),
+                display_alias: Some("row-7".to_owned()),
+                body_ref,
+            },
+        }
+    );
+    assert_eq!(view.correlation_of(&router_id), Some(echo));
+    let changes = drain(&mut changes);
+    let user_places = changes
+        .iter()
+        .filter(|change| {
+            matches!(change, TypedItemChange::Placed(item) if matches!(item.body, ItemBody::User { .. }))
+        })
+        .count();
+    assert_eq!(
+        user_places, 1,
+        "one place for the user message: {changes:?}"
+    );
+    assert!(
+        changes.contains(&TypedItemChange::Updated((*user).clone())),
+        "readers see the Router's id and body at the echo's place: {changes:?}"
+    );
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|change| matches!(change, TypedItemChange::Completed(_)))
+            .collect::<Vec<_>>(),
+        [&TypedItemChange::Completed(router_id)]
+    );
+}
+
+/// A staged prompt's saved message is a cut preview with a body reference; the agent echoes
+/// the whole body, longer than that preview. Whether the echo comes after the Router placed
+/// its message or before, there is one user item, the Router's, at one place.
+#[test]
+fn a_whole_body_echo_longer_than_the_saved_preview_binds_to_the_router_message() {
+    for echo_first in [false, true] {
+        // Arrange
+        let mut view = TypedItemView::new(16);
+        let turn = new_turn();
+        start_turn(&mut view, &turn);
+        let whole = "the whole staged body, far longer than the preview the log keeps";
+        let preview = BoundedText::cut(
+            "the whole staged",
+            DecimalCount::from(u64::try_from(whole.len()).expect("length")),
+        )
+        .expect("preview");
+        let message = RouterUserMessage {
+            text: preview.clone(),
+            echo_match_text: whole.to_owned(),
+            ..router_message(&turn, "unused")
+        };
+        let router_id = message.item_id.clone();
+        let echo = named(ItemFamily::UserMessage, "agent-user-whole");
+
+        // Act
+        if echo_first {
+            draft(&mut view, &echo, echo_body(whole));
+        }
+        let placed_at = view
+            .place_router_user_message(message)
+            .expect("router message placed");
+        if !echo_first {
+            draft(&mut view, &echo, echo_body(whole));
+        }
+
+        // Assert
+        assert_eq!(placed_at, ItemOrder::from(0), "echo first: {echo_first}");
+        let items = view.snapshot(0).items;
+        let users = user_items(&items);
+        let [user] = users.as_slice() else {
+            panic!("echo first {echo_first}: expected one user item, got {users:?}");
+        };
+        assert_eq!(orders(&items), [0], "echo first: {echo_first}");
+        assert_eq!(user.id, router_id, "echo first: {echo_first}");
+        assert_eq!(user_text(user), preview.text(), "the saved preview stays");
+        assert_eq!(view.correlation_of(&router_id), Some(echo));
+    }
 }
 
 /// The hub places the Router's message under the session's lock, refuses a second place for

@@ -1,21 +1,23 @@
-//! The command owner's own view of turn ends (R66, D37): one watcher per session it has been
-//! asked about, on the log writer's live stream, telling the owner each `TurnEnded` the log
-//! records. Whoever drives the agent (the Host's adapter) asks for a session to be watched;
-//! the watches run on a task tracker the composer stops.
+//! The command owner's own view of each session it has been asked about: one watcher on the
+//! log writer's live stream telling the owner each `TurnEnded` the log records (R66, D37), and,
+//! when the hub is given, one watcher on the hub's typed items telling it the agent's output
+//! (R62). Whoever drives the agent (the Host's adapter) asks for a session to be watched; the
+//! watches run on a task tracker the composer stops.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use switchboard_session_events::{SessionLiveChange, SessionLogWriter};
+use switchboard_session_events::{ProviderSessionEventHub, SessionLiveChange, SessionLogWriter};
 use switchboard_session_log::{SessionLogEventPayload, SessionLogKey};
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::agent_output_watch::watch_agent_output;
 use crate::command_service::SessionCommandService;
 
-/// Asks for a session's turn ends to be watched; asking again for a watched session does
-/// nothing.
+/// Asks for a session's turn ends and agent output to be watched; asking again for a session
+/// already watched does nothing, and starts again whichever watcher has ended.
 #[derive(Clone)]
 pub struct TurnEndWatches {
     requests: mpsc::UnboundedSender<SessionLogKey>,
@@ -30,6 +32,8 @@ impl TurnEndWatches {
 /// The receiving half, run once the command owner exists.
 pub struct TurnEndRequests {
     requests: mpsc::UnboundedReceiver<SessionLogKey>,
+    /// The hub whose typed items carry the agent's output; without it no output is watched.
+    agent_output: Option<Arc<ProviderSessionEventHub>>,
 }
 
 #[must_use]
@@ -37,13 +41,34 @@ pub fn turn_end_channel() -> (TurnEndWatches, TurnEndRequests) {
     let (requests, receiver) = mpsc::unbounded_channel();
     (
         TurnEndWatches { requests },
-        TurnEndRequests { requests: receiver },
+        TurnEndRequests {
+            requests: receiver,
+            agent_output: None,
+        },
     )
 }
 
+type WatchedSessions = Arc<Mutex<BTreeSet<SessionLogKey>>>;
+
+/// Whether `session` was not yet watched, marking it watched.
+fn start_watching(watched: &WatchedSessions, session: &SessionLogKey) -> bool {
+    watched
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(session.clone())
+}
+
 impl TurnEndRequests {
-    /// Starts one watcher per requested session on `tasks` until `shutdown`, so whoever stops
-    /// the command owner can wait for every watcher.
+    /// Also watches each session's agent output on `hub`, so a placed prompt is seen at the
+    /// agent once the agent answers it (R62).
+    #[must_use]
+    pub fn with_agent_output(mut self, hub: Arc<ProviderSessionEventHub>) -> Self {
+        self.agent_output = Some(hub);
+        self
+    }
+
+    /// Starts the watchers of each requested session on `tasks` until `shutdown`, so whoever
+    /// stops the command owner can wait for every watcher.
     pub async fn run(
         mut self,
         service: SessionCommandService,
@@ -51,7 +76,8 @@ impl TurnEndRequests {
         shutdown: CancellationToken,
         tasks: TaskTracker,
     ) {
-        let watched: Arc<Mutex<BTreeSet<SessionLogKey>>> = Arc::default();
+        let turn_ends: WatchedSessions = Arc::default();
+        let outputs: WatchedSessions = Arc::default();
         loop {
             let session = tokio::select! {
                 biased;
@@ -61,20 +87,26 @@ impl TurnEndRequests {
                     None => return,
                 },
             };
-            if !watched
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(session.clone())
-            {
-                continue;
+            if start_watching(&turn_ends, &session) {
+                tasks.spawn(watch_turn_ends(
+                    session.clone(),
+                    service.clone(),
+                    Arc::clone(&writer),
+                    Arc::clone(&turn_ends),
+                    shutdown.clone(),
+                ));
             }
-            tasks.spawn(watch_turn_ends(
-                session,
-                service.clone(),
-                Arc::clone(&writer),
-                Arc::clone(&watched),
-                shutdown.clone(),
-            ));
+            if let Some(hub) = &self.agent_output
+                && start_watching(&outputs, &session)
+            {
+                tasks.spawn(watch_agent_output(
+                    session,
+                    service.clone(),
+                    Arc::clone(hub),
+                    Arc::clone(&outputs),
+                    shutdown.clone(),
+                ));
+            }
         }
     }
 }
@@ -83,7 +115,7 @@ async fn watch_turn_ends(
     session: SessionLogKey,
     service: SessionCommandService,
     writer: Arc<SessionLogWriter>,
-    watched: Arc<Mutex<BTreeSet<SessionLogKey>>>,
+    watched: WatchedSessions,
     shutdown: CancellationToken,
 ) {
     // A session with no log yet is watched again the next time the owner asks about it.

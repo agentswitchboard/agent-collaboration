@@ -18,6 +18,7 @@ use switchboard_session_read_service::{
 };
 use workspace_ids::{MachineId, PersonId, RouterRunId, SessionReadAddress};
 
+use crate::agent_output_correlation::AgentOutputCorrelation;
 use crate::command_ports::{CentralSessionCommandPort, CommandAgentPort};
 use crate::command_steps::{CommandStep, CommandStepProbe};
 use crate::command_values::Stage;
@@ -92,6 +93,8 @@ pub(crate) struct CommandCore {
     pub(crate) limits: CommandLimits,
     pub(crate) steps: Arc<dyn CommandStepProbe>,
     pub(crate) ids: SessionLogIdMint,
+    /// Placed prompts awaiting the agent's answering output (R62).
+    pub(crate) outputs: AgentOutputCorrelation,
     owners: Mutex<BTreeMap<SessionLogKey, Arc<tokio::sync::Mutex<OwnerState>>>>,
 }
 
@@ -132,6 +135,7 @@ impl CommandCore {
             limits: parts.limits,
             steps: parts.steps,
             ids: SessionLogIdMint::new(),
+            outputs: AgentOutputCorrelation::default(),
             owners: Mutex::default(),
         }
     }

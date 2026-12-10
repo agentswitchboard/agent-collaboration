@@ -32,7 +32,7 @@ fn run_lane_in_flight(
             () = retired.cancelled() => {}
             () = std::future::pending::<()>() => {}
         }
-        lanes.finish(&target, id);
+        lanes.finish(&target, id, RouterTitlePublishError::ProducerStopped);
     })
 }
 
@@ -44,10 +44,10 @@ fn send_newest_then_leave(
     target: &SessionRef,
     opened: &mut OpenedLane,
 ) -> (SessionTitle, bool) {
-    let sent = opened.titles.borrow_and_update().clone();
+    let sent = opened.titles.borrow_and_update().title.clone();
     let left = lanes.finish_if_caught_up(target, opened.id, &opened.titles);
     if left {
-        lanes.finish(target, opened.id);
+        lanes.finish(target, opened.id, RouterTitlePublishError::LaneEnded);
     }
     (sent, left)
 }
@@ -72,7 +72,7 @@ async fn a_caught_up_lane_leaves_at_once_and_keeps_nothing() {
     assert_eq!(*running.borrow(), 0);
     let next = lanes.offer(&session, title("Later"), &stopped).unwrap();
     assert_ne!(next.id, opened.id);
-    assert_eq!(*next.titles.borrow(), title("Later"));
+    assert_eq!(next.titles.borrow().title, title("Later"));
 }
 
 #[tokio::test]
@@ -82,7 +82,7 @@ async fn a_title_offered_before_the_lane_leaves_keeps_the_lane_and_is_sent() {
     let stopped = CancellationToken::new();
     let session = target("busy");
     let mut opened = lanes.offer(&session, title("First"), &stopped).unwrap();
-    let first = opened.titles.borrow_and_update().clone();
+    let first = opened.titles.borrow_and_update().title.clone();
 
     // Act: a newer title arrives before the lane checks whether it is done.
     assert!(lanes.offer(&session, title("Second"), &stopped).is_none());
@@ -129,7 +129,7 @@ async fn retiring_a_lane_with_a_title_in_flight_stops_its_task_and_forgets_it() 
     // leaves it alone.
     let reopened = lanes.offer(&session, title("Third"), &stopped).unwrap();
     assert_ne!(reopened.id, first_lane);
-    lanes.finish(&session, first_lane);
+    lanes.finish(&session, first_lane, RouterTitlePublishError::LaneEnded);
     assert!(lanes.has_lane(&session));
 }
 
@@ -140,7 +140,7 @@ async fn a_lane_that_ends_on_its_own_keeps_no_entry() {
     let session = target("stopped-by-central");
     let opened = lanes.offer(&session, title("Only"), &stopped).unwrap();
 
-    lanes.finish(&session, opened.id);
+    lanes.finish(&session, opened.id, RouterTitlePublishError::LaneEnded);
 
     assert!(!lanes.has_lane(&session));
     assert_eq!(*lanes.running_tasks().borrow(), 0);
@@ -166,4 +166,75 @@ async fn stopping_the_producer_stops_every_lane() {
     }
     assert_eq!(*lanes.running_tasks().borrow(), 0);
     assert!(!lanes.has_lane(&target("one")) && !lanes.has_lane(&target("two")));
+}
+
+#[tokio::test]
+async fn a_publisher_hears_only_the_answer_for_offers_the_lane_had_read() {
+    // Arrange: the lane read the first title; a second arrived after.
+    let lanes = TitleLanes::default();
+    let stopped = CancellationToken::new();
+    let session = target("published");
+    let (opened, mut first) = lanes.offer_awaiting_settlement(&session, title("First"), &stopped);
+    let mut opened = opened.unwrap();
+    let read = opened.titles.borrow_and_update().offer;
+    let (none, mut second) = lanes.offer_awaiting_settlement(&session, title("Second"), &stopped);
+    assert!(none.is_none(), "the running lane takes the second title");
+
+    // Act: Central's answer for what the lane read went unanswered.
+    let lost = Err(RouterTitlePublishError::NotAnswered(
+        crate::TitleUpdateNotAnswered::AnswerLost,
+    ));
+    lanes.settle_through(&session, opened.id, read, lost);
+
+    // Assert: the first publisher hears it; the second still waits, then
+    // hears Central applied the title the lane read next.
+    assert_eq!(first.try_recv(), Ok(lost));
+    assert_eq!(
+        second.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    );
+    let next = opened.titles.borrow_and_update().offer;
+    assert!(next > read);
+    lanes.settle_through(&session, opened.id, next, Ok(()));
+    assert_eq!(second.try_recv(), Ok(Ok(())));
+}
+
+#[tokio::test]
+async fn a_lane_that_leaves_without_settling_tells_its_waiting_publishers() {
+    // Arrange: three sessions, each with a publisher waiting on its title.
+    let lanes = TitleLanes::default();
+    let stopped = CancellationToken::new();
+    let [retired, ended, left] = ["retired", "ended", "left"].map(target);
+    let (_, mut retired_settlement) =
+        lanes.offer_awaiting_settlement(&retired, title("Retired"), &stopped);
+    let (ended_lane, mut ended_settlement) =
+        lanes.offer_awaiting_settlement(&ended, title("Ended"), &stopped);
+    let (left_lane, mut left_settlement) =
+        lanes.offer_awaiting_settlement(&left, title("Left"), &stopped);
+    let mut left_lane = left_lane.unwrap();
+
+    // Act: one registration ends, one lane stops on its own, and one is
+    // caught up without Central having stored its title.
+    lanes.retire(&retired);
+    lanes.finish(
+        &ended,
+        ended_lane.unwrap().id,
+        RouterTitlePublishError::LinkGone,
+    );
+    drop(left_lane.titles.borrow_and_update());
+    assert!(lanes.finish_if_caught_up(&left, left_lane.id, &left_lane.titles));
+
+    // Assert: none is told its title was stored.
+    assert_eq!(
+        retired_settlement.try_recv(),
+        Ok(Err(RouterTitlePublishError::RegistrationEnded))
+    );
+    assert_eq!(
+        ended_settlement.try_recv(),
+        Ok(Err(RouterTitlePublishError::LinkGone))
+    );
+    assert_eq!(
+        left_settlement.try_recv(),
+        Ok(Err(RouterTitlePublishError::LaneEnded))
+    );
 }

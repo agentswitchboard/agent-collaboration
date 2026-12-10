@@ -19,7 +19,10 @@ use switchboard_session_command_service::{
     CommandLimits, CommandServiceParts, NoCommandSteps, SessionCommandService,
 };
 use switchboard_session_events::{RecordingBudget, SessionLogWriter, SessionLogWriterTask};
-use switchboard_session_log::{SessionLogKey, SessionLogSessionInput, WaitingEntry};
+use switchboard_session_log::{
+    CommandEvent, SessionLogEventPayload, SessionLogKey, SessionLogSessionInput, SessionLogStore,
+    WaitingEntry,
+};
 use switchboard_session_payloads::TurnId;
 use switchboard_session_ports::{
     SessionCommandPort, TicketAuthorityFloors, VerifiedReadPrincipal,
@@ -295,6 +298,21 @@ impl Rig {
         Self::start(parts, writer, task, RESTARTED_RUN).await
     }
 
+    /// Ends this run as a stopped Router's ends and waits until its log file is released, so
+    /// another process may open the file next.
+    pub async fn close(mut self) {
+        self.stop.cancel();
+        if let Some(writer_task) = self.writer_task.take() {
+            writer_task.await.expect("the writer task ended");
+        }
+        let writer = Arc::clone(&self.writer);
+        drop(self);
+        writer
+            .close_when_last()
+            .await
+            .expect("the run's log closes");
+    }
+
     pub fn folder(&self) -> Arc<tempfile::TempDir> {
         Arc::clone(&self.folder)
     }
@@ -515,6 +533,48 @@ pub async fn count_rows(path: &std::path::Path, query: &str) -> i64 {
         .expect("count");
     connection.close().await.expect("close");
     count
+}
+
+/// Every command event the log file holds for session `name`, in order, decoded through a
+/// store of its own that runs no repair, so a killed run's file is read as it was left.
+pub async fn saved_commands(path: &std::path::Path, name: &str) -> Vec<CommandEvent> {
+    let mut store = SessionLogStore::open(path).await.expect("store");
+    let head = store
+        .head(&session_key(name))
+        .await
+        .expect("head")
+        .expect("session");
+    let mut commands = Vec::new();
+    let mut after = 0;
+    loop {
+        let page = store
+            .events_after(&head.history_id, after, 512)
+            .await
+            .expect("events");
+        let Some(last) = page.last() else { break };
+        after = last.event_number;
+        commands.extend(
+            page.into_iter()
+                .filter_map(|event| match event.record.payload {
+                    SessionLogEventPayload::Command { command } => Some(command),
+                    _ => None,
+                }),
+        );
+    }
+    store.close().await.expect("the store closes");
+    commands
+}
+
+/// How many events the log file holds under `request_id`, read through a connection of its own.
+pub async fn count_events_of_request(path: &std::path::Path, request_id: &RequestId) -> i64 {
+    count_rows(
+        path,
+        &format!(
+            "SELECT COUNT(*) FROM session_events WHERE request_id = '{}'",
+            request_id.as_str()
+        ),
+    )
+    .await
 }
 
 /// Text parts of a prompt.

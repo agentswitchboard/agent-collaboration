@@ -399,8 +399,60 @@ enum Step {
     Refuse(usize),
 }
 
-#[hegel::test(test_cases = 60)]
-fn the_waiting_index_always_equals_the_list_the_events_alone_rebuild(case: hegel::TestCase) {
+/// The command events the property saves, counted only once the log saved them.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum SavedKind {
+    QueuedWaiting,
+    QueuedPaused,
+    Claimed,
+    Cancelled,
+    Released,
+    QueuePaused,
+    QueueResumed,
+    Refused,
+}
+
+const SAVED_KINDS: [SavedKind; 8] = [
+    SavedKind::QueuedWaiting,
+    SavedKind::QueuedPaused,
+    SavedKind::Claimed,
+    SavedKind::Cancelled,
+    SavedKind::Released,
+    SavedKind::QueuePaused,
+    SavedKind::QueueResumed,
+    SavedKind::Refused,
+];
+
+#[derive(Default)]
+struct KindReach(std::sync::Mutex<std::collections::BTreeMap<SavedKind, u64>>);
+
+impl KindReach {
+    fn saved(&self, kind: SavedKind) {
+        *self.0.lock().expect("reach").entry(kind).or_default() += 1;
+    }
+
+    fn counts(&self) -> std::collections::BTreeMap<SavedKind, u64> {
+        let reached = self.0.lock().expect("reach");
+        SAVED_KINDS
+            .iter()
+            .map(|kind| (*kind, reached.get(kind).copied().unwrap_or_default()))
+            .collect()
+    }
+}
+
+#[test]
+fn the_waiting_index_always_equals_the_list_the_events_alone_rebuild() {
+    let reach = KindReach::default();
+    index_campaign(&reach);
+    let counts = reach.counts();
+    eprintln!("V29 index campaign reachability: {counts:?}");
+    for (kind, saved) in &counts {
+        assert!(*saved > 0, "the campaign never saved {kind:?}: {counts:?}");
+    }
+}
+
+#[hegel::standalone_function(test_cases = 60)]
+fn index_campaign(case: hegel::TestCase, reach: &KindReach) {
     let steps: Vec<Step> = (0..case.draw(gs::integers::<usize>().max_value(24)))
         .map(|_| match case.draw(gs::integers::<u8>().max_value(6)) {
             0 => Step::Queue(case.draw(gs::booleans())),
@@ -420,7 +472,6 @@ fn the_waiting_index_always_equals_the_list_the_events_alone_rebuild(case: hegel
         let folder = tempfile::tempdir().expect("temp folder");
         let mut store = open_store(folder.path()).await;
         let key = add_session(&mut store, "generated").await;
-        let mut refused = 0_usize;
         for (next, step) in (1_u32..).zip(steps) {
             let queued: Vec<String> = waiting(&mut store, &key)
                 .await
@@ -429,6 +480,16 @@ fn the_waiting_index_always_equals_the_list_the_events_alone_rebuild(case: hegel
                 .collect();
             let pick = |index: usize| queued.get(index % queued.len().max(1)).cloned();
             let actor = request(10_000 + next);
+            let kind = match step {
+                Step::Queue(true) => Some(SavedKind::QueuedPaused),
+                Step::Queue(false) => Some(SavedKind::QueuedWaiting),
+                Step::Claim(index) => pick(index).map(|_| SavedKind::Claimed),
+                Step::Cancel(index) => pick(index).map(|_| SavedKind::Cancelled),
+                Step::Release(index) => pick(index).map(|_| SavedKind::Released),
+                Step::Pause => Some(SavedKind::QueuePaused),
+                Step::Resume => Some(SavedKind::QueueResumed),
+                Step::Refuse(index) => pick(index).map(|_| SavedKind::Refused),
+            };
             let result = match step {
                 Step::Queue(paused) => {
                     let id = request(next);
@@ -526,7 +587,6 @@ fn the_waiting_index_always_equals_the_list_the_events_alone_rebuild(case: hegel
                 }
                 Step::Refuse(index) => match pick(index) {
                     Some(id) => {
-                        refused += 1;
                         save(
                             &mut store,
                             &key,
@@ -548,7 +608,9 @@ fn the_waiting_index_always_equals_the_list_the_events_alone_rebuild(case: hegel
                 rebuilt(&mut store, &key).await,
                 "after {step:?}"
             );
+            if let Some(kind) = kind {
+                reach.saved(kind);
+            }
         }
-        let _ = refused;
     });
 }

@@ -1,5 +1,7 @@
 //! Which provider sessions have a running title lane (`sessions/DEL-22`,
-//! R57), so a lane can be retired when its registration ends.
+//! R57), so a lane can be retired when its registration ends, and who is
+//! waiting for Central to settle a title a lane was offered
+//! (`session-stream/DEL-15`, R75).
 //!
 //! A lane runs only while it has a title to send: once Central has settled
 //! the newest title it was given, it leaves the table and its task returns,
@@ -9,18 +11,25 @@
 //! lane is leaving either reaches that lane, which then stays, or opens the
 //! next one.
 //!
+//! Each title a lane is offered is numbered in offer order. A publisher that
+//! waits on its title is held in the lane's entry under that number, so the
+//! lane tells it how Central settled every title up to the one it last read;
+//! a lane that leaves, is retired or ends tells every publisher still waiting
+//! that its title was not settled.
+//!
 //! The registration owns this table: every path that forgets a registration
 //! locally retires the session's lane, which cancels a lane still sending or
 //! retrying and drops its entry. A lane that ends on its own drops its entry
 //! too, so the table holds only running lanes.
 
+use crate::session_title_settlement::{RouterTitlePublishError, TitleSettlement};
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::SessionTitle;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Default)]
@@ -37,18 +46,38 @@ struct LaneTable {
 
 struct RunningLane {
     id: LaneId,
-    newest: watch::Sender<SessionTitle>,
+    newest: watch::Sender<OfferedTitle>,
+    /// The number the next title offered to this lane gets.
+    next_offer: u64,
+    /// Publishers waiting for Central to settle a title they offered.
+    waiters: Vec<SettlementWaiter>,
     retired: CancellationToken,
+}
+
+struct SettlementWaiter {
+    offer: TitleOffer,
+    settled: oneshot::Sender<TitleSettlement>,
 }
 
 /// Tells one lane apart from a later lane for the same session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LaneId(u64);
 
+/// Orders the titles one lane was offered: a later offer has a larger number.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct TitleOffer(u64);
+
+/// One title a lane was offered, with its place in offer order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct OfferedTitle {
+    pub(crate) offer: TitleOffer,
+    pub(crate) title: SessionTitle,
+}
+
 /// What a newly opened lane's task runs with.
 pub(crate) struct OpenedLane {
     pub(crate) id: LaneId,
-    pub(crate) titles: watch::Receiver<SessionTitle>,
+    pub(crate) titles: watch::Receiver<OfferedTitle>,
     /// Cancelled when the session's registration ends or the producer stops.
     pub(crate) retired: CancellationToken,
 }
@@ -66,20 +95,57 @@ impl TitleLanes {
         title: SessionTitle,
         stopped: &CancellationToken,
     ) -> Option<OpenedLane> {
+        self.offer_with(target, title, stopped, None)
+    }
+
+    /// As [`Self::offer`], and the returned receiver is told how Central
+    /// settled `title`: `Ok` once Central has stored it or a title offered
+    /// after it, an error once the lane can no longer get it stored.
+    pub(crate) fn offer_awaiting_settlement(
+        &self,
+        target: &SessionRef,
+        title: SessionTitle,
+        stopped: &CancellationToken,
+    ) -> (Option<OpenedLane>, oneshot::Receiver<TitleSettlement>) {
+        let (settled, settlement) = oneshot::channel();
+        (
+            self.offer_with(target, title, stopped, Some(settled)),
+            settlement,
+        )
+    }
+
+    fn offer_with(
+        &self,
+        target: &SessionRef,
+        title: SessionTitle,
+        stopped: &CancellationToken,
+        settled: Option<oneshot::Sender<TitleSettlement>>,
+    ) -> Option<OpenedLane> {
         let mut table = self.table();
-        if let Some(lane) = table.lanes.get(target) {
-            lane.newest.send_replace(title);
+        if let Some(lane) = table.lanes.get_mut(target) {
+            let offer = TitleOffer(lane.next_offer);
+            lane.next_offer = lane.next_offer.saturating_add(1);
+            lane.newest.send_replace(OfferedTitle { offer, title });
+            if let Some(settled) = settled {
+                lane.waiters.push(SettlementWaiter { offer, settled });
+            }
             return None;
         }
         let id = LaneId(table.next_lane);
         table.next_lane = table.next_lane.wrapping_add(1);
-        let (newest, titles) = watch::channel(title);
+        let offer = TitleOffer(0);
+        let (newest, titles) = watch::channel(OfferedTitle { offer, title });
         let retired = stopped.child_token();
         table.lanes.insert(
             target.clone(),
             RunningLane {
                 id,
                 newest,
+                next_offer: 1,
+                waiters: settled
+                    .map(|settled| SettlementWaiter { offer, settled })
+                    .into_iter()
+                    .collect(),
                 retired: retired.clone(),
             },
         );
@@ -94,10 +160,36 @@ impl TitleLanes {
         })
     }
 
-    /// The session's registration ended: its lane stops and is forgotten.
+    /// Lane `id` has Central's answer for every title up to `through`: each
+    /// publisher waiting on one of them is told `outcome`.
+    pub(crate) fn settle_through(
+        &self,
+        target: &SessionRef,
+        id: LaneId,
+        through: TitleOffer,
+        outcome: TitleSettlement,
+    ) {
+        let mut table = self.table();
+        if let Some(lane) = table.lanes.get_mut(target)
+            && lane.id == id
+        {
+            let (due, waiting) = std::mem::take(&mut lane.waiters)
+                .into_iter()
+                .partition::<Vec<_>, _>(|waiter| waiter.offer <= through);
+            lane.waiters = waiting;
+            tell(due, outcome);
+        }
+    }
+
+    /// The session's registration ended: its lane stops and is forgotten,
+    /// and nobody still waiting on it gets its title settled.
     pub(crate) fn retire(&self, target: &SessionRef) {
         if let Some(lane) = self.table().lanes.remove(target) {
             lane.retired.cancel();
+            tell(
+                lane.waiters,
+                Err(RouterTitlePublishError::RegistrationEnded),
+            );
         }
     }
 
@@ -111,26 +203,31 @@ impl TitleLanes {
         &self,
         target: &SessionRef,
         id: LaneId,
-        titles: &watch::Receiver<SessionTitle>,
+        titles: &watch::Receiver<OfferedTitle>,
     ) -> bool {
         let mut table = self.table();
         // An error means the lane was retired and its sender dropped.
         if titles.has_changed().unwrap_or(false) {
             return false;
         }
-        if table.lanes.get(target).is_some_and(|lane| lane.id == id) {
-            table.lanes.remove(target);
+        if table.lanes.get(target).is_some_and(|lane| lane.id == id)
+            && let Some(lane) = table.lanes.remove(target)
+        {
+            tell(lane.waiters, Err(RouterTitlePublishError::LaneEnded));
         }
         true
     }
 
-    /// Lane `id`'s task returned. Its entry goes, unless it already left
-    /// (caught up or retired) and perhaps a newer lane for the session took
-    /// its place. Called once per task, so the running count drops once.
-    pub(crate) fn finish(&self, target: &SessionRef, id: LaneId) {
+    /// Lane `id`'s task returned, for `why`. Its entry goes, and whoever still
+    /// waits on it is told `why`, unless it already left (caught up or
+    /// retired) and perhaps a newer lane for the session took its place.
+    /// Called once per task, so the running count drops once.
+    pub(crate) fn finish(&self, target: &SessionRef, id: LaneId, why: RouterTitlePublishError) {
         let mut table = self.table();
-        if table.lanes.get(target).is_some_and(|lane| lane.id == id) {
-            table.lanes.remove(target);
+        if table.lanes.get(target).is_some_and(|lane| lane.id == id)
+            && let Some(lane) = table.lanes.remove(target)
+        {
+            tell(lane.waiters, Err(why));
         }
         #[cfg(any(test, feature = "test-support"))]
         table
@@ -148,6 +245,13 @@ impl TitleLanes {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn running_tasks(&self) -> watch::Receiver<usize> {
         self.table().running_tasks.subscribe()
+    }
+}
+
+/// Tells each of `waiters` `outcome`; one that stopped waiting is skipped.
+fn tell(waiters: Vec<SettlementWaiter>, outcome: TitleSettlement) {
+    for waiter in waiters {
+        let _gone = waiter.settled.send(outcome);
     }
 }
 

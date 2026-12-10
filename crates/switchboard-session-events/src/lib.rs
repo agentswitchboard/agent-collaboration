@@ -13,7 +13,8 @@ pub use draft_journal_writer::{
     DRAFT_SAVE_TICK, DraftJournalWriter, DraftLayoutRollout, DraftPartKey, DraftTickReport,
 };
 pub use durable_publication::{
-    DurablePublicationOutcome, DurablePublisher, session_log_input, session_log_key,
+    DurablePublicationOutcome, DurablePublisher, hub_session_for_log_key, session_log_input,
+    session_log_key,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_session_event_hub::HeldSessionHistory;

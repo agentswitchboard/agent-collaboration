@@ -11,6 +11,7 @@ use switchboard_session_payloads::{
     CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, ItemOrder, TurnId, UserBody,
 };
 
+use crate::agent_output_correlation::AnsweringOutput;
 use crate::command_core::{CommandCore, EffectCheck};
 use crate::command_ports::{AgentPrompt, PlacementOutcome, PromptUserMessage};
 use crate::command_steps::CommandStep;
@@ -159,13 +160,22 @@ impl CommandCore {
             PlacementOutcome::Placed {
                 turn_id: placed_turn,
                 place,
-            } => self
-                .place(&delivery, &agent_prompt, &placed_turn, place)
-                .await
-                .unwrap_or(CommandEnding::MayHaveHappened {
-                    event_number: claim_number,
-                })
-                .into_steer_if(steer && placed_turn == turn_id),
+            } => {
+                let steered = steer && placed_turn == turn_id;
+                // R62: a steer is answered only by output after its own message; a prompt
+                // that started its turn (or that the agent started one for) by any on it.
+                let answering = if steered {
+                    AnsweringOutput::AfterPlace(place.get())
+                } else {
+                    AnsweringOutput::AnyOnTurn
+                };
+                self.place(&delivery, &agent_prompt, &placed_turn, place, answering)
+                    .await
+                    .unwrap_or(CommandEnding::MayHaveHappened {
+                        event_number: claim_number,
+                    })
+                    .into_steer_if(steered)
+            }
             PlacementOutcome::Refused(reason) => {
                 let saved = self
                     .save(
@@ -190,13 +200,16 @@ impl CommandCore {
     }
 
     /// R71, R78: the placement and the user message, at the place the hub gave it and with the
-    /// same fields the agent port was handed, in one forced save.
+    /// same fields the agent port was handed, in one forced save. Only once that is saved does
+    /// the prompt await the agent's answering output, and is seen at the agent if that output
+    /// already came (R62).
     async fn place(
         &self,
         delivery: &Delivery,
         prompt: &AgentPrompt,
         turn_id: &TurnId,
         place: ItemOrder,
+        answering: AnsweringOutput,
     ) -> Option<CommandEnding> {
         let item_id = &prompt.item_id;
         let message = prompt.user_message.clone();
@@ -229,6 +242,13 @@ impl CommandCore {
             .await
             .ok()?;
         self.step(CommandStep::PlacementFlushed);
+        if self
+            .outputs
+            .placed(&delivery.log_key, &delivery.request_id, turn_id, answering)
+        {
+            self.output_seen(&delivery.log_key, &delivery.request_id)
+                .await;
+        }
         Some(CommandEnding::Started {
             event_number: numbers.first().copied()?,
             turn_id: turn_id.clone(),

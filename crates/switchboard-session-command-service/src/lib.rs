@@ -4,6 +4,8 @@
 //! [`CommandAgentPort`] and Central only through [`CentralSessionCommandPort`], never inside a
 //! save. It serves no network itself; the Host wires its ports.
 
+mod agent_output_correlation;
+mod agent_output_watch;
 mod command_core;
 mod command_ports;
 mod command_service;

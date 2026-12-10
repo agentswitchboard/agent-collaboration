@@ -5,7 +5,8 @@
 //! is kept beside the Router's id, per family, across a reload of the session (R25). This
 //! view sits beside the chronological event history; it never reorders `attach` (D11).
 //! The Router's own user message for a prompt it sent takes its place from the same count,
-//! and the agent's echo of it is bound to that place, never placed again (B1).
+//! and the agent's echo of it is bound to that place, never placed again (B1). An echo the
+//! agent sent before the Router placed its message gives the message its own place instead.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -18,7 +19,7 @@ use switchboard_session_payloads::{
 };
 use tokio::sync::broadcast;
 
-use super::router_user_message::{AwaitedRouterEchoes, RouterUserMessage};
+use super::router_user_message::{AwaitedRouterEchoes, RouterUserMessage, echoes};
 
 /// The most an item may encode to: one watch frame carries it whole (D22).
 pub const ITEM_LIMIT_BYTES: usize = 384 * 1024;
@@ -36,7 +37,9 @@ pub struct TypedItemsSnapshot {
 pub enum TypedItemChange {
     /// The hub saw the item for the first time and gave it its id and place.
     Placed(Item),
-    /// A later body of an item already placed; id, place and group are unchanged.
+    /// A later body of an item already placed; place and group are unchanged. The id is
+    /// unchanged too, except once: when the Router's own user message takes the place of
+    /// the agent's earlier echo of it, that place carries the Router's id from then on (B1).
     Updated(Item),
     /// The agent finished the item.
     Completed(ItemId),
@@ -165,11 +168,23 @@ impl TypedItemView {
     }
 
     /// Places the Router's own user message at the next place, from the same count agent
-    /// items use, as a finished item (B1). Its agent echo is awaited on its turn.
+    /// items use, as a finished item (B1). Its agent echo is awaited on its turn. When the
+    /// agent already echoed it, the message takes the echo's place instead of a new one.
     pub(super) fn place_router_user_message(
         &mut self,
         message: RouterUserMessage,
     ) -> Result<ItemOrder, TypedItemRejected> {
+        // One id names one item at one place (R24).
+        if self
+            .items
+            .values()
+            .any(|placed| placed.item.id == message.item_id)
+        {
+            return Err(TypedItemRejected);
+        }
+        if let Some(order) = self.earlier_echo_of(&message) {
+            return Ok(self.adopt_earlier_echo(order, message));
+        }
         let RouterUserMessage {
             item_id,
             turn,
@@ -178,14 +193,10 @@ impl TypedItemView {
             display_alias,
             body_ref,
             first_seen_at_ms,
+            echo_match_text,
         } = message;
-        // One id names one item at one place (R24).
-        if self.items.values().any(|placed| placed.item.id == item_id) {
-            return Err(TypedItemRejected);
-        }
         self.open_group = None;
         let order = self.allocate_order();
-        let awaited_text = text.text().to_owned();
         let mut item = Item {
             id: item_id,
             turn: Some(turn.clone()),
@@ -210,11 +221,70 @@ impl TypedItemView {
                 completed: true,
             },
         );
-        self.router_echoes.await_echo(turn, awaited_text, order);
+        self.router_echoes.await_echo(turn, echo_match_text, order);
         let id = item.id.clone();
         let _no_subscribers = self.sender.send(TypedItemChange::Placed(item));
         let _no_subscribers = self.sender.send(TypedItemChange::Completed(id));
         Ok(ItemOrder::from(order))
+    }
+
+    /// The place of the oldest agent user message on the message's turn that echoes it and
+    /// is not yet bound to a Router message: the agent echoed before the Router placed it.
+    fn earlier_echo_of(&self, message: &RouterUserMessage) -> Option<u64> {
+        self.items.iter().find_map(|(order, placed)| {
+            let PlacedBy::Agent(_) = placed.placed_by else {
+                return None;
+            };
+            let ItemBody::User {
+                body: UserBody::Message { text, .. },
+            } = &placed.item.body
+            else {
+                return None;
+            };
+            (placed.item.turn.as_ref() == Some(&message.turn)
+                && echoes(&message.echo_match_text, text.text()))
+            .then_some(*order)
+        })
+    }
+
+    /// The Router's message takes the place of the agent's earlier echo of it: one item at
+    /// that place, with the Router's id, body and first sight, and the echo's identity kept
+    /// beside it so the echo's later drafts and completion stay with it. Readers see its id
+    /// and body change at the same place, then its completion.
+    fn adopt_earlier_echo(&mut self, order: u64, message: RouterUserMessage) -> ItemOrder {
+        let RouterUserMessage {
+            item_id,
+            text,
+            sender,
+            display_alias,
+            body_ref,
+            first_seen_at_ms,
+            ..
+        } = message;
+        let Some(placed) = self.items.get_mut(&order) else {
+            return ItemOrder::from(order);
+        };
+        let echo = placed.placed_by.correlation().cloned();
+        placed.placed_by = PlacedBy::Router { echo: echo.clone() };
+        placed.completed = true;
+        placed.item.id = item_id.clone();
+        placed.item.first_seen_at_ms = first_seen_at_ms;
+        let body = ItemBody::User {
+            body: UserBody::Message {
+                text,
+                sender,
+                display_alias,
+                body_ref,
+            },
+        };
+        placed.item.body = guarded_body(&placed.item, body);
+        let item = placed.item.clone();
+        if let Some(echo) = echo {
+            self.remember_router_id(&echo, item_id.clone());
+        }
+        let _no_subscribers = self.sender.send(TypedItemChange::Updated(item));
+        let _no_subscribers = self.sender.send(TypedItemChange::Completed(item_id));
+        ItemOrder::from(order)
     }
 
     /// A new history number: old subscribers must attach again. With `replace_items` the

@@ -149,6 +149,41 @@ fn ended(
     })
 }
 
+/// The waiting entry a pull-back named, when `events` are a pull-back's own events.
+pub(crate) fn pulled_back_target(events: &[StoredSessionLogEvent]) -> Option<String> {
+    events.iter().find_map(|event| match &event.record.payload {
+        SessionLogEventPayload::Command {
+            command: CommandEvent::Received { receipt },
+        } => match &receipt.action {
+            ReceiptAction::QueueChange {
+                target_request_id,
+                change: QueueChangeKind::PullBack,
+                ..
+            } => Some(target_request_id.to_string()),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// The parts a queued prompt was admitted with, from its own queued receipt: the parts a
+/// repeat of the pull-back that took it gets back (R60, R67), after the entry left the list.
+pub(crate) fn queued_parts(
+    target_events: &[StoredSessionLogEvent],
+) -> Option<Vec<switchboard_session_calls::PromptPart>> {
+    target_events
+        .iter()
+        .find_map(|event| match &event.record.payload {
+            SessionLogEventPayload::Command {
+                command: CommandEvent::Queued { receipt, .. },
+            } => match &receipt.action {
+                ReceiptAction::Prompt { prompt } => Some(composer_parts(&prompt.parts)),
+                _ => None,
+            },
+            _ => None,
+        })
+}
+
 /// A waiting prompt's parts as the composer gets them back (R67).
 pub(crate) fn composer_parts(parts: &[AdmittedPart]) -> Vec<switchboard_session_calls::PromptPart> {
     parts
