@@ -44,6 +44,7 @@ mod collaboration_lifecycle;
 #[cfg(test)]
 mod host_restart_admission_tests;
 mod lifecycle_convergence;
+mod local_owner_proof_work;
 #[cfg(all(
     debug_assertions,
     any(all(test, feature = "runtime-test-support"), feature = "test-support")
@@ -161,6 +162,12 @@ pub enum HostError {
     /// Router compatibility observation failed.
     #[error(transparent)]
     RouterProbe(#[from] RouterProbeError),
+    /// The local owner proof key could not be drawn at Host start.
+    #[error(transparent)]
+    LocalOwnerProofKey(#[from] switchboard_ticket_authority::LocalOwnerProofRandomnessError),
+    /// The session read run id minted at Host start was not a UUIDv7.
+    #[error("session read run id: {0}")]
+    SessionReadRun(workspace_ids::IdValidationError),
     /// No compatible router was available and no owned launch command was supplied.
     #[error("no compatible Codex router is available")]
     RouterUnavailable,
@@ -315,6 +322,10 @@ impl HostRuntime {
         let router_executable_observer = std::sync::Arc::new(tokio::sync::Mutex::new(
             crate::RouterExecutableObserver::capture(std::env::current_exe(), running_version),
         ));
+        // pq-cryptography/R10: one key for this Host, from the CSPRNG, for the owner's OS user.
+        let local_owner_proofs = switchboard_ticket_authority::LocalOwnerProofAuthority::new(
+            rustix::process::geteuid().as_raw(),
+        )?;
         let mut interrupt =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
                 .map_err(HostError::Signal)?;
@@ -337,6 +348,13 @@ impl HostRuntime {
         )
         .await;
         let host_clock = Arc::new(router_clock::SystemRuntimeClock::new());
+        // mac-cutover/G11: one read run per Host start; positions survive link reconnects.
+        let session_read_facts =
+            crate::collaboration_runtime::session_read_composition::SessionReadHostFacts::mint(
+                local_owner_proofs.verifier(),
+                host_clock.as_ref(),
+            )
+            .map_err(HostError::SessionReadRun)?;
         let (router_result, app_server_result) = tokio::join!(
             startup_convergence::start_router(
                 &config,
@@ -386,7 +404,8 @@ impl HostRuntime {
             &app_server,
             readiness.remote_control_server_name().cloned(),
             router_executable_check,
-            host_clock,
+            Arc::clone(&host_clock),
+            session_read_facts,
         )
         .await
         {
@@ -539,6 +558,8 @@ impl HostRuntime {
                         active_status: &mut active_status,
                         update_drain_active,
                         router_executable_observer: std::sync::Arc::clone(&router_executable_observer),
+                        local_owner_proofs: &local_owner_proofs,
+                        clock: Arc::clone(&host_clock) as Arc<dyn router_clock::RuntimeClock>,
                         interactive_admission: collaboration.as_ref().and_then(|owner| owner.interactive_session_admission()),
                         connection_tasks: &mut connection_tasks,
                     }).await;

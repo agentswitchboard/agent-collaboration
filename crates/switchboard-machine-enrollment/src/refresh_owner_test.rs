@@ -59,6 +59,13 @@ impl FakeStore {
         }
     }
 
+    fn owner(&self) -> Option<crate::PersonId> {
+        match self.snapshot() {
+            StoredEnrollment::Active(binding) => binding.owner_person_id,
+            _ => None,
+        }
+    }
+
     fn write(
         &self,
         expected: BindingGeneration,
@@ -220,6 +227,8 @@ struct SignInState {
     revision: AtomicUsize,
     lose_answer: AtomicBool,
     stale_answers: AtomicUsize,
+    /// The enrolling person each rotated access token names, if any.
+    names_owner: Mutex<Option<crate::PersonId>>,
 }
 
 impl SignInState {
@@ -275,6 +284,7 @@ impl RefreshSource for FakeSignIn {
                 } else {
                     Duration::from_secs(60)
                 },
+                owner_person_id: self.0.names_owner.lock().expect("owner").clone(),
             })
         }
     }
@@ -323,6 +333,7 @@ fn binding(version: u64, revision: usize) -> EnrollmentBinding {
         generation: generation(version),
         context: context(),
         credential: wire_credential(revision),
+        owner_person_id: None,
     }
 }
 
@@ -361,6 +372,7 @@ impl Fixture {
             revision: AtomicUsize::new(0),
             lose_answer: AtomicBool::new(false),
             stale_answers: AtomicUsize::new(0),
+            names_owner: Mutex::new(None),
         });
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let owner = RefreshOwner::new(
@@ -652,6 +664,35 @@ fn a_lost_answer_then_a_definitive_refusal_ends_the_binding() {
         fixture.server.sent(),
         vec![refresh_secret(0), refresh_secret(0)]
     );
+}
+
+/// `initiative/D135`: an enrollment saved before its owner was recorded takes the enrolling
+/// person from the first rotation that names them, and a later rotation that names no one
+/// keeps them.
+#[test]
+fn a_rotation_records_the_enrolling_person_and_one_naming_no_one_keeps_them() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.store.owner(), None);
+    let person: crate::PersonId = "019a0000-0000-7000-8000-0000000000b7"
+        .parse()
+        .expect("person");
+    *fixture.server.names_owner.lock().expect("owner") = Some(person.clone());
+    expect_lease(
+        poll_once(std::pin::pin!(fixture.owner.lease(AccessRequest::Usable))),
+        2,
+        1,
+    );
+    assert_eq!(fixture.store.owner(), Some(person.clone()));
+
+    *fixture.server.names_owner.lock().expect("owner") = None;
+    expect_lease(
+        poll_once(std::pin::pin!(
+            fixture.owner.lease(AccessRequest::NewerThan(generation(2)))
+        )),
+        3,
+        2,
+    );
+    assert_eq!(fixture.store.owner(), Some(person));
 }
 
 #[test]

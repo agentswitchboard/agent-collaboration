@@ -158,12 +158,11 @@ pub fn session_log_input(session: &message_board::SessionRef) -> SessionLogSessi
 /// The session log's key for a hub session: its endpoint and the agent's session id.
 #[must_use]
 pub fn session_log_key(session: &message_board::SessionRef) -> SessionLogKey {
-    SessionLogKey::new(format!(
-        "{}/{}/{}",
+    SessionLogKey::for_hub_session(
         session.endpoint.service_id.as_str(),
         session.endpoint.endpoint_id.as_str(),
-        session.session_id.as_str()
-    ))
+        session.session_id.as_str(),
+    )
 }
 
 struct OfferTurn {

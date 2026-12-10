@@ -473,6 +473,7 @@ async fn legacy_rescue_accepts_credentials_store_already_advanced_ahead_of_legac
                 deployment: "https://switchboard.example".into(),
                 enrollment_id: enrollment_id.clone(),
                 sealed: newer_sealed.clone(),
+                owner_person_id: None,
             })
         })
         .await

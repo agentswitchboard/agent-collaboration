@@ -34,6 +34,9 @@ use crate::read_limits::ReadLimits;
 use crate::revocation_gate::{ReleaseFence, RevocationGate};
 use crate::text_bounds::bounded_tail;
 
+#[path = "follow_stream_guarded.rs"]
+mod guarded;
+
 /// Where an admitted follow starts, already checked against the join.
 pub(crate) enum FollowFrom {
     /// Every saved event after this number.

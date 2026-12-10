@@ -31,6 +31,7 @@ fn grant(binding: &EnrollmentBinding, access: &str, lifetime: Duration) -> Refre
         credential: binding.credential.clone(),
         access_token: token(access),
         expires_in: lifetime,
+        owner_person_id: None,
     })
 }
 

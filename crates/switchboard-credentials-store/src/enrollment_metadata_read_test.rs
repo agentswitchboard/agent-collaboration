@@ -46,6 +46,7 @@ async fn enrollment_snapshot_sees_a_commit_after_read_setup_and_before_sqlite_op
                 deployment: "https://signin.example/".into(),
                 enrollment_id: "019a0000-0000-7000-8000-000000000002".into(),
                 sealed,
+                owner_person_id: None,
             })
         })
         .await

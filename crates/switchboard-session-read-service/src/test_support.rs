@@ -23,8 +23,9 @@ use workspace_ids::{
 };
 
 use crate::{
-    ApprovalWaitDisclosure, ReadConnection, ReadFollow, ReadLimits, ReadServiceParts,
-    ReadSessionDirectory, RevocationGate, SessionDirectoryEntry, SessionReadService,
+    ApprovalWaitDisclosure, DirectoryLookup, ReadConnection, ReadFollow, ReadLimits,
+    ReadServiceParts, ReadSessionDirectory, RevocationGate, SessionDirectoryEntry,
+    SessionReadService,
 };
 
 /// A setup step or an expectation that failed.
@@ -42,13 +43,21 @@ struct OneSession {
 }
 
 impl ReadSessionDirectory for OneSession {
-    fn locate(&self, session_id: &SessionId) -> Option<SessionDirectoryEntry> {
-        (*session_id == self.session_id).then(|| self.entry.clone())
+    fn locate<'call>(
+        &'call self,
+        session_id: &'call SessionId,
+    ) -> DirectoryLookup<'call, SessionDirectoryEntry> {
+        Box::pin(async move { (*session_id == self.session_id).then(|| self.entry.clone()) })
     }
 
-    fn address_of(&self, log_key: &SessionLogKey) -> Option<(SessionId, AttachmentGeneration)> {
-        (*log_key == self.entry.log_key)
-            .then(|| (self.session_id.clone(), self.entry.attachment_generation))
+    fn address_of<'call>(
+        &'call self,
+        log_key: &'call SessionLogKey,
+    ) -> DirectoryLookup<'call, (SessionId, AttachmentGeneration)> {
+        Box::pin(async move {
+            (*log_key == self.entry.log_key)
+                .then(|| (self.session_id.clone(), self.entry.attachment_generation))
+        })
     }
 }
 
@@ -65,10 +74,14 @@ impl ApprovalWaitDisclosure for NoApprovals {
 }
 
 fn saved_reply(text: &str) -> Result<Item, ReaderError> {
+    reply_at("i1", 1, text)
+}
+
+fn reply_at(id: &str, place: u64, text: &str) -> Result<Item, ReaderError> {
     Ok(Item {
-        id: "i1".parse()?,
+        id: id.parse()?,
         turn: Some("turn-1".parse()?),
-        order: ItemOrder::from(1),
+        order: ItemOrder::from(place),
         first_seen_at_ms: FirstSeenAtMs::try_from(1_000)?,
         body: ItemBody::Assistant {
             group: GroupPlace {
@@ -86,6 +99,8 @@ fn saved_reply(text: &str) -> Result<Item, ReaderError> {
 /// its log, released through `gate`.
 pub struct OneSessionReader {
     service: SessionReadService,
+    writer: Arc<SessionLogWriter>,
+    key: SessionLogKey,
     gate: Arc<RevocationGate>,
     address: SessionReadAddress,
     stop: CancellationToken,
@@ -103,6 +118,30 @@ impl OneSessionReader {
         workspace: &WorkspaceId,
         gate: Arc<RevocationGate>,
         clock: Arc<dyn RuntimeClock>,
+    ) -> Result<Self, ReaderError> {
+        Self::open_with_limits(
+            folder,
+            machine_id,
+            workspace,
+            gate,
+            clock,
+            ReadLimits::default(),
+        )
+        .await
+    }
+
+    /// [`Self::open`] with the read service held to `limits`.
+    ///
+    /// # Errors
+    ///
+    /// The log could not be opened or written.
+    pub async fn open_with_limits(
+        folder: &Path,
+        machine_id: MachineId,
+        workspace: &WorkspaceId,
+        gate: Arc<RevocationGate>,
+        clock: Arc<dyn RuntimeClock>,
+        limits: ReadLimits,
     ) -> Result<Self, ReaderError> {
         let (writer, task) = SessionLogWriter::open(
             &folder.join("session-log.sqlite"),
@@ -137,11 +176,11 @@ impl OneSessionReader {
         let session_id: SessionId = SESSION.parse()?;
         let router_run_id: RouterRunId = RUN.parse()?;
         let service = SessionReadService::new(ReadServiceParts {
-            writer,
+            writer: Arc::clone(&writer),
             directory: Arc::new(OneSession {
                 session_id: session_id.clone(),
                 entry: SessionDirectoryEntry {
-                    log_key: key,
+                    log_key: key.clone(),
                     attachment_generation: AttachmentGeneration::INITIAL,
                     running: true,
                 },
@@ -151,10 +190,12 @@ impl OneSessionReader {
             clock,
             machine_id: machine_id.clone(),
             router_run_id,
-            limits: ReadLimits::default(),
+            limits,
         });
         Ok(Self {
             service,
+            writer,
+            key,
             gate,
             address: SessionReadAddress {
                 machine_id,
@@ -163,6 +204,42 @@ impl OneSessionReader {
             },
             stop,
         })
+    }
+
+    /// A reader connection over the session, for a server that serves its reads.
+    #[must_use]
+    pub fn connect(&self) -> ReadConnection {
+        self.service.connect()
+    }
+
+    /// The read service itself, for a server that opens a connection per reader.
+    #[must_use]
+    pub fn service(&self) -> SessionReadService {
+        self.service.clone()
+    }
+
+    /// The session's read address.
+    #[must_use]
+    pub fn address(&self) -> &SessionReadAddress {
+        &self.address
+    }
+
+    /// Saves one more finished reply, item `id` at `place`.
+    ///
+    /// # Errors
+    ///
+    /// The log could not be written.
+    pub async fn save_reply(&self, id: &str, place: u64, text: &str) -> Result<(), ReaderError> {
+        self.writer
+            .commit_events(
+                self.key.clone(),
+                None,
+                vec![self.writer.new_event(SessionLogEventPayload::ItemFinished {
+                    item: reply_at(id, place, text)?,
+                })],
+            )
+            .await?;
+        Ok(())
     }
 
     fn page_request(&self) -> Result<PageRequest, ReaderError> {

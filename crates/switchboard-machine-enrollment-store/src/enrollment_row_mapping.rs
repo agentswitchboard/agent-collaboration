@@ -18,6 +18,7 @@ pub(crate) enum EnrollmentSnapshot {
         key: EnrollmentKey,
         deployment: SignInDeployment,
         generation: BindingGeneration,
+        owner_person_id: Option<switchboard_machine_enrollment::PersonId>,
         sealed: Vec<u8>,
     },
     Ended {
@@ -40,6 +41,7 @@ impl EnrollmentSnapshot {
                 organization_id,
                 deployment,
                 enrollment_id,
+                owner_person_id,
                 sealed,
             } => {
                 let key = enrollment_key(machine_id, &organization_id, &enrollment_id)?;
@@ -48,6 +50,7 @@ impl EnrollmentSnapshot {
                     key,
                     deployment,
                     generation: binding_generation(generation)?,
+                    owner_person_id,
                     sealed,
                 })
             }
@@ -99,11 +102,13 @@ pub(crate) fn enrollment_metadata(
 ) -> Result<EnrollmentMetadata, EnrollmentRowCorruption> {
     match row {
         StoredEnrollmentRowMetadata::Empty => Ok(EnrollmentMetadata::Empty),
+        // The status view names the enrollment, not who enrolled it.
         StoredEnrollmentRowMetadata::Active {
             generation,
             organization_id,
             deployment,
             enrollment_id,
+            owner_person_id: _,
         } => Ok(EnrollmentMetadata::Active {
             key: enrollment_key(machine_id, &organization_id, &enrollment_id)?,
             deployment: deployment_origin(&deployment)?,

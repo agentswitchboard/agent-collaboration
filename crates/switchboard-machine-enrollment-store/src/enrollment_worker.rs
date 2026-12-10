@@ -199,6 +199,7 @@ impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
                 key,
                 deployment,
                 generation,
+                owner_person_id,
                 sealed,
             } => {
                 let row_context = seal_context(&key, &deployment, generation)
@@ -223,6 +224,7 @@ impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
                         enrollment_id: key.enrollment_id,
                         refresh_token,
                     },
+                    owner_person_id,
                 })
             }
         };
@@ -380,6 +382,7 @@ impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
             deployment,
             generation,
             sealed,
+            ..
         } = &current
         {
             let predecessor = seal_context(key, deployment, *generation).ok()?;
@@ -399,6 +402,7 @@ impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
             organization_id: binding.context.organization_id.to_string(),
             deployment: binding.context.deployment.origin().as_str().to_owned(),
             enrollment_id: binding.credential.enrollment_id.to_string(),
+            owner_person_id: binding.owner_person_id.clone(),
             sealed,
         };
         Some(Box::new(PreparedReplacement {

@@ -100,6 +100,7 @@ impl MacNode {
                 RouterExecutableRelation::Match,
             )),
             mcp_token_authenticator: Some(tokens),
+            session_read: None,
             concurrent_requests: DEFAULT_CONCURRENT_REQUESTS,
             shutdown: shutdown.clone(),
         };

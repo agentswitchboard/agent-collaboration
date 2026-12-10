@@ -11,7 +11,7 @@ use switchboard_session_calls::{
     WaitingApprovalsResponse,
 };
 use switchboard_session_log::{SessionLogHistoryId, SessionLogKey};
-use switchboard_session_ports::{SessionReadPort, VerifiedReadPrincipal};
+use switchboard_session_ports::VerifiedReadPrincipal;
 use workspace_ids::{HistoryId, PinId, SessionReadAddress};
 
 use crate::approval_history::WaitsCut;
@@ -68,6 +68,12 @@ struct FoundPin {
 impl ReadConnection {
     pub(crate) fn new(core: Arc<ReadCore>, id: ConnectionId) -> Self {
         Self { core, id }
+    }
+
+    /// The machine this Router reads for: what a machine-wide ending names.
+    #[must_use]
+    pub fn machine_id(&self) -> &workspace_ids::MachineId {
+        &self.core.machine_id
     }
 
     /// A fresh UUIDv7 from the injected clock's time.
@@ -380,6 +386,7 @@ impl ReadConnection {
         &self,
         principal: &VerifiedReadPrincipal,
         request: SearchRequest,
+        admitted_under: &AdmittedAuthority,
     ) -> SearchResponse {
         let refused = SearchResponse::Ending {
             ending: MachineReadEnding::Refused,
@@ -393,6 +400,7 @@ impl ReadConnection {
         let Some(authority) = authorize_search(principal, &self.core.gate) else {
             return refused;
         };
+        let _first_admission = admitted_under.set(authority.fence.clone());
         let now = self.core.now();
         let limits = &self.core.limits;
         let body = match request.selector {
@@ -408,7 +416,8 @@ impl ReadConnection {
                     Ok(logged) => logged,
                     Err(error) => return self.search_unavailable(unavailable_reason(error)),
                 };
-                let hits = wire_hits(logged, &self.core.machine_id, self.core.directory.as_ref());
+                let hits =
+                    wire_hits(logged, &self.core.machine_id, self.core.directory.as_ref()).await;
                 let Some(result_id) = self.mint::<workspace_ids::SearchResultId>() else {
                     return refused;
                 };
@@ -626,87 +635,9 @@ impl ReadConnection {
     }
 }
 
-impl SessionReadPort for ReadConnection {
-    type Follow = ReadFollow;
+#[path = "read_connection_ports.rs"]
+mod ports;
 
-    fn inspect(
-        &self,
-        principal: &VerifiedReadPrincipal,
-        request: InspectRequest,
-    ) -> impl Future<Output = InspectResponse> + Send {
-        Box::pin(async move {
-            let admitted_under = AdmittedAuthority::new();
-            let address = request.address.clone();
-            self.core
-                .within_deadline(
-                    &address,
-                    self.inspect_now(principal, request, &admitted_under),
-                    &admitted_under,
-                )
-                .await
-        })
-    }
-
-    fn page(
-        &self,
-        principal: &VerifiedReadPrincipal,
-        request: PageRequest,
-    ) -> impl Future<Output = PageResponse> + Send {
-        Box::pin(async move {
-            let admitted_under = AdmittedAuthority::new();
-            let address = request.address.clone();
-            self.core
-                .within_deadline(
-                    &address,
-                    self.page_now(principal, request, &admitted_under),
-                    &admitted_under,
-                )
-                .await
-        })
-    }
-
-    fn follow(
-        &self,
-        principal: &VerifiedReadPrincipal,
-        request: FollowRequest,
-    ) -> impl Future<Output = Self::Follow> + Send {
-        Box::pin(self.follow_now(principal, request))
-    }
-
-    fn search(
-        &self,
-        principal: &VerifiedReadPrincipal,
-        request: SearchRequest,
-    ) -> impl Future<Output = SearchResponse> + Send {
-        Box::pin(async move {
-            let machine_id = self.core.machine_id.clone();
-            router_clock::timeout(
-                self.core.clock.as_ref(),
-                self.core.limits.call_deadline,
-                self.search_now(principal, request),
-            )
-            .await
-            .unwrap_or(SearchResponse::Ending {
-                ending: MachineReadEnding::CancelledOrTimedOut { machine_id },
-            })
-        })
-    }
-
-    fn waiting_approvals(
-        &self,
-        principal: &VerifiedReadPrincipal,
-        request: WaitingApprovalsRequest,
-    ) -> impl Future<Output = WaitingApprovalsResponse> + Send {
-        Box::pin(async move {
-            let admitted_under = AdmittedAuthority::new();
-            let address = request.address.clone();
-            self.core
-                .within_deadline(
-                    &address,
-                    self.waiting_now(principal, request, &admitted_under),
-                    &admitted_under,
-                )
-                .await
-        })
-    }
-}
+#[path = "read_connection_load.rs"]
+mod load;
+pub use load::{AdmittedLoad, LoadAdmission};

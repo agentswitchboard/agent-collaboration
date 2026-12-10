@@ -65,6 +65,7 @@ async fn enrolled_store(script: &SignInScript) -> (ScriptStore, EnrollmentBindin
             enrollment_id: ENROLLMENT_ID.parse().expect("old enrollment"),
             refresh_token: SecretValue::new(INITIAL_REFRESH.to_owned()).expect("old secret"),
         },
+        owner_person_id: None,
     };
     let store = ScriptStore::default();
     assert_eq!(

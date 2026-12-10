@@ -124,6 +124,46 @@ impl ProviderOperationStore {
             }))
     }
 
+    /// The session this Router holds under `session_id`, whichever endpoint holds it, for the
+    /// session read directory (`mac-cutover/DEL-15`). None when no endpoint holds it, when more
+    /// than one does (a read address names one session), or when the registered read scope
+    /// withholds it.
+    pub async fn session_target(
+        &mut self,
+        session_id: &workspace_ids::SessionId,
+    ) -> Result<Option<SessionRef>, ProviderOperationStoreError> {
+        let target_session_id = session_id.as_str();
+        let rows = sqlx::query!(
+            "SELECT target_service_id,target_endpoint_id,
+                    registration_phase,registration_attachment_json,registration_launch_json,
+                    central_session_id,central_settlement_json
+             FROM provider_session_records
+             WHERE target_session_id=?
+             LIMIT 2",
+            target_session_id,
+        )
+        .fetch_all(&mut self.connection)
+        .await?;
+        let mut rows = rows.into_iter();
+        let (Some(row), None) = (rows.next(), rows.next()) else {
+            return Ok(None);
+        };
+        let target = decode_provider_target(
+            row.target_service_id,
+            row.target_endpoint_id,
+            target_session_id.to_owned(),
+        )?;
+        let readable = StoredProviderRegistration {
+            registration_phase: row.registration_phase,
+            registration_attachment_json: row.registration_attachment_json,
+            registration_launch_json: row.registration_launch_json,
+            central_session_id: row.central_session_id,
+            central_settlement_json: row.central_settlement_json,
+        }
+        .allows_session_read(&target, self.registration_read_scope.as_ref())?;
+        Ok(readable.then_some(target))
+    }
+
     async fn read_registered_binding(
         &mut self,
         session_id: &workspace_ids::SessionId,

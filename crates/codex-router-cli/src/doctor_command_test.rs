@@ -263,6 +263,7 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
                 deployment: SIGN_IN.into(),
                 enrollment_id: ENROLLMENT_ID.into(),
                 sealed,
+                owner_person_id: None,
             })
         })
         .await

@@ -132,7 +132,9 @@ async fn assert_pending_request_is_answered(request: OperatorRequest) -> TestRes
     Ok(())
 }
 
-async fn native_launch(
+/// A native app-server launch whose executable answers its version and schema and runs the
+/// native fixture at `socket`; shared by whole-Host cases in this aggregate.
+pub(crate) async fn native_launch(
     directory: &Path,
     socket: &Path,
 ) -> TestResult<(std::path::PathBuf, AppServerLaunchPlan)> {

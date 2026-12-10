@@ -63,6 +63,7 @@ pub(crate) fn api_config(
             RouterExecutableRelation::Match,
         )),
         mcp_token_authenticator: None,
+        session_read: None,
         concurrent_requests: DEFAULT_CONCURRENT_REQUESTS,
         shutdown: CancellationToken::new(),
     }

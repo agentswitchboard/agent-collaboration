@@ -31,8 +31,8 @@ impl Default for TailscaleCommand {
 }
 
 impl TailscaleCommand {
-    #[cfg(test)]
-    pub(super) fn fixture(specification: ChildCommandSpec) -> Self {
+    #[cfg(any(test, all(debug_assertions, feature = "runtime-test-support")))]
+    pub(crate) fn fixture(specification: ChildCommandSpec) -> Self {
         Self { specification }
     }
 

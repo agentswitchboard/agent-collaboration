@@ -119,6 +119,7 @@ fn writer_binding(machine: MachineId, writer: &str, version: u64) -> EnrollmentB
             enrollment_id: enrollment.parse().unwrap(),
             refresh_token: token_value(&format!("fictional-{writer}-credential")),
         },
+        owner_person_id: None,
     }
 }
 

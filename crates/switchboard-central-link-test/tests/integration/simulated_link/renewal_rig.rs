@@ -213,6 +213,7 @@ impl RenewalRig {
                 enrollment_id: enrollment.parse().unwrap(),
                 refresh_token: SecretValue::new(INITIAL_REFRESH.to_owned()).unwrap(),
             },
+            owner_person_id: None,
         };
         assert_eq!(
             store

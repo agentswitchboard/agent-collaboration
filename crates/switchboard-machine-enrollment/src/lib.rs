@@ -1,6 +1,7 @@
 //! Machine device authorization and credential ownership on the Router side.
-pub use workspace_ids::MachineId;
+pub use workspace_ids::{MachineId, PersonId};
 
+mod access_token_subject;
 mod approved_enrollment_save;
 mod credential_store;
 mod credential_value;

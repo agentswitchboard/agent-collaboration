@@ -494,6 +494,7 @@ fn active_row() -> StoredEnrollmentRow {
         deployment: SIGN_IN.into(),
         enrollment_id: ENROLLMENT.into(),
         sealed,
+        owner_person_id: None,
     }
 }
 
@@ -559,6 +560,7 @@ async fn compiled_status_refuses_unreadable_database_and_corrupt_metadata() {
                 deployment: "invalid sign-in deployment".into(),
                 enrollment_id: ENROLLMENT.into(),
                 sealed,
+                owner_person_id: None,
             })
         })
         .await

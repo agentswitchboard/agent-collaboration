@@ -44,7 +44,8 @@ const fn classify_operator_request(
         | OperatorRequest::StopHost
         | OperatorRequest::AdmitSession { .. }
         | OperatorRequest::CheckSessionApproval { .. }
-        | OperatorRequest::RequestFullAccess { .. } => HostOperation::Status,
+        | OperatorRequest::RequestFullAccess { .. }
+        | OperatorRequest::IssueLocalOwnerProof => HostOperation::Status,
     };
     MutationAdmission::StartMutation(operation)
 }
@@ -122,6 +123,10 @@ pub(super) struct OperatorRuntimeContext<'a> {
     pub(super) update_drain_active: bool,
     pub(super) router_executable_observer:
         std::sync::Arc<tokio::sync::Mutex<crate::RouterExecutableObserver>>,
+    /// The Host's one local owner proof key; every child-only Router restart rotates it.
+    pub(super) local_owner_proofs: &'a switchboard_ticket_authority::LocalOwnerProofAuthority,
+    /// The Host's clock, which stamps every proof it issues.
+    pub(super) clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
     pub(super) interactive_admission: Option<
         std::sync::Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
     >,
@@ -264,6 +269,23 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                     work.response,
                 ),
             );
+        }
+        OperatorRequest::IssueLocalOwnerProof => {
+            // The peer is the Host's own OS user (`operator_peer_is_owner`); the enrollment is
+            // read when the proof is issued, so a re-enrollment names its owner at once.
+            context
+                .connection_tasks
+                .spawn(super::local_owner_proof_work::issue_local_owner_proof(
+                    context.local_owner_proofs.issuer(),
+                    context
+                        .config
+                        .coordination_paths()
+                        .router_root()
+                        .map(|root| root.join(switchboard_credentials_store::CREDENTIALS_DATABASE)),
+                    std::sync::Arc::clone(&context.clock),
+                    snapshot,
+                    work.response,
+                ));
         }
         request @ (OperatorRequest::CheckSessionApproval { .. }
         | OperatorRequest::RequestFullAccess { .. }) => {
@@ -456,6 +478,17 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                     TerminalClassification::Failed,
                     snapshot,
                     error.to_string(),
+                );
+                return;
+            }
+            // pq-cryptography/R10: a proof minted before this restart is refused after it.
+            if context.local_owner_proofs.rotate().is_err() {
+                send_terminal_response(
+                    work.response,
+                    work.request,
+                    TerminalClassification::Failed,
+                    snapshot,
+                    "the local owner proof key could not be rotated; the Router was not restarted",
                 );
                 return;
             }

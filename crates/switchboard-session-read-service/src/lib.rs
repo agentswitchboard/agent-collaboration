@@ -10,6 +10,7 @@ mod approval_history;
 mod attempt_client;
 mod follow_queue;
 mod follow_stream;
+mod gate_barrier;
 mod live_text_batcher;
 mod page_reader;
 mod pin_table;
@@ -29,11 +30,17 @@ mod text_bounds;
 
 pub use attempt_client::{AttemptTicket, FollowAttemptOutcome, FollowReader, ReadAttempts};
 pub use follow_stream::ReadFollow;
-pub use read_connection::ReadConnection;
+pub use read_connection::{AdmittedLoad, LoadAdmission, ReadConnection};
 pub use read_core::ReadServiceParts;
 pub use read_limits::ReadLimits;
 pub use read_service::SessionReadService;
-pub use read_service_ports::{ApprovalWaitDisclosure, ReadSessionDirectory, SessionDirectoryEntry};
+pub use read_service_ports::{
+    ApprovalWaitDisclosure, DirectoryLookup, ReadSessionDirectory, SessionDirectoryEntry,
+};
 #[cfg(feature = "test-support")]
 pub use release_hold::{HeldReleases, ReleaseHold};
 pub use revocation_gate::{ReleaseFence, RevocationGate, Revoked};
+/// The session log key the directory names a session's log by; its one form is the log's.
+pub use switchboard_session_log::SessionLogKey;
+/// The verified caller every port of the read service is asked about.
+pub use switchboard_session_ports::VerifiedReadPrincipal;

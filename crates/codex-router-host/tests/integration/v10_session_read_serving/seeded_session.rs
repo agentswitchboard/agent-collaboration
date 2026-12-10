@@ -1,0 +1,117 @@
+//! One registered managed session, written through the real stores before the Host starts: its
+//! saved provider record (so the stored read directory finds it) and its session log, bound to
+//! one workspace or to none, with one saved reply (so a read has kept history to deliver).
+
+use std::path::Path;
+use std::sync::Arc;
+
+use collaboration_protocol::{
+    EndpointRef, ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef, UuidIdentity,
+};
+use router_clock::RuntimeClock;
+use switchboard_session_events::{RecordingBudget, SESSION_LOG_FILE_NAME, SessionLogWriter};
+use switchboard_session_log::{SessionLogEventPayload, SessionLogKey, SessionLogSessionInput};
+use switchboard_session_payloads::{
+    AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder,
+};
+use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use tokio_util::sync::CancellationToken;
+use workspace_ids::{CentralSessionId, WorkspaceId};
+
+pub(super) type SeedResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// The managed endpoint the seeded session is held by.
+pub(super) const SEEDED_ENDPOINT: &str = "claude-local";
+
+/// What the seeded session's history says, so a read can be checked against it.
+pub(super) const SEEDED_REPLY: &str = "the earlier exchange";
+
+/// A finished assistant reply at `place`.
+fn saved_reply(id: &str, place: u64, text: &str) -> SeedResult<Item> {
+    Ok(Item {
+        id: id.parse()?,
+        turn: Some("turn-1".parse()?),
+        order: ItemOrder::from(place),
+        first_seen_at_ms: FirstSeenAtMs::try_from(1_000)?,
+        body: ItemBody::Assistant {
+            group: GroupPlace {
+                id: "group-1".parse()?,
+                order: ItemOrder::from(1),
+            },
+            body: AssistantBody::Message {
+                text: BoundedText::whole(text),
+            },
+        },
+    })
+}
+
+/// Seeds `session` under the Host collaboration directory `collaboration`, whose service
+/// identity is `service_id`, bound to `workspace` (none: a local-only session, which the Mac's
+/// owner reads with a local owner proof alone); answers its hub address.
+pub(super) async fn seed_registered_session(
+    collaboration: &Path,
+    service_id: &UuidIdentity,
+    session: &str,
+    workspace: Option<&WorkspaceId>,
+    owner: ProviderIdentity,
+    clock: Arc<dyn RuntimeClock>,
+) -> SeedResult<SessionRef> {
+    let target = SessionRef {
+        endpoint: EndpointRef {
+            service_id: service_id.clone(),
+            endpoint_id: SEEDED_ENDPOINT.to_owned().try_into()?,
+        },
+        session_id: session.to_owned().try_into()?,
+    };
+    let mut store =
+        ProviderOperationStore::open(&collaboration.join("provider-operations.sqlite")).await?;
+    store
+        .record_session(&ProviderSessionRecord {
+            target: target.clone(),
+            working_directory: collaboration.display().to_string().try_into()?,
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+            created_by: owner.clone(),
+            approver: owner,
+            updated_at_ms: clock.utc_now().timestamp_millis(),
+            resume: Default::default(),
+        })
+        .await?;
+    drop(store);
+
+    let (writer, task) = SessionLogWriter::open(
+        &collaboration.join(SESSION_LOG_FILE_NAME),
+        Arc::clone(&clock),
+        RecordingBudget::default(),
+    )
+    .await?;
+    writer.run_startup_recovery().await?;
+    let stop = CancellationToken::new();
+    let running = tokio::spawn(task.run(stop.clone()));
+    let key =
+        SessionLogKey::for_hub_session(&String::from(service_id.clone()), SEEDED_ENDPOINT, session);
+    writer
+        .ensure_session(&SessionLogSessionInput {
+            session_key: key.clone(),
+            agent_kind: None,
+            agent_session_id: None,
+        })
+        .await?;
+    let central: CentralSessionId = writer.mint_event_id().as_str().parse()?;
+    writer.bind_registration(&key, &central, workspace).await?;
+    writer
+        .commit_events(
+            key,
+            None,
+            vec![writer.new_event(SessionLogEventPayload::ItemFinished {
+                item: saved_reply("i1", 1, SEEDED_REPLY)?,
+            })],
+        )
+        .await?;
+    // Every commit above was awaited, so the history is saved; the Host's own writer reopens it.
+    stop.cancel();
+    running.await?;
+    drop(writer);
+    Ok(target)
+}

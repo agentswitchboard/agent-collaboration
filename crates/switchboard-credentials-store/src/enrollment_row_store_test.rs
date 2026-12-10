@@ -78,6 +78,7 @@ fn active(generation: i64) -> StoredEnrollmentRow {
         enrollment_id: ENROLLMENT.to_owned(),
         // Deliberately unauthentic ciphertext with the correct v1 framing.
         sealed: [vec![1], vec![0x42; 29]].concat(),
+        owner_person_id: None,
     }
 }
 
@@ -464,6 +465,7 @@ async fn read_any_enrollment_metadata_reads_empty_active_and_ended_without_machi
                 organization_id: ORGANIZATION.to_owned(),
                 deployment: DEPLOYMENT.to_owned(),
                 enrollment_id: ENROLLMENT.to_owned(),
+                owner_person_id: None,
             }
         ))
     );

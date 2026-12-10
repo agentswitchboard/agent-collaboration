@@ -158,6 +158,7 @@ impl ReadCore {
         let entry = self
             .directory
             .locate(&address.session_id)
+            .await
             .ok_or(Ended::Refused)?;
         let head = match self.writer.head(&entry.log_key).await {
             Ok(Some(head)) => head,

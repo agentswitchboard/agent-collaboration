@@ -57,6 +57,7 @@ impl RefreshSource for FixtureRefresh {
                 refresh_token: SecretValue::new("fixture-rotated-refresh".to_owned())
                     .expect("fixture refresh token"),
             },
+            owner_person_id: None,
         })
     }
 }
@@ -104,6 +105,7 @@ impl RefreshSource for RenewableFixtureRefresh {
                 refresh_token: SecretValue::new("fixture-rotated-refresh".to_owned())
                     .expect("fixture refresh token"),
             },
+            owner_person_id: None,
         })
     }
 }

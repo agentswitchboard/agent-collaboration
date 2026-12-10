@@ -123,6 +123,7 @@ async fn durable_binding_replacement_registers_a_new_run_with_the_same_live_mess
             )
             .unwrap(),
         },
+        owner_person_id: None,
     };
     assert_eq!(
         store.replace(generation, &binding).await.unwrap(),
@@ -177,6 +178,7 @@ impl RefreshSource for ReplacementRefresh {
                 .await,
             credential: credential.clone(),
             expires_in: Duration::from_secs(600),
+            owner_person_id: None,
         })
     }
 }

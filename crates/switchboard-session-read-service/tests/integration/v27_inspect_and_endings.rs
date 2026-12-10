@@ -77,6 +77,7 @@ async fn inspect_reports_live_and_saved_sessions_with_their_head_and_starts_noth
         rig.directory.as_ref(),
         &saved.address.session_id,
     )
+    .await
     .expect("listed");
     assert!(!entry.running, "reading a saved session never starts it");
 }
