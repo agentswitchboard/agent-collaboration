@@ -61,7 +61,10 @@ fn queued_prompts_wait_first_in_first_out_and_a_claim_takes_one_out() {
             admission_id: "a".into(),
         },
     );
-    assert_eq!(versions(&list), [(SECOND.to_owned(), 1, WaitingState::Queued)]);
+    assert_eq!(
+        versions(&list),
+        [(SECOND.to_owned(), 1, WaitingState::Queued)]
+    );
 }
 
 #[test]

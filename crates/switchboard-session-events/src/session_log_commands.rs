@@ -157,7 +157,10 @@ impl SessionLogWriter {
     }
 
     /// The next FIFO place for a new waiting entry.
-    pub async fn next_queue_order(&self, session: &SessionLogKey) -> Result<u32, SessionLogReadError> {
+    pub async fn next_queue_order(
+        &self,
+        session: &SessionLogKey,
+    ) -> Result<u32, SessionLogReadError> {
         self.check_ready()?;
         Ok(self.store.lock().await.next_queue_order(session).await?)
     }

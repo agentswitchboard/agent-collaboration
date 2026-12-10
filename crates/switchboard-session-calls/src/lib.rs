@@ -27,15 +27,9 @@ pub use command_call::{
     PromptSettings,
 };
 pub use command_reply::{
-    CommandEnding, CommandNextMove, CommandResponse, ForkedSession, QueueChange,
-    RequestStanding, RequestStatusOutcome, RequestStatusRequest, RequestStatusResponse,
-    StageEndReason,
+    CommandEnding, CommandNextMove, CommandResponse, ForkedSession, QueueChange, RequestStanding,
+    RequestStatusOutcome, RequestStatusRequest, RequestStatusResponse, StageEndReason,
 };
-pub use staged_prompt_call::{
-    AppendStagePieceRequest, BeginStageRequest, CancelStageRequest, FinalizeStageRequest,
-    FinalizeStageResponse, STAGE_PIECE_MAX_BYTES, StageResponse, StagedVerb,
-};
-pub use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode};
 pub use follow_call::{FollowEnd, FollowFrame, FollowRequest, FollowStart};
 pub use frame_ordinal::{FrameOrdinal, FrameOrdinalError, FrameOrdinalExhausted};
 pub use inspect_call::{InspectBody, InspectRequest, InspectResponse, SessionReadiness};
@@ -55,6 +49,11 @@ pub use search_call::{
     SearchSelector, SearchWords, SearchWordsError,
 };
 pub use session_position::SessionPosition;
+pub use staged_prompt_call::{
+    AppendStagePieceRequest, BeginStageRequest, CancelStageRequest, FinalizeStageRequest,
+    FinalizeStageResponse, STAGE_PIECE_MAX_BYTES, StageResponse, StagedVerb,
+};
+pub use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode};
 pub use waiting_approvals_call::{
     AuthorityWaitingList, ObservedWait, ObservedWaitRequest, WaitingApprovalsBody,
     WaitingApprovalsRequest, WaitingApprovalsResponse,

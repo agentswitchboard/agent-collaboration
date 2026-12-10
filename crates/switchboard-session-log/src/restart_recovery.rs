@@ -115,7 +115,11 @@ async fn pause_waiting_prompts(
             #[cfg(feature = "test-support")]
             probe: scope.probe,
         };
-        if writer.append_one(&history_id, number, &event).await?.is_err() {
+        if writer
+            .append_one(&history_id, number, &event)
+            .await?
+            .is_err()
+        {
             return Err(SessionLogStoreError::InvalidRow("restart pause refused"));
         }
         sqlx::query(

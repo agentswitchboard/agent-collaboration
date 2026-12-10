@@ -54,7 +54,10 @@ fn a_reader_who_may_drive_sees_the_status_and_request_id_but_never_the_prompt() 
     assert_eq!(status.state, CommandReceiptState::Queued);
     assert_eq!(record.request_id, REQUEST);
     let wire = serde_json::to_string(&record).unwrap();
-    assert!(!wire.contains("secret"), "the raw request never travels (R71)");
+    assert!(
+        !wire.contains("secret"),
+        "the raw request never travels (R71)"
+    );
 }
 
 #[test]

@@ -26,6 +26,9 @@ mod session_log_test_support;
 mod session_rows;
 mod waiting_list;
 
+pub use approval_view::{
+    ApprovalView, ApprovalViewEntry, CentralApprovalList, CentralApprovalState, merge_approval_view,
+};
 pub use body_blobs::{BodyBlobInput, BodyBlobRead, BodySweepReport};
 pub use command_events::{
     AdmittedPart, AdmittedPrompt, CommandEndOutcome, CommandEvent, CommandReceipt, PromptVerb,
@@ -33,10 +36,6 @@ pub use command_events::{
     WaitingState,
 };
 pub use command_store::{StoredReceipt, StoredTitle};
-pub use waiting_list::{WaitingEntry, WaitingList};
-pub use approval_view::{
-    ApprovalView, ApprovalViewEntry, CentralApprovalList, CentralApprovalState, merge_approval_view,
-};
 pub use draft_journal::{
     DraftBounds, DraftRefusal, DraftRowInput, DraftSaved, DraftText, fold_draft_rows,
 };
@@ -67,6 +66,7 @@ pub use session_log_store::{
     SessionLogHead, SessionLogStore, SessionLogViewRow, StoredApprovalWait, StoredSessionLogEvent,
 };
 pub use session_rows::{SessionLogSessionInput, SessionRegistrationBinding};
+pub use waiting_list::{WaitingEntry, WaitingList};
 
 /// The log's file name under the Router's state folder, beside `provider_operations.sqlite`.
 pub const SESSION_LOG_FILE_NAME: &str = "session-log.sqlite";

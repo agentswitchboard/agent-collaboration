@@ -15,8 +15,8 @@ use switchboard_session_payloads::{CommandReceiptState, SessionEventPayload};
 use switchboard_session_ports::{SessionReadPort, VerifiedReadPrincipal};
 
 use crate::support::{
-    Rig, TestSession, limit, newest_page, next_within_turns, person, ticket_driver,
-    ticket_reader, workspace,
+    Rig, TestSession, limit, newest_page, next_within_turns, person, ticket_driver, ticket_reader,
+    workspace,
 };
 
 const QUEUED: &str = "019f0000-0000-7000-8000-000000000101";
@@ -80,7 +80,8 @@ async fn the_waiting_list_rides_every_reply_at_that_reply_s_own_cut() {
     let shared = workspace(1);
     let session = rig.add_session("waiting", Some(&shared), true).await;
     let reader = ticket_reader(person(3), &[&shared]);
-    rig.save_command(&session, QUEUED, vec![queued_prompt()]).await;
+    rig.save_command(&session, QUEUED, vec![queued_prompt()])
+        .await;
     assert_eq!(
         waiting_ids(&rig, &reader, &session).await,
         [(QUEUED.to_owned(), WaitingPromptState::Queued)],
@@ -189,7 +190,8 @@ async fn a_receipt_is_a_status_for_a_driver_and_an_empty_step_for_a_reader() {
     let rig = Rig::open().await;
     let shared = workspace(1);
     let session = rig.add_session("receipts", Some(&shared), true).await;
-    rig.save_command(&session, QUEUED, vec![queued_prompt()]).await;
+    rig.save_command(&session, QUEUED, vec![queued_prompt()])
+        .await;
     rig.save_command(
         &session,
         QUEUED,
@@ -230,7 +232,10 @@ async fn a_receipt_is_a_status_for_a_driver_and_an_empty_step_for_a_reader() {
         "a read-only follower sees the step at its number, with nothing else (R80)"
     );
     assert_eq!(
-        reader.iter().map(|(number, ..)| *number).collect::<Vec<_>>(),
+        reader
+            .iter()
+            .map(|(number, ..)| *number)
+            .collect::<Vec<_>>(),
         [1, 2],
         "the numbers stay continuous"
     );

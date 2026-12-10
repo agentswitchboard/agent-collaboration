@@ -92,7 +92,14 @@ impl SessionLogStore {
         offset: u64,
         max_bytes: Option<u64>,
     ) -> Result<BodyBlobRead, SessionLogStoreError> {
-        body_blobs::read_body(&mut self.connection, session_key, blob_id, offset, max_bytes).await
+        body_blobs::read_body(
+            &mut self.connection,
+            session_key,
+            blob_id,
+            offset,
+            max_bytes,
+        )
+        .await
     }
 
     /// A request's standing in a session, if it is on record.
@@ -226,7 +233,9 @@ impl SessionLogStore {
                         },
                 } = record.payload
                 else {
-                    return Err(SessionLogStoreError::InvalidRow("waiting entry's queued event"));
+                    return Err(SessionLogStoreError::InvalidRow(
+                        "waiting entry's queued event",
+                    ));
                 };
                 Ok(WaitingEntry {
                     request_id: row
@@ -278,7 +287,13 @@ impl SessionLogStore {
                 let request_id: String = row.get(4);
                 let record = self
                     .codec
-                    .decode(row.get(1), row.get(2), row.get(3), request_id.clone(), row.get(5))
+                    .decode(
+                        row.get(1),
+                        row.get(2),
+                        row.get(3),
+                        request_id.clone(),
+                        row.get(5),
+                    )
                     .map_err(SessionLogStoreError::Decode)?;
                 if let SessionLogEventPayload::Command { command } = &record.payload {
                     list.apply(&request_id, number, command);
@@ -342,11 +357,7 @@ impl SessionLogStore {
         &mut self,
         session_key: &SessionLogKey,
     ) -> Result<Option<StoredTitle>, SessionLogStoreError> {
-        Ok(self
-            .titles(Some(session_key))
-            .await?
-            .into_iter()
-            .next())
+        Ok(self.titles(Some(session_key)).await?.into_iter().next())
     }
 
     /// Every title Central's list does not yet match, for the retried publish (R75).

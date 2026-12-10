@@ -120,11 +120,15 @@ pub(crate) async fn read_body(
         return Ok(BodyBlobRead::Released);
     }
     let body: Option<Vec<u8>> = row.get(2);
-    let body = body.ok_or(SessionLogStoreError::InvalidRow("unreleased body without bytes"))?;
+    let body = body.ok_or(SessionLogStoreError::InvalidRow(
+        "unreleased body without bytes",
+    ))?;
     let total_bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
     let start = usize::try_from(offset.min(total_bytes)).unwrap_or(usize::MAX);
     let end = match max_bytes {
-        Some(max) => usize::try_from(offset.saturating_add(max).min(total_bytes)).unwrap_or(usize::MAX),
+        Some(max) => {
+            usize::try_from(offset.saturating_add(max).min(total_bytes)).unwrap_or(usize::MAX)
+        }
         None => body.len(),
     };
     Ok(BodyBlobRead::Bytes {
@@ -140,11 +144,10 @@ pub(crate) async fn full_text_words(
     item: &Item,
 ) -> Result<Option<String>, SessionLogStoreError> {
     let ItemBody::User {
-        body:
-            UserBody::Message {
-                body_ref: Some(body_ref),
-                ..
-            },
+        body: UserBody::Message {
+            body_ref: Some(body_ref),
+            ..
+        },
     } = &item.body
     else {
         return Ok(None);

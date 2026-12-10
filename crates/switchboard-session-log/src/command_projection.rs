@@ -280,17 +280,23 @@ impl IndexScope<'_> {
     }
 
     async fn remove_waiting(&mut self, request_id: &str) -> Result<(), SessionLogStoreError> {
-        sqlx::query("DELETE FROM session_waiting_prompts WHERE session_log_id = ? AND request_id = ?")
-            .bind(self.session_log_id)
-            .bind(request_id)
-            .execute(&mut *self.connection)
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)
-            .map(|_| ())
+        sqlx::query(
+            "DELETE FROM session_waiting_prompts WHERE session_log_id = ? AND request_id = ?",
+        )
+        .bind(self.session_log_id)
+        .bind(request_id)
+        .execute(&mut *self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)
+        .map(|_| ())
     }
 
     /// Moves every entry in `from` to `to`, bumping each version, and its receipt with it.
-    async fn move_all(&mut self, from_paused: bool, to: CommandReceiptState) -> Result<(), SessionLogStoreError> {
+    async fn move_all(
+        &mut self,
+        from_paused: bool,
+        to: CommandReceiptState,
+    ) -> Result<(), SessionLogStoreError> {
         sqlx::query(
             "UPDATE session_command_receipts SET receipt_state = ?, latest_event_id = ?, updated_at = ? \
              WHERE session_log_id = ? AND request_id IN (SELECT request_id FROM session_waiting_prompts \
@@ -319,7 +325,10 @@ impl IndexScope<'_> {
         .map(|_| ())
     }
 
-    async fn advance_sender(&mut self, receipt: &CommandReceipt) -> Result<(), SessionLogStoreError> {
+    async fn advance_sender(
+        &mut self,
+        receipt: &CommandReceipt,
+    ) -> Result<(), SessionLogStoreError> {
         let ReceiptAction::Prompt { prompt } = &receipt.action else {
             return Ok(());
         };
@@ -424,7 +433,12 @@ async fn apply_command(
                 Some(_) => {
                     scope.remove_waiting(request_id).await?;
                     scope
-                        .set_state(request_id, CommandReceiptState::Refused, None, Some(&reason))
+                        .set_state(
+                            request_id,
+                            CommandReceiptState::Refused,
+                            None,
+                            Some(&reason),
+                        )
                         .await
                 }
             }

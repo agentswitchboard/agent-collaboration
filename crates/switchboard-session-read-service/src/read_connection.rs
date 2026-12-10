@@ -20,12 +20,12 @@ use crate::follow_stream::{AdmittedFollow, FollowFrom, FollowRelease, ReadFollow
 use crate::page_reader::{PageCut, PageOutcome, PageSlice};
 use crate::pin_table::{ConnectionId, PinLookup, PinReservation, PinnedCut};
 use crate::read_authorization::{authorize_search, authorize_session_for};
-use crate::waiting_prompts::waiting_at;
 use crate::read_core::{
     AdmittedAuthority, AdmittedSession, AuthorizedEnd, Ended, ReadCore, authorized_ending, refused,
     serves, store_unavailable, unavailable_reason,
 };
 use crate::search_reader::wire_hits;
+use crate::waiting_prompts::waiting_at;
 
 /// One reader connection. Its pins are released when it drops.
 pub struct ReadConnection {

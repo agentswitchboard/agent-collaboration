@@ -79,7 +79,9 @@ impl WaitingList {
                     }
                 }
             },
-            CommandEvent::QueuePaused { .. } => self.move_all(WaitingState::Queued, WaitingState::Paused),
+            CommandEvent::QueuePaused { .. } => {
+                self.move_all(WaitingState::Queued, WaitingState::Paused)
+            }
             CommandEvent::QueueResumed => self.move_all(WaitingState::Paused, WaitingState::Queued),
             CommandEvent::Received { .. }
             | CommandEvent::Placed { .. }

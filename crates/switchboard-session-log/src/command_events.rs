@@ -54,9 +54,14 @@ pub enum PromptVerb {
     deny_unknown_fields
 )]
 pub enum AdmittedPart {
-    Text { text: String },
+    Text {
+        text: String,
+    },
     /// A body kept in the log's body store (R78), with a small preview.
-    ByReference { body_ref: LargeBodyRef, preview: String },
+    ByReference {
+        body_ref: LargeBodyRef,
+        preview: String,
+    },
 }
 
 /// What a command asked for, as its receipt records it.
@@ -68,15 +73,21 @@ pub enum AdmittedPart {
     deny_unknown_fields
 )]
 pub enum ReceiptAction {
-    Prompt { prompt: AdmittedPrompt },
+    Prompt {
+        prompt: AdmittedPrompt,
+    },
     QueueChange {
         target_request_id: RequestId,
         expected_version: u32,
         change: QueueChangeKind,
     },
     ResumeQueue,
-    Interrupt { turn_id: TurnId },
-    Rename { title: String },
+    Interrupt {
+        turn_id: TurnId,
+    },
+    Rename {
+        title: String,
+    },
     Fork {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut_item_id: Option<ItemId>,
@@ -169,7 +180,9 @@ pub enum RetiredStageEnd {
 )]
 pub enum CommandEvent {
     /// Admitted; it acts at once (R61).
-    Received { receipt: CommandReceipt },
+    Received {
+        receipt: CommandReceipt,
+    },
     /// Admitted into the waiting list (R66).
     Queued {
         receipt: CommandReceipt,
@@ -184,10 +197,15 @@ pub enum CommandEvent {
         admission_id: String,
     },
     /// The agent took the prompt; the user message is placed in the same save (R71, R78).
-    Placed { turn_id: TurnId, item_id: ItemId },
+    Placed {
+        turn_id: TurnId,
+        item_id: ItemId,
+    },
     /// The agent's first output carrying the request id (R62).
     SeenAtAgent,
-    Ended { outcome: CommandEndOutcome },
+    Ended {
+        outcome: CommandEndOutcome,
+    },
     /// Refused with the reason, for a sender who may drive (R62).
     Refused {
         sender: PersonId,
@@ -200,7 +218,9 @@ pub enum CommandEvent {
         change: WaitingEntryChange,
     },
     /// Every waiting entry paused (D35, D37, R70).
-    QueuePaused { reason: QueuePauseReason },
+    QueuePaused {
+        reason: QueuePauseReason,
+    },
     /// Every paused entry resumed.
     QueueResumed,
     /// "Request X retired, not admitted" (R62): final.

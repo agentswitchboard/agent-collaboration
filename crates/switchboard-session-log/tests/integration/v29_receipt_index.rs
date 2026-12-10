@@ -72,7 +72,10 @@ async fn save(
     }
 }
 
-async fn waiting(store: &mut SessionLogStore, key: &SessionLogKey) -> Vec<(String, u32, WaitingState)> {
+async fn waiting(
+    store: &mut SessionLogStore,
+    key: &SessionLogKey,
+) -> Vec<(String, u32, WaitingState)> {
     store
         .waiting_prompts(key)
         .await
@@ -82,7 +85,10 @@ async fn waiting(store: &mut SessionLogStore, key: &SessionLogKey) -> Vec<(Strin
         .collect()
 }
 
-async fn rebuilt(store: &mut SessionLogStore, key: &SessionLogKey) -> Vec<(String, u32, WaitingState)> {
+async fn rebuilt(
+    store: &mut SessionLogStore,
+    key: &SessionLogKey,
+) -> Vec<(String, u32, WaitingState)> {
     store
         .rebuild_waiting_prompts_from_log(key)
         .await
@@ -101,7 +107,10 @@ async fn a_request_opens_its_record_once_and_is_claimed_once() {
     let received = command(CommandEvent::Received {
         receipt: receipt("go"),
     });
-    assert_eq!(save(&mut store, &key, &first, received.clone()).await, Ok(1));
+    assert_eq!(
+        save(&mut store, &key, &first, received.clone()).await,
+        Ok(1)
+    );
     assert_eq!(
         save(&mut store, &key, &first, received).await,
         Err(SessionLogEventRefusal::RequestOnRecord),
@@ -118,12 +127,25 @@ async fn a_request_opens_its_record_once_and_is_claimed_once() {
         "a claimed request is never claimed again (R61)"
     );
     assert_eq!(
-        save(&mut store, &key, &request(9), command(CommandEvent::SeenAtAgent)).await,
+        save(
+            &mut store,
+            &key,
+            &request(9),
+            command(CommandEvent::SeenAtAgent)
+        )
+        .await,
         Err(SessionLogEventRefusal::RequestNotOnRecord)
     );
-    let stored = store.receipt(&key, &first).await.expect("receipt").expect("on record");
+    let stored = store
+        .receipt(&key, &first)
+        .await
+        .expect("receipt")
+        .expect("on record");
     assert_eq!(stored.state, CommandReceiptState::Claimed);
-    assert_eq!((stored.receipt_event_number, stored.latest_event_number), (1, 2));
+    assert_eq!(
+        (stored.receipt_event_number, stored.latest_event_number),
+        (1, 2)
+    );
     assert_eq!(stored.turn_id.as_deref(), Some("turn-1"));
 }
 
@@ -146,7 +168,11 @@ async fn a_receipt_its_sender_and_a_queued_prompt_are_never_found_by_search() {
     .expect("queued");
     for word in ["narwhal", "019f0000", "row"] {
         let hits = store
-            .search(word, &SearchReadScope::LocalOnlyAndWorkspaces(Vec::new()), 10)
+            .search(
+                word,
+                &SearchReadScope::LocalOnlyAndWorkspaces(Vec::new()),
+                10,
+            )
             .await
             .expect("search");
         assert!(hits.is_empty(), "{word}: {hits:?}");
@@ -233,8 +259,14 @@ async fn a_body_is_read_by_range_released_after_its_prompt_ends_and_swept_when_u
     .await
     .expect("cancelled");
     let report = store.repair_open_work(AT_MS).await.expect("repair");
-    assert_eq!(report.bodies.removed_unnamed, 1, "the unnamed stage body is swept");
-    assert_eq!(report.bodies.released_ended, 1, "the cancelled prompt's body is released");
+    assert_eq!(
+        report.bodies.removed_unnamed, 1,
+        "the unnamed stage body is swept"
+    );
+    assert_eq!(
+        report.bodies.released_ended, 1,
+        "the cancelled prompt's body is released"
+    );
     assert_eq!(
         store
             .read_body_blob(&key, &named.blob_id, 0, None)
@@ -290,9 +322,16 @@ async fn a_restart_pauses_every_waiting_prompt_once_and_a_claimed_one_never_retu
     assert_eq!(waiting(&mut store, &key).await, expected);
     assert_eq!(rebuilt(&mut store, &key).await, expected);
     let second = store.repair_open_work(AT_MS).await.expect("second repair");
-    assert_eq!(second.paused_sessions, 0, "a second repair writes nothing more");
+    assert_eq!(
+        second.paused_sessions, 0,
+        "a second repair writes nothing more"
+    );
     assert_eq!(waiting(&mut store, &key).await, expected);
-    let stored = store.receipt(&key, &request(1)).await.expect("receipt").expect("on record");
+    let stored = store
+        .receipt(&key, &request(1))
+        .await
+        .expect("receipt")
+        .expect("on record");
     assert_eq!(
         stored.state,
         CommandReceiptState::Claimed,
@@ -441,7 +480,13 @@ fn the_waiting_index_always_equals_the_list_the_events_alone_rebuild(case: hegel
                     )
                     .await
                     .expect("resume received");
-                    save(&mut store, &key, &actor, command(CommandEvent::QueueResumed)).await
+                    save(
+                        &mut store,
+                        &key,
+                        &actor,
+                        command(CommandEvent::QueueResumed),
+                    )
+                    .await
                 }
                 Step::Refuse(index) => match pick(index) {
                     Some(id) => {

@@ -2,7 +2,11 @@ use super::{BodyBlobId, CommandReceiptState, CommandReceiptStatus, CommandRefusa
 
 #[test]
 fn a_blob_id_must_be_a_canonical_uuid_v7() {
-    assert!("019f0000-0000-7000-8000-000000000001".parse::<BodyBlobId>().is_ok());
+    assert!(
+        "019f0000-0000-7000-8000-000000000001"
+            .parse::<BodyBlobId>()
+            .is_ok()
+    );
     for refused in [
         "019F0000-0000-7000-8000-000000000001",
         "019f0000-0000-4000-8000-000000000001",

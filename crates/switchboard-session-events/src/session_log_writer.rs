@@ -184,10 +184,10 @@ pub use session_log_live::{
     LivePartKind, LiveTextAddition, LiveTextRefusal, OpenPartText, SessionLiveChange,
     SessionLiveCut,
 };
-#[path = "session_log_reads.rs"]
-mod session_log_reads;
 #[path = "session_log_commands.rs"]
 mod session_log_commands;
+#[path = "session_log_reads.rs"]
+mod session_log_reads;
 
 /// The one writer of the Router's session log, shared by every session owner and custody.
 pub struct SessionLogWriter {

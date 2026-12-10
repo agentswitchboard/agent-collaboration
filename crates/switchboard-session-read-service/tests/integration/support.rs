@@ -91,7 +91,9 @@ pub fn ticket_driver(person_id: PersonId, workspaces: &[&WorkspaceId]) -> Verifi
         FLOORS,
         workspaces
             .iter()
-            .map(|workspace| switchboard_session_ports::test_support::drive_grant((*workspace).clone(), 1, 1))
+            .map(|workspace| {
+                switchboard_session_ports::test_support::drive_grant((*workspace).clone(), 1, 1)
+            })
             .collect(),
     )
     .expect("mint")

@@ -316,8 +316,17 @@ fn session_read_typescript_matches_the_published_schemas() {
         .lines()
         .find(|line| line.starts_with("export type WaitingPromptSummary = "))
         .unwrap_or_default();
-    for field in ["requestId: ", "version: ", "order: ", "state: ", "preview: "] {
-        assert!(waiting.contains(field), "WaitingPromptSummary names {field}");
+    for field in [
+        "requestId: ",
+        "version: ",
+        "order: ",
+        "state: ",
+        "preview: ",
+    ] {
+        assert!(
+            waiting.contains(field),
+            "WaitingPromptSummary names {field}"
+        );
     }
     assert!(
         !waiting.contains("never"),
