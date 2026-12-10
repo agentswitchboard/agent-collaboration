@@ -239,7 +239,10 @@ async fn numbered_wait_events(
             | SessionLogEventPayload::ItemFinished { .. }
             | SessionLogEventPayload::ItemCorrected { .. }
             | SessionLogEventPayload::ItemInterrupted { .. }
-            | SessionLogEventPayload::Refilled { .. } => None,
+            | SessionLogEventPayload::Refilled { .. }
+            | SessionLogEventPayload::Command { .. }
+            | SessionLogEventPayload::TitleChanged { .. }
+            | SessionLogEventPayload::Forked { .. } => None,
         })
         .collect()
 }

@@ -94,6 +94,30 @@ impl SessionLogWriter {
         Ok(self.store.lock().await.receipt(session, request_id).await?)
     }
 
+    /// Every event of the session's current history caused by `request_id`, in order.
+    pub async fn request_events(
+        &self,
+        session: &SessionLogKey,
+        request_id: &str,
+    ) -> Result<Vec<switchboard_session_log::StoredSessionLogEvent>, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self
+            .store
+            .lock()
+            .await
+            .request_events(session, request_id)
+            .await?)
+    }
+
+    /// The next fixed place an item may be given in the session's current history.
+    pub async fn next_item_place(
+        &self,
+        session: &SessionLogKey,
+    ) -> Result<Option<u64>, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self.store.lock().await.next_item_place(session).await?)
+    }
+
     /// The session's waiting list now, first in first out.
     pub async fn waiting_prompts(
         &self,

@@ -57,8 +57,9 @@ wire_string_enum! {
 wire_enum! {
     /// What a saved event says. The session log adds its own event kinds beside these.
     pub enum SessionEventPayload {
-        /// An item's whole body at this event.
-        Item { item: Item },
+        /// An item's whole body at this event. Boxed so a receipt step does not carry an
+        /// item's size.
+        Item { item: Box<Item> },
         /// A command's receipt event, as a reader who may only read sees it: a numbered step
         /// with no content, so the numbers stay continuous (R80).
         ReceiptStep,

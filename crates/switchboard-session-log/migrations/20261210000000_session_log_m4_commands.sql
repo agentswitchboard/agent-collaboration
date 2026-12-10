@@ -5,6 +5,9 @@
 -- messages (R78). Clean start: this migration only ever applies to an empty store.
 -- Kinds and states are checked by Rust enums on write and on decode, not here.
 
+-- A command's events, found by its request id, so a repeat gets the saved answer (R60).
+CREATE INDEX session_events_by_request ON session_events (history_id, request_id);
+
 -- Each command's newest standing, by request id, within its session (R60, R62).
 CREATE TABLE session_command_receipts (
     receipt_row_id TEXT PRIMARY KEY NOT NULL, -- UUIDv7.

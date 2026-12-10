@@ -142,6 +142,20 @@ impl RevocationGate {
         u64::try_from(self.clock.utc_now().timestamp_millis()).unwrap_or(0)
     }
 
+    /// Whether the ticket authority feed is synced now. While it is not, nothing under a
+    /// ticket or a workspace holds: a queued prompt then pauses rather than being refused,
+    /// since Central could not be asked (R70).
+    #[must_use]
+    pub fn authority_is_ready(&self) -> bool {
+        matches!(
+            self.current
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .feed,
+            AuthorityFeed::Ready { .. }
+        )
+    }
+
     /// Whether a read admitted under `fence` may still be answered.
     #[must_use]
     pub fn holds(&self, fence: &ReleaseFence) -> bool {

@@ -137,6 +137,59 @@ impl SessionLogStore {
         .transpose()
     }
 
+    /// Every event of the session's current history caused by `request_id`, in order: the
+    /// saved answer to a repeat is read from these (R60).
+    pub async fn request_events(
+        &mut self,
+        session_key: &SessionLogKey,
+        request_id: &str,
+    ) -> Result<Vec<crate::StoredSessionLogEvent>, SessionLogStoreError> {
+        let Some(head) = self.head(session_key).await? else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            "SELECT event_id, event_number, format_version, encoding, event_kind, request_id, body \
+             FROM session_events WHERE history_id = ? AND request_id = ? ORDER BY event_number",
+        )
+        .bind(head.history_id.as_str())
+        .bind(request_id)
+        .fetch_all(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(crate::StoredSessionLogEvent {
+                    event_id: crate::SessionLogEventId::from_stored(row.get(0))?,
+                    history_id: head.history_id.clone(),
+                    event_number: stored_count(row.get(1), "event_number")?,
+                    record: self
+                        .codec
+                        .decode(row.get(2), row.get(3), row.get(4), row.get(5), row.get(6))
+                        .map_err(SessionLogStoreError::Decode)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The next fixed place an item may be given in the session's current history.
+    pub async fn next_item_place(
+        &mut self,
+        session_key: &SessionLogKey,
+    ) -> Result<Option<u64>, SessionLogStoreError> {
+        let place: Option<i64> = sqlx::query_scalar(
+            "SELECT histories.next_item_place FROM session_headers AS headers \
+             JOIN session_histories AS histories ON histories.history_id = headers.current_history_id \
+             WHERE headers.session_key = ?",
+        )
+        .bind(session_key.as_str())
+        .fetch_optional(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        place
+            .map(|place| stored_count(place, "next_item_place"))
+            .transpose()
+    }
+
     /// The session's waiting list now, from its index, first in first out (R66).
     pub async fn waiting_prompts(
         &mut self,

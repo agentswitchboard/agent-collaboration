@@ -32,7 +32,9 @@ pub(crate) fn published_record(
     if let Some(item) = payload.item() {
         return Some(record(
             request_id,
-            SessionEventPayload::Item { item: item.clone() },
+            SessionEventPayload::Item {
+                item: Box::new(item.clone()),
+            },
         ));
     }
     match payload {

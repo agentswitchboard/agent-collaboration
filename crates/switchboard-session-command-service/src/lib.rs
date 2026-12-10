@@ -1,0 +1,30 @@
+//! The Router's command owner (M19) and session actions (M21): one owner per session decides
+//! every prompt, steer, queue change, interrupt, rename and fork in order, keeps their receipts
+//! as events in the session's log (D33), and calls the agent only through
+//! [`CommandAgentPort`] and Central only through [`CentralSessionCommandPort`], never inside a
+//! save. It serves no network itself; the Host wires its ports.
+
+mod command_core;
+mod command_ports;
+mod command_service;
+mod command_steps;
+mod content_digest;
+mod prompt_commands;
+mod prompt_delivery;
+mod queue_commands;
+mod refusals;
+mod saved_answer;
+mod session_actions;
+mod stage_flow;
+mod stop_and_status;
+
+pub use command_core::{CommandLimits, CommandServiceParts};
+pub use command_ports::{
+    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
+    CommandAgentPort, ForkOutcome, ForkedChild, PlacementOutcome, PortCall, RestoreOutcome,
+    StopOutcome,
+};
+pub use command_service::SessionCommandService;
+pub use command_steps::{CommandStep, CommandStepProbe, NoCommandSteps};
+pub use content_digest::{command_digest, manifest_digest, sha256_hex};
+pub use refusals::next_move;

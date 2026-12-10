@@ -1,7 +1,8 @@
 //! The session log's public store, read and written through its own API.
 #![expect(
     clippy::expect_used,
-    reason = "integration fixtures fail immediately on an invalid specimen or an unreadable store"
+    clippy::panic,
+    reason = "integration fixtures fail immediately on an invalid specimen, an unexpected outcome or an unreadable store"
 )]
 
 #[path = "../support/session_log_fixtures.rs"]

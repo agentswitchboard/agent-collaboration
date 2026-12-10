@@ -1,0 +1,163 @@
+//! The saved answer to a request on record (R60), read back from its own events in the log, so
+//! a repeat after a dropped link or a restart gets the first answer and nothing acts again.
+
+use std::num::NonZeroU32;
+
+use switchboard_session_calls::{CommandEnding, ForkedSession, QueueChange};
+use switchboard_session_log::{
+    AdmittedPart, CommandEndOutcome, CommandEvent, PromptVerb, QueueChangeKind, ReceiptAction,
+    SessionLogEventPayload, StoredSessionLogEvent, WaitingEntry,
+};
+use switchboard_session_payloads::CommandRefusalCode;
+
+use crate::refusals::next_move;
+
+/// The answer the first decision of a request gave, from its events and the waiting list.
+/// `None` when the events hold no receipt (a retirement is answered by the status question).
+pub(crate) fn saved_answer(
+    events: &[StoredSessionLogEvent],
+    waiting: &[WaitingEntry],
+    pulled_back_parts: Option<Vec<switchboard_session_calls::PromptPart>>,
+) -> Option<CommandEnding> {
+    let mut action: Option<&ReceiptAction> = None;
+    let mut answer: Option<CommandEnding> = None;
+    let mut forked: Option<ForkedSession> = None;
+    for event in events {
+        let number = event.event_number;
+        match &event.record.payload {
+            SessionLogEventPayload::Command { command } => match command {
+                CommandEvent::Received { receipt } => {
+                    action = Some(&receipt.action);
+                    answer = Some(CommandEnding::Received {
+                        event_number: number,
+                    });
+                }
+                CommandEvent::Queued { receipt, .. } => {
+                    action = Some(&receipt.action);
+                    let entry = waiting
+                        .iter()
+                        .find(|entry| entry.request_id.as_str() == event.record.request_id);
+                    answer = entry.and_then(|entry| {
+                        Some(CommandEnding::Queued {
+                            event_number: number,
+                            order: NonZeroU32::new(entry.order)?,
+                            version: NonZeroU32::new(entry.version)?,
+                        })
+                    });
+                }
+                CommandEvent::Claimed { .. } => {
+                    answer = Some(CommandEnding::MayHaveHappened {
+                        event_number: number,
+                    });
+                }
+                CommandEvent::Placed { turn_id, item_id } => {
+                    let steered = matches!(
+                        action,
+                        Some(ReceiptAction::Prompt { prompt }) if matches!(prompt.verb, PromptVerb::Steer { turn_id: ref named, .. } if named == turn_id)
+                    );
+                    answer = Some(if steered {
+                        CommandEnding::Steered {
+                            event_number: number,
+                            turn_id: turn_id.clone(),
+                            item_id: item_id.clone(),
+                        }
+                    } else {
+                        CommandEnding::Started {
+                            event_number: number,
+                            turn_id: turn_id.clone(),
+                            item_id: item_id.clone(),
+                        }
+                    });
+                }
+                CommandEvent::Refused { reason, .. } => answer = Some(refused(*reason, number)),
+                CommandEvent::Ended {
+                    outcome: CommandEndOutcome::FailedBeforeEffect { reason },
+                } => answer = Some(refused(*reason, number)),
+                CommandEvent::Ended {
+                    outcome: CommandEndOutcome::Done,
+                } => {
+                    answer = ended(action, number, forked.take(), pulled_back_parts.clone())
+                        .or(answer);
+                }
+                CommandEvent::SeenAtAgent
+                | CommandEvent::EntryChanged { .. }
+                | CommandEvent::QueuePaused { .. }
+                | CommandEvent::QueueResumed
+                | CommandEvent::Retired { .. } => {}
+            },
+            SessionLogEventPayload::Forked {
+                child_history_id,
+                child_session_id,
+                central_session_id,
+                ..
+            } => {
+                forked = Some(ForkedSession {
+                    session_id: child_session_id.parse().ok()?,
+                    central_session_id: central_session_id.parse().ok()?,
+                    history_id: child_history_id.parse().ok()?,
+                });
+            }
+            _ => {}
+        }
+    }
+    answer
+}
+
+fn refused(reason: CommandRefusalCode, event_number: u64) -> CommandEnding {
+    CommandEnding::Refused {
+        reason,
+        next: next_move(reason),
+        event_number: Some(event_number),
+        expected_sequence: None,
+    }
+}
+
+fn ended(
+    action: Option<&ReceiptAction>,
+    number: u64,
+    forked: Option<ForkedSession>,
+    pulled_back_parts: Option<Vec<switchboard_session_calls::PromptPart>>,
+) -> Option<CommandEnding> {
+    Some(match action? {
+        ReceiptAction::QueueChange { change, .. } => CommandEnding::QueueChanged {
+            event_number: number,
+            change: match change {
+                QueueChangeKind::Delete => QueueChange::Deleted,
+                QueueChangeKind::PullBack => QueueChange::PulledBack {
+                    parts: pulled_back_parts.unwrap_or_default(),
+                },
+                QueueChangeKind::SendNow => QueueChange::Released,
+            },
+        },
+        ReceiptAction::ResumeQueue => CommandEnding::QueueChanged {
+            event_number: number,
+            change: QueueChange::Resumed,
+        },
+        ReceiptAction::Interrupt { turn_id } => CommandEnding::StopRequested {
+            event_number: number,
+            turn_id: turn_id.clone(),
+        },
+        ReceiptAction::Rename { title } => CommandEnding::Renamed {
+            event_number: number,
+            title: title.clone(),
+        },
+        ReceiptAction::Fork { .. } => CommandEnding::Forked {
+            event_number: number,
+            child: forked?,
+        },
+        ReceiptAction::Prompt { .. } => return None,
+    })
+}
+
+/// A waiting prompt's parts as the composer gets them back (R67).
+pub(crate) fn composer_parts(parts: &[AdmittedPart]) -> Vec<switchboard_session_calls::PromptPart> {
+    parts
+        .iter()
+        .map(|part| switchboard_session_calls::PromptPart::Text {
+            text: match part {
+                AdmittedPart::Text { text } => text.clone(),
+                AdmittedPart::ByReference { preview, .. } => preview.clone(),
+            },
+        })
+        .collect()
+}

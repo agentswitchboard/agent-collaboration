@@ -346,9 +346,8 @@ fn the_waiting_index_always_equals_the_list_the_events_alone_rebuild(case: hegel
         let folder = tempfile::tempdir().expect("temp folder");
         let mut store = open_store(folder.path()).await;
         let key = add_session(&mut store, "generated").await;
-        let mut next = 1_u32;
         let mut refused = 0_usize;
-        for step in steps {
+        for (next, step) in (1_u32..).zip(steps) {
             let queued: Vec<String> = waiting(&mut store, &key)
                 .await
                 .into_iter()
@@ -463,7 +462,6 @@ fn the_waiting_index_always_equals_the_list_the_events_alone_rebuild(case: hegel
                 },
             };
             assert!(result.is_ok(), "{step:?}: {result:?}");
-            next += 1;
             assert_eq!(
                 waiting(&mut store, &key).await,
                 rebuilt(&mut store, &key).await,

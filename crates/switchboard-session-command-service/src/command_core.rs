@@ -1,0 +1,248 @@
+//! What every command shares: the parts the Host gives, the one owner per session that decides
+//! commands one at a time (M19, R69), admission check 1 (R70, D43), and the forced saves.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use router_clock::RuntimeClock;
+use switchboard_session_calls::{ReadContractVersion, UnavailableReason};
+use switchboard_session_events::{SessionLogCommitFailure, SessionLogWriter};
+use switchboard_session_log::{
+    NewSessionLogEvent, SessionLogEventPayload, SessionLogHead, SessionLogIdMint, SessionLogKey,
+};
+use switchboard_session_payloads::{StageId, TurnId};
+use switchboard_session_ports::{VerifiedReadPrincipal, WorkspaceSessionPermission};
+use switchboard_session_read_service::{
+    ReadSessionDirectory, ReleaseFence, RevocationGate, authorize_session_for,
+};
+use workspace_ids::{MachineId, PersonId, RouterRunId, SessionReadAddress};
+
+use crate::command_ports::{CentralSessionCommandPort, CommandAgentPort};
+use crate::command_steps::{CommandStep, CommandStepProbe};
+use crate::stage_flow::Stage;
+
+/// The bounds the owner keeps (A20, A21, A22).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommandLimits {
+    /// A20: waiting entries per session.
+    pub max_waiting_entries: usize,
+    /// A20: encoded bytes of waiting prompts per session.
+    pub max_waiting_bytes: usize,
+    /// A21: how old a named idle state may be for an explicit start.
+    pub idle_state_lifetime: Duration,
+    /// The most bytes one stage may reserve.
+    pub max_stage_bytes: u64,
+    /// How long a stage lives after begin.
+    pub stage_lifetime: Duration,
+    /// How often unmatched titles are published again (R75).
+    pub title_retry_interval: Duration,
+}
+
+impl Default for CommandLimits {
+    fn default() -> Self {
+        Self {
+            max_waiting_entries: 32,
+            max_waiting_bytes: 4 * 1024 * 1024,
+            idle_state_lifetime: Duration::from_secs(30),
+            max_stage_bytes: 64 * 1024 * 1024,
+            stage_lifetime: Duration::from_secs(10 * 60),
+            title_retry_interval: Duration::from_secs(5),
+        }
+    }
+}
+
+/// What the composition root gives the command owner.
+pub struct CommandServiceParts {
+    pub writer: Arc<SessionLogWriter>,
+    pub directory: Arc<dyn ReadSessionDirectory>,
+    pub gate: Arc<RevocationGate>,
+    pub agent: Arc<dyn CommandAgentPort>,
+    pub central: Arc<dyn CentralSessionCommandPort>,
+    pub clock: Arc<dyn RuntimeClock>,
+    pub machine_id: MachineId,
+    pub router_run_id: RouterRunId,
+    pub limits: CommandLimits,
+    pub steps: Arc<dyn CommandStepProbe>,
+}
+
+/// One session's in-memory command state, held under its owner's lock. Nothing here is a
+/// second record: it is lost on restart, and the log alone decides every answer after one.
+#[derive(Default)]
+pub(crate) struct OwnerState {
+    /// R68: the turn a stop was sent for; no next turn starts until it settles.
+    pub(crate) stop_fence: Option<TurnId>,
+    /// D46: stops sent once while the disk could not write, by request id.
+    pub(crate) unrecorded_stops: BTreeSet<String>,
+    /// Prompts being sent in pieces, by stage id.
+    pub(crate) stages: BTreeMap<String, Stage>,
+    /// The authority each queued prompt was admitted under, for the check at effect (R70).
+    pub(crate) queued_fences: BTreeMap<String, ReleaseFence>,
+}
+
+pub(crate) struct CommandCore {
+    pub(crate) writer: Arc<SessionLogWriter>,
+    pub(crate) directory: Arc<dyn ReadSessionDirectory>,
+    pub(crate) gate: Arc<RevocationGate>,
+    pub(crate) agent: Arc<dyn CommandAgentPort>,
+    pub(crate) central: Arc<dyn CentralSessionCommandPort>,
+    pub(crate) clock: Arc<dyn RuntimeClock>,
+    pub(crate) machine_id: MachineId,
+    pub(crate) router_run_id: RouterRunId,
+    pub(crate) limits: CommandLimits,
+    pub(crate) steps: Arc<dyn CommandStepProbe>,
+    pub(crate) ids: SessionLogIdMint,
+    owners: Mutex<BTreeMap<SessionLogKey, Arc<tokio::sync::Mutex<OwnerState>>>>,
+}
+
+/// A command for a session the caller may act on, admitted in the one order.
+pub(crate) struct Admitted {
+    pub(crate) log_key: SessionLogKey,
+    pub(crate) head: SessionLogHead,
+    pub(crate) fence: ReleaseFence,
+    pub(crate) person: PersonId,
+}
+
+/// Why a command was not admitted. `Refused` is the same for every reason and writes nothing.
+pub(crate) enum NotAdmitted {
+    Refused,
+    Unavailable(UnavailableReason),
+}
+
+/// The permissions each kind of call needs (D43, R76, R79).
+pub(crate) const DRIVE: &[WorkspaceSessionPermission] = &[WorkspaceSessionPermission::DriveSessions];
+pub(crate) const READ: &[WorkspaceSessionPermission] = &[WorkspaceSessionPermission::ReadSessions];
+pub(crate) const READ_AND_DRIVE: &[WorkspaceSessionPermission] = &[
+    WorkspaceSessionPermission::ReadSessions,
+    WorkspaceSessionPermission::DriveSessions,
+];
+
+impl CommandCore {
+    pub(crate) fn new(parts: CommandServiceParts) -> Self {
+        Self {
+            writer: parts.writer,
+            directory: parts.directory,
+            gate: parts.gate,
+            agent: parts.agent,
+            central: parts.central,
+            clock: parts.clock,
+            machine_id: parts.machine_id,
+            router_run_id: parts.router_run_id,
+            limits: parts.limits,
+            steps: parts.steps,
+            ids: SessionLogIdMint::new(),
+            owners: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn now_ms(&self) -> u64 {
+        u64::try_from(self.clock.utc_now().timestamp_millis()).unwrap_or(0)
+    }
+
+    /// A fresh UUIDv7 text from the injected clock.
+    pub(crate) fn mint(&self) -> String {
+        self.ids
+            .mint_text(self.clock.utc_now().timestamp_millis())
+    }
+
+    pub(crate) fn mint_stage_id(&self) -> Option<StageId> {
+        self.mint().parse().ok()
+    }
+
+    pub(crate) fn step(&self, step: CommandStep) {
+        self.steps.reached(step);
+    }
+
+    /// The one owner of `session`: commands for it are decided one at a time.
+    pub(crate) fn owner(&self, session: &SessionLogKey) -> Arc<tokio::sync::Mutex<OwnerState>> {
+        Arc::clone(
+            self.owners
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(session.clone())
+                .or_default(),
+        )
+    }
+
+    /// Admission check 1 (R70): version, machine, readiness, the session, and the caller's
+    /// permissions over its workspace; only then the attachment generation. Every failure
+    /// before the caller is authorized is the one refusal, and nothing is written.
+    pub(crate) async fn admit(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        address: &SessionReadAddress,
+        version: ReadContractVersion,
+        needed: &[WorkspaceSessionPermission],
+    ) -> Result<Admitted, NotAdmitted> {
+        if version != ReadContractVersion::FIRST || address.machine_id != self.machine_id {
+            return Err(NotAdmitted::Refused);
+        }
+        if !self.writer.readiness().is_ready() {
+            return Err(NotAdmitted::Unavailable(UnavailableReason::Recovering));
+        }
+        let entry = self
+            .directory
+            .locate(&address.session_id)
+            .await
+            .ok_or(NotAdmitted::Refused)?;
+        let head = match self.writer.head(&entry.log_key).await {
+            Ok(Some(head)) => head,
+            Ok(None) => return Err(NotAdmitted::Refused),
+            Err(_) => return Err(NotAdmitted::Unavailable(UnavailableReason::StoreUnavailable)),
+        };
+        let fence = authorize_session_for(principal, head.workspace_id.as_ref(), &self.gate, needed)
+            .ok_or(NotAdmitted::Refused)?;
+        if address.attachment_generation != entry.attachment_generation {
+            return Err(NotAdmitted::Refused);
+        }
+        Ok(Admitted {
+            log_key: entry.log_key,
+            head,
+            fence,
+            person: principal.person_id().clone(),
+        })
+    }
+
+    /// Check 2 (R70): whether a command admitted under `fence` may take effect now.
+    pub(crate) fn effect_allowed(&self, fence: &ReleaseFence) -> EffectCheck {
+        if self.gate.holds(fence) {
+            EffectCheck::Allowed
+        } else if fence.ticket.is_some() && !self.gate.authority_is_ready() {
+            EffectCheck::AuthorityUnavailable
+        } else {
+            EffectCheck::Withdrawn
+        }
+    }
+
+    /// Forces `payloads`, caused by `request_id`, in one group; the saved numbers or why not.
+    pub(crate) async fn save(
+        &self,
+        session: &SessionLogKey,
+        request_id: &str,
+        payloads: Vec<SessionLogEventPayload>,
+    ) -> Result<Vec<u64>, SessionLogCommitFailure> {
+        let events: Vec<NewSessionLogEvent> = payloads
+            .into_iter()
+            .map(|payload| self.writer.new_command_event(request_id, payload))
+            .collect();
+        let committed = self
+            .writer
+            .commit_events(session.clone(), None, events)
+            .await?;
+        Ok(committed
+            .events
+            .iter()
+            .map(|event| event.event_number)
+            .collect())
+    }
+}
+
+/// The result of check 2.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EffectCheck {
+    Allowed,
+    /// Central could not be asked: a queued prompt pauses, nothing is sent.
+    AuthorityUnavailable,
+    /// The sender may no longer drive the session: refused, nothing is sent.
+    Withdrawn,
+}

@@ -77,6 +77,10 @@ pub enum SessionLogEventPayload {
     Forked {
         child_session_key: String,
         child_history_id: String,
+        /// The agent's own session id for the new session.
+        child_session_id: String,
+        /// Central's id for the new session, registered before this event (R76).
+        central_session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut_item_id: Option<ItemId>,
     },
