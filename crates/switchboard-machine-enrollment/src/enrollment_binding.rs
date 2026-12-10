@@ -114,6 +114,9 @@ pub struct EnrollmentBinding {
     pub generation: BindingGeneration,
     pub context: EnrollmentContext,
     pub credential: RefreshCredential,
+    /// The person who enrolled the machine, as the latest grant's access token named them
+    /// (`initiative/D135`); `None` until a grant names one, and local owner proofs stay refused.
+    pub owner_person_id: Option<workspace_ids::PersonId>,
 }
 
 impl EnrollmentBinding {
@@ -121,6 +124,7 @@ impl EnrollmentBinding {
         stored.generation == self.generation
             && stored.key() == self.key()
             && stored.credential == self.credential
+            && stored.owner_person_id == self.owner_person_id
     }
 
     #[must_use]

@@ -52,7 +52,7 @@ pub async fn open_fixture_store(
 }
 
 /// Writes the first enrollment binding into an empty store, as enrollment would, and answers
-/// its context.
+/// its context. The grant named no enrolling person.
 ///
 /// # Panics
 /// When the store already holds a binding or cannot write.
@@ -61,6 +61,22 @@ pub async fn write_fixture_enrollment(
     machine_id: MachineId,
     organization_id: OrganizationId,
     enrollment_id: EnrollmentId,
+) -> EnrollmentContext {
+    write_fixture_enrollment_for_owner(store, machine_id, organization_id, enrollment_id, None)
+        .await
+}
+
+/// [`write_fixture_enrollment`] for a grant whose access token named `owner_person_id` as
+/// the enrolling person (`initiative/D135`).
+///
+/// # Panics
+/// When the store already holds a binding or cannot write.
+pub async fn write_fixture_enrollment_for_owner(
+    store: &MachineEnrollmentStore,
+    machine_id: MachineId,
+    organization_id: OrganizationId,
+    enrollment_id: EnrollmentId,
+    owner_person_id: Option<switchboard_machine_enrollment::PersonId>,
 ) -> EnrollmentContext {
     let context = EnrollmentContext {
         machine_id,
@@ -85,6 +101,7 @@ pub async fn write_fixture_enrollment(
                         refresh_token: SecretValue::new("fixture-first-refresh".to_owned())
                             .expect("fixture refresh token"),
                     },
+                    owner_person_id,
                 }
             )
             .await

@@ -476,6 +476,12 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
         let mut replacement = previous.clone();
         replacement.generation = generation;
         replacement.credential = grant.credential;
+        // A rotation names the enrolling person again (`initiative/D135`); an enrollment saved
+        // before the owner was recorded takes it here. A grant that names no one keeps what
+        // the binding already had.
+        if let Some(owner) = grant.owner_person_id {
+            replacement.owner_person_id = Some(owner);
+        }
         let started = self.clock.monotonic_now();
         let deadline = started.after(WRITE_RETRY_LIMIT);
         let write_deadline = started.after(WRITE_RETRY_LIMIT - RECONCILIATION_RESERVE);

@@ -103,6 +103,10 @@ pub async fn serve_one_operator_exchange(
             )),
             local_owner_proofs: &switchboard_ticket_authority::LocalOwnerProofAuthority::new(0)
                 .expect("proof key"),
+            // Nothing here issues a proof; the clock is fixed so no test reads real time.
+            clock: std::sync::Arc::new(router_clock::ManualClock::new(
+                chrono::DateTime::UNIX_EPOCH,
+            )),
             interactive_admission,
             connection_tasks: &mut connection_tasks,
         },

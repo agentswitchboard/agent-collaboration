@@ -27,6 +27,7 @@ fn binding(version: u64, id: &str, token: &str) -> EnrollmentBinding {
             enrollment_id: id.parse().unwrap(),
             refresh_token: SecretValue::new(token.to_owned()).unwrap(),
         },
+        owner_person_id: None,
     }
 }
 

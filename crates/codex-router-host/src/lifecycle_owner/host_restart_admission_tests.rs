@@ -203,6 +203,10 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
             )),
             local_owner_proofs: &switchboard_ticket_authority::LocalOwnerProofAuthority::new(0)
                 .expect("proof key"),
+            // Nothing here issues a proof; the clock is fixed so no test reads real time.
+            clock: std::sync::Arc::new(router_clock::ManualClock::new(
+                chrono::DateTime::UNIX_EPOCH,
+            )),
             interactive_admission: None,
             connection_tasks: &mut connection_tasks,
         },

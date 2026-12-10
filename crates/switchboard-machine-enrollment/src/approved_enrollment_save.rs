@@ -245,6 +245,7 @@ pub(super) async fn install_approved_binding(
     before: &StoredEnrollment,
     context: &EnrollmentContext,
     credential: RefreshCredential,
+    owner_person_id: Option<workspace_ids::PersonId>,
 ) -> Result<EnrollmentReceipt, ApprovedEnrollmentSaveFailure> {
     let original_key = before.key();
     let expected = before.generation();
@@ -258,6 +259,7 @@ pub(super) async fn install_approved_binding(
         generation: replacement,
         context: context.clone(),
         credential,
+        owner_person_id,
     };
     let mut state = SaveState::Write(SaveAttempt {
         expected,

@@ -123,9 +123,14 @@ impl SignInClient {
                     if let [DeviceSignInEffect::SaveApprovedGrant] = effects.as_slice()
                         && let Some(PollAnswer::Enrolled(grant)) = reply
                     {
-                        let result =
-                            install_approved_binding(store, &before, &context, grant.credential)
-                                .await;
+                        let result = install_approved_binding(
+                            store,
+                            &before,
+                            &context,
+                            grant.credential,
+                            grant.owner_person_id,
+                        )
+                        .await;
                         next = DeviceSignInMachine::transition(
                             &next,
                             DeviceSignInEvent::SaveSettled(result),

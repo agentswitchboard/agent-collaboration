@@ -44,6 +44,7 @@ mod collaboration_lifecycle;
 #[cfg(test)]
 mod host_restart_admission_tests;
 mod lifecycle_convergence;
+mod local_owner_proof_work;
 #[cfg(all(
     debug_assertions,
     any(all(test, feature = "runtime-test-support"), feature = "test-support")
@@ -403,7 +404,7 @@ impl HostRuntime {
             &app_server,
             readiness.remote_control_server_name().cloned(),
             router_executable_check,
-            host_clock,
+            Arc::clone(&host_clock),
             session_read_facts,
         )
         .await
@@ -558,6 +559,7 @@ impl HostRuntime {
                         update_drain_active,
                         router_executable_observer: std::sync::Arc::clone(&router_executable_observer),
                         local_owner_proofs: &local_owner_proofs,
+                        clock: Arc::clone(&host_clock) as Arc<dyn router_clock::RuntimeClock>,
                         interactive_admission: collaboration.as_ref().and_then(|owner| owner.interactive_session_admission()),
                         connection_tasks: &mut connection_tasks,
                     }).await;

@@ -45,6 +45,7 @@ impl RefreshSource for RefreshScript {
                 access_token: SecretValue::new(access.to_owned()).unwrap(),
                 credential: credential.clone(),
                 expires_in: lifetime,
+                owner_person_id: None,
             }),
             Self::Refused(reason) => RefreshAnswer::Refused { reason },
             Self::Oversized => RefreshAnswer::OversizedReply,
@@ -87,6 +88,7 @@ impl LocalEnrollment {
                 enrollment_id: "019f0000-0000-7000-8000-00000000cf51".parse().unwrap(),
                 refresh_token: SecretValue::new("fictional-enrolled-case-refresh".into()).unwrap(),
             },
+            owner_person_id: None,
         };
         Self {
             store,

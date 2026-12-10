@@ -16,6 +16,7 @@ test-support = [
     "switchboard-session-events/test-support",
     "switchboard-session-registration/test-support",
     "switchboard-session-store/test-support",
+    "router-clock/test-support",
 ]
 runtime-test-support = [
     "router-clock/test-support",

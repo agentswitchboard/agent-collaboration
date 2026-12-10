@@ -384,6 +384,44 @@ impl LocalOwnerProofIssuer {
         };
         Ok(encode_token(&self.state.key(), claims))
     }
+
+    /// [`Self::issue`], answered with the instant the proof stops being accepted, as the
+    /// owner's `host.sock` request returns it.
+    ///
+    /// # Errors
+    ///
+    /// The CSPRNG gave no randomness for the proof id.
+    pub fn issue_proof(
+        &self,
+        machine_id: &MachineId,
+        enrolled_owner_person_id: &PersonId,
+        now_ms: u64,
+    ) -> Result<IssuedLocalOwnerProof, LocalOwnerProofRandomnessError> {
+        Ok(IssuedLocalOwnerProof {
+            token: self.issue(machine_id, enrolled_owner_person_id, now_ms)?,
+            expires_at_ms: now_ms.saturating_add(LOCAL_OWNER_PROOF_TTL_MS),
+        })
+    }
+}
+
+/// A proof issued to the owner's OS user over `host.sock`: the `lop1.` token and the
+/// millisecond instant it stops being accepted. The token is a credential, so it is never
+/// printed.
+#[derive(Clone, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssuedLocalOwnerProof {
+    pub token: String,
+    pub expires_at_ms: u64,
+}
+
+impl std::fmt::Debug for IssuedLocalOwnerProof {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("IssuedLocalOwnerProof")
+            .field("token", &"<redacted>")
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
 }
 
 /// Verifies proofs under the authority's current key. Holds no key accessor.
