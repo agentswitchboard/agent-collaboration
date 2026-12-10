@@ -325,12 +325,8 @@ fn hegel_issued_proofs_round_trip_for_their_lifetime_and_refuse_tampering() {
         } else {
             case.draw(gs::integers::<u64>().max_value(2 * LOCAL_OWNER_PROOF_TTL_MS))
         };
-        if elapsed == LOCAL_OWNER_PROOF_TTL_MS {
-            reach.mark("refused_exactly_at_expiry");
-        }
         let outcome = verifier.verify(&token, &machine(), issued_at + elapsed);
         if elapsed < LOCAL_OWNER_PROOF_TTL_MS {
-            reach.mark("admitted_inside_lifetime");
             let verified = outcome.expect("inside its lifetime");
             assert_eq!(verified.enrolled_owner_person_id, person);
             assert_eq!(verified.issued_at_ms, issued_at);
@@ -346,9 +342,13 @@ fn hegel_issued_proofs_round_trip_for_their_lifetime_and_refuse_tampering() {
                     u32::try_from(issued_at % 1000).unwrap() * 1_000_000
                 ))
             );
+            reach.mark("admitted_inside_lifetime");
         } else {
-            reach.mark("refused_at_or_after_expiry");
             assert_eq!(outcome, Err(LocalOwnerProofRefusal::Expired));
+            reach.mark("refused_at_or_after_expiry");
+            if elapsed == LOCAL_OWNER_PROOF_TTL_MS {
+                reach.mark("refused_exactly_at_expiry");
+            }
         }
 
         let index = usize::from(case.draw(gs::integers::<u8>().max_value(183)));
@@ -356,8 +356,8 @@ fn hegel_issued_proofs_round_trip_for_their_lifetime_and_refuse_tampering() {
         let mut tampered = token.into_bytes();
         tampered[index] ^= 1 << bit;
         if let Ok(text) = String::from_utf8(tampered) {
-            reach.mark("tamper_refused");
             assert!(verifier.verify(&text, &machine(), issued_at).is_err());
+            reach.mark("tamper_refused");
         }
     })
     .settings(hegel::Settings::new().test_cases(300))

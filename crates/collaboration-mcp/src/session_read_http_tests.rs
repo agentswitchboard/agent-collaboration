@@ -384,7 +384,11 @@ async fn the_local_owner_alone_is_refused_on_a_workspace_session_and_reads_with_
     let (_, _, body) = rig
         .call("session_read_page", &rig.page_arguments(), &[alone])
         .await;
-    assert_eq!(structured(&body)["kind"], "ending", "{body}");
+    assert_eq!(
+        structured(&body),
+        json!({"kind": "ending", "ending": {"kind": "refused"}}),
+        "{body}"
+    );
     let token = ReadTicketFixture::ticket(OWNER, 2);
     let (_, _, body) = rig
         .call(
