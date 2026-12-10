@@ -1,0 +1,396 @@
+//! A made-up agent behind [`CommandAgentPort`] and a stand-in for Central's list behind
+//! [`CentralSessionCommandPort`]. The agent keeps one session's live state, which the test
+//! scripts, and records every call with the turn that was running when the call arrived, so a
+//! check can say what each request did at the agent. Neither reads any clock.
+
+use std::collections::VecDeque;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use switchboard_session_command_service::{
+    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
+    CommandAgentPort, ForkOutcome, ForkedChild, PlacementOutcome, PortCall, RestoreOutcome,
+    StopOutcome,
+};
+use switchboard_session_log::SessionLogKey;
+use switchboard_session_payloads::{CommandRefusalCode, ItemId, ItemOrder, TurnId};
+use workspace_ids::{CentralSessionId, RequestId};
+
+/// How the agent answers a start or a steer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Placement {
+    /// It takes the prompt and the hub gives its user message the next place.
+    Place,
+    /// It refuses before any effect.
+    Refuse(CommandRefusalCode),
+    /// It takes the prompt, and its answer is lost on the way back.
+    Lost,
+}
+
+/// One call the agent received.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AgentCall {
+    Start {
+        request_id: RequestId,
+        turn_id: TurnId,
+        text: String,
+        running_at_call: Option<TurnId>,
+    },
+    Steer {
+        request_id: RequestId,
+        turn_id: TurnId,
+        text: String,
+        running_at_call: Option<TurnId>,
+    },
+    Interrupt {
+        turn_id: TurnId,
+        running_at_call: Option<TurnId>,
+    },
+    Restore,
+    Fork {
+        cut: Option<ItemId>,
+    },
+}
+
+impl AgentCall {
+    /// The request a prompt call carried.
+    pub fn prompt_request(&self) -> Option<&RequestId> {
+        match self {
+            Self::Start { request_id, .. } | Self::Steer { request_id, .. } => Some(request_id),
+            Self::Interrupt { .. } | Self::Restore | Self::Fork { .. } => None,
+        }
+    }
+}
+
+struct AgentScript {
+    reachable: bool,
+    loaded: bool,
+    running: Option<TurnId>,
+    capabilities: AgentCapabilities,
+    placement: Placement,
+    /// A steer the agent answers by starting this new turn instead (R65).
+    steer_starts: Option<TurnId>,
+    stop: StopOutcome,
+    restore: RestoreOutcome,
+    forks: VecDeque<ForkOutcome>,
+    next_place: u64,
+    calls: Vec<AgentCall>,
+}
+
+/// The made-up agent of one session.
+pub struct MadeUpAgent {
+    script: Mutex<AgentScript>,
+}
+
+impl Default for MadeUpAgent {
+    fn default() -> Self {
+        Self::with_first_place(1)
+    }
+}
+
+impl MadeUpAgent {
+    /// An idle, loaded agent that can steer and fork, and gives places from `first_place`.
+    pub fn with_first_place(first_place: u64) -> Self {
+        Self {
+            script: Mutex::new(AgentScript {
+                reachable: true,
+                loaded: true,
+                running: None,
+                capabilities: AgentCapabilities {
+                    steer: true,
+                    fork: true,
+                },
+                placement: Placement::Place,
+                steer_starts: None,
+                stop: StopOutcome::Sent,
+                restore: RestoreOutcome::Restored,
+                forks: VecDeque::new(),
+                next_place: first_place,
+                calls: Vec::new(),
+            }),
+        }
+    }
+
+    fn script(&self) -> MutexGuard<'_, AgentScript> {
+        self.script.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn set_capabilities(&self, steer: bool, fork: bool) {
+        self.script().capabilities = AgentCapabilities { steer, fork };
+    }
+
+    pub fn set_loaded(&self, loaded: bool) {
+        self.script().loaded = loaded;
+    }
+
+    pub fn set_placement(&self, placement: Placement) {
+        self.script().placement = placement;
+    }
+
+    pub fn set_steer_starts(&self, turn: Option<TurnId>) {
+        self.script().steer_starts = turn;
+    }
+
+    pub fn set_stop(&self, stop: StopOutcome) {
+        self.script().stop = stop;
+    }
+
+    pub fn set_restore(&self, restore: RestoreOutcome) {
+        self.script().restore = restore;
+    }
+
+    /// The answer the next fork gets; a fork with nothing scripted is unsupported.
+    pub fn script_fork(&self, outcome: ForkOutcome) {
+        self.script().forks.push_back(outcome);
+    }
+
+    /// A turn begins at the agent without the Router (another screen, the agent itself).
+    pub fn begin_turn(&self, turn_id: TurnId) {
+        self.script().running = Some(turn_id);
+    }
+
+    /// The running turn ends at the agent; the test then tells the command owner.
+    pub fn end_turn(&self) -> Option<TurnId> {
+        self.script().running.take()
+    }
+
+    pub fn running(&self) -> Option<TurnId> {
+        self.script().running.clone()
+    }
+
+    pub fn calls(&self) -> Vec<AgentCall> {
+        self.script().calls.clone()
+    }
+
+    pub fn call_count(&self) -> usize {
+        self.script().calls.len()
+    }
+
+    /// How many starts and steers carried `request_id`.
+    pub fn prompt_calls_for(&self, request_id: &RequestId) -> usize {
+        self.script()
+            .calls
+            .iter()
+            .filter(|call| call.prompt_request() == Some(request_id))
+            .count()
+    }
+
+    pub fn interrupts(&self) -> usize {
+        self.script()
+            .calls
+            .iter()
+            .filter(|call| matches!(call, AgentCall::Interrupt { .. }))
+            .count()
+    }
+
+    pub fn forks(&self) -> usize {
+        self.script()
+            .calls
+            .iter()
+            .filter(|call| matches!(call, AgentCall::Fork { .. }))
+            .count()
+    }
+
+    fn place(script: &mut AgentScript, turn_id: TurnId) -> PlacementOutcome {
+        let place = ItemOrder::from(script.next_place);
+        script.next_place += 1;
+        PlacementOutcome::Placed { turn_id, place }
+    }
+}
+
+fn ready<'call, Answer: Send + 'call>(answer: Answer) -> PortCall<'call, Answer> {
+    Box::pin(std::future::ready(answer))
+}
+
+impl CommandAgentPort for MadeUpAgent {
+    fn live_state<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+    ) -> PortCall<'call, Option<AgentLiveState>> {
+        let script = self.script();
+        let live = script.reachable.then(|| AgentLiveState {
+            loaded: script.loaded,
+            running_turn: script.running.clone(),
+            capabilities: script.capabilities,
+        });
+        ready(live)
+    }
+
+    fn start_turn<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+        turn_id: &'call TurnId,
+        prompt: &'call AgentPrompt,
+    ) -> PortCall<'call, PlacementOutcome> {
+        let mut script = self.script();
+        let running_at_call = script.running.clone();
+        script.calls.push(AgentCall::Start {
+            request_id: prompt.request_id.clone(),
+            turn_id: turn_id.clone(),
+            text: prompt.text.clone(),
+            running_at_call,
+        });
+        let answer = match script.placement {
+            Placement::Place => {
+                script.running = Some(turn_id.clone());
+                Self::place(&mut script, turn_id.clone())
+            }
+            Placement::Refuse(reason) => PlacementOutcome::Refused(reason),
+            Placement::Lost => {
+                script.running = Some(turn_id.clone());
+                PlacementOutcome::Lost
+            }
+        };
+        ready(answer)
+    }
+
+    fn steer_turn<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+        turn_id: &'call TurnId,
+        prompt: &'call AgentPrompt,
+    ) -> PortCall<'call, PlacementOutcome> {
+        let mut script = self.script();
+        let running_at_call = script.running.clone();
+        script.calls.push(AgentCall::Steer {
+            request_id: prompt.request_id.clone(),
+            turn_id: turn_id.clone(),
+            text: prompt.text.clone(),
+            running_at_call: running_at_call.clone(),
+        });
+        let answer = match (script.placement, script.steer_starts.clone()) {
+            (Placement::Place, Some(new_turn)) => {
+                script.running = Some(new_turn.clone());
+                Self::place(&mut script, new_turn)
+            }
+            (Placement::Place, None) if running_at_call.as_ref() == Some(turn_id) => {
+                Self::place(&mut script, turn_id.clone())
+            }
+            (Placement::Place, None) => PlacementOutcome::Refused(CommandRefusalCode::TurnEnded),
+            (Placement::Refuse(reason), _) => PlacementOutcome::Refused(reason),
+            (Placement::Lost, _) => PlacementOutcome::Lost,
+        };
+        ready(answer)
+    }
+
+    fn interrupt_turn<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+        turn_id: &'call TurnId,
+    ) -> PortCall<'call, StopOutcome> {
+        let mut script = self.script();
+        let running_at_call = script.running.clone();
+        script.calls.push(AgentCall::Interrupt {
+            turn_id: turn_id.clone(),
+            running_at_call,
+        });
+        ready(script.stop)
+    }
+
+    fn restore_session<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+    ) -> PortCall<'call, RestoreOutcome> {
+        let mut script = self.script();
+        script.calls.push(AgentCall::Restore);
+        if script.restore == RestoreOutcome::Restored {
+            script.loaded = true;
+        }
+        ready(script.restore)
+    }
+
+    fn fork_session<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+        cut: Option<&'call ItemId>,
+    ) -> PortCall<'call, ForkOutcome> {
+        let mut script = self.script();
+        script.calls.push(AgentCall::Fork { cut: cut.cloned() });
+        let answer = script.forks.pop_front().unwrap_or(ForkOutcome::Unsupported);
+        ready(answer)
+    }
+}
+
+/// A stand-in for Central's list and registry: it can refuse a number of title publishes, and
+/// it records every title it took and every fork it registered.
+#[derive(Default)]
+pub struct StandInCentral {
+    state: Mutex<CentralState>,
+}
+
+#[derive(Default)]
+struct CentralState {
+    refuse_publishes: u32,
+    publish_attempts: u32,
+    titles: Vec<(SessionLogKey, String)>,
+    registrations: Vec<ForkedChild>,
+    refuse_registrations: bool,
+}
+
+impl StandInCentral {
+    fn state(&self) -> MutexGuard<'_, CentralState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next `count` publishes are refused.
+    pub fn refuse_next_publishes(&self, count: u32) {
+        self.state().refuse_publishes = count;
+    }
+
+    pub fn refuse_registrations(&self, refuse: bool) {
+        self.state().refuse_registrations = refuse;
+    }
+
+    pub fn publish_attempts(&self) -> u32 {
+        self.state().publish_attempts
+    }
+
+    /// The title Central's list holds for `session`, if any.
+    pub fn title_of(&self, session: &SessionLogKey) -> Option<String> {
+        self.state()
+            .titles
+            .iter()
+            .rev()
+            .find(|(key, _)| key == session)
+            .map(|(_, title)| title.clone())
+    }
+
+    pub fn registrations(&self) -> Vec<ForkedChild> {
+        self.state().registrations.clone()
+    }
+}
+
+impl CentralSessionCommandPort for StandInCentral {
+    fn publish_title<'call>(
+        &'call self,
+        session: &'call SessionLogKey,
+        title: &'call str,
+    ) -> PortCall<'call, Result<(), CentralRefused>> {
+        let mut state = self.state();
+        state.publish_attempts += 1;
+        let answer = if state.refuse_publishes > 0 {
+            state.refuse_publishes -= 1;
+            Err(CentralRefused("the list is unavailable".to_owned()))
+        } else {
+            state.titles.push((session.clone(), title.to_owned()));
+            Ok(())
+        };
+        ready(answer)
+    }
+
+    fn register_forked_session<'call>(
+        &'call self,
+        child: &'call ForkedChild,
+    ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>> {
+        let mut state = self.state();
+        let answer = if state.refuse_registrations {
+            Err(CentralRefused("registration refused".to_owned()))
+        } else {
+            state.registrations.push(child.clone());
+            let number = state.registrations.len();
+            format!("01a22cde-9655-7901-9dfd-3bd58f3b3{number:03x}")
+                .parse()
+                .map_err(|_| CentralRefused("no id".to_owned()))
+        };
+        ready(answer)
+    }
+}

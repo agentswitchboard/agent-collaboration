@@ -6539,6 +6539,7 @@ dependencies = [
  "router-clock",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "switchboard-session-calls",
  "switchboard-session-command-service",
  "switchboard-session-events",

@@ -1,0 +1,20 @@
+//! The command owner's public port, driven directly over a real session log writer and a
+//! made-up agent.
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration checks fail immediately on an unexpected reply or an unreadable store"
+)]
+
+#[path = "../support/mod.rs"]
+mod support;
+
+mod r60_at_most_once;
+mod r64_r65_r74_verbs;
+mod r66_r67_queue;
+mod r68_interrupt;
+mod r70_permission;
+mod r75_r76_actions;
+mod r78_r79_bodies;
+mod v30_races_hegel;
+mod v31_status_no_effect;

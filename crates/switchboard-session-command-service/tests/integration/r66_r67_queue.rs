@@ -1,0 +1,252 @@
+//! R66, R67, D37: the queue is explicit, saved and first in first out; changes name the entry and
+//! its version; delete wins only before the claim; after a stop the waiting prompts park until
+//! someone sends, and "send now" releases only the entry it names.
+
+use switchboard_session_calls::{
+    CommandAction, CommandEnding, QueueChange, RequestStanding, RequestStatusOutcome,
+};
+use switchboard_session_command_service::CommandLimits;
+use switchboard_session_log::WaitingState;
+use switchboard_session_payloads::CommandRefusalCode;
+use workspace_ids::RequestId;
+
+use crate::support::command_rig::{
+    Rig, TestSession, driver, interrupt, person, queue, text, turn, version, workspace,
+};
+use crate::support::made_up_agent::Placement;
+
+async fn running_session(rig: &Rig, name: &str) -> TestSession {
+    let session = rig.add_session(name, Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("turn-running"));
+    session
+}
+
+async fn queue_one(rig: &Rig, session: &TestSession, words: &str) -> RequestId {
+    let id = rig.new_request_id();
+    let answer = rig
+        .ending(&driver(person(1), &workspace(1)), rig.command(session, &id, queue(words)))
+        .await;
+    assert!(matches!(answer, CommandEnding::Queued { .. }), "{answer:?}");
+    id
+}
+
+fn change(target: &RequestId, entry_version: u32, kind: &str) -> CommandAction {
+    let target_request_id = target.clone();
+    let expected_version = version(entry_version);
+    match kind {
+        "delete" => CommandAction::DeleteQueued {
+            target_request_id,
+            expected_version,
+        },
+        "pull" => CommandAction::PullBackQueued {
+            target_request_id,
+            expected_version,
+        },
+        _ => CommandAction::SendQueuedNow {
+            target_request_id,
+            expected_version,
+        },
+    }
+}
+
+fn started_request(rig: &Rig) -> Vec<RequestId> {
+    rig.agent
+        .calls()
+        .iter()
+        .filter_map(|call| call.prompt_request().cloned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_prompt_queued_on_an_idle_session_with_nothing_waiting_starts_at_once() {
+    let rig = Rig::open().await;
+    let session = rig.add_session("idle-queue", Some(&workspace(1))).await;
+    let id = rig.new_request_id();
+
+    let answer = rig
+        .ending(&driver(person(1), &workspace(1)), rig.command(&session, &id, queue("now")))
+        .await;
+
+    assert!(matches!(answer, CommandEnding::Started { .. }), "{answer:?}");
+    assert!(rig.waiting(&session).await.is_empty());
+    assert_eq!(rig.agent.prompt_calls_for(&id), 1);
+}
+
+#[tokio::test]
+async fn waiting_prompts_run_first_in_first_out_as_ordinary_turns_end() {
+    let rig = Rig::open().await;
+    let session = running_session(&rig, "fifo").await;
+    let first = queue_one(&rig, &session, "first").await;
+    let second = queue_one(&rig, &session, "second").await;
+    assert_eq!(rig.waiting(&session).await, rig.rebuilt(&session).await);
+
+    rig.end_turn(&session).await;
+    let after_one = started_request(&rig);
+    rig.end_turn(&session).await;
+
+    assert_eq!(after_one, vec![first.clone()]);
+    assert_eq!(started_request(&rig), vec![first, second]);
+    assert!(rig.waiting(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_full_queue_refuses_the_next_prompt_and_records_it() {
+    let rig = Rig::open_with(CommandLimits {
+        max_waiting_entries: 2,
+        ..CommandLimits::default()
+    })
+    .await;
+    let session = running_session(&rig, "full").await;
+    queue_one(&rig, &session, "a").await;
+    queue_one(&rig, &session, "b").await;
+
+    let third = rig
+        .ending(
+            &driver(person(1), &workspace(1)),
+            rig.command(&session, &rig.new_request_id(), queue("c")),
+        )
+        .await;
+
+    assert!(
+        matches!(
+            third,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::QueueFull,
+                event_number: Some(_),
+                ..
+            }
+        ),
+        "{third:?}"
+    );
+    assert_eq!(rig.waiting(&session).await.len(), 2);
+}
+
+#[tokio::test]
+async fn delete_wins_before_the_claim_and_after_it_says_being_delivered_or_already_placed() {
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = running_session(&rig, "delete").await;
+    let deleted = queue_one(&rig, &session, "deleted").await;
+    let lost = queue_one(&rig, &session, "lost").await;
+    let placed = queue_one(&rig, &session, "placed").await;
+    let delete_request = rig.command(&session, &rig.new_request_id(), change(&deleted, 1, "delete"));
+
+    let before_claim = rig.ending(&sender, delete_request.clone()).await;
+    let repeated = rig.ending(&sender, delete_request).await;
+    rig.agent.set_placement(Placement::Lost);
+    rig.end_turn(&session).await;
+    rig.agent.set_placement(Placement::Place);
+    rig.end_turn(&session).await;
+    let after_claim = rig
+        .ending(&sender, rig.command(&session, &rig.new_request_id(), change(&lost, 1, "delete")))
+        .await;
+    let after_place = rig
+        .ending(&sender, rig.command(&session, &rig.new_request_id(), change(&placed, 1, "delete")))
+        .await;
+
+    assert!(
+        matches!(before_claim, CommandEnding::QueueChanged { change: QueueChange::Deleted, .. }),
+        "{before_claim:?}"
+    );
+    assert_eq!(repeated, before_claim, "the same delete twice gets the same answer");
+    assert!(matches!(
+        rig.outcome(&sender, &session, &deleted).await,
+        RequestStatusOutcome::OnRecord {
+            standing: RequestStanding::Cancelled,
+            ..
+        }
+    ));
+    assert_eq!(after_claim, CommandEnding::BeingDelivered { target_request_id: lost });
+    assert_eq!(after_place, CommandEnding::AlreadyPlaced { target_request_id: placed });
+    assert_eq!(rig.agent.prompt_calls_for(&deleted), 0, "a deleted prompt never runs");
+}
+
+#[tokio::test]
+async fn pull_back_returns_the_parts_and_a_stale_version_changes_nothing() {
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = running_session(&rig, "pull").await;
+    let target = queue_one(&rig, &session, "back to the composer").await;
+
+    let stale = rig
+        .ending(&sender, rig.command(&session, &rig.new_request_id(), change(&target, 2, "send")))
+        .await;
+    let waiting_after_stale = rig.waiting(&session).await;
+    let pulled = rig
+        .ending(&sender, rig.command(&session, &rig.new_request_id(), change(&target, 1, "pull")))
+        .await;
+
+    assert!(
+        matches!(stale, CommandEnding::Refused { reason: CommandRefusalCode::VersionMismatch, .. }),
+        "{stale:?}"
+    );
+    assert_eq!(waiting_after_stale.len(), 1, "the queue is unchanged");
+    assert!(
+        matches!(
+            &pulled,
+            CommandEnding::QueueChanged { change: QueueChange::PulledBack { parts }, .. }
+                if *parts == text("back to the composer")
+        ),
+        "{pulled:?}"
+    );
+    assert!(rig.waiting(&session).await.is_empty());
+    assert_eq!(rig.agent.call_count(), 0);
+}
+
+#[tokio::test]
+async fn after_a_stop_the_queue_parks_and_send_now_releases_only_the_named_entry() {
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = running_session(&rig, "parked").await;
+    let first = queue_one(&rig, &session, "first").await;
+    let second = queue_one(&rig, &session, "second").await;
+    let third = queue_one(&rig, &session, "third").await;
+    let stopped = rig
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), interrupt(&turn("turn-running"))),
+        )
+        .await;
+    assert!(matches!(stopped, CommandEnding::StopRequested { .. }), "{stopped:?}");
+
+    rig.end_turn(&session).await;
+    let parked = rig.waiting(&session).await;
+    let second_version = parked
+        .iter()
+        .find(|entry| entry.request_id == second)
+        .expect("second waits")
+        .version;
+    let released = rig
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), change(&second, second_version, "send")),
+        )
+        .await;
+    let after_release = rig.waiting(&session).await;
+
+    assert!(parked.iter().all(|entry| entry.state == WaitingState::Paused), "{parked:?}");
+    assert!(
+        matches!(released, CommandEnding::QueueChanged { change: QueueChange::Released, .. }),
+        "{released:?}"
+    );
+    assert_eq!(started_request(&rig), vec![second]);
+    assert_eq!(
+        after_release
+            .iter()
+            .map(|entry| (entry.request_id.clone(), entry.state))
+            .collect::<Vec<_>>(),
+        vec![(first.clone(), WaitingState::Paused), (third, WaitingState::Paused)],
+        "the rest stay parked"
+    );
+    assert_eq!(after_release, rig.rebuilt(&session).await);
+    rig.end_turn(&session).await;
+    assert_eq!(rig.agent.prompt_calls_for(&first), 0, "parked until someone sends");
+    let resumed = rig
+        .ending(&sender, rig.command(&session, &rig.new_request_id(), CommandAction::ResumeQueue))
+        .await;
+    assert!(
+        matches!(resumed, CommandEnding::QueueChanged { change: QueueChange::Resumed, .. }),
+        "{resumed:?}"
+    );
+    assert_eq!(rig.agent.prompt_calls_for(&first), 1, "resume runs the first");
+}

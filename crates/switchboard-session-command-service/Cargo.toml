@@ -7,8 +7,9 @@ publish = false
 autotests = false
 
 [features]
-# Kill points for the crash child and the test agent; never a production dependency.
-test-support = []
+# Kill points for the crash child and the test agent; never a production dependency. The crash
+# child takes the injected manual clock and the fixture principals from the same test features.
+test-support = ["router-clock/test-support", "switchboard-session-ports/test-support"]
 
 [lints]
 workspace = true
@@ -32,7 +33,22 @@ workspace-ids.workspace = true
 chrono.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 router-clock = { workspace = true, features = ["test-support"] }
+sqlx = { workspace = true, features = ["sqlite"] }
 switchboard-session-command-service = { path = ".", features = ["test-support"] }
 switchboard-session-events = { workspace = true, features = ["test-support"] }
+switchboard-session-log = { workspace = true, features = ["test-support"] }
 switchboard-session-ports = { workspace = true, features = ["test-support"] }
 tempfile = "3.27.0"
+
+[[bin]]
+name = "session-command-child"
+path = "src/bin/session_command_child.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"

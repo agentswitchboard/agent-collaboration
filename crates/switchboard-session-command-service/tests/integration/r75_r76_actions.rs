@@ -1,0 +1,162 @@
+//! R75, R76, R77, R73: rename writes the Router's title event before it answers, and its copy to
+//! Central's list is retried until it matches, a failed publish never failing the rename; fork
+//! needs read and drive, is refused where the agent cannot fork, registers the new session in
+//! the same workspace, and an unknown fork is never retried; rewind is refused.
+
+use switchboard_session_calls::{CommandAction, CommandEnding, CommandResponse};
+use switchboard_session_command_service::ForkOutcome;
+use switchboard_session_payloads::CommandRefusalCode;
+
+use crate::support::command_rig::{Rig, drive_only, driver, person, reader, workspace};
+
+fn rename(title: &str) -> CommandAction {
+    CommandAction::RenameSession {
+        title: title.to_owned(),
+    }
+}
+
+fn fork() -> CommandAction {
+    CommandAction::ForkSession { cut_item_id: None }
+}
+
+#[tokio::test]
+async fn an_empty_title_is_refused_and_a_rename_is_saved_before_it_is_answered() {
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = rig.add_session("rename", Some(&workspace(1))).await;
+
+    let empty = rig
+        .ending(&sender, rig.command(&session, &rig.new_request_id(), rename("   ")))
+        .await;
+    let renamed = rig
+        .ending(&sender, rig.command(&session, &rig.new_request_id(), rename("Release notes")))
+        .await;
+    let saved = rig
+        .writer
+        .latest_title(&session.key)
+        .await
+        .expect("title")
+        .expect("a title event");
+
+    assert!(
+        matches!(empty, CommandEnding::Refused { reason: CommandRefusalCode::EmptyTitle, .. }),
+        "{empty:?}"
+    );
+    let CommandEnding::Renamed { event_number, title } = renamed else {
+        panic!("expected a rename, got {renamed:?}");
+    };
+    assert_eq!(title, "Release notes");
+    assert_eq!(saved.title, "Release notes");
+    assert!(saved.title_event_number <= event_number, "saved before the answer named it");
+    assert_eq!(rig.central.title_of(&session.key).as_deref(), Some("Release notes"));
+    assert_eq!(rig.agent.call_count(), 0, "a rename calls no agent");
+}
+
+#[tokio::test]
+async fn a_refused_publish_never_fails_the_rename_and_is_retried_until_central_matches() {
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = rig.add_session("publish", Some(&workspace(1))).await;
+    rig.central.refuse_next_publishes(2);
+
+    let renamed = rig
+        .ending(&sender, rig.command(&session, &rig.new_request_id(), rename("Kept title")))
+        .await;
+    let after_answer = rig.central.title_of(&session.key);
+    rig.service.publish_pending_titles().await;
+    let after_first_retry = rig.central.title_of(&session.key);
+    rig.service.publish_pending_titles().await;
+
+    assert!(matches!(renamed, CommandEnding::Renamed { .. }), "{renamed:?}");
+    assert_eq!(after_answer, None);
+    assert_eq!(after_first_retry, None);
+    assert_eq!(rig.central.title_of(&session.key).as_deref(), Some("Kept title"));
+    assert_eq!(rig.central.publish_attempts(), 3);
+    assert!(rig.writer.unpublished_titles().await.expect("titles").is_empty());
+    rig.service.publish_pending_titles().await;
+    assert_eq!(rig.central.publish_attempts(), 3, "a matched title is not published again");
+}
+
+#[tokio::test]
+async fn a_fork_needs_read_and_drive_and_is_refused_where_the_agent_cannot_fork() {
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("fork-guard", Some(&shared)).await;
+    rig.agent.set_capabilities(true, false);
+    let rows = rig.event_rows().await;
+
+    let drive_without_read = rig
+        .submit(&drive_only(person(3), &shared), rig.command(&session, &rig.new_request_id(), fork()))
+        .await;
+    let read_without_drive = rig
+        .submit(&reader(person(4), &shared), rig.command(&session, &rig.new_request_id(), fork()))
+        .await;
+    assert_eq!(rig.event_rows().await, rows, "the generic refusals write nothing");
+    let unsupported = rig
+        .ending(&driver(person(1), &shared), rig.command(&session, &rig.new_request_id(), fork()))
+        .await;
+    let rewind = rig
+        .ending(
+            &driver(person(1), &shared),
+            rig.command(&session, &rig.new_request_id(), CommandAction::RewindSession),
+        )
+        .await;
+
+    assert_eq!(drive_without_read, CommandResponse::Refused);
+    assert_eq!(read_without_drive, CommandResponse::Refused);
+    assert!(
+        matches!(unsupported, CommandEnding::Refused { reason: CommandRefusalCode::ForkUnsupported, .. }),
+        "{unsupported:?}"
+    );
+    assert!(
+        matches!(rewind, CommandEnding::Refused { reason: CommandRefusalCode::RewindUnsupported, .. }),
+        "{rewind:?}"
+    );
+    assert_eq!(rig.agent.forks(), 0, "the agent was never asked to fork");
+}
+
+#[tokio::test]
+async fn a_fork_registers_the_new_session_in_the_same_workspace_and_a_repeat_forks_nothing() {
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let sender = driver(person(1), &shared);
+    let session = rig.add_session("fork", Some(&shared)).await;
+    rig.agent.script_fork(ForkOutcome::Forked {
+        child_session_id: "forked-child".parse().expect("child"),
+    });
+    let request = rig.command(&session, &rig.new_request_id(), fork());
+
+    let forked = rig.ending(&sender, request.clone()).await;
+    let repeated = rig.ending(&sender, request).await;
+
+    let CommandEnding::Forked { child, .. } = &forked else {
+        panic!("expected a fork, got {forked:?}");
+    };
+    assert_eq!(child.session_id.as_str(), "forked-child");
+    assert_eq!(repeated, forked, "the saved answer");
+    assert_eq!(rig.agent.forks(), 1);
+    let registered = rig.central.registrations();
+    assert_eq!(registered.len(), 1);
+    assert_eq!(
+        registered.first().and_then(|child| child.workspace_id.clone()),
+        Some(shared)
+    );
+}
+
+#[tokio::test]
+async fn a_fork_whose_answer_is_lost_is_unknown_and_never_retried() {
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let sender = driver(person(1), &shared);
+    let session = rig.add_session("fork-lost", Some(&shared)).await;
+    rig.agent.script_fork(ForkOutcome::Lost);
+    let request = rig.command(&session, &rig.new_request_id(), fork());
+
+    let lost = rig.ending(&sender, request.clone()).await;
+    let repeated = rig.ending(&sender, request).await;
+
+    assert!(matches!(lost, CommandEnding::MayHaveHappened { .. }), "{lost:?}");
+    assert_eq!(repeated, lost);
+    assert_eq!(rig.agent.forks(), 1, "never retried on its own");
+    assert!(rig.central.registrations().is_empty(), "nothing registered or shown");
+}
