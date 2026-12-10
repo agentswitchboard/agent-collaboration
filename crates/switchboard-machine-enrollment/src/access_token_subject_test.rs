@@ -71,11 +71,11 @@ fn generated_subjects_name_a_person_exactly_when_they_are_canonical_uuidv7() {
         let subject = uuid::Uuid::from_bytes(bytes).hyphenated().to_string();
         let result = enrolling_person(&token_with_claims(&json!({ "sub": subject })));
         if version == 7 && rfc_variant {
-            named.set(named.get() + 1);
             assert_eq!(result, Some(subject.parse().expect("canonical UUIDv7")));
+            named.set(named.get() + 1);
         } else {
-            refused.set(refused.get() + 1);
             assert_eq!(result, None, "{subject}");
+            refused.set(refused.get() + 1);
         }
     })
     .settings(hegel::Settings::new().test_cases(200))
