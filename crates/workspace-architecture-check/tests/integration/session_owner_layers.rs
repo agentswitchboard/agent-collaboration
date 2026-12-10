@@ -43,6 +43,24 @@ pub(super) const SESSION_READ_SERVICE: (&str, &[&str]) = (
         "workspace-ids",
     ],
 );
+/// The Router's command owner (session-stream/DEL-15, M19, M21): it implements the command port
+/// over the session log's one writer, reuses the read service's admission and revocation gate,
+/// and reaches the agent and Central only through its own ports, which the Host implements.
+pub(super) const SESSION_COMMAND_SERVICE: (&str, &[&str]) = (
+    "switchboard-session-command-service",
+    &[
+        "router-clock",
+        "switchboard-session-calls",
+        // The writer's receipt events, body store and command indexes.
+        "switchboard-session-events",
+        "switchboard-session-log",
+        "switchboard-session-payloads",
+        "switchboard-session-ports",
+        // Session lookup, the workspace permission check and the revocation gate (D43, R70).
+        "switchboard-session-read-service",
+        "workspace-ids",
+    ],
+);
 pub(super) const SESSION_REGISTRATION: (&str, &[&str]) = (
     "switchboard-session-registration",
     &[
