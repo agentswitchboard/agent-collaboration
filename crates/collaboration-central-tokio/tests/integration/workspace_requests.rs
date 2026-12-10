@@ -478,6 +478,7 @@ async fn lost_post_apply_reply_replays_the_exact_first_resolve_and_expired_ids_a
 mod clock_boundaries;
 mod completion_hook;
 mod corruption_and_restart;
+mod held_turn_reads;
 mod initiatives_and_members;
 mod migration_reopen;
 mod migrations;

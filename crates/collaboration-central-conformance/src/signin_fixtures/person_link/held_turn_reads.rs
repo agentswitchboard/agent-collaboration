@@ -8,62 +8,197 @@ use super::edge_host::{HeldCentralTurn, PersonLinkEdgeHost, install_owner_floors
 use super::workspace_edges::list_workspace_page;
 use super::{dial, person_link_bearer};
 use crate::ConformanceResult as Result;
+use crate::portable_session_scenarios::{
+    owner_witness::{receive_person_result, send_person_call},
+    uuid_key,
+};
+use central_link_protocol::{
+    CentralCall, CentralCallReply, CentralLinkRpc, TypedCallResult,
+    owner_decision_rpc::{OwnerDecisionReply, OwnerDecisionRequest, RecordOwnerDecisionRpc},
+    person_link_rpc::{
+        FetchPersonInbox, FetchPersonInboxRpc, ListWorkspaceThreads, ListWorkspaceThreadsRpc,
+    },
+};
+use fleet_identity_protocol::OrganizationId;
+use fleet_rpc::Envelope;
+use reqwest_websocket::WebSocket;
 use serde_json::json;
+use std::future::Future;
 
+const VISIBLE_NAME: &str = "Workspace committed before the held turn";
 const HELD_NAME: &str = "Workspace created inside the held turn";
 const WAITING_NAME: &str = "Workspace created after the held turn";
 
-/// The owner's create is held inside the organization turn. Meanwhile, on a
-/// second link, a workspace list answers the page as it stood before that
-/// create, without any caller waiting for the turn. A second create on that
-/// link then waits for the turn and commits once the first is released.
+/// The read answers before any caller waits for the held turn.
+async fn answers_without_the_turn<Answer>(
+    host: &impl PersonLinkEdgeHost,
+    read: impl Future<Output = Result<Answer>>,
+    what: &str,
+) -> Result<Answer> {
+    tokio::select! {
+        biased;
+        answer = read => answer,
+        waiting = host.until_central_waiting(1) => {
+            waiting?;
+            Err(format!("{what} waited for the held organization turn").into())
+        }
+    }
+}
+
+async fn person_call(
+    socket: &mut WebSocket,
+    request: CentralCall,
+    key: u32,
+    label: &'static str,
+) -> Result<CentralCallReply> {
+    let correlation = send_person_call(socket, request, key).await?;
+    match receive_person_result(socket, &correlation, label).await? {
+        TypedCallResult::Answered { reply } => Ok(reply),
+        TypedCallResult::Refused { reason } => {
+            Err(format!("{label} was refused at the link: {reason:?}").into())
+        }
+    }
+}
+
+/// While the owner's create is held inside the organization turn, a second
+/// link reads without waiting for that turn: the workspace list (the page as
+/// committed before the held create), a Board thread list and inbox, and an
+/// owner-decision read of a missing entry. A second create on that link then
+/// waits for the turn and commits once the first is released.
 pub async fn check_person_reads_answer_while_a_write_holds_the_turn(
     host: &impl PersonLinkEdgeHost,
 ) -> Result<()> {
     host.stamp_organization().await?;
     install_owner_floors(host).await?;
     let organization = host.organization();
+    let organization_id: OrganizationId = organization.to_owned().try_into()?;
     let url = host.person_url(organization);
     let owner = Person::owner(organization, NOW_SECONDS)?;
-    let bearer = || person_link_bearer(&owner, NOW_SECONDS, 100, 140);
-    let mut writer = dial(host.public_client(), &url, &bearer()?).await?;
-    let mut reader = dial(host.public_client(), &url, &bearer()?).await?;
+    let witness = Person::witnessing_owner(organization, NOW_SECONDS)?;
+    let mut writer = dial(
+        host.public_client(),
+        &url,
+        &person_link_bearer(&owner, NOW_SECONDS, 100, 140)?,
+    )
+    .await?;
+    let mut reader = dial(
+        host.public_client(),
+        &url,
+        &person_link_bearer(&witness, NOW_SECONDS, 100, 140)?,
+    )
+    .await?;
+
+    let visible_workspace = fresh_request_id(NOW_SECONDS)?;
+    expect_created(
+        &create(
+            &mut writer,
+            organization,
+            &visible_workspace,
+            VISIBLE_NAME,
+            1,
+        )
+        .await?,
+        &visible_workspace,
+        VISIBLE_NAME,
+    )?;
 
     let held_workspace = fresh_request_id(NOW_SECONDS)?;
     let waiting_workspace = fresh_request_id(NOW_SECONDS)?;
+    let missing_entry = fresh_request_id(NOW_SECONDS)?;
     let mut held = host.hold_after_sign_in_sample().await?;
-    let held_create = create(&mut writer, organization, &held_workspace, HELD_NAME, 1);
+    let held_create = create(&mut writer, organization, &held_workspace, HELD_NAME, 2);
     let contended = async {
         held.until_held().await?;
-        let page = {
-            let read = list_workspace_page(&mut reader, organization, None, 100, 2);
-            tokio::pin!(read);
-            tokio::select! {
-                page = &mut read => page,
-                waiting = host.until_central_waiting(1) => {
-                    waiting?;
-                    held.release().await?;
-                    return Err("a person-link workspace list waited for the held organization turn".into());
-                }
+        let reads = async {
+            let page = answers_without_the_turn(
+                host,
+                list_workspace_page(&mut reader, organization, None, 100, 3),
+                "a person-link workspace list",
+            )
+            .await?;
+            let committed = json!({"workspaces":[{"workspace":{
+                "workspaceId":visible_workspace,"name":VISIBLE_NAME,"description":"","state":"active",
+            },"callerMembership":"activeManager"}],"next":null});
+            if page != committed {
+                return Err(format!(
+                    "the list did not answer the committed page under the held turn: {page}"
+                )
+                .into());
             }
-        };
-        let page = match page {
-            Ok(page) => page,
-            Err(failure) => {
-                held.release().await?;
-                return Err(failure);
+
+            let threads = ListWorkspaceThreadsRpc::request(Envelope {
+                target: organization_id.clone(),
+                body: ListWorkspaceThreads {
+                    operation_id: uuid_key(0x0651_0001).parse()?,
+                    workspace_id: visible_workspace.parse()?,
+                    after: None,
+                    limit: 10_u16.try_into()?,
+                },
+            });
+            let threads = answers_without_the_turn(
+                host,
+                person_call(&mut reader, threads, 0x0651_0001, "a Board thread list"),
+                "a person Board thread list",
+            )
+            .await?;
+            if ListWorkspaceThreadsRpc::take_reply(threads).is_none() {
+                return Err("the Board thread list answered another call".into());
             }
-        };
-        if page != json!({"workspaces":[],"next":null}) {
-            held.release().await?;
-            return Err(format!("the list read past the held, uncommitted create: {page}").into());
+
+            let inbox = FetchPersonInboxRpc::request(Envelope {
+                target: organization_id.clone(),
+                body: FetchPersonInbox {
+                    operation_id: uuid_key(0x0651_0002).parse()?,
+                    workspace_id: None,
+                    after: None,
+                    limit: 10_u16.try_into()?,
+                },
+            });
+            let inbox = answers_without_the_turn(
+                host,
+                person_call(&mut reader, inbox, 0x0651_0002, "a Board inbox"),
+                "a person Board inbox",
+            )
+            .await?;
+            if FetchPersonInboxRpc::take_reply(inbox).is_none() {
+                return Err("the Board inbox answered another call".into());
+            }
+
+            let decision = RecordOwnerDecisionRpc::request(Envelope {
+                target: organization_id.clone(),
+                body: OwnerDecisionRequest::Read {
+                    entry_id: missing_entry.parse()?,
+                },
+            });
+            let decision = answers_without_the_turn(
+                host,
+                person_call(&mut reader, decision, 0x0651_0003, "an owner-decision read"),
+                "an owner-decision read",
+            )
+            .await?;
+            let decision = RecordOwnerDecisionRpc::take_reply(decision)
+                .ok_or("the owner-decision read answered another call")?;
+            if decision.body != (OwnerDecisionReply::NotFound {}) {
+                return Err(format!(
+                    "a missing owner decision did not read as notFound: {:?}",
+                    decision.body
+                )
+                .into());
+            }
+            Ok(())
         }
+        .await;
+        if let Err(failure) = reads {
+            held.release().await?;
+            return Err(failure);
+        }
+
         let waiting_create = create(
             &mut reader,
             organization,
             &waiting_workspace,
             WAITING_NAME,
-            3,
+            4,
         );
         tokio::pin!(waiting_create);
         tokio::select! {
