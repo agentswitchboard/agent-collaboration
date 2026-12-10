@@ -123,7 +123,9 @@ impl CommandCore {
             .await
         {
             Delivered::Answered(ending) => ending,
-            Delivered::Paused => crate::refusals::unrecorded(CommandRefusalCode::PermissionWithdrawn),
+            Delivered::Paused => {
+                crate::refusals::unrecorded(CommandRefusalCode::PermissionWithdrawn)
+            }
         }
     }
 
@@ -134,7 +136,8 @@ impl CommandCore {
         expected: &ExpectedIdleState,
         running: Option<&switchboard_session_payloads::TurnId>,
     ) -> Option<CommandRefusalCode> {
-        let lifetime = u64::try_from(self.limits.idle_state_lifetime.as_millis()).unwrap_or(u64::MAX);
+        let lifetime =
+            u64::try_from(self.limits.idle_state_lifetime.as_millis()).unwrap_or(u64::MAX);
         if expected.issued_at_ms.saturating_add(lifetime) < self.now_ms() {
             return Some(CommandRefusalCode::StateExpired);
         }
@@ -179,11 +182,16 @@ impl CommandCore {
             Ok(waiting) => waiting,
             Err(_) => return crate::refusals::unrecorded(CommandRefusalCode::RecordingBehind),
         };
-        let parked = waiting.iter().any(|entry| entry.state == WaitingState::Paused);
+        let parked = waiting
+            .iter()
+            .any(|entry| entry.state == WaitingState::Paused);
         let idle_now = !running && waiting.is_empty() && state.stop_fence.is_none();
         if idle_now {
             let mut started = receipt.clone();
-            if let ReceiptAction::Prompt { prompt: admitted_prompt } = &mut started.action {
+            if let ReceiptAction::Prompt {
+                prompt: admitted_prompt,
+            } = &mut started.action
+            {
                 admitted_prompt.verb = PromptVerb::Start { auto: false };
             }
             let ReceiptAction::Prompt {
@@ -218,7 +226,12 @@ impl CommandCore {
             || waiting_bytes.saturating_add(prompt.encoded_bytes) > self.limits.max_waiting_bytes
         {
             return self
-                .refuse(admitted, &prompt.request_id, &prompt.digest, CommandRefusalCode::QueueFull)
+                .refuse(
+                    admitted,
+                    &prompt.request_id,
+                    &prompt.digest,
+                    CommandRefusalCode::QueueFull,
+                )
                 .await;
         }
         let order = match self.writer.next_queue_order(&admitted.log_key).await {

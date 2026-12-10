@@ -5,13 +5,13 @@
 //! decided by the owner too: it answers from the log, never calls the agent, and the only
 //! thing it may write is the retirement of a request with no receipt.
 
+use switchboard_session_calls::RequestStanding;
 use switchboard_session_calls::{CommandEnding, RequestStatusOutcome, StageEndReason};
 use switchboard_session_log::{
     CommandEndOutcome, CommandEvent, CommandReceipt, ReceiptAction, RetiredStageEnd,
     SessionLogEventPayload,
 };
 use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId};
-use switchboard_session_calls::RequestStanding;
 
 use crate::command_core::{Admitted, CommandCore, OwnerState};
 use crate::command_ports::StopOutcome;
@@ -35,7 +35,12 @@ impl CommandCore {
         if running.as_ref() != Some(target) {
             // The named turn ended; a newer turn is never touched (R68).
             return self
-                .refuse(admitted, request_id, digest, CommandRefusalCode::TurnAlreadyEnded)
+                .refuse(
+                    admitted,
+                    request_id,
+                    digest,
+                    CommandRefusalCode::TurnAlreadyEnded,
+                )
                 .await;
         }
         // R68: the stop retires every stage of the session; none is admitted later.
@@ -229,7 +234,11 @@ impl CommandCore {
     }
 
     /// The agent's first output carrying a placed request's id: "seen at the agent" (R62).
-    pub(crate) async fn output_seen(&self, admitted_key: &switchboard_session_log::SessionLogKey, request_id: &str) {
+    pub(crate) async fn output_seen(
+        &self,
+        admitted_key: &switchboard_session_log::SessionLogKey,
+        request_id: &str,
+    ) {
         if let Ok(Some(receipt)) = self.writer.receipt(admitted_key, request_id).await
             && receipt.state == CommandReceiptState::Placed
         {

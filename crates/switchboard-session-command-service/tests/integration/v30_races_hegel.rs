@@ -35,14 +35,38 @@ struct ReachTracker {
 impl ReachTracker {
     fn counts(&self) -> BTreeMap<&'static str, u64> {
         BTreeMap::from([
-            ("steer_into_running", self.steer_into_running.load(Ordering::SeqCst)),
-            ("steer_refused_turn_ended", self.steer_refused_turn_ended.load(Ordering::SeqCst)),
-            ("interrupt_stale_refused", self.interrupt_stale_refused.load(Ordering::SeqCst)),
-            ("queued_dispatched_fifo", self.queued_dispatched_fifo.load(Ordering::SeqCst)),
-            ("parked_after_interrupt", self.parked_after_interrupt.load(Ordering::SeqCst)),
-            ("withdrawn_not_delivered", self.withdrawn_not_delivered.load(Ordering::SeqCst)),
-            ("out_of_order_refused", self.out_of_order_refused.load(Ordering::SeqCst)),
-            ("delete_lost_to_claim", self.delete_lost_to_claim.load(Ordering::SeqCst)),
+            (
+                "steer_into_running",
+                self.steer_into_running.load(Ordering::SeqCst),
+            ),
+            (
+                "steer_refused_turn_ended",
+                self.steer_refused_turn_ended.load(Ordering::SeqCst),
+            ),
+            (
+                "interrupt_stale_refused",
+                self.interrupt_stale_refused.load(Ordering::SeqCst),
+            ),
+            (
+                "queued_dispatched_fifo",
+                self.queued_dispatched_fifo.load(Ordering::SeqCst),
+            ),
+            (
+                "parked_after_interrupt",
+                self.parked_after_interrupt.load(Ordering::SeqCst),
+            ),
+            (
+                "withdrawn_not_delivered",
+                self.withdrawn_not_delivered.load(Ordering::SeqCst),
+            ),
+            (
+                "out_of_order_refused",
+                self.out_of_order_refused.load(Ordering::SeqCst),
+            ),
+            (
+                "delete_lost_to_claim",
+                self.delete_lost_to_claim.load(Ordering::SeqCst),
+            ),
         ])
     }
 }
@@ -73,7 +97,9 @@ fn draw_step(case: &hegel::TestCase) -> Step {
         0 => Step::Auto,
         1 => Step::SteerRunning,
         2 => Step::SteerStale,
-        3 | 4 => Step::Queue { by_withdrawn: false },
+        3 | 4 => Step::Queue {
+            by_withdrawn: false,
+        },
         5 | 6 => Step::Queue { by_withdrawn: true },
         7 => Step::InterruptRunning,
         8 => Step::InterruptStale,
@@ -116,7 +142,8 @@ async fn run_schedule(steps: Vec<Step>, reach: &ReachTracker) {
         let running = rig.agent.running();
         match step {
             Step::Auto => {
-                rig.ending(&sender, rig.command(&session, &request, auto("auto"))).await;
+                rig.ending(&sender, rig.command(&session, &request, auto("auto")))
+                    .await;
             }
             Step::SteerRunning => {
                 if let Some(turn) = &running {
@@ -131,21 +158,39 @@ async fn run_schedule(steps: Vec<Step>, reach: &ReachTracker) {
             Step::SteerStale => {
                 if let Some(stale) = ended_turns.last() {
                     let ending = rig
-                        .ending(&sender, rig.command(&session, &request, steer("late", stale)))
+                        .ending(
+                            &sender,
+                            rig.command(&session, &request, steer("late", stale)),
+                        )
                         .await;
                     assert!(
-                        !matches!(ending, CommandEnding::Started { .. } | CommandEnding::Steered { .. }),
+                        !matches!(
+                            ending,
+                            CommandEnding::Started { .. } | CommandEnding::Steered { .. }
+                        ),
                         "a steer to an ended turn never becomes a turn: {ending:?}"
                     );
-                    if matches!(ending, CommandEnding::Refused { reason: CommandRefusalCode::TurnEnded | CommandRefusalCode::NoRunningTurn, .. }) {
+                    if matches!(
+                        ending,
+                        CommandEnding::Refused {
+                            reason: CommandRefusalCode::TurnEnded
+                                | CommandRefusalCode::NoRunningTurn,
+                            ..
+                        }
+                    ) {
                         hit(&reach.steer_refused_turn_ended);
                     }
                     assert_eq!(rig.agent.prompt_calls_for(&request), 0);
                 }
             }
             Step::Queue { by_withdrawn } => {
-                let who = if by_withdrawn { &withdrawn_sender } else { &sender };
-                rig.submit(who, rig.command(&session, &request, queue("waits"))).await;
+                let who = if by_withdrawn {
+                    &withdrawn_sender
+                } else {
+                    &sender
+                };
+                rig.submit(who, rig.command(&session, &request, queue("waits")))
+                    .await;
                 queued_requests.push(request.clone());
                 if by_withdrawn {
                     withdrawn_requests.push(request.clone());
@@ -153,7 +198,8 @@ async fn run_schedule(steps: Vec<Step>, reach: &ReachTracker) {
             }
             Step::InterruptRunning => {
                 if let Some(turn) = &running {
-                    rig.ending(&sender, rig.command(&session, &request, interrupt(turn))).await;
+                    rig.ending(&sender, rig.command(&session, &request, interrupt(turn)))
+                        .await;
                     if rig.agent.end_turn().is_some() {
                         rig.service.turn_ended(&session.key, turn).await;
                         ended_turns.push(turn.clone());
@@ -176,7 +222,13 @@ async fn run_schedule(steps: Vec<Step>, reach: &ReachTracker) {
                     let ending = rig
                         .ending(&sender, rig.command(&session, &request, interrupt(stale)))
                         .await;
-                    if matches!(ending, CommandEnding::Refused { reason: CommandRefusalCode::TurnAlreadyEnded, .. }) {
+                    if matches!(
+                        ending,
+                        CommandEnding::Refused {
+                            reason: CommandRefusalCode::TurnAlreadyEnded,
+                            ..
+                        }
+                    ) {
                         hit(&reach.interrupt_stale_refused);
                     }
                 }
@@ -225,14 +277,23 @@ async fn run_schedule(steps: Vec<Step>, reach: &ReachTracker) {
                             expected_version: version(current),
                         }
                     };
-                    let ending = rig.ending(&sender, rig.command(&session, &request, action)).await;
-                    if matches!(ending, CommandEnding::BeingDelivered { .. } | CommandEnding::AlreadyPlaced { .. }) {
+                    let ending = rig
+                        .ending(&sender, rig.command(&session, &request, action))
+                        .await;
+                    if matches!(
+                        ending,
+                        CommandEnding::BeingDelivered { .. } | CommandEnding::AlreadyPlaced { .. }
+                    ) {
                         hit(&reach.delete_lost_to_claim);
                     }
                 }
             }
             Step::Resume => {
-                rig.ending(&sender, rig.command(&session, &request, CommandAction::ResumeQueue)).await;
+                rig.ending(
+                    &sender,
+                    rig.command(&session, &request, CommandAction::ResumeQueue),
+                )
+                .await;
             }
             Step::Withdraw => {
                 if !withdrawn {
@@ -245,7 +306,14 @@ async fn run_schedule(steps: Vec<Step>, reach: &ReachTracker) {
                 ahead.sender_sequence = std::num::NonZeroU64::new(5);
                 let ending = rig.ending(&sender, ahead).await;
                 assert!(
-                    matches!(ending, CommandEnding::Refused { reason: CommandRefusalCode::OutOfOrder, expected_sequence: Some(1), .. }),
+                    matches!(
+                        ending,
+                        CommandEnding::Refused {
+                            reason: CommandRefusalCode::OutOfOrder,
+                            expected_sequence: Some(1),
+                            ..
+                        }
+                    ),
                     "a gap is named, not held: {ending:?}"
                 );
                 hit(&reach.out_of_order_refused);
@@ -323,7 +391,10 @@ async fn check_invariants(
         .into_iter()
         .map(|entry| (entry.request_id, entry.version, entry.state))
         .collect();
-    assert_eq!(waiting, rebuilt, "the waiting list equals what the events rebuild (R72)");
+    assert_eq!(
+        waiting, rebuilt,
+        "the waiting list equals what the events rebuild (R72)"
+    );
 }
 
 #[test]
@@ -333,6 +404,9 @@ fn generated_races_never_misdirect_text_or_stops_and_reach_every_race() {
     let counts = reach.counts();
     eprintln!("V30 campaign reachability: {counts:?}");
     for (race, reached) in &counts {
-        assert!(*reached > 0, "the campaign never reached {race}: {counts:?}");
+        assert!(
+            *reached > 0,
+            "the campaign never reached {race}: {counts:?}"
+        );
     }
 }

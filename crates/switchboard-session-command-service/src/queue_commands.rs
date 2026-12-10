@@ -3,8 +3,8 @@
 
 use switchboard_session_calls::{CommandEnding, QueueChange};
 use switchboard_session_log::{
-    CommandEndOutcome, CommandEvent, CommandReceipt, PromptVerb, QueueChangeKind,
-    QueuePauseReason, ReceiptAction, SessionLogKey, WaitingEntryChange, WaitingState,
+    CommandEndOutcome, CommandEvent, CommandReceipt, PromptVerb, QueueChangeKind, QueuePauseReason,
+    ReceiptAction, SessionLogKey, WaitingEntryChange, WaitingState,
 };
 use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId};
 use workspace_ids::RequestId;
@@ -42,7 +42,11 @@ impl CommandCore {
         };
         let Some(entry) = waiting.iter().find(|entry| entry.request_id == *target) else {
             // Delete wins only before the claim; after it the answer says where it stands.
-            return match self.writer.receipt(&admitted.log_key, target.as_str()).await {
+            return match self
+                .writer
+                .receipt(&admitted.log_key, target.as_str())
+                .await
+            {
                 Ok(Some(receipt)) if receipt.state == CommandReceiptState::Claimed => {
                     CommandEnding::BeingDelivered {
                         target_request_id: target.clone(),
@@ -61,14 +65,24 @@ impl CommandCore {
                     }
                 }
                 _ => {
-                    self.refuse(admitted, request_id, digest, CommandRefusalCode::UnknownEntry)
-                        .await
+                    self.refuse(
+                        admitted,
+                        request_id,
+                        digest,
+                        CommandRefusalCode::UnknownEntry,
+                    )
+                    .await
                 }
             };
         };
         if entry.version != expected_version {
             return self
-                .refuse(admitted, request_id, digest, CommandRefusalCode::VersionMismatch)
+                .refuse(
+                    admitted,
+                    request_id,
+                    digest,
+                    CommandRefusalCode::VersionMismatch,
+                )
                 .await;
         }
         let entry = entry.clone();
@@ -166,14 +180,23 @@ impl CommandCore {
 
     /// A turn ended (the hub saw it): a stop it settles lifts the fence and parks the waiting
     /// prompts until someone sends (D37); an ordinary end runs the next waiting prompt (R66).
-    pub(crate) async fn turn_ended(&self, state: &mut OwnerState, log_key: &SessionLogKey, turn_id: &TurnId) {
+    pub(crate) async fn turn_ended(
+        &self,
+        state: &mut OwnerState,
+        log_key: &SessionLogKey,
+        turn_id: &TurnId,
+    ) {
         if state.stop_fence.as_ref() == Some(turn_id) {
             state.stop_fence = None;
             let parked_any = self
                 .writer
                 .waiting_prompts(log_key)
                 .await
-                .is_ok_and(|waiting| waiting.iter().any(|entry| entry.state == WaitingState::Queued));
+                .is_ok_and(|waiting| {
+                    waiting
+                        .iter()
+                        .any(|entry| entry.state == WaitingState::Queued)
+                });
             if parked_any {
                 let _ = self
                     .save(

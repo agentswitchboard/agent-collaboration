@@ -4,8 +4,7 @@
 //! the agent twice.
 
 use switchboard_session_calls::{
-    CommandAction, CommandEnding, PromptPart, PromptSettings, RequestStanding,
-    RequestStatusOutcome,
+    CommandAction, CommandEnding, PromptPart, PromptSettings, RequestStanding, RequestStatusOutcome,
 };
 use switchboard_session_log::WaitingState;
 use switchboard_session_payloads::CommandRefusalCode;
@@ -98,7 +97,10 @@ async fn killed_after_the_placement_is_placed_and_a_resend_gets_the_start() {
         "placed is never reported as ran (R62)"
     );
     let ending = resend(&rig, &session, auto_first()).await;
-    assert!(matches!(ending, CommandEnding::Started { .. }), "{ending:?}");
+    assert!(
+        matches!(ending, CommandEnding::Started { .. }),
+        "{ending:?}"
+    );
     assert_eq!(run.effects(), [format!("start {}", first_request())]);
     assert_eq!(rig.agent.prompt_calls_for(&first_request()), 0);
 }
@@ -109,7 +111,11 @@ async fn a_queued_prompt_killed_after_its_receipt_is_paused_by_the_restart_and_k
     let (rig, session) = run.reopen().await;
     let waiting = rig.waiting(&session).await;
     assert_eq!(waiting.len(), 1);
-    assert_eq!(waiting[0].state, WaitingState::Paused, "D35: paused before anything is served");
+    assert_eq!(
+        waiting[0].state,
+        WaitingState::Paused,
+        "D35: paused before anything is served"
+    );
     assert_eq!(rig.rebuilt(&session).await, waiting);
     assert_eq!(
         standing(&ask(&rig, &session).await),

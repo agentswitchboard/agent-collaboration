@@ -2,7 +2,9 @@
 //! the log or not, never half a rename, and the published copy is retried until Central's list
 //! matches; a fork killed before the new session is registered is unknown and never retried.
 
-use switchboard_session_calls::{CommandAction, CommandEnding, RequestStanding, RequestStatusOutcome};
+use switchboard_session_calls::{
+    CommandAction, CommandEnding, RequestStanding, RequestStatusOutcome,
+};
 
 use crate::child_runs::{ask, kill_child, resend};
 
@@ -10,7 +12,10 @@ use crate::child_runs::{ask, kill_child, resend};
 async fn a_rename_killed_before_it_is_saved_leaves_no_title() {
     let run = kill_child("rename", "BeforeSubmit");
     let (rig, session) = run.reopen().await;
-    assert_eq!(rig.writer.latest_title(&session.key).await.expect("title"), None);
+    assert_eq!(
+        rig.writer.latest_title(&session.key).await.expect("title"),
+        None
+    );
 }
 
 #[tokio::test]
@@ -27,12 +32,18 @@ async fn a_rename_killed_after_its_title_event_stands_and_its_publish_is_retried
     assert_eq!(title.title, "Release prep");
     assert!(title.needs_publish());
     rig.service.publish_pending_titles().await;
-    assert_eq!(rig.central.title_of(&session.key).as_deref(), Some("Release prep"));
+    assert_eq!(
+        rig.central.title_of(&session.key).as_deref(),
+        Some("Release prep")
+    );
     let rename = CommandAction::RenameSession {
         title: "Release prep".into(),
     };
     let ending = resend(&rig, &session, rename).await;
-    assert!(matches!(ending, CommandEnding::Renamed { .. }), "{ending:?}");
+    assert!(
+        matches!(ending, CommandEnding::Renamed { .. }),
+        "{ending:?}"
+    );
 }
 
 #[tokio::test]
@@ -40,7 +51,10 @@ async fn a_fork_killed_before_its_registration_is_unknown_and_never_retried() {
     for (kill_at, effects) in [
         ("ClaimFlushed", vec![]),
         ("ForkAnswered", vec!["fork".to_owned()]),
-        ("ForkRegistered", vec!["fork".to_owned(), "register".to_owned()]),
+        (
+            "ForkRegistered",
+            vec!["fork".to_owned(), "register".to_owned()],
+        ),
     ] {
         let run = kill_child("fork", kill_at);
         assert_eq!(run.effects(), effects, "{kill_at}");
@@ -56,7 +70,12 @@ async fn a_fork_killed_before_its_registration_is_unknown_and_never_retried() {
             ),
             "{kill_at}: {outcome:?}"
         );
-        let ending = resend(&rig, &session, CommandAction::ForkSession { cut_item_id: None }).await;
+        let ending = resend(
+            &rig,
+            &session,
+            CommandAction::ForkSession { cut_item_id: None },
+        )
+        .await;
         assert!(
             matches!(ending, CommandEnding::MayHaveHappened { .. }),
             "{kill_at}: {ending:?}"

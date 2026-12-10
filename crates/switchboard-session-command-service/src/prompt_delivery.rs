@@ -111,7 +111,9 @@ impl CommandCore {
             PromptVerb::Steer { turn_id, .. } => turn_id.clone(),
             PromptVerb::Start { .. } | PromptVerb::Queue => match self.mint().parse() {
                 Ok(turn_id) => turn_id,
-                Err(_) => return Delivered::Answered(unrecorded(CommandRefusalCode::ContentUnsupported)),
+                Err(_) => {
+                    return Delivered::Answered(unrecorded(CommandRefusalCode::ContentUnsupported));
+                }
             },
         };
         let Ok(item_id) = self.mint().parse::<ItemId>() else {
@@ -173,14 +175,13 @@ impl CommandCore {
             PlacementOutcome::Placed {
                 turn_id: placed_turn,
                 place,
-            } => {
-                self.place(&delivery, &item_id, &placed_turn, place, claim_number)
-                    .await
-                    .unwrap_or(CommandEnding::MayHaveHappened {
-                        event_number: claim_number,
-                    })
-                    .into_steer_if(steer && placed_turn == turn_id)
-            }
+            } => self
+                .place(&delivery, &item_id, &placed_turn, place, claim_number)
+                .await
+                .unwrap_or(CommandEnding::MayHaveHappened {
+                    event_number: claim_number,
+                })
+                .into_steer_if(steer && placed_turn == turn_id),
             PlacementOutcome::Refused(reason) => {
                 let saved = self
                     .save(
@@ -285,7 +286,12 @@ impl CommandCore {
 }
 
 /// The text a user message's item shows, and its body reference when it is kept by one.
-fn message_text(parts: &[AdmittedPart]) -> (BoundedText, Option<switchboard_session_payloads::LargeBodyRef>) {
+fn message_text(
+    parts: &[AdmittedPart],
+) -> (
+    BoundedText,
+    Option<switchboard_session_payloads::LargeBodyRef>,
+) {
     let mut body_ref = None;
     let mut text = String::new();
     for part in parts {

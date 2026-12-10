@@ -14,7 +14,10 @@ pub fn sha256_hex(bytes: &[u8]) -> Sha256Hex {
     text.parse().unwrap_or_else(|_| unreachable_digest())
 }
 
-#[expect(clippy::panic, reason = "a SHA-256 always prints as 64 lower-case hex digits")]
+#[expect(
+    clippy::panic,
+    reason = "a SHA-256 always prints as 64 lower-case hex digits"
+)]
 fn unreachable_digest() -> Sha256Hex {
     panic!("a SHA-256 digest did not print as 64 hex digits")
 }

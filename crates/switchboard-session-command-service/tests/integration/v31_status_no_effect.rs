@@ -27,11 +27,18 @@ async fn a_hundred_questions_across_restarts_never_reach_the_agent() {
 
     // Placed: an auto prompt on an idle session starts a turn.
     let placed = rig.new_request_id();
-    let ending = rig.ending(&sender, rig.command(&session, &placed, auto("first"))).await;
-    assert!(matches!(ending, CommandEnding::Started { .. }), "{ending:?}");
+    let ending = rig
+        .ending(&sender, rig.command(&session, &placed, auto("first")))
+        .await;
+    assert!(
+        matches!(ending, CommandEnding::Started { .. }),
+        "{ending:?}"
+    );
     // Queued: the turn runs, so a queued prompt waits.
     let queued = rig.new_request_id();
-    let ending = rig.ending(&sender, rig.command(&session, &queued, queue("next"))).await;
+    let ending = rig
+        .ending(&sender, rig.command(&session, &queued, queue("next")))
+        .await;
     assert!(matches!(ending, CommandEnding::Queued { .. }), "{ending:?}");
     rig.agent.end_turn();
     // May have happened: the agent's answer is lost on the way back.
@@ -84,7 +91,11 @@ async fn a_hundred_questions_across_restarts_never_reach_the_agent() {
             .all(|standing| *standing == Some(RequestStanding::Paused)),
         "{after_restart:?}"
     );
-    assert_eq!(rig.waiting(&session).await.len(), 1, "nothing left the queue");
+    assert_eq!(
+        rig.waiting(&session).await.len(),
+        1,
+        "nothing left the queue"
+    );
     assert!(
         answers
             .iter()
@@ -106,11 +117,13 @@ async fn only_the_request_s_own_sender_holding_drive_may_ask() {
     )
     .await;
     assert!(matches!(
-        rig.status(&reader(person(3), &shared), &session, &request).await,
+        rig.status(&reader(person(3), &shared), &session, &request)
+            .await,
         RequestStatusResponse::Refused
     ));
     assert!(matches!(
-        rig.status(&driver(person(4), &shared), &session, &request).await,
+        rig.status(&driver(person(4), &shared), &session, &request)
+            .await,
         RequestStatusResponse::Refused
     ));
 }
@@ -123,8 +136,13 @@ async fn a_retired_request_id_is_refused_forever_inline_and_after_a_restart() {
     let sender = driver(person(2), &shared);
     let late = rig.new_request_id();
     let first = rig.outcome(&sender, &session, &late).await;
-    assert!(matches!(first, RequestStatusOutcome::NotAdmitted { .. }), "{first:?}");
-    let ending = rig.ending(&sender, rig.command(&session, &late, auto("late"))).await;
+    assert!(
+        matches!(first, RequestStatusOutcome::NotAdmitted { .. }),
+        "{first:?}"
+    );
+    let ending = rig
+        .ending(&sender, rig.command(&session, &late, auto("late")))
+        .await;
     assert!(
         matches!(
             ending,
@@ -137,7 +155,9 @@ async fn a_retired_request_id_is_refused_forever_inline_and_after_a_restart() {
     );
     let rig = rig.restart().await;
     rig.adopt_session("retired");
-    let ending = rig.ending(&sender, rig.command(&session, &late, auto("late"))).await;
+    let ending = rig
+        .ending(&sender, rig.command(&session, &late, auto("late")))
+        .await;
     assert!(
         matches!(
             ending,

@@ -33,7 +33,9 @@ async fn an_explicit_start_on_the_idle_state_it_names_starts_a_turn() {
     let id = rig.new_request_id();
     let expected = rig.idle_state(&session).await;
 
-    let answer = rig.ending(&sender, rig.command(&session, &id, start("go", expected))).await;
+    let answer = rig
+        .ending(&sender, rig.command(&session, &id, start("go", expected)))
+        .await;
 
     let CommandEnding::Started { turn_id, .. } = answer else {
         panic!("expected a start, got {answer:?}");
@@ -47,16 +49,28 @@ async fn an_explicit_start_after_idle_then_a_turn_then_idle_is_refused_as_change
     let (rig, session) = rig_with_session("changed").await;
     let sender = driver(person(1), &workspace(1));
     let seen = rig.idle_state(&session).await;
-    rig.ending(&sender, rig.command(&session, &rig.new_request_id(), auto("between")))
-        .await;
+    rig.ending(
+        &sender,
+        rig.command(&session, &rig.new_request_id(), auto("between")),
+    )
+    .await;
     rig.end_turn(&session).await;
     let calls_before = rig.agent.call_count();
     let id = rig.new_request_id();
 
-    let answer = rig.ending(&sender, rig.command(&session, &id, start("stale", seen))).await;
+    let answer = rig
+        .ending(&sender, rig.command(&session, &id, start("stale", seen)))
+        .await;
 
-    assert_eq!(refused_for(&answer), Some(CommandRefusalCode::SessionStateChanged));
-    assert_eq!(rig.agent.call_count(), calls_before, "nothing reached the agent");
+    assert_eq!(
+        refused_for(&answer),
+        Some(CommandRefusalCode::SessionStateChanged)
+    );
+    assert_eq!(
+        rig.agent.call_count(),
+        calls_before,
+        "nothing reached the agent"
+    );
     assert!(rig.waiting(&session).await.is_empty(), "never queued");
 }
 
@@ -68,15 +82,24 @@ async fn an_explicit_start_naming_a_state_older_than_a21_or_a_running_turn_is_re
     rig.clock.advance(Duration::from_secs(31)).expect("advance");
 
     let expired = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), start("late", seen)))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), start("late", seen)),
+        )
         .await;
     rig.agent.begin_turn(turn("other-screen"));
     let fresh = rig.idle_state(&session).await;
     let running = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), start("busy", fresh)))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), start("busy", fresh)),
+        )
         .await;
 
-    assert_eq!(refused_for(&expired), Some(CommandRefusalCode::StateExpired));
+    assert_eq!(
+        refused_for(&expired),
+        Some(CommandRefusalCode::StateExpired)
+    );
     assert_eq!(refused_for(&running), Some(CommandRefusalCode::TurnRunning));
     assert_eq!(rig.agent.call_count(), 0);
 }
@@ -89,17 +112,39 @@ async fn an_unloaded_session_is_restored_for_a_start_and_refused_when_not_exact(
     rig.agent.set_restore(RestoreOutcome::NotExact);
 
     let refused = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), auto("restore me")))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), auto("restore me")),
+        )
         .await;
     rig.agent.set_restore(RestoreOutcome::Restored);
     let started = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), auto("restored")))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), auto("restored")),
+        )
         .await;
 
-    assert_eq!(refused_for(&refused), Some(CommandRefusalCode::HistoryNotRestored));
-    assert!(matches!(started, CommandEnding::Started { .. }), "{started:?}");
+    assert_eq!(
+        refused_for(&refused),
+        Some(CommandRefusalCode::HistoryNotRestored)
+    );
+    assert!(
+        matches!(started, CommandEnding::Started { .. }),
+        "{started:?}"
+    );
     let calls = rig.agent.calls();
-    assert!(matches!(calls.as_slice(), [AgentCall::Restore, AgentCall::Restore, AgentCall::Start { .. }]), "{calls:?}");
+    assert!(
+        matches!(
+            calls.as_slice(),
+            [
+                AgentCall::Restore,
+                AgentCall::Restore,
+                AgentCall::Start { .. }
+            ]
+        ),
+        "{calls:?}"
+    );
 }
 
 #[tokio::test]
@@ -110,28 +155,47 @@ async fn a_steer_goes_only_into_the_named_running_turn_and_otherwise_is_refused_
     let newer = turn("turn-newer");
 
     let none_running = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), steer("x", &first)))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), steer("x", &first)),
+        )
         .await;
     rig.agent.begin_turn(first.clone());
     let into_named = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), steer("y", &first)))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), steer("y", &first)),
+        )
         .await;
     rig.end_turn(&session).await;
     rig.agent.begin_turn(newer.clone());
     let calls_before = rig.agent.call_count();
     let to_ended = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), steer("z", &first)))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), steer("z", &first)),
+        )
         .await;
 
-    assert_eq!(refused_for(&none_running), Some(CommandRefusalCode::NoRunningTurn));
+    assert_eq!(
+        refused_for(&none_running),
+        Some(CommandRefusalCode::NoRunningTurn)
+    );
     assert!(
         matches!(&into_named, CommandEnding::Steered { turn_id, .. } if *turn_id == first),
         "{into_named:?}"
     );
     assert_eq!(refused_for(&to_ended), Some(CommandRefusalCode::TurnEnded));
-    assert_eq!(rig.agent.call_count(), calls_before, "the newer turn is untouched");
+    assert_eq!(
+        rig.agent.call_count(),
+        calls_before,
+        "the newer turn is untouched"
+    );
     assert_eq!(rig.agent.running(), Some(newer));
-    assert!(rig.waiting(&session).await.is_empty(), "no steer is ever queued");
+    assert!(
+        rig.waiting(&session).await.is_empty(),
+        "no steer is ever queued"
+    );
 }
 
 #[tokio::test]
@@ -143,16 +207,31 @@ async fn a_steer_or_auto_on_an_agent_that_cannot_steer_is_refused_and_never_queu
     rig.agent.begin_turn(running.clone());
 
     let explicit = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), steer("a", &running)))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), steer("a", &running)),
+        )
         .await;
     let automatic = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), auto("b")))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), auto("b")),
+        )
         .await;
 
-    assert_eq!(refused_for(&explicit), Some(CommandRefusalCode::SteerUnsupported));
-    assert_eq!(refused_for(&automatic), Some(CommandRefusalCode::SteerUnsupported));
+    assert_eq!(
+        refused_for(&explicit),
+        Some(CommandRefusalCode::SteerUnsupported)
+    );
+    assert_eq!(
+        refused_for(&automatic),
+        Some(CommandRefusalCode::SteerUnsupported)
+    );
     assert_eq!(rig.agent.call_count(), 0);
-    assert!(rig.waiting(&session).await.is_empty(), "never queued silently");
+    assert!(
+        rig.waiting(&session).await.is_empty(),
+        "never queued silently"
+    );
 }
 
 #[tokio::test]
@@ -161,7 +240,10 @@ async fn auto_starts_on_idle_and_steers_whatever_turn_runs_when_it_arrives() {
     let sender = driver(person(1), &workspace(1));
 
     let started = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), auto("one")))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), auto("one")),
+        )
         .await;
     let CommandEnding::Started { turn_id: first, .. } = started else {
         panic!("expected a start, got {started:?}");
@@ -170,7 +252,10 @@ async fn auto_starts_on_idle_and_steers_whatever_turn_runs_when_it_arrives() {
     let newer = turn("turn-begun-between");
     rig.agent.begin_turn(newer.clone());
     let steered = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), auto("two")))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), auto("two")),
+        )
         .await;
 
     assert!(
@@ -189,7 +274,10 @@ async fn a_steer_the_agent_answers_with_a_new_turn_is_reported_as_the_start_it_w
     rig.agent.set_steer_starts(Some(substitute.clone()));
 
     let answer = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), steer("w", &named)))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), steer("w", &named)),
+        )
         .await;
 
     assert!(
@@ -205,7 +293,9 @@ async fn an_agent_refusal_is_recorded_before_effect_and_a_lost_answer_is_may_hav
     rig.agent
         .set_placement(Placement::Refuse(CommandRefusalCode::ContentUnsupported));
     let refused_id = rig.new_request_id();
-    let refused = rig.ending(&sender, rig.command(&session, &refused_id, auto("r"))).await;
+    let refused = rig
+        .ending(&sender, rig.command(&session, &refused_id, auto("r")))
+        .await;
     rig.agent.set_placement(Placement::Lost);
     let lost_id = rig.new_request_id();
     let lost_request = rig.command(&session, &lost_id, auto("l"));
@@ -213,7 +303,10 @@ async fn an_agent_refusal_is_recorded_before_effect_and_a_lost_answer_is_may_hav
     let lost = rig.ending(&sender, lost_request.clone()).await;
     let again = rig.ending(&sender, lost_request).await;
 
-    assert_eq!(refused_for(&refused), Some(CommandRefusalCode::ContentUnsupported));
+    assert_eq!(
+        refused_for(&refused),
+        Some(CommandRefusalCode::ContentUnsupported)
+    );
     assert!(matches!(
         rig.outcome(&sender, &session, &refused_id).await,
         RequestStatusOutcome::OnRecord {
@@ -221,7 +314,10 @@ async fn an_agent_refusal_is_recorded_before_effect_and_a_lost_answer_is_may_hav
             ..
         }
     ));
-    assert!(matches!(lost, CommandEnding::MayHaveHappened { .. }), "{lost:?}");
+    assert!(
+        matches!(lost, CommandEnding::MayHaveHappened { .. }),
+        "{lost:?}"
+    );
     assert_eq!(again, lost, "the saved answer, never a resend");
     assert_eq!(rig.agent.prompt_calls_for(&lost_id), 1);
     assert!(matches!(

@@ -79,7 +79,10 @@ impl CommandCore {
             .mint_stage_id()
             .ok_or(CommandRefusalCode::ContentUnsupported)?;
         let lifetime = u64::try_from(self.limits.stage_lifetime.as_millis()).unwrap_or(u64::MAX);
-        let expires_at_ms = self.now_ms().saturating_add(lifetime).min(request.expires_at_ms);
+        let expires_at_ms = self
+            .now_ms()
+            .saturating_add(lifetime)
+            .min(request.expires_at_ms);
         Ok(Stage {
             stage_id,
             request_id: request.request_id.to_string(),
@@ -169,10 +172,18 @@ impl CommandCore {
             || sha256_hex(&stage.body) != manifest.sha256_hex
         {
             return Ok(self
-                .refuse(admitted, &stage.request_id, &stage.digest, CommandRefusalCode::StageMismatch)
+                .refuse(
+                    admitted,
+                    &stage.request_id,
+                    &stage.digest,
+                    CommandRefusalCode::StageMismatch,
+                )
                 .await);
         }
-        let blob_id = self.mint().parse().map_err(|_| CommandRefusalCode::ContentUnsupported)?;
+        let blob_id = self
+            .mint()
+            .parse()
+            .map_err(|_| CommandRefusalCode::ContentUnsupported)?;
         let body_ref = LargeBodyRef {
             blob_id,
             media_type: manifest.media_type.clone(),
@@ -211,7 +222,9 @@ impl CommandCore {
             StagedVerb::ExplicitStart {
                 expected_idle_state,
             } => PromptAsk::Start(expected_idle_state.clone()),
-            StagedVerb::ExplicitSteer { target_turn_id } => PromptAsk::Steer(target_turn_id.clone()),
+            StagedVerb::ExplicitSteer { target_turn_id } => {
+                PromptAsk::Steer(target_turn_id.clone())
+            }
             StagedVerb::Queue => PromptAsk::Queue,
         };
         Ok(self

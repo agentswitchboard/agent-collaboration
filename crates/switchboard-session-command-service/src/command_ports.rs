@@ -86,8 +86,10 @@ pub enum ForkOutcome {
 /// The agent behind a session, as the command owner drives it.
 pub trait CommandAgentPort: Send + Sync {
     /// The session's live state; `None` when no agent program could be asked.
-    fn live_state<'call>(&'call self, session: &'call SessionLogKey)
-    -> PortCall<'call, Option<AgentLiveState>>;
+    fn live_state<'call>(
+        &'call self,
+        session: &'call SessionLogKey,
+    ) -> PortCall<'call, Option<AgentLiveState>>;
 
     /// Starts a new turn `turn_id` with `prompt`.
     fn start_turn<'call>(

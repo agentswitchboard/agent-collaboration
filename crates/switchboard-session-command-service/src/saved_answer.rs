@@ -76,8 +76,8 @@ pub(crate) fn saved_answer(
                 CommandEvent::Ended {
                     outcome: CommandEndOutcome::Done,
                 } => {
-                    answer = ended(action, number, forked.take(), pulled_back_parts.clone())
-                        .or(answer);
+                    answer =
+                        ended(action, number, forked.take(), pulled_back_parts.clone()).or(answer);
                 }
                 CommandEvent::SeenAtAgent
                 | CommandEvent::EntryChanged { .. }

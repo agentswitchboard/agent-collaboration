@@ -110,7 +110,8 @@ pub(crate) enum NotAdmitted {
 }
 
 /// The permissions each kind of call needs (D43, R76, R79).
-pub(crate) const DRIVE: &[WorkspaceSessionPermission] = &[WorkspaceSessionPermission::DriveSessions];
+pub(crate) const DRIVE: &[WorkspaceSessionPermission] =
+    &[WorkspaceSessionPermission::DriveSessions];
 pub(crate) const READ: &[WorkspaceSessionPermission] = &[WorkspaceSessionPermission::ReadSessions];
 pub(crate) const READ_AND_DRIVE: &[WorkspaceSessionPermission] = &[
     WorkspaceSessionPermission::ReadSessions,
@@ -141,8 +142,7 @@ impl CommandCore {
 
     /// A fresh UUIDv7 text from the injected clock.
     pub(crate) fn mint(&self) -> String {
-        self.ids
-            .mint_text(self.clock.utc_now().timestamp_millis())
+        self.ids.mint_text(self.clock.utc_now().timestamp_millis())
     }
 
     pub(crate) fn mint_stage_id(&self) -> Option<StageId> {
@@ -188,10 +188,15 @@ impl CommandCore {
         let head = match self.writer.head(&entry.log_key).await {
             Ok(Some(head)) => head,
             Ok(None) => return Err(NotAdmitted::Refused),
-            Err(_) => return Err(NotAdmitted::Unavailable(UnavailableReason::StoreUnavailable)),
+            Err(_) => {
+                return Err(NotAdmitted::Unavailable(
+                    UnavailableReason::StoreUnavailable,
+                ));
+            }
         };
-        let fence = authorize_session_for(principal, head.workspace_id.as_ref(), &self.gate, needed)
-            .ok_or(NotAdmitted::Refused)?;
+        let fence =
+            authorize_session_for(principal, head.workspace_id.as_ref(), &self.gate, needed)
+                .ok_or(NotAdmitted::Refused)?;
         if address.attachment_generation != entry.attachment_generation {
             return Err(NotAdmitted::Refused);
         }

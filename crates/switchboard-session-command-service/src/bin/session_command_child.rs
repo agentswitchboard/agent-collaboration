@@ -263,12 +263,12 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String) {
             running: true,
         },
     )]));
-    let gate = Arc::new(RevocationGate::new(Arc::clone(&clock) as Arc<dyn RuntimeClock>));
+    let gate = Arc::new(RevocationGate::new(
+        Arc::clone(&clock) as Arc<dyn RuntimeClock>
+    ));
     gate.authority_ready(fixture_feed_epoch());
     let agent = EffectAgent {
-        running: Mutex::new(
-            (scenario == "queue").then(|| "turn-running".parse().expect("turn")),
-        ),
+        running: Mutex::new((scenario == "queue").then(|| "turn-running".parse().expect("turn"))),
         next_place: Mutex::new(1),
     };
     let service = SessionCommandService::new(CommandServiceParts {
@@ -311,24 +311,32 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String) {
                 parts: text("first"),
                 settings: PromptSettings::unchanged(),
             };
-            service.submit_command(&sender, command(&address, 1, action)).await;
+            service
+                .submit_command(&sender, command(&address, 1, action))
+                .await;
         }
         "queue" => {
             let action = CommandAction::QueuePrompt {
                 parts: text("waits"),
                 settings: PromptSettings::unchanged(),
             };
-            service.submit_command(&sender, command(&address, 1, action)).await;
+            service
+                .submit_command(&sender, command(&address, 1, action))
+                .await;
         }
         "rename" => {
             let action = CommandAction::RenameSession {
                 title: "Release prep".into(),
             };
-            service.submit_command(&sender, command(&address, 1, action)).await;
+            service
+                .submit_command(&sender, command(&address, 1, action))
+                .await;
         }
         "fork" => {
             let action = CommandAction::ForkSession { cut_item_id: None };
-            service.submit_command(&sender, command(&address, 1, action)).await;
+            service
+                .submit_command(&sender, command(&address, 1, action))
+                .await;
         }
         "stage" => stage(&service, &sender, &address).await,
         other => panic!("unknown scenario {other}"),

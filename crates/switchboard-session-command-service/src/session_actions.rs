@@ -81,7 +81,12 @@ impl CommandCore {
         if !title.needs_publish() {
             return;
         }
-        if self.central.publish_title(log_key, &title.title).await.is_ok() {
+        if self
+            .central
+            .publish_title(log_key, &title.title)
+            .await
+            .is_ok()
+        {
             let _ = self
                 .writer
                 .mark_title_published(log_key, title.title_event_number)
@@ -113,7 +118,12 @@ impl CommandCore {
             .is_some_and(|live| live.capabilities.fork);
         if !can_fork {
             return self
-                .refuse(admitted, request_id, digest, CommandRefusalCode::ForkUnsupported)
+                .refuse(
+                    admitted,
+                    request_id,
+                    digest,
+                    CommandRefusalCode::ForkUnsupported,
+                )
                 .await;
         }
         let receipt = CommandReceipt {
@@ -200,7 +210,11 @@ impl CommandCore {
         self.step(CommandStep::ForkRegistered);
         if self
             .writer
-            .bind_registration(&child, &central_session_id, admitted.head.workspace_id.as_ref())
+            .bind_registration(
+                &child,
+                &central_session_id,
+                admitted.head.workspace_id.as_ref(),
+            )
             .await
             .is_err()
         {

@@ -36,11 +36,20 @@ async fn a_stale_interrupt_is_refused_and_the_newer_turn_is_never_touched() {
     rig.agent.begin_turn(newer.clone());
 
     let answer = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), interrupt(&old)))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), interrupt(&old)),
+        )
         .await;
 
     assert!(
-        matches!(answer, CommandEnding::Refused { reason: CommandRefusalCode::TurnAlreadyEnded, .. }),
+        matches!(
+            answer,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::TurnAlreadyEnded,
+                ..
+            }
+        ),
         "{answer:?}"
     );
     assert_eq!(rig.agent.interrupts(), 0, "no stop was sent at all");
@@ -60,11 +69,17 @@ async fn a_stop_fences_the_next_start_until_its_turn_settles_and_a_repeat_sends_
     let repeated = rig.ending(&sender, stop_request).await;
     rig.agent.end_turn();
     let fenced = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), auto("too soon")))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), auto("too soon")),
+        )
         .await;
     rig.service.turn_ended(&session.key, &named).await;
     let after = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), auto("settled")))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), auto("settled")),
+        )
         .await;
 
     assert!(
@@ -73,7 +88,13 @@ async fn a_stop_fences_the_next_start_until_its_turn_settles_and_a_repeat_sends_
     );
     assert_eq!(repeated, stopped, "the same interrupt is the same request");
     assert!(
-        matches!(fenced, CommandEnding::Refused { reason: CommandRefusalCode::StopNotSettled, .. }),
+        matches!(
+            fenced,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::StopNotSettled,
+                ..
+            }
+        ),
         "{fenced:?}"
     );
     assert!(matches!(after, CommandEnding::Started { .. }), "{after:?}");
@@ -101,15 +122,27 @@ async fn a_stop_the_agent_cannot_aim_or_whose_answer_is_lost_is_never_reported_a
     rig.agent.begin_turn(named.clone());
     rig.agent.set_stop(StopOutcome::Unsupported);
     let unsupported = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), interrupt(&named)))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), interrupt(&named)),
+        )
         .await;
     rig.agent.set_stop(StopOutcome::Lost);
     let lost = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), interrupt(&named)))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), interrupt(&named)),
+        )
         .await;
 
-    assert!(matches!(unsupported, CommandEnding::Refused { .. }), "{unsupported:?}");
-    assert!(matches!(lost, CommandEnding::MayHaveHappened { .. }), "{lost:?}");
+    assert!(
+        matches!(unsupported, CommandEnding::Refused { .. }),
+        "{unsupported:?}"
+    );
+    assert!(
+        matches!(lost, CommandEnding::MayHaveHappened { .. }),
+        "{lost:?}"
+    );
     assert_eq!(rig.agent.interrupts(), 2);
 }
 
@@ -134,7 +167,8 @@ async fn a_stop_retires_an_open_stage_whose_later_finalize_starts_no_turn() {
                 expires_at_ms: rig.now_ms() + 60_000,
                 verb: StagedVerb::Auto,
                 settings: PromptSettings::unchanged(),
-                encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("length")).expect("length"),
+                encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("length"))
+                    .expect("length"),
                 sha256_hex: sha256_hex(body.as_bytes()),
                 media_type: "text/plain".to_owned(),
                 name: "paste.txt".to_owned(),
@@ -145,8 +179,11 @@ async fn a_stop_retires_an_open_stage_whose_later_finalize_starts_no_turn() {
     let StageResponse::Staging { stage_id, .. } = begun else {
         panic!("expected staging, got {begun:?}");
     };
-    rig.ending(&sender, rig.command(&session, &rig.new_request_id(), interrupt(&named)))
-        .await;
+    rig.ending(
+        &sender,
+        rig.command(&session, &rig.new_request_id(), interrupt(&named)),
+    )
+    .await;
 
     let finalized = rig
         .service
@@ -160,7 +197,11 @@ async fn a_stop_retires_an_open_stage_whose_later_finalize_starts_no_turn() {
         )
         .await;
 
-    assert_eq!(finalized, CommandResponse::Refused, "the retired stage is never admitted");
+    assert_eq!(
+        finalized,
+        CommandResponse::Refused,
+        "the retired stage is never admitted"
+    );
     assert!(
         rig.agent
             .calls()
@@ -222,9 +263,18 @@ async fn while_the_disk_cannot_write_a_stop_is_sent_once_unrecorded_and_never_re
     rig.agent.begin_turn(running.clone());
     let full = rig
         .writer
-        .commit_events(key.clone(), None, vec![rig.writer.new_event(oversized_reply())])
+        .commit_events(
+            key.clone(),
+            None,
+            vec![rig.writer.new_event(oversized_reply())],
+        )
         .await;
-    assert_eq!(full.map(|_| ()), Err(SessionLogCommitFailure::NotSaved(RecordingBehindReason::Full)));
+    assert_eq!(
+        full.map(|_| ()),
+        Err(SessionLogCommitFailure::NotSaved(
+            RecordingBehindReason::Full
+        ))
+    );
     assert_eq!(
         rig.writer.recording_health(&key),
         RecordingHealth::Behind(RecordingBehindReason::Full)
@@ -237,7 +287,10 @@ async fn while_the_disk_cannot_write_a_stop_is_sent_once_unrecorded_and_never_re
     let repeated = rig.ending(&sender, stop_request).await;
     rig.agent.end_turn();
     let next = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), auto("after")))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), auto("after")),
+        )
         .await;
 
     assert_eq!(
@@ -246,14 +299,27 @@ async fn while_the_disk_cannot_write_a_stop_is_sent_once_unrecorded_and_never_re
     );
     assert_eq!(status, RequestStatusOutcome::StopMayHaveBeenSent);
     assert!(
-        matches!(repeated, CommandEnding::Refused { reason: CommandRefusalCode::RequestIdConflict, .. }),
+        matches!(
+            repeated,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::RequestIdConflict,
+                ..
+            }
+        ),
         "never sent again: {repeated:?}"
     );
-    assert!(matches!(next, CommandEnding::Refused { .. }), "no next turn: {next:?}");
+    assert!(
+        matches!(next, CommandEnding::Refused { .. }),
+        "no next turn: {next:?}"
+    );
     assert_eq!(rig.agent.interrupts(), 1, "the stop was sent exactly once");
     assert_eq!(rig.agent.call_count(), 1, "nothing else reached the agent");
     assert!(
-        rig.writer.receipt(&key, stop_id.as_str()).await.expect("receipt").is_none(),
+        rig.writer
+            .receipt(&key, stop_id.as_str())
+            .await
+            .expect("receipt")
+            .is_none(),
         "nothing records the stop as accepted"
     );
 }

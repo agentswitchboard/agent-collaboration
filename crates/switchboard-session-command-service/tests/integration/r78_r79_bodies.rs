@@ -109,27 +109,46 @@ async fn a_staged_prompt_is_nothing_in_the_log_until_its_verified_body_is_flushe
     let sender = driver(person(2), &shared);
     let (stage_id, _) = begin(&rig, &sender, &session, StagedVerb::Auto).await;
     let (head, tail) = BODY.split_at(10);
-    assert!(matches!(
-        append(&rig, &sender, &session, &stage_id, 5, head).await,
-        StageResponse::Command { .. }
-    ), "a piece at the wrong offset is refused");
+    assert!(
+        matches!(
+            append(&rig, &sender, &session, &stage_id, 5, head).await,
+            StageResponse::Command { .. }
+        ),
+        "a piece at the wrong offset is refused"
+    );
     let (stage_id, request_id) = begin(&rig, &sender, &session, StagedVerb::Auto).await;
     append(&rig, &sender, &session, &stage_id, 0, head).await;
     append(&rig, &sender, &session, &stage_id, 10, tail).await;
-    assert_eq!(rig.event_rows().await, 0, "staging is not received: nothing in the log");
-    assert_eq!(count_rows(&rig.path, "SELECT COUNT(*) FROM session_body_blobs").await, 0);
+    assert_eq!(
+        rig.event_rows().await,
+        0,
+        "staging is not received: nothing in the log"
+    );
+    assert_eq!(
+        count_rows(&rig.path, "SELECT COUNT(*) FROM session_body_blobs").await,
+        0
+    );
     let ending = finalize(&rig, &sender, &session, &stage_id).await;
-    assert!(matches!(ending, CommandEnding::Started { .. }), "{ending:?}");
+    assert!(
+        matches!(ending, CommandEnding::Started { .. }),
+        "{ending:?}"
+    );
     assert_eq!(
         rig.agent.calls().iter().find_map(|call| match call {
-            crate::support::made_up_agent::AgentCall::Start { text, request_id: id, .. }
-                if *id == request_id => Some(text.clone()),
+            crate::support::made_up_agent::AgentCall::Start {
+                text,
+                request_id: id,
+                ..
+            } if *id == request_id => Some(text.clone()),
             _ => None,
         }),
         Some(BODY.to_owned()),
         "the agent gets the whole body, verified"
     );
-    assert_eq!(count_rows(&rig.path, "SELECT COUNT(*) FROM session_body_blobs").await, 1);
+    assert_eq!(
+        count_rows(&rig.path, "SELECT COUNT(*) FROM session_body_blobs").await,
+        1
+    );
 }
 
 #[tokio::test]

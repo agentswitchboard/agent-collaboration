@@ -33,8 +33,8 @@ use switchboard_session_read_service::{
 };
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{
-    AttachmentGeneration, CentralSessionId, MachineId, PersonId, RequestId, RouterRunId,
-    SessionId, SessionReadAddress, WorkspaceId,
+    AttachmentGeneration, CentralSessionId, MachineId, PersonId, RequestId, RouterRunId, SessionId,
+    SessionReadAddress, WorkspaceId,
 };
 
 use super::made_up_agent::{MadeUpAgent, StandInCentral};
@@ -72,14 +72,22 @@ pub fn request_id(number: u64) -> RequestId {
 
 /// A person who may read and drive `workspace` (D43).
 pub fn driver(person_id: PersonId, workspace_id: &WorkspaceId) -> VerifiedReadPrincipal {
-    workspace_ticket_reader(person_id, FLOORS, vec![drive_grant(workspace_id.clone(), 1, 1)])
-        .expect("driver")
+    workspace_ticket_reader(
+        person_id,
+        FLOORS,
+        vec![drive_grant(workspace_id.clone(), 1, 1)],
+    )
+    .expect("driver")
 }
 
 /// A person who may read `workspace` and not drive it.
 pub fn reader(person_id: PersonId, workspace_id: &WorkspaceId) -> VerifiedReadPrincipal {
-    workspace_ticket_reader(person_id, FLOORS, vec![read_grant(workspace_id.clone(), 1, 1)])
-        .expect("reader")
+    workspace_ticket_reader(
+        person_id,
+        FLOORS,
+        vec![read_grant(workspace_id.clone(), 1, 1)],
+    )
+    .expect("reader")
 }
 
 /// A person who may drive `workspace` and not read it (R76).

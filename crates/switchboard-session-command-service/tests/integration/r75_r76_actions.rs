@@ -26,10 +26,16 @@ async fn an_empty_title_is_refused_and_a_rename_is_saved_before_it_is_answered()
     let session = rig.add_session("rename", Some(&workspace(1))).await;
 
     let empty = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), rename("   ")))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), rename("   ")),
+        )
         .await;
     let renamed = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), rename("Release notes")))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), rename("Release notes")),
+        )
         .await;
     let saved = rig
         .writer
@@ -39,16 +45,32 @@ async fn an_empty_title_is_refused_and_a_rename_is_saved_before_it_is_answered()
         .expect("a title event");
 
     assert!(
-        matches!(empty, CommandEnding::Refused { reason: CommandRefusalCode::EmptyTitle, .. }),
+        matches!(
+            empty,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::EmptyTitle,
+                ..
+            }
+        ),
         "{empty:?}"
     );
-    let CommandEnding::Renamed { event_number, title } = renamed else {
+    let CommandEnding::Renamed {
+        event_number,
+        title,
+    } = renamed
+    else {
         panic!("expected a rename, got {renamed:?}");
     };
     assert_eq!(title, "Release notes");
     assert_eq!(saved.title, "Release notes");
-    assert!(saved.title_event_number <= event_number, "saved before the answer named it");
-    assert_eq!(rig.central.title_of(&session.key).as_deref(), Some("Release notes"));
+    assert!(
+        saved.title_event_number <= event_number,
+        "saved before the answer named it"
+    );
+    assert_eq!(
+        rig.central.title_of(&session.key).as_deref(),
+        Some("Release notes")
+    );
     assert_eq!(rig.agent.call_count(), 0, "a rename calls no agent");
 }
 
@@ -60,21 +82,40 @@ async fn a_refused_publish_never_fails_the_rename_and_is_retried_until_central_m
     rig.central.refuse_next_publishes(2);
 
     let renamed = rig
-        .ending(&sender, rig.command(&session, &rig.new_request_id(), rename("Kept title")))
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), rename("Kept title")),
+        )
         .await;
     let after_answer = rig.central.title_of(&session.key);
     rig.service.publish_pending_titles().await;
     let after_first_retry = rig.central.title_of(&session.key);
     rig.service.publish_pending_titles().await;
 
-    assert!(matches!(renamed, CommandEnding::Renamed { .. }), "{renamed:?}");
+    assert!(
+        matches!(renamed, CommandEnding::Renamed { .. }),
+        "{renamed:?}"
+    );
     assert_eq!(after_answer, None);
     assert_eq!(after_first_retry, None);
-    assert_eq!(rig.central.title_of(&session.key).as_deref(), Some("Kept title"));
+    assert_eq!(
+        rig.central.title_of(&session.key).as_deref(),
+        Some("Kept title")
+    );
     assert_eq!(rig.central.publish_attempts(), 3);
-    assert!(rig.writer.unpublished_titles().await.expect("titles").is_empty());
+    assert!(
+        rig.writer
+            .unpublished_titles()
+            .await
+            .expect("titles")
+            .is_empty()
+    );
     rig.service.publish_pending_titles().await;
-    assert_eq!(rig.central.publish_attempts(), 3, "a matched title is not published again");
+    assert_eq!(
+        rig.central.publish_attempts(),
+        3,
+        "a matched title is not published again"
+    );
 }
 
 #[tokio::test]
@@ -86,30 +127,59 @@ async fn a_fork_needs_read_and_drive_and_is_refused_where_the_agent_cannot_fork(
     let rows = rig.event_rows().await;
 
     let drive_without_read = rig
-        .submit(&drive_only(person(3), &shared), rig.command(&session, &rig.new_request_id(), fork()))
+        .submit(
+            &drive_only(person(3), &shared),
+            rig.command(&session, &rig.new_request_id(), fork()),
+        )
         .await;
     let read_without_drive = rig
-        .submit(&reader(person(4), &shared), rig.command(&session, &rig.new_request_id(), fork()))
+        .submit(
+            &reader(person(4), &shared),
+            rig.command(&session, &rig.new_request_id(), fork()),
+        )
         .await;
-    assert_eq!(rig.event_rows().await, rows, "the generic refusals write nothing");
+    assert_eq!(
+        rig.event_rows().await,
+        rows,
+        "the generic refusals write nothing"
+    );
     let unsupported = rig
-        .ending(&driver(person(1), &shared), rig.command(&session, &rig.new_request_id(), fork()))
+        .ending(
+            &driver(person(1), &shared),
+            rig.command(&session, &rig.new_request_id(), fork()),
+        )
         .await;
     let rewind = rig
         .ending(
             &driver(person(1), &shared),
-            rig.command(&session, &rig.new_request_id(), CommandAction::RewindSession),
+            rig.command(
+                &session,
+                &rig.new_request_id(),
+                CommandAction::RewindSession,
+            ),
         )
         .await;
 
     assert_eq!(drive_without_read, CommandResponse::Refused);
     assert_eq!(read_without_drive, CommandResponse::Refused);
     assert!(
-        matches!(unsupported, CommandEnding::Refused { reason: CommandRefusalCode::ForkUnsupported, .. }),
+        matches!(
+            unsupported,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::ForkUnsupported,
+                ..
+            }
+        ),
         "{unsupported:?}"
     );
     assert!(
-        matches!(rewind, CommandEnding::Refused { reason: CommandRefusalCode::RewindUnsupported, .. }),
+        matches!(
+            rewind,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::RewindUnsupported,
+                ..
+            }
+        ),
         "{rewind:?}"
     );
     assert_eq!(rig.agent.forks(), 0, "the agent was never asked to fork");
@@ -138,7 +208,9 @@ async fn a_fork_registers_the_new_session_in_the_same_workspace_and_a_repeat_for
     let registered = rig.central.registrations();
     assert_eq!(registered.len(), 1);
     assert_eq!(
-        registered.first().and_then(|child| child.workspace_id.clone()),
+        registered
+            .first()
+            .and_then(|child| child.workspace_id.clone()),
         Some(shared)
     );
 }
@@ -155,8 +227,14 @@ async fn a_fork_whose_answer_is_lost_is_unknown_and_never_retried() {
     let lost = rig.ending(&sender, request.clone()).await;
     let repeated = rig.ending(&sender, request).await;
 
-    assert!(matches!(lost, CommandEnding::MayHaveHappened { .. }), "{lost:?}");
+    assert!(
+        matches!(lost, CommandEnding::MayHaveHappened { .. }),
+        "{lost:?}"
+    );
     assert_eq!(repeated, lost);
     assert_eq!(rig.agent.forks(), 1, "never retried on its own");
-    assert!(rig.central.registrations().is_empty(), "nothing registered or shown");
+    assert!(
+        rig.central.registrations().is_empty(),
+        "nothing registered or shown"
+    );
 }

@@ -120,7 +120,12 @@ impl SessionCommandService {
         if state.unrecorded_stops.contains(request_id) {
             return Some(unrecorded(CommandRefusalCode::RequestIdConflict));
         }
-        let receipt = match self.core.writer.receipt(&admitted.log_key, request_id).await {
+        let receipt = match self
+            .core
+            .writer
+            .receipt(&admitted.log_key, request_id)
+            .await
+        {
             Ok(receipt) => receipt?,
             Err(_) => return Some(unrecorded(CommandRefusalCode::RecordingBehind)),
         };
@@ -144,9 +149,11 @@ impl SessionCommandService {
             .waiting_prompts(&admitted.log_key)
             .await
             .unwrap_or_default();
-        Some(saved_answer(&events, &waiting, None).unwrap_or(CommandEnding::Received {
-            event_number: receipt.receipt_event_number,
-        }))
+        Some(
+            saved_answer(&events, &waiting, None).unwrap_or(CommandEnding::Received {
+                event_number: receipt.receipt_event_number,
+            }),
+        )
     }
 
     /// Expiry, recording behind and the sender's order, for a new request.
@@ -154,16 +161,30 @@ impl SessionCommandService {
         if new.expires_at_ms <= self.core.now_ms() {
             return Some(
                 self.core
-                    .refuse(admitted, new.request_id, new.digest, CommandRefusalCode::RequestExpired)
+                    .refuse(
+                        admitted,
+                        new.request_id,
+                        new.digest,
+                        CommandRefusalCode::RequestExpired,
+                    )
                     .await,
             );
         }
         if !new.accepted_while_behind
-            && self.core.writer.recording_health(&admitted.log_key).is_behind()
+            && self
+                .core
+                .writer
+                .recording_health(&admitted.log_key)
+                .is_behind()
         {
             return Some(
                 self.core
-                    .refuse(admitted, new.request_id, new.digest, CommandRefusalCode::RecordingBehind)
+                    .refuse(
+                        admitted,
+                        new.request_id,
+                        new.digest,
+                        CommandRefusalCode::RecordingBehind,
+                    )
                     .await,
             );
         }
@@ -219,12 +240,15 @@ impl SessionCommandService {
             return refused;
         }
         let core = &self.core;
-        let prompt = |parts: Vec<PromptPart>, settings: Option<switchboard_session_calls::PromptSettings>, ask| {
+        let prompt = |parts: Vec<PromptPart>,
+                      settings: Option<switchboard_session_calls::PromptSettings>,
+                      ask| {
             let encoded_bytes = parts
                 .iter()
                 .map(|PromptPart::Text { text }| text.len())
                 .sum::<usize>();
-            let settings = settings.unwrap_or_else(switchboard_session_calls::PromptSettings::unchanged);
+            let settings =
+                settings.unwrap_or_else(switchboard_session_calls::PromptSettings::unchanged);
             NewPrompt {
                 request_id: request_id.clone(),
                 digest: digest.clone(),
@@ -249,7 +273,11 @@ impl SessionCommandService {
                 parts,
                 settings,
                 expected_idle_state,
-            } => Some(prompt(parts, Some(settings), PromptAsk::Start(expected_idle_state))),
+            } => Some(prompt(
+                parts,
+                Some(settings),
+                PromptAsk::Start(expected_idle_state),
+            )),
             CommandAction::ExplicitSteer {
                 parts,
                 target_turn_id,
@@ -265,19 +293,22 @@ impl SessionCommandService {
             }
             return core.decide_prompt(state, admitted, new_prompt).await;
         }
-        let named = |target: workspace_ids::RequestId, version: std::num::NonZeroU32, change| {
-            EntryChange {
+        let named =
+            |target: workspace_ids::RequestId, version: std::num::NonZeroU32, change| EntryChange {
                 target,
                 expected_version: version.get(),
                 change,
-            }
-        };
+            };
         match request.action {
             CommandAction::SendQueuedNow {
                 target_request_id,
                 expected_version,
             } => {
-                let change = named(target_request_id, expected_version, QueueChangeKind::SendNow);
+                let change = named(
+                    target_request_id,
+                    expected_version,
+                    QueueChangeKind::SendNow,
+                );
                 core.change_entry(state, admitted, &request_id, &digest, change)
                     .await
             }
@@ -293,11 +324,18 @@ impl SessionCommandService {
                 target_request_id,
                 expected_version,
             } => {
-                let change = named(target_request_id, expected_version, QueueChangeKind::PullBack);
+                let change = named(
+                    target_request_id,
+                    expected_version,
+                    QueueChangeKind::PullBack,
+                );
                 core.change_entry(state, admitted, &request_id, &digest, change)
                     .await
             }
-            CommandAction::ResumeQueue => core.resume_queue(state, admitted, &request_id, &digest).await,
+            CommandAction::ResumeQueue => {
+                core.resume_queue(state, admitted, &request_id, &digest)
+                    .await
+            }
             CommandAction::InterruptTurn { target_turn_id } => {
                 core.interrupt(state, admitted, &request_id, &digest, &target_turn_id)
                     .await
@@ -310,18 +348,29 @@ impl SessionCommandService {
                     .await
             }
             CommandAction::RewindSession => {
-                core.refuse(admitted, &request_id, &digest, CommandRefusalCode::RewindUnsupported)
-                    .await
+                core.refuse(
+                    admitted,
+                    &request_id,
+                    &digest,
+                    CommandRefusalCode::RewindUnsupported,
+                )
+                .await
             }
             CommandAction::AutoPrompt { .. }
             | CommandAction::ExplicitStart { .. }
             | CommandAction::ExplicitSteer { .. }
-            | CommandAction::QueuePrompt { .. } => unrecorded(CommandRefusalCode::ContentUnsupported),
+            | CommandAction::QueuePrompt { .. } => {
+                unrecorded(CommandRefusalCode::ContentUnsupported)
+            }
         }
     }
 }
 
-fn answered(address: &SessionReadAddress, request_id: workspace_ids::RequestId, ending: CommandEnding) -> CommandResponse {
+fn answered(
+    address: &SessionReadAddress,
+    request_id: workspace_ids::RequestId,
+    ending: CommandEnding,
+) -> CommandResponse {
     CommandResponse::Answered {
         address: address.clone(),
         request_id,
@@ -364,7 +413,11 @@ impl SessionCommandPort for SessionCommandService {
             .await
         {
             Ok(admitted) => admitted,
-            Err(response) => return StageResponse::Command { response: *response },
+            Err(response) => {
+                return StageResponse::Command {
+                    response: *response,
+                };
+            }
         };
         let owner = self.core.owner(&admitted.log_key);
         let mut state = owner.lock().await;
@@ -396,7 +449,9 @@ impl SessionCommandPort for SessionCommandService {
                     expires_at_ms: stage.expires_at_ms(),
                     received_bytes: 0,
                 };
-                state.stages.insert(stage.stage_id().as_str().to_owned(), stage);
+                state
+                    .stages
+                    .insert(stage.stage_id().as_str().to_owned(), stage);
                 response
             }
             Err(reason) => command(unrecorded(reason)),
@@ -413,7 +468,11 @@ impl SessionCommandPort for SessionCommandService {
             .await
         {
             Ok(admitted) => admitted,
-            Err(response) => return StageResponse::Command { response: *response },
+            Err(response) => {
+                return StageResponse::Command {
+                    response: *response,
+                };
+            }
         };
         let owner = self.core.owner(&admitted.log_key);
         let mut state = owner.lock().await;
@@ -426,7 +485,13 @@ impl SessionCommandPort for SessionCommandService {
             .get(request.stage_id.as_str())
             .map(crate::stage_flow::Stage::expires_at_ms);
         match (
-            self.core.append_piece(&mut state, &admitted, &request.stage_id, request.offset, &request.piece),
+            self.core.append_piece(
+                &mut state,
+                &admitted,
+                &request.stage_id,
+                request.offset,
+                &request.piece,
+            ),
             request_id,
         ) {
             (Ok(received_bytes), _) => StageResponse::Staging {
@@ -508,11 +573,18 @@ impl SessionCommandPort for SessionCommandService {
             .await
         {
             Ok(admitted) => admitted,
-            Err(response) => return StageResponse::Command { response: *response },
+            Err(response) => {
+                return StageResponse::Command {
+                    response: *response,
+                };
+            }
         };
         let owner = self.core.owner(&admitted.log_key);
         let mut state = owner.lock().await;
-        if self.core.cancel_stage(&mut state, &admitted, &request.stage_id) {
+        if self
+            .core
+            .cancel_stage(&mut state, &admitted, &request.stage_id)
+        {
             StageResponse::Cancelled {
                 address: request.address,
                 stage_id: request.stage_id,
@@ -576,7 +648,12 @@ impl SessionCommandPort for SessionCommandService {
         let body = match self
             .core
             .writer
-            .read_body_blob(&admitted.log_key, &request.blob_id, request.offset, Some(max))
+            .read_body_blob(
+                &admitted.log_key,
+                &request.blob_id,
+                request.offset,
+                Some(max),
+            )
             .await
         {
             Ok(BodyBlobRead::Bytes { total_bytes, bytes }) => BodyRangeBody::Range {
