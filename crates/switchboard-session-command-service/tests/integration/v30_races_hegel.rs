@@ -186,8 +186,11 @@ async fn run_schedule(steps: Vec<Step>, reach: &ReachTracker) {
                     let calls_before = rig.agent.call_count();
                     rig.service.turn_ended(&session.key, &turn).await;
                     ended_turns.push(turn);
-                    if rig.agent.calls()[calls_before..]
+                    if rig
+                        .agent
+                        .calls()
                         .iter()
+                        .skip(calls_before)
                         .any(|call| matches!(call, AgentCall::Start { .. }))
                     {
                         hit(&reach.queued_dispatched_fifo);
