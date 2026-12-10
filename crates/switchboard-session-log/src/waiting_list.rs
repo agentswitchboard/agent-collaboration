@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use workspace_ids::RequestId;
 
 use crate::command_events::{
-    AdmittedPrompt, CommandEndOutcome, CommandEvent, ReceiptAction, WaitingEntryChange,
-    WaitingState,
+    AdmittedPrompt, CommandEndOutcome, CommandEvent, QueuedAuthority, ReceiptAction,
+    WaitingEntryChange, WaitingState,
 };
 
 /// One prompt waiting to run.
@@ -20,6 +20,8 @@ pub struct WaitingEntry {
     pub version: u32,
     pub state: WaitingState,
     pub prompt: AdmittedPrompt,
+    /// The sender's admitted authority, for the check at effect (R70).
+    pub authority: QueuedAuthority,
     pub queued_event_number: u64,
 }
 
@@ -38,6 +40,7 @@ impl WaitingList {
                 receipt,
                 queue_order,
                 state,
+                authority,
             } => {
                 let (ReceiptAction::Prompt { prompt }, Ok(parsed)) =
                     (&receipt.action, request_id.parse::<RequestId>())
@@ -52,6 +55,7 @@ impl WaitingList {
                         version: 1,
                         state: *state,
                         prompt: prompt.clone(),
+                        authority: authority.clone(),
                         queued_event_number: event_number,
                     },
                 );

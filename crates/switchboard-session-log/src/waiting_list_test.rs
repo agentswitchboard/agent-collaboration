@@ -3,7 +3,7 @@ use switchboard_session_payloads::CommandRefusalCode;
 use super::WaitingList;
 use crate::command_events::{
     AdmittedPart, AdmittedPrompt, CommandEndOutcome, CommandEvent, CommandReceipt, PromptVerb,
-    QueuePauseReason, ReceiptAction, WaitingEntryChange, WaitingState,
+    QueuePauseReason, QueuedAuthority, ReceiptAction, WaitingEntryChange, WaitingState,
 };
 
 const FIRST: &str = "019f0000-0000-7000-8000-000000000101";
@@ -31,6 +31,11 @@ fn queued(order: u32, state: WaitingState) -> CommandEvent {
         },
         queue_order: order,
         state,
+        authority: QueuedAuthority {
+            person_id: SENDER.parse().unwrap(),
+            ticket: None,
+            workspaces: Vec::new(),
+        },
     }
 }
 

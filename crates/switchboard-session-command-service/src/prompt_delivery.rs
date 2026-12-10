@@ -36,15 +36,7 @@ impl CommandCore {
         match check {
             EffectCheck::Allowed => {}
             EffectCheck::AuthorityUnavailable if !immediate => {
-                let _ = self
-                    .save(
-                        &delivery.log_key,
-                        "",
-                        vec![command(CommandEvent::QueuePaused {
-                            reason: QueuePauseReason::AuthorityUnavailable,
-                        })],
-                    )
-                    .await;
+                self.pause_for_authority(&delivery.log_key).await;
                 return Delivered::Paused;
             }
             EffectCheck::AuthorityUnavailable | EffectCheck::Withdrawn => {
@@ -229,6 +221,20 @@ impl CommandCore {
             turn_id: turn_id.clone(),
             item_id: item_id.clone(),
         })
+    }
+
+    /// R70: Central could not be asked whether a waiting prompt's sender may still drive, so
+    /// every waiting entry pauses and nothing is sent.
+    pub(crate) async fn pause_for_authority(&self, log_key: &SessionLogKey) {
+        let _ = self
+            .save(
+                log_key,
+                "",
+                vec![command(CommandEvent::QueuePaused {
+                    reason: QueuePauseReason::AuthorityUnavailable,
+                })],
+            )
+            .await;
     }
 
     /// The prompt's whole text, every body kept by reference read whole and verified against

@@ -156,6 +156,21 @@ impl RevocationGate {
         )
     }
 
+    /// The feed session ready now, if one is. A prompt queued in an earlier Router run is
+    /// checked at effect under this session, against the values it has synced (D35, R70).
+    #[must_use]
+    pub fn ready_epoch(&self) -> Option<TicketAuthoritySyncId> {
+        match &self
+            .current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .feed
+        {
+            AuthorityFeed::Ready { epoch } => Some(epoch.clone()),
+            AuthorityFeed::Unavailable => None,
+        }
+    }
+
     /// Whether a read admitted under `fence` may still be answered.
     #[must_use]
     pub fn holds(&self, fence: &ReleaseFence) -> bool {

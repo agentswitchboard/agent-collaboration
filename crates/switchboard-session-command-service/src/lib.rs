@@ -13,6 +13,7 @@ mod content_digest;
 mod prompt_commands;
 mod prompt_delivery;
 mod queue_commands;
+mod queued_authority;
 mod refusals;
 mod saved_answer;
 mod session_actions;

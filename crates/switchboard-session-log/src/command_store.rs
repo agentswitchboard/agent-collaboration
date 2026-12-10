@@ -229,6 +229,7 @@ impl SessionLogStore {
                                     action: crate::command_events::ReceiptAction::Prompt { prompt },
                                     ..
                                 },
+                            authority,
                             ..
                         },
                 } = record.payload
@@ -252,6 +253,7 @@ impl SessionLogStore {
                         WaitingState::Queued
                     },
                     prompt,
+                    authority,
                     queued_event_number: stored_count(row.get(4), "event_number")?,
                 })
             })

@@ -1,6 +1,6 @@
 use switchboard_session_log::{
-    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, ReceiptAction,
-    SessionLogEventPayload, WaitingState,
+    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, QueuedAuthority,
+    ReceiptAction, SessionLogEventPayload, WaitingState,
 };
 use switchboard_session_payloads::{CommandReceiptState, SessionEventPayload};
 
@@ -30,6 +30,11 @@ fn queued() -> SessionLogEventPayload {
             },
             queue_order: 1,
             state: WaitingState::Queued,
+            authority: QueuedAuthority {
+                person_id: "019f0000-0000-7000-8000-0000000000aa".parse().unwrap(),
+                ticket: None,
+                workspaces: Vec::new(),
+            },
         },
     }
 }

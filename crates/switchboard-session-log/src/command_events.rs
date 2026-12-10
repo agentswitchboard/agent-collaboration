@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use switchboard_session_payloads::{
     CommandReceiptState, CommandRefusalCode, ItemId, LargeBodyRef, Sha256Hex, StageId, TurnId,
 };
-use workspace_ids::{PersonId, RequestId};
+use workspace_ids::{PersonId, RequestId, TicketSigningKeyId, WorkspaceId};
 
 /// The complete prompt as admitted (R80): every part in order, the verb as resolved and the
 /// settings chosen for it.
@@ -112,6 +112,39 @@ pub struct CommandReceipt {
     pub action: ReceiptAction,
 }
 
+/// The authority a queued prompt's sender was admitted under (R70), kept with its receipt so
+/// the check at effect still has it after a restart (D35). Identifiers and counters only: no
+/// ticket, bearer or secret is ever kept.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueuedAuthority {
+    pub person_id: PersonId,
+    /// `None` for the verified local owner without a workspace ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<QueuedTicket>,
+    pub workspaces: Vec<QueuedWorkspace>,
+}
+
+/// The ticket-wide values a queued prompt's ticket was admitted at.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueuedTicket {
+    pub organization_revision: i64,
+    pub person_revision: i64,
+    /// The signing key's id (`kid`), never the key or the ticket.
+    pub signing_key_id: TicketSigningKeyId,
+    pub expires_at_ms: u64,
+}
+
+/// One workspace's values a queued prompt was admitted at.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueuedWorkspace {
+    pub workspace_id: WorkspaceId,
+    pub workspace_auth_epoch: u64,
+    pub allowance_generation: u64,
+}
+
 /// How a waiting entry stands when it is queued or changed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -188,6 +221,8 @@ pub enum CommandEvent {
         receipt: CommandReceipt,
         queue_order: u32,
         state: WaitingState,
+        /// The sender's admitted authority, for the check at effect after a restart.
+        authority: QueuedAuthority,
     },
     /// The exclusive claim and the turn's admission identity, flushed before the agent is
     /// called (R61).

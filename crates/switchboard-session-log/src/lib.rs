@@ -32,8 +32,8 @@ pub use approval_view::{
 pub use body_blobs::{BodyBlobInput, BodyBlobRead, BodySweepReport};
 pub use command_events::{
     AdmittedPart, AdmittedPrompt, CommandEndOutcome, CommandEvent, CommandReceipt, PromptVerb,
-    QueueChangeKind, QueuePauseReason, ReceiptAction, RetiredStageEnd, WaitingEntryChange,
-    WaitingState,
+    QueueChangeKind, QueuePauseReason, QueuedAuthority, QueuedTicket, QueuedWorkspace,
+    ReceiptAction, RetiredStageEnd, WaitingEntryChange, WaitingState,
 };
 pub use command_store::{StoredReceipt, StoredTitle};
 pub use draft_journal::{

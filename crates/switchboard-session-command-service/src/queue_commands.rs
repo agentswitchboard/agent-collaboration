@@ -11,6 +11,7 @@ use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha2
 use crate::command_core::{Admitted, CommandCore, OwnerState};
 use crate::command_steps::CommandStep;
 use crate::command_values::{Delivered, Delivery, EntryChange, command};
+use crate::queued_authority::restored_fence;
 use crate::saved_answer::composer_parts;
 
 impl CommandCore {
@@ -246,9 +247,19 @@ impl CommandCore {
                 self.release_bodies(&entry.prompt.parts).await;
                 continue;
             }
-            let Some(fence) = state.queued_fences.get(&request_id).cloned() else {
-                // Admitted in an earlier run: no authority is known for it now, so it waits.
-                return;
+            // R70 at effect: the fence admitted in this run, or, for a prompt admitted in an
+            // earlier run (D35), its kept authority under the feed session ready now.
+            let fence = match state.queued_fences.get(&request_id) {
+                Some(fence) => fence.clone(),
+                None => {
+                    let Some(fence) = restored_fence(&entry.authority, self.gate.ready_epoch())
+                    else {
+                        // Central cannot be asked: the list pauses and nothing is sent.
+                        self.pause_for_authority(log_key).await;
+                        return;
+                    };
+                    fence
+                }
             };
             let Ok(sender) = self
                 .writer

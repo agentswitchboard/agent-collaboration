@@ -8,8 +8,8 @@ use switchboard_session_calls::{
     SessionCallResponse, SessionPosition, WaitingPromptState,
 };
 use switchboard_session_log::{
-    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, ReceiptAction,
-    SessionLogEventPayload, WaitingState,
+    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, QueuedAuthority,
+    ReceiptAction, SessionLogEventPayload, WaitingState,
 };
 use switchboard_session_payloads::{CommandReceiptState, SessionEventPayload};
 use switchboard_session_ports::{SessionReadPort, VerifiedReadPrincipal};
@@ -43,6 +43,11 @@ fn queued_prompt() -> SessionLogEventPayload {
             },
             queue_order: 1,
             state: WaitingState::Queued,
+            authority: QueuedAuthority {
+                person_id: person(2).to_string().parse().expect("sender"),
+                ticket: None,
+                workspaces: Vec::new(),
+            },
         },
     }
 }

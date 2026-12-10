@@ -384,6 +384,7 @@ async fn apply_command(
             receipt,
             queue_order,
             state,
+            ..
         } => {
             let own = command.own_state().unwrap_or(CommandReceiptState::Queued);
             scope

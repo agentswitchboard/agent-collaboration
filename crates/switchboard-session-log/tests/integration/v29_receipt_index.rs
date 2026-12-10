@@ -7,9 +7,9 @@
 use hegel::generators as gs;
 use switchboard_session_log::{
     AdmittedPart, AdmittedPrompt, BodyBlobInput, BodyBlobRead, CommandEvent, CommandReceipt,
-    PromptVerb, QueuePauseReason, ReceiptAction, SearchReadScope, SessionLogEventPayload,
-    SessionLogEventRefusal, SessionLogGroupMember, SessionLogKey, SessionLogMemberOutcome,
-    SessionLogStore, WaitingEntryChange, WaitingState,
+    PromptVerb, QueuePauseReason, QueuedAuthority, QueuedTicket, QueuedWorkspace, ReceiptAction,
+    SearchReadScope, SessionLogEventPayload, SessionLogEventRefusal, SessionLogGroupMember,
+    SessionLogKey, SessionLogMemberOutcome, SessionLogStore, WaitingEntryChange, WaitingState,
 };
 use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode};
 
@@ -38,6 +38,26 @@ fn receipt(text: &str) -> CommandReceipt {
                 expires_at_ms: u64::MAX,
             },
         },
+    }
+}
+
+/// The authority a queued prompt was admitted under: identifiers and counters only.
+fn authority() -> QueuedAuthority {
+    QueuedAuthority {
+        person_id: SENDER.parse().expect("sender"),
+        ticket: Some(QueuedTicket {
+            organization_revision: 4,
+            person_revision: 7,
+            signing_key_id: "019f0000-0000-7000-8000-0000000000bb".parse().expect("kid"),
+            expires_at_ms: 9_000,
+        }),
+        workspaces: vec![QueuedWorkspace {
+            workspace_id: "019f0000-0000-7000-8000-0000000000cc"
+                .parse()
+                .expect("workspace"),
+            workspace_auth_epoch: 2,
+            allowance_generation: 3,
+        }],
     }
 }
 
@@ -162,6 +182,7 @@ async fn a_receipt_its_sender_and_a_queued_prompt_are_never_found_by_search() {
             receipt: receipt("narwhal waits in the queue"),
             queue_order: 1,
             state: WaitingState::Queued,
+            authority: authority(),
         }),
     )
     .await
@@ -226,6 +247,7 @@ async fn a_body_is_read_by_range_released_after_its_prompt_ends_and_swept_when_u
             receipt: receipt("long"),
             queue_order: 1,
             state: WaitingState::Queued,
+            authority: authority(),
         }),
     )
     .await
@@ -297,6 +319,7 @@ async fn a_restart_pauses_every_waiting_prompt_once_and_a_claimed_one_never_retu
                 receipt: receipt("wait"),
                 queue_order: index,
                 state: WaitingState::Queued,
+                authority: authority(),
             }),
         )
         .await
@@ -321,6 +344,18 @@ async fn a_restart_pauses_every_waiting_prompt_once_and_a_claimed_one_never_retu
     ];
     assert_eq!(waiting(&mut store, &key).await, expected);
     assert_eq!(rebuilt(&mut store, &key).await, expected);
+    // D35/R70: each paused entry still carries the authority it was admitted under, from the
+    // index and from the events alone, so the check at effect can run after the restart.
+    for entries in [
+        store.waiting_prompts(&key).await.expect("waiting"),
+        store
+            .rebuild_waiting_prompts_from_log(&key)
+            .await
+            .expect("rebuild"),
+    ] {
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| entry.authority == authority()));
+    }
     let second = store.repair_open_work(AT_MS).await.expect("second repair");
     assert_eq!(
         second.paused_sessions, 0,
@@ -410,6 +445,7 @@ fn the_waiting_index_always_equals_the_list_the_events_alone_rebuild(case: hegel
                             } else {
                                 WaitingState::Queued
                             },
+                            authority: authority(),
                         }),
                     )
                     .await

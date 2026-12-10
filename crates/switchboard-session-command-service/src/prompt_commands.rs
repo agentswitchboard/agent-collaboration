@@ -15,6 +15,7 @@ use crate::command_core::{Admitted, CommandCore, OwnerState};
 use crate::command_ports::{AgentLiveState, RestoreOutcome};
 use crate::command_steps::CommandStep;
 use crate::command_values::{Delivered, Delivery, NewPrompt, PromptAsk, command, entry_bytes};
+use crate::queued_authority::queued_authority;
 
 impl CommandCore {
     /// Decides a new prompt under its session's owner.
@@ -232,6 +233,7 @@ impl CommandCore {
                     receipt,
                     queue_order: order,
                     state: entry_state,
+                    authority: queued_authority(&admitted.fence),
                 })],
             )
             .await;
