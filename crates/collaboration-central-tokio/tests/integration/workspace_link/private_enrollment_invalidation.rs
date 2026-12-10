@@ -1,5 +1,7 @@
 //! A private sign-in commit invalidates only sockets for the ended enrollment.
-use super::fixture::{Fixture, INSTALLATION, receive, send, start_fixture};
+use super::fixture::{
+    Fixture, INSTALLATION, receive, receive_welcome_after_backlog, send, start_fixture,
+};
 use central_link_protocol::{
     CorrelationId, DataFrame, LinkFrame, MachineLinkCloseCode, TokenRenewalResult,
 };
@@ -151,8 +153,10 @@ async fn dial_before_dispatch(
     Ok((socket, bearer))
 }
 
+/// Welcome, with the socket's welcome backlog read already over, so the
+/// enrollment changes that follow are seen only by the paths under test.
 async fn require_welcome(socket: &mut WebSocket) -> Result<()> {
-    let frame = receive(socket).await?;
+    let frame = receive_welcome_after_backlog(socket).await?;
     if !matches!(frame, LinkFrame::Data(DataFrame::Welcome { .. })) {
         return Err(format!("expected Welcome, got {frame:?}").into());
     }

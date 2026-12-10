@@ -34,6 +34,24 @@ pub(super) async fn receive(socket: &mut WebSocket) -> Result<LinkFrame> {
     Ok(decode_text(&text, FrameDirection::ToRouter)?)
 }
 
+/// Receives Welcome, then makes one heartbeat round trip. The link reads its
+/// welcome backlog before it answers any frame, so once the Pong arrives that
+/// read is over, and a store change made afterwards cannot reach it.
+pub(super) async fn receive_welcome_after_backlog(socket: &mut WebSocket) -> Result<LinkFrame> {
+    let welcome = receive(socket).await?;
+    await_welcome_backlog_read(socket).await?;
+    Ok(welcome)
+}
+
+/// One heartbeat round trip on a socket whose Welcome was already received.
+pub(super) async fn await_welcome_backlog_read(socket: &mut WebSocket) -> Result<()> {
+    send(socket, &LinkFrame::Ping).await?;
+    match receive(socket).await? {
+        LinkFrame::Pong => Ok(()),
+        other => Err(format!("expected Pong once the welcome backlog was read: {other:?}").into()),
+    }
+}
+
 pub(super) async fn send(socket: &mut WebSocket, frame: &LinkFrame) -> Result<()> {
     socket
         .send(Message::Text(encode_text(

@@ -1,5 +1,5 @@
 use super::fixture::INSTALLATION;
-use super::fixture::{Fixture, receive, send, start_fixture};
+use super::fixture::{Fixture, receive, receive_welcome_after_backlog, send, start_fixture};
 use central_link_protocol::{
     DataFrame, LinkFrame, MachineLinkCloseCode, TokenRenewalRefusal, TokenRenewalResult,
 };
@@ -20,7 +20,9 @@ pub(super) async fn seed_idle_grant(fixture: &Fixture, elapsed_seconds: i64) -> 
         .host
         .central(&signed::ORGANIZATION.to_owned().try_into()?)
         .await?;
-    // Fixture mutation shares the authority read turn with the open socket.
+    // Callers seed only after the open socket's welcome backlog read is over
+    // (`receive_welcome_after_backlog`); the turn orders this write with
+    // Central's own turn-holding writers.
     let _turn = runtime.runtime().take_central_turn().await;
     let idle_at = chrono::DateTime::from_timestamp(signed::NOW_SECONDS - elapsed_seconds, 0)
         .ok_or("invalid fixture clock")?
@@ -166,7 +168,7 @@ async fn idle_renewal_commits_before_its_correlated_inactive_reply_and_close() -
     let fixture = start_fixture().await?;
     let result = async {
         let mut socket = fixture.connect().await?;
-        receive(&mut socket).await?;
+        receive_welcome_after_backlog(&mut socket).await?;
         seed_idle_grant(&fixture, signed::MACHINE_IDLE_LIMIT_SECONDS).await?;
         let runtime = fixture
             .host
@@ -223,7 +225,7 @@ async fn two_idle_connects_close_without_welcome_and_expire_only_once() -> Resul
     let fixture = start_fixture().await?;
     let result = async {
         let mut existing = fixture.connect().await?;
-        receive(&mut existing).await?;
+        receive_welcome_after_backlog(&mut existing).await?;
         seed_idle_grant(&fixture, signed::MACHINE_IDLE_LIMIT_SECONDS).await?;
         let runtime = fixture
             .host
@@ -317,7 +319,7 @@ async fn idle_reply_send_failure_still_closes_only_the_ended_enrollment() -> Res
     let fixture = start_fixture().await?;
     let result = async {
         let mut old = fixture.connect().await?;
-        receive(&mut old).await?;
+        receive_welcome_after_backlog(&mut old).await?;
         seed_idle_grant(&fixture, signed::MACHINE_IDLE_LIMIT_SECONDS).await?;
         let runtime = fixture
             .host
@@ -395,7 +397,7 @@ async fn renewal_allows_one_second_before_idle_expiry_and_rejects_one_second_aft
     let fixture = start_fixture().await?;
     let result = async {
         let mut socket = fixture.connect().await?;
-        receive(&mut socket).await?;
+        receive_welcome_after_backlog(&mut socket).await?;
         seed_idle_grant(&fixture, signed::MACHINE_IDLE_LIMIT_SECONDS - 1).await?;
         let before = login_rows(&fixture).await?;
         if !matches!(
@@ -431,7 +433,7 @@ async fn late_idle_expiry_abort_preserves_login_rows_and_the_existing_link() -> 
     let fixture = start_fixture().await?;
     let result = async {
         let mut socket = fixture.connect().await?;
-        receive(&mut socket).await?;
+        receive_welcome_after_backlog(&mut socket).await?;
         seed_idle_grant(&fixture, signed::MACHINE_IDLE_LIMIT_SECONDS).await?;
         let before = login_rows(&fixture).await?;
         // The withdrawal audit is last, after the enrollment end, machine update,

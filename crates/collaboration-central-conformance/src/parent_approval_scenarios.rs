@@ -57,6 +57,11 @@ pub use cutoff::{
 #[path = "parent_approval_erasure.rs"]
 mod erasure;
 pub use erasure::destination_replays_and_unpaid_ending_at_cutoff;
+#[path = "parent_approval_held_turn.rs"]
+mod held_turn;
+pub use held_turn::{
+    holder_calls_answer_while_the_turn_is_held, parent_calls_answer_while_the_turn_is_held,
+};
 #[path = "parent_approval_rollback.rs"]
 mod rollback;
 pub use rollback::{enrollment_and_approval_rollback, session_end_and_approval_rollback};

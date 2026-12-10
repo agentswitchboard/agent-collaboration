@@ -13,7 +13,8 @@ use collaboration_central_conformance::signin_fixtures::person_link::{
     check_held_create_serializes_floor_revision,
     check_joined_machine_page_hides_unjoined_allowances_before_limit_and_budget,
     check_link_request_gate, check_machine_management, check_person_link_admission_refusal,
-    check_person_link_deadline_edge, check_person_link_replay, check_workspace_list_refusal,
+    check_person_link_deadline_edge, check_person_link_replay,
+    check_person_reads_answer_while_a_write_holds_the_turn, check_workspace_list_refusal,
     client_link_bearer, dial, install_floors, upgrade_request,
 };
 use collaboration_central_tokio::TokioWorkspaceHost;
@@ -317,6 +318,11 @@ async fn native_person_list_refuses_corrupt_directory_row() -> Result {
 #[tokio::test]
 async fn native_person_held_create_keeps_the_organization_turn() -> Result {
     with_host(async |host| check_held_create_serializes_floor_revision(host).await).await
+}
+
+#[tokio::test]
+async fn native_person_reads_answer_while_a_write_holds_the_turn() -> Result {
+    with_host(async |host| check_person_reads_answer_while_a_write_holds_the_turn(host).await).await
 }
 
 /// Every refused request on `/ws/web`, `/ws/cli` and `/link` leaves an already

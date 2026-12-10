@@ -1,5 +1,5 @@
 //! Force the actual Axum socket's write to return Pending without a peer read.
-use super::fixture::{Fixture, receive, send, start_fixture};
+use super::fixture::{Fixture, receive, receive_welcome_after_backlog, send, start_fixture};
 use super::idle_expiry::{
     assert_idle_commit, connect_replacement, require_inactive_close, seed_idle_grant,
 };
@@ -140,9 +140,11 @@ impl GatedLink {
     }
 }
 
+/// Welcome, with the socket's welcome backlog read already over, so the
+/// enrollment changes that follow are seen only by the paths under test.
 async fn require_welcome(socket: &mut WebSocket) -> Result<()> {
     if matches!(
-        receive(socket).await?,
+        receive_welcome_after_backlog(socket).await?,
         LinkFrame::Data(DataFrame::Welcome { .. })
     ) {
         Ok(())

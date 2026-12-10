@@ -1,5 +1,7 @@
 //! Central's production session calls on the real Tokio link (D57, V1, V3).
-use super::fixture::{Fixture, INSTALLATION, OTHER_ORG, receive, signed_clock};
+use super::fixture::{
+    Fixture, INSTALLATION, OTHER_ORG, await_welcome_backlog_read, receive, signed_clock,
+};
 use super::receipt_frames::{EnrollmentAtApply, stored_ending_batch};
 use super::typed_calls::connect;
 use central_link_protocol::{DataFrame, LinkCallRefusal, LinkFrame, MachineLinkCloseCode};
@@ -218,6 +220,9 @@ async fn production_link_refuses_all_session_calls_on_tokios_retained_revoked_so
 async fn check_revoked_socket(fixture: &Fixture, stage: SessionLifecycleStage) -> Result<()> {
     let mut socket = connect(fixture).await?;
     let request = prepare_session_call(&mut socket, &fixture.organization_id, stage).await?;
+    // The socket is retained only if its welcome backlog read is over before
+    // the revocation commits; that read would otherwise close it.
+    await_welcome_backlog_read(&mut socket).await?;
     let owner = fixture.host.central(&fixture.organization_id).await?;
     let organization_store = owner.runtime().statement_host();
     {
