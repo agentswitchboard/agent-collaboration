@@ -10,7 +10,9 @@
 //!
 //! A follow's body is also held to the caller's byte budget (`session-stream/R39`; Reviewer R2
 //! F2): every encoded byte handed to it is counted, a frame waiting for a slot included, until
-//! the HTTP connection takes it from the body.
+//! the HTTP connection takes it from the body. The follow hands over one frame at a time, and
+//! only a data frame within the budget; the release does not refuse the one end frame that
+//! closes the stream, whose size the budget does not bound (Verifier F7).
 
 use std::convert::Infallible;
 use std::sync::Arc;

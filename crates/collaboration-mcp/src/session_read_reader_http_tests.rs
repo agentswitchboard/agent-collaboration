@@ -91,9 +91,33 @@ async fn each_reader_holds_its_own_pins_and_closing_one_releases_them() {
     assert_eq!(structured(&after)["kind"], "ok", "{after}");
 }
 
+/// The output schema `/mcp/session` lists for `session_read_follow`.
+async fn listed_follow_output_schema(rig: &ReadRig) -> Value {
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let (_, listed) = rig.api.post_to(McpEndpoint::Session, &list).await;
+    listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["name"] == "session_read_follow")
+        .expect("follow is listed")["outputSchema"]
+        .clone()
+}
+
+/// The result an SSE follow ended with: its last event's structured content.
+fn follow_result(sse: &str) -> Value {
+    let data = sse
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .next_back()
+        .expect("an SSE event");
+    serde_json::from_str::<Value>(data).expect("JSON-RPC")["result"]["structuredContent"].clone()
+}
+
 /// §3.3: a ticket the authority cannot check now gets, on follow as on every read tool, the
 /// machine-wide unavailable ending as one JSON reply that names no session; a refused caller
-/// still gets the follow's refused end frame.
+/// still gets the follow's refused end frame. Both are what the follow's listed output schema
+/// says it answers (Verifier F8).
 #[tokio::test]
 async fn a_follow_the_authority_cannot_check_now_is_unavailable_not_refused() {
     let rig =
@@ -126,8 +150,21 @@ async fn a_follow_the_authority_cannot_check_now_is_unavailable_not_refused() {
     let session = rig.session.address().session_id.as_str();
     assert!(!body.contains(session), "names no session: {body}");
     assert_eq!(refused_type, "text/event-stream");
-    assert!(
-        refused_body.contains(r#""end":{"kind":"refused"}"#),
+    let refused_end = follow_result(&refused_body);
+    assert_eq!(
+        refused_end["end"],
+        json!({"kind": "refused"}),
         "{refused_body}"
     );
+    let schema = listed_follow_output_schema(&rig).await;
+    let validator = jsonschema::validator_for(&schema).expect("follow output schema");
+    for (reply, answer) in [
+        ("unavailable", structured(&body)),
+        ("refused end", refused_end),
+    ] {
+        assert!(
+            validator.is_valid(&answer),
+            "{reply} against the listed schema: {answer}"
+        );
+    }
 }

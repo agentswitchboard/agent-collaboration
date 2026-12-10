@@ -10,8 +10,12 @@
 //! refusal, before anything is looked up; a ticket the authority cannot check now gets the
 //! machine-wide unavailable ending, a follow included (`MAC-CUTOVER-DEL-15-PLAN.md` §3.3).
 //!
-//! Each logical reader reads through its own connection from the listener's pool (R52), and a
-//! follow's body holds at most the caller's `max_bytes` of encoded frames (R39).
+//! Each logical reader reads through its own connection from the listener's pool (R52). A
+//! follow's `max_bytes` bounds every data frame (event, baseline, open text, text addition) as
+//! encoded for the wire, framing included: none larger is ever queued, and the body holds at most
+//! one at a time (R39; Verifier F7). The one end frame that closes a stream is the exception: it
+//! is sent once, whatever its size, as the follow's own queue sends its end, since a typed end
+//! frame cannot fit a budget as small as the contract allows.
 
 use std::sync::Arc;
 
@@ -46,6 +50,29 @@ use crate::session_read_admission::{ReadCaller, SessionReadTool, VerifiedHttpCal
 
 /// The notification each follow frame but the end is sent as (Lead decision G2).
 pub(crate) const FOLLOW_FRAME_NOTIFICATION: &str = "notifications/switchboard/session_follow_frame";
+
+/// What `session_read_follow` answers as its result, and what its listed output schema says
+/// (Verifier F8): the stream's end frame, or, when the authority cannot check the caller's
+/// ticket now, the machine-wide ending as one JSON reply. Both replies are built from it.
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+enum FollowToolOutput<'frame> {
+    End(&'frame FollowFrame),
+    PreTarget(FollowPreTargetEnding),
+}
+
+/// A follow that ended before the Router looked the session up: the read tools' pre-target
+/// ending, on the same wire as theirs.
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum FollowPreTargetEnding {
+    PreTargetEnding { ending: MachineReadEnding },
+}
 
 /// What `/mcp/session` serves the session read tools from, from the Router's assembly.
 #[derive(Clone)]
@@ -154,7 +181,7 @@ fn json_bytes(value: &serde_json::Value) -> Bytes {
 /// notification.
 fn follow_event(id: &RequestId, frame: &FollowFrame) -> Bytes {
     let message = match frame {
-        FollowFrame::End { .. } => result_message(id, frame),
+        FollowFrame::End { .. } => result_message(id, &FollowToolOutput::End(frame)),
         _ => serde_json::json!({
             "jsonrpc": "2.0",
             "method": FOLLOW_FRAME_NOTIFICATION,
@@ -256,8 +283,13 @@ pub(crate) async fn answer<Slot: Send + 'static>(
             // The machine-wide unavailable ending, as every other read tool answers it: the
             // follow never started, so it has no stream to end.
             Err(EndedBeforeLookup::Unavailable) => {
-                let ending = targeted_ending(EndedBeforeLookup::Unavailable, machine_id);
-                unary::<SessionCallResponse<()>>(&id, GuardedReply::unfenced(ending)).await
+                let ending = FollowToolOutput::PreTarget(FollowPreTargetEnding::PreTargetEnding {
+                    ending: MachineReadEnding::Unavailable {
+                        machine_id: machine_id.clone(),
+                        reason: UnavailableReason::AuthorityUnavailable,
+                    },
+                });
+                unary(&id, GuardedReply::unfenced(ending)).await
             }
             Err(EndedBeforeLookup::Refused) => follow_stream(id, None, admission, shutdown).await,
         },
@@ -381,8 +413,9 @@ async fn follow_stream<Slot: Send + 'static>(
             let end = matches!(frame, FollowFrame::End { .. });
             let bytes = encode(&frame);
             if !end && bytes.len() > max_bytes {
-                // One frame larger than the whole budget is never queued: the reader is cut
-                // off instead, through the same barrier the frame would have passed.
+                // A data frame larger than the whole budget is never queued: the reader is cut
+                // off instead, through the same barrier the frame would have passed. The end
+                // frame that cuts it off is the stream's one terminator, sent whatever its size.
                 let cut_off = encode(&cut_off_past_budget(&frame, &address, last_delivered));
                 let _handed_over = release.hand_over(cut_off, guard, encode).await;
                 break;
@@ -437,8 +470,8 @@ pub(crate) fn read_tool_catalog() -> Vec<Tool> {
                 ),
                 SessionReadTool::Follow => (
                     schema::<FollowRequest>(),
-                    schema::<FollowFrame>(),
-                    "Watches one session: saved events after a place, then live ones, as SSE notifications; the end frame is the result. Never creates or loads a session.",
+                    schema::<FollowToolOutput<'static>>(),
+                    "Watches one session: saved events after a place, then live ones, as SSE notifications; the end frame is the result. When the ticket cannot be checked now, the result is the machine-wide unavailable ending instead. Never creates or loads a session.",
                 ),
                 SessionReadTool::Search => (
                     schema::<SearchRequest>(),

@@ -182,12 +182,22 @@ async fn a_reader_that_stops_reading_is_cut_off_without_holding_up_the_writer_or
         event_frame(std::str::from_utf8(&held[0]).expect("text"))["kind"],
         "baseline"
     );
-    // Reading on, A finds it was cut off before it got every reply.
-    let mut rest = String::new();
+    // Reading on, A finds it was cut off before it got every reply. Every data frame it was
+    // sent, framing included, was within the budget; only the one end frame is not bounded by
+    // it (Verifier F7).
+    let mut frames = Vec::new();
     while let Some(chunk) = slow.next().await {
-        rest.push_str(std::str::from_utf8(&chunk.expect("chunk")).expect("text"));
+        let chunk = chunk.expect("chunk");
+        let frame = event_frame(std::str::from_utf8(&chunk).expect("text"));
+        if frame["kind"] != "end" {
+            assert!(
+                chunk.len() <= budget as usize,
+                "a {} byte data frame",
+                chunk.len()
+            );
+        }
+        frames.push(frame);
     }
-    let frames = events(&rest);
     let (end, replies) = frames.split_last().expect("frames after the baseline");
     assert_eq!(end["kind"], "end", "{end}");
     assert_eq!(end["end"]["kind"], "ended", "{end}");
