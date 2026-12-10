@@ -34,14 +34,20 @@ async fn an_empty_store_opens_with_every_table_and_forced_writes() {
         tables,
         [
             "approval_waits",
+            "session_body_blobs",
+            "session_command_receipts",
             "session_drafts",
             "session_events",
+            "session_fork_origins",
             "session_headers",
             "session_histories",
             "session_items",
             "session_search_entries",
             "session_search_index",
+            "session_sender_order",
+            "session_titles",
             "session_turns",
+            "session_waiting_prompts",
         ]
     );
 }

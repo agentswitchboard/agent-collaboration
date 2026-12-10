@@ -111,6 +111,14 @@ pub enum SessionLogEventRefusal {
     WaitWithoutRun,
     #[error("an event with this id was already saved")]
     DuplicateEventId,
+    #[error("the request id is already on record in this session")]
+    RequestOnRecord,
+    #[error("the request id is not on record in this session")]
+    RequestNotOnRecord,
+    #[error("the request was already claimed or ended; a claim is made once")]
+    NotClaimable,
+    #[error("the named entry is not waiting")]
+    EntryNotWaiting,
 }
 
 /// A group that was not confirmed. `NotSaved`: the transaction rolled back before its commit.
@@ -360,7 +368,7 @@ impl MemberWriter<'_> {
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
         self.hit(SessionLogFaultPoint::EventInserted);
-        self.apply_projections(history_id, event).await?;
+        self.apply_projections(history_id, number, event).await?;
         Ok(Ok(()))
     }
 
@@ -435,13 +443,25 @@ impl MemberWriter<'_> {
                     Err(SessionLogEventRefusal::WaitNotOpen)
                 }
             },
-            Payload::Refilled { .. } => Ok(()),
+            Payload::Refilled { .. } | Payload::TitleChanged { .. } | Payload::Forked { .. } => {
+                Ok(())
+            }
+            Payload::Command { command } => {
+                return crate::command_projection::check_command(
+                    self.connection,
+                    history_id,
+                    event,
+                    command,
+                )
+                .await;
+            }
         })
     }
 
     async fn apply_projections(
         &mut self,
         history_id: &str,
+        number: u64,
         event: &NewSessionLogEvent,
     ) -> Result<(), SessionLogStoreError> {
         use SessionLogEventPayload as Payload;
@@ -492,7 +512,11 @@ impl MemberWriter<'_> {
             Payload::ItemFinished { item } | Payload::ItemCorrected { item } => {
                 self.upsert_item(history_id, item, ItemState::Finished, event)
                     .await?;
-                let words = searchable_words(item);
+                // Text kept by reference is searchable in full (R78); attachments only by name.
+                let words = match crate::body_blobs::full_text_words(self.connection, item).await? {
+                    Some(words) => Some((crate::SearchSpeaker::Person, words)),
+                    None => searchable_words(item),
+                };
                 replace_search_entry(
                     self.connection,
                     self.ids,
@@ -565,6 +589,18 @@ impl MemberWriter<'_> {
                 self.hit(SessionLogFaultPoint::ViewUpdated);
             }
             Payload::Refilled { .. } => {}
+            Payload::Command { .. } | Payload::TitleChanged { .. } | Payload::Forked { .. } => {
+                crate::command_projection::apply_command_indexes(
+                    self.connection,
+                    self.ids,
+                    self.at_ms,
+                    history_id,
+                    event,
+                    number,
+                )
+                .await?;
+                self.hit(SessionLogFaultPoint::ViewUpdated);
+            }
         }
         Ok(())
     }

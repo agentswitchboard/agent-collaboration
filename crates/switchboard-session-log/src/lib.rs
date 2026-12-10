@@ -5,6 +5,10 @@
 //! follow. Clean start: the schema only ever applies to an empty store.
 
 mod approval_view;
+mod body_blobs;
+mod command_events;
+mod command_projection;
+mod command_store;
 mod draft_cut;
 mod draft_journal;
 mod event_codec;
@@ -20,7 +24,16 @@ mod session_log_store;
 #[cfg(test)]
 mod session_log_test_support;
 mod session_rows;
+mod waiting_list;
 
+pub use body_blobs::{BodyBlobInput, BodyBlobRead, BodySweepReport};
+pub use command_events::{
+    AdmittedPart, AdmittedPrompt, CommandEndOutcome, CommandEvent, CommandReceipt, PromptVerb,
+    QueueChangeKind, QueuePauseReason, ReceiptAction, RetiredStageEnd, WaitingEntryChange,
+    WaitingState,
+};
+pub use command_store::{StoredReceipt, StoredTitle};
+pub use waiting_list::{WaitingEntry, WaitingList};
 pub use approval_view::{
     ApprovalView, ApprovalViewEntry, CentralApprovalList, CentralApprovalState, merge_approval_view,
 };

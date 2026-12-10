@@ -1,0 +1,532 @@
+//! The indexes a command's receipt events keep in the same save as the event (R71): each
+//! request's standing, the waiting list, each sender's order, the Router's title and where a
+//! fork came from. Each change here mirrors [`crate::waiting_list::WaitingList::apply`], so
+//! the indexes always equal what the events alone rebuild.
+
+use sqlx::SqliteConnection;
+use switchboard_session_payloads::CommandReceiptState;
+
+use crate::{
+    SessionLogEventPayload, SessionLogIdMint, SessionLogStoreError,
+    command_events::{
+        CommandEndOutcome, CommandEvent, CommandReceipt, ReceiptAction, WaitingEntryChange,
+        WaitingState,
+    },
+    session_log_commit::{NewSessionLogEvent, SessionLogEventRefusal},
+};
+
+/// The receipt state as stored, and back.
+pub(crate) fn stored_state(state: CommandReceiptState) -> &'static str {
+    match state {
+        CommandReceiptState::Received => "received",
+        CommandReceiptState::Queued => "queued",
+        CommandReceiptState::Paused => "paused",
+        CommandReceiptState::Resumed => "resumed",
+        CommandReceiptState::Claimed => "claimed",
+        CommandReceiptState::Placed => "placed",
+        CommandReceiptState::SeenAtAgent => "seenAtAgent",
+        CommandReceiptState::Ended => "ended",
+        CommandReceiptState::FailedBeforeEffect => "failedBeforeEffect",
+        CommandReceiptState::Refused => "refused",
+        CommandReceiptState::Cancelled => "cancelled",
+        CommandReceiptState::PulledBack => "pulledBack",
+        CommandReceiptState::Expired => "expired",
+        CommandReceiptState::Retired => "retired",
+    }
+}
+
+pub(crate) fn decode_state(value: &str) -> Result<CommandReceiptState, SessionLogStoreError> {
+    serde_json::from_value(serde_json::Value::String(value.to_owned()))
+        .map_err(|_| SessionLogStoreError::InvalidRow("receipt_state"))
+}
+
+/// The session a history belongs to.
+pub(crate) async fn session_of_history(
+    connection: &mut SqliteConnection,
+    history_id: &str,
+) -> Result<String, SessionLogStoreError> {
+    sqlx::query_scalar("SELECT session_log_id FROM session_histories WHERE history_id = ?")
+        .bind(history_id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)
+}
+
+async fn receipt_state(
+    connection: &mut SqliteConnection,
+    session_log_id: &str,
+    request_id: &str,
+) -> Result<Option<CommandReceiptState>, SessionLogStoreError> {
+    let state: Option<String> = sqlx::query_scalar(
+        "SELECT receipt_state FROM session_command_receipts WHERE session_log_id = ? AND request_id = ?",
+    )
+    .bind(session_log_id)
+    .bind(request_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(SessionLogStoreError::from_sqlx)?;
+    state.as_deref().map(decode_state).transpose()
+}
+
+async fn is_waiting(
+    connection: &mut SqliteConnection,
+    session_log_id: &str,
+    request_id: &str,
+) -> Result<bool, SessionLogStoreError> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM session_waiting_prompts WHERE session_log_id = ? AND request_id = ?",
+    )
+    .bind(session_log_id)
+    .bind(request_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(SessionLogStoreError::from_sqlx)?;
+    Ok(found.is_some())
+}
+
+/// Whether a command event may be saved now. The log is the last guard of at most once: a
+/// request's record opens once, a claim is made once, and a queue change names a waiting entry.
+pub(crate) async fn check_command(
+    connection: &mut SqliteConnection,
+    history_id: &str,
+    event: &NewSessionLogEvent,
+    command: &CommandEvent,
+) -> Result<Result<(), SessionLogEventRefusal>, SessionLogStoreError> {
+    let session_log_id = session_of_history(connection, history_id).await?;
+    let request_id = event.request_id.as_str();
+    if request_id.is_empty() {
+        // Only a pause the Router makes itself (a restart, Central unreachable) has no request.
+        return Ok(if matches!(command, CommandEvent::QueuePaused { .. }) {
+            Ok(())
+        } else {
+            Err(SessionLogEventRefusal::RequestNotOnRecord)
+        });
+    }
+    let state = receipt_state(connection, &session_log_id, request_id).await?;
+    // A refusal is recorded at admission (opening the record) or at effect (on a waiting or
+    // received request whose sender may no longer drive).
+    if matches!(command, CommandEvent::Refused { .. }) {
+        return Ok(Ok(()));
+    }
+    if command.opens_record() {
+        return Ok(match state {
+            None => Ok(()),
+            Some(_) => Err(SessionLogEventRefusal::RequestOnRecord),
+        });
+    }
+    let Some(state) = state else {
+        return Ok(Err(SessionLogEventRefusal::RequestNotOnRecord));
+    };
+    if let CommandEvent::Claimed { .. } = command
+        && !matches!(
+            state,
+            CommandReceiptState::Received
+                | CommandReceiptState::Queued
+                | CommandReceiptState::Paused
+                | CommandReceiptState::Resumed
+        )
+    {
+        return Ok(Err(SessionLogEventRefusal::NotClaimable));
+    }
+    if let CommandEvent::EntryChanged {
+        target_request_id, ..
+    } = command
+        && !is_waiting(connection, &session_log_id, target_request_id.as_str()).await?
+    {
+        return Ok(Err(SessionLogEventRefusal::EntryNotWaiting));
+    }
+    Ok(Ok(()))
+}
+
+/// Applies a command, title or fork event's indexes inside the open save.
+pub(crate) async fn apply_command_indexes(
+    connection: &mut SqliteConnection,
+    ids: &SessionLogIdMint,
+    at_ms: i64,
+    history_id: &str,
+    event: &NewSessionLogEvent,
+    event_number: u64,
+) -> Result<(), SessionLogStoreError> {
+    let session_log_id = session_of_history(connection, history_id).await?;
+    let event_id = event.event_id.as_str();
+    let request_id = event.request_id.as_str();
+    let number = i64::try_from(event_number)
+        .map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?;
+    let scope = IndexScope {
+        connection,
+        ids,
+        at_ms,
+        session_log_id: &session_log_id,
+        history_id,
+        event_id,
+    };
+    match &event.payload {
+        SessionLogEventPayload::Command { command } => {
+            apply_command(scope, request_id, command).await
+        }
+        SessionLogEventPayload::TitleChanged { title } => {
+            sqlx::query(
+                "INSERT INTO session_titles (title_row_id, session_log_id, title, title_event_id, \
+                 title_event_number, central_published_event_number, created_at, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, NULL, ?, ?) \
+                 ON CONFLICT (session_log_id) DO UPDATE SET title = excluded.title, \
+                   title_event_id = excluded.title_event_id, \
+                   title_event_number = excluded.title_event_number, updated_at = excluded.updated_at",
+            )
+            .bind(ids.mint_text(at_ms))
+            .bind(&session_log_id)
+            .bind(title)
+            .bind(event_id)
+            .bind(number)
+            .bind(at_ms)
+            .bind(at_ms)
+            .execute(&mut *scope.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+            Ok(())
+        }
+        SessionLogEventPayload::Forked {
+            child_session_key,
+            cut_item_id,
+            ..
+        } => {
+            sqlx::query(
+                "INSERT INTO session_fork_origins (fork_row_id, child_session_key, parent_session_log_id, \
+                 parent_history_id, cut_item_id, fork_request_id, forked_event_id, created_at, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(ids.mint_text(at_ms))
+            .bind(child_session_key)
+            .bind(&session_log_id)
+            .bind(history_id)
+            .bind(cut_item_id.as_ref().map(|id| id.as_str()))
+            .bind(request_id)
+            .bind(event_id)
+            .bind(at_ms)
+            .bind(at_ms)
+            .execute(&mut *scope.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+struct IndexScope<'scope> {
+    connection: &'scope mut SqliteConnection,
+    ids: &'scope SessionLogIdMint,
+    at_ms: i64,
+    session_log_id: &'scope str,
+    history_id: &'scope str,
+    event_id: &'scope str,
+}
+
+impl IndexScope<'_> {
+    async fn open_receipt(
+        &mut self,
+        request_id: &str,
+        sender: &str,
+        content_sha256: Option<&str>,
+        state: CommandReceiptState,
+        refusal: Option<&str>,
+    ) -> Result<(), SessionLogStoreError> {
+        sqlx::query(
+            "INSERT INTO session_command_receipts (receipt_row_id, session_log_id, history_id, request_id, \
+             sender_person_id, content_sha256, receipt_state, receipt_event_id, latest_event_id, turn_id, \
+             refusal_code, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+        )
+        .bind(self.ids.mint_text(self.at_ms))
+        .bind(self.session_log_id)
+        .bind(self.history_id)
+        .bind(request_id)
+        .bind(sender)
+        .bind(content_sha256)
+        .bind(stored_state(state))
+        .bind(self.event_id)
+        .bind(self.event_id)
+        .bind(refusal)
+        .bind(self.at_ms)
+        .bind(self.at_ms)
+        .execute(&mut *self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)
+        .map(|_| ())
+    }
+
+    async fn set_state(
+        &mut self,
+        request_id: &str,
+        state: CommandReceiptState,
+        turn_id: Option<&str>,
+        refusal: Option<&str>,
+    ) -> Result<(), SessionLogStoreError> {
+        sqlx::query(
+            "UPDATE session_command_receipts SET receipt_state = ?, latest_event_id = ?, \
+             turn_id = COALESCE(?, turn_id), refusal_code = COALESCE(?, refusal_code), updated_at = ? \
+             WHERE session_log_id = ? AND request_id = ?",
+        )
+        .bind(stored_state(state))
+        .bind(self.event_id)
+        .bind(turn_id)
+        .bind(refusal)
+        .bind(self.at_ms)
+        .bind(self.session_log_id)
+        .bind(request_id)
+        .execute(&mut *self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)
+        .map(|_| ())
+    }
+
+    async fn remove_waiting(&mut self, request_id: &str) -> Result<(), SessionLogStoreError> {
+        sqlx::query("DELETE FROM session_waiting_prompts WHERE session_log_id = ? AND request_id = ?")
+            .bind(self.session_log_id)
+            .bind(request_id)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)
+            .map(|_| ())
+    }
+
+    /// Moves every entry in `from` to `to`, bumping each version, and its receipt with it.
+    async fn move_all(&mut self, from_paused: bool, to: CommandReceiptState) -> Result<(), SessionLogStoreError> {
+        sqlx::query(
+            "UPDATE session_command_receipts SET receipt_state = ?, latest_event_id = ?, updated_at = ? \
+             WHERE session_log_id = ? AND request_id IN (SELECT request_id FROM session_waiting_prompts \
+               WHERE session_log_id = ? AND paused = ?)",
+        )
+        .bind(stored_state(to))
+        .bind(self.event_id)
+        .bind(self.at_ms)
+        .bind(self.session_log_id)
+        .bind(self.session_log_id)
+        .bind(i64::from(from_paused))
+        .execute(&mut *self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        sqlx::query(
+            "UPDATE session_waiting_prompts SET paused = ?, entry_version = entry_version + 1, updated_at = ? \
+             WHERE session_log_id = ? AND paused = ?",
+        )
+        .bind(i64::from(!from_paused))
+        .bind(self.at_ms)
+        .bind(self.session_log_id)
+        .bind(i64::from(from_paused))
+        .execute(&mut *self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)
+        .map(|_| ())
+    }
+
+    async fn advance_sender(&mut self, receipt: &CommandReceipt) -> Result<(), SessionLogStoreError> {
+        let ReceiptAction::Prompt { prompt } = &receipt.action else {
+            return Ok(());
+        };
+        let Some(sequence) = prompt.sender_sequence else {
+            return Ok(());
+        };
+        sqlx::query(
+            "INSERT INTO session_sender_order (sender_order_row_id, session_log_id, sender_person_id, \
+             last_sequence, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) \
+             ON CONFLICT (session_log_id, sender_person_id) DO UPDATE SET \
+               last_sequence = MAX(session_sender_order.last_sequence, excluded.last_sequence), \
+               updated_at = excluded.updated_at",
+        )
+        .bind(self.ids.mint_text(self.at_ms))
+        .bind(self.session_log_id)
+        .bind(receipt.sender.as_str())
+        .bind(i64::try_from(sequence).map_err(|_| SessionLogStoreError::InvalidRow("sender_sequence"))?)
+        .bind(self.at_ms)
+        .bind(self.at_ms)
+        .execute(&mut *self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)
+        .map(|_| ())
+    }
+}
+
+fn refusal_text(code: switchboard_session_payloads::CommandRefusalCode) -> String {
+    serde_json::to_value(code)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+async fn apply_command(
+    mut scope: IndexScope<'_>,
+    request_id: &str,
+    command: &CommandEvent,
+) -> Result<(), SessionLogStoreError> {
+    match command {
+        CommandEvent::Received { receipt } => {
+            scope
+                .open_receipt(
+                    request_id,
+                    receipt.sender.as_str(),
+                    Some(receipt.content_sha256.as_str()),
+                    CommandReceiptState::Received,
+                    None,
+                )
+                .await?;
+            scope.advance_sender(receipt).await
+        }
+        CommandEvent::Queued {
+            receipt,
+            queue_order,
+            state,
+        } => {
+            let own = command.own_state().unwrap_or(CommandReceiptState::Queued);
+            scope
+                .open_receipt(
+                    request_id,
+                    receipt.sender.as_str(),
+                    Some(receipt.content_sha256.as_str()),
+                    own,
+                    None,
+                )
+                .await?;
+            sqlx::query(
+                "INSERT INTO session_waiting_prompts (waiting_row_id, session_log_id, request_id, queue_order, \
+                 entry_version, paused, queued_event_id, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)",
+            )
+            .bind(scope.ids.mint_text(scope.at_ms))
+            .bind(scope.session_log_id)
+            .bind(request_id)
+            .bind(i64::from(*queue_order))
+            .bind(i64::from(*state == WaitingState::Paused))
+            .bind(scope.event_id)
+            .bind(scope.at_ms)
+            .bind(scope.at_ms)
+            .execute(&mut *scope.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+            scope.advance_sender(receipt).await
+        }
+        CommandEvent::Refused {
+            sender,
+            content_sha256,
+            reason,
+        } => {
+            let reason = refusal_text(*reason);
+            match receipt_state(scope.connection, scope.session_log_id, request_id).await? {
+                None => {
+                    scope
+                        .open_receipt(
+                            request_id,
+                            sender.as_str(),
+                            Some(content_sha256.as_str()),
+                            CommandReceiptState::Refused,
+                            Some(&reason),
+                        )
+                        .await
+                }
+                Some(_) => {
+                    scope.remove_waiting(request_id).await?;
+                    scope
+                        .set_state(request_id, CommandReceiptState::Refused, None, Some(&reason))
+                        .await
+                }
+            }
+        }
+        CommandEvent::Retired { sender, .. } => {
+            scope
+                .open_receipt(
+                    request_id,
+                    sender.as_str(),
+                    None,
+                    CommandReceiptState::Retired,
+                    None,
+                )
+                .await
+        }
+        CommandEvent::Claimed { turn_id, .. } => {
+            scope.remove_waiting(request_id).await?;
+            scope
+                .set_state(
+                    request_id,
+                    CommandReceiptState::Claimed,
+                    turn_id.as_ref().map(|turn| turn.as_str()),
+                    None,
+                )
+                .await
+        }
+        CommandEvent::Placed { turn_id, .. } => {
+            scope
+                .set_state(
+                    request_id,
+                    CommandReceiptState::Placed,
+                    Some(turn_id.as_str()),
+                    None,
+                )
+                .await
+        }
+        CommandEvent::SeenAtAgent => {
+            scope
+                .set_state(request_id, CommandReceiptState::SeenAtAgent, None, None)
+                .await
+        }
+        CommandEvent::Ended { outcome } => {
+            let (state, refusal) = match outcome {
+                CommandEndOutcome::Done => (CommandReceiptState::Ended, None),
+                CommandEndOutcome::FailedBeforeEffect { reason } => {
+                    scope.remove_waiting(request_id).await?;
+                    (
+                        CommandReceiptState::FailedBeforeEffect,
+                        Some(refusal_text(*reason)),
+                    )
+                }
+            };
+            scope
+                .set_state(request_id, state, None, refusal.as_deref())
+                .await
+        }
+        CommandEvent::EntryChanged {
+            target_request_id,
+            change,
+        } => {
+            let target = target_request_id.as_str();
+            match change {
+                WaitingEntryChange::Released => {
+                    sqlx::query(
+                        "UPDATE session_waiting_prompts SET paused = 0, entry_version = entry_version + 1, \
+                         updated_at = ? WHERE session_log_id = ? AND request_id = ?",
+                    )
+                    .bind(scope.at_ms)
+                    .bind(scope.session_log_id)
+                    .bind(target)
+                    .execute(&mut *scope.connection)
+                    .await
+                    .map_err(SessionLogStoreError::from_sqlx)?;
+                }
+                WaitingEntryChange::Cancelled
+                | WaitingEntryChange::PulledBack
+                | WaitingEntryChange::Expired => scope.remove_waiting(target).await?,
+            }
+            scope
+                .set_state(target, CommandEvent::entry_state(*change), None, None)
+                .await
+        }
+        CommandEvent::QueuePaused { .. } => {
+            scope.move_all(false, CommandReceiptState::Paused).await
+        }
+        CommandEvent::QueueResumed => scope.move_all(true, CommandReceiptState::Queued).await,
+    }
+}
+
+/// The sender's last admitted prompt sequence in a session, 0 before the first (R69).
+pub(crate) async fn sender_last_sequence(
+    connection: &mut SqliteConnection,
+    session_log_id: &str,
+    sender: &str,
+) -> Result<u64, SessionLogStoreError> {
+    let last: Option<i64> = sqlx::query_scalar(
+        "SELECT last_sequence FROM session_sender_order WHERE session_log_id = ? AND sender_person_id = ?",
+    )
+    .bind(session_log_id)
+    .bind(sender)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(SessionLogStoreError::from_sqlx)?;
+    Ok(last.and_then(|last| u64::try_from(last).ok()).unwrap_or(0))
+}

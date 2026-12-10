@@ -1,0 +1,361 @@
+//! The store's command reads and body writes (M19, R60, R62, R72, R75, R78, R79). Every read
+//! goes through the log's one connection between forced saves.
+
+use sqlx::Row;
+use switchboard_session_payloads::{BodyBlobId, CommandReceiptState, CommandRefusalCode};
+
+use crate::{
+    SessionLogEventPayload, SessionLogHistoryId, SessionLogKey, SessionLogStore,
+    SessionLogStoreError,
+    body_blobs::{self, BodyBlobInput, BodyBlobRead},
+    command_events::{CommandEvent, WaitingState},
+    command_projection::{decode_state, sender_last_sequence},
+    session_rows::{stored_count, stored_flag},
+    waiting_list::{WaitingEntry, WaitingList},
+};
+
+/// One request's standing as the receipt index keeps it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredReceipt {
+    pub request_id: String,
+    pub sender_person_id: String,
+    /// `None` for a retired request id, which names no content.
+    pub content_sha256: Option<String>,
+    pub state: CommandReceiptState,
+    /// The first receipt event's number.
+    pub receipt_event_number: u64,
+    /// The newest receipt event's number.
+    pub latest_event_number: u64,
+    pub turn_id: Option<String>,
+    pub refusal: Option<CommandRefusalCode>,
+}
+
+/// The Router's own title for a session (R75), and which title event Central last matched.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredTitle {
+    pub session_key: SessionLogKey,
+    pub title: String,
+    pub title_event_number: u64,
+    pub central_published_event_number: Option<u64>,
+}
+
+impl StoredTitle {
+    /// Whether Central's list still needs this title.
+    #[must_use]
+    pub fn needs_publish(&self) -> bool {
+        self.central_published_event_number != Some(self.title_event_number)
+    }
+}
+
+const PAGE: u32 = 512;
+
+impl SessionLogStore {
+    /// Flushes one body in its own forced save, before any receipt names it (R78). `false`
+    /// when the session has no log.
+    pub async fn write_body_blob(
+        &mut self,
+        input: &BodyBlobInput,
+        at_ms: i64,
+    ) -> Result<bool, SessionLogStoreError> {
+        let mut transaction = sqlx::Connection::begin_with(&mut self.connection, "BEGIN IMMEDIATE")
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        let written = body_blobs::insert_body(&mut transaction, input, at_ms).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        Ok(written)
+    }
+
+    /// Releases a body after the event recording its prompt's end was flushed (R78).
+    pub async fn release_body_blob(
+        &mut self,
+        blob_id: &BodyBlobId,
+        at_ms: i64,
+    ) -> Result<(), SessionLogStoreError> {
+        let mut transaction = sqlx::Connection::begin_with(&mut self.connection, "BEGIN IMMEDIATE")
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        body_blobs::release_body(&mut transaction, blob_id, at_ms).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)
+    }
+
+    /// A range of a session's body, or the whole when `max_bytes` is `None`.
+    pub async fn read_body_blob(
+        &mut self,
+        session_key: &SessionLogKey,
+        blob_id: &BodyBlobId,
+        offset: u64,
+        max_bytes: Option<u64>,
+    ) -> Result<BodyBlobRead, SessionLogStoreError> {
+        body_blobs::read_body(&mut self.connection, session_key, blob_id, offset, max_bytes).await
+    }
+
+    /// A request's standing in a session, if it is on record.
+    pub async fn receipt(
+        &mut self,
+        session_key: &SessionLogKey,
+        request_id: &str,
+    ) -> Result<Option<StoredReceipt>, SessionLogStoreError> {
+        let row = sqlx::query(
+            "SELECT receipts.request_id, receipts.sender_person_id, receipts.content_sha256, \
+                    receipts.receipt_state, first.event_number, latest.event_number, \
+                    receipts.turn_id, receipts.refusal_code \
+             FROM session_command_receipts AS receipts \
+             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
+             JOIN session_events AS first ON first.event_id = receipts.receipt_event_id \
+             JOIN session_events AS latest ON latest.event_id = receipts.latest_event_id \
+             WHERE headers.session_key = ? AND receipts.request_id = ?",
+        )
+        .bind(session_key.as_str())
+        .bind(request_id)
+        .fetch_optional(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        row.map(|row| {
+            let refusal: Option<String> = row.get(7);
+            Ok(StoredReceipt {
+                request_id: row.get(0),
+                sender_person_id: row.get(1),
+                content_sha256: row.get(2),
+                state: decode_state(&row.get::<String, _>(3))?,
+                receipt_event_number: stored_count(row.get(4), "event_number")?,
+                latest_event_number: stored_count(row.get(5), "event_number")?,
+                turn_id: row.get(6),
+                refusal: refusal
+                    .map(|code| {
+                        serde_json::from_value(serde_json::Value::String(code))
+                            .map_err(|_| SessionLogStoreError::InvalidRow("refusal_code"))
+                    })
+                    .transpose()?,
+            })
+        })
+        .transpose()
+    }
+
+    /// The session's waiting list now, from its index, first in first out (R66).
+    pub async fn waiting_prompts(
+        &mut self,
+        session_key: &SessionLogKey,
+    ) -> Result<Vec<WaitingEntry>, SessionLogStoreError> {
+        let rows = sqlx::query(
+            "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
+                    events.event_number, events.format_version, events.encoding, events.event_kind, \
+                    events.request_id, events.body \
+             FROM session_waiting_prompts AS waiting \
+             JOIN session_headers AS headers ON headers.session_log_id = waiting.session_log_id \
+             JOIN session_events AS events ON events.event_id = waiting.queued_event_id \
+             WHERE headers.session_key = ? ORDER BY waiting.queue_order",
+        )
+        .bind(session_key.as_str())
+        .fetch_all(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                let record = self
+                    .codec
+                    .decode(row.get(5), row.get(6), row.get(7), row.get(8), row.get(9))
+                    .map_err(SessionLogStoreError::Decode)?;
+                let SessionLogEventPayload::Command {
+                    command:
+                        CommandEvent::Queued {
+                            receipt:
+                                crate::command_events::CommandReceipt {
+                                    action: crate::command_events::ReceiptAction::Prompt { prompt },
+                                    ..
+                                },
+                            ..
+                        },
+                } = record.payload
+                else {
+                    return Err(SessionLogStoreError::InvalidRow("waiting entry's queued event"));
+                };
+                Ok(WaitingEntry {
+                    request_id: row
+                        .get::<String, _>(0)
+                        .parse()
+                        .map_err(|_| SessionLogStoreError::InvalidRow("waiting request_id"))?,
+                    order: u32::try_from(row.get::<i64, _>(1))
+                        .map_err(|_| SessionLogStoreError::InvalidRow("queue_order"))?,
+                    version: u32::try_from(row.get::<i64, _>(2))
+                        .map_err(|_| SessionLogStoreError::InvalidRow("entry_version"))?,
+                    state: if stored_flag(row.get(3), "paused")? {
+                        WaitingState::Paused
+                    } else {
+                        WaitingState::Queued
+                    },
+                    prompt,
+                    queued_event_number: stored_count(row.get(4), "event_number")?,
+                })
+            })
+            .collect()
+    }
+
+    /// The waiting list of `history_id` as of saved event `as_of`, folded from its receipt
+    /// events alone, so a prompt placed at or before `as_of` is never listed (R72).
+    pub async fn waiting_prompts_as_of(
+        &mut self,
+        history_id: &SessionLogHistoryId,
+        as_of: u64,
+    ) -> Result<Vec<WaitingEntry>, SessionLogStoreError> {
+        let mut list = WaitingList::default();
+        let mut after = 0;
+        while after < as_of {
+            let rows = sqlx::query(
+                "SELECT event_number, format_version, encoding, event_kind, request_id, body \
+                 FROM session_events WHERE history_id = ? AND event_number > ? AND event_number <= ? \
+                   AND event_kind = 'command' ORDER BY event_number LIMIT ?",
+            )
+            .bind(history_id.as_str())
+            .bind(i64::try_from(after).unwrap_or(i64::MAX))
+            .bind(i64::try_from(as_of).unwrap_or(i64::MAX))
+            .bind(i64::from(PAGE))
+            .fetch_all(&mut self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+            let Some(last) = rows.last() else { break };
+            after = stored_count(last.get(0), "event_number")?;
+            for row in rows {
+                let number = stored_count(row.get(0), "event_number")?;
+                let request_id: String = row.get(4);
+                let record = self
+                    .codec
+                    .decode(row.get(1), row.get(2), row.get(3), request_id.clone(), row.get(5))
+                    .map_err(SessionLogStoreError::Decode)?;
+                if let SessionLogEventPayload::Command { command } = &record.payload {
+                    list.apply(&request_id, number, command);
+                }
+            }
+        }
+        Ok(list.entries())
+    }
+
+    /// The session's waiting list rebuilt from its current history's receipt events alone.
+    pub async fn rebuild_waiting_prompts_from_log(
+        &mut self,
+        session_key: &SessionLogKey,
+    ) -> Result<Vec<WaitingEntry>, SessionLogStoreError> {
+        let Some(head) = self.head(session_key).await? else {
+            return Ok(Vec::new());
+        };
+        self.waiting_prompts_as_of(&head.history_id, head.newest_event_number)
+            .await
+    }
+
+    /// The next FIFO place for a new waiting entry in the session.
+    pub async fn next_queue_order(
+        &mut self,
+        session_key: &SessionLogKey,
+    ) -> Result<u32, SessionLogStoreError> {
+        let newest: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(waiting.queue_order) FROM session_waiting_prompts AS waiting \
+             JOIN session_headers AS headers ON headers.session_log_id = waiting.session_log_id \
+             WHERE headers.session_key = ?",
+        )
+        .bind(session_key.as_str())
+        .fetch_one(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        let newest = u32::try_from(newest.unwrap_or(0))
+            .map_err(|_| SessionLogStoreError::InvalidRow("queue_order"))?;
+        Ok(newest.saturating_add(1))
+    }
+
+    /// The sender's last admitted prompt sequence in the session, 0 before the first (R69).
+    pub async fn sender_last_sequence(
+        &mut self,
+        session_key: &SessionLogKey,
+        sender: &str,
+    ) -> Result<u64, SessionLogStoreError> {
+        let session_log_id: Option<String> =
+            sqlx::query_scalar("SELECT session_log_id FROM session_headers WHERE session_key = ?")
+                .bind(session_key.as_str())
+                .fetch_optional(&mut self.connection)
+                .await
+                .map_err(SessionLogStoreError::from_sqlx)?;
+        match session_log_id {
+            Some(id) => sender_last_sequence(&mut self.connection, &id, sender).await,
+            None => Ok(0),
+        }
+    }
+
+    /// The Router's title for one session, if it has one.
+    pub async fn latest_title(
+        &mut self,
+        session_key: &SessionLogKey,
+    ) -> Result<Option<StoredTitle>, SessionLogStoreError> {
+        Ok(self
+            .titles(Some(session_key))
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    /// Every title Central's list does not yet match, for the retried publish (R75).
+    pub async fn unpublished_titles(&mut self) -> Result<Vec<StoredTitle>, SessionLogStoreError> {
+        Ok(self
+            .titles(None)
+            .await?
+            .into_iter()
+            .filter(StoredTitle::needs_publish)
+            .collect())
+    }
+
+    async fn titles(
+        &mut self,
+        session_key: Option<&SessionLogKey>,
+    ) -> Result<Vec<StoredTitle>, SessionLogStoreError> {
+        let rows = sqlx::query(
+            "SELECT headers.session_key, titles.title, titles.title_event_number, \
+                    titles.central_published_event_number \
+             FROM session_titles AS titles \
+             JOIN session_headers AS headers ON headers.session_log_id = titles.session_log_id \
+             WHERE (? IS NULL OR headers.session_key = ?) ORDER BY titles.title_row_id",
+        )
+        .bind(session_key.map(SessionLogKey::as_str))
+        .bind(session_key.map(SessionLogKey::as_str))
+        .fetch_all(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(StoredTitle {
+                    session_key: SessionLogKey::new(row.get::<String, _>(0)),
+                    title: row.get(1),
+                    title_event_number: stored_count(row.get(2), "title_event_number")?,
+                    central_published_event_number: row
+                        .get::<Option<i64>, _>(3)
+                        .map(|number| stored_count(number, "central_published_event_number"))
+                        .transpose()?,
+                })
+            })
+            .collect()
+    }
+
+    /// Records that Central's list matches the title event `title_event_number`.
+    pub async fn mark_title_published(
+        &mut self,
+        session_key: &SessionLogKey,
+        title_event_number: u64,
+        at_ms: i64,
+    ) -> Result<(), SessionLogStoreError> {
+        sqlx::query(
+            "UPDATE session_titles SET central_published_event_number = ?, updated_at = ? \
+             WHERE session_log_id = (SELECT session_log_id FROM session_headers WHERE session_key = ?) \
+               AND title_event_number = ?",
+        )
+        .bind(i64::try_from(title_event_number).unwrap_or(i64::MAX))
+        .bind(at_ms)
+        .bind(session_key.as_str())
+        .bind(i64::try_from(title_event_number).unwrap_or(i64::MAX))
+        .execute(&mut self.connection)
+        .await
+        .map(|_| ())
+        .map_err(SessionLogStoreError::from_sqlx)
+    }
+}
