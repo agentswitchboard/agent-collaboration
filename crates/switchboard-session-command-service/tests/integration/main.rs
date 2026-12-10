@@ -10,6 +10,7 @@
 mod support;
 
 mod d35_r70_restarted_queue;
+mod d41_r75_recording_behind;
 mod r60_at_most_once;
 mod r64_r65_r74_verbs;
 mod r66_r67_queue;
