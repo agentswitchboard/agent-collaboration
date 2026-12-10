@@ -10,7 +10,7 @@ use switchboard_session_log::{
 };
 use switchboard_session_payloads::CommandRefusalCode;
 
-use crate::refusals::next_move;
+use crate::command_values::next_move;
 
 /// The answer the first decision of a request gave, from its events and the waiting list.
 /// `None` when the events hold no receipt (a retirement is answered by the status question).

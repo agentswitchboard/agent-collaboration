@@ -5,65 +5,15 @@
 //! a restart (stages are memory only).
 
 use switchboard_session_calls::{BeginStageRequest, CommandEnding, StagedVerb};
-use switchboard_session_log::{AdmittedPart, BodyBlobInput, RetiredStageEnd};
+use switchboard_session_log::{AdmittedPart, BodyBlobInput};
 use switchboard_session_payloads::{
     CommandRefusalCode, DecimalCount, LargeBodyRef, Sha256Hex, StageId,
 };
-use workspace_ids::PersonId;
 
 use crate::command_core::{Admitted, CommandCore, OwnerState};
 use crate::command_steps::CommandStep;
+use crate::command_values::{NewPrompt, PREVIEW_BYTES, PromptAsk, Stage, StageRefusal};
 use crate::content_digest::sha256_hex;
-use crate::prompt_commands::{NewPrompt, PromptAsk};
-
-/// How much of a body kept by reference its user message shows (R78).
-const PREVIEW_BYTES: usize = 256;
-
-/// One prompt being sent in pieces.
-pub(crate) struct Stage {
-    stage_id: StageId,
-    request_id: String,
-    sender: PersonId,
-    manifest: BeginStageRequest,
-    digest: Sha256Hex,
-    body: Vec<u8>,
-    expires_at_ms: u64,
-    retired: Option<RetiredStageEnd>,
-}
-
-impl Stage {
-    pub(crate) fn request_id(&self) -> &str {
-        &self.request_id
-    }
-
-    pub(crate) fn stage_id(&self) -> &StageId {
-        &self.stage_id
-    }
-
-    pub(crate) fn retire(&mut self, end: RetiredStageEnd) {
-        self.retired.get_or_insert(end);
-    }
-
-    pub(crate) fn received_bytes(&self) -> u64 {
-        u64::try_from(self.body.len()).unwrap_or(u64::MAX)
-    }
-
-    pub(crate) fn expires_at_ms(&self) -> u64 {
-        self.expires_at_ms
-    }
-
-    pub(crate) fn digest(&self) -> Sha256Hex {
-        self.digest.clone()
-    }
-}
-
-/// Why a piece or a stage call was refused.
-pub(crate) enum StageRefusal {
-    /// The stage is not this caller's, or is gone: retired, cancelled, expired or finalized.
-    Retired,
-    /// The piece is out of order, too large, or past the manifest's length.
-    BadPiece,
-}
 
 impl CommandCore {
     pub(crate) fn begin_stage(

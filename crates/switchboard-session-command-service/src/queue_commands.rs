@@ -7,19 +7,11 @@ use switchboard_session_log::{
     ReceiptAction, SessionLogKey, WaitingEntryChange, WaitingState,
 };
 use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId};
-use workspace_ids::RequestId;
 
 use crate::command_core::{Admitted, CommandCore, OwnerState};
 use crate::command_steps::CommandStep;
-use crate::prompt_delivery::{Delivered, Delivery, command};
+use crate::command_values::{Delivered, Delivery, EntryChange, command};
 use crate::saved_answer::composer_parts;
-
-/// A change that names one waiting entry and the version the sender saw (R67).
-pub(crate) struct EntryChange {
-    pub(crate) target: RequestId,
-    pub(crate) expected_version: u32,
-    pub(crate) change: QueueChangeKind,
-}
 
 impl CommandCore {
     /// Delete, pull back or send now one waiting entry, named with its version (R67).
@@ -38,7 +30,7 @@ impl CommandCore {
         } = named;
         let target = &target;
         let Ok(waiting) = self.writer.waiting_prompts(&admitted.log_key).await else {
-            return crate::refusals::unrecorded(CommandRefusalCode::RecordingBehind);
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
         let Some(entry) = waiting.iter().find(|entry| entry.request_id == *target) else {
             // Delete wins only before the claim; after it the answer says where it stands.
@@ -117,7 +109,7 @@ impl CommandCore {
             )
             .await;
         let Ok(numbers) = saved else {
-            return crate::refusals::unrecorded(CommandRefusalCode::RecordingBehind);
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
         self.step(CommandStep::QueueChangeFlushed);
         let event_number = numbers.last().copied().unwrap_or_default();
@@ -168,7 +160,7 @@ impl CommandCore {
             )
             .await
         else {
-            return crate::refusals::unrecorded(CommandRefusalCode::RecordingBehind);
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
         self.step(CommandStep::QueueChangeFlushed);
         self.dispatch_named(state, &admitted.log_key, None).await;

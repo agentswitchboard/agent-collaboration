@@ -21,12 +21,9 @@ use crate::command_core::{
     Admitted, CommandCore, CommandServiceParts, DRIVE, NotAdmitted, OwnerState, READ,
     READ_AND_DRIVE,
 };
+use crate::command_values::{EntryChange, NewPrompt, PromptAsk, StageRefusal, unrecorded};
 use crate::content_digest::{command_digest, manifest_digest};
-use crate::prompt_commands::{NewPrompt, PromptAsk};
-use crate::queue_commands::EntryChange;
-use crate::refusals::unrecorded;
 use crate::saved_answer::saved_answer;
-use crate::stage_flow::StageRefusal;
 
 /// The command owner of every session on this Router.
 #[derive(Clone)]
@@ -199,7 +196,7 @@ impl SessionCommandService {
                 // R69: named, not held; unrecorded, so the request can come again in order.
                 return Some(CommandEnding::Refused {
                     reason: CommandRefusalCode::OutOfOrder,
-                    next: crate::refusals::next_move(CommandRefusalCode::OutOfOrder),
+                    next: crate::command_values::next_move(CommandRefusalCode::OutOfOrder),
                     event_number: None,
                     expected_sequence: Some(last.saturating_add(1)),
                 });
@@ -483,7 +480,7 @@ impl SessionCommandPort for SessionCommandService {
         let expires_at_ms = state
             .stages
             .get(request.stage_id.as_str())
-            .map(crate::stage_flow::Stage::expires_at_ms);
+            .map(crate::command_values::Stage::expires_at_ms);
         match (
             self.core.append_piece(
                 &mut state,
@@ -676,6 +673,6 @@ fn stage_digest(state: &OwnerState, stage_id: &switchboard_session_payloads::Sta
     state
         .stages
         .get(stage_id.as_str())
-        .map(crate::stage_flow::Stage::digest)
+        .map(crate::command_values::Stage::digest)
         .unwrap_or_else(|| crate::content_digest::sha256_hex(stage_id.as_str().as_bytes()))
 }

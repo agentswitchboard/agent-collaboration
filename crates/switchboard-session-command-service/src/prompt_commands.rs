@@ -7,37 +7,14 @@ use std::num::NonZeroU32;
 
 use switchboard_session_calls::{CommandEnding, ExpectedIdleState};
 use switchboard_session_log::{
-    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, ReceiptAction,
-    WaitingState,
+    AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, ReceiptAction, WaitingState,
 };
-use switchboard_session_payloads::{CommandRefusalCode, Sha256Hex};
+use switchboard_session_payloads::CommandRefusalCode;
 
 use crate::command_core::{Admitted, CommandCore, OwnerState};
 use crate::command_ports::{AgentLiveState, RestoreOutcome};
 use crate::command_steps::CommandStep;
-use crate::prompt_delivery::{Delivered, Delivery, command};
-
-/// What the sender asked a prompt to do.
-pub(crate) enum PromptAsk {
-    Auto,
-    Start(ExpectedIdleState),
-    Steer(switchboard_session_payloads::TurnId),
-    Queue,
-}
-
-/// A new prompt, admitted and checked for order, about to be decided.
-pub(crate) struct NewPrompt {
-    pub(crate) request_id: String,
-    pub(crate) digest: Sha256Hex,
-    pub(crate) ask: PromptAsk,
-    pub(crate) parts: Vec<AdmittedPart>,
-    pub(crate) model: Option<String>,
-    pub(crate) mode: Option<String>,
-    pub(crate) display_alias: Option<String>,
-    pub(crate) sender_sequence: Option<u64>,
-    pub(crate) expires_at_ms: u64,
-    pub(crate) encoded_bytes: usize,
-}
+use crate::command_values::{Delivered, Delivery, NewPrompt, PromptAsk, command, entry_bytes};
 
 impl CommandCore {
     /// Decides a new prompt under its session's owner.
@@ -124,7 +101,7 @@ impl CommandCore {
         {
             Delivered::Answered(ending) => ending,
             Delivered::Paused => {
-                crate::refusals::unrecorded(CommandRefusalCode::PermissionWithdrawn)
+                crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
             }
         }
     }
@@ -180,7 +157,9 @@ impl CommandCore {
     ) -> CommandEnding {
         let waiting = match self.writer.waiting_prompts(&admitted.log_key).await {
             Ok(waiting) => waiting,
-            Err(_) => return crate::refusals::unrecorded(CommandRefusalCode::RecordingBehind),
+            Err(_) => {
+                return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
+            }
         };
         let parked = waiting
             .iter()
@@ -198,7 +177,7 @@ impl CommandCore {
                 prompt: admitted_prompt,
             } = &started.action
             else {
-                return crate::refusals::unrecorded(CommandRefusalCode::ContentUnsupported);
+                return crate::command_values::unrecorded(CommandRefusalCode::ContentUnsupported);
             };
             let admitted_prompt = admitted_prompt.clone();
             return match self
@@ -214,7 +193,7 @@ impl CommandCore {
             {
                 Delivered::Answered(ending) => ending,
                 Delivered::Paused => {
-                    crate::refusals::unrecorded(CommandRefusalCode::PermissionWithdrawn)
+                    crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
                 }
             };
         }
@@ -236,7 +215,9 @@ impl CommandCore {
         }
         let order = match self.writer.next_queue_order(&admitted.log_key).await {
             Ok(order) => order,
-            Err(_) => return crate::refusals::unrecorded(CommandRefusalCode::RecordingBehind),
+            Err(_) => {
+                return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
+            }
         };
         let entry_state = if parked {
             WaitingState::Paused
@@ -255,7 +236,7 @@ impl CommandCore {
             )
             .await;
         let Ok(numbers) = saved else {
-            return crate::refusals::unrecorded(CommandRefusalCode::RecordingBehind);
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
         self.step(CommandStep::ReceiptFlushed);
         state
@@ -267,15 +248,4 @@ impl CommandCore {
             version: NonZeroU32::MIN,
         }
     }
-}
-
-/// The encoded bytes a waiting prompt holds in the waiting list.
-pub(crate) fn entry_bytes(parts: &[AdmittedPart]) -> usize {
-    parts
-        .iter()
-        .map(|part| match part {
-            AdmittedPart::Text { text } => text.len(),
-            AdmittedPart::ByReference { preview, .. } => preview.len(),
-        })
-        .sum()
 }

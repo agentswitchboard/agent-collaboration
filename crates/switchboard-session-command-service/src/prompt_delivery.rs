@@ -4,43 +4,20 @@
 
 use switchboard_session_calls::CommandEnding;
 use switchboard_session_log::{
-    AdmittedPart, AdmittedPrompt, BodyBlobRead, CommandEndOutcome, CommandEvent, CommandReceipt,
-    PromptVerb, QueuePauseReason, SessionLogEventPayload, SessionLogKey,
+    AdmittedPart, AdmittedPrompt, BodyBlobRead, CommandEndOutcome, CommandEvent, PromptVerb,
+    QueuePauseReason, SessionLogEventPayload, SessionLogKey,
 };
 use switchboard_session_payloads::{
-    BoundedText, CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, ItemOrder, TurnId,
-    UserBody,
+    CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, ItemOrder, TurnId, UserBody,
 };
-use switchboard_session_read_service::ReleaseFence;
-use workspace_ids::PersonId;
 
 use crate::command_core::{CommandCore, EffectCheck};
 use crate::command_ports::{AgentPrompt, PlacementOutcome};
 use crate::command_steps::CommandStep;
+use crate::command_values::{
+    Delivered, Delivery, SteerAnswer, command, message_text, next_move, refused_event, unrecorded,
+};
 use crate::content_digest::sha256_hex;
-use crate::refusals::{next_move, refused_event, unrecorded};
-
-/// The most text a user message's item carries before it is cut (D47: 320 KiB per item).
-const ITEM_TEXT_MAX_BYTES: usize = 320 * 1024;
-
-/// One prompt about to be handed on.
-pub(crate) struct Delivery {
-    pub(crate) log_key: SessionLogKey,
-    pub(crate) request_id: String,
-    pub(crate) sender: PersonId,
-    pub(crate) prompt: AdmittedPrompt,
-    /// The receipt to flush with the claim, for a prompt that acts at once; `None` for a
-    /// waiting entry, whose "queued" receipt is already in the log.
-    pub(crate) receipt: Option<CommandReceipt>,
-    pub(crate) fence: Option<ReleaseFence>,
-}
-
-/// What came of a delivery attempt, for the owner's queue and its answer.
-pub(crate) enum Delivered {
-    Answered(CommandEnding),
-    /// Central could not be asked: the waiting list paused; nothing was sent.
-    Paused,
-}
 
 impl CommandCore {
     pub(crate) async fn deliver(&self, delivery: Delivery) -> Delivered {
@@ -282,68 +259,5 @@ impl CommandCore {
             }
         }
         Ok(text)
-    }
-}
-
-/// The text a user message's item shows, and its body reference when it is kept by one.
-fn message_text(
-    parts: &[AdmittedPart],
-) -> (
-    BoundedText,
-    Option<switchboard_session_payloads::LargeBodyRef>,
-) {
-    let mut body_ref = None;
-    let mut text = String::new();
-    for part in parts {
-        match part {
-            AdmittedPart::Text { text: part } => text.push_str(part),
-            AdmittedPart::ByReference {
-                body_ref: reference,
-                preview,
-            } => {
-                text.push_str(preview);
-                body_ref.get_or_insert_with(|| reference.clone());
-            }
-        }
-    }
-    if text.len() <= ITEM_TEXT_MAX_BYTES {
-        return (BoundedText::whole(text), body_ref);
-    }
-    let mut end = ITEM_TEXT_MAX_BYTES;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let full = u64::try_from(text.len()).unwrap_or(u64::MAX);
-    let kept = text.get(..end).unwrap_or_default().to_owned();
-    (
-        BoundedText::cut(kept.clone(), full.into()).unwrap_or_else(|_| BoundedText::whole(kept)),
-        body_ref,
-    )
-}
-
-pub(crate) fn command(command: CommandEvent) -> SessionLogEventPayload {
-    SessionLogEventPayload::Command { command }
-}
-
-trait SteerAnswer {
-    fn into_steer_if(self, steered: bool) -> Self;
-}
-
-impl SteerAnswer for CommandEnding {
-    /// A placement into the named running turn is a steer; anything else is reported as the
-    /// new turn it really was (R65).
-    fn into_steer_if(self, steered: bool) -> Self {
-        match self {
-            Self::Started {
-                event_number,
-                turn_id,
-                item_id,
-            } if steered => Self::Steered {
-                event_number,
-                turn_id,
-                item_id,
-            },
-            other => other,
-        }
     }
 }

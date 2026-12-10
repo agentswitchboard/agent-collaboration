@@ -17,7 +17,7 @@ use switchboard_session_payloads::{CommandRefusalCode, ItemId, Sha256Hex};
 use crate::command_core::{Admitted, CommandCore};
 use crate::command_ports::{ForkOutcome, ForkedChild};
 use crate::command_steps::CommandStep;
-use crate::prompt_delivery::command;
+use crate::command_values::command;
 
 impl CommandCore {
     pub(crate) async fn rename(
@@ -62,7 +62,7 @@ impl CommandCore {
             .await;
         // D39: never shown as renamed before the title event is flushed.
         let Ok(numbers) = saved else {
-            return crate::refusals::unrecorded(CommandRefusalCode::RecordingBehind);
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
         self.step(CommandStep::TitleFlushed);
         self.publish_title(&admitted.log_key).await;
@@ -147,7 +147,7 @@ impl CommandCore {
             )
             .await
         else {
-            return crate::refusals::unrecorded(CommandRefusalCode::RecordingBehind);
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
         self.step(CommandStep::ClaimFlushed);
         let claim_number = claim.last().copied().unwrap_or_default();
@@ -169,7 +169,7 @@ impl CommandCore {
                     .await;
                 return CommandEnding::Refused {
                     reason,
-                    next: crate::refusals::next_move(reason),
+                    next: crate::command_values::next_move(reason),
                     event_number: saved.ok().and_then(|numbers| numbers.last().copied()),
                     expected_sequence: None,
                 };

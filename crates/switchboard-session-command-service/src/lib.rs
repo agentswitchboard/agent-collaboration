@@ -8,6 +8,7 @@ mod command_core;
 mod command_ports;
 mod command_service;
 mod command_steps;
+mod command_values;
 mod content_digest;
 mod prompt_commands;
 mod prompt_delivery;
@@ -26,5 +27,5 @@ pub use command_ports::{
 };
 pub use command_service::SessionCommandService;
 pub use command_steps::{CommandStep, CommandStepProbe, NoCommandSteps};
+pub use command_values::next_move;
 pub use content_digest::{command_digest, manifest_digest, sha256_hex};
-pub use refusals::next_move;

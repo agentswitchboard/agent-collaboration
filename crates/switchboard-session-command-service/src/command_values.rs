@@ -1,0 +1,262 @@
+//! The plain values the command owner's steps hand each other: a new prompt and what it asks,
+//! a prompt about to be handed on and what came of it, a named waiting-entry change, a prompt
+//! sent in pieces, and the refusal answers. This module holds no `CommandCore` method and
+//! depends on none, so the modules that add steps to `CommandCore` can share these values
+//! without depending on each other.
+
+use switchboard_session_calls::{
+    BeginStageRequest, CommandEnding, CommandNextMove, ExpectedIdleState, StageEndReason,
+};
+use switchboard_session_log::{
+    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, QueueChangeKind, RetiredStageEnd,
+    SessionLogEventPayload, SessionLogKey,
+};
+use switchboard_session_payloads::{BoundedText, CommandRefusalCode, Sha256Hex, StageId};
+use switchboard_session_read_service::ReleaseFence;
+use workspace_ids::{PersonId, RequestId};
+
+/// What the sender asked a prompt to do.
+pub(crate) enum PromptAsk {
+    Auto,
+    Start(ExpectedIdleState),
+    Steer(switchboard_session_payloads::TurnId),
+    Queue,
+}
+
+/// A new prompt, admitted and checked for order, about to be decided.
+pub(crate) struct NewPrompt {
+    pub(crate) request_id: String,
+    pub(crate) digest: Sha256Hex,
+    pub(crate) ask: PromptAsk,
+    pub(crate) parts: Vec<AdmittedPart>,
+    pub(crate) model: Option<String>,
+    pub(crate) mode: Option<String>,
+    pub(crate) display_alias: Option<String>,
+    pub(crate) sender_sequence: Option<u64>,
+    pub(crate) expires_at_ms: u64,
+    pub(crate) encoded_bytes: usize,
+}
+
+/// The encoded bytes a waiting prompt holds in the waiting list.
+pub(crate) fn entry_bytes(parts: &[AdmittedPart]) -> usize {
+    parts
+        .iter()
+        .map(|part| match part {
+            AdmittedPart::Text { text } => text.len(),
+            AdmittedPart::ByReference { preview, .. } => preview.len(),
+        })
+        .sum()
+}
+
+/// The most text a user message's item carries before it is cut (D47: 320 KiB per item).
+pub(crate) const ITEM_TEXT_MAX_BYTES: usize = 320 * 1024;
+
+/// One prompt about to be handed on.
+pub(crate) struct Delivery {
+    pub(crate) log_key: SessionLogKey,
+    pub(crate) request_id: String,
+    pub(crate) sender: PersonId,
+    pub(crate) prompt: AdmittedPrompt,
+    /// The receipt to flush with the claim, for a prompt that acts at once; `None` for a
+    /// waiting entry, whose "queued" receipt is already in the log.
+    pub(crate) receipt: Option<CommandReceipt>,
+    pub(crate) fence: Option<ReleaseFence>,
+}
+
+/// What came of a delivery attempt, for the owner's queue and its answer.
+pub(crate) enum Delivered {
+    Answered(CommandEnding),
+    /// Central could not be asked: the waiting list paused; nothing was sent.
+    Paused,
+}
+
+/// The text a user message's item shows, and its body reference when it is kept by one.
+pub(crate) fn message_text(
+    parts: &[AdmittedPart],
+) -> (
+    BoundedText,
+    Option<switchboard_session_payloads::LargeBodyRef>,
+) {
+    let mut body_ref = None;
+    let mut text = String::new();
+    for part in parts {
+        match part {
+            AdmittedPart::Text { text: part } => text.push_str(part),
+            AdmittedPart::ByReference {
+                body_ref: reference,
+                preview,
+            } => {
+                text.push_str(preview);
+                body_ref.get_or_insert_with(|| reference.clone());
+            }
+        }
+    }
+    if text.len() <= ITEM_TEXT_MAX_BYTES {
+        return (BoundedText::whole(text), body_ref);
+    }
+    let mut end = ITEM_TEXT_MAX_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let full = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    let kept = text.get(..end).unwrap_or_default().to_owned();
+    (
+        BoundedText::cut(kept.clone(), full.into()).unwrap_or_else(|_| BoundedText::whole(kept)),
+        body_ref,
+    )
+}
+
+pub(crate) fn command(command: CommandEvent) -> SessionLogEventPayload {
+    SessionLogEventPayload::Command { command }
+}
+
+pub(crate) trait SteerAnswer {
+    fn into_steer_if(self, steered: bool) -> Self;
+}
+
+impl SteerAnswer for CommandEnding {
+    /// A placement into the named running turn is a steer; anything else is reported as the
+    /// new turn it really was (R65).
+    fn into_steer_if(self, steered: bool) -> Self {
+        match self {
+            Self::Started {
+                event_number,
+                turn_id,
+                item_id,
+            } if steered => Self::Steered {
+                event_number,
+                turn_id,
+                item_id,
+            },
+            other => other,
+        }
+    }
+}
+
+/// A change that names one waiting entry and the version the sender saw (R67).
+pub(crate) struct EntryChange {
+    pub(crate) target: RequestId,
+    pub(crate) expected_version: u32,
+    pub(crate) change: QueueChangeKind,
+}
+
+/// What the sender can do next after `reason`.
+#[must_use]
+pub const fn next_move(reason: CommandRefusalCode) -> CommandNextMove {
+    match reason {
+        CommandRefusalCode::StateExpired | CommandRefusalCode::SessionStateChanged => {
+            CommandNextMove::RefreshAndResend
+        }
+        CommandRefusalCode::TurnRunning => CommandNextMove::SteerOrQueue,
+        CommandRefusalCode::NoRunningTurn
+        | CommandRefusalCode::TurnEnded
+        | CommandRefusalCode::TurnAlreadyEnded => CommandNextMove::SendNewPrompt,
+        CommandRefusalCode::SteerUnsupported => CommandNextMove::QueuePrompt,
+        CommandRefusalCode::RecordingBehind | CommandRefusalCode::StopNotSettled => {
+            CommandNextMove::AskAgainLater
+        }
+        CommandRefusalCode::PromptTooLarge => CommandNextMove::SendInPieces,
+        CommandRefusalCode::RequestIdConflict
+        | CommandRefusalCode::RequestRetired
+        | CommandRefusalCode::RequestExpired
+        | CommandRefusalCode::StageRetired
+        | CommandRefusalCode::StageMismatch => CommandNextMove::NewRequestId,
+        CommandRefusalCode::OutOfOrder => CommandNextMove::SendMissingFirst,
+        CommandRefusalCode::VersionMismatch | CommandRefusalCode::UnknownEntry => {
+            CommandNextMove::RefreshAndResend
+        }
+        CommandRefusalCode::QueueFull
+        | CommandRefusalCode::PermissionWithdrawn
+        | CommandRefusalCode::ForkUnsupported
+        | CommandRefusalCode::RewindUnsupported
+        | CommandRefusalCode::EmptyTitle
+        | CommandRefusalCode::AgentRenameUnsupported
+        | CommandRefusalCode::ContentUnsupported
+        | CommandRefusalCode::HistoryNotRestored
+        | CommandRefusalCode::BodyHashMismatch => CommandNextMove::Nothing,
+    }
+}
+
+/// A refusal answer that is not recorded.
+#[must_use]
+pub fn unrecorded(reason: CommandRefusalCode) -> CommandEnding {
+    CommandEnding::Refused {
+        reason,
+        next: next_move(reason),
+        event_number: None,
+        expected_sequence: None,
+    }
+}
+
+pub(crate) fn refused_event(
+    sender: &PersonId,
+    content_sha256: &Sha256Hex,
+    reason: CommandRefusalCode,
+) -> SessionLogEventPayload {
+    SessionLogEventPayload::Command {
+        command: CommandEvent::Refused {
+            sender: sender.clone(),
+            content_sha256: content_sha256.clone(),
+            reason,
+        },
+    }
+}
+
+/// How much of a body kept by reference its user message shows (R78).
+pub(crate) const PREVIEW_BYTES: usize = 256;
+
+/// One prompt being sent in pieces.
+pub(crate) struct Stage {
+    pub(crate) stage_id: StageId,
+    pub(crate) request_id: String,
+    pub(crate) sender: PersonId,
+    pub(crate) manifest: BeginStageRequest,
+    pub(crate) digest: Sha256Hex,
+    pub(crate) body: Vec<u8>,
+    pub(crate) expires_at_ms: u64,
+    pub(crate) retired: Option<RetiredStageEnd>,
+}
+
+impl Stage {
+    pub(crate) fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
+    pub(crate) fn stage_id(&self) -> &StageId {
+        &self.stage_id
+    }
+
+    pub(crate) fn retire(&mut self, end: RetiredStageEnd) {
+        self.retired.get_or_insert(end);
+    }
+
+    pub(crate) fn received_bytes(&self) -> u64 {
+        u64::try_from(self.body.len()).unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn expires_at_ms(&self) -> u64 {
+        self.expires_at_ms
+    }
+
+    pub(crate) fn digest(&self) -> Sha256Hex {
+        self.digest.clone()
+    }
+}
+
+/// Why a piece or a stage call was refused.
+pub(crate) enum StageRefusal {
+    /// The stage is not this caller's, or is gone: retired, cancelled, expired or finalized.
+    Retired,
+    /// The piece is out of order, too large, or past the manifest's length.
+    BadPiece,
+}
+
+pub(crate) const fn stage_end_reason(end: RetiredStageEnd) -> StageEndReason {
+    match end {
+        RetiredStageEnd::Stop => StageEndReason::Stop,
+        RetiredStageEnd::Cancel => StageEndReason::Cancel,
+        RetiredStageEnd::Expiry => StageEndReason::Expiry,
+        RetiredStageEnd::RestartSweep => StageEndReason::RestartSweep,
+        RetiredStageEnd::StatusQuestion => StageEndReason::StatusQuestion,
+    }
+}

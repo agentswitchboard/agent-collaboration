@@ -16,7 +16,7 @@ use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha2
 use crate::command_core::{Admitted, CommandCore, OwnerState};
 use crate::command_ports::StopOutcome;
 use crate::command_steps::CommandStep;
-use crate::prompt_delivery::command;
+use crate::command_values::{command, stage_end_reason};
 
 impl CommandCore {
     pub(crate) async fn interrupt(
@@ -78,7 +78,7 @@ impl CommandCore {
             )
             .await;
         let Ok(numbers) = claim else {
-            return crate::refusals::unrecorded(CommandRefusalCode::RecordingBehind);
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
         self.step(CommandStep::ClaimFlushed);
         let claim_number = numbers.last().copied().unwrap_or_default();
@@ -122,7 +122,7 @@ impl CommandCore {
                     .await;
                 CommandEnding::Refused {
                     reason,
-                    next: crate::refusals::next_move(reason),
+                    next: crate::command_values::next_move(reason),
                     event_number: saved.ok().and_then(|numbers| numbers.last().copied()),
                     expected_sequence: None,
                 }
@@ -250,15 +250,5 @@ impl CommandCore {
                 )
                 .await;
         }
-    }
-}
-
-const fn stage_end_reason(end: RetiredStageEnd) -> StageEndReason {
-    match end {
-        RetiredStageEnd::Stop => StageEndReason::Stop,
-        RetiredStageEnd::Cancel => StageEndReason::Cancel,
-        RetiredStageEnd::Expiry => StageEndReason::Expiry,
-        RetiredStageEnd::RestartSweep => StageEndReason::RestartSweep,
-        RetiredStageEnd::StatusQuestion => StageEndReason::StatusQuestion,
     }
 }
