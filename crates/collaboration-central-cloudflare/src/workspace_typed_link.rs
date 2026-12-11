@@ -15,7 +15,7 @@ use central_link_protocol::{
 };
 use collaboration_central_core::{
     MacCallResult, TYPED_LINK_CALL_TIMEOUT, TypedCallCarrier, TypedCentralCallDispatch,
-    finish_mac_call, is_approval_holder_call,
+    approval_holder_call_binds_socket, finish_mac_call, is_approval_holder_call,
 };
 use fleet_contracts::MachineConnectionAttachment;
 use fleet_rpc::{CallFailure, Envelope};
@@ -192,7 +192,11 @@ impl CentralObject {
                 .pause_points()
                 .reached_central(fleet_runtime::PausePoint::BeforeApprovalCarrierTurn)
                 .await;
-            let turn = runtime.runtime().take_central_turn_for_admission().await;
+            let turn = if approval_holder_call_binds_socket(request.as_ref()) {
+                Some(runtime.runtime().take_central_turn_for_admission().await)
+            } else {
+                None
+            };
             if !is_current_socket(&self.state, socket, authority.machine_id()) {
                 return Ok(());
             }
@@ -209,7 +213,7 @@ impl CentralObject {
                     recover_after_registration,
                 },
                 current.authority,
-                Some(turn),
+                turn,
             )
         } else {
             (TypedCallCarrier::Session, authority.clone(), None)

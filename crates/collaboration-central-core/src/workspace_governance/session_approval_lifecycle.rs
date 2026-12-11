@@ -6,6 +6,7 @@
 //! governance audit event; an expiry is recorded at `expires_at` by whichever
 //! turn first reads the due row, as `system_clock`.
 use crate::WorkspaceRuntime;
+use crate::governance_list_turn::{ExpiryPass, ListTurn};
 use crate::workspace_governance_store::join_request_store::{
     GovernanceActor, GovernanceSubject, plan_governance_event,
 };
@@ -178,14 +179,27 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .ok())
     }
 
-    /// End every due pending approval raised for `owner`, in its own batch.
+    /// End every due pending approval raised for `owner`, in its own batch, in
+    /// the organization turn (see [`ListTurn`]).
     pub(super) async fn expire_due_session_approvals(
         &self,
         owner: &PersonId,
         now: Timestamp,
+        list_turn: ListTurn,
     ) -> Result<(), StoreFailure> {
+        let host = self.execution.statement_host();
+        let any_due = match list_turn {
+            ListTurn::Held => true,
+            ListTurn::NotHeld => read_owner_pending(host, owner)
+                .await?
+                .iter()
+                .any(|row| row.is_due(now)),
+        };
+        let ExpiryPass::Expire(_expiry_turn) = self.expiry_pass(list_turn, any_due).await else {
+            return Ok(());
+        };
         let mut statements = Vec::new();
-        for row in read_owner_pending(self.execution.statement_host(), owner).await? {
+        for row in read_owner_pending(host, owner).await? {
             if row.status != SessionApprovalStatus::Pending {
                 return Err(corrupt("durable_action_approvals.state"));
             }
@@ -198,6 +212,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         if statements.is_empty() {
             return Ok(());
         }
+        #[cfg(feature = "test-support")]
+        self.reached_governance_expiry_commit().await;
         self.run_governance_batch(statements).await
     }
 }

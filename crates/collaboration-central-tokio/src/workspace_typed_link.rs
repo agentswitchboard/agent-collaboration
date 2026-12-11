@@ -7,7 +7,8 @@ use central_link_protocol::{
     encode_central_egress,
 };
 use collaboration_central_core::{
-    TypedCallCarrier, TypedCentralCallDispatch, ValidatedMachineConnection, is_approval_holder_call,
+    TypedCallCarrier, TypedCentralCallDispatch, ValidatedMachineConnection,
+    approval_holder_call_binds_socket, is_approval_holder_call,
 };
 use std::{
     future::{Future, poll_fn},
@@ -95,7 +96,11 @@ pub(super) async fn reply_to_typed_call(
             .pause_points()
             .reached_central(fleet_runtime::PausePoint::BeforeApprovalCarrierTurn)
             .await;
-        let turn = runtime.runtime().take_central_turn_for_admission().await;
+        let turn = if approval_holder_call_binds_socket(request.as_ref()) {
+            Some(runtime.runtime().take_central_turn_for_admission().await)
+        } else {
+            None
+        };
         if writes.stop.is_cancelled() || writes.replaced.is_cancelled() {
             return false;
         }
@@ -104,7 +109,7 @@ pub(super) async fn reply_to_typed_call(
                 registered_run: calls.registered_run(),
                 recover_after_registration: calls.should_recover_after_registration(),
             },
-            Some(turn),
+            turn,
         )
     } else {
         (TypedCallCarrier::Session, None)

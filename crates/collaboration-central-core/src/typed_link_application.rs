@@ -52,13 +52,24 @@ pub struct FixtureApprovalDecision {
     pub person_id: workspace_ids::PersonId,
 }
 
-/// The host holds the organization turn while using this physical socket's binding.
+/// The physical socket's binding as the host read it on a current socket.
+/// Only run registration holds the organization turn while using it (see
+/// [`approval_holder_call_binds_socket`]).
 pub enum TypedCallCarrier {
     Session,
     Approval {
         registered_run: Option<workspace_ids::RouterRunId>,
         recover_after_registration: bool,
     },
+}
+
+/// Whether a holder call changes the physical socket's run binding. Only run
+/// registration does, so only it holds the organization turn from reading the
+/// binding to binding the run. A raise or stop reads the binding on a current
+/// socket and is serialized by its approval transaction, which rechecks the
+/// lent link's authority.
+pub fn approval_holder_call_binds_socket(request: Option<&CentralCall>) -> bool {
+    matches!(request, Some(CentralCall::RegisterRun(_)))
 }
 
 pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {

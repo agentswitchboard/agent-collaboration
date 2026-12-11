@@ -261,11 +261,10 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                 .into_iter()
                 .find(socket_open)
                 .ok_or(CallFailure::NeverReached)?;
-            let machine = {
-                let _turn = runtime.runtime().take_central_turn_for_admission().await;
-                let authority = matching_attachment(&socket, &address, &target.organization_id)?;
-                restore_before_write(&runtime, &pending_calls, &state, &socket, &authority).await?
-            };
+            // Selection only reads the authority; the answer applies in its own turn.
+            let authority = matching_attachment(&socket, &address, &target.organization_id)?;
+            let machine =
+                restore_before_write(&runtime, &pending_calls, &state, &socket, &authority).await?;
             let item = MacCallDeliveryKey::Ending(request_id, target.router_run.clone());
             let Some(approval_attempt) = claim_worker_attempt(&socket, item)? else {
                 return Ok(ApprovalMacCall::Skipped);

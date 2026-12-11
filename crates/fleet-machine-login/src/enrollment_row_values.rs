@@ -47,6 +47,19 @@ pub fn nonnegative_integer(
     }
 }
 
+/// A non-negative integer, or `None` for SQL `NULL`; never coerces `NULL` to 0.
+pub fn optional_nonnegative_integer(
+    rows: &ReadOutcome,
+    row: &[SqlValue],
+    field: &str,
+) -> Result<Option<SafeInteger>, StoreFailure> {
+    match column(rows, row, field)? {
+        SqlValue::Null => Ok(None),
+        SqlValue::Integer(value) if value.get() >= 0 => Ok(Some(*value)),
+        _ => Err(corrupt(field)),
+    }
+}
+
 pub fn millis(value: &str, field: &str) -> Result<i64, StoreFailure> {
     let parsed: DateTime<Utc> = value.parse().map_err(|_| corrupt(field))?;
     let milliseconds = parsed.timestamp_millis();

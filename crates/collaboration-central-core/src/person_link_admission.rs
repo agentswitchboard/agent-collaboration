@@ -7,6 +7,7 @@ mod board_reads;
 mod board_reply_budget;
 mod board_seated_actors;
 mod change_record_projection;
+mod frame_turns;
 mod machine_management;
 mod machine_revocation;
 mod organization_workspaces;
@@ -273,7 +274,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .reached_central(fleet_runtime::PausePoint::BeforePersonApprovalTurn)
                 .await;
         }
-        let turn = self.execution.take_central_turn().await;
+        let turn = if frame_turns::person_frame_needs_central_turn(&request) {
+            Some(self.execution.take_central_turn().await)
+        } else {
+            None
+        };
         let Some((organization, person)) = self.current_person_link_floors(connection).await?
         else {
             return Ok(PersonLinkReply::Reconnect);
@@ -484,7 +489,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         })
     }
 
-    /// Decides the ticket's grants under the turn, then signs it after releasing the turn.
+    /// Decides the ticket's grants from the current floors and scopes, then signs it.
     async fn handle_ticket_issuance(
         &self,
         connection: &PersonSocketAttachment,
@@ -494,14 +499,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             central_link_protocol::person_link_rpc::IssueMachineCapabilityTicket,
         >,
     ) -> Result<PersonLinkReply, StoreFailure> {
-        let decided = {
-            let _turn = self.execution.take_central_turn().await;
-            if self.current_person_link_floors(connection).await?.is_none() {
-                return Ok(PersonLinkReply::Reconnect);
-            }
-            self.decide_ticket_on_person_link(connection, &request.body)
-                .await
-        };
+        if self.current_person_link_floors(connection).await?.is_none() {
+            return Ok(PersonLinkReply::Reconnect);
+        }
+        let decided = self
+            .decide_ticket_on_person_link(connection, &request.body)
+            .await;
         let answer = match decided {
             Ok(decided) => Ok(decided.issue().await),
             Err(failure) => Err(failure),

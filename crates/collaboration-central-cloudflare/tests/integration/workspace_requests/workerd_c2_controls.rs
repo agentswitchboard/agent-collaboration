@@ -43,6 +43,7 @@ pub enum EnrollmentReadQuery {
     ByEnrollment,
     MachineById,
     ActiveEnrollment,
+    LinkAuthority,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]

@@ -6,6 +6,7 @@
 use super::replay::{Retained, digest};
 use super::session_approval_lifecycle::{OwnerStanding, owner_standing};
 use crate::WorkspaceRuntime;
+use crate::governance_list_turn::ListTurn;
 use crate::workspace_governance_store::caller::{GovernanceCaller, second_factor_window};
 use crate::workspace_governance_store::join_request_store::GovernanceActor;
 use crate::workspace_governance_store::session_approval_store::{
@@ -28,12 +29,15 @@ fn refused(reason: Refusal) -> Reply {
 }
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
-    /// Answer one Mac owner session approval call under the organization turn.
+    /// Answer one Mac owner session approval call. A decision runs in the
+    /// organization turn its caller holds; a list says whether its caller
+    /// holds it in `list_turn`.
     pub(crate) async fn execute_person_session_approval_held(
         &self,
         caller: &GovernanceCaller,
         op: Op,
         now: Timestamp,
+        list_turn: ListTurn,
     ) -> Result<Reply, StoreFailure> {
         match op {
             Op::ListMyMachineSessionApprovals {
@@ -48,7 +52,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 {
                     return Ok(refused(Refusal::InvalidCursor {}));
                 }
-                self.expire_due_session_approvals(caller.person(), now)
+                self.expire_due_session_approvals(caller.person(), now, list_turn)
                     .await?;
                 let limit = u16::from(limit);
                 let mut page = read_owner_page(

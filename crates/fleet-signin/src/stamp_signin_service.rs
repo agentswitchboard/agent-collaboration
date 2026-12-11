@@ -67,7 +67,7 @@ impl<'owner, H: CentralStore, S: WorkspaceStores> SignInService<'owner, H, S> {
 
     pub async fn prepare_standing(&self) -> Result<(), StoreFailure> {
         let authority = self.standing;
-        if authority.needs_check() {
+        if let Some(observed_under) = authority.needs_check() {
             let stored = self.store.read_stamp().await?;
             if let StoredStampRead::Stamped(stamp) = &stored
                 && stamp.organization_id() != self.execution.organization()
@@ -84,6 +84,7 @@ impl<'owner, H: CentralStore, S: WorkspaceStores> SignInService<'owner, H, S> {
                 }
             };
             authority.record_stamp_observation(
+                observed_under,
                 &stored,
                 verified
                     .as_ref()
@@ -100,10 +101,7 @@ impl<'owner, H: CentralStore, S: WorkspaceStores> SignInService<'owner, H, S> {
         if &request.organization_id != self.execution.organization() {
             return Err(Failure::OrganizationMismatch);
         }
-        {
-            let _turn = self.execution.take_central_turn().await;
-            self.prepare_standing().await?;
-        }
+        self.prepare_standing().await?;
         let check = self.verify.as_deref().ok_or(Failure::Unavailable)?;
         let verified = check
             .verify_statement(request.organization_statement.as_str())
@@ -262,7 +260,6 @@ impl<'owner, H: CentralStore, S: WorkspaceStores> SignInService<'owner, H, S> {
         if &request.organization_id != self.execution.organization() {
             return Err(Failure::OrganizationMismatch);
         }
-        let _turn = self.execution.take_central_turn().await;
         let StoredStampRead::Stamped(stamp) = self
             .store
             .read_stamp()

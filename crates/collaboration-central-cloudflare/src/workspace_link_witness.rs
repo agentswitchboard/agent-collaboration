@@ -19,7 +19,19 @@ pub(super) enum EnrollmentQuery {
     ByEnrollment,
     MachineById,
     ActiveEnrollment,
+    /// The machine, the named enrollment and the current enrollment, read by
+    /// a live link restoration in one statement.
+    LinkAuthority,
 }
+
+/// `fleet-machine-login`'s `read_link_authority.sql`, without its final newline.
+const LINK_AUTHORITY_SQL: &str = concat!(
+    "SELECT 'machine' AS row_kind, machine_id, state, enrollment_generation, NULL AS approval_id, NULL AS base_generation, NULL AS end_reason, NULL AS machine_client_id, NULL AS last_grant_at, NULL AS ended_at FROM login_machines WHERE machine_id = ?\n",
+    "UNION ALL\n",
+    "SELECT 'candidate' AS row_kind, m.machine_id, a.state, NULL AS enrollment_generation, a.approval_id, a.base_generation, a.end_reason, a.machine_client_id, a.last_grant_at, a.ended_at FROM login_machine_approvals a LEFT JOIN login_machines m ON m.machine_id = a.machine_id WHERE a.approval_id = ?\n",
+    "UNION ALL\n",
+    "SELECT 'active' AS row_kind, m.machine_id, a.state, NULL AS enrollment_generation, a.approval_id, a.base_generation, a.end_reason, a.machine_client_id, a.last_grant_at, a.ended_at FROM login_machine_approvals a INNER JOIN login_machines m ON m.machine_id = a.machine_id WHERE a.machine_id = ? AND a.state = 'enrolled'",
+);
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum ReadResult {
@@ -212,6 +224,7 @@ fn classify(sql: &str) -> Option<EnrollmentQuery> {
         | "SELECT machine_id,state,enrollment_generation FROM login_machines WHERE machine_id=?" => {
             Some(EnrollmentQuery::MachineById)
         }
+        LINK_AUTHORITY_SQL => Some(EnrollmentQuery::LinkAuthority),
         _ => None,
     }
 }

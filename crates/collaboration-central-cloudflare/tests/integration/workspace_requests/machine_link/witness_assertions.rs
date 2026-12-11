@@ -186,11 +186,8 @@ pub(super) fn reconstruction(
             && restored.sequence > handler.sequence,
         "current live restoration outcome or instance is wrong",
     )?;
-    let required = [
-        EnrollmentReadQuery::ByEnrollment,
-        EnrollmentReadQuery::MachineById,
-        EnrollmentReadQuery::ActiveEnrollment,
-    ];
+    // One statement reads the machine, the named and the current enrollment.
+    let required = [EnrollmentReadQuery::LinkAuthority];
     let mut next = 0;
     for record in fresh {
         if record.instance_id == constructor.instance_id
@@ -208,7 +205,7 @@ pub(super) fn reconstruction(
     }
     require(
         next == required.len(),
-        "all three actual live enrollment reads must complete in order before restoration",
+        "the actual live link authority read must complete before restoration",
     )?;
     Ok((constructor.instance_id, restored.sequence))
 }

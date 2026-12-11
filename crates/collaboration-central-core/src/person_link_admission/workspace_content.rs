@@ -99,7 +99,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     pub(super) async fn handle_workspace_content(
         &self,
         connection: &PersonSocketAttachment,
-        turn: TurnGuard<'_>,
+        turn: Option<TurnGuard<'_>>,
         frame: PersonFrame,
         organization: OrganizationFloor,
         person: PersonFloor,

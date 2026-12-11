@@ -87,7 +87,7 @@ function witnessFrames(): {
   append({ kind: "constructor", objectId });
   append({ kind: "handler", objectId, instanceId: newInstance, attachment });
   for (const correlationId of correlations) {
-    for (const query of ["byEnrollment", "machineById", "activeEnrollment"])
+    for (const query of ["linkAuthority"])
       append({ kind: "enrollmentRead", objectId, query, outcome: "read" });
     append({ kind: "restoreResult", objectId, correlationId, outcome: "admitted" });
     append({ kind: "alarmSnapshot", objectId, correlationId, earliestDueMs: null, alarmMs: null });

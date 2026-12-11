@@ -6,6 +6,7 @@
 //! nothing, so the person retries with the same operation.
 use super::PersonLinkReply;
 use super::replies::{committed_write_reply, organization_read_reply};
+use crate::governance_list_turn::ListTurn;
 use crate::{GovernanceCaller, WorkspaceRuntime};
 use central_link_protocol::person_link_rpc::{
     PersonSessionApprovalOp, PersonSessionApprovalRpc, UpdateOrgWorkspaceSettingsRpc,
@@ -22,7 +23,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     pub(super) async fn handle_workspace_governance(
         &self,
         connection: &PersonSocketAttachment,
-        turn: TurnGuard<'_>,
+        turn: Option<TurnGuard<'_>>,
         frame: PersonFrame,
         organization: OrganizationFloor,
         person: PersonFloor,
@@ -37,6 +38,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             organization,
             person,
         );
+        // A list without the turn takes it only to expire a due row.
+        let list_turn = match turn {
+            Some(_) => ListTurn::Held,
+            None => ListTurn::NotHeld,
+        };
         let reply = match frame {
             PersonFrame::WorkspaceMembership {
                 correlation,
@@ -74,7 +80,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                         | WorkspaceJoinRequestOp::ListWorkspaceJoinRequests { .. }
                 );
                 let answer = self
-                    .execute_workspace_join_request_held(&caller, request.body, now)
+                    .execute_workspace_join_request_held(&caller, request.body, now, list_turn)
                     .await
                     .map(Box::new);
                 drop(turn);
@@ -102,7 +108,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     PersonSessionApprovalOp::ListMyMachineSessionApprovals { .. }
                 );
                 let answer = self
-                    .execute_person_session_approval_held(&caller, request.body, now)
+                    .execute_person_session_approval_held(&caller, request.body, now, list_turn)
                     .await
                     .map(Box::new);
                 drop(turn);

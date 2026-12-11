@@ -40,7 +40,7 @@ pub use typed_link_application::{
     AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork, CentralLinkDispatcher,
     CommittedEnrollmentEnd, LinkCallCompletion, MovedSessionBacklog, OwnerCreateAuthority,
     OwnerReattachAuthority, PersonCreateSessionOutcome, PersonCreatedSession, TypedCallCarrier,
-    is_approval_holder_call,
+    approval_holder_call_binds_socket, is_approval_holder_call,
 };
 pub use typed_link_dispatch::{
     DispatchedCentralCall, MacCallResult, TYPED_LINK_CALL_TIMEOUT, TargetCheckedCentralCall,
@@ -60,9 +60,12 @@ mod workspace_caller;
 pub use fleet_workspace_access::ActorIdentityPlan;
 pub use workspace_caller::PersonActorPlanFuture;
 pub use workspace_caller::{CheckedRequestSession, SessionAdmissionFuture, WorkspaceCaller};
+mod governance_list_turn;
 mod workspace_collaboration_checkpoints;
 mod workspace_collaboration_requests;
 mod workspace_collaboration_store;
+#[cfg(feature = "test-support")]
+pub use governance_list_turn::GovernanceExpiryHold;
 mod workspace_governance;
 mod workspace_governance_store;
 pub use workspace_governance_store::GovernanceCaller;
