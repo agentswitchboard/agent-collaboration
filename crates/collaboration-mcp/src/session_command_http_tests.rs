@@ -512,3 +512,6 @@ async fn the_local_owner_drives_an_unbound_session_through_every_command_tool() 
     let range = call("session_command_body_range", body_range(&rig)).await;
     assert_eq!(range["kind"], "ok", "{range}");
 }
+
+#[path = "session_command_dispatch_tests.rs"]
+mod dispatch_cases;

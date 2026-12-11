@@ -64,6 +64,8 @@ mod session_read_loads;
 mod session_read_tools;
 mod session_tools;
 pub use read_connection_pool::{ReadConnectionPool, ReaderPoolLimits};
+#[cfg(test)]
+pub(crate) use session_command_tools::{CommandCall, SessionCommandTool, answer_command};
 pub(crate) use session_read_http::{SessionReadIntercept, serve_session_reads};
 pub use session_read_loads::{SavedLoad, SavedSessionLoads};
 #[cfg(test)]
