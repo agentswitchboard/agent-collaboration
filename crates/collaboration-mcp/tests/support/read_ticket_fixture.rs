@@ -1,5 +1,7 @@
 //! Test fixture: a real ticket authority feed, synced into a real gate, and tickets signed with
-//! a real ML-DSA-65 key over the canonical v1 message, for the session read admission tests.
+//! a real ML-DSA-65 key over the canonical v1 message, for the session read and command
+//! admission tests. Declared once by the package's unit tests and once by its integration
+//! aggregate.
 
 use std::sync::Arc;
 
@@ -152,13 +154,24 @@ impl ReadTicketFixture {
         FeedBinding::router(ORGANIZATION, &MACHINE.parse().expect("machine")).expect("binding")
     }
 
-    /// A ticket for `person` granting read on workspaces `1..=count`, signed with the feed's key.
+    /// A ticket for `person` granting read and write on workspaces `1..=count`, signed with the
+    /// feed's key: admitted, it reads and drives their sessions.
     pub(crate) fn ticket(person: &str, count: u16) -> String {
+        Self::ticket_granting(person, count, WorkspacePermissions::ReadWrite)
+    }
+
+    /// A ticket for `person` granting `permissions` on workspaces `1..=count`, signed with the
+    /// feed's key.
+    pub(crate) fn ticket_granting(
+        person: &str,
+        count: u16,
+        permissions: WorkspacePermissions,
+    ) -> String {
         let grants = (1..=count)
             .map(|index| WorkspaceGrant {
                 workspace_id: TicketWorkspaceId::from_bytes(bytes(&workspace(index)))
                     .expect("workspace"),
-                permissions: WorkspacePermissions::ReadWrite,
+                permissions,
                 workspace_auth_epoch: 1,
                 allowance_generation: 1,
             })

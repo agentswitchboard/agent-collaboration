@@ -116,6 +116,20 @@ fn reads_sessions_follows_the_role_resolver_and_the_state() {
     );
 }
 
+/// `DriveSessions` comes from the same resolver (`mac-cutover/DEL-16`): both assignable roles
+/// drive while active; the reserved member role and a removed membership never do.
+#[test]
+fn drives_sessions_follows_the_role_resolver_and_the_state() {
+    assert!(membership(MembershipState::Active, WorkspaceRole::WorkspaceManager).drives_sessions());
+    assert!(
+        membership(MembershipState::Active, WorkspaceRole::WorkspaceOperator).drives_sessions()
+    );
+    assert!(!membership(MembershipState::Active, WorkspaceRole::WorkspaceMember).drives_sessions());
+    assert!(
+        !membership(MembershipState::Removed, WorkspaceRole::WorkspaceManager).drives_sessions()
+    );
+}
+
 #[test]
 fn damaged_authority_payloads_are_corrupt() {
     for (kind, json) in [

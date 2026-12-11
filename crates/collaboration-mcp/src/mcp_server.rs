@@ -58,6 +58,7 @@ mod provider_observation_schema_test;
 mod read_connection_pool;
 mod result_converters;
 mod schema_binding;
+mod session_command_tools;
 mod session_read_http;
 mod session_read_loads;
 mod session_read_tools;
@@ -115,10 +116,14 @@ impl ToolSurface {
             &router,
             native_definitions.map(NativeSchemaDefinitions::definitions),
         );
-        // The session read tools are answered in front of the MCP library, so the reply's
-        // hand-over runs inside the revocation gate's lock; they are listed here all the same.
+        // The session read and command tools are answered in front of the MCP library, so they
+        // take only read credentials. The read tools' and the body range read's replies are
+        // handed over inside the revocation gate's lock; the other command tools' replies, which
+        // can carry session content such as a pulled-back prompt, go out as the command's effect
+        // left them, after the command owner's own checks. They are listed here all the same.
         if endpoint == McpEndpoint::Session {
             tools.extend(session_read_tools::read_tool_catalog());
+            tools.extend(session_command_tools::command_tool_catalog());
         }
         Self {
             endpoint,
@@ -165,11 +170,7 @@ pub fn endpoint_tool_names(endpoint: McpEndpoint) -> Vec<String> {
         .list_all()
         .into_iter()
         .map(|tool| tool.name.to_string())
-        .chain(
-            read_tools_served_on(endpoint)
-                .iter()
-                .map(|tool| tool.name().to_owned()),
-        )
+        .chain(intercepted_tools_served_on(endpoint).map(str::to_owned))
         .collect();
     names.sort();
     names
@@ -180,21 +181,27 @@ pub fn endpoint_tool_names(endpoint: McpEndpoint) -> Vec<String> {
 pub(crate) fn endpoint_serving(tool: &str) -> Option<McpEndpoint> {
     McpEndpoint::ALL.into_iter().find(|endpoint| {
         endpoint_tool_router(*endpoint).has_route(tool)
-            || read_tools_served_on(*endpoint)
-                .iter()
-                .any(|read| read.name() == tool)
+            || intercepted_tools_served_on(*endpoint).any(|served| served == tool)
     })
 }
 
-/// The session read tools `endpoint` serves in front of the MCP library: all of them on
-/// `/mcp/session`, none elsewhere.
-fn read_tools_served_on(
-    endpoint: McpEndpoint,
-) -> &'static [crate::session_read_admission::SessionReadTool] {
-    match endpoint {
-        McpEndpoint::Session => &session_read_tools::SERVED_READ_TOOLS,
-        McpEndpoint::Coordination | McpEndpoint::Workspace => &[],
-    }
+/// The session read and command tools `endpoint` serves in front of the MCP library: all of
+/// them on `/mcp/session`, none elsewhere.
+fn intercepted_tools_served_on(endpoint: McpEndpoint) -> impl Iterator<Item = &'static str> {
+    let (reads, commands): (
+        &[crate::session_read_admission::SessionReadTool],
+        &[session_command_tools::SessionCommandTool],
+    ) = match endpoint {
+        McpEndpoint::Session => (
+            &session_read_tools::SERVED_READ_TOOLS,
+            &session_command_tools::SessionCommandTool::ALL,
+        ),
+        McpEndpoint::Coordination | McpEndpoint::Workspace => (&[], &[]),
+    };
+    reads
+        .iter()
+        .map(|tool| tool.name())
+        .chain(commands.iter().map(|tool| tool.name()))
 }
 
 /// The MCP server name an endpoint reports at initialize.

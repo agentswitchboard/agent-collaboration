@@ -3,8 +3,10 @@
 //! The grants are the workspaces where the person's membership grants `ReadSessions` and the
 //! machine's allowance is active, read under the organization turn, each carrying the epoch and
 //! generation it was read at; the ticket carries the organization and person Sign-in revisions.
-//! A change committed after the read is cut by the fences the receivers hold, so issuance needs
-//! no lock beyond the custody's own guarded release. Drive is defined in M3 and never granted.
+//! A grant carries write as well as read where the membership's role also grants
+//! `DriveSessions` (`mac-cutover/DEL-16`, D43): the Mac admits it as drive. A change committed
+//! after the read is cut by the fences the receivers hold, so issuance needs no lock beyond the
+//! custody's own guarded release.
 
 use super::authority_reads::{read_machine_allowances, read_person_authority};
 use super::custody_port::TicketCustodyPort;
@@ -91,7 +93,11 @@ pub(crate) async fn decide_ticket_scope(
                 WorkspaceGrant {
                     workspace_id: TicketWorkspaceId::from_bytes(bytes)
                         .map_err(|_| corrupt("workspace_members.workspace_id"))?,
-                    permissions: WorkspacePermissions::Read,
+                    permissions: if member.drives_sessions() {
+                        WorkspacePermissions::ReadWrite
+                    } else {
+                        WorkspacePermissions::Read
+                    },
                     workspace_auth_epoch: member.workspace_auth_epoch,
                     allowance_generation,
                 },

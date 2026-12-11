@@ -6,6 +6,7 @@
 
 mod agent_output_correlation;
 mod agent_output_watch;
+mod body_range_read;
 mod command_core;
 mod command_ports;
 mod command_service;

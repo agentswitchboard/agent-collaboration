@@ -3,7 +3,26 @@
 use crate::ConformanceResult as Result;
 use central_link_protocol::ticket_authority_feed::{AuthorityDelta, AuthorityFloor};
 use fleet_signin::ticket_authority::{AdmittedTicket, WorkspaceDenial};
+use workspace_capability_ticket::{VerifiedWorkspaceCapabilityTicket, WorkspacePermissions};
 use workspace_ids::{PersonId, WorkspaceId};
+
+/// Every grant Central signed into the ticket carries `expected`: write as well as read exactly
+/// where the person's role drives sessions (`mac-cutover/DEL-16`).
+pub(super) fn expect_signed_permissions(
+    verified: &VerifiedWorkspaceCapabilityTicket,
+    expected: WorkspacePermissions,
+    label: &str,
+) -> Result<()> {
+    let signed: Vec<WorkspacePermissions> = verified
+        .grants()
+        .iter()
+        .map(|grant| grant.permissions)
+        .collect();
+    if signed.is_empty() || signed.iter().any(|permissions| *permissions != expected) {
+        return Err(format!("{label}: Central signed {signed:?}, expected {expected:?}").into());
+    }
+    Ok(())
+}
 
 /// The ticket admitted exactly `granted` and denied exactly `denied`, in any order.
 pub(super) fn expect_grants(

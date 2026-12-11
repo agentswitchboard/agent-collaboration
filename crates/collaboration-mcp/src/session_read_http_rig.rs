@@ -106,6 +106,7 @@ impl ReadRig {
                 "fixture-owner".to_owned(),
             )
             .expect("owner identity"),
+            commands: None,
         });
         let api = ServedApi::tcp_with_proxy_authority(&config, "127.0.0.1:0", None, proxy).await;
         Self {

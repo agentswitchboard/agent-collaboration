@@ -5,13 +5,12 @@
 use std::sync::Arc;
 
 use switchboard_session_calls::{
-    AppendStagePieceRequest, BODY_RANGE_MAX_BYTES, BeginStageRequest, BodyRangeBody,
-    BodyRangeRequest, BodyRangeResponse, CancelStageRequest, CommandAction, CommandEnding,
-    CommandRequest, CommandResponse, FinalizeStageRequest, INLINE_PROMPT_MAX_BYTES, PromptPart,
-    RequestStatusRequest, RequestStatusResponse, SessionCallResponse, SessionReadEnding,
-    StageResponse,
+    AppendStagePieceRequest, BeginStageRequest, BodyRangeRequest, BodyRangeResponse,
+    CancelStageRequest, CommandAction, CommandEnding, CommandRequest, CommandResponse,
+    FinalizeStageRequest, INLINE_PROMPT_MAX_BYTES, PromptPart, RequestStatusRequest,
+    RequestStatusResponse, StageResponse,
 };
-use switchboard_session_log::{AdmittedPart, BodyBlobRead, QueueChangeKind, SessionLogKey};
+use switchboard_session_log::{AdmittedPart, QueueChangeKind, SessionLogKey};
 use switchboard_session_payloads::{
     CommandReceiptState, CommandRefusalCode, Item, ItemOrder, Sha256Hex, TurnId,
 };
@@ -21,8 +20,7 @@ use workspace_ids::SessionReadAddress;
 
 use crate::agent_output_correlation::{RecordedPlacement, steered_into};
 use crate::command_core::{
-    Admitted, CommandCore, CommandServiceParts, DRIVE, NotAdmitted, OwnerState, READ,
-    READ_AND_DRIVE,
+    Admitted, CommandCore, CommandServiceParts, DRIVE, NotAdmitted, OwnerState, READ_AND_DRIVE,
 };
 use crate::command_values::{EntryChange, NewPrompt, PromptAsk, StageRefusal, unrecorded};
 use crate::content_digest::{command_digest, manifest_digest};
@@ -31,7 +29,7 @@ use crate::saved_answer::{pulled_back_target, queued_parts, saved_answer};
 /// The command owner of every session on this Router.
 #[derive(Clone)]
 pub struct SessionCommandService {
-    core: Arc<CommandCore>,
+    pub(crate) core: Arc<CommandCore>,
 }
 
 /// The checks every new request meets before it is decided (R60, R69, D41).
@@ -757,44 +755,16 @@ impl SessionCommandPort for SessionCommandService {
         }
     }
 
+    /// The reply as prepared: a server that sends it over a network hands it over through
+    /// [`SessionCommandService::read_body_range_guarded`]'s barrier instead.
     async fn read_body_range(
         &self,
         principal: &VerifiedReadPrincipal,
         request: BodyRangeRequest,
     ) -> BodyRangeResponse {
-        let refused = || SessionCallResponse::Ending {
-            ending: SessionReadEnding::Refused,
-        };
-        let Ok(admitted) = self
-            .admitted(principal, &request.address, request.read_version, READ)
+        self.read_body_range_guarded(principal, request)
             .await
-        else {
-            return refused();
-        };
-        let max = u64::from(request.max_bytes.get().min(BODY_RANGE_MAX_BYTES));
-        let body = match self
-            .core
-            .writer
-            .read_body_blob(
-                &admitted.log_key,
-                &request.blob_id,
-                request.offset,
-                Some(max),
-            )
-            .await
-        {
-            Ok(BodyBlobRead::Bytes { total_bytes, bytes }) => BodyRangeBody::Range {
-                offset: request.offset,
-                total_bytes,
-                bytes,
-            },
-            Ok(BodyBlobRead::Released) => BodyRangeBody::Released,
-            Ok(BodyBlobRead::NotFound) | Err(_) => BodyRangeBody::NotFound,
-        };
-        SessionCallResponse::Ok {
-            address: request.address,
-            waiting_prompts: Vec::new(),
-            body,
-        }
+            .into_parts()
+            .0
     }
 }

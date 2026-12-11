@@ -95,11 +95,12 @@ fn reply_at(id: &str, place: u64, text: &str) -> Result<Item, ReaderError> {
     })
 }
 
-/// One running session bound to a workspace, with one saved reply, and the read service over
-/// its log, released through `gate`.
+/// One running session, bound to a workspace or to none, with one saved reply, and the read
+/// service over its log, released through `gate`.
 pub struct OneSessionReader {
     service: SessionReadService,
     writer: Arc<SessionLogWriter>,
+    directory: Arc<OneSession>,
     key: SessionLogKey,
     gate: Arc<RevocationGate>,
     address: SessionReadAddress,
@@ -143,6 +144,23 @@ impl OneSessionReader {
         clock: Arc<dyn RuntimeClock>,
         limits: ReadLimits,
     ) -> Result<Self, ReaderError> {
+        Self::open_bound_to(folder, machine_id, Some(workspace), gate, clock, limits).await
+    }
+
+    /// [`Self::open_with_limits`] with the session bound to `workspace`, or to no workspace,
+    /// which only the verified local owner reaches (D43).
+    ///
+    /// # Errors
+    ///
+    /// The log could not be opened or written.
+    pub async fn open_bound_to(
+        folder: &Path,
+        machine_id: MachineId,
+        workspace: Option<&WorkspaceId>,
+        gate: Arc<RevocationGate>,
+        clock: Arc<dyn RuntimeClock>,
+        limits: ReadLimits,
+    ) -> Result<Self, ReaderError> {
         let (writer, task) = SessionLogWriter::open(
             &folder.join("session-log.sqlite"),
             Arc::clone(&clock),
@@ -161,9 +179,7 @@ impl OneSessionReader {
             })
             .await?;
         let central: CentralSessionId = writer.mint_event_id().as_str().parse()?;
-        writer
-            .bind_registration(&key, &central, Some(workspace))
-            .await?;
+        writer.bind_registration(&key, &central, workspace).await?;
         writer
             .commit_events(
                 key.clone(),
@@ -175,16 +191,17 @@ impl OneSessionReader {
             .await?;
         let session_id: SessionId = SESSION.parse()?;
         let router_run_id: RouterRunId = RUN.parse()?;
+        let directory = Arc::new(OneSession {
+            session_id: session_id.clone(),
+            entry: SessionDirectoryEntry {
+                log_key: key.clone(),
+                attachment_generation: AttachmentGeneration::INITIAL,
+                running: true,
+            },
+        });
         let service = SessionReadService::new(ReadServiceParts {
             writer: Arc::clone(&writer),
-            directory: Arc::new(OneSession {
-                session_id: session_id.clone(),
-                entry: SessionDirectoryEntry {
-                    log_key: key.clone(),
-                    attachment_generation: AttachmentGeneration::INITIAL,
-                    running: true,
-                },
-            }),
+            directory: Arc::clone(&directory) as _,
             disclosure: Arc::new(NoApprovals),
             gate: Arc::clone(&gate),
             clock,
@@ -195,6 +212,7 @@ impl OneSessionReader {
         Ok(Self {
             service,
             writer,
+            directory,
             key,
             gate,
             address: SessionReadAddress {
@@ -222,6 +240,18 @@ impl OneSessionReader {
     #[must_use]
     pub fn address(&self) -> &SessionReadAddress {
         &self.address
+    }
+
+    /// The log's one writer, for a command owner over the same session.
+    #[must_use]
+    pub fn writer(&self) -> Arc<SessionLogWriter> {
+        Arc::clone(&self.writer)
+    }
+
+    /// The directory that holds this one session, for a command owner over the same session.
+    #[must_use]
+    pub fn directory(&self) -> Arc<dyn ReadSessionDirectory> {
+        Arc::clone(&self.directory) as _
     }
 
     /// Saves one more finished reply, item `id` at `place`.
