@@ -66,6 +66,7 @@ mod workspace_collaboration_requests;
 mod workspace_collaboration_store;
 #[cfg(feature = "test-support")]
 pub use governance_list_turn::GovernanceExpiryHold;
+mod organization_request_replay;
 mod workspace_governance;
 mod workspace_governance_store;
 pub use workspace_governance_store::GovernanceCaller;

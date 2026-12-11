@@ -203,6 +203,18 @@ impl AccountRow {
             AccountOwnership::PersonalOwnerOnly { owner_person_id } => Some(owner_person_id),
         }
     }
+
+    /// The view `plan_access_change` writes for a move to `next` that carries
+    /// no activation metadata (a disconnect): the access columns move, the
+    /// rest is as read.
+    pub fn view_after(&self, next: &McpAccountAccessStatus) -> AccountView {
+        let (access_state, account_generation, _, _) = access_columns(next);
+        AccountView {
+            access_state,
+            account_generation,
+            ..self.view.clone()
+        }
+    }
 }
 
 fn decode_account(row: &StoredRow<'_>) -> Result<AccountRow, StoreFailure> {

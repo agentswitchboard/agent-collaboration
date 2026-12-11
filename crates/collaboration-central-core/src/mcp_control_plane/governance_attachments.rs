@@ -71,7 +71,12 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         )
     }
 
-    /// Commit an attachment change with its history row; `Raced` is stale.
+    /// Commit an attachment change with its history row and answer `answer`;
+    /// `Raced` is stale. `None` answers with the changed attachment.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one change names its row, its move, its history and its answer"
+    )]
     pub(super) async fn change_attachment(
         &self,
         read: &AttachmentRow,
@@ -79,6 +84,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         actor: Option<&PersonId>,
         kind: PermissionChangeKind,
         extra: Vec<GuardedStatement>,
+        answer: Option<McpPersonReply>,
         now: Timestamp,
     ) -> Result<McpPersonReply, StoreFailure> {
         let mut statements = vec![plan_attachment_change(read, &next, now)?];
@@ -94,10 +100,12 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             },
             now,
         )?);
+        let answer = answer.unwrap_or(McpPersonReply::Attachment { attachment: next });
+        self.stage_person_answer(&answer)?;
         if self.commit(statements, false).await? == Committed::Raced {
             return Ok(refused(McpPersonRefusal::StaleRevision));
         }
-        Ok(McpPersonReply::Attachment { attachment: next })
+        Ok(answer)
     }
 
     pub async fn attach_connector(
@@ -200,6 +208,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             },
             now,
         )?;
+        let answer = McpPersonReply::Attachment {
+            attachment: row.view.clone(),
+        };
+        self.stage_person_answer(&answer)?;
         if self
             .commit(vec![plan_insert_attachment(&row)?, event], false)
             .await?
@@ -207,9 +219,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         {
             return Ok(refused(McpPersonRefusal::Conflict));
         }
-        Ok(McpPersonReply::Attachment {
-            attachment: row.view,
-        })
+        Ok(answer)
     }
 
     /// D12: only the personal owner binds their own connected account.
@@ -259,6 +269,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             Some(person),
             PermissionChangeKind::BindAccount,
             Vec::new(),
+            None,
             now,
         )
         .await
@@ -292,6 +303,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             Some(person),
             PermissionChangeKind::CeilingUpdated,
             Vec::new(),
+            None,
             now,
         )
         .await
@@ -338,6 +350,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             Some(person),
             PermissionChangeKind::OwnerDefaultUpdated,
             Vec::new(),
+            None,
             now,
         )
         .await
@@ -380,7 +393,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             attachment_revision: read.view.attachment_revision + 1,
             ..read.view.clone()
         };
-        self.change_attachment(&read, next, Some(person), kind, Vec::new(), now)
+        self.change_attachment(&read, next, Some(person), kind, Vec::new(), None, now)
             .await
     }
 
@@ -433,20 +446,16 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             person,
             now,
         )?;
-        match self
-            .change_attachment(
-                &read,
-                next,
-                Some(person),
-                PermissionChangeKind::GrantUpdated,
-                vec![put],
-                now,
-            )
-            .await?
-        {
-            McpPersonReply::Attachment { .. } => Ok(McpPersonReply::SubjectGrant { grant }),
-            refusal => Ok(refusal),
-        }
+        self.change_attachment(
+            &read,
+            next,
+            Some(person),
+            PermissionChangeKind::GrantUpdated,
+            vec![put],
+            Some(McpPersonReply::SubjectGrant { grant }),
+            now,
+        )
+        .await
     }
 
     pub async fn read_workspace_mcp(

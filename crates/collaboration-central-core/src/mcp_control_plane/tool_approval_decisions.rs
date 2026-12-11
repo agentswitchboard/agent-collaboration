@@ -151,8 +151,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             return Ok(refused(McpPersonRefusal::NotPermitted));
         }
         if row.is_due(now) {
+            let ended = refused(McpPersonRefusal::AlreadyTerminal);
+            self.stage_person_answer(&ended)?;
             self.expire_tool_approval(&row, now).await?;
-            return Ok(refused(McpPersonRefusal::AlreadyTerminal));
+            return Ok(ended);
         }
         let now_ms = now.timestamp_millis();
         let event = match decision {
@@ -174,6 +176,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             }
             Err(_) => return Ok(refused(McpPersonRefusal::AlreadyTerminal)),
         };
+        let answer = McpPersonReply::Approval {
+            approval: Box::new(next.card()),
+        };
+        self.stage_person_answer(&answer)?;
         let applied = match &next.status {
             McpToolApprovalStatus::ApprovedUnconsumed { .. } => {
                 self.approve(&next, person, now).await?
@@ -197,9 +203,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         if !applied {
             return Ok(refused(McpPersonRefusal::AlreadyTerminal));
         }
-        Ok(McpPersonReply::Approval {
-            approval: Box::new(next.card()),
-        })
+        Ok(answer)
     }
 
     /// Record an approval and move its due entry to the +10m consume deadline.

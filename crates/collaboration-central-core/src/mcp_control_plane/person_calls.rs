@@ -1,20 +1,73 @@
 //! One signed-in Person's `/ws/web` MCP call against the control plane. The
 //! person link has already checked the organization and the floors; every
 //! permission (Manager, F-35 owner pin, D12 split) is decided here, in the
-//! plane's own calls, so the person always gets a typed refusal.
-use super::control_plane::McpControlPlane;
+//! plane's own calls, so the person always gets a typed refusal. Every write
+//! goes through the organization request log (DA-R7): a retry with the same
+//! `operationId` replays the committed answer instead of applying twice.
+use super::control_plane::{McpControlPlane, PersonWrite};
 use super::governance_attachments::AttachRequest;
 use super::governance_catalog::{CatalogAuthority, ConnectorRegistration};
-use central_link_protocol::mcp_control_plane_rpc::{McpPersonOp, McpPersonReply};
+use crate::organization_request_replay::{Retained, digest, retained_answer};
+use central_link_protocol::mcp_control_plane_rpc::{McpPersonOp, McpPersonRefusal, McpPersonReply};
 use central_storage::StoreFailure;
 use fleet_runtime_ports::CentralStore;
+use fleet_workspace_access::ActorIdentityPlan;
 use workspace_ids::PersonId;
 use workspace_model::Timestamp;
 
 impl<Host: CentralStore> McpControlPlane<'_, Host> {
-    /// Run one person call. `operation_id`s are carried for the person's
-    /// retry; the plane's CAS guards make a repeated write refuse rather than
-    /// apply twice.
+    /// Run one person write as `actor`, through the request log: the same
+    /// actor and intent under a known `operationId` answer as before; another
+    /// actor or intent under it is `OperationConflict`; a fresh one runs and
+    /// commits its answer in its own batch. A read runs as it is.
+    pub async fn execute_person_write(
+        &self,
+        person: &PersonId,
+        authority: CatalogAuthority,
+        operation: McpPersonOp,
+        actor: ActorIdentityPlan,
+        now: Timestamp,
+    ) -> Result<McpPersonReply, StoreFailure> {
+        let Some(operation_id) = operation.operation_id().cloned() else {
+            return self
+                .execute_person_op(person, authority, operation, now)
+                .await;
+        };
+        let digest = digest(&operation)?;
+        match retained_answer::<McpPersonReply>(
+            self.host,
+            &operation_id,
+            &actor.actor,
+            &digest,
+            now,
+        )
+        .await?
+        {
+            Retained::Same(answer) => return Ok(answer),
+            Retained::Conflict => {
+                return Ok(McpPersonReply::Refused {
+                    reason: McpPersonRefusal::OperationConflict,
+                });
+            }
+            Retained::Absent => {}
+        }
+        self.set_person_write(Some(PersonWrite {
+            operation: operation_id,
+            actor,
+            digest,
+            now,
+            answer: None,
+        }))?;
+        let answer = self
+            .execute_person_op(person, authority, operation, now)
+            .await;
+        self.set_person_write(None)?;
+        answer
+    }
+
+    /// Run one person call without the request log. The person link runs
+    /// writes through `execute_person_write`; this is its dispatcher, and the
+    /// way reads and direct test drivers reach the plane.
     pub async fn execute_person_op(
         &self,
         person: &PersonId,

@@ -203,6 +203,32 @@ impl McpPersonOp {
             | Self::DecideMcpToolApproval { .. } => true,
         }
     }
+
+    /// The operation id a write is retained and replayed under; reads have
+    /// none.
+    #[must_use]
+    pub const fn operation_id(&self) -> Option<&RequestId> {
+        match self {
+            Self::ListConnectors { .. }
+            | Self::ListAccounts {}
+            | Self::ReadWorkspaceMcp { .. }
+            | Self::ListMcpToolApprovals { .. }
+            | Self::ReadMcpToolApproval { .. } => None,
+            Self::RegisterConnector { operation_id, .. }
+            | Self::UpdateConnectorTools { operation_id, .. }
+            | Self::StartAccountConnect { operation_id, .. }
+            | Self::DisconnectAccount { operation_id, .. }
+            | Self::AttachConnector { operation_id, .. }
+            | Self::BindPersonalAccount { operation_id, .. }
+            | Self::SetAttachmentCeiling { operation_id, .. }
+            | Self::SetOwnerPersonalDefault { operation_id, .. }
+            | Self::SetAttachmentState { operation_id, .. }
+            | Self::SetSubjectGrant { operation_id, .. }
+            | Self::PreviewPolicyChange { operation_id, .. }
+            | Self::ConfirmPolicyProposal { operation_id, .. }
+            | Self::DecideMcpToolApproval { operation_id, .. } => Some(operation_id),
+        }
+    }
 }
 
 /// One attachment with its grants and rules.

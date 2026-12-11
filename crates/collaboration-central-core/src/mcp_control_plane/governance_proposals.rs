@@ -5,7 +5,7 @@
 //! Org and no-auth rules belong to the workspace's Managers; a personal
 //! attachment's rules belong to its owner alone (D12).
 use super::catalog_rows::read_connector;
-use super::control_plane::McpControlPlane;
+use super::control_plane::{Committed, McpControlPlane};
 use super::proposal_rows::{plan_end_proposal, plan_insert_proposal, read_proposal};
 use super::sql_columns::{integer_value, text_value};
 use super::workspace_policy_rows::{AttachmentRow, plan_put_rule, read_attachment, read_rules};
@@ -103,9 +103,13 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             state: PolicyProposalState::Proposed,
             expires_at: now + chrono::Duration::milliseconds(MCP_PROPOSAL_TTL_MS),
         };
-        self.commit(vec![plan_insert_proposal(&proposal, now)?], false)
-            .await?;
-        Ok(McpPersonReply::Proposal { proposal })
+        let statement = plan_insert_proposal(&proposal, now)?;
+        let answer = McpPersonReply::Proposal { proposal };
+        self.stage_person_answer(&answer)?;
+        if self.commit(vec![statement], false).await? == Committed::Raced {
+            return Ok(refused(McpPersonRefusal::Conflict));
+        }
+        Ok(answer)
     }
 
     /// E8 confirm: one batch accepts the proposal, writes its rules, bumps the
@@ -143,9 +147,11 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             None
         };
         if let Some(state) = ending {
+            let stale = refused(McpPersonRefusal::StaleRevision);
+            self.stage_person_answer(&stale)?;
             self.commit(vec![plan_end_proposal(proposal, state, None, now)?], false)
                 .await?;
-            return Ok(refused(McpPersonRefusal::StaleRevision));
+            return Ok(stale);
         }
         let mut extra = vec![plan_end_proposal(
             proposal,
@@ -176,24 +182,21 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             workspace_policy_revision: read.view.workspace_policy_revision + 1,
             ..read.view.clone()
         };
-        match self
-            .change_attachment(
-                &read,
-                next,
-                Some(person),
-                PermissionChangeKind::RuleConfirmed,
-                extra,
-                now,
-            )
-            .await?
-        {
-            McpPersonReply::Attachment { .. } => Ok(McpPersonReply::Proposal {
-                proposal: PolicyProposalView {
-                    state: PolicyProposalState::Accepted,
-                    ..draft
-                },
-            }),
-            refusal => Ok(refusal),
-        }
+        let accepted = McpPersonReply::Proposal {
+            proposal: PolicyProposalView {
+                state: PolicyProposalState::Accepted,
+                ..draft
+            },
+        };
+        self.change_attachment(
+            &read,
+            next,
+            Some(person),
+            PermissionChangeKind::RuleConfirmed,
+            extra,
+            Some(accepted),
+            now,
+        )
+        .await
     }
 }

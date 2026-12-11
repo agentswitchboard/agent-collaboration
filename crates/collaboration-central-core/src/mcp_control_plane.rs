@@ -38,6 +38,8 @@ pub use tool_approval_decisions::MCP_APPROVAL_PAGE_LIMIT;
 pub use tool_calls::{MCP_APPROVAL_PENDING_TTL_MS, MCP_OPERATION_RETENTION_MS, StartedToolCall};
 
 #[cfg(test)]
+mod account_routing_test;
+#[cfg(test)]
 mod arming_race_test;
 #[cfg(test)]
 mod call_eligibility_test;

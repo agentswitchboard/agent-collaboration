@@ -143,6 +143,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             registered_by: person.clone(),
             created_at: now,
         };
+        let answer = McpPersonReply::Connector {
+            connector: Box::new(row.view.clone()),
+        };
+        self.stage_person_answer(&answer)?;
         if self
             .commit(vec![plan_insert_connector(&row)?], false)
             .await?
@@ -150,9 +154,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         {
             return Ok(refused(McpPersonRefusal::Conflict));
         }
-        Ok(McpPersonReply::Connector {
-            connector: Box::new(row.view),
-        })
+        Ok(answer)
     }
 
     /// Record the upstream's current tools: a new or changed tool takes a new
@@ -230,15 +232,20 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             schema_revision,
             now,
         )?;
+        // Exactly what `plan_update_tools` writes: both counters advance.
+        let answer = McpPersonReply::Connector {
+            connector: Box::new(ConnectorView {
+                tools,
+                tool_schema_revision: schema_revision,
+                catalog_revision: row.view.catalog_revision + 1,
+                ..row.view
+            }),
+        };
+        self.stage_person_answer(&answer)?;
         if self.commit(vec![statement], false).await? == Committed::Raced {
             return Ok(refused(McpPersonRefusal::StaleRevision));
         }
-        let updated = read_connector(self.host, connector)
-            .await?
-            .ok_or(StoreFailure::Unavailable)?;
-        Ok(McpPersonReply::Connector {
-            connector: Box::new(updated.view),
-        })
+        Ok(answer)
     }
 
     pub async fn list_connectors(
@@ -369,17 +376,19 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                 now,
             )?,
         };
-        if self.commit(vec![statement], false).await? == Committed::Raced {
-            return Ok(refused(McpPersonRefusal::StaleRevision));
-        }
-        Ok(McpPersonReply::CeremonyPrepared {
+        let answer = McpPersonReply::CeremonyPrepared {
             ceremony: PreparedCeremony {
                 account_id,
                 ceremony_id: ceremony,
                 expected_prior_generation,
                 target_generation,
             },
-        })
+        };
+        self.stage_person_answer(&answer)?;
+        if self.commit(vec![statement], false).await? == Committed::Raced {
+            return Ok(refused(McpPersonRefusal::StaleRevision));
+        }
+        Ok(answer)
     }
 
     /// Disconnect: bump to the disconnect generation and invalidate any
@@ -406,6 +415,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         else {
             return Ok(refused(McpPersonRefusal::AlreadyTerminal));
         };
+        let answer = McpPersonReply::Account {
+            account: row.view_after(&status),
+        };
+        self.stage_person_answer(&answer)?;
         if self
             .commit(vec![plan_access_change(&row, &status, None, now)?], false)
             .await?
@@ -413,12 +426,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         {
             return Ok(refused(McpPersonRefusal::StaleRevision));
         }
-        let updated = read_account(self.host, account)
-            .await?
-            .ok_or(StoreFailure::Unavailable)?;
-        Ok(McpPersonReply::Account {
-            account: updated.view,
-        })
+        Ok(answer)
     }
 
     /// Vault's conditional activation (F03): the lost-ack retry of the exact
