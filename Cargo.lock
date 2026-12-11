@@ -2005,6 +2005,7 @@ dependencies = [
  "switchboard-coordination-ports",
  "switchboard-outbound-tls",
  "switchboard-session-calls",
+ "switchboard-session-command-service",
  "switchboard-session-events",
  "switchboard-session-payloads",
  "switchboard-session-ports",

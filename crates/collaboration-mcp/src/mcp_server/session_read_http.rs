@@ -1,7 +1,10 @@
-//! The `/mcp/session` read tool intercept (`mac-cutover/DEL-15`, Lead decision G7).
+//! The `/mcp/session` read and command tool intercept (`mac-cutover/DEL-15`, Lead decision G7;
+//! `mac-cutover/DEL-16`).
 //!
 //! A `tools/call` for a session read tool is answered here, in front of the MCP library, so the
-//! reply's hand-over to the HTTP body can run inside the revocation gate's lock. The listener's
+//! reply's hand-over to the HTTP body can run inside the revocation gate's lock. A session
+//! command tool call is answered here too, while the Router serves its command owner, so it
+//! takes exactly the read tools' callers and never the agent tools' path. The listener's
 //! own DNS-rebinding guard has already run. This intercept applies the library's other checks
 //! to the calls it answers, with the library's answers: `Accept` must take both JSON and SSE
 //! (406), `Content-Type` must be JSON (415), the body is bounded (413), and a present
@@ -18,9 +21,11 @@ use axum::{
 };
 use collaboration_protocol::McpEndpoint;
 use rmcp::model::{ClientJsonRpcMessage, ClientRequest, ProtocolVersion};
+use switchboard_session_command_service::SessionCommandService;
 use tokio_util::sync::CancellationToken;
 
 use super::read_connection_pool::{McpSessionId, ReaderKey};
+use super::session_command_tools::{CommandCall, SessionCommandTool, answer_command};
 use super::session_read_tools::{ReadCall, SERVED_READ_TOOLS, SessionReadServing, answer};
 use crate::collaboration_api_router::CallAdmission;
 use crate::session_read_admission::{SessionReadTool, VerifiedHttpCaller};
@@ -74,7 +79,7 @@ pub(crate) async fn serve_session_reads(
     let Ok(bytes) = axum::body::to_bytes(body, intercept.max_request_body_bytes).await else {
         return payload_too_large(intercept.max_request_body_bytes);
     };
-    let Some(call) = read_call(&bytes) else {
+    let Some(call) = intercepted_call(&bytes, serving.commands.as_ref()) else {
         return next
             .run(Request::from_parts(parts, Body::from(bytes)))
             .await;
@@ -82,16 +87,71 @@ pub(crate) async fn serve_session_reads(
     if let Some(refusal) = transport_refusal(&parts.headers) {
         return refusal;
     }
-    answer(
-        serving,
-        &intercept.application,
-        call,
-        parts.extensions.get::<VerifiedHttpCaller>(),
-        mcp_session,
-        parts.extensions.get::<CallAdmission>().cloned(),
-        intercept.shutdown.child_token(),
-    )
-    .await
+    let caller = parts.extensions.get::<VerifiedHttpCaller>();
+    match call {
+        InterceptedCall::Read(call) => {
+            answer(
+                serving,
+                &intercept.application,
+                call,
+                caller,
+                mcp_session,
+                parts.extensions.get::<CallAdmission>().cloned(),
+                intercept.shutdown.child_token(),
+            )
+            .await
+        }
+        InterceptedCall::Command { call, commands } => {
+            // The listener's request slot belongs to the call until it has answered.
+            let _admission = parts.extensions.get::<CallAdmission>().cloned();
+            answer_command(commands, serving.readers.machine_id(), call, caller).await
+        }
+    }
+}
+
+/// A `tools/call` this intercept answers.
+enum InterceptedCall<'serving> {
+    Read(ReadCall),
+    Command {
+        call: CommandCall,
+        commands: &'serving SessionCommandService,
+    },
+}
+
+/// The session read or command tool call `bytes` carries, if it is one this intercept answers:
+/// a command tool call only while the Router serves `commands`.
+fn intercepted_call<'serving>(
+    bytes: &Bytes,
+    commands: Option<&'serving SessionCommandService>,
+) -> Option<InterceptedCall<'serving>> {
+    let ClientJsonRpcMessage::Request(request) = serde_json::from_slice(bytes).ok()? else {
+        return None;
+    };
+    let ClientRequest::CallToolRequest(call) = request.request else {
+        return None;
+    };
+    let name = call.params.name.as_ref();
+    let arguments = call
+        .params
+        .arguments
+        .map_or(serde_json::Value::Null, serde_json::Value::Object);
+    if let Some(tool) = SessionReadTool::named(name).filter(|tool| SERVED_READ_TOOLS.contains(tool))
+    {
+        return Some(InterceptedCall::Read(ReadCall {
+            id: request.id,
+            tool,
+            arguments,
+        }));
+    }
+    let tool = SessionCommandTool::named(name)?;
+    Some(InterceptedCall::Command {
+        call: CommandCall {
+            id: request.id,
+            tool,
+            arguments,
+        },
+        commands: commands?,
+    })
 }
 
 /// The MCP session the client named, when it named exactly one valid one.
@@ -102,26 +162,6 @@ fn mcp_session_id(headers: &HeaderMap) -> Option<McpSessionId> {
         return None;
     }
     McpSessionId::parse(value.as_bytes())
-}
-
-/// The read tool call `bytes` carries, if it is one this intercept answers.
-fn read_call(bytes: &Bytes) -> Option<ReadCall> {
-    let ClientJsonRpcMessage::Request(request) = serde_json::from_slice(bytes).ok()? else {
-        return None;
-    };
-    let ClientRequest::CallToolRequest(call) = request.request else {
-        return None;
-    };
-    let tool = SessionReadTool::named(call.params.name.as_ref())
-        .filter(|tool| SERVED_READ_TOOLS.contains(tool))?;
-    Some(ReadCall {
-        id: request.id,
-        tool,
-        arguments: call
-            .params
-            .arguments
-            .map_or(serde_json::Value::Null, serde_json::Value::Object),
-    })
 }
 
 /// The library's transport answers for a call this intercept would otherwise serve.

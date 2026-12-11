@@ -219,14 +219,14 @@ async fn the_local_owner_alone_is_refused_on_a_workspace_session_and_reads_with_
     assert_eq!(structured(&body)["kind"], "ok", "{body}");
 }
 
-/// A read credential reaches only the read tools: any other session tool refuses it before it
-/// does anything.
+/// A read credential reaches only the read and command tools: any other session tool refuses it
+/// before it does anything.
 #[tokio::test]
 async fn a_ticket_on_another_session_tool_is_refused() {
     let rig = ReadRig::open().await;
     let other_tool = crate::endpoint_tool_names(McpEndpoint::Session)
         .into_iter()
-        .find(|name| !name.starts_with("session_read_"))
+        .find(|name| !name.starts_with("session_read_") && !name.starts_with("session_command_"))
         .expect("another session tool");
     let token = ReadTicketFixture::ticket(OWNER, 2);
     let (_, _, body) = rig.call(&other_tool, &json!({}), &[ticket(&token)]).await;
@@ -413,3 +413,6 @@ mod load_cases;
 
 #[path = "session_read_reader_http_tests.rs"]
 mod reader_cases;
+
+#[path = "session_command_http_tests.rs"]
+mod command_cases;

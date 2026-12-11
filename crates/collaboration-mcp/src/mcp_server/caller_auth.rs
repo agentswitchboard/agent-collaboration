@@ -37,8 +37,8 @@ pub(super) fn authenticated_caller(
 }
 
 /// The agent caller of an agent tool. A read credential (a workspace ticket or a local owner
-/// proof) reaches only the session read tools, so every other tool refuses it here, before
-/// caller binding, admission or any effect.
+/// proof) reaches only the session read and command tools, so every other tool refuses it here,
+/// before caller binding, admission or any effect.
 pub(super) fn agent_caller(
     context: &rmcp::service::RequestContext<rmcp::service::RoleServer>,
 ) -> Result<McpAuthenticatedCaller, Box<CallToolResult>> {
@@ -48,7 +48,7 @@ pub(super) fn agent_caller(
             "kind": "readCredentialNotAccepted",
             "stage": "authentication",
             "effect": "none",
-            "message": "a workspace ticket or local owner proof reaches only the session read tools",
+            "message": "a workspace ticket or local owner proof reaches only the session read and command tools",
         })))),
     }
 }

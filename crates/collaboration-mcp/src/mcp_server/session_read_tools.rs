@@ -34,6 +34,7 @@ use switchboard_session_calls::{
     SearchResponse, SessionCallResponse, SessionPosition, SessionReadEnding, UnavailableReason,
     WaitingApprovalsRequest, WaitingApprovalsResponse,
 };
+use switchboard_session_command_service::SessionCommandService;
 use switchboard_session_payloads::{LoadQuery, LoadRequest};
 use switchboard_session_ports::{
     GuardedFollowFrames, GuardedReply, GuardedSessionReadPort, VerifiedReadPrincipal,
@@ -74,10 +75,11 @@ enum FollowPreTargetEnding {
     PreTargetEnding { ending: MachineReadEnding },
 }
 
-/// What `/mcp/session` serves the session read tools from, from the Router's assembly.
+/// What `/mcp/session` serves the session read and command tools from, from the Router's
+/// assembly.
 #[derive(Clone)]
 pub struct SessionReadServing {
-    /// What read credentials are checked against.
+    /// What read credentials are checked against; the command tools take the same callers.
     pub admission: SessionReadAdmission,
     /// Every logical reader's own connection: page pins outlive a single HTTP request.
     pub readers: Arc<ReadConnectionPool>,
@@ -85,6 +87,9 @@ pub struct SessionReadServing {
     pub loads: Arc<dyn SavedSessionLoads>,
     /// The Mac's owner, who requests and approves every admitted load.
     pub local_owner: ProviderIdentity,
+    /// The Router's command owner, which the command tools drive (`mac-cutover/DEL-16`):
+    /// `None` when the Router runs no managed agents, and then no command tool is answered.
+    pub commands: Option<SessionCommandService>,
 }
 
 /// The read tools this handler answers, and the ones it lists.
@@ -99,7 +104,7 @@ pub(crate) struct ReadCall {
 
 /// How a call ends before anything about a session is looked up.
 #[derive(Clone, Copy, Debug)]
-enum EndedBeforeLookup {
+pub(super) enum EndedBeforeLookup {
     /// The one refusal: no read credential for the tool, a refused credential, or arguments
     /// that are not the contract's request (an old three-part address included).
     Refused,
@@ -125,7 +130,7 @@ fn read_as(
 }
 
 /// The call's principal and its typed request, decoded strictly.
-fn admitted<Request: DeserializeOwned>(
+pub(super) fn admitted<Request: DeserializeOwned>(
     read_as: Result<VerifiedReadPrincipal, EndedBeforeLookup>,
     arguments: serde_json::Value,
 ) -> Result<(VerifiedReadPrincipal, Request), EndedBeforeLookup> {
@@ -164,7 +169,7 @@ fn search_ending(ended: EndedBeforeLookup, machine_id: &MachineId) -> SearchResp
 }
 
 /// A JSON-RPC result carrying `reply` as the tool result's structured content.
-fn result_message(id: &RequestId, reply: &impl Serialize) -> serde_json::Value {
+pub(super) fn result_message(id: &RequestId, reply: &impl Serialize) -> serde_json::Value {
     let structured = serde_json::to_value(reply).unwrap_or(serde_json::Value::Null);
     let message = ServerJsonRpcMessage::response(
         ServerResult::CallToolResult(CallToolResult::structured(structured)),
@@ -173,7 +178,7 @@ fn result_message(id: &RequestId, reply: &impl Serialize) -> serde_json::Value {
     serde_json::to_value(message).unwrap_or(serde_json::Value::Null)
 }
 
-fn json_bytes(value: &serde_json::Value) -> Bytes {
+pub(super) fn json_bytes(value: &serde_json::Value) -> Bytes {
     Bytes::from(serde_json::to_vec(value).unwrap_or_default())
 }
 
@@ -436,7 +441,7 @@ async fn follow_stream<Slot: Send + 'static>(
     response(body, "text/event-stream")
 }
 
-fn response(body: Body, content_type: &'static str) -> Response {
+pub(super) fn response(body: Body, content_type: &'static str) -> Response {
     let mut response = Response::new(body);
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -503,7 +508,7 @@ pub(crate) fn read_tool_catalog() -> Vec<Tool> {
 
 /// An output schema as MCP clients take it, as the library tools' schemas are made: an object
 /// root, and no boolean subschema. Every reply the read tools send is a JSON object.
-fn object_rooted(
+pub(super) fn object_rooted(
     schema: serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Map<String, serde_json::Value> {
     let mut schema = serde_json::Value::Object(schema);
@@ -517,7 +522,7 @@ fn object_rooted(
     fields
 }
 
-fn schema<Shape: schemars::JsonSchema>() -> serde_json::Map<String, serde_json::Value> {
+pub(super) fn schema<Shape: schemars::JsonSchema>() -> serde_json::Map<String, serde_json::Value> {
     match serde_json::to_value(schemars::schema_for!(Shape)) {
         Ok(serde_json::Value::Object(fields)) => fields,
         _ => serde_json::Map::new(),

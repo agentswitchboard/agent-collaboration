@@ -24,6 +24,7 @@ mod live_session;
 mod read_client;
 mod real_tailscale;
 mod seeded_session;
+mod session_command_serving;
 mod stack;
 
 use read_client::ticket_credential;

@@ -218,6 +218,9 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
             readers,
             loads: Arc::new(DirectorySavedLoads(directory)),
             local_owner,
+            // `/mcp/session` serves the command tools from the same command owner the Host
+            // stops at shutdown (mac-cutover/DEL-16).
+            commands: commands.as_ref().map(|runtime| runtime.service().clone()),
         },
         commands,
     })

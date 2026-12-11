@@ -82,10 +82,13 @@ fn resolved_success_schemas(
     super::super::ToolSurface::new(endpoint, None)
         .tools()
         .iter()
-        // The session read tools answer the read contract's own reply types, not the MCP tool
-        // output union these goldens hold (`mac-cutover/DEL-15`, Lead decision G2); their
-        // schemas are pinned to those types in `session_read_http_tests`.
-        .filter(|tool| !tool.name.starts_with("session_read_"))
+        // The session read and command tools answer their contracts' own reply types, not the
+        // MCP tool output union these goldens hold (`mac-cutover/DEL-15`, Lead decision G2;
+        // `mac-cutover/DEL-16`); their schemas are pinned to those types in
+        // `session_read_http_tests` and `session_command_http_tests`.
+        .filter(|tool| {
+            !tool.name.starts_with("session_read_") && !tool.name.starts_with("session_command_")
+        })
         .cloned()
         .filter_map(|tool| {
             tool.output_schema.map(|schema| {

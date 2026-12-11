@@ -40,6 +40,8 @@ router-clock.workspace = true
 session-event-model = { path = "../session-event-model", version = "0.1.39", optional = true }
 # The session read tools: their verified callers, ticket and local owner admission (DEL-15).
 switchboard-session-calls.workspace = true
+# The session command tools drive the Router's command owner (mac-cutover/DEL-16).
+switchboard-session-command-service.workspace = true
 switchboard-session-payloads.workspace = true
 switchboard-session-ports.workspace = true
 switchboard-session-read-service.workspace = true
