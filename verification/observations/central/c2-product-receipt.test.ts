@@ -36,9 +36,7 @@ function events(instanceId: string, correlationId: string, offset: number): C2Wi
     { kind: "constructor", objectId },
     ...(offset === 0 ? [{ kind: "upgrade", objectId, instanceId, attachments: [attachment] }] : []),
     { kind: "handler", objectId, instanceId, attachment },
-    { kind: "enrollmentRead", objectId, query: "byEnrollment", outcome: "read" },
-    { kind: "enrollmentRead", objectId, query: "machineById", outcome: "read" },
-    { kind: "enrollmentRead", objectId, query: "activeEnrollment", outcome: "read" },
+    { kind: "enrollmentRead", objectId, query: "linkAuthority", outcome: "read" },
     { kind: "restoreResult", objectId, correlationId, outcome: "admitted" },
     { kind: "alarmSnapshot", objectId, correlationId, earliestDueMs: null, alarmMs: null },
   ];
@@ -177,7 +175,7 @@ test("C2 receipt rejects heartbeat wake, skipped SQL witness, altered attachment
       !(
         record.sequence > missing.beforeEvents.length &&
         record.event.kind === "enrollmentRead" &&
-        record.event.query === "activeEnrollment"
+        record.event.query === "linkAuthority"
       ),
   );
   assert.throws(() => assertC2ProductReceipt(missing), /all live enrollment queries/);

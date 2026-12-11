@@ -45,7 +45,7 @@ export const c2EventSchema = z.discriminatedUnion("kind", [
   common
     .extend({
       kind: z.literal("enrollmentRead"),
-      query: z.enum(["byEnrollment", "machineById", "activeEnrollment"]),
+      query: z.enum(["byEnrollment", "machineById", "activeEnrollment", "linkAuthority"]),
       outcome: z.enum(["read", "unavailable"]),
     })
     .strict(),
@@ -417,7 +417,7 @@ export function assertC2LiveReads(input: {
   readonly after: number;
   readonly before: number;
 }): void {
-  const required = ["byEnrollment", "machineById", "activeEnrollment"];
+  const required = ["linkAuthority"];
   let next = 0;
   for (const record of input.records) {
     if (

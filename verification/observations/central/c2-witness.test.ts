@@ -42,9 +42,7 @@ function validRecords(): C2WitnessRecord[] {
     ...[
       { kind: "constructor", objectId },
       { kind: "handler", objectId, instanceId: instance, attachment },
-      { kind: "enrollmentRead", objectId, query: "byEnrollment", outcome: "read" },
-      { kind: "enrollmentRead", objectId, query: "machineById", outcome: "read" },
-      { kind: "enrollmentRead", objectId, query: "activeEnrollment", outcome: "read" },
+      { kind: "enrollmentRead", objectId, query: "linkAuthority", outcome: "read" },
       { kind: "restoreResult", objectId, correlationId: correlation, outcome: "admitted" },
       // An actual held recheck may legitimately repeat these reads.
       { kind: "enrollmentRead", objectId, query: "byEnrollment", outcome: "read" },
@@ -80,8 +78,7 @@ test("C2 oracle accepts real read set plus repeated held recheck", (): void => {
 
 test("C2 oracle rejects missing live SQL, stale instance, attachment drift and wrong alarm", (): void => {
   const missing = validRecords().filter(
-    (record) =>
-      !(record.event.kind === "enrollmentRead" && record.event.query === "activeEnrollment"),
+    (record) => !(record.event.kind === "enrollmentRead" && record.event.query === "linkAuthority"),
   );
   assert.throws(
     () => assertC2Restore({ records: missing, before, attachment, correlationId: correlation }),

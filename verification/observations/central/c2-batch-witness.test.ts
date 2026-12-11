@@ -51,7 +51,7 @@ function fixture(): C2WitnessRecord[] {
     );
   };
   const reads = (): void => {
-    for (const query of ["byEnrollment", "machineById", "activeEnrollment"])
+    for (const query of ["linkAuthority"])
       append({ kind: "enrollmentRead", objectId, query, outcome: "read" });
   };
   append({ kind: "constructor", objectId });

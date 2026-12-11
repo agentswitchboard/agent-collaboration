@@ -22,6 +22,7 @@ use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use serde_json::json;
 use switchboard_central_link::{
     DialAddress,
+    driver_wait::{DriverWait, observe_driver_waits},
     lease_source::{LeaseFailure, LeaseFuture, LeaseSource, LinkLease},
     link_driver::{DriverSettings, LinkDriver},
     link_lane::{LinkLaneHandle, link_lane_channel},
@@ -116,6 +117,7 @@ struct Journey {
     central: Arc<MachineLinkFixture>,
     mac_clock: Arc<ManualClock>,
     status: watch::Receiver<LinkStatus>,
+    driver_waits: watch::Receiver<DriverWait>,
     acquisitions: mpsc::UnboundedReceiver<Option<LeaseVersion>>,
     endings: mpsc::UnboundedReceiver<(u8, EnrollmentEnd)>,
     shutdown: watch::Sender<bool>,
@@ -147,7 +149,9 @@ impl Journey {
         let (inbox, lane) = link_lane_channel();
         let (acquired_tx, mut acquisitions) = mpsc::unbounded_channel();
         let (ended_tx, endings) = mpsc::unbounded_channel();
-        let driver = tokio::spawn(
+        let (waits_tx, driver_waits) = watch::channel(DriverWait::Busy);
+        let driver = tokio::spawn(Box::pin(observe_driver_waits(
+            waits_tx,
             LinkDriver {
                 machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
                 clock: mac_clock.clone(),
@@ -163,7 +167,7 @@ impl Journey {
                 lane,
             }
             .run(),
-        );
+        )));
         assert_eq!(acquisitions.recv().await, Some(None));
         let actual = status
             .wait_for(|status| {
@@ -192,6 +196,7 @@ impl Journey {
             central,
             mac_clock,
             status,
+            driver_waits,
             acquisitions,
             endings,
             shutdown,
@@ -349,12 +354,27 @@ async fn real_expired_close_fetches_a_fresh_lease_without_ending_enrollment() {
         .mac_clock
         .not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(20)))
         .await;
+    // Settle a heartbeat through its Pong while Central's authority is still
+    // live, so the next one falls due at 550 seconds and never races the
+    // 540-second renewal. The Ping is written once the driver waits on 540
+    // seconds; it is answered once the driver is idle again.
+    journey.mac_clock.advance(Duration::from_secs(530)).unwrap();
+    journey
+        .mac_clock
+        .not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(540)))
+        .await;
+    journey
+        .driver_waits
+        .wait_for(|wait| *wait == DriverWait::Idle)
+        .await
+        .unwrap();
     journey
         .central
         .clock
         .advance(Duration::from_secs(601))
         .unwrap();
-    journey.mac_clock.advance(Duration::from_secs(540)).unwrap();
+    // Only the renewal is due now.
+    journey.mac_clock.advance(Duration::from_secs(10)).unwrap();
     assert_eq!(
         journey.acquisitions.recv().await,
         Some(Some(LeaseVersion(1)))
