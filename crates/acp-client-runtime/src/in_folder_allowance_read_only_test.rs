@@ -182,3 +182,78 @@ fn the_working_folder_is_readable_by_a_read_only_line_but_not_changed_by_a_utili
         PermissionDenialReason::PathOutsideWorkRoots
     );
 }
+
+/// Oracle: Reviewer F1 on e8ff10184: `rg --files <dir>` lists `<dir>`, so
+/// after `cd <allowed>` a folder outside every root is refused naming it,
+/// and a folder inside is allowed once. The wrong build listed the outside
+/// folder under the `cd` folder's approval.
+#[test]
+fn rg_files_after_a_cd_is_judged_by_the_folder_it_lists() {
+    // Arrange
+    let folders = folders();
+    let (grant, _, skills) = grant_with_skill_folder(&folders);
+    let outside = folders.root.join("outside");
+    let listing = |folder: &std::path::Path| {
+        shell_call(&format!(
+            "cd {} && rg --files {}",
+            skills.display(),
+            folder.display()
+        ))
+    };
+
+    // Act
+    let refused = grant.allow_once(&listing(&outside), &options(), &NO_TITLES);
+    let allowed = grant.allow_once(
+        &listing(&skills.join("role-implementer")),
+        &options(),
+        &NO_TITLES,
+    );
+
+    // Assert
+    let denial = refused.expect_err("an outside listing asks");
+    assert_eq!(
+        denial.reason(),
+        PermissionDenialReason::PathOutsideWorkRoots
+    );
+    assert_eq!(denial.paths(), [outside.display().to_string()].as_slice());
+    assert_eq!(allowed.expect("an inside listing").0.as_ref(), "allow");
+}
+
+/// Oracle: Reviewer F2 on e8ff10184: after an allowed absolute `cd`, a
+/// relative `cd` or `cd -` may land outside (through `CDPATH` or `OLDPWD`),
+/// so the request is unreadable; an absolute second `cd` into the folder is
+/// allowed once. The wrong build approved the guessed in-root landing.
+#[test]
+fn a_second_cd_is_allowed_only_to_an_absolute_folder() {
+    // Arrange
+    let folders = folders();
+    let (grant, _, skills) = grant_with_skill_folder(&folders);
+    let skill = skills.join("role-implementer");
+    let first = skills.display();
+
+    for command in [
+        format!("cd {first} && cd role-implementer && cat SKILL.md"),
+        format!("cd {first} && cd - && cat SKILL.md"),
+    ] {
+        // Act
+        let denial = grant
+            .allow_once(&shell_call(&command), &options(), &NO_TITLES)
+            .expect_err(&command);
+
+        // Assert
+        assert_eq!(
+            denial.reason(),
+            PermissionDenialReason::UnreadableCommandOrTarget,
+            "{command}"
+        );
+    }
+    let absolute = format!("cd {first} && cd {} && cat SKILL.md", skill.display());
+    assert_eq!(
+        grant
+            .allow_once(&shell_call(&absolute), &options(), &NO_TITLES)
+            .expect(&absolute)
+            .0
+            .as_ref(),
+        "allow"
+    );
+}

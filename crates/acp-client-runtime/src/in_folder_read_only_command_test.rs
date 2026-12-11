@@ -23,9 +23,48 @@ fn a_cd_chain_joins_relative_reads_onto_the_folder_it_moved_to() {
         ])
     );
     assert_eq!(
-        paths("cd /a && cd b && ls"),
+        paths("cd /a && cd /a/b && ls"),
         named(&["/a", "/a/b", "/a/b"]),
-        "a relative cd moves on from the last folder and ls reads it"
+        "an absolute second cd moves on and ls reads where it landed"
+    );
+}
+
+/// Oracle: Reviewer F2 on e8ff10184 and Workstream 3.3 ("paths the reader
+/// can place certainly"): after an accepted absolute `cd`, a relative `cd`
+/// may land elsewhere through `CDPATH` and `cd -` goes to `OLDPWD`, so the
+/// line is not a read-only line. The wrong build joined both onto the
+/// remembered folder.
+#[test]
+fn a_cd_whose_landing_the_line_does_not_show_is_unreadable() {
+    for command in [
+        "cd /a && cd sub && cat f",
+        "cd /a && cd - && cat f",
+        "cd /a && cd ./sub && cat f",
+        "cd /a && cd .. && cat f",
+        "cd sub && cat f",
+    ] {
+        assert_eq!(paths(command), None, "{command}");
+    }
+}
+
+/// Oracle: Reviewer F1 on e8ff10184 and Workstream 3.3 ("every outside read
+/// refused with its path"): in `rg --files` mode there is no pattern, so
+/// every operand is a folder it lists. The wrong build dropped the first
+/// operand as a pattern and fell back to the `cd` folder, never checking it.
+#[test]
+fn rg_files_mode_keeps_every_operand_as_a_path() {
+    assert_eq!(
+        paths("cd /allowed && rg --files /outside"),
+        named(&["/allowed", "/outside"])
+    );
+    assert_eq!(
+        paths("cd /allowed && rg --files sub /other"),
+        named(&["/allowed", "/allowed/sub", "/other"])
+    );
+    assert_eq!(
+        paths("cd /allowed && rg --files"),
+        named(&["/allowed", "/allowed"]),
+        "with no operand it lists the cd folder"
     );
 }
 

@@ -281,7 +281,7 @@ fn comments_alternations_and_read_only_programs_read_cleanly() {
         "grep -v 'a\\|b' src/a.rs",
         "egrep 'x|y' src/a.rs",
         "tr '/' ':' < notes.md",
-        "diff a.txt b.txt",
+        "cmp a.txt b.txt",
         "echo '#'not-a-comment",
     ];
 
@@ -292,6 +292,36 @@ fn comments_alternations_and_read_only_programs_read_cleanly() {
         // Assert
         assert_eq!(answered, Answered::Nothing, "no answer: {command}");
     }
+}
+
+/// Oracle: Reviewer F3 on e8ff10184 and Workstream 2.1 ("arbitrary outside
+/// reads still ask, through the skill-root exception"): `diff` of two skill
+/// folders reads their children by name, and a child link leads outside
+/// every root, so it is not read-only and the read-only roots don't cover
+/// it; it asks. The wrong build named only the two folders and let it run.
+#[test]
+fn comparing_two_skill_folders_with_a_child_link_out_asks() {
+    // Arrange
+    let rig = rig();
+    let roots = [rig.inside.clone()];
+    let (plugins, _) = installed_skill(&rig);
+    let left = plugins.join("cache/left");
+    let right = plugins.join("cache/right");
+    for folder in [&left, &right] {
+        std::fs::create_dir_all(folder).expect("skill folder");
+    }
+    std::fs::write(rig.outside.join("secret"), "outside").expect("outside file");
+    std::os::unix::fs::symlink(rig.outside.join("secret"), left.join("secret"))
+        .expect("child link out");
+    std::fs::write(right.join("secret"), "inside").expect("inside file");
+    let command = format!("diff -r {} {}", left.display(), right.display());
+
+    // Act
+    let answered = judged(&rig, &roots, &rig.inside, &command);
+
+    // Assert
+    let reason = reason(answered, &command);
+    assert!(reason.contains(READ_ONLY_FOLDER), "{reason}");
 }
 
 /// Oracle: Workstream 2.3, "total cartesian expansion count <= 64": a list

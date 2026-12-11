@@ -29,6 +29,7 @@ use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStart
 use workspace_ids::SessionApprovalId;
 
 use super::fixture::{MacNode, TwoMacRemoteCreateStack};
+use super::parent_approval_deadline_case::live_until;
 
 const FULL_ACCESS: &str = "bypassPermissions";
 
@@ -240,6 +241,137 @@ async fn a_running_session_moves_into_full_access_once_with_its_owner_approval()
         "{replayed:?}"
     );
     assert!(replayed.message.contains("Central refused"), "{replayed:?}");
+    stack.close().await;
+}
+
+/// Oracle: Central's one 15-minute window for a full-access approval
+/// (`SESSION_APPROVAL_LIFETIME_SECONDS`), as `consume_full_access` enforces
+/// it; Verifier and Reviewer on e8ff10184 named this refusal unproven. An
+/// approved start presented after its window is refused by real Central as
+/// expired, nothing starts, and the approval is never spent. The wrong build
+/// lets an approved id start a session at any later time.
+#[tokio::test]
+async fn an_expired_full_access_approval_starts_nothing() {
+    // Arrange: the owner approves exactly this start, then its window passes.
+    let stack = TwoMacRemoteCreateStack::start().await;
+    const EXPIRED: &str = "019a0000-0000-7000-8000-0000000046a1";
+    let raised_at = stack.clock.utc_now();
+    let approval = approved_full_access(
+        &stack,
+        create_target(EXPIRED),
+        "019a0000-0000-7000-8000-0000000046b1",
+    )
+    .await;
+    let window = chrono::Duration::seconds(
+        central_link_protocol::session_action_approval_rpc::SESSION_APPROVAL_LIFETIME_SECONDS,
+    );
+    // Both Macs live through the window on the one clock, keeping their links
+    // and renewing their bearers, so the refusal can only be Central's.
+    live_until(
+        &stack,
+        None,
+        raised_at + window + chrono::Duration::seconds(1),
+    )
+    .await;
+
+    // Act
+    let refused = start_full_access(&stack, EXPIRED, Some(approval.clone())).await;
+
+    // Assert
+    let failure = refused.unwrap_err();
+    assert_eq!(
+        failure.kind,
+        ConversationOperationFailureKind::AuthenticationRequired,
+        "{failure:?}"
+    );
+    assert!(
+        format!("{failure:?}").contains("ApprovalExpired"),
+        "refused as expired by Central: {failure:?}"
+    );
+    assert!(
+        approval_status(&stack, &approval)
+            .await
+            .consumed_at
+            .is_none(),
+        "an expired approval is never spent"
+    );
+    stack.close().await;
+}
+
+/// Oracle: D119 P1, an elevation approval covers exactly one session
+/// (`consume_full_access` refuses `ApprovalTargetMismatch`); Verifier and
+/// Reviewer on e8ff10184 named this refusal unproven. An approval the owner
+/// gave for session A, presented to move session B into full access, is
+/// refused by real Central, leaves B unchanged, and stays usable for A. The
+/// wrong build lets one approval elevate any session of the workspace.
+#[tokio::test]
+async fn an_elevation_approval_for_one_session_does_not_move_another() {
+    // Arrange: two running sessions on Mac A; the owner approves moving A.
+    let stack = TwoMacRemoteCreateStack::start().await;
+    let mac_a = &stack.mac_a;
+    let (approved_target, approved_central_id, _) = mac_a
+        .start_operator_session(
+            "019a0000-0000-7000-8000-0000000047a1",
+            stack.workspace_a.clone(),
+            mac_a.root.path(),
+        )
+        .await;
+    let (other_target, _, _) = mac_a
+        .start_operator_session(
+            "019a0000-0000-7000-8000-0000000047a2",
+            stack.workspace_a.clone(),
+            mac_a.root.path(),
+        )
+        .await;
+    let approval = approved_full_access(
+        &stack,
+        SessionFullAccessTarget::ElevateSession {
+            central_session_id: approved_central_id,
+            agent_session_id: String::from(approved_target.session_id.clone())
+                .parse()
+                .unwrap(),
+            mode: FULL_ACCESS.to_owned().try_into().unwrap(),
+        },
+        "019a0000-0000-7000-8000-0000000047b1",
+    )
+    .await;
+    let elevate = |target: &SessionRef| {
+        mac_a.supervisor.settings_set_with_transport(
+            ProviderSettingsSetRequest {
+                target: target.clone(),
+                actor: bootstrap_caller(mac_a),
+                setting: ProviderSettingName::Mode,
+                full_access_approval_id: Some(approval.clone()),
+                value: FULL_ACCESS.to_owned(),
+            },
+            SettingsTransportAuthority::ModelTcp,
+        )
+    };
+
+    // Act
+    let mismatched = elevate(&other_target).await;
+
+    // Assert: Central refuses the other session, which is not moved.
+    let refused = mismatched.unwrap_err();
+    assert_eq!(
+        refused.kind,
+        ProviderSettingsFailureKind::WrongActor,
+        "{refused:?}"
+    );
+    assert!(
+        refused.message.contains("ApprovalTargetMismatch"),
+        "refused as a target mismatch by Central: {refused:?}"
+    );
+    assert!(
+        approval_status(&stack, &approval)
+            .await
+            .consumed_at
+            .is_none(),
+        "the mismatched attempt spends nothing"
+    );
+    // The approval still moves exactly the session it names.
+    let moved = elevate(&approved_target).await.unwrap();
+    assert_eq!(moved.effective_settings.mode.as_deref(), Some(FULL_ACCESS));
     stack.close().await;
 }
 

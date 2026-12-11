@@ -32,11 +32,13 @@ const DEVICE_PATHS = ["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "
 /// when nothing is redirected (D1 R18: a write or a shell command outside
 /// asks; these write nothing).
 /// `uniq` is absent: its second operand is a file it writes. `find`, `sort`,
-/// `sed` and `awk` are absent: each can write or run a program.
+/// `sed` and `awk` are absent: each can write or run a program. `diff` is
+/// absent: comparing two folders reads their children by name and follows a
+/// child link out, past every path this hook can see.
 const READ_ONLY_PROGRAMS = new Set([
   "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "stat", "file", "pwd", "echo",
   "printf", "which", "true", "false", "test", "du", "cd", "basename", "dirname", "realpath",
-  "readlink", "tr", "cut", "cmp", "comm", "diff",
+  "readlink", "tr", "cut", "cmp", "comm",
 ]);
 /// The most words one brace expansion may make before the hook asks.
 const MAX_BRACE_EXPANSION_WORDS = 64;

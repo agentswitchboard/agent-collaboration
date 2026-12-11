@@ -7,11 +7,12 @@
 //! may not hold `$`, a backtick, a backslash or `!`. Unquoted text may not
 //! hold any other shell syntax (expansions, globs, redirections, pipes,
 //! subshells, separators, braces, `~`, `=`, comments). Each program takes
-//! only its own listed options; a search pattern is data. A relative operand
-//! is joined onto the absolute folder an earlier `cd` in the line moved to;
-//! before any such `cd` the folder the command runs in is unknown, so it is
-//! unreadable. Anything else is not a read-only line, and the strict
-//! single-utility rule decides it.
+//! only its own listed options; a search pattern is data. Every `cd` target
+//! must be absolute (a relative one may go through `CDPATH`, `-` goes to
+//! `OLDPWD`). A relative operand is joined onto the folder the last `cd` in
+//! the line moved to; before any `cd` the folder the command runs in is
+//! unknown, so it is unreadable. Anything else is not a read-only line, and
+//! the strict single-utility rule decides it.
 
 use std::path::{Path, PathBuf};
 
@@ -27,7 +28,11 @@ struct ReadOnlyProgram {
     count_options: &'static [&'static str],
     /// Options whose next word is data: a pattern, glob or type name.
     data_options: &'static [&'static str],
-    /// Its first operand is a search pattern unless `-e` gave one.
+    /// Value-less options that put it in a mode with no search pattern, so
+    /// its first operand is a path too (`rg --files <dir>`).
+    no_pattern_flags: &'static [&'static str],
+    /// Its first operand is a search pattern unless `-e` or a no-pattern
+    /// option said otherwise.
     pattern_operand: bool,
     /// With no path operand it reads the folder it runs in.
     reads_folder_by_default: bool,
@@ -42,6 +47,7 @@ const PROGRAMS: &[ReadOnlyProgram] = &[
         cluster_letters: "",
         count_options: &[],
         data_options: &[],
+        no_pattern_flags: &[],
         pattern_operand: false,
         reads_folder_by_default: false,
         takes_bare_count: false,
@@ -52,6 +58,7 @@ const PROGRAMS: &[ReadOnlyProgram] = &[
         cluster_letters: "laAh1dF",
         count_options: &[],
         data_options: &[],
+        no_pattern_flags: &[],
         pattern_operand: false,
         reads_folder_by_default: true,
         takes_bare_count: false,
@@ -62,6 +69,7 @@ const PROGRAMS: &[ReadOnlyProgram] = &[
         cluster_letters: "",
         count_options: &["-n", "-c"],
         data_options: &[],
+        no_pattern_flags: &[],
         pattern_operand: false,
         reads_folder_by_default: false,
         takes_bare_count: true,
@@ -72,6 +80,7 @@ const PROGRAMS: &[ReadOnlyProgram] = &[
         cluster_letters: "lwcm",
         count_options: &[],
         data_options: &[],
+        no_pattern_flags: &[],
         pattern_operand: false,
         reads_folder_by_default: false,
         takes_bare_count: false,
@@ -82,6 +91,7 @@ const PROGRAMS: &[ReadOnlyProgram] = &[
         cluster_letters: "",
         count_options: &[],
         data_options: &[],
+        no_pattern_flags: &[],
         pattern_operand: false,
         reads_folder_by_default: false,
         takes_bare_count: false,
@@ -92,6 +102,7 @@ const PROGRAMS: &[ReadOnlyProgram] = &[
         cluster_letters: "shk",
         count_options: &[],
         data_options: &[],
+        no_pattern_flags: &[],
         pattern_operand: false,
         reads_folder_by_default: true,
         takes_bare_count: false,
@@ -102,6 +113,7 @@ const PROGRAMS: &[ReadOnlyProgram] = &[
         cluster_letters: "sl",
         count_options: &[],
         data_options: &[],
+        no_pattern_flags: &[],
         pattern_operand: false,
         reads_folder_by_default: false,
         takes_bare_count: false,
@@ -114,6 +126,7 @@ const PROGRAMS: &[ReadOnlyProgram] = &[
         cluster_letters: "vEFilnrcwxhHoqs",
         count_options: &["-A", "-B", "-C", "-m"],
         data_options: &["-e"],
+        no_pattern_flags: &[],
         pattern_operand: true,
         reads_folder_by_default: false,
         takes_bare_count: false,
@@ -121,10 +134,12 @@ const PROGRAMS: &[ReadOnlyProgram] = &[
     // `-L` (follow symlinks) and `--pre` (runs a program) are left out.
     ReadOnlyProgram {
         names: &["rg"],
-        flags: &["--files"],
+        flags: &[],
         cluster_letters: "inlFwcSvoHN",
         count_options: &["-A", "-B", "-C", "-m"],
         data_options: &["-e", "-g", "-t"],
+        // `--files` lists files without searching: every operand is a path.
+        no_pattern_flags: &["--files"],
         pattern_operand: true,
         reads_folder_by_default: true,
         takes_bare_count: false,
@@ -168,12 +183,18 @@ pub(crate) fn read_only_command_paths(command: &str) -> Option<Vec<PathBuf>> {
     for words in items {
         let (program, args) = words.split_first()?;
         if program == "cd" {
+            // Only an absolute target lands where it says: a relative one may
+            // go through `CDPATH`, and `-` goes to `OLDPWD`, neither of which
+            // this line shows.
             let [target] = args else {
                 return None;
             };
-            let moved_to = place(target, folder.as_deref())?;
-            paths.push(moved_to.clone());
-            folder = Some(moved_to);
+            let moved_to = Path::new(target);
+            if !moved_to.is_absolute() {
+                return None;
+            }
+            paths.push(moved_to.to_path_buf());
+            folder = Some(moved_to.to_path_buf());
             continue;
         }
         let grammar = PROGRAMS
@@ -233,6 +254,8 @@ fn operands<'a>(grammar: &ReadOnlyProgram, args: &'a [String]) -> Option<Vec<&'a
         };
         if text == "--" {
             options_ended = true;
+        } else if grammar.no_pattern_flags.contains(&text) {
+            pattern_given = true;
         } else if grammar.flags.contains(&text) {
         } else if grammar.count_options.contains(&text) {
             let count = words.next()?;
