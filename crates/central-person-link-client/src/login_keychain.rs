@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use core_foundation::data::CFData;
 use security_framework::{
     item::{
@@ -17,17 +19,32 @@ const FLEET_SERVICE: &str = "dev.shravansunder.codex-router.central-login.debug"
 #[cfg(not(debug_assertions))]
 const FLEET_SERVICE: &str = "dev.shravansunder.codex-router.central-login";
 
+/// The home directory holding each build flavour's refresh locks, split like `FLEET_SERVICE`.
+#[cfg(debug_assertions)]
+const REFRESH_LOCK_DIRECTORY: &str = ".codex-router-debug";
+#[cfg(not(debug_assertions))]
+const REFRESH_LOCK_DIRECTORY: &str = ".codex-router";
+
 const ITEM_NOT_FOUND: i32 = -25300;
 const DUPLICATE_ITEM: i32 = -25299;
 
 pub struct LoginKeychainCredential {
     account: String,
+    refresh_lock: PathBuf,
 }
 
 impl LoginKeychainCredential {
-    pub fn for_target(target: &FleetTarget) -> Self {
+    /// The item for `target`. Its refresh lock lives under `home`, keyed to the
+    /// item alone, so every process using this item takes the same lock.
+    pub fn for_target(target: &FleetTarget, home: &Path) -> Self {
+        let account = format!("{}|{}", target.issuer(), target.client_id());
+        let refresh_lock = home.join(REFRESH_LOCK_DIRECTORY).join(format!(
+            "central-login-{}.lock",
+            sha256_base64url(account.as_bytes())
+        ));
         Self {
-            account: format!("{}|{}", target.issuer(), target.client_id()),
+            account,
+            refresh_lock,
         }
     }
 
@@ -99,6 +116,10 @@ impl FleetCredentialStore for LoginKeychainCredential {
             expected,
             replacement,
         )
+    }
+
+    fn refresh_lock_path(&self) -> &Path {
+        &self.refresh_lock
     }
 }
 

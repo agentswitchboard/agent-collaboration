@@ -29,8 +29,12 @@ pub enum FleetCredentialError {
     Missing,
     #[error("could not read the Fleet credential from the login Keychain")]
     Read,
-    #[error("the stored Fleet credential is invalid")]
+    #[error(
+        "the saved Central login cannot be read. Run codex-router central login --target <file> again"
+    )]
     InvalidStoredCredential,
+    #[error("could not open the Central login refresh lock")]
+    RefreshLock,
     #[error("could not save the Central login to the Keychain")]
     Save,
     #[error(
@@ -61,7 +65,13 @@ pub enum RefreshUncertainty {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum TokenExchangeError {
-    #[error("the Sign-in token endpoint could not be reached")]
+    /// No request byte left: name resolution, TCP connect or the TLS handshake failed.
+    #[error(
+        "the Sign-in token endpoint could not be reached; the saved Central login is unchanged"
+    )]
+    Unreached,
+    /// The connection opened, then sending or receiving failed; the request may have arrived.
+    #[error("the Sign-in token exchange failed after connecting")]
     Transport,
     #[error("Sign-in refused the Fleet token exchange with HTTP {0}")]
     Refused(StatusCode),

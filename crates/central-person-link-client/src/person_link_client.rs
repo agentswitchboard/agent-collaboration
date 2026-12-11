@@ -14,7 +14,7 @@ use central_link_protocol::{
     },
 };
 use fleet_rpc::Envelope;
-use reqwest::{Certificate, Client, ClientBuilder, StatusCode};
+use reqwest::{Certificate, Client, ClientBuilder};
 use router_clock::{ClockInstant, RuntimeClock, timeout_at};
 use state_machine_core::{StateMachine, TransitionError};
 use workspace_ids::{CentralSessionId, RequestId, WorkspaceId};
@@ -25,9 +25,8 @@ use crate::{
         CallAttempt, ConnectionEffect, ConnectionEvent, ConnectionMachine, ConnectionRefusal,
         ConnectionState, PersonCall, PersonReply,
     },
-    fleet_credential::{CliMintAttempt, FleetAccessGrant, refresh_fleet_access},
     fleet_login,
-    person_socket::{PersonSocket, encode_call, receive_event, send_call, upgrade},
+    person_socket::{PersonSocket, encode_call, receive_event, send_call},
 };
 
 mod bot_calls;
@@ -37,6 +36,7 @@ mod membership_calls;
 mod owner_decision_calls;
 mod session_create_calls;
 mod session_list_calls;
+mod socket_opening;
 mod ticket_authority_subscription;
 
 pub use bot_calls::WorkspaceBotOutcome;
@@ -407,65 +407,6 @@ impl PersonLinkClient {
                 .await,
             write_error,
         )
-    }
-
-    async fn open_socket(&self, deadline: ClockInstant) -> Result<PersonSocket, PersonLinkError> {
-        if self.clock.monotonic_now() >= deadline {
-            return Err(PersonLinkError::Deadline);
-        }
-        let mut grant = self.refresh_fleet_access(deadline).await?;
-        match self
-            .mint_and_upgrade(&grant, deadline, CliMintAttempt::Initial)
-            .await
-        {
-            Err(PersonLinkError::UpgradeRefused(StatusCode::SERVICE_UNAVAILABLE)) => {
-                // A cold Central can lose standing after mint. A new mint asks Sign-in
-                // to restore standing and returns a fresh single-use credential.
-                if grant.has_expired(self.clock.as_ref()) {
-                    grant = self.refresh_fleet_access(deadline).await?;
-                }
-                self.mint_and_upgrade(&grant, deadline, CliMintAttempt::CentralUnavailable)
-                    .await
-            }
-            result => result,
-        }
-    }
-
-    async fn refresh_fleet_access(
-        &self,
-        deadline: ClockInstant,
-    ) -> Result<FleetAccessGrant, PersonLinkError> {
-        refresh_fleet_access(
-            &self.http,
-            &self.target,
-            self.store.clone(),
-            self.clock.as_ref(),
-            deadline,
-        )
-        .await
-    }
-
-    async fn mint_and_upgrade(
-        &self,
-        grant: &FleetAccessGrant,
-        deadline: ClockInstant,
-        attempt: CliMintAttempt,
-    ) -> Result<PersonSocket, PersonLinkError> {
-        let clock = self.clock.as_ref();
-        if clock.monotonic_now() >= deadline {
-            return Err(PersonLinkError::Deadline);
-        }
-        timeout_at(clock, deadline, async {
-            let credential = grant
-                .mint_cli_upgrade(&self.http, &self.target, clock, attempt)
-                .await?;
-            if clock.monotonic_now() >= deadline {
-                return Err(PersonLinkError::Deadline);
-            }
-            upgrade(&self.http, credential).await
-        })
-        .await
-        .map_err(|_| PersonLinkError::Deadline)?
     }
 
     async fn wait_for_call_event(

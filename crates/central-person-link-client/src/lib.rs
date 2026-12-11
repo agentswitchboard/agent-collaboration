@@ -17,8 +17,10 @@ pub use error::{
 pub use fleet_target::FleetTarget;
 
 mod dpop_proof;
+mod fleet_access;
 mod fleet_credential;
 mod fleet_login;
+mod refresh_lock;
 pub use fleet_credential::FleetCredentialStore;
 #[cfg(target_os = "macos")]
 mod login_keychain;

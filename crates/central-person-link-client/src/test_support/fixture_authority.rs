@@ -2,16 +2,19 @@ use crate::{FleetCredentialError, FleetCredentialStore, clock_uuid};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ring::{
     digest::{SHA256, digest},
-    rand::SystemRandom,
+    rand::{SecureRandom, SystemRandom},
     signature::{
         ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, ED25519, EcdsaKeyPair,
         Ed25519KeyPair, KeyPair, UnparsedPublicKey,
     },
 };
 use serde_json::{Value, json};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use zeroize::Zeroizing;
 
@@ -34,12 +37,19 @@ pub(super) fn fresh_request_id(now: i64) -> String {
     clock_uuid(now.saturating_sub(1).saturating_mul(1_000)).to_string()
 }
 
+/// An in-memory login item. Clients sharing one `Arc` share its refresh lock
+/// file, so their refreshes contend on a real `flock`.
 pub struct FixtureCredential {
     stored: Mutex<Option<Zeroizing<Vec<u8>>>>,
     pub refuse_successor: AtomicBool,
     pub public_key: Vec<u8>,
     pub jkt: String,
+    lock_directory: PathBuf,
+    refresh_lock: PathBuf,
 }
+
+/// The access token the fixture item starts with; expired, so the first use refreshes.
+pub const EXPIRED_INITIAL_ACCESS: &str = "fixture.expired-initial.access";
 
 impl FixtureCredential {
     pub fn new() -> Arc<Self> {
@@ -59,21 +69,31 @@ impl FixtureCredential {
             "state":"ready",
             "private_key":B64.encode(pkcs8.as_ref()),
             "refresh_token":fresh_request_id(INITIAL_SECONDS),
+            "access":{"token":EXPIRED_INITIAL_ACCESS, "expires_at_seconds":INITIAL_SECONDS},
         });
-        Arc::new(Self {
-            stored: Mutex::new(Some(Zeroizing::new(serde_json::to_vec(&stored).unwrap()))),
-            refuse_successor: AtomicBool::new(false),
-            public_key: public.to_vec(),
+        Self::holding(
+            Some(Zeroizing::new(serde_json::to_vec(&stored).unwrap())),
+            public.to_vec(),
             jkt,
-        })
+        )
     }
 
     pub fn empty() -> Arc<Self> {
+        Self::holding(None, Vec::new(), String::new())
+    }
+
+    fn holding(stored: Option<Zeroizing<Vec<u8>>>, public_key: Vec<u8>, jkt: String) -> Arc<Self> {
+        let mut name = [0; 16];
+        SystemRandom::new().fill(&mut name).unwrap();
+        let lock_directory =
+            std::env::temp_dir().join(format!("central-login-fixture-{}", B64.encode(name)));
         Arc::new(Self {
-            stored: Mutex::new(None),
+            stored: Mutex::new(stored),
             refuse_successor: AtomicBool::new(false),
-            public_key: Vec::new(),
-            jkt: String::new(),
+            public_key,
+            jkt,
+            refresh_lock: lock_directory.join("central-login.lock"),
+            lock_directory,
         })
     }
 
@@ -119,6 +139,17 @@ impl FleetCredentialStore for FixtureCredential {
         }
         *saved = Some(Zeroizing::new(replacement.to_vec()));
         Ok(())
+    }
+
+    fn refresh_lock_path(&self) -> &Path {
+        &self.refresh_lock
+    }
+}
+
+impl Drop for FixtureCredential {
+    fn drop(&mut self) {
+        // Only this instance's own directory; absent when no refresh took the lock.
+        let _ = std::fs::remove_dir_all(&self.lock_directory);
     }
 }
 
