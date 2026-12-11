@@ -2,6 +2,7 @@
 pub(crate) mod engine_admin_dispatch;
 pub(crate) mod engine_dispatch;
 mod mcp_dispatch;
+pub(crate) mod mcp_portal_entry;
 mod s4a_dispatch;
 mod s4b_dispatch;
 

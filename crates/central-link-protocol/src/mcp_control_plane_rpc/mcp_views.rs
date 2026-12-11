@@ -37,7 +37,7 @@ pub struct ConnectorDefaults {
     pub per_tool: std::collections::BTreeMap<McpToolName, ToolRuleMode>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConnectorView {
     pub connector_id: McpConnectorId,
@@ -227,7 +227,7 @@ pub struct McpToolApprovalCard {
 
 /// The canonical payload Central returns when it arms an operation; Vault
 /// recomputes `intent_digest` from it and refuses any difference.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ArmedDispatch {
     pub org_id: fleet_identity_protocol::OrganizationId,
@@ -247,7 +247,7 @@ pub struct ArmedDispatch {
 }
 
 /// One tool exposed through the workspace endpoint as `<alias>__<tool>`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExposedTool {
     pub exposed_name: String,

@@ -65,3 +65,17 @@ impl OrganizationSignInPort for TokioWorkspaceHost {
             .await
     }
 }
+
+/// The private MCP portal route on the same owner-only listener.
+impl collaboration_central_core::McpPortalPort for TokioWorkspaceHost {
+    async fn mcp_portal(
+        &self,
+        organization: fleet_identity_protocol::OrganizationId,
+        body: axum::body::Bytes,
+    ) -> collaboration_central_core::McpPortalEntryAnswer {
+        match self.central(&organization).await {
+            Ok(runtime) => runtime.handle_mcp_portal_body(&organization, &body).await,
+            Err(_) => collaboration_central_core::McpPortalEntryAnswer::Unavailable,
+        }
+    }
+}

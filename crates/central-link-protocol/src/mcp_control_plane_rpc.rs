@@ -12,7 +12,8 @@ pub use mcp_person_rpc::{
     McpToolApprovalDecision, RequestedToolRule, WorkspaceAttachmentPolicy,
 };
 pub use mcp_portal_rpc::{
-    McpPortalOp, McpPortalRefusal, McpPortalReply, McpSettleOutcome, McpSettledAmbiguity,
+    MCP_PORTAL_ROUTE, McpPortalOp, McpPortalRefusal, McpPortalReply, McpPortalRequest,
+    McpSettleOutcome, McpSettledAmbiguity, PRIVATE_MCP_PORTAL_ENTRY,
 };
 pub use mcp_views::{
     AccountOwnership, AccountView, ArmedDispatch, AttachmentBinding, AttachmentView,

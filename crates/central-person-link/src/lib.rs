@@ -73,6 +73,7 @@ use central_link_protocol::{
     CentralCall, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame,
     ProtocolError, ReplyPayload, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal,
     TokenRenewalResult, TypedCallResult, decode_text,
+    mcp_control_plane_rpc::McpPersonOp,
     owner_decision_rpc::OwnerDecisionRequest,
     person_link_rpc::{
         CreateOrganizationWorkspace, FetchPersonInbox, IssueMachineCapabilityTicket,
@@ -181,6 +182,13 @@ pub enum PersonFrame {
     },
     /// The person's daemon opens a ticket authority sync session for one target machine.
     SubscribeTicketAuthority(SubscribeTicketAuthority),
+    /// One MCP control-plane call (`switchboard-mcp-portal` DEL-MP-1a): catalog,
+    /// connect, attach, grants, proposals, or a one-call tool approval. Who may
+    /// do it, F-35 included, is decided with the floors.
+    McpPerson {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, McpPersonOp>,
+    },
     ProtocolViolation,
 }
 
@@ -217,6 +225,45 @@ fn board(
         return refusal(correlation, LinkCallRefusal::WrongTarget);
     }
     PersonFrame::Board { correlation, call }
+}
+
+/// Another organization is refused before any read; a client that may not
+/// answer approvals cannot list, read or decide MCP tool approvals either.
+fn mcp_person(
+    connection: &PersonSocketAttachment,
+    correlation: CorrelationId,
+    request: Envelope<OrganizationId, McpPersonOp>,
+) -> PersonFrame {
+    if &request.target != connection.organization() {
+        return refusal(correlation, LinkCallRefusal::WrongTarget);
+    }
+    let decides_approvals = match &request.body {
+        McpPersonOp::ListMcpToolApprovals { .. }
+        | McpPersonOp::ReadMcpToolApproval { .. }
+        | McpPersonOp::DecideMcpToolApproval { .. } => true,
+        McpPersonOp::RegisterConnector { .. }
+        | McpPersonOp::UpdateConnectorTools { .. }
+        | McpPersonOp::ListConnectors { .. }
+        | McpPersonOp::StartAccountConnect { .. }
+        | McpPersonOp::DisconnectAccount { .. }
+        | McpPersonOp::ListAccounts {}
+        | McpPersonOp::AttachConnector { .. }
+        | McpPersonOp::BindPersonalAccount { .. }
+        | McpPersonOp::SetAttachmentCeiling { .. }
+        | McpPersonOp::SetOwnerPersonalDefault { .. }
+        | McpPersonOp::SetAttachmentState { .. }
+        | McpPersonOp::SetSubjectGrant { .. }
+        | McpPersonOp::PreviewPolicyChange { .. }
+        | McpPersonOp::ConfirmPolicyProposal { .. }
+        | McpPersonOp::ReadWorkspaceMcp { .. } => false,
+    };
+    if decides_approvals && !connection.client_type().allows_approval() {
+        return refusal(correlation, LinkCallRefusal::NotPermitted);
+    }
+    PersonFrame::McpPerson {
+        correlation,
+        request,
+    }
 }
 
 fn approval(
@@ -480,6 +527,7 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     request,
                 }
             }
+            CentralCall::McpPerson(request) => mcp_person(connection, correlation_id, request),
             CentralCall::IssueMachineCapabilityTicket(_)
             | CentralCall::CreateOrganizationWorkspace(_)
             | CentralCall::ListOrganizationWorkspaces(_)

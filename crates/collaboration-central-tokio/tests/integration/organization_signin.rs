@@ -6,6 +6,7 @@ mod floors;
 mod issuer_order;
 mod linearization;
 mod machine_login;
+mod mcp_portal_entry;
 mod membership_upgrade;
 mod observations;
 mod person_approval_routes;

@@ -7,6 +7,7 @@ use crate::{
         ReadApprovalForSessionRpc, RegisterRunRpc, StopApprovalRpc,
     },
     keep_warm_rpc::KeepWarmCommandRpc,
+    mcp_control_plane_rpc::McpPersonRpc,
     owner_decision_rpc::RecordOwnerDecisionRpc,
     person_link_rpc::{
         CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, FetchPersonInboxRpc,
@@ -333,6 +334,7 @@ register_calls! {
     "wakeCommand" => WakeCommand(WakeCommandRpc),
     "waitWakeFirstFire" => WaitWakeFirstFire(WaitWakeFirstFireRpc),
     "keepWarmCommand" => KeepWarmCommand(KeepWarmCommandRpc),
+    "mcpPerson" => McpPerson(McpPersonRpc),
 }
 
 register_calls! {

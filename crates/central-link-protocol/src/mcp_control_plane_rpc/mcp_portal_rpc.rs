@@ -15,6 +15,24 @@ use workspace_model::mcp_control_plane::{
     McpNotDispatchedReason, McpOperationId, McpScope, McpToolApprovalId, PinnedHost,
 };
 
+/// The private route a portal call is posted to, on the link Worker and on
+/// the organization's `CentralObject`.
+pub const MCP_PORTAL_ROUTE: &str = "/internal/mcp-portal";
+
+/// The `x-central-entry` value only the private link entry sets on a portal
+/// call it forwards; the object refuses a portal call without it.
+pub const PRIVATE_MCP_PORTAL_ENTRY: &str = "private-mcp-portal";
+
+/// One portal call addressed to one organization's `CentralObject`. Vault
+/// derives the organization from what it verified; Central refuses a body
+/// whose organization is not the object's own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpPortalRequest {
+    pub organization_id: fleet_identity_protocol::OrganizationId,
+    pub call: McpPortalOp,
+}
+
 /// One private portal call.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(

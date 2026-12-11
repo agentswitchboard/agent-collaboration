@@ -169,7 +169,7 @@ impl AttachmentAlias {
 
 /// One reviewed upstream tool as the catalog records it. `schema_revision`
 /// bumps only when this tool's schema or required scopes change.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpToolDescriptor {
     pub tool_name: McpToolName,
@@ -179,7 +179,7 @@ pub struct McpToolDescriptor {
 }
 
 /// A connector's tool snapshot: each tool once, each revision positive.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(try_from = "Vec<McpToolDescriptor>", into = "Vec<McpToolDescriptor>")]
 pub struct McpToolDescriptors(Vec<McpToolDescriptor>);
 

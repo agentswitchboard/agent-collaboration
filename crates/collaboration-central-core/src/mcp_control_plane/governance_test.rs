@@ -19,7 +19,7 @@ fn refused(reason: McpPersonRefusal) -> McpPersonReply {
 }
 
 /// Alice's personal Gmail-like integration in W, ceiling ask, bound by her.
-async fn personal_world() -> (World, McpAttachmentId) {
+pub(super) async fn personal_world() -> (World, McpAttachmentId) {
     let world = World::new().await;
     let connector = world.org_connector().await;
     let enabled = world
@@ -122,7 +122,7 @@ async fn personal_world() -> (World, McpAttachmentId) {
     (world, attachment.attachment_id)
 }
 
-fn approval_id(reply: &McpPortalReply) -> McpToolApprovalId {
+pub(super) fn approval_id(reply: &McpPortalReply) -> McpToolApprovalId {
     let McpPortalReply::Pending { approval_id, .. } = reply else {
         panic!("{reply:?}")
     };

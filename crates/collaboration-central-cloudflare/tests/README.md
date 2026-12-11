@@ -170,6 +170,13 @@ a sign-in route with 404. The private entry answers an oversized upload to an un
 path 404 and to a non-POST sign-in path 405, before it reads the body; a sign-in POST
 still gets 413.
 
+`workspace_requests::organization_signin::mcp_portal_entry` (DEL-MP-1a M2) proves the
+private MCP portal route answers only the private link entry's
+`x-central-entry: private-mcp-portal`: an unmarked request gets an empty 403, a
+caller-supplied marker on the public Worker reaches no object, a portal call through
+the private entry gets its typed reply, a mixed-credential body is refused 400, and the
+held Stage 1 calls (`listTools`, `evaluateAndStart`) are refused `unauthenticated`.
+
 `workspace_requests::organization_signin::person_link_edges` runs the same shared
 person-link edge oracles as the native host (floor, stamp and deadline refusals at
 upgrade, list refusals, a held create keeping the organization turn) and bounds the

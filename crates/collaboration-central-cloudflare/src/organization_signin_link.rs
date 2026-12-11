@@ -1,4 +1,6 @@
-//! Private Worker entry and routing to the organization's modern central object.
+//! Private Worker entry and routing to the organization's modern central object:
+//! sign-in's routes, and the MCP portal route the Dispatch & Vault Worker
+//! reaches through its `CENTRAL_MCP` binding.
 
 use collaboration_central_core::identity_contract::AUTHORIZATION_REVISIONS_ROUTE;
 use fleet_contracts::{ORGANIZATION_STATEMENT_DIGEST_ROUTE, PROVISION_ORGANIZATION_ROUTE};
@@ -54,11 +56,19 @@ mod private_entry {
     }
 
     async fn forward(request: Request, env: &Env) -> Result<Response> {
+        use central_link_protocol::mcp_control_plane_rpc::{
+            MCP_PORTAL_ROUTE, PRIVATE_MCP_PORTAL_ENTRY,
+        };
         // Route and method are judged before any body is read, so no caller can
         // make the entry buffer a 2 MiB upload it will refuse.
-        if !is_signin_path(&request.path()) {
+        let path = request.path();
+        let entry = if is_signin_path(&path) {
+            super::PRIVATE_SIGNIN_ENTRY
+        } else if path == MCP_PORTAL_ROUTE {
+            PRIVATE_MCP_PORTAL_ENTRY
+        } else {
             return refused_unread(404);
-        }
+        };
         if request.method() != worker::Method::Post {
             return refused_unread(405);
         }
@@ -80,10 +90,11 @@ mod private_entry {
             Ok(stub) => stub,
             Err(_) => return Response::empty().map(|response| response.with_status(503)),
         };
-        // Overwrites any caller-supplied value: only this entry speaks for sign-in.
+        // Overwrites any caller-supplied value: only this entry speaks for
+        // sign-in and for the MCP portal.
         parts.headers.insert(
             crate::workspace_link_entry::ENTRY_HEADER,
-            http::HeaderValue::from_static(super::PRIVATE_SIGNIN_ENTRY),
+            http::HeaderValue::from_static(entry),
         );
         parts.headers.insert(
             "x-central-object-address",

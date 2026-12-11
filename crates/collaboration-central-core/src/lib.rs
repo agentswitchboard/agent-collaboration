@@ -81,6 +81,7 @@ mod workspace_runtime;
 #[cfg(feature = "test-support")]
 pub use machine_login_test_control::{MachineLoginControl, machine_login_control};
 pub use workspace_runtime::WorkspaceRuntime;
+pub use workspace_runtime::mcp_portal_entry::McpPortalEntryAnswer;
 mod applying_request_failure;
 mod organization_workspace_plans;
 mod organization_workspace_reads;
@@ -171,6 +172,8 @@ mod private_machine_revocation;
 pub use organization_admin_contract::*;
 pub use organization_signin_http::organization_signin_router;
 pub use organization_signin_port::OrganizationSignInPort;
+mod mcp_portal_http;
+pub use mcp_portal_http::{McpPortalPort, mcp_portal_router};
 
 #[cfg(test)]
 #[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]

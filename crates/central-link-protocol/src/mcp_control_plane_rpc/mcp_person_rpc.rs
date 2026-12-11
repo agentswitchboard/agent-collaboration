@@ -66,7 +66,7 @@ pub struct RequestedToolRule {
     pub setting: ToolRuleSetting,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(
     tag = "operation",
     rename_all = "camelCase",
@@ -177,6 +177,34 @@ pub enum McpPersonOp {
     },
 }
 
+impl McpPersonOp {
+    /// Whether the call writes Central state (and so runs in the central
+    /// turn and answers nothing when its commit may have happened).
+    #[must_use]
+    pub const fn mutates(&self) -> bool {
+        match self {
+            Self::ListConnectors { .. }
+            | Self::ListAccounts {}
+            | Self::ReadWorkspaceMcp { .. }
+            | Self::ListMcpToolApprovals { .. }
+            | Self::ReadMcpToolApproval { .. } => false,
+            Self::RegisterConnector { .. }
+            | Self::UpdateConnectorTools { .. }
+            | Self::StartAccountConnect { .. }
+            | Self::DisconnectAccount { .. }
+            | Self::AttachConnector { .. }
+            | Self::BindPersonalAccount { .. }
+            | Self::SetAttachmentCeiling { .. }
+            | Self::SetOwnerPersonalDefault { .. }
+            | Self::SetAttachmentState { .. }
+            | Self::SetSubjectGrant { .. }
+            | Self::PreviewPolicyChange { .. }
+            | Self::ConfirmPolicyProposal { .. }
+            | Self::DecideMcpToolApproval { .. } => true,
+        }
+    }
+}
+
 /// One attachment with its grants and rules.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -186,7 +214,7 @@ pub struct WorkspaceAttachmentPolicy {
     pub rules: Vec<ToolRuleView>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(
     tag = "result",
     rename_all = "camelCase",
