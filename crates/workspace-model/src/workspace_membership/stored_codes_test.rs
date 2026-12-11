@@ -97,6 +97,7 @@ fn every_code_has_its_designed_stored_and_wire_spelling() {
             ("workspace_join", "workspaceJoin"),
             ("session_admission", "sessionAdmission"),
             ("session_full_access", "sessionFullAccess"),
+            ("mcp_tool_call", "mcpToolCall"),
         ],
     );
     assert_spellings(

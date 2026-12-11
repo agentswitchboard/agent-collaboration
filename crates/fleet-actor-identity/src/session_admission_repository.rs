@@ -49,9 +49,11 @@ pub(crate) struct StoredAdmissionApproval {
 pub(super) struct AdmissionApprovalRow {
     approval_id: String,
     workspace_id: String,
-    requester_person_id: String,
-    requester_org_revision: i64,
-    requester_person_revision: i64,
+    // Nullable since 0033 for mcp_tool_call rows from Workspace Bots; a
+    // session admission always names its requester, so NULL is corrupt.
+    requester_person_id: Option<String>,
+    requester_org_revision: Option<i64>,
+    requester_person_revision: Option<i64>,
     state: String,
     resolution_reason: Option<String>,
     decided_by_person_id: Option<String>,
@@ -97,14 +99,19 @@ impl AdmissionApprovalRow {
             .transpose()?;
         let pinned_revisions = SignInRevisions {
             organization: revision(
-                self.requester_org_revision,
+                self.requester_org_revision
+                    .ok_or_else(|| corrupt("durable_action_approvals.requester_org_revision"))?,
                 "durable_action_approvals.requester_org_revision",
             )?,
             person: revision(
-                self.requester_person_revision,
+                self.requester_person_revision
+                    .ok_or_else(|| corrupt("durable_action_approvals.requester_person_revision"))?,
                 "durable_action_approvals.requester_person_revision",
             )?,
         };
+        let requester_person_id = self
+            .requester_person_id
+            .ok_or_else(|| corrupt("durable_action_approvals.requester_person_id"))?;
         let detail = SessionAdmissionDetail::from_stored(&self.detail_json)
             .map_err(|_| corrupt("durable_action_approvals.detail_json"))?;
         if detail.consumed_at.is_some() && state != JoinRequestState::Approved {
@@ -114,7 +121,7 @@ impl AdmissionApprovalRow {
             approval_id: parse(&self.approval_id, "durable_action_approvals.approval_id")?,
             workspace_id: parse(&self.workspace_id, "durable_action_approvals.workspace_id")?,
             requester: parse(
-                &self.requester_person_id,
+                &requester_person_id,
                 "durable_action_approvals.requester_person_id",
             )?,
             pinned_revisions,

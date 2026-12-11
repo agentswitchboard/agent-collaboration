@@ -3,6 +3,7 @@ pub mod automation_timing;
 pub mod central_mail;
 mod entity_records;
 mod item_references;
+pub mod mcp_control_plane;
 pub mod owner_decision;
 mod request_contract;
 mod request_digest;

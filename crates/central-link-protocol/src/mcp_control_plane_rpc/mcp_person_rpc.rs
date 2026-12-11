@@ -1,0 +1,254 @@
+//! The signed-in Person's `/ws/web` MCP calls: catalog, connect, attach,
+//! grants, policy proposals (preview -> confirm) and one-call tool approvals.
+//! Only a person decides a tool approval in v1; no session, bot or pass-on
+//! reaches these calls (D7, D11).
+
+use super::mcp_views::{
+    AccountOwnership, AccountView, AttachmentView, ConnectorDefaults, ConnectorScope,
+    ConnectorView, McpToolApprovalCard, PolicyProposalView, PreparedCeremony, SubjectGrantView,
+    ToolRuleSetting, ToolRuleView,
+};
+use fleet_identity_protocol::OrganizationId;
+use fleet_rpc::{IndependentReplyRpc, Rpc};
+use serde::{Deserialize, Serialize};
+use workspace_ids::{PersonId, RequestId, WorkspaceId};
+use workspace_model::mcp_control_plane::{
+    AttachmentAlias, AttachmentLoadingMode, AttachmentState, AttachmentSubjectPolicy,
+    ConnectorAuthMode, ConnectorUrl, GrantCeilingMode, GrantState, GrantSubjectKind, McpAccountId,
+    McpAttachmentId, McpBackendKind, McpConnectorId, McpPolicyProposalId, McpToolApprovalId,
+    McpToolDescriptors, McpToolName, ToolRuleMode,
+};
+
+/// The Person link call that carries [`McpPersonOp`].
+pub struct McpPersonRpc;
+
+impl IndependentReplyRpc for McpPersonRpc {}
+
+impl Rpc for McpPersonRpc {
+    type Target = OrganizationId;
+    type Request = McpPersonOp;
+    type Reply = Box<McpPersonReply>;
+}
+
+/// How a new attachment binds credentials.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum AttachmentBindingRequest {
+    NoAuth {},
+    OrgShared {
+        account_id: McpAccountId,
+    },
+    /// Enable a personal integration for one member; only that member binds
+    /// their own account to it.
+    PersonalOwnerOnly {
+        owner_person_id: PersonId,
+    },
+}
+
+/// Approve or decline one tool call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum McpToolApprovalDecision {
+    Approve,
+    Decline,
+}
+
+/// One requested rule for one exact tool.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequestedToolRule {
+    pub tool_name: McpToolName,
+    pub setting: ToolRuleSetting,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(
+    tag = "operation",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum McpPersonOp {
+    RegisterConnector {
+        operation_id: RequestId,
+        scope: ConnectorScope,
+        display_name: String,
+        endpoint_url: ConnectorUrl,
+        backend_kind: McpBackendKind,
+        auth_mode: ConnectorAuthMode,
+        defaults: ConnectorDefaults,
+        org_hard_ceiling: Option<ToolRuleMode>,
+        tools: McpToolDescriptors,
+    },
+    /// Record the upstream's current tools. A changed or new tool bumps its
+    /// schema revision and fails closed until each workspace reviews it.
+    UpdateConnectorTools {
+        operation_id: RequestId,
+        connector_id: McpConnectorId,
+        expected_catalog_revision: i64,
+        tools: McpToolDescriptors,
+    },
+    /// Connectors the caller may see, optionally only those attachable to one
+    /// workspace.
+    ListConnectors {
+        workspace_id: Option<WorkspaceId>,
+    },
+    /// Start a connect (or reconnect) ceremony and return what Vault seals.
+    StartAccountConnect {
+        operation_id: RequestId,
+        connector_id: McpConnectorId,
+        ownership: AccountOwnership,
+        reconnect_account_id: Option<McpAccountId>,
+    },
+    DisconnectAccount {
+        operation_id: RequestId,
+        account_id: McpAccountId,
+    },
+    ListAccounts {},
+    AttachConnector {
+        operation_id: RequestId,
+        workspace_id: WorkspaceId,
+        connector_id: McpConnectorId,
+        binding: AttachmentBindingRequest,
+        alias: AttachmentAlias,
+        workspace_manager_ceiling: ToolRuleMode,
+        subject_policy: AttachmentSubjectPolicy,
+        loading_mode: AttachmentLoadingMode,
+    },
+    BindPersonalAccount {
+        operation_id: RequestId,
+        attachment_id: McpAttachmentId,
+        account_id: McpAccountId,
+    },
+    SetAttachmentCeiling {
+        operation_id: RequestId,
+        attachment_id: McpAttachmentId,
+        workspace_manager_ceiling: ToolRuleMode,
+    },
+    SetOwnerPersonalDefault {
+        operation_id: RequestId,
+        attachment_id: McpAttachmentId,
+        owner_personal_default: ToolRuleMode,
+    },
+    SetAttachmentState {
+        operation_id: RequestId,
+        attachment_id: McpAttachmentId,
+        state: AttachmentState,
+    },
+    SetSubjectGrant {
+        operation_id: RequestId,
+        attachment_id: McpAttachmentId,
+        subject_kind: GrantSubjectKind,
+        subject_id: String,
+        ceiling: GrantCeilingMode,
+        state: GrantState,
+    },
+    /// Preview a standing policy change; Central pins the revision vector.
+    PreviewPolicyChange {
+        operation_id: RequestId,
+        attachment_id: McpAttachmentId,
+        rules: Vec<RequestedToolRule>,
+    },
+    ConfirmPolicyProposal {
+        operation_id: RequestId,
+        proposal_id: McpPolicyProposalId,
+    },
+    ReadWorkspaceMcp {
+        workspace_id: WorkspaceId,
+    },
+    /// Pending and recent tool approvals the caller may decide, in id order.
+    ListMcpToolApprovals {
+        workspace_id: Option<WorkspaceId>,
+        after: Option<McpToolApprovalId>,
+        limit: u16,
+    },
+    ReadMcpToolApproval {
+        approval_id: McpToolApprovalId,
+    },
+    DecideMcpToolApproval {
+        operation_id: RequestId,
+        approval_id: McpToolApprovalId,
+        decision: McpToolApprovalDecision,
+    },
+}
+
+/// One attachment with its grants and rules.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceAttachmentPolicy {
+    pub attachment: AttachmentView,
+    pub grants: Vec<SubjectGrantView>,
+    pub rules: Vec<ToolRuleView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(
+    tag = "result",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum McpPersonReply {
+    Connector {
+        connector: Box<ConnectorView>,
+    },
+    Connectors {
+        connectors: Vec<ConnectorView>,
+    },
+    CeremonyPrepared {
+        ceremony: PreparedCeremony,
+    },
+    Account {
+        account: AccountView,
+    },
+    Accounts {
+        accounts: Vec<AccountView>,
+    },
+    Attachment {
+        attachment: AttachmentView,
+    },
+    SubjectGrant {
+        grant: SubjectGrantView,
+    },
+    Proposal {
+        proposal: PolicyProposalView,
+    },
+    WorkspaceMcp {
+        attachments: Vec<WorkspaceAttachmentPolicy>,
+    },
+    Approvals {
+        approvals: Vec<McpToolApprovalCard>,
+        next: Option<McpToolApprovalId>,
+    },
+    Approval {
+        approval: Box<McpToolApprovalCard>,
+    },
+    Refused {
+        reason: McpPersonRefusal,
+    },
+}
+
+/// Why Central refused a person's MCP call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum McpPersonRefusal {
+    /// The caller may not do this (role, F-35 owner pin, or D12 split).
+    NotPermitted,
+    NotFound,
+    /// Another active attachment already uses the alias or binding.
+    Conflict,
+    /// A revision the request names moved: nothing changed.
+    StaleRevision,
+    /// `auto_decide` is reserved for DEL-MP-4 and refused in v1.
+    ModeNotAvailable,
+    /// The binding, scope or account does not fit the connector.
+    InvalidBinding,
+    AlreadyTerminal,
+    OperationConflict,
+    InvalidRequest,
+}

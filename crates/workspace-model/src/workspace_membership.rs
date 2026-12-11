@@ -18,6 +18,7 @@ pub use join_request_values::{
     JoinRequestResolution, JoinRequestState,
 };
 pub use membership_generation::{MembershipGeneration, MembershipGenerationError};
+pub(crate) use stored_codes::stored_code;
 pub use stored_codes::{
     DurableActionKind, GovernanceActorKind, GovernanceEventAction, GovernanceSubjectKind,
     MemberEventAction, MemberEventOrigin, MembershipAddedVia, MembershipState, UnknownStoredCode,

@@ -2,6 +2,9 @@
 mod backlog_rules;
 mod dependency_rules;
 mod list_rules;
+pub mod mcp_account_access_machine;
+pub mod mcp_operation_machine;
+pub mod mcp_tool_approval_machine;
 mod organization_rules;
 pub mod person_direct_send_rules;
 mod read_rules;

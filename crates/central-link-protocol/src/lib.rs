@@ -15,6 +15,7 @@ mod link_typed_calls;
 mod mac_call_address;
 mod mac_call_capabilities;
 mod mac_work_call;
+pub mod mcp_control_plane_rpc;
 #[cfg(test)]
 mod parent_session_rpc_test;
 pub mod person_link_rpc;

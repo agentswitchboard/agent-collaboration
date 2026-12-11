@@ -58,7 +58,7 @@ macro_rules! stored_code {
         }
     };
 }
-pub(super) use stored_code;
+pub(crate) use stored_code;
 
 stored_code! {
     /// Whether a membership row currently grants access.
@@ -115,6 +115,10 @@ stored_code! {
         SessionAdmission => "session_admission",
         /// A full-access create, or a running session's elevation into it.
         SessionFullAccess => "session_full_access",
+        /// One guarded MCP tool call awaiting a human decision (switchboard-mcp-portal
+        /// D11). Its requester is NULL when a Workspace Bot made the call; join and
+        /// session readers refuse it as a foreign kind.
+        McpToolCall => "mcp_tool_call",
     }
 }
 
