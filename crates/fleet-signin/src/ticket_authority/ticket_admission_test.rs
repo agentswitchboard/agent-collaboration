@@ -87,9 +87,17 @@ const ISSUED: Fences = Fences {
 };
 
 fn signed_ticket(person: &str, fences: Fences) -> String {
+    signed_ticket_granting(person, fences, WorkspacePermissions::Read)
+}
+
+fn signed_ticket_granting(
+    person: &str,
+    fences: Fences,
+    permissions: WorkspacePermissions,
+) -> String {
     let grant = |workspace: &str, epoch, generation| WorkspaceGrant {
         workspace_id: TicketWorkspaceId::from_bytes(bytes(workspace)).unwrap(),
-        permissions: WorkspacePermissions::Read,
+        permissions,
         workspace_auth_epoch: epoch,
         allowance_generation: generation,
     };
@@ -209,6 +217,9 @@ fn a_ticket_matching_every_fence_reads_both_workspaces_offline() {
         Ok(vec![workspace(WORKSPACE_A), workspace(WORKSPACE_B)])
     );
 }
+
+#[path = "session_permissions_test.rs"]
+mod session_permissions;
 
 #[test]
 fn a_feed_that_is_not_ready_admits_nothing() {

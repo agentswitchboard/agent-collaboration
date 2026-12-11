@@ -17,6 +17,7 @@ pub use mcp_server::{
 };
 pub use session_read_admission::{LOCAL_OWNER_PROOF_HEADER, SessionReadAdmission};
 #[cfg(test)]
+#[path = "../tests/support/read_ticket_fixture.rs"]
 mod read_ticket_fixture;
 #[cfg(test)]
 mod session_read_http_tests;

@@ -176,7 +176,7 @@ the history keeps its id, and positions from another run or history start
 again. `session_command_serving` (`mac-cutover/DEL-16`) shows the same
 `/mcp/session` answering the session command tools from the command owner the
 runtime composed: the owner's ticket reads a body range of the seeded session
-and is refused a command, since sign-in admits a ticket to read only. With a Tailscale CLI stand-in (`verification/fixtures/tailscale-serve-agent.ts`)
+and is refused a command, since Central issues that ticket with read grants only. With a Tailscale CLI stand-in (`verification/fixtures/tailscale-serve-agent.ts`)
 the runtime serves remote access as in production, and Central's ticket for the
 owner's 160 served workspaces reads on loopback and on the Tailscale route
 (case 7). The ignored `a_160_workspace_ticket_reads_over_real_tailscale_serve`

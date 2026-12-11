@@ -10,6 +10,11 @@
 //! refusal before the command owner is asked; a ticket the authority cannot check now gets the
 //! call's unavailable answer. Every answer is the call's own reply as the tool result's
 //! structured content, as `application/json`.
+//!
+//! The body range read hands session content out, so its reply is handed to the HTTP body
+//! through the release barrier it was admitted under, as the read tools' are: once that
+//! authority no longer holds, the one refusal goes instead. The other tools' answers carry no
+//! session content; the command owner re-checks authority at each command's effect (R70).
 
 use std::sync::Arc;
 
@@ -23,11 +28,11 @@ use switchboard_session_calls::{
     StageResponse, UnavailableReason,
 };
 use switchboard_session_command_service::SessionCommandService;
-use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
+use switchboard_session_ports::{GuardedReply, SessionCommandPort, VerifiedReadPrincipal};
 use workspace_ids::MachineId;
 
 use super::session_read_tools::{
-    EndedBeforeLookup, admitted, json_bytes, object_rooted, response, result_message, schema,
+    EndedBeforeLookup, admitted, json_bytes, object_rooted, response, result_message, schema, unary,
 };
 use crate::session_read_admission::{ReadCaller, VerifiedHttpCaller};
 
@@ -195,10 +200,12 @@ pub(crate) async fn answer_command(
         }
         SessionCommandTool::BodyRange => {
             let reply = match admitted::<BodyRangeRequest>(principal, arguments) {
-                Ok((principal, request)) => commands.read_body_range(&principal, request).await,
-                Err(ended) => body_range_ended(ended, machine_id),
+                Ok((principal, request)) => {
+                    commands.read_body_range_guarded(&principal, request).await
+                }
+                Err(ended) => GuardedReply::unfenced(body_range_ended(ended, machine_id)),
             };
-            json_reply(&id, &reply)
+            unary(&id, reply).await
         }
     }
 }

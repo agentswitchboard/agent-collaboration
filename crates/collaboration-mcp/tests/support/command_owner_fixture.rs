@@ -1,0 +1,133 @@
+//! Test fixture: the Router's real command owner (`SessionCommandService`) over one session's
+//! real log, directory and release gate, for the session command tool tests. Only the agent
+//! behind the session and Central's list are stand-ins: the agent always has a turn running,
+//! so a queued prompt waits, and Central's list keeps every title it is given. Declared once by
+//! the package's unit tests and once by its integration aggregate.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use switchboard_session_command_service::{
+    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
+    CommandAgentPort, CommandLimits, CommandServiceParts, ForkOutcome, ForkedChild, NoCommandSteps,
+    PlacementOutcome, PortCall, RestoreOutcome, SessionCommandService, StopOutcome,
+};
+use switchboard_session_events::SessionLogKey;
+use switchboard_session_payloads::{ItemId, TurnId};
+use switchboard_session_read_service::test_support::OneSessionReader;
+use workspace_ids::CentralSessionId;
+
+use crate::read_ticket_fixture::{MACHINE, ReadTicketFixture, v7};
+
+/// The agent behind the session: a turn is always running.
+struct AgentWithRunningTurn;
+
+impl CommandAgentPort for AgentWithRunningTurn {
+    fn live_state<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+    ) -> PortCall<'call, Option<AgentLiveState>> {
+        Box::pin(async {
+            Some(AgentLiveState {
+                loaded: true,
+                running_turn: "turn-running".parse::<TurnId>().ok(),
+                capabilities: AgentCapabilities::default(),
+            })
+        })
+    }
+
+    fn start_turn<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+        _turn_id: &'call TurnId,
+        _prompt: &'call AgentPrompt,
+    ) -> PortCall<'call, PlacementOutcome> {
+        Box::pin(async { PlacementOutcome::Lost })
+    }
+
+    fn steer_turn<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+        _turn_id: &'call TurnId,
+        _prompt: &'call AgentPrompt,
+    ) -> PortCall<'call, PlacementOutcome> {
+        Box::pin(async { PlacementOutcome::Lost })
+    }
+
+    fn interrupt_turn<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+        _turn_id: &'call TurnId,
+    ) -> PortCall<'call, StopOutcome> {
+        Box::pin(async { StopOutcome::Lost })
+    }
+
+    fn restore_session<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+    ) -> PortCall<'call, RestoreOutcome> {
+        Box::pin(async { RestoreOutcome::Lost })
+    }
+
+    fn fork_session<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+        _cut: Option<&'call ItemId>,
+    ) -> PortCall<'call, ForkOutcome> {
+        Box::pin(async { ForkOutcome::Unsupported })
+    }
+}
+
+/// Central's list: every title the command owner published to it, in order.
+#[derive(Default)]
+pub(crate) struct CentralTitles(Mutex<Vec<String>>);
+
+impl CentralTitles {
+    pub(crate) fn published(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl CentralSessionCommandPort for CentralTitles {
+    fn publish_title<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+        title: &'call str,
+    ) -> PortCall<'call, Result<(), CentralRefused>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(title.to_owned());
+        Box::pin(async { Ok(()) })
+    }
+
+    fn register_forked_session<'call>(
+        &'call self,
+        _child: &'call ForkedChild,
+    ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>> {
+        Box::pin(async { Err(CentralRefused("no forks in this fixture".to_owned())) })
+    }
+}
+
+/// The Router's real command owner over `session`'s log and directory, released through
+/// `feed`'s gate on `feed`'s clock, publishing titles to `central`.
+pub(crate) fn command_owner(
+    session: &OneSessionReader,
+    feed: &ReadTicketFixture,
+    central: Arc<CentralTitles>,
+) -> SessionCommandService {
+    SessionCommandService::new(CommandServiceParts {
+        writer: session.writer(),
+        directory: session.directory(),
+        gate: Arc::clone(feed.gate.gate()),
+        agent: Arc::new(AgentWithRunningTurn),
+        central,
+        clock: feed.clock.clone(),
+        machine_id: MACHINE.parse().expect("machine"),
+        router_run_id: v7(0xf9a2).parse().expect("run"),
+        limits: CommandLimits::default(),
+        steps: Arc::new(NoCommandSteps),
+    })
+}

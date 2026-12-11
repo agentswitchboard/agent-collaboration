@@ -1,5 +1,6 @@
 //! One admitted read's release barrier for a server's own hand-over: the revocation gate and
-//! the exact fence the read was admitted under (the queried workspaces only).
+//! the exact fence the read was admitted under (the queried workspaces only). The command owner
+//! guards its body range reads with the same barrier (`mac-cutover/DEL-16`).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -9,13 +10,15 @@ use switchboard_session_ports::{ReleaseBarrier, ReleaseRevoked};
 
 use crate::revocation_gate::{ReleaseFence, RevocationGate};
 
-pub(crate) struct GateBarrier {
+/// Hands a prepared reply over only while `fence` still holds at `gate`.
+pub struct GateBarrier {
     gate: Arc<RevocationGate>,
     fence: ReleaseFence,
 }
 
 impl GateBarrier {
-    pub(crate) fn new(gate: Arc<RevocationGate>, fence: ReleaseFence) -> Self {
+    #[must_use]
+    pub fn new(gate: Arc<RevocationGate>, fence: ReleaseFence) -> Self {
         Self { gate, fence }
     }
 }

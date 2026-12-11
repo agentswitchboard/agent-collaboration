@@ -413,6 +413,3 @@ mod load_cases;
 
 #[path = "session_read_reader_http_tests.rs"]
 mod reader_cases;
-
-#[path = "session_command_http_tests.rs"]
-mod command_cases;

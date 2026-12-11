@@ -64,8 +64,6 @@ mod session_read_loads;
 mod session_read_tools;
 mod session_tools;
 pub use read_connection_pool::{ReadConnectionPool, ReaderPoolLimits};
-#[cfg(test)]
-pub(crate) use session_command_tools::{CommandCall, SessionCommandTool, answer_command};
 pub(crate) use session_read_http::{SessionReadIntercept, serve_session_reads};
 pub use session_read_loads::{SavedLoad, SavedSessionLoads};
 #[cfg(test)]
@@ -118,9 +116,10 @@ impl ToolSurface {
             &router,
             native_definitions.map(NativeSchemaDefinitions::definitions),
         );
-        // The session read and command tools are answered in front of the MCP library, so the
-        // reply's hand-over runs inside the revocation gate's lock and they take only read
-        // credentials; they are listed here all the same.
+        // The session read and command tools are answered in front of the MCP library, so they
+        // take only read credentials, and every reply that carries session content (the read
+        // tools' and the body range read's) is handed over inside the revocation gate's lock;
+        // they are listed here all the same.
         if endpoint == McpEndpoint::Session {
             tools.extend(session_read_tools::read_tool_catalog());
             tools.extend(session_command_tools::command_tool_catalog());

@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
 [features]
 # The API served the way a Host serves it, for other crates' tests.
 test-support = [

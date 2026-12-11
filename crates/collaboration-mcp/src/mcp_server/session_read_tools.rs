@@ -323,7 +323,12 @@ pub(crate) async fn answer<Slot: Send + 'static>(
     }
 }
 
-async fn unary<Reply: Serialize>(id: &RequestId, reply: GuardedReply<Reply>) -> Response {
+/// One reply as a JSON-RPC result, its bytes handed to the HTTP body through its guard: a fenced
+/// reply only while the authority it was admitted under holds, else its refusal.
+pub(super) async fn unary<Reply: Serialize>(
+    id: &RequestId,
+    reply: GuardedReply<Reply>,
+) -> Response {
     let (release, body) = GuardedHttpRelease::channel(1);
     let _handed_over = release
         .send(reply, |reply| json_bytes(&result_message(id, reply)))

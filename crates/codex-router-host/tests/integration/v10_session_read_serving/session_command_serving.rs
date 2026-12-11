@@ -10,9 +10,11 @@ use switchboard_session_calls::{
 use super::read_client::ticket_credential;
 use super::stack::V10Stack;
 
-/// A body range read under the owner's ticket reaches the Host's command owner, which looks the
-/// seeded session up and answers that it keeps no such body; the same ticket cannot drive the
-/// session (sign-in admits it to read only), so a command is the one refusal.
+/// A body range read under the owner's Central-issued ticket reaches the Host's command owner,
+/// which looks the seeded session up and answers that it keeps no such body. Central issues
+/// that ticket with read grants only (`ticket_issuance.rs`), so a command is the one refusal; a
+/// read-and-write ticket's drive is proven at the package boundary in `collaboration-mcp`'s
+/// integration target, since this stack's tickets come from that Central.
 #[tokio::test]
 async fn the_host_answers_the_command_tools_from_its_command_owner() {
     let mut stack = V10Stack::start().await;

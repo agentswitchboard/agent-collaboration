@@ -1,16 +1,13 @@
-//! The `/mcp/session` read and command test rig (`mac-cutover/DEL-15`, `mac-cutover/DEL-16`): a
-//! real listener over a real synced ticket authority feed (or an unsynced one), real local owner
-//! proofs, a real session log, the reader pool and, when a case asks, a command owner over the
-//! same log, with the normal MCP headers on every call.
+//! The `/mcp/session` read test rig (`mac-cutover/DEL-15`): a real listener over a real synced
+//! ticket authority feed (or an unsynced one), real local owner proofs, a real session log and
+//! the reader pool, with the normal MCP headers on every call.
 
 use std::sync::Arc;
 
-use collaboration_contracts::SessionMcpTokenAuthenticator;
 use collaboration_protocol::McpEndpoint;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{Value, json};
 use switchboard_session_calls::{PageRequest, PageSelector, ReadContractVersion};
-use switchboard_session_command_service::SessionCommandService;
 use switchboard_session_read_service::ReadLimits;
 use switchboard_session_read_service::test_support::OneSessionReader;
 use switchboard_ticket_authority::LocalOwnerProofAuthority;
@@ -73,33 +70,17 @@ impl ReadRig {
         proxy: Option<crate::ProxyAuthority>,
         limits: ReadLimits,
     ) -> Self {
-        Self::open_serving(feed, proxy, limits, Some(2), None, |_, _| None).await
-    }
-
-    /// A rig over `feed` whose one session is bound to workspace `bound_to` (or to none, which
-    /// only the local owner reaches), taking agents' `Bearer` sessions from `agent_tokens` and
-    /// serving the command owner `commands` makes over the session.
-    pub(super) async fn open_serving(
-        feed: ReadTicketFixture,
-        proxy: Option<crate::ProxyAuthority>,
-        limits: ReadLimits,
-        bound_to: Option<u16>,
-        agent_tokens: Option<Arc<dyn SessionMcpTokenAuthenticator>>,
-        commands: impl FnOnce(&OneSessionReader, &ReadTicketFixture) -> Option<SessionCommandService>,
-    ) -> Self {
         let directory = tempfile::tempdir().expect("tempdir");
-        let bound_to = bound_to.map(|index| workspace(index).parse().expect("workspace"));
-        let session = OneSessionReader::open_bound_to(
+        let session = OneSessionReader::open_with_limits(
             directory.path(),
             MACHINE.parse().expect("machine"),
-            bound_to.as_ref(),
+            &workspace(2).parse().expect("workspace"),
             Arc::clone(feed.gate.gate()),
             feed.clock.clone(),
             limits,
         )
         .await
         .expect("session log");
-        let commands = commands(&session, &feed);
         let readers = crate::ReadConnectionPool::new(
             session.service(),
             MACHINE.parse().expect("machine"),
@@ -111,7 +92,6 @@ impl ReadRig {
         );
         let proofs = LocalOwnerProofAuthority::new(501).expect("proof key");
         let mut config = api_config(test_identity().build(), directory.path());
-        config.mcp_token_authenticator = agent_tokens;
         config.session_read = Some(SessionReadServing {
             admission: SessionReadAdmission::new(
                 Arc::clone(&feed.gate),
@@ -126,7 +106,7 @@ impl ReadRig {
                 "fixture-owner".to_owned(),
             )
             .expect("owner identity"),
-            commands,
+            commands: None,
         });
         let api = ServedApi::tcp_with_proxy_authority(&config, "127.0.0.1:0", None, proxy).await;
         Self {

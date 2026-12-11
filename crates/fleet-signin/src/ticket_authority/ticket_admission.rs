@@ -185,7 +185,7 @@ impl TicketAuthorityFeed {
                 Some(denial) => denied.push((workspace, denial)),
                 None => granted.push(AuthorizedWorkspaceGrant {
                     workspace_id: workspace,
-                    permissions: BTreeSet::from([WorkspaceSessionPermission::ReadSessions]),
+                    permissions: session_permissions(grant.permissions),
                     workspace_auth_epoch: grant.workspace_auth_epoch,
                     allowance_generation: grant.allowance_generation,
                 }),
@@ -269,6 +269,19 @@ fn check_revision(
     } else {
         Ok(())
     }
+}
+
+/// What an admitted grant lets its bearer do with the workspace's sessions (D43, R58): read,
+/// which admission already required, and drive as well when the grant carries write. Every
+/// workspace role that reads sessions also drives them (`WorkspaceRole::permissions`).
+fn session_permissions(
+    permissions: workspace_capability_ticket::WorkspacePermissions,
+) -> BTreeSet<WorkspaceSessionPermission> {
+    let mut granted = BTreeSet::from([WorkspaceSessionPermission::ReadSessions]);
+    if permissions.allows_write() {
+        granted.insert(WorkspaceSessionPermission::DriveSessions);
+    }
+    granted
 }
 
 fn workspace_denial(
