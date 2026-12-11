@@ -150,7 +150,7 @@ async fn a_personal_approval_is_visible_and_decidable_only_by_its_owner() {
     assert_eq!(card.required_approver_person_id, Some(person(ALICE)));
     assert!(
         !plane.may_see_card(&person(QUINN), &card).await.unwrap(),
-        "no live push to Q"
+        "F-35 card visibility predicate excludes Q"
     );
     assert!(plane.may_see_card(&person(ALICE), &card).await.unwrap());
     let McpPersonReply::Approvals { approvals, .. } = plane

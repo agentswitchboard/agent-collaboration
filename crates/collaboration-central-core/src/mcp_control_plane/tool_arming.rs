@@ -188,7 +188,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         }
     }
 
-    async fn reread(&self, operation: &McpOperationId) -> Result<McpPortalReply, StoreFailure> {
+    pub(super) async fn reread(
+        &self,
+        operation: &McpOperationId,
+    ) -> Result<McpPortalReply, StoreFailure> {
         Ok(read_operation(self.host, operation)
             .await?
             .map_or(refused(McpPortalRefusal::OperationNotFound), |row| {
@@ -422,7 +425,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
     }
 
     /// Close the operation of an approval that already ended.
-    async fn close_operation(
+    pub(super) async fn close_operation(
         &self,
         approval: &ToolApprovalRow,
         now: Timestamp,

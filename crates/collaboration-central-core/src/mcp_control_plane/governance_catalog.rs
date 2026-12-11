@@ -16,12 +16,13 @@ use central_link_protocol::mcp_control_plane_rpc::{
 };
 use central_storage::StoreFailure;
 use fleet_runtime_ports::CentralStore;
+use fleet_runtime_ports::workspace_decode_error::corrupt;
 use workspace_ids::{PersonId, WorkspaceId};
 use workspace_model::Timestamp;
 use workspace_model::mcp_control_plane::{
     AccountAccessState, AccountCredentialState, ConnectorAuthMode, ConnectorState, ConnectorUrl,
-    McpAccountId, McpBackendKind, McpCeremonyId, McpConnectorId, McpScope, McpToolDescriptors,
-    PinnedHost, ToolRuleMode,
+    McpAccountId, McpBackendKind, McpCeremonyId, McpConnectorId, McpScope, McpToolDescriptor,
+    McpToolDescriptors, PinnedHost, ToolRuleMode,
 };
 use workspace_model::workspace_membership::WorkspacePermission;
 use workspace_rules::mcp_account_access_machine::{
@@ -112,6 +113,18 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         if display_name.is_empty() || display_name.len() > 200 {
             return Ok(refused(McpPersonRefusal::InvalidRequest));
         }
+        // Central issues every revision: the first snapshot is revision 1, the
+        // connector's first catalog revision, whatever the reporter sent.
+        let tools = McpToolDescriptors::try_from(
+            Vec::from(registration.tools)
+                .into_iter()
+                .map(|tool| McpToolDescriptor {
+                    schema_revision: 1,
+                    ..tool
+                })
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|_| corrupt("mcp_connector_catalog.tool_descriptors_json"))?;
         let row = ConnectorRow {
             view: ConnectorView {
                 connector_id: self.mint()?,
@@ -122,7 +135,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                 auth_mode: registration.auth_mode,
                 defaults: registration.defaults,
                 org_hard_ceiling: registration.org_hard_ceiling,
-                tools: registration.tools,
+                tools,
                 tool_schema_revision: 1,
                 catalog_revision: 1,
                 state: ConnectorState::Registered,
@@ -178,7 +191,12 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             return Ok(refused(McpPersonRefusal::StaleRevision));
         }
         // Each tool's revision is Central's, never the reporter's: unchanged
-        // keeps it, changed or new advances past every revision it ever had.
+        // keeps it; changed, new or reintroduced after removal takes this
+        // update's catalog revision. Every revision the connector ever issued
+        // is at most its catalog revision then, so a new one is strictly
+        // greater and no workspace's earlier review can match it (E2, E5, R3).
+        let next_revision = u32::try_from(row.view.catalog_revision + 1)
+            .map_err(|_| corrupt("mcp_connector_catalog.catalog_revision"))?;
         let mut tools = Vec::new();
         let mut changed = false;
         for mut tool in Vec::from(reported) {
@@ -189,12 +207,8 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                 {
                     tool.schema_revision = known.schema_revision;
                 }
-                Some(known) => {
-                    tool.schema_revision = known.schema_revision.saturating_add(1);
-                    changed = true;
-                }
-                None => {
-                    tool.schema_revision = 1;
+                Some(_) | None => {
+                    tool.schema_revision = next_revision;
                     changed = true;
                 }
             }
@@ -206,11 +220,8 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             .tools()
             .iter()
             .any(|known| !tools.iter().any(|tool| tool.tool_name == known.tool_name));
-        let tools = McpToolDescriptors::try_from(tools).map_err(|_| {
-            fleet_runtime_ports::workspace_decode_error::corrupt(
-                "mcp_connector_catalog.tool_descriptors_json",
-            )
-        })?;
+        let tools = McpToolDescriptors::try_from(tools)
+            .map_err(|_| corrupt("mcp_connector_catalog.tool_descriptors_json"))?;
         let schema_revision = row.view.tool_schema_revision + i64::from(changed);
         let statement = plan_update_tools(
             connector,

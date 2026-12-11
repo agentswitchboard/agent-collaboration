@@ -1,7 +1,9 @@
 //! A real SQLite `CentralStore` for the MCP control plane's scenario tests:
 //! the production 0001..0033 schema, foreign keys on, every batch one
-//! `BEGIN IMMEDIATE` transaction whose guards roll the whole batch back, and
-//! two crash cuts (a failure before commit, an answer lost after commit).
+//! `BEGIN IMMEDIATE` transaction whose guards roll the whole batch back, two
+//! crash cuts (a failure before commit, an answer lost after commit), and one
+//! interleaving seam: the next batch can be held after its caller's reads and
+//! before its transaction begins, while another caller commits.
 use central_engine_model::DueListQuery;
 use central_storage::{
     AlarmPublication, BatchOutcome, ConstraintKind, EngineAlarmTimes, ReadOutcome, SafeInteger,
@@ -10,7 +12,20 @@ use central_storage::{
 use fleet_runtime_ports::{CentralStore, DueEntry};
 use sqlx::{Column, Connection, Executor, Row, SqliteConnection, TypeInfo, ValueRef};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
+
+/// The parked side of a held batch.
+struct BatchGate {
+    reached: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
+/// The test's side of a held batch: wait until the batch is parked, change
+/// what it read, then let it run.
+struct HeldBatch {
+    reached: oneshot::Receiver<()>,
+    release: oneshot::Sender<()>,
+}
 
 pub(super) struct SqliteCentral {
     connection: Mutex<SqliteConnection>,
@@ -18,6 +33,8 @@ pub(super) struct SqliteCentral {
     fail_before_commit: AtomicBool,
     /// Cut 2: the next batch commits but its answer is lost.
     lose_answer_after_commit: AtomicBool,
+    /// The seam: the next batch waits here before its transaction begins.
+    gate: std::sync::Mutex<Option<BatchGate>>,
     pub committed_batches: AtomicUsize,
 }
 
@@ -58,8 +75,45 @@ impl SqliteCentral {
             connection: Mutex::new(connection),
             fail_before_commit: AtomicBool::new(false),
             lose_answer_after_commit: AtomicBool::new(false),
+            gate: std::sync::Mutex::new(None),
             committed_batches: AtomicUsize::new(0),
         }
+    }
+
+    /// Hold the next batch after its caller's reads, before it begins.
+    fn hold_next_batch(&self) -> HeldBatch {
+        let (reached_sender, reached) = oneshot::channel();
+        let (release, release_receiver) = oneshot::channel();
+        *self.gate.lock().unwrap() = Some(BatchGate {
+            reached: reached_sender,
+            release: release_receiver,
+        });
+        HeldBatch { reached, release }
+    }
+
+    /// Run `subject`; once its first batch is parked (after the subject's
+    /// reads, before its transaction), run `competitor` to completion, then
+    /// let the batch go. A subject that answers without ever reaching a batch
+    /// drops the hold, so the test fails loudly instead of waiting forever.
+    pub(super) async fn interleaved<T>(
+        &self,
+        subject: impl Future<Output = T>,
+        competitor: impl Future<Output = ()>,
+    ) -> T {
+        let held = self.hold_next_batch();
+        let subject = async {
+            let answer = subject.await;
+            self.gate.lock().unwrap().take();
+            answer
+        };
+        let competitor = async {
+            held.reached
+                .await
+                .expect("the subject answered without reaching a batch");
+            competitor.await;
+            held.release.send(()).unwrap();
+        };
+        tokio::join!(subject, competitor).0
     }
 
     /// Run raw fixture SQL.
@@ -98,6 +152,11 @@ impl SqliteCentral {
 
 impl CentralStore for SqliteCentral {
     async fn run_batch(&self, batch: StatementBatch) -> Result<BatchOutcome, StoreFailure> {
+        let gate = self.gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.reached.send(()).unwrap();
+            gate.release.await.unwrap();
+        }
         let mut connection = self.connection.lock().await;
         connection
             .execute("BEGIN IMMEDIATE")

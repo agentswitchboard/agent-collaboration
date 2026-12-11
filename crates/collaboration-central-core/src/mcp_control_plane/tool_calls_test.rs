@@ -1,7 +1,8 @@
 //! V3 on real SQLite: envelope and stock coalescing, digest conflicts,
 //! principal isolation, single-transaction consume + arm with one winner,
-//! both crash cuts, stale admission and the session-liveness fence. The
-//! deadline sweeps are in `due_sweeps_test`.
+//! both crash cuts, stale admission and the session-liveness fence read
+//! before the poll. The deadline sweeps are in `due_sweeps_test`; the commit
+//! window's races are in `arming_race_test`.
 use super::call_fixtures::{KEY, approve, org_world, pending};
 use super::test_fixtures::{ALICE, at};
 use central_link_protocol::mcp_control_plane_rpc::{
@@ -139,7 +140,8 @@ async fn an_approval_arms_exactly_once_and_a_replay_is_already_consumed() {
         approve(&world, &call.approval, ALICE, 20).await,
         McpPersonReply::Approval { .. }
     ));
-    // Two competing pollers: one dispatch winner, the loser AlreadyConsumed.
+    // A replayed poll after the winner armed: AlreadyConsumed. The truly
+    // interleaved race is `arming_race_test`.
     let winner = plane
         .poll_decision(&call.operation, &call.token, at(21))
         .await

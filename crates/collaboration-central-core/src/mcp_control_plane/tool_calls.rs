@@ -9,13 +9,13 @@ use super::catalog_rows::{ConnectorRow, read_account, read_connector};
 use super::control_plane::{Committed, McpControlPlane, plan_due_entry};
 use super::intent_digest::CanonicalIntent;
 use super::operation_rows::{
-    AuditEntry, OperationRow, plan_audit, plan_insert_operation, read_operation_by_key,
-    read_pending_stock_operation,
+    AuditEntry, OperationRow, plan_audit, plan_insert_operation, read_operation,
+    read_operation_by_key, read_pending_stock_operation,
 };
 use super::policy_evaluator::{
     AdmissionRevisions, PolicyInputs, PolicyVerdict, evaluate_tool_call,
 };
-use super::tool_approval_rows::{ToolApprovalRow, plan_insert_tool_approval};
+use super::tool_approval_rows::{ToolApprovalRow, plan_insert_tool_approval, read_tool_approval};
 use super::tool_arming::{armed_dispatch, poll_token_hash, settled_reply};
 use super::workspace_policy_rows::{
     AttachmentRow, read_grants, read_rule, read_workspace_attachments,
@@ -27,6 +27,7 @@ use central_link_protocol::mcp_control_plane_rpc::{
 use central_storage::{GuardedStatement, StoreFailure};
 use fleet_engine::DueKind;
 use fleet_runtime_ports::CentralStore;
+use fleet_runtime_ports::workspace_decode_error::corrupt;
 use workspace_ids::RequestId;
 use workspace_model::Timestamp;
 use workspace_model::mcp_control_plane::{
@@ -36,6 +37,13 @@ use workspace_model::mcp_control_plane::{
 use workspace_rules::mcp_operation_machine::{
     McpOperationEvent, McpOperationMachine, McpOperationStatus,
 };
+use workspace_rules::mcp_tool_approval_machine::McpToolApprovalStatus;
+
+/// A retry of a known operation either joins it, or finds it already over.
+enum Rejoined {
+    Joined(McpPortalReply),
+    Ended(McpPortalReply),
+}
 
 /// How long a raised approval waits for a human.
 pub const MCP_APPROVAL_PENDING_TTL_MS: i64 = 15 * 60 * 1000;
@@ -257,7 +265,15 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             if existing.intent_digest != digest {
                 return unraised(refused(McpPortalRefusal::OperationConflict));
             }
-            return unraised(self.rejoin(existing, now).await?);
+            match self.rejoin(existing, now).await? {
+                Rejoined::Joined(reply) => return unraised(reply),
+                // A keyed call names one operation for good: it answers as
+                // that operation ended.
+                Rejoined::Ended(reply) if operation_key.is_some() => return unraised(reply),
+                // D13: a stock call joins only a still-eligible approval; the
+                // one that just ended can never be reused, so this call is fresh.
+                Rejoined::Ended(_) => {}
+            }
         }
         let (key_source, item) = match operation_key {
             Some(key) => (OperationKeySource::Envelope, key.to_string()),
@@ -310,30 +326,59 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         }
     }
 
-    /// An identical retry of a known operation: a pending one answers with its
-    /// one approval and a fresh poll token; a finished one answers as it ended.
+    /// An identical retry of a known operation. A pending one is joined only
+    /// while its approval is still eligible (D13): pending before its expiry,
+    /// or approved and unconsumed before its consume deadline. Past that, even
+    /// before the sweep runs, the approval is ended here and never reused.
     async fn rejoin(
         &self,
         existing: OperationRow,
         now: Timestamp,
-    ) -> Result<McpPortalReply, StoreFailure> {
+    ) -> Result<Rejoined, StoreFailure> {
         let McpOperationStatus::Pending { approval } = &existing.status else {
-            return Ok(settled_reply(&existing));
+            return Ok(Rejoined::Ended(settled_reply(&existing)));
         };
+        let approval = read_tool_approval(self.host, approval)
+            .await?
+            .ok_or_else(|| corrupt("mcp_operations.approval_id"))?;
+        let eligible = matches!(
+            approval.status,
+            McpToolApprovalStatus::Pending { .. }
+                | McpToolApprovalStatus::ApprovedUnconsumed { .. }
+        ) && !approval.is_due(now);
+        if !eligible {
+            if approval.is_due(now) {
+                self.expire_tool_approval(&approval, now).await?;
+            } else {
+                self.close_operation(&approval, now).await?;
+            }
+            let reply = self.reread(&existing.id).await?;
+            // Another turn moved it first and it is still waiting: answer
+            // retryable rather than open a second pending call beside it.
+            if matches!(reply, McpPortalReply::Refused { .. })
+                && read_operation(self.host, &existing.id)
+                    .await?
+                    .is_some_and(|row| matches!(row.status, McpOperationStatus::Pending { .. }))
+            {
+                return Ok(Rejoined::Joined(refused(
+                    McpPortalRefusal::RetryableUnavailable,
+                )));
+            }
+            return Ok(Rejoined::Ended(reply));
+        }
         let token = self.mint_poll_token()?;
         let rotated = rotate_poll_token(&existing, &token, now)?;
         if self.commit(vec![rotated], false).await? == Committed::Raced {
-            return Ok(refused(McpPortalRefusal::OperationConflict));
+            return Ok(Rejoined::Joined(refused(
+                McpPortalRefusal::OperationConflict,
+            )));
         }
-        let expires_at = super::tool_approval_rows::read_tool_approval(self.host, approval)
-            .await?
-            .map_or(existing.expires_at, |row| row.expires_at);
-        Ok(McpPortalReply::Pending {
+        Ok(Rejoined::Joined(McpPortalReply::Pending {
             operation_id: existing.id,
-            approval_id: approval.clone(),
+            approval_id: approval.id.clone(),
             central_poll_token: token,
-            expires_at,
-        })
+            expires_at: approval.expires_at,
+        }))
     }
 
     /// A poll token Vault seals into its poll capability: two minted UUIDv7s'

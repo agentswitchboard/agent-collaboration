@@ -188,6 +188,18 @@ impl World {
         ownership: AccountOwnership,
         by: &str,
     ) -> McpAccountId {
+        self.connect_as(connector, ownership, by, "sub").await
+    }
+
+    /// Connect an account whose provider reports `subject` (one upstream
+    /// identity per connected account).
+    pub(super) async fn connect_as(
+        &self,
+        connector: &McpConnectorId,
+        ownership: AccountOwnership,
+        by: &str,
+        subject: &str,
+    ) -> McpAccountId {
         let reply = self
             .plane()
             .start_account_connect(&person(by), MANAGER, connector, ownership, None, at(0))
@@ -203,7 +215,7 @@ impl World {
                 &ceremony.ceremony_id,
                 0,
                 1,
-                "sub",
+                subject,
                 &[],
                 &["api.linear.app".try_into().unwrap()],
                 at(0),
@@ -217,9 +229,23 @@ impl World {
         ceremony.account_id
     }
 
-    /// Attach an org account under `alias` in `in_workspace`, as Quinn.
+    /// Attach an org account under `alias` in W, as its Manager Quinn.
     pub(super) async fn attach_org(
         &self,
+        connector: &McpConnectorId,
+        account: &McpAccountId,
+        alias: &str,
+        policy: AttachmentSubjectPolicy,
+    ) -> McpAttachmentId {
+        self.attach_org_in(W, QUINN, connector, account, alias, policy)
+            .await
+    }
+
+    /// Attach an org account under `alias` in `in_workspace`, as `by`.
+    pub(super) async fn attach_org_in(
+        &self,
+        in_workspace: &str,
+        by: &str,
         connector: &McpConnectorId,
         account: &McpAccountId,
         alias: &str,
@@ -228,9 +254,9 @@ impl World {
         let reply = self
             .plane()
             .attach_connector(
-                &person(QUINN),
+                &person(by),
                 super::AttachRequest {
-                    workspace: workspace(W),
+                    workspace: workspace(in_workspace),
                     connector: connector.clone(),
                     binding: AttachmentBindingRequest::OrgShared {
                         account_id: account.clone(),
