@@ -10,12 +10,16 @@
 // is inside when, resolved through symlinks, it lies under one of them or
 // under an additionalDirectories entry of the owner's or the project's own
 // Claude settings (the Router adds to those grants, never replaces them).
-// Input this hook can't read for certain is answered "ask".
+// argv[3], when given, is a JSON array of folders a Bash command that can't
+// write may also read (the agents' installed skill folders); a write there
+// still asks. Input this hook can't read for certain is answered "ask".
 //
 // A Bash command is read the way a shell reads it: each character keeps how
-// it was quoted, redirections are operators, and grep, rg, sed and awk are
-// read by their own arguments (a search pattern is data; a sed or awk script
-// is scanned for the files it touches).
+// it was quoted, redirections are operators, a `{a,b}` list in a command's
+// words is expanded, a `cd` moves the folder later relative paths are
+// judged in, and grep, rg, sed and awk are read by their own arguments (a
+// search pattern is data; a sed or awk script is scanned for the files it
+// touches).
 
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -27,10 +31,15 @@ const DEVICE_PATHS = ["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "
 /// Programs that only read and print, run from any folder without asking
 /// when nothing is redirected (D1 R18: a write or a shell command outside
 /// asks; these write nothing).
+/// `uniq` is absent: its second operand is a file it writes. `find`, `sort`,
+/// `sed` and `awk` are absent: each can write or run a program.
 const READ_ONLY_PROGRAMS = new Set([
-  "ls", "cat", "head", "tail", "wc", "grep", "rg", "stat", "file", "pwd", "echo",
-  "printf", "which", "true", "false", "test", "du", "cd",
+  "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "stat", "file", "pwd", "echo",
+  "printf", "which", "true", "false", "test", "du", "cd", "basename", "dirname", "realpath",
+  "readlink", "tr", "cut", "cmp", "comm", "diff",
 ]);
+/// The most words one brace expansion may make before the hook asks.
+const MAX_BRACE_EXPANSION_WORDS = 64;
 /// Shell operators, longest first so `&>>` wins over `&>` and `&`.
 const SHELL_OPERATORS = [
   "&>>", "<<<", "<<-", "&&", "||", "|&", ";;", "&>", ">>", ">|", ">&", "<&", "<>", "<<",
@@ -57,18 +66,20 @@ type Argument = { readonly text: string; readonly bareTildeAfterEquals: boolean 
 /// left no character (`""`, `''`).
 type ShellToken =
   | { readonly kind: "word"; readonly word: ShellWord; readonly quoted: boolean }
-  | { readonly kind: "separator" }
+  | { readonly kind: "separator"; readonly operator: string }
   | { readonly kind: "redirection"; readonly operator: string };
 type Redirection = { readonly operator: string; readonly target: ShellWord };
 /// A word of a command, and whether any quoting was written in it: a word
 /// that expands to nothing is dropped only when it had none.
 type CommandWord = { readonly characters: ShellWord; readonly quoted: boolean };
 /// One simple command: the NAME=value assignments before its command word,
-/// its words, and its redirections.
+/// its words, its redirections, and the separator written after it (`&&`,
+/// `;`, a newline, `|` ...), if any.
 type SimpleCommand = {
   readonly assignments: readonly ShellWord[];
   readonly words: readonly CommandWord[];
   readonly redirections: readonly Redirection[];
+  readonly followedBy: string | undefined;
 };
 /// A heredoc whose body starts on the next line.
 type Heredoc = { readonly delimiter: string; readonly expands: boolean; readonly stripTabs: boolean };
@@ -166,7 +177,7 @@ function unreadable(what: string): never {
 function main(): void {
   let answer: HookAnswer;
   try {
-    answer = decide(process.argv[2], readFileSync(0, "utf8"));
+    answer = decide(process.argv[2], process.argv[3], readFileSync(0, "utf8"));
   } catch (error) {
     answer = { ask: true, reason: `the Router's work-roots hook could not read the call: ${String(error)}` };
   }
@@ -183,10 +194,13 @@ function main(): void {
   }
 }
 
-function decide(rootsArgument: string | undefined, stdin: string): HookAnswer {
+function decide(rootsArgument: string | undefined, readOnlyArgument: string | undefined, stdin: string): HookAnswer {
   const routerRoots: unknown = JSON.parse(rootsArgument ?? "");
-  if (!Array.isArray(routerRoots) || !routerRoots.every((root) => typeof root === "string"))
+  if (!isStringArray(routerRoots))
     return { ask: true, reason: "the Router's work-roots hook was started without its roots" };
+  const readOnlyGiven: unknown = readOnlyArgument === undefined ? [] : JSON.parse(readOnlyArgument);
+  if (!isStringArray(readOnlyGiven))
+    return { ask: true, reason: "the Router's work-roots hook was started with unreadable read-only roots" };
   const call: unknown = JSON.parse(stdin);
   if (!isRecord(call)) return { ask: true, reason: "the tool call is not a JSON object" };
   const cwd = typeof call.cwd === "string" && isAbsolute(call.cwd) ? call.cwd : undefined;
@@ -207,14 +221,22 @@ function decide(rootsArgument: string | undefined, stdin: string): HookAnswer {
   const cwdInside = resolvedCwd !== undefined && roots.some((root) => under(resolvedCwd, root));
   if (tool === "Bash" && !cwdInside && named.couldWrite)
     return { ask: true, reason: `the command runs in ${cwd}, outside the Router's work roots for this session` };
-  const outside = named.paths.find((path) => {
-    if (DEVICE_PATHS.includes(path)) return false;
+  // Only a command that can't write may also read the read-only roots.
+  const readOnlyRoots = readOnlyGiven.map(canonical).filter((root): root is string => root !== undefined);
+  const readable = named.couldWrite ? roots : [...roots, ...readOnlyRoots];
+  for (const path of named.paths) {
+    if (DEVICE_PATHS.includes(path)) continue;
     const resolved = canonical(path);
-    return resolved === undefined || !roots.some((root) => under(resolved, root));
-  });
-  return outside === undefined
-    ? { ask: false }
-    : { ask: true, reason: `${outside} is outside the Router's work roots for this session` };
+    if (resolved !== undefined && readable.some((root) => under(resolved, root))) continue;
+    if (resolved !== undefined && readOnlyRoots.some((root) => under(resolved, root)))
+      return { ask: true, reason: `${path} is in an agent skill folder, which this session may read but not write` };
+    return { ask: true, reason: `${path} is outside the Router's work roots for this session` };
+  }
+  return { ask: false };
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
 }
 
 /// The paths a call names, resolved against the working folder, and whether
@@ -236,20 +258,131 @@ function namedPaths(
     case "Bash": {
       if (typeof input.command !== "string") unreadable("the call names no command");
       const commands = simpleCommands(shellTokens(input.command));
-      return {
-        paths: commands.flatMap(commandPaths).map((path) => resolve(cwd, path)),
-        couldWrite: commandCouldWrite(commands),
-      };
+      return { paths: bashCommandPaths(commands, cwd), couldWrite: commandCouldWrite(commands) };
     }
     default:
       return { paths: [], couldWrite: false };
   }
 }
 
+/// Every path a command line names, resolved in each folder its simple
+/// command may run in. A `cd` moves the commands joined to it by `&&` into
+/// its target; after any other separator the command may run in any folder
+/// reached so far (the `cd` may have failed, run in a subshell or a
+/// pipeline), so each relative path is judged in all of them.
+function bashCommandPaths(commands: readonly SimpleCommand[], cwd: string): string[] {
+  const paths: string[] = [];
+  let reached = [cwd];
+  let current = [cwd];
+  for (const command of commands) {
+    const args = commandArguments(command);
+    const named = commandPaths(command, args);
+    for (const folder of current) paths.push(...named.map((path) => resolve(folder, path)));
+    const target = changedFolder(args);
+    if (target !== undefined) {
+      const targets = current.map((folder) => resolve(folder, target));
+      reached = [...new Set([...reached, ...targets])];
+      current = command.followedBy === "&&" ? targets : reached;
+    } else if (command.followedBy !== "&&") current = reached;
+  }
+  return paths;
+}
+
+/// The folder a `cd` (or `pushd`) moves to, unresolved; undefined for any
+/// other command. Throws when the target can't be named for certain: `cd -`,
+/// `popd`, an option, more than one operand, or a relative target that
+/// `CDPATH` could redirect.
+function changedFolder(args: readonly Argument[]): string | undefined {
+  const words = args.map(({ text }) => text);
+  const start = words[0] === "builtin" || words[0] === "command" ? 1 : 0;
+  const [program, ...operands] = words.slice(start);
+  if (program === "popd") unreadable("popd");
+  if (program !== "cd" && program !== "pushd") return undefined;
+  if (operands.includes("-")) unreadable("cd -");
+  if (operands.some((operand) => operand.startsWith("-"))) unreadable("a cd option");
+  if (operands.length > 1) unreadable("a cd with more than one operand");
+  const [target] = operands;
+  if (target === undefined) return homedir();
+  if (!isAbsolute(target) && !/^\.\.?(\/|$)/.test(target) && (process.env.CDPATH ?? "") !== "")
+    unreadable("a cd that CDPATH could redirect");
+  return target;
+}
+
+/// A command's words as the program receives them: `{a,b}` lists expanded,
+/// then every word expanded with its quoting. A wholly unquoted word that
+/// expands to nothing is dropped by the shell, shifting the arguments after
+/// it, so it can't be read.
+function commandArguments(command: SimpleCommand): Argument[] {
+  return command.words.flatMap(expandBraces).map(({ characters, quoted }): Argument => {
+    const text = expandWord(characters, true);
+    if (text === "" && !quoted) unreadable("an unquoted expansion that leaves no word");
+    const equals = characters.findIndex(({ character }) => character === "=");
+    const afterEquals = equals < 0 ? undefined : characters[equals + 1];
+    return { text, bareTildeAfterEquals: afterEquals?.character === "~" && afterEquals.quoting === "bare" };
+  });
+}
+
+/// A word with each bare `{alt,alt,...}` list expanded into its words, left
+/// to right, as the shell does before any other expansion. A bare `{...}`
+/// without a bare comma (`{}`, `{x}`) is literal. Throws for a list it won't
+/// expand: nested, a `..` sequence, unclosed, or more than
+/// MAX_BRACE_EXPANSION_WORDS words.
+function expandBraces(word: CommandWord): CommandWord[] {
+  const characters = word.characters;
+  const bare = (at: number, character: string): boolean =>
+    characters[at]?.quoting === "bare" && characters[at].character === character;
+  let expanded: WordCharacter[][] = [[]];
+  let index = 0;
+  while (index < characters.length) {
+    let end = index + 1;
+    let alternatives: WordCharacter[][] = [[characters[index]]];
+    if (bare(index, "$") && bare(index + 1, "{")) {
+      // A ${NAME} is a variable, copied through its closing brace.
+      const close = characters.findIndex((_, at) => at > index && bare(at, "}"));
+      end = close < 0 ? characters.length : close + 1;
+      alternatives = [characters.slice(index, end)];
+    } else if (bare(index, "{")) {
+      const list = braceList(characters, index, bare);
+      if (list !== undefined) ({ alternatives, end } = list);
+    }
+    expanded = expanded.flatMap((before) => alternatives.map((alternative) => [...before, ...alternative]));
+    if (expanded.length > MAX_BRACE_EXPANSION_WORDS)
+      unreadable(`a brace expansion of more than ${MAX_BRACE_EXPANSION_WORDS} words`);
+    index = end;
+  }
+  return expanded.map((characters) => ({ characters, quoted: word.quoted }));
+}
+
+/// The alternatives of the bare `{` list opened at `open` and the index past
+/// its `}`; undefined when it holds no bare comma, so it stays literal. A
+/// `..` in a comma list is path text; in a list without one it may be a
+/// sequence (`{1..5}`), which can't be read.
+function braceList(
+  characters: ShellWord,
+  open: number,
+  bare: (at: number, character: string) => boolean,
+): { alternatives: WordCharacter[][]; end: number } | undefined {
+  const alternatives: WordCharacter[][] = [[]];
+  let sequenceLike = false;
+  for (let at = open + 1; at < characters.length; at += 1) {
+    if (bare(at, "{")) unreadable("a nested brace expansion");
+    sequenceLike ||= bare(at, ".") && bare(at + 1, ".");
+    if (bare(at, "}")) {
+      if (alternatives.length > 1) return { alternatives, end: at + 1 };
+      if (sequenceLike) unreadable("a brace sequence expansion");
+      return undefined;
+    }
+    if (bare(at, ",")) alternatives.push([]);
+    else alternatives[alternatives.length - 1].push(characters[at]);
+  }
+  if (alternatives.length > 1) unreadable("an unclosed brace expansion");
+  return undefined;
+}
+
 /// Every path a simple command names, unresolved: each file a redirection
 /// opens, the command word when it is a path, and the arguments its program
 /// takes as paths (or the files its sed or awk script touches).
-function commandPaths(command: SimpleCommand): string[] {
+function commandPaths(command: SimpleCommand, words: readonly Argument[]): string[] {
   const paths: string[] = [];
   for (const redirection of command.redirections) {
     const file = redirectionTarget(redirection);
@@ -259,16 +392,8 @@ function commandPaths(command: SimpleCommand): string[] {
   // must be readable.
   for (const assignment of command.assignments)
     expandWord(assignment.slice(literal(assignment).indexOf("=") + 1), false);
-  // Every word is expanded before any program reads it, so each argument is
-  // judged as the program receives it, options included. A wholly unquoted
-  // word that expands to nothing is dropped, shifting the arguments after it.
-  const [program, ...args] = command.words.map(({ characters, quoted }): Argument => {
-    const text = expandWord(characters, true);
-    if (text === "" && !quoted) unreadable("an unquoted expansion that leaves no word");
-    const equals = characters.findIndex(({ character }) => character === "=");
-    const afterEquals = equals < 0 ? undefined : characters[equals + 1];
-    return { text, bareTildeAfterEquals: afterEquals?.character === "~" && afterEquals.quoting === "bare" };
-  });
+  // Each argument is judged as the program receives it, options included.
+  const [program, ...args] = words;
   if (program === undefined) return paths;
   const addPath = (argument: Argument): void => {
     const candidate = pathCandidate(argument);
@@ -342,6 +467,9 @@ function programWords(program: string, args: readonly Argument[]): JudgedWord[] 
     case "awk":
     case "gawk":
       return scriptWords(parseArguments(args, AWK_OPTIONS), "awk-program");
+    case "tr":
+      // tr reads only its input; its words are character sets.
+      return [];
     default:
       return args.filter(({ text }) => !text.startsWith("-") || text.includes("=")).map(asPath);
   }
@@ -540,15 +668,18 @@ function shellTokens(command: string): ShellToken[] {
     } else if (character === "`" || (character === "$" && next === "(")) unreadable("a command substitution");
     else if ((character === "<" || character === ">") && next === "(") unreadable("a process substitution");
     else if (character === " " || character === "\t") endWord();
-    else if (character === "\n") {
+    else if (character === "#" && word === undefined) {
+      // An unquoted # starting a word comments out the rest of the line.
+      while (index + 1 < command.length && command[index + 1] !== "\n") index += 1;
+    } else if (character === "\n") {
       endWord();
-      tokens.push({ kind: "separator" });
+      tokens.push({ kind: "separator", operator: "\n" });
       index = skipHeredocBodies(command, index + 1, heredocs.splice(0)) - 1;
     } else if (";|&()<>".includes(character)) {
       const operator = SHELL_OPERATORS.find((candidate) => command.startsWith(candidate, index)) ?? character;
       if (!REDIRECTION_OPERATORS.has(operator)) {
         endWord();
-        tokens.push({ kind: "separator" });
+        tokens.push({ kind: "separator", operator });
       } else {
         // Unquoted digits written right before < or > are the descriptor it redirects.
         const descriptor =
@@ -635,16 +766,16 @@ function simpleCommands(tokens: readonly ShellToken[]): SimpleCommand[] {
   let assignments: ShellWord[] = [];
   let words: CommandWord[] = [];
   let redirections: Redirection[] = [];
-  const endCommand = (): void => {
+  const endCommand = (followedBy: string | undefined): void => {
     if (assignments.length > 0 || words.length > 0 || redirections.length > 0)
-      commands.push({ assignments, words, redirections });
+      commands.push({ assignments, words, redirections, followedBy });
     assignments = [];
     words = [];
     redirections = [];
   };
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
-    if (token.kind === "separator") endCommand();
+    if (token.kind === "separator") endCommand(token.operator);
     else if (token.kind === "redirection") {
       const target = tokens[index + 1];
       if (target?.kind !== "word") unreadable("a redirection with no target");
@@ -654,7 +785,7 @@ function simpleCommands(tokens: readonly ShellToken[]): SimpleCommand[] {
       words.push({ characters: token.word, quoted: token.quoted });
     else assignments.push(token.word);
   }
-  endCommand();
+  endCommand(undefined);
   return commands;
 }
 

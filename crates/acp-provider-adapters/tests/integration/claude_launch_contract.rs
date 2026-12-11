@@ -127,6 +127,68 @@ async fn custom_launch_version_and_unsupported_arguments_remain_original_and_una
     assert_eq!(prepared.launch, original);
 }
 
+#[test]
+fn installed_package_version_is_read_through_entry_shim_and_link_without_running_it() {
+    use acp_provider_adapters::{QUALIFIED_CLAUDE_ACP_VERSION, inspect_claude_acp_package_version};
+
+    let fixture = installation().expect("installation");
+    let linked = fixture.directory.path().join("linked-claude-agent-acp");
+    std::os::unix::fs::symlink(&fixture.entry, &linked).expect("npm-style bin link");
+    for executable in [&fixture.entry, &fixture.shim, &linked] {
+        assert_eq!(
+            inspect_claude_acp_package_version(executable).as_deref(),
+            Some(QUALIFIED_CLAUDE_ACP_VERSION),
+            "{}",
+            executable.display()
+        );
+    }
+    let custom = fixture.directory.path().join("custom");
+    std::fs::write(&custom, "#!/bin/sh\nexit 0\n").expect("custom executable");
+    assert_eq!(inspect_claude_acp_package_version(&custom), None);
+    assert_eq!(
+        inspect_claude_acp_package_version(&fixture.directory.path().join("absent")),
+        None
+    );
+    let manifest = fixture
+        .library
+        .parent()
+        .expect("dist")
+        .parent()
+        .expect("package")
+        .join("package.json");
+    std::fs::write(&manifest, r#"{"name":"other-package","version":"0.81.0"}"#)
+        .expect("foreign package");
+    assert_eq!(inspect_claude_acp_package_version(&fixture.shim), None);
+    std::fs::write(
+        &manifest,
+        r#"{"name":"@agentclientprotocol/claude-agent-acp","version":"0.117.0"}"#,
+    )
+    .expect("newer package");
+    assert_eq!(
+        inspect_claude_acp_package_version(&fixture.shim).as_deref(),
+        Some("0.117.0")
+    );
+}
+
+#[tokio::test]
+async fn qualification_requires_the_qualified_sdk_release() {
+    let fixture = installation().expect("installation");
+    let sdk_manifest = fixture
+        .directory
+        .path()
+        .join("store/sdk/node_modules/@anthropic-ai/claude-agent-sdk/package.json");
+    std::fs::write(
+        &sdk_manifest,
+        r#"{"name":"@anthropic-ai/claude-agent-sdk","version":"0.3.341","type":"module","exports":{".":"./sdk.mjs"}}"#,
+    )
+    .expect("newer sdk");
+    let prepared = prepare_claude_launch(launch(&fixture.entry), |_| std::future::pending()).await;
+    assert_eq!(
+        prepared.qualification,
+        Err(acp_provider_adapters::ClaudeLaunchUnavailable::PublicApiUnavailable)
+    );
+}
+
 #[tokio::test]
 async fn stalled_qualification_does_not_block_another_provider_and_keeps_original_launch() {
     use acp_provider_adapters::ClaudeLaunchUnavailable;

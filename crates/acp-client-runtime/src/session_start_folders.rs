@@ -29,11 +29,15 @@ pub(crate) fn session_start_folders(
     let folders = session_folders(scratch_folder, &work_roots.roots);
     let meta = behavior.session_new_meta(&crate::SessionWorkRoots {
         roots: folders.clone(),
+        read_only_roots: work_roots.read_only_roots.clone(),
         ask_outside_command: work_roots.ask_outside_command.clone(),
         router_auto: work_roots.router_auto,
     });
+    // Read-only roots are never an additional directory: Claude would take
+    // one as a place it may also write.
     let in_folder = scratch_folder
-        .and_then(|scratch_folder| InFolderGrant::new(cwd, scratch_folder, &work_roots.roots));
+        .and_then(|scratch_folder| InFolderGrant::new(cwd, scratch_folder, &work_roots.roots))
+        .map(|grant| grant.with_read_only_roots(&work_roots.read_only_roots));
     SessionStartFolders {
         additional_directories: if supports_additional_directories {
             folders

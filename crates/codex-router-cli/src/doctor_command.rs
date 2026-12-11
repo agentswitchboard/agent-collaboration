@@ -33,6 +33,10 @@ pub enum DoctorCommandError {
 #[path = "doctor_command_render.rs"]
 mod render;
 
+#[path = "doctor_command_provider_version.rs"]
+mod provider_version;
+pub(crate) use provider_version::ProviderVersionStatus;
+
 const DOCTOR_HOST_STATUS_DEADLINE: Duration = Duration::from_secs(5);
 
 pub(crate) const DOCTOR_HELP: &str = "\
@@ -160,6 +164,18 @@ pub(crate) struct ProviderBinaryReport {
     pub executable: String,
     pub found: bool,
     pub resolved_path: Option<String>,
+    /// The installed adapter package release, when one is readable (Claude only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    /// The adapter release this Router qualifies (Claude only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qualified_version: Option<&'static str>,
+    /// The installed release against the qualified one, for a found Claude adapter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_status: Option<ProviderVersionStatus>,
+    /// What to do about an unqualified adapter, with the command that pins it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_warning: Option<String>,
 }
 
 pub(crate) async fn run_doctor_command(
@@ -369,6 +385,12 @@ fn inspect_provider_entry(
             PathBuf::from(ExternalProviderLaunchBinding::default_executable(provider))
         });
     let resolved_path = resolve_executable(&executable, path_env);
+    let version = match (provider, &resolved_path) {
+        (ProviderKind::ClaudeCode, Some(resolved)) => {
+            Some(provider_version::inspect_claude_acp_version(resolved))
+        }
+        _ => None,
+    };
     ProviderBinaryReport {
         provider: name,
         configured: entry.is_some(),
@@ -376,6 +398,12 @@ fn inspect_provider_entry(
         executable: executable.display().to_string(),
         found: resolved_path.is_some(),
         resolved_path: resolved_path.map(|path| path.display().to_string()),
+        installed_version: version
+            .as_ref()
+            .and_then(|report| report.installed_version.clone()),
+        qualified_version: version.as_ref().map(|report| report.qualified_version),
+        version_status: version.as_ref().map(|report| report.status),
+        version_warning: version.and_then(|report| report.warning),
     }
 }
 

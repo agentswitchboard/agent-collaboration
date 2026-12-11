@@ -161,8 +161,14 @@ pub(crate) fn session_work_roots(
         WorkRootsHook::Ready(hook) => Some(hook),
         _ => None,
     };
+    let read_only_roots = if router_auto {
+        configured.read_only_roots.clone()
+    } else {
+        Vec::new()
+    };
     if configured.roots.is_empty() && ready_hook.is_none() && named.is_empty() {
         return SessionWorkRoots {
+            read_only_roots,
             router_auto,
             ..SessionWorkRoots::default()
         };
@@ -173,10 +179,11 @@ pub(crate) fn session_work_roots(
             .chain(scratch_folder.map(Path::to_path_buf))
             .chain(roots.iter().cloned())
             .collect::<Vec<_>>();
-        hook.command(&inside)
+        hook.command(&inside, &read_only_roots)
     });
     SessionWorkRoots {
         roots,
+        read_only_roots,
         ask_outside_command,
         router_auto,
     }

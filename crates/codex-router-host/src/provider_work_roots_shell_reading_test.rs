@@ -404,7 +404,9 @@ fn arguments_are_expanded_with_their_quoting_before_programs_read_them() {
         "cat $SPLIT_X",
         "cat $GLOB_X",
         "sed $EMPTY_X 'w x' notes.md",
-        "cp a.txt {../outside/b,c}",
+        // A `{a,b}` list expands now (provider_work_roots_read_only_test.rs);
+        // a sequence still can't be read.
+        "cp a.txt {1..5}",
         "ls -l$UNSET_VAR_X",
     ];
     let judged = |command: &str| {

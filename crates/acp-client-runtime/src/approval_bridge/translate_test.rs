@@ -471,88 +471,100 @@ fn endpoint_scoped_attachments_isolate_duplicate_provider_session_ids() {
     );
 }
 
+fn allow_once_option() -> Vec<PermissionOption> {
+    vec![PermissionOption::new(
+        PermissionOptionId::new("allow"),
+        "Allow once",
+        PermissionOptionKind::AllowOnce,
+    )]
+}
+
+/// A permission request shaped as claude-agent-acp sends a Bash call: the
+/// whole command is the title and the `command` argument.
+fn claude_bash_permission_request(command: &str) -> RequestPermissionRequest {
+    RequestPermissionRequest::new(
+        SessionId::new("s-bash"),
+        ToolCallUpdate::new(
+            ToolCallId::new("tc-bash"),
+            ToolCallUpdateFields::new()
+                .title(command.to_owned())
+                .kind(ToolKind::Execute)
+                .raw_input(json!({"command": command})),
+        ),
+        allow_once_option(),
+    )
+}
+
+fn translated_approval_offer(
+    request: &RequestPermissionRequest,
+) -> approval_request_protocol::ApprovalOffer {
+    let (offer, _table) =
+        translate_permission_request(request).expect("a long command must stay carriable");
+    let ProviderAskOffer::ProviderApproval { offer } = offer else {
+        panic!("expected ProviderApproval");
+    };
+    offer
+}
+
 #[test]
-fn permission_translation_refuses_oversized_fields_and_never_carries_provider_tool_call_id() {
+fn a_long_claude_bash_command_is_carried_with_clipped_display_text() {
     use approval_request_protocol::{
         DESCRIPTION_MAX_CHARACTERS, SUBJECT_MAX_CHARACTERS, TITLE_MAX_CHARACTERS,
     };
 
-    let base_options = || {
-        vec![PermissionOption::new(
-            PermissionOptionId::new("allow"),
-            "Allow once",
-            PermissionOptionKind::AllowOnce,
-        )]
-    };
+    // 250 characters: over the title maximum, within the description's.
+    let command = format!("cargo metadata --offline {}", "x".repeat(225));
+    assert_eq!(command.chars().count(), 250);
+    let offer = translated_approval_offer(&claude_bash_permission_request(&command));
+    let title = offer.title.as_str();
+    assert_eq!(title.chars().count(), TITLE_MAX_CHARACTERS);
+    assert!(title.ends_with('…'), "clipped title is marked: {title}");
+    assert!(command.starts_with(title.trim_end_matches('…')));
+    let description = offer.description.as_ref().expect("description").as_str();
+    assert_eq!(description, format!("command: {command}"));
+    let subject = offer.subject.as_ref().expect("subject").as_str();
+    assert!(subject.chars().count() <= SUBJECT_MAX_CHARACTERS);
+    assert_eq!(subject, format!("Execute: {command}"));
 
-    // 1. Oversized reviewed title must be refused as InvalidOffer(UnsupportedShape), never truncated.
-    let over_title = "T".repeat(TITLE_MAX_CHARACTERS + 1);
-    let title_req = RequestPermissionRequest::new(
-        SessionId::new("s-title"),
-        ToolCallUpdate::new(
-            ToolCallId::new("tc-title"),
-            ToolCallUpdateFields::new()
-                .title(over_title)
-                .kind(ToolKind::Execute),
-        ),
-        base_options(),
-    );
-    assert_eq!(
-        translate_permission_request(&title_req),
-        Err(UncarriableAsk::InvalidOffer(
-            UncarriableShape::UnsupportedShape
-        ))
-    );
+    // 5000 characters: over every display maximum.
+    let command = format!("echo {}", "y".repeat(4995));
+    let offer = translated_approval_offer(&claude_bash_permission_request(&command));
+    assert_eq!(offer.title.as_str().chars().count(), TITLE_MAX_CHARACTERS);
+    let description = offer.description.as_ref().expect("description").as_str();
+    assert_eq!(description.chars().count(), DESCRIPTION_MAX_CHARACTERS);
+    assert!(description.ends_with('…'));
+    assert!(format!("command: {command}").starts_with(description.trim_end_matches('…')));
+    let subject = offer.subject.as_ref().expect("subject").as_str();
+    assert_eq!(subject.chars().count(), SUBJECT_MAX_CHARACTERS);
+    assert!(subject.ends_with('…'));
+}
 
-    // 2. Oversized reviewed description (from content text) must be refused, never truncated.
-    let over_desc = "D".repeat(DESCRIPTION_MAX_CHARACTERS + 1);
-    let desc_req = RequestPermissionRequest::new(
-        SessionId::new("s-desc"),
-        ToolCallUpdate::new(
-            ToolCallId::new("tc-desc"),
-            ToolCallUpdateFields::new()
-                .title("Short title")
-                .kind(ToolKind::Execute)
-                .content(vec![
-                    agent_client_protocol::schema::v1::ToolCallContent::Content(
-                        agent_client_protocol::schema::v1::Content::new(
-                            agent_client_protocol::schema::v1::ContentBlock::Text(
-                                agent_client_protocol::schema::v1::TextContent::new(over_desc),
-                            ),
-                        ),
-                    ),
-                ]),
-        ),
-        base_options(),
-    );
-    assert_eq!(
-        translate_permission_request(&desc_req),
-        Err(UncarriableAsk::InvalidOffer(
-            UncarriableShape::UnsupportedShape
-        ))
-    );
+#[test]
+fn display_text_is_clipped_on_a_character_boundary() {
+    use approval_request_protocol::TITLE_MAX_CHARACTERS;
 
-    // 3. R13: the subject is built from kind and title only, so an oversized subject can only
-    // come from an oversized title, which is refused; an oversized provider tool_call_id no longer
-    // reaches the subject at all, and is never carried in any offer field.
+    // Multibyte characters straddle every byte offset near the maximum.
+    let command = "é🙂".repeat(TITLE_MAX_CHARACTERS);
+    let offer = translated_approval_offer(&claude_bash_permission_request(&command));
+    let title = offer.title.as_str();
+    assert_eq!(title.chars().count(), TITLE_MAX_CHARACTERS);
+    let kept: String = command.chars().take(TITLE_MAX_CHARACTERS - 1).collect();
+    assert_eq!(title, format!("{kept}…"));
+
+    // Text that fits exactly is never marked.
+    let exact = "T".repeat(TITLE_MAX_CHARACTERS);
+    let offer = translated_approval_offer(&claude_bash_permission_request(&exact));
+    assert_eq!(offer.title.as_str(), exact);
+}
+
+#[test]
+fn permission_translation_never_carries_provider_tool_call_id() {
+    use approval_request_protocol::{SUBJECT_MAX_CHARACTERS, TITLE_MAX_CHARACTERS};
+
+    let base_options = allow_once_option;
+    // R13: the subject is built from kind and title only; an oversized provider
+    // tool_call_id never reaches the subject or any other offer field.
     let over_id = format!("provider-call-{}", "s".repeat(SUBJECT_MAX_CHARACTERS));
-    let over_title_req = RequestPermissionRequest::new(
-        SessionId::new("s-subj"),
-        ToolCallUpdate::new(
-            ToolCallId::new(over_id.clone()),
-            ToolCallUpdateFields::new()
-                .title("T".repeat(TITLE_MAX_CHARACTERS + 1))
-                .kind(ToolKind::Execute),
-        ),
-        base_options(),
-    );
-    assert_eq!(
-        translate_permission_request(&over_title_req),
-        Err(UncarriableAsk::InvalidOffer(
-            UncarriableShape::UnsupportedShape
-        ))
-    );
-
     let max_title = "T".repeat(TITLE_MAX_CHARACTERS);
     let id_req = RequestPermissionRequest::new(
         SessionId::new("s-subj"),

@@ -25,6 +25,9 @@ const CANCEL_OPERATION: &str = "019c6e27-e55b-73d1-87d8-4e01f1f75106";
 #[path = "../provider_conversation_cli/common_operation_tests.rs"]
 mod common_operation_tests;
 
+#[path = "../provider_conversation_cli/full_access_approval_tests.rs"]
+mod full_access_approval_tests;
+
 #[tokio::test]
 async fn codex_create_missing_model_and_effort_fails_before_start_record() {
     let root = fixture_directory("codex-create-missing-inputs");
