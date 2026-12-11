@@ -7,6 +7,7 @@
 use super::{Answered, HookRig, answer_with_read_only, bash_call, rig, write_call};
 use hegel::generators as gs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const UNREADABLE: &str = "can't be read for certain";
 const OUTSIDE_THE_ROOTS: &str = "outside the Router's work roots";
@@ -293,11 +294,68 @@ fn comments_alternations_and_read_only_programs_read_cleanly() {
     }
 }
 
+/// Oracle: Workstream 2.3, "total cartesian expansion count <= 64": a list
+/// of exactly 64 inside words is read, one of 65 can't be. The wrong build
+/// is off by one either way.
+#[test]
+fn a_brace_expansion_may_make_64_words_and_not_65() {
+    // Arrange
+    let rig = rig();
+    let roots = [rig.inside.clone()];
+    let list = |words: usize| {
+        let alternatives: Vec<String> = (0..words).map(|word| format!("f{word}")).collect();
+        format!("cat src/{{{}}}", alternatives.join(","))
+    };
+
+    // Act
+    let at_limit = judged(&rig, &roots, &rig.inside, &list(64));
+    let over_limit = judged(&rig, &roots, &rig.inside, &list(65));
+
+    // Assert
+    assert_eq!(at_limit, Answered::Nothing, "64 words are read");
+    let over_limit = reason(over_limit, "65 words");
+    assert!(
+        over_limit.contains(UNREADABLE) && over_limit.contains("more than 64 words"),
+        "{over_limit}"
+    );
+}
+
+const BRACE_CASES: u64 = 30;
+/// Keeps the campaign's reach reproducible across runner profiles.
+const BRACE_SEED: u64 = 2_026_121_001;
+
+/// How often the generated lists reached each branch of the property.
+#[derive(Default)]
+struct BraceReach {
+    inside_read: AtomicUsize,
+    outside_asked: AtomicUsize,
+}
+
 /// Property: a brace list holding one alternative outside the root always
 /// asks naming that alternative, wherever it sits in the list and whatever
-/// the inside alternatives are; with none outside it gets no answer.
-#[hegel::test(seed = Some(2026121001), test_cases = 30)]
-fn an_outside_brace_alternative_never_slips_through(case: hegel::TestCase) {
+/// the inside alternatives are; with none outside it gets no answer. The
+/// fixed seed's campaign must reach both branches.
+#[test]
+fn an_outside_brace_alternative_never_slips_through() {
+    let reach = BraceReach::default();
+    hegel::Hegel::new(|case: hegel::TestCase| check_generated_brace_list(&case, &reach))
+        .settings(
+            hegel::Settings::new()
+                .test_cases(BRACE_CASES)
+                .seed(Some(BRACE_SEED)),
+        )
+        .run();
+    for (branch, counter) in [
+        ("inside list read", &reach.inside_read),
+        ("outside alternative asked", &reach.outside_asked),
+    ] {
+        let hits = counter.load(Ordering::Relaxed);
+        println!("{branch}: {hits} hits (configured {BRACE_CASES}, seed {BRACE_SEED})");
+        assert!(hits > 0, "the campaign never reached {branch}");
+    }
+}
+
+fn check_generated_brace_list(case: &hegel::TestCase, reach: &BraceReach) {
     // Arrange
     let rig = rig();
     let roots = [rig.inside.clone()];
@@ -324,7 +382,9 @@ fn an_outside_brace_alternative_never_slips_through(case: hegel::TestCase) {
             reason.contains(&outside_name) && reason.contains(OUTSIDE_THE_ROOTS),
             "{command}: {reason}"
         );
+        reach.outside_asked.fetch_add(1, Ordering::Relaxed);
     } else {
         assert_eq!(answered, Answered::Nothing, "{command}");
+        reach.inside_read.fetch_add(1, Ordering::Relaxed);
     }
 }

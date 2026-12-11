@@ -204,10 +204,22 @@ fn official_entry(executable: &Path) -> Result<PathBuf, ClaudeLaunchUnavailable>
     let [target] = targets.as_slice() else {
         return Err(ClaudeLaunchUnavailable::UnrecognizedShim);
     };
-    if !Path::new(target).is_absolute() {
+    if target.is_empty() {
         return Err(ClaudeLaunchUnavailable::UnrecognizedShim);
     }
-    std::fs::canonicalize(target).map_err(|_| ClaudeLaunchUnavailable::UnqualifiedPackage)
+    // A global pnpm shim names its entry absolutely; a project's
+    // `node_modules/.bin` shim names it relative to the shim's own folder,
+    // as the shim script itself resolves it.
+    let target = Path::new(target);
+    let entry = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        executable
+            .parent()
+            .ok_or(ClaudeLaunchUnavailable::UnrecognizedShim)?
+            .join(target)
+    };
+    std::fs::canonicalize(entry).map_err(|_| ClaudeLaunchUnavailable::UnqualifiedPackage)
 }
 
 /// The package folder that holds `entry` (`<package>/dist/index.js`) and its

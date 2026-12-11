@@ -337,6 +337,80 @@ async fn doctor_reports_unknown_for_a_claude_executable_that_is_no_adapter_packa
     assert_eq!(missing.providers[0].version_status, None);
 }
 
+/// A project-local `pnpm add` of `claude-agent-acp` at `version`: the package
+/// in `node_modules/.pnpm` and a `node_modules/.bin` shim whose
+/// `cmd-shim-target` is `shim_target`; returns the `.bin` folder.
+fn install_local_pnpm_claude_acp(root: &Path, version: &str, shim_target: &str) -> PathBuf {
+    let package = root.join(format!(
+        "node_modules/.pnpm/@agentclientprotocol+claude-agent-acp@{version}/node_modules/@agentclientprotocol/claude-agent-acp"
+    ));
+    fs::create_dir_all(package.join("dist")).expect("create package dist");
+    fs::write(
+        package.join("package.json"),
+        format!(r#"{{"name":"@agentclientprotocol/claude-agent-acp","version":"{version}"}}"#),
+    )
+    .expect("write package manifest");
+    fs::write(package.join("dist/index.js"), "#!/usr/bin/env node\n").expect("write entry");
+    let bin = root.join("node_modules/.bin");
+    fs::create_dir_all(&bin).expect("create .bin");
+    let shim = bin.join("claude-agent-acp");
+    fs::write(
+        &shim,
+        format!("#!/bin/sh\n# cmd-shim-target={shim_target}\nexit 0\n"),
+    )
+    .expect("write pnpm shim");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("shim runnable");
+    }
+    bin
+}
+
+/// Oracle: Verifier report on ba0fe334e (LUNA-656): with a project-local
+/// `pnpm add @agentclientprotocol/claude-agent-acp@0.117.0` first on PATH,
+/// doctor reports 0.117.0 as `unqualified_newer` with the pin warning. That
+/// shim names its entry relative to its own folder; the wrong build accepted
+/// only absolute targets and reported `unknown`. An empty target stays
+/// `unknown`.
+#[tokio::test]
+async fn doctor_reads_a_project_local_pnpm_shim_with_a_relative_target() {
+    let relative_target = "../.pnpm/@agentclientprotocol+claude-agent-acp@0.117.0/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js";
+    for (target, installed, status) in [
+        (
+            relative_target,
+            Some("0.117.0"),
+            ProviderVersionStatus::UnqualifiedNewer,
+        ),
+        ("", None, ProviderVersionStatus::Unknown),
+    ] {
+        // Arrange
+        let temp = tempfile::tempdir().expect("temp dir");
+        let bin = install_local_pnpm_claude_acp(temp.path(), "0.117.0", target);
+        let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
+
+        // Act
+        let report = collect_doctor_report(&temp.path().join("absent"), &context).await;
+
+        // Assert
+        let claude = &report.providers[0];
+        assert!(claude.found, "{target:?}");
+        assert_eq!(claude.installed_version.as_deref(), installed, "{target:?}");
+        assert_eq!(claude.version_status, Some(status), "{target:?}");
+        let warning = claude.version_warning.as_deref().unwrap_or_default();
+        assert!(
+            warning.contains("pnpm add -g @agentclientprotocol/claude-agent-acp@0.81.0"),
+            "{target:?}: {warning}"
+        );
+        if installed.is_some() {
+            assert!(
+                warning.contains("0.117.0 is newer") && warning.contains("runAcp"),
+                "{warning}"
+            );
+        }
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn doctor_reports_permissions_settings_enrollment_and_running_host() {

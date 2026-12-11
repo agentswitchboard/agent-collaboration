@@ -94,6 +94,76 @@ async fn create_carries_the_approved_full_access_id_to_the_provider() {
     fixture.finish().await;
 }
 
+/// Oracle: Workstream 1.1, `prompt --new` takes the flag "as on conversation
+/// create" (Verifier report on ba0fe334e: no compiled-wire case covered
+/// it): the create it composes carries `fullAccessApprovalId`, and the
+/// prompt that follows carries none. The wrong build drops the id from the
+/// composed create.
+#[tokio::test]
+async fn prompt_new_carries_the_approved_id_on_the_create_it_composes() {
+    // Arrange
+    let fixture = ProviderFixture::start(
+        "full-access-prompt-new",
+        [
+            create_steps(|request| {
+                assert_eq!(request["operationId"], CREATE_OPERATION);
+                assert_eq!(request["fullAccessApprovalId"], APPROVAL_ID, "{request}");
+                assert_eq!(request["settings"]["mode"], "bypassPermissions");
+            }),
+            prompt_steps(|request| {
+                assert_eq!(request["operationId"], PROMPT_OPERATION);
+                assert!(request.get("fullAccessApprovalId").is_none(), "{request}");
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+    );
+    let arguments: Vec<String> = [
+        "conversation",
+        "prompt",
+        "--new",
+        "--endpoint",
+        &endpoint().to_string(),
+        "--operation-id",
+        CREATE_OPERATION,
+        "--prompt-operation-id",
+        PROMPT_OPERATION,
+        "--from",
+        &actor(),
+        "--cwd",
+        "/tmp/project",
+        "--access",
+        "workspace-write",
+        "--mode",
+        "bypassPermissions",
+        "--full-access-approval-id",
+        APPROVAL_ID,
+        "--text",
+        "hello",
+        "--json",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+
+    // Act
+    let output = run_cli(fixture.root(), arguments).await;
+
+    // Assert
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let outcome = common_result(&output.stdout);
+    assert_eq!(outcome["kind"], "prompt");
+    assert_eq!(outcome["createOperationId"], CREATE_OPERATION);
+    fixture.finish().await;
+}
+
 /// Oracle: Workstream 1.3, "unapproved / mismatched / expired / missing ID
 /// is strictly refused": the Host's authenticationRequired refusal of the
 /// create (as `provider_full_access_guard` returns it) is an error exit that
