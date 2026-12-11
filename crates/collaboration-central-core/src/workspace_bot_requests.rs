@@ -27,12 +27,16 @@ use workspace_rules::workspace_bot_rules::{
 };
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
-    /// Execute one Workspace bot command under the organization's central turn.
+    /// Execute one Workspace bot command; only a mutation takes the
+    /// organization's central turn.
     pub async fn execute_workspace_bot(
         &self,
         command: WorkspaceBotCommand,
     ) -> Result<WorkspaceBotResult, StoreFailure> {
-        let _turn = self.execution.take_central_turn().await;
+        let _turn = match command.operation.mutation_request_id() {
+            Some(_) => Some(self.execution.take_central_turn().await),
+            None => None,
+        };
         let now = self.execution.now()?;
         self.execute_workspace_bot_held(command, Vec::new(), now, None)
             .await

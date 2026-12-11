@@ -23,7 +23,6 @@ async fn refuse_invalid<Host: CentralStore, Stores: WorkspaceStores>(
     caller: &WorkspaceCaller,
     field: &str,
 ) -> Result<m::WorkspaceReply, ApplyingRequestFailure> {
-    let _turn = runtime.execution.take_central_turn().await;
     match runtime.authenticate_request_session(caller).await? {
         Ok(_) => Ok(invalid(field)),
         Err(reason) => Ok(reply(m::WorkspaceResult::Refused(reason))),
@@ -94,7 +93,13 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     } else {
         None
     };
-    let admission_turn = runtime.execution.take_central_turn().await;
+    // A read answers from one admission and one read; only a write's replay
+    // check runs in the central turn.
+    let admission_turn = if request.operation.is_write() {
+        Some(runtime.execution.take_central_turn().await)
+    } else {
+        None
+    };
     let checked = match runtime.authenticate_request_session(caller).await? {
         Ok(actor) => actor,
         Err(reason) => return Ok(reply(m::WorkspaceResult::Refused(reason))),

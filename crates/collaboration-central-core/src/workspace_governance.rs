@@ -6,6 +6,7 @@
 //! `workspace_governance_store`.
 mod join_request_endings;
 mod join_requests;
+mod lazy_expiry;
 mod membership_requests;
 mod membership_revocation_planner;
 mod org_settings_requests;
@@ -164,8 +165,13 @@ mod test_support {
         ) -> Result<WorkspaceJoinRequestReply, StoreFailure> {
             let _turn = self.execution.take_central_turn().await;
             let now = self.execution.now()?;
-            self.execute_workspace_join_request_held(caller, op, now)
-                .await
+            self.execute_workspace_join_request_held(
+                caller,
+                op,
+                now,
+                crate::governance_list_turn::ListTurn::Held,
+            )
+            .await
         }
 
         /// One Mac owner session approval call under the organization turn.
@@ -177,8 +183,13 @@ mod test_support {
         {
             let _turn = self.execution.take_central_turn().await;
             let now = self.execution.now()?;
-            self.execute_person_session_approval_held(caller, op, now)
-                .await
+            self.execute_person_session_approval_held(
+                caller,
+                op,
+                now,
+                crate::governance_list_turn::ListTurn::Held,
+            )
+            .await
         }
 
         /// One machine session approval call under the organization turn.

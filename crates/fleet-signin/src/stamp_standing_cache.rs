@@ -27,14 +27,28 @@ pub enum StampStanding {
     Refused,
 }
 
+/// Which invalidation an unchecked read started under. Readers check the
+/// stored stamp without the central turn, so an observation taken before a
+/// concurrent invalidation must not settle the standing after it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct StandingGeneration(u64);
+
+struct StandingState {
+    generation: StandingGeneration,
+    health: StampHealth,
+}
+
 pub struct StandingCache {
-    health: Mutex<StampHealth>,
+    state: Mutex<StandingState>,
 }
 
 impl Default for StandingCache {
     fn default() -> Self {
         Self {
-            health: Mutex::new(StampHealth::Unchecked),
+            state: Mutex::new(StandingState {
+                generation: StandingGeneration(0),
+                health: StampHealth::Unchecked,
+            }),
         }
     }
 }
@@ -152,15 +166,20 @@ impl StateMachine for StandingMachine {
 }
 
 impl StandingCache {
-    pub(crate) fn needs_check(&self) -> bool {
-        self.health
-            .lock()
-            .map(|health| *health == StampHealth::Unchecked)
-            .unwrap_or(true)
+    /// The generation to observe under when the standing is unchecked.
+    pub(crate) fn needs_check(&self) -> Option<StandingGeneration> {
+        match self.state.lock() {
+            Ok(state) => (state.health == StampHealth::Unchecked).then_some(state.generation),
+            // A poisoned cache never records, so every caller keeps checking.
+            Err(poisoned) => Some(poisoned.get_ref().generation),
+        }
     }
 
+    /// Records what the stored stamp showed, unless the standing was
+    /// invalidated after `observed_under` was sampled.
     pub(crate) fn record_stamp_observation(
         &self,
+        observed_under: StandingGeneration,
         stored: &StoredStampRead,
         verified: Option<
             Result<&VerifiedFleetOrganizationStatement, FleetOrganizationStatementRefusal>,
@@ -178,27 +197,35 @@ impl StandingCache {
             ) => StampHealth::Unchecked,
             (StoredStampRead::Stamped(_), _) => StampHealth::Refused,
         };
-        self.apply_standing_cache_event(StandingEvent::Observed(next));
+        self.observe_health(observed_under, next);
+    }
+
+    fn observe_health(&self, observed_under: StandingGeneration, observed: StampHealth) {
+        if let Ok(mut state) = self.state.lock()
+            && state.generation == observed_under
+            && let Ok((next, _)) =
+                StandingMachine::transition(&state.health, StandingEvent::Observed(observed))
+        {
+            state.health = next;
+        }
     }
 
     pub fn invalidate_cached_standing(&self) {
-        self.apply_standing_cache_event(StandingEvent::Invalidate);
-    }
-
-    fn apply_standing_cache_event(&self, event: StandingEvent) {
-        if let Ok(mut health) = self.health.lock()
-            && let Ok((next, _)) = StandingMachine::transition(&health, event)
+        if let Ok(mut state) = self.state.lock()
+            && let Ok((next, _)) =
+                StandingMachine::transition(&state.health, StandingEvent::Invalidate)
         {
-            *health = next;
+            state.generation = StandingGeneration(state.generation.0.wrapping_add(1));
+            state.health = next;
         }
     }
 
     /// The stamp's standing at the caller's sampled time.
     pub fn cached_standing_at(&self, now: SyncTime) -> StampStanding {
-        let Ok(health) = self.health.lock() else {
+        let Ok(state) = self.state.lock() else {
             return StampStanding::Refused;
         };
-        match *health {
+        match state.health {
             StampHealth::Unprovisioned => StampStanding::Unprovisioned,
             StampHealth::Verified {
                 issued_at,

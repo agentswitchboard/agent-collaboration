@@ -206,13 +206,12 @@ pub(crate) async fn admit_workspace_bot_mail_delivery_held<
 }
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
-    /// Live Central workspace-access check for a Workspace bot under the central turn.
+    /// Live Central workspace-access check for a Workspace bot; it only reads.
     pub async fn admit_workspace_bot_workspace_access(
         &self,
         bot_id: &WorkspaceBotId,
         target_workspace_id: &WorkspaceId,
     ) -> Result<bool, StoreFailure> {
-        let _turn = self.execution.take_central_turn().await;
         admit_workspace_bot_workspace_access_held(
             self.execution.statement_host(),
             bot_id,
@@ -222,13 +221,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     }
 
     /// Live Central Checkpoint 1 direct-send check for a Workspace bot targeting a registered
-    /// recipient session under the central turn (reads live recipient machine workspace allowance).
+    /// recipient session (reads live recipient machine workspace allowance).
     pub async fn admit_workspace_bot_direct_send_to_session(
         &self,
         bot_id: &WorkspaceBotId,
         recipient: &SessionRef,
     ) -> Result<bool, StoreFailure> {
-        let _turn = self.execution.take_central_turn().await;
         Ok(admit_workspace_bot_direct_send_to_session_held(
             self.execution.statement_host(),
             bot_id,
@@ -238,7 +236,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         .is_some())
     }
 
-    /// Live Central Checkpoint 2 notice-fanout check for a Workspace bot under the central turn.
+    /// Live Central Checkpoint 2 notice-fanout check for a Workspace bot; it only reads.
     pub async fn admit_workspace_bot_notice_fanout(
         &self,
         source_workspace_id: &WorkspaceId,
@@ -246,7 +244,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         thread_id: Option<&ThreadId>,
         item: &ItemRef,
     ) -> Result<bool, StoreFailure> {
-        let _turn = self.execution.take_central_turn().await;
         admit_workspace_bot_notice_fanout_held(
             &self.execution,
             source_workspace_id,
@@ -257,14 +254,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         .await
     }
 
-    /// Live Central Checkpoint 3 mail-delivery check for a Workspace bot under the central turn.
+    /// Live Central Checkpoint 3 mail-delivery check for a Workspace bot; it only reads.
     pub async fn admit_workspace_bot_mail_delivery(
         &self,
         origin_workspace_id: &WorkspaceId,
         bot_id: &WorkspaceBotId,
         notice_item: Option<(&ItemRef, Option<&ThreadId>)>,
     ) -> Result<bool, StoreFailure> {
-        let _turn = self.execution.take_central_turn().await;
         admit_workspace_bot_mail_delivery_held(
             &self.execution,
             origin_workspace_id,

@@ -198,47 +198,119 @@ fn current_rows(generation: i64, machine_state: &str) -> Vec<(&'static str, Read
     ]
 }
 
-fn current_link_rows(generation: i64, machine_state: &str) -> Vec<(&'static str, ReadOutcome)> {
-    let mut full = current_rows(generation, machine_state).into_iter();
-    let (_, approval) = full.next().unwrap();
-    let (_, machine) = full.next().unwrap();
-    fn narrow(row: ReadOutcome, columns: &[&str]) -> ReadOutcome {
-        let (projected_columns, projected_values) = row
-            .columns
-            .into_iter()
-            .zip(row.rows.into_iter().next().unwrap())
-            .filter(|(name, _)| columns.contains(&name.as_str()))
-            .unzip();
-        ReadOutcome {
-            columns: projected_columns,
-            rows: vec![projected_values],
-        }
-    }
-    let approval = narrow(
-        approval,
-        &[
-            "approval_id",
-            "machine_id",
-            "base_generation",
-            "state",
-            "end_reason",
-            "machine_client_id",
-            "last_grant_at",
-            "ended_at",
-        ],
-    );
-    let machine = narrow(machine, &["machine_id", "state", "enrollment_generation"]);
+/// The columns of `read_link_authority.sql`, in its order.
+const LINK_AUTHORITY_COLUMNS: [&str; 10] = [
+    "row_kind",
+    "machine_id",
+    "state",
+    "enrollment_generation",
+    "approval_id",
+    "base_generation",
+    "end_reason",
+    "machine_client_id",
+    "last_grant_at",
+    "ended_at",
+];
+
+fn integer(value: i64) -> SqlValue {
+    SqlValue::Integer(value.try_into().unwrap())
+}
+
+/// The `machine` row of a link authority read.
+fn link_machine_row(generation: i64, machine_state: &str) -> Vec<SqlValue> {
+    let mut values = vec![
+        text("machine"),
+        text(MACHINE),
+        text(machine_state),
+        integer(generation),
+    ];
+    values.extend(std::iter::repeat_n(SqlValue::Null, 6));
+    values
+}
+
+/// A `candidate` or `active` row naming the enrolled `APPROVAL`.
+fn link_approval_row(kind: &str) -> Vec<SqlValue> {
     vec![
-        (
-            include_str!("queries/read_link_approval.sql"),
-            approval.clone(),
-        ),
-        (include_str!("queries/read_link_machine.sql"), machine),
-        (
-            include_str!("queries/read_current_link_approval.sql"),
-            approval,
-        ),
+        text(kind),
+        text(MACHINE),
+        text("enrolled"),
+        SqlValue::Null,
+        text(APPROVAL),
+        integer(0),
+        SqlValue::Null,
+        text(APPROVAL),
+        text(STORED_TIME),
+        SqlValue::Null,
     ]
+}
+
+fn link_authority(rows: Vec<Vec<SqlValue>>) -> ReadOutcome {
+    ReadOutcome {
+        columns: LINK_AUTHORITY_COLUMNS.map(str::to_owned).to_vec(),
+        rows,
+    }
+}
+
+/// One `read_link_authority.sql` read: the machine, its enrolled approval
+/// named by the link, and the same approval as the machine's current one.
+fn current_link_rows(generation: i64, machine_state: &str) -> Vec<(&'static str, ReadOutcome)> {
+    vec![(
+        include_str!("queries/read_link_authority.sql"),
+        link_authority(vec![
+            link_machine_row(generation, machine_state),
+            link_approval_row("candidate"),
+            link_approval_row("active"),
+        ]),
+    )]
+}
+
+#[test]
+fn a_link_authority_read_allows_one_row_of_each_kind_and_never_a_null_generation() {
+    let decoded = |rows| link_authority_snapshot(&link_authority(rows));
+    // Arrange / Act / Assert: the usual read decodes all three.
+    let snapshot = decoded(vec![
+        link_machine_row(1, "enrolled"),
+        link_approval_row("candidate"),
+        link_approval_row("active"),
+    ])
+    .unwrap();
+    assert_eq!(snapshot.machine.unwrap().generation.get(), 1);
+    assert_eq!(snapshot.candidate, snapshot.active);
+    assert!(snapshot.active.is_some());
+    // No rows: no machine, no enrollment, no current authority.
+    let empty = decoded(Vec::new()).unwrap();
+    assert!(empty.machine.is_none() && empty.candidate.is_none() && empty.active.is_none());
+    // A second row of one kind is a corrupt store, never a silent pick.
+    for (kind, field) in [
+        ("machine", "login_machines.machine_id"),
+        ("candidate", "login_machine_approvals.approval_id"),
+        ("active", "login_machine_approvals.current_enrollment"),
+    ] {
+        let row = || match kind {
+            "machine" => link_machine_row(1, "enrolled"),
+            _ => link_approval_row(kind),
+        };
+        assert_eq!(decoded(vec![row(), row()]).unwrap_err(), corrupt(field));
+    }
+    let mut unknown = link_approval_row("candidate");
+    unknown[0] = text("neighbour");
+    assert_eq!(
+        decoded(vec![unknown]).unwrap_err(),
+        corrupt("read_link_authority.row_kind")
+    );
+    // A NULL generation in a real row is corrupt, not zero.
+    let mut machine = link_machine_row(1, "enrolled");
+    machine[3] = SqlValue::Null;
+    assert_eq!(
+        decoded(vec![machine]).unwrap_err(),
+        corrupt("login_machines.enrollment_generation")
+    );
+    let mut active = link_approval_row("active");
+    active[5] = SqlValue::Null;
+    assert_eq!(
+        decoded(vec![active]).unwrap_err(),
+        corrupt("login_machine_approvals.base_generation")
+    );
 }
 
 #[tokio::test]

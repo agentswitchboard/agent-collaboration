@@ -110,7 +110,6 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
 ) -> Result<m::WorkspaceReply, ApplyingRequestFailure> {
     match directory {
         DirectoryRequest::Show { workspace_id } => {
-            let _central = runtime.execution.take_central_turn().await;
             let confirmation = match runtime.authenticate_request_session(caller).await? {
                 Ok(checked) => checked.and_then(|session| session.confirmation),
                 Err(reason) => return Ok(reply(m::WorkspaceResult::Refused(reason))),
@@ -141,7 +140,6 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
             cursor,
             limit,
         } => {
-            let _central = runtime.execution.take_central_turn().await;
             let confirmation = match runtime.authenticate_request_session(caller).await? {
                 Ok(checked) => checked.and_then(|session| session.confirmation),
                 Err(reason) => return Ok(reply(m::WorkspaceResult::Refused(reason))),

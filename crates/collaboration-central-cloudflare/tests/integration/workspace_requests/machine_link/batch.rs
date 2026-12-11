@@ -471,11 +471,8 @@ fn assert_member_witnesses(
                 "each batch member must restore live authority on the new serving instance".into(),
             );
         }
-        let required = [
-            EnrollmentReadQuery::ByEnrollment,
-            EnrollmentReadQuery::MachineById,
-            EnrollmentReadQuery::ActiveEnrollment,
-        ];
+        // One statement reads the machine, the named and the current enrollment.
+        let required = [EnrollmentReadQuery::LinkAuthority];
         let mut next = 0;
         for record in fresh {
             if record.instance_id == instance

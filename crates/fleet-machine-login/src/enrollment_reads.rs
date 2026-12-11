@@ -1,11 +1,11 @@
 //! Read only the machine-login facts named by an organization-serialized query.
 #[cfg(all(test, not(target_arch = "wasm32")))]
-use crate::enrollment_row_codec::{StoredApprovalRow, StoredMachineRow};
+use crate::enrollment_row_codec::{StoredApprovalRow, StoredLinkAuthorityRow, StoredMachineRow};
 use crate::{
     enrollment_row_codec::{
         StoredActiveAllowanceCount, StoredAllowanceRow, StoredApprovalHistory,
         StoredAuthorityApprovalRow, StoredAuthorityMachineRow, StoredWorkspacePresence, enrollment,
-        machine, only_row,
+        link_authority_snapshot, machine, only_row,
     },
     policy::{
         AllowanceInputs, AuthorityApproval, AuthorityMachine, EnrollmentAuthority, EnrollmentFacts,
@@ -52,19 +52,11 @@ macro_rules! single_projection {
     };
 }
 
-// The two hosts lend different executors, but both routes use the same
-// projection file, result type, column decoder and arity.
-macro_rules! authority_projection {
-    ($read:ident, $lent:ident, $row:ident, $result:ident, $query:literal, $field:literal) => {
-        single_projection!(
-            $read,
-            $row,
-            $result,
-            |rows, row| $row::from_store(rows, row)?.decode(),
-            $query,
-            $field
-        );
-
+// A lent transaction reads the authority one projection at a time; the
+// transaction gives the three reads one snapshot. An unlocked read uses the
+// single statement in `read_link_authority.sql` instead.
+macro_rules! lent_authority_projection {
+    ($lent:ident, $row:ident, $result:ident, $query:literal, $field:literal) => {
         async fn $lent<T: CentralTransaction>(
             tx: &mut T,
             key: &str,
@@ -78,6 +70,8 @@ macro_rules! authority_projection {
             i64: Type<T::Database> + for<'r> Decode<'r, T::Database>,
             for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
         {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _ = sqlx::query_file_as!($row, $query, key);
             let rows: Vec<$row> = query_as(include_str!(concat!("../", $query)))
                 .bind(key.to_owned())
                 .fetch_all(tx.executor())
@@ -116,24 +110,21 @@ single_projection!(
     "src/queries/read_active_approval.sql",
     "login_machine_approvals.current_enrollment"
 );
-authority_projection!(
-    read_link_enrollment,
+lent_authority_projection!(
     read_lent_link_enrollment,
     StoredAuthorityApprovalRow,
     AuthorityApproval,
     "src/queries/read_link_approval.sql",
     "login_machine_approvals.approval_id"
 );
-authority_projection!(
-    read_link_machine,
+lent_authority_projection!(
     read_lent_link_machine,
     StoredAuthorityMachineRow,
     AuthorityMachine,
     "src/queries/read_link_machine.sql",
     "login_machines.machine_id"
 );
-authority_projection!(
-    read_current_link_approval,
+lent_authority_projection!(
     read_lent_current_link_approval,
     StoredAuthorityApprovalRow,
     AuthorityApproval,
@@ -150,21 +141,31 @@ pub(super) fn lent_read_failure(error: sqlx::Error) -> StoreFailure {
     }
 }
 
+/// The link authority for `enrollment_id` on `machine_id`, read without the
+/// organization turn. One statement reads the machine, the named enrollment and
+/// the current enrollment, so a grant or ending committed meanwhile is seen in
+/// all three or in none.
 pub(crate) async fn read_authority(
     host: &impl CentralStore,
     machine_id: &MachineId,
     enrollment_id: &EnrollmentId,
 ) -> Result<EnrollmentAuthority, StoreFailure> {
-    let candidate = read_link_enrollment(host, enrollment_id.as_str()).await?;
-    let machine = read_link_machine(host, machine_id.as_str()).await?;
-    let active = match &machine {
-        None => None,
-        Some(_) => read_current_link_approval(host, machine_id.as_str()).await?,
-    };
+    let rows = host
+        .read(checked_read!(
+            StoredLinkAuthorityRow,
+            "src/queries/read_link_authority.sql",
+            machine_id.as_str(),
+            enrollment_id.as_str(),
+            machine_id.as_str()
+        ))
+        .await?;
+    let snapshot = link_authority_snapshot(&rows)?;
     EnrollmentAuthority::from_projection(
-        machine,
-        candidate.filter(|row| row.machine_id == *machine_id),
-        active,
+        snapshot.machine,
+        snapshot
+            .candidate
+            .filter(|row| row.machine_id == *machine_id),
+        snapshot.active,
     )
 }
 
@@ -499,3 +500,8 @@ async fn superseded_client(
 #[cfg(test)]
 #[path = "enrollment_reads_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "enrollment_reads_store_test.rs"]
+mod store_tests;

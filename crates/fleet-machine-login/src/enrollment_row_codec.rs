@@ -25,11 +25,15 @@ fn label(value: &str, field: &str) -> Result<message_board::MachineLabel, StoreF
 }
 
 macro_rules! projected_row {
-    ($name:ident { $($field:ident: $kind:tt),+ $(,)? }) => {
+    // A row only a lent transaction decodes, by name through `FromRow`.
+    (lent_only $name:ident { $($field:ident: $kind:tt),+ $(,)? }) => {
         #[derive(sqlx::FromRow)]
         pub(crate) struct $name {
             $( pub(super) $field: projected_row!(@type $kind), )+
         }
+    };
+    ($name:ident { $($field:ident: $kind:tt),+ $(,)? }) => {
+        projected_row!(lent_only $name { $($field: $kind),+ });
 
         impl $name {
             pub(crate) fn from_store(rows: &ReadOutcome, row: &[SqlValue]) -> Result<Self, StoreFailure> {
@@ -42,6 +46,11 @@ macro_rules! projected_row {
     (@type Text) => { String };
     (@type OptionalText) => { Option<String> };
     (@type Integer) => { i64 };
+    (@type OptionalInteger) => { Option<i64> };
+    (@read $rows:ident, $row:ident, $field:ident, OptionalInteger) => {
+        values::optional_nonnegative_integer($rows, $row, stringify!($field))
+            .map(|value| value.map(|value| value.get()))
+    };
     (@read $rows:ident, $row:ident, $field:ident, Text) => {
         string($rows, $row, stringify!($field)).map(str::to_owned)
     };
@@ -81,17 +90,35 @@ projected_row!(StoredApprovalRow {
     machine_id: OptionalText,
 });
 
-projected_row!(StoredAuthorityMachineRow {
+// The per-table authority rows a lent transaction reads; an unlocked read
+// decodes the same values from `StoredLinkAuthorityRow`.
+projected_row!(lent_only StoredAuthorityMachineRow {
     machine_id: OptionalText,
     state: Text,
     enrollment_generation: Integer,
 });
 
-projected_row!(StoredAuthorityApprovalRow {
+projected_row!(lent_only StoredAuthorityApprovalRow {
     approval_id: OptionalText,
     machine_id: OptionalText,
     base_generation: Integer,
     state: Text,
+    end_reason: OptionalText,
+    machine_client_id: OptionalText,
+    last_grant_at: OptionalText,
+    ended_at: OptionalText,
+});
+
+// One row of `read_link_authority.sql`: the machine, the named enrollment and
+// the machine's current enrollment, read in one statement so they share one
+// snapshot. `row_kind` says which of the three a row is.
+projected_row!(StoredLinkAuthorityRow {
+    row_kind: Text,
+    machine_id: OptionalText,
+    state: Text,
+    enrollment_generation: OptionalInteger,
+    approval_id: OptionalText,
+    base_generation: OptionalInteger,
     end_reason: OptionalText,
     machine_client_id: OptionalText,
     last_grant_at: OptionalText,
@@ -225,6 +252,79 @@ impl StoredAuthorityApprovalRow {
             ended_at_ms,
         })
     }
+}
+
+/// The machine, the named enrollment and the machine's current enrollment, as
+/// one `read_link_authority.sql` statement saw them.
+#[derive(Debug, Default)]
+pub(crate) struct LinkAuthoritySnapshot {
+    pub(crate) machine: Option<AuthorityMachine>,
+    pub(crate) candidate: Option<AuthorityApproval>,
+    pub(crate) active: Option<AuthorityApproval>,
+}
+
+impl StoredLinkAuthorityRow {
+    fn into_machine(self) -> Result<AuthorityMachine, StoreFailure> {
+        StoredAuthorityMachineRow {
+            machine_id: self.machine_id,
+            state: self.state,
+            enrollment_generation: self
+                .enrollment_generation
+                .ok_or_else(|| corrupt("login_machines.enrollment_generation"))?,
+        }
+        .decode()
+    }
+
+    fn into_approval(self) -> Result<AuthorityApproval, StoreFailure> {
+        StoredAuthorityApprovalRow {
+            approval_id: self.approval_id,
+            machine_id: self.machine_id,
+            base_generation: self
+                .base_generation
+                .ok_or_else(|| corrupt("login_machine_approvals.base_generation"))?,
+            state: self.state,
+            end_reason: self.end_reason,
+            machine_client_id: self.machine_client_id,
+            last_grant_at: self.last_grant_at,
+            ended_at: self.ended_at,
+        }
+        .decode()
+    }
+}
+
+/// Decode one `read_link_authority.sql` result: at most one row of each kind.
+pub(crate) fn link_authority_snapshot(
+    rows: &ReadOutcome,
+) -> Result<LinkAuthoritySnapshot, StoreFailure> {
+    fn fill<T>(slot: &mut Option<T>, value: T, field: &str) -> Result<(), StoreFailure> {
+        match slot.replace(value) {
+            None => Ok(()),
+            Some(_) => Err(corrupt(field)),
+        }
+    }
+    let mut snapshot = LinkAuthoritySnapshot::default();
+    for row in &rows.rows {
+        let stored = StoredLinkAuthorityRow::from_store(rows, row)?;
+        match stored.row_kind.as_str() {
+            "machine" => fill(
+                &mut snapshot.machine,
+                stored.into_machine()?,
+                "login_machines.machine_id",
+            )?,
+            "candidate" => fill(
+                &mut snapshot.candidate,
+                stored.into_approval()?,
+                "login_machine_approvals.approval_id",
+            )?,
+            "active" => fill(
+                &mut snapshot.active,
+                stored.into_approval()?,
+                "login_machine_approvals.current_enrollment",
+            )?,
+            _ => return Err(corrupt("read_link_authority.row_kind")),
+        }
+    }
+    Ok(snapshot)
 }
 
 impl StoredMachineRow {

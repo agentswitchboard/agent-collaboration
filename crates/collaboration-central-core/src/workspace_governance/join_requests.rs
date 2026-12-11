@@ -3,6 +3,7 @@
 //! `system_clock` audit event, which frees the one-pending index.
 use super::replay::{Retained, digest};
 use crate::WorkspaceRuntime;
+use crate::governance_list_turn::ListTurn;
 use crate::workspace_governance_store::caller::{GovernanceCaller, second_factor_window};
 use crate::workspace_governance_store::join_request_store::{
     GovernanceActor, GovernanceSubject, JOIN_REQUEST_LIFETIME_DAYS, JoinRequestRow,
@@ -60,12 +61,14 @@ fn manager_refusal(members: &[MemberRow], person: &PersonId) -> Option<Refusal> 
 }
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
-    /// Answer one Ask-to-Join call while holding the organization turn.
+    /// Answer one Ask-to-Join call. A write runs in the organization turn its
+    /// caller holds; a list says whether its caller holds it in `list_turn`.
     pub(crate) async fn execute_workspace_join_request_held(
         &self,
         caller: &GovernanceCaller,
         op: Op,
         now: Timestamp,
+        list_turn: ListTurn,
     ) -> Result<Reply, StoreFailure> {
         match op {
             Op::RequestJoin {
@@ -128,7 +131,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 if !caller.permits(FleetPermission::DiscoverWorkspaces) {
                     return Ok(refused(Refusal::NotPermitted {}));
                 }
-                self.list_my_requests(caller, after, limit, now).await
+                self.list_my_requests(caller, after, limit, now, list_turn)
+                    .await
             }
             Op::ListWorkspaceJoinRequests {
                 workspace_id,
@@ -138,7 +142,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 if !caller.permits(FleetPermission::ViewOrganization) {
                     return Ok(refused(Refusal::NotPermitted {}));
                 }
-                self.list_workspace_requests(caller, &workspace_id, after, limit, now)
+                self.list_workspace_requests(caller, &workspace_id, after, limit, now, list_turn)
                     .await
             }
             op @ Op::DecideJoinRequest { .. } => self.decide(caller, op, now).await,
@@ -293,6 +297,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         after: Option<MyJoinRequestCursor>,
         limit: PersonWorkspacePageLimit,
         now: Timestamp,
+        list_turn: ListTurn,
     ) -> Result<Reply, StoreFailure> {
         if after
             .as_ref()
@@ -301,7 +306,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             return Ok(refused(Refusal::InvalidCursor {}));
         }
         let scope = JoinRequestScope::Requester(caller.person());
-        self.expire_due(&scope, now).await?;
+        self.expire_due(&scope, now, list_turn).await?;
         let (requests, has_more) = self
             .request_page(
                 &scope,
@@ -329,6 +334,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         after: Option<WorkspaceJoinRequestCursor>,
         limit: PersonWorkspacePageLimit,
         now: Timestamp,
+        list_turn: ListTurn,
     ) -> Result<Reply, StoreFailure> {
         let host = self.execution.statement_host();
         let members =
@@ -343,7 +349,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             return Ok(refused(Refusal::InvalidCursor {}));
         }
         let scope = JoinRequestScope::Workspace(workspace_id);
-        self.expire_due(&scope, now).await?;
+        self.expire_due(&scope, now, list_turn).await?;
         let (requests, has_more) = self
             .request_page(
                 &scope,
