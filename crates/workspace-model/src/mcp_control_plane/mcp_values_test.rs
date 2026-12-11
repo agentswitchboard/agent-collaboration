@@ -120,8 +120,8 @@ fn alias_candidate(case: &hegel::TestCase) -> String {
         0 => case.draw(gs::text().max_size(40)),
         shape => {
             let mut text = String::from(case.draw(gs::sampled_from(letters)));
-            let segments: Vec<Vec<char>> = case
-                .draw(gs::vecs(gs::vecs(gs::sampled_from(word.clone())).max_size(8)).max_size(5));
+            let segments: Vec<Vec<char>> =
+                case.draw(gs::vecs(gs::vecs(gs::sampled_from(word)).max_size(8)).max_size(5));
             for segment in segments.into_iter().filter(|segment| !segment.is_empty()) {
                 text.push('_');
                 text.extend(segment);

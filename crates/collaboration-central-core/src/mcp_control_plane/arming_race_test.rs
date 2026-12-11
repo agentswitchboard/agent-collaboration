@@ -76,7 +76,7 @@ async fn a_poller_that_loses_the_commit_race_is_already_consumed() {
         assert!(matches!(reply, McpPortalReply::Armed { .. }), "{reply:?}");
     };
     assert_eq!(
-        poll_interleaved(&world, &call, competitor).await,
+        Box::pin(poll_interleaved(&world, &call, competitor)).await,
         McpPortalReply::Refused {
             reason: McpPortalRefusal::AlreadyConsumed
         }
@@ -226,7 +226,12 @@ async fn the_liveness_fence_and_every_admission_revision_hold_in_sql() {
                         .unwrap()
                 }
                 Moment::AfterItsReads => {
-                    poll_interleaved(&world, &call, change_admission(&world, change)).await
+                    Box::pin(poll_interleaved(
+                        &world,
+                        &call,
+                        change_admission(&world, change),
+                    ))
+                    .await
                 }
             };
             assert_eq!(
@@ -260,7 +265,7 @@ async fn a_held_poll_with_nothing_moved_arms() {
             CallerKind::AlicePerson => (world.person_caller(ALICE, W), QUINN),
         };
         let call = approved_call(&world, &caller, approver).await;
-        let reply = poll_interleaved(&world, &call, async {}).await;
+        let reply = Box::pin(poll_interleaved(&world, &call, async {})).await;
         assert!(
             matches!(reply, McpPortalReply::Armed { .. }),
             "{caller_kind:?} {reply:?}"
