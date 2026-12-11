@@ -93,13 +93,13 @@ macro_rules! wire_enum {
 // enum reader also permits a single-key map with a null value.
 macro_rules! wire_string_enum {
     ($(#[$attribute:meta])* $vis:vis enum $name:ident {
-        $($variant:ident),* $(,)?
+        $($(#[$variant_attribute:meta])* $variant:ident),* $(,)?
     }) => {
         $(#[$attribute])*
         #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
         #[serde(rename_all = "camelCase")]
         $vis enum $name {
-            $($variant,)*
+            $($(#[$variant_attribute])* $variant,)*
         }
 
         impl<'de> serde::Deserialize<'de> for $name {

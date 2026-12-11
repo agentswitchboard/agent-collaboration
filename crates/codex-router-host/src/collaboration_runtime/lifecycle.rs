@@ -79,6 +79,10 @@ impl CollaborationRuntime {
                 }
             }
         }
+        // The command owner's adapter holds the supervisor, hub and store: it stops first.
+        if let Some(commands) = self.session_commands.take() {
+            commands.stop().await;
+        }
         if let Some(supervisor) = self.external_provider_supervisor.take()
             && let Err(message) = supervisor.shutdown().await
         {

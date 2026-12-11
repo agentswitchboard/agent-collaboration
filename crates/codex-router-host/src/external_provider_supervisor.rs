@@ -36,7 +36,7 @@ pub use provider_notice_delivery::provider_approval_notice_delivery::NoticeDeliv
 pub(crate) use provider_owner_delivery::ExactTurnSteer;
 mod provider_owner_operations;
 mod provider_owner_prompt;
-pub(crate) use provider_owner_prompt::SessionQueuePlan;
+pub(crate) use provider_owner_prompt::{OwnerPromptPlacement, SessionQueuePlan};
 mod provider_prompt_contents;
 pub use provider_prompt_contents::{PromptBusyPolicy, ProviderPromptContentsRequest};
 mod central_registration_composition;

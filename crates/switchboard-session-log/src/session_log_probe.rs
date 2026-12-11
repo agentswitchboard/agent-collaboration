@@ -17,6 +17,9 @@ pub enum SessionLogFaultPoint {
     RepairEventInserted,
     RepairBeforeCommit,
     RepairAfterCommit,
+    /// A restart's pause of one session's waiting prompts (D35) is written, head moved, and
+    /// not yet committed.
+    RestartPauseBeforeCommit,
 }
 
 /// Called at each fault point the save reaches.

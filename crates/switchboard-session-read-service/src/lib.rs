@@ -20,6 +20,7 @@ mod read_core;
 mod read_limits;
 mod read_service;
 mod read_service_ports;
+mod receipt_frames;
 #[cfg(feature = "test-support")]
 mod release_hold;
 mod revocation_gate;
@@ -27,9 +28,11 @@ mod search_reader;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod text_bounds;
+mod waiting_prompts;
 
 pub use attempt_client::{AttemptTicket, FollowAttemptOutcome, FollowReader, ReadAttempts};
 pub use follow_stream::ReadFollow;
+pub use read_authorization::authorize_session_for;
 pub use read_connection::{AdmittedLoad, LoadAdmission, ReadConnection};
 pub use read_core::ReadServiceParts;
 pub use read_limits::ReadLimits;

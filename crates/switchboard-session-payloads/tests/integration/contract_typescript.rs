@@ -311,9 +311,26 @@ fn session_read_typescript_matches_the_published_schemas() {
             "{root}: every root has a TypeScript type"
         );
     }
+    // A waiting prompt is published with the id and version a queue change names (R58, R72).
+    let waiting = generated
+        .lines()
+        .find(|line| line.starts_with("export type WaitingPromptSummary = "))
+        .unwrap_or_default();
+    for field in [
+        "requestId: ",
+        "version: ",
+        "order: ",
+        "state: ",
+        "preview: ",
+    ] {
+        assert!(
+            waiting.contains(field),
+            "WaitingPromptSummary names {field}"
+        );
+    }
     assert!(
-        generated.contains("export type WaitingPromptSummary = never;"),
-        "no waiting prompt can be written in this revision"
+        !waiting.contains("never"),
+        "a waiting prompt can be written"
     );
 }
 

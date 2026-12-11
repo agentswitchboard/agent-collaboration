@@ -4,7 +4,8 @@ use super::{ADDRESS, MACHINE_ID, address, assert_literal, assert_wire_refused};
 use switchboard_session_calls::{
     AuthorizedSessionEnding, InspectBody, InspectResponse, LoadResponse, MachineReadEnding,
     PageResponse, SessionCallResponse, SessionReadEnding, SessionReadiness, SessionTargetError,
-    StartAgainReason, UnavailableReason, WaitingApprovalsResponse,
+    StartAgainReason, UnavailableReason, WaitingApprovalsResponse, WaitingPromptState,
+    WaitingPromptSummary,
 };
 
 const REFUSED: &str = r#"{"kind":"refused"}"#;
@@ -150,10 +151,41 @@ fn the_reply_envelope_reads_each_kind_exactly() {
             },
         },
     );
+    // A waiting prompt is published with its id, version, order, state and preview (R58, R72).
+    let waiting = r#"{"requestId":"01890f2e-7b4c-7cc0-98c4-000000000009","version":2,"order":1,"state":"paused","preview":{"text":"next","cut":false},"displayAlias":"row-7"}"#;
+    let with_waiting = ok.replace(
+        r#""waitingPrompts":[]"#,
+        &format!(r#""waitingPrompts":[{waiting}]"#),
+    );
+    assert_literal(
+        &with_waiting,
+        &InspectResponse::Ok {
+            address: address(),
+            waiting_prompts: vec![WaitingPromptSummary {
+                request_id: "01890f2e-7b4c-7cc0-98c4-000000000009".parse().unwrap(),
+                version: 2.try_into().unwrap(),
+                order: 1.try_into().unwrap(),
+                state: WaitingPromptState::Paused,
+                preview: switchboard_session_payloads::BoundedText::whole("next"),
+                display_alias: Some("row-7".into()),
+            }],
+            body: InspectBody {
+                readiness: SessionReadiness::SavedNotLoaded {
+                    history_id: super::HISTORY_ID.parse().unwrap(),
+                    saved_head: 12.into(),
+                },
+            },
+        },
+    );
     assert_wire_refused::<InspectResponse>(
         &ok.replace(r#""waitingPrompts":[]"#, r#""waitingPrompts":[{}]"#),
-        "waiting prompt",
-        "no waiting prompt is published",
+        "requestId",
+        "missing field",
+    );
+    assert_wire_refused::<InspectResponse>(
+        &with_waiting.replace(r#""version":2"#, r#""version":0"#),
+        "integer `0`",
+        "nonzero",
     );
     assert_wire_refused::<InspectResponse>(
         &ok.replace(r#""waitingPrompts":[],"#, ""),

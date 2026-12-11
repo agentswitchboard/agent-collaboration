@@ -12,6 +12,8 @@ use switchboard_session_payloads::{
 
 use crate::{
     SessionLogEventId, SessionLogEventPayload, SessionLogStoreError,
+    body_blobs::{BodySweepReport, sweep_bodies},
+    command_events::{CommandEvent, QueuePauseReason},
     draft_journal::{DraftText, item_draft_texts},
     event_codec::WaitCloseState,
     schema::DraftPart,
@@ -27,6 +29,9 @@ pub struct SessionLogRepairReport {
     pub items: u64,
     pub turns: u64,
     pub waits: u64,
+    /// Sessions whose waiting prompts were paused by this restart (D35).
+    pub paused_sessions: u64,
+    pub bodies: BodySweepReport,
 }
 
 impl SessionLogRepairReport {
@@ -58,6 +63,97 @@ pub(crate) async fn repair_open_work(
         report.turns = report.turns.saturating_add(closed.turns);
         report.waits = report.waits.saturating_add(closed.waits);
     }
+    report.paused_sessions = pause_waiting_prompts(&mut scope, at_ms).await?;
+    report.bodies = sweep_body_store(&mut scope, at_ms).await?;
+    Ok(report)
+}
+
+/// D35: every prompt still waiting to run is paused until someone acts, by one "paused" event
+/// per session, each in its own forced save, before anything is served. A claimed entry is
+/// not waiting, so it never comes back. A session already wholly paused gets no event, so a
+/// second repair after a kill writes nothing more.
+async fn pause_waiting_prompts(
+    scope: &mut SaveScope<'_>,
+    at_ms: i64,
+) -> Result<u64, SessionLogStoreError> {
+    let sessions: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT session_log_id FROM session_waiting_prompts WHERE paused = 0 ORDER BY 1",
+    )
+    .fetch_all(&mut *scope.connection)
+    .await
+    .map_err(SessionLogStoreError::from_sqlx)?;
+    for session_log_id in &sessions {
+        let mut transaction =
+            sqlx::Connection::begin_with(&mut *scope.connection, "BEGIN IMMEDIATE")
+                .await
+                .map_err(SessionLogStoreError::from_sqlx)?;
+        let row = sqlx::query(
+            "SELECT histories.history_id, histories.newest_event_number FROM session_headers AS headers \
+             JOIN session_histories AS histories ON histories.history_id = headers.current_history_id \
+             WHERE headers.session_log_id = ?",
+        )
+        .bind(session_log_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        let history_id: String = row.get(0);
+        let number = stored_count(row.get(1), "newest_event_number")?.saturating_add(1);
+        let event = NewSessionLogEvent {
+            event_id: SessionLogEventId::mint(scope.ids, at_ms),
+            request_id: String::new(),
+            payload: SessionLogEventPayload::Command {
+                command: CommandEvent::QueuePaused {
+                    reason: QueuePauseReason::Restart,
+                },
+            },
+            context: SessionLogEventContext::default(),
+        };
+        let mut writer = MemberWriter {
+            connection: &mut transaction,
+            ids: scope.ids,
+            at_ms,
+            #[cfg(feature = "test-support")]
+            probe: scope.probe,
+        };
+        if writer
+            .append_one(&history_id, number, &event)
+            .await?
+            .is_err()
+        {
+            return Err(SessionLogStoreError::InvalidRow("restart pause refused"));
+        }
+        sqlx::query(
+            "UPDATE session_histories SET newest_event_number = ?, updated_at = ? WHERE history_id = ?",
+        )
+        .bind(i64::try_from(number).map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?)
+        .bind(at_ms)
+        .bind(&history_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        #[cfg(feature = "test-support")]
+        crate::session_log_probe::hit(scope.probe, SessionLogFaultPoint::RestartPauseBeforeCommit);
+        transaction
+            .commit()
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+    }
+    Ok(u64::try_from(sessions.len()).unwrap_or(u64::MAX))
+}
+
+/// R78's startup sweep, in one forced save.
+async fn sweep_body_store(
+    scope: &mut SaveScope<'_>,
+    at_ms: i64,
+) -> Result<BodySweepReport, SessionLogStoreError> {
+    let mut transaction = sqlx::Connection::begin_with(&mut *scope.connection, "BEGIN IMMEDIATE")
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+    let report = sweep_bodies(&mut transaction, at_ms).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
     Ok(report)
 }
 
@@ -198,6 +294,7 @@ async fn repair_history(
         items: item_count,
         turns: u64::try_from(turns.len()).unwrap_or(u64::MAX),
         waits: u64::try_from(waits.len()).unwrap_or(u64::MAX),
+        ..SessionLogRepairReport::default()
     })
 }
 

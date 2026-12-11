@@ -1,0 +1,166 @@
+//! Prompts an earlier Router run left waiting (D35, decision 8; R66, R71, B1): each is in the
+//! log as the command owner's queue save writes it, its receipt and its kept authority, and
+//! nothing of it is in this run's memory. The composed owner runs the first when asked to
+//! dispatch, through the real adapter and supervisor, and the turn-end watch runs the next
+//! once the agent ends that turn. Each user message is saved once, at the place the hub gave
+//! it, and the hub's typed view holds it once under the Router's item id.
+
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "A rig that cannot save its waiting prompts, or a missing message, fails its test."
+)]
+
+use switchboard_session_command_service::sha256_hex;
+use switchboard_session_log::{
+    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, QueuedAuthority,
+    ReceiptAction, SessionLogEventPayload, WaitingState,
+};
+use workspace_ids::{PersonId, RequestId};
+
+use super::rig::{FixtureAgent, Rig, RigSession, user_sender, user_text};
+
+/// The local owner's person id, as the earlier run admitted the prompts under.
+const OWNER_PERSON: &str = "01a22cde-9655-7901-9dfd-3bd58f3b1001";
+const FIRST: &str = "first waiting prompt";
+const SECOND: &str = "second waiting prompt";
+
+/// Saves one waiting prompt exactly as `queue_or_start` saves it for the local owner: the
+/// receipt, its FIFO place, and the authority it was admitted under, in one forced save.
+async fn keep_waiting(rig: &Rig, session: &RigSession, words: &str) -> RequestId {
+    let request_id = rig.new_request_id();
+    let person: PersonId = OWNER_PERSON.parse().expect("person");
+    let queue_order = rig
+        .writer
+        .next_queue_order(&session.key)
+        .await
+        .expect("queue order");
+    let receipt = CommandReceipt {
+        sender: person.clone(),
+        content_sha256: sha256_hex(words.as_bytes()),
+        action: ReceiptAction::Prompt {
+            prompt: AdmittedPrompt {
+                verb: PromptVerb::Queue,
+                model: None,
+                mode: None,
+                parts: vec![AdmittedPart::Text {
+                    text: words.to_owned(),
+                }],
+                display_alias: None,
+                sender_sequence: None,
+                expires_at_ms: rig.now_ms() + 3_600_000,
+            },
+        },
+    };
+    let queued = rig.writer.new_command_event(
+        request_id.as_str(),
+        SessionLogEventPayload::Command {
+            command: CommandEvent::Queued {
+                receipt,
+                queue_order,
+                state: WaitingState::Queued,
+                authority: QueuedAuthority {
+                    person_id: person,
+                    ticket: None,
+                    workspaces: Vec::new(),
+                },
+            },
+        },
+    );
+    rig.writer
+        .commit_events(session.key.clone(), None, vec![queued])
+        .await
+        .expect("the waiting prompt is saved");
+    request_id
+}
+
+/// Oracle: R66 "a waiting prompt runs when the turn before it ends", D35 and decision 8 (a
+/// prompt queued in an earlier run runs under its kept authority), R71 and B1 (the user
+/// message is saved once at the place the hub gave it). Through the composed Host: the agent
+/// reads each prompt once, in FIFO order, the second only after the first turn ended.
+async fn waiting_prompts_run_in_order(agent: FixtureAgent) {
+    // Arrange: two prompts waiting in the log, none in memory.
+    let rig = Rig::start(agent, 1, |_| {}).await;
+    let session = rig.session(1);
+    let first = keep_waiting(&rig, &session, FIRST).await;
+    let second = keep_waiting(&rig, &session, SECOND).await;
+
+    // Act: the owner runs the first; the fixture holds its turn.
+    rig.service.dispatch_waiting(&session.key).await;
+    rig.until_agent_read("session/prompt", 1).await;
+    let waiting_while_running = rig.waiting(&session).await;
+    let first_logged = rig.logged_user_items(&session, &first).await;
+    let typed_while_running = rig.typed_user_items(&session).await;
+    let prompted_while_running = rig.prompted_texts();
+    // Act: the agent ends the first turn; the turn-end watch runs the second.
+    rig.release("release");
+    rig.until_agent_read("session/prompt", 2).await;
+    let second_logged = rig.until_user_item_logged(&session, &second).await;
+    rig.until_owner_idle(&session).await;
+    let typed_after = rig.typed_user_items(&session).await;
+    let waiting_after = rig.waiting(&session).await;
+    let prompted = rig.prompted_texts();
+    let steers = rig.agent_read("_session/steering", None);
+    let cancels = rig.agent_read("session/cancel", None);
+    rig.shutdown().await;
+
+    // Assert: only the first ran while its turn was held; the second waited.
+    assert_eq!(prompted_while_running, [FIRST], "{agent:?}");
+    let still_waiting: Vec<_> = waiting_while_running
+        .iter()
+        .map(|entry| entry.request_id.clone())
+        .collect();
+    assert_eq!(still_waiting, std::slice::from_ref(&second), "{agent:?}");
+    // Assert: one user message per prompt, saved at the hub's place under the Router's id.
+    let [first_item] = first_logged.as_slice() else {
+        panic!("one saved user message for the first prompt: {first_logged:?}");
+    };
+    assert_eq!(user_text(first_item), Some(FIRST));
+    assert_eq!(user_sender(first_item), Some(OWNER_PERSON));
+    let [typed_first] = typed_while_running.as_slice() else {
+        panic!("one user message in the hub's typed view: {typed_while_running:?}");
+    };
+    assert_eq!(
+        (&typed_first.id, typed_first.order),
+        (&first_item.id, first_item.order),
+        "the log saved the message where the hub placed it"
+    );
+    let [second_item] = second_logged.as_slice() else {
+        panic!("one saved user message for the second prompt: {second_logged:?}");
+    };
+    assert_ne!(
+        second_item.turn, first_item.turn,
+        "the second prompt ran as its own turn"
+    );
+    let typed_ids: Vec<_> = typed_after
+        .iter()
+        .map(|item| (item.id.clone(), item.order))
+        .collect();
+    assert_eq!(
+        typed_ids,
+        [
+            (first_item.id.clone(), first_item.order),
+            (second_item.id.clone(), second_item.order)
+        ],
+        "each prompt's message once, at its place, in order"
+    );
+    // Assert: each prompt reached the agent once, as a prompt, and nothing was cancelled.
+    assert_eq!(prompted, [FIRST, SECOND], "{agent:?}");
+    assert!(waiting_after.is_empty(), "{waiting_after:?}");
+    assert_eq!((steers, cancels), (0, 0), "{agent:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_the_steering_agent() {
+    waiting_prompts_run_in_order(FixtureAgent::Steering).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_the_agent_that_cannot_steer() {
+    waiting_prompts_run_in_order(FixtureAgent::NoSteering).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_the_concurrent_prompt_agent() {
+    waiting_prompts_run_in_order(FixtureAgent::Antigravity).await;
+}

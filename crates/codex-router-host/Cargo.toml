@@ -48,6 +48,9 @@ switchboard-message-custody.workspace = true
 switchboard-message-system.workspace = true
 switchboard-session-registration.workspace = true
 switchboard-session-read-service.workspace = true
+switchboard-session-command-service.workspace = true
+switchboard-session-log.workspace = true
+switchboard-session-payloads.workspace = true
 switchboard-ticket-authority.workspace = true
 interactive-session-token-file.workspace = true
 workspace-ids.workspace = true
@@ -95,6 +98,8 @@ switchboard-harness-contracts.workspace = true
 fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
 workspace-ids.workspace = true
 switchboard-session-registration = { workspace = true, features = ["test-support"] }
+# The command owner's port and its fixture principals, for the composed-Host V32 check.
+switchboard-session-ports = { workspace = true, features = ["test-support"] }
 central-storage.workspace = true
 central-tool-port.workspace = true
 central-person-link-client = { workspace = true, features = ["test-support"] }

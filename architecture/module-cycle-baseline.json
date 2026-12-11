@@ -89,6 +89,7 @@
   "switchboard-message-custody": [],
   "switchboard-message-system": [],
   "switchboard-session-calls": [],
+  "switchboard-session-command-service": [],
   "switchboard-session-events": [],
   "switchboard-session-payloads": [],
   "switchboard-session-store": [{"modules":["switchboard_session_store::provider_operation_store","switchboard_session_store::provider_session_record"],"edges":[{"from":"switchboard_session_store::provider_operation_store","to":"switchboard_session_store::provider_session_record"},{"from":"switchboard_session_store::provider_session_record","to":"switchboard_session_store::provider_operation_store"}]}],

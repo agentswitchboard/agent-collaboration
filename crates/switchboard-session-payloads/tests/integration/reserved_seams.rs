@@ -17,7 +17,9 @@ pub(super) fn event_record(request_id: &str) -> SessionEventRecord {
         format_version: 1,
         encoding: SessionEventEncoding::PlainJson,
         request_id: request_id.into(),
-        payload: SessionEventPayload::Item { item: user_item() },
+        payload: SessionEventPayload::Item {
+            item: Box::new(user_item()),
+        },
     }
 }
 

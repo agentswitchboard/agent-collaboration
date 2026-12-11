@@ -106,6 +106,15 @@ pub(super) struct SessionReadInputs {
     pub(super) supervisor: Option<Arc<ExternalProviderSupervisor>>,
     pub(super) owner_human_id: Option<message_board::HumanId>,
     pub(super) clock: Arc<dyn RuntimeClock>,
+    /// The provider side the command owner drives; `None` when managed providers do not run.
+    pub(super) command_providers: Option<super::session_command_composition::CommandProviders>,
+    pub(super) shutdown: tokio_util::sync::CancellationToken,
+}
+
+/// The session read serving, and the command owner beside it when managed providers run.
+pub(super) struct SessionServing {
+    pub(super) read: SessionReadServing,
+    pub(super) commands: Option<super::session_command_composition::SessionCommandRuntime>,
 }
 
 /// The enrolled machine and organization the reads are served for, fixed for this Host's
@@ -134,7 +143,7 @@ async fn enrolled_machine(credentials: &Mutex<CredentialsStore>) -> Option<(Mach
 /// The session read serving, or `None` when the Host has no read facts, this Mac is not
 /// enrolled at Host start, keeps no session store, or has no resolved owner to answer saved
 /// loads for.
-pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<SessionReadServing> {
+pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<SessionServing> {
     let facts = inputs.facts?;
     let (machine_id, organization_id) = enrolled_machine(&inputs.credentials).await?;
     let Some(provider_store) = inputs.provider_store else {
@@ -158,6 +167,24 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
         Arc::new(SupervisorLiveSessions(inputs.supervisor)),
     ));
     let limits = ReadLimits::default();
+    let local_owner = ProviderIdentity::Human {
+        human_id: owner_human_id,
+    };
+    let commands = inputs.command_providers.map(|providers| {
+        super::session_command_composition::compose_session_commands(
+            super::session_command_composition::CommandInputs {
+                providers,
+                writer: Arc::clone(&inputs.session_log),
+                directory: Arc::clone(&directory) as _,
+                gate: Arc::clone(inputs.ticket_authority.gate()),
+                machine_id: machine_id.clone(),
+                router_run_id: facts.router_run_id.clone(),
+                local_owner: local_owner.clone(),
+                clock: Arc::clone(&inputs.clock),
+                shutdown: inputs.shutdown,
+            },
+        )
+    });
     let service = SessionReadService::new(ReadServiceParts {
         writer: inputs.session_log,
         directory: Arc::clone(&directory) as _,
@@ -179,18 +206,19 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
             readers: limits.pins_total,
         },
     ));
-    Some(SessionReadServing {
-        admission: SessionReadAdmission::new(
-            inputs.ticket_authority,
-            binding,
-            facts.local_owner_proofs,
-            machine_id,
-            inputs.clock,
-        ),
-        readers,
-        loads: Arc::new(DirectorySavedLoads(directory)),
-        local_owner: ProviderIdentity::Human {
-            human_id: owner_human_id,
+    Some(SessionServing {
+        read: SessionReadServing {
+            admission: SessionReadAdmission::new(
+                inputs.ticket_authority,
+                binding,
+                facts.local_owner_proofs,
+                machine_id,
+                inputs.clock,
+            ),
+            readers,
+            loads: Arc::new(DirectorySavedLoads(directory)),
+            local_owner,
         },
+        commands,
     })
 }

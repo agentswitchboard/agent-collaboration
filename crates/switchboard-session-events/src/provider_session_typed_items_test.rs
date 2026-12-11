@@ -106,21 +106,45 @@ struct HubStand {
     stop: CancellationToken,
 }
 
+/// A real operation store under a fresh folder, and a hub over it holding no session yet.
+async fn hub_over_store() -> (
+    tempfile::TempDir,
+    Arc<tokio::sync::Mutex<ProviderOperationStore>>,
+    Arc<ProviderSessionEventHub>,
+) {
+    let root = tempfile::tempdir().expect("temporary store");
+    let store = Arc::new(tokio::sync::Mutex::new(
+        ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+            .await
+            .expect("open real store"),
+    ));
+    let hub = Arc::new(ProviderSessionEventHub::new(
+        Arc::clone(&store),
+        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+    ));
+    (root, store, hub)
+}
+
+fn new_session() -> SessionRef {
+    serde_json::from_value(serde_json::json!({
+        "endpoint": {"serviceId": Uuid::now_v7(), "endpointId": "claude-local"},
+        "sessionId": Uuid::now_v7(),
+    }))
+    .expect("session")
+}
+
 impl HubStand {
     async fn start() -> Self {
-        let root = tempfile::tempdir().expect("temporary store");
-        let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-            .await
-            .expect("open real store");
-        let hub = Arc::new(ProviderSessionEventHub::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
-            Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
-        ));
-        let session: SessionRef = serde_json::from_value(serde_json::json!({
-            "endpoint": {"serviceId": Uuid::now_v7(), "endpointId": "claude-local"},
-            "sessionId": Uuid::now_v7(),
-        }))
-        .expect("session");
+        let (root, _store, hub) = hub_over_store().await;
+        Self::start_on(root, hub, new_session()).await
+    }
+
+    /// The session's owner starts on `hub` and publishes its first baseline.
+    async fn start_on(
+        root: tempfile::TempDir,
+        hub: Arc<ProviderSessionEventHub>,
+        session: SessionRef,
+    ) -> Self {
         let (inbox, worker) = hub.owner_inbox(session.clone(), NonZeroUsize::MIN);
         let incarnation = Uuid::now_v7();
         inbox
@@ -463,3 +487,9 @@ fn an_item_still_over_the_limit_becomes_a_notice_at_its_place() {
 
 #[path = "provider_session_typed_items_property_test.rs"]
 mod property;
+
+#[path = "provider_session_typed_items_router_user_test.rs"]
+mod router_user;
+
+#[path = "provider_session_typed_items_follow_test.rs"]
+mod follow;

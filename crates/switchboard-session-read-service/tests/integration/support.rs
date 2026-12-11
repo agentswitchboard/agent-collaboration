@@ -84,6 +84,21 @@ pub fn bound_ticket_reader(
     .expect("mint")
 }
 
+/// A person who may read and drive `workspaces` (D43, M4).
+pub fn ticket_driver(person_id: PersonId, workspaces: &[&WorkspaceId]) -> VerifiedReadPrincipal {
+    workspace_ticket_reader(
+        person_id,
+        FLOORS,
+        workspaces
+            .iter()
+            .map(|workspace| {
+                switchboard_session_ports::test_support::drive_grant((*workspace).clone(), 1, 1)
+            })
+            .collect(),
+    )
+    .expect("mint")
+}
+
 pub fn owner() -> VerifiedReadPrincipal {
     local_owner_reader(person(1)).expect("mint")
 }
@@ -364,6 +379,29 @@ impl Rig {
             .expect("saved")
             .durable_end()
             .expect("one event")
+    }
+
+    /// Saves events caused by the command `request_id` in one forced group; returns the last
+    /// event's number.
+    pub async fn save_command(
+        &self,
+        session: &TestSession,
+        request_id: &str,
+        payloads: Vec<SessionLogEventPayload>,
+    ) -> u64 {
+        self.writer
+            .commit_events(
+                session.key.clone(),
+                None,
+                payloads
+                    .into_iter()
+                    .map(|payload| self.writer.new_command_event(request_id, payload))
+                    .collect(),
+            )
+            .await
+            .expect("saved")
+            .durable_end()
+            .expect("events")
     }
 
     pub fn connect(&self) -> ReadConnection {

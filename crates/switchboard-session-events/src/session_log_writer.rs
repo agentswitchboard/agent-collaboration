@@ -184,6 +184,8 @@ pub use session_log_live::{
     LivePartKind, LiveTextAddition, LiveTextRefusal, OpenPartText, SessionLiveChange,
     SessionLiveCut,
 };
+#[path = "session_log_commands.rs"]
+mod session_log_commands;
 #[path = "session_log_reads.rs"]
 mod session_log_reads;
 
@@ -252,6 +254,20 @@ impl SessionLogWriter {
             return Ok(());
         };
         store.into_inner().close().await
+    }
+
+    /// Test support: the durability settings SQLite reports now on the writer's own connection,
+    /// the one every group is committed through. Read right after a confirmed save, it is
+    /// V36's witness that the commit just made was forced.
+    ///
+    /// # Errors
+    ///
+    /// The read's own failure.
+    #[cfg(feature = "test-support")]
+    pub async fn live_durability(
+        &self,
+    ) -> Result<switchboard_session_log::SessionLogDurability, SessionLogStoreError> {
+        self.store.lock().await.durability().await
     }
 
     /// Wraps an opened store; the test harnesses use this to install a store probe.

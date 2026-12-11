@@ -6,6 +6,11 @@ pub(crate) mod acp_failures;
 #[path = "external_provider_runtime/prompt_refusal_projection_test.rs"]
 mod prompt_refusal_tests;
 
+/// The production command-owner composition (`session-stream/DEL-15`), for the composed-Host
+/// V32 check over fixture agents.
+pub use crate::collaboration_runtime::session_command_composition::{
+    CommandInputs, CommandProviders, SessionCommandRuntime, compose_session_commands,
+};
 pub use crate::external_provider_runtime::acp_scripted_fixture::{
     AcpFixtureScript, launch_fixture_agent,
 };

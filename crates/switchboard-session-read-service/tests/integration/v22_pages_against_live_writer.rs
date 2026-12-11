@@ -138,7 +138,9 @@ pub(crate) async fn saved_events_through(
                 record,
                 ..
             } => {
-                let SessionEventPayload::Item { item } = record.payload;
+                let SessionEventPayload::Item { item } = record.payload else {
+                    panic!("only item events are saved here");
+                };
                 seen.push((event.get(), text_of(&item).to_owned()));
             }
             FollowFrame::OpenText { .. } | FollowFrame::TextAddition { .. } => {}

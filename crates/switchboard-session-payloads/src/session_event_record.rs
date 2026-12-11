@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::command_receipt::CommandReceiptStatus;
 use crate::object_reader::{deserialize_object, wire_enum, wire_string_enum};
 use crate::session_item::Item;
 
@@ -16,7 +17,7 @@ pub struct SessionEventRecord {
     /// How the event's body is encoded.
     pub encoding: SessionEventEncoding,
     /// The request id of the command that caused this event. Always present; empty
-    /// when no reader command caused it, which is every event in M3.
+    /// when no command caused it.
     pub request_id: String,
     pub payload: SessionEventPayload,
 }
@@ -56,7 +57,15 @@ wire_string_enum! {
 wire_enum! {
     /// What a saved event says. The session log adds its own event kinds beside these.
     pub enum SessionEventPayload {
-        /// An item's whole body at this event.
-        Item { item: Item },
+        /// An item's whole body at this event. Boxed so a receipt step does not carry an
+        /// item's size.
+        Item { item: Box<Item> },
+        /// A command's receipt event, as a reader who may only read sees it: a numbered step
+        /// with no content, so the numbers stay continuous (R80).
+        ReceiptStep,
+        /// A command's receipt event, as a reader who may drive the session sees it (R71).
+        ReceiptStatus { status: CommandReceiptStatus },
+        /// The Router's own title for the session changed (R75).
+        TitleChanged { title: String },
     }
 }

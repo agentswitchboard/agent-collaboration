@@ -165,6 +165,20 @@ pub fn session_log_key(session: &message_board::SessionRef) -> SessionLogKey {
     )
 }
 
+/// The hub session a session log key names, the reverse of [`session_log_key`]; `None` for a
+/// key no hub session made.
+#[must_use]
+pub fn hub_session_for_log_key(key: &SessionLogKey) -> Option<message_board::SessionRef> {
+    let (service_id, endpoint_id, session_id) = key.hub_session()?;
+    Some(message_board::SessionRef {
+        endpoint: message_board::SessionEndpointRef {
+            service_id: message_board::ServiceId::try_from(service_id.to_owned()).ok()?,
+            endpoint_id: message_board::EndpointId::try_from(endpoint_id.to_owned()).ok()?,
+        },
+        session_id: message_board::SessionId::try_from(session_id.to_owned()).ok()?,
+    })
+}
+
 struct OfferTurn {
     previous: Option<oneshot::Receiver<()>>,
     done: oneshot::Sender<()>,

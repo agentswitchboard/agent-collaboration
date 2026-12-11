@@ -94,6 +94,8 @@ pub fn user_message(id: &str, order: u64, text: &str) -> Item {
             body: UserBody::Message {
                 text: BoundedText::whole(text),
                 sender: String::new(),
+                display_alias: None,
+                body_ref: None,
             },
         },
     }

@@ -1,0 +1,63 @@
+[package]
+name = "switchboard-session-command-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[features]
+# Kill points for the crash child and the test agent; never a production dependency. The crash
+# child takes the injected manual clock and the fixture principals from the same test features,
+# the log's fault probe for cuts inside a save, and the writer's live durability read (V36).
+test-support = [
+    "dep:chrono",
+    "router-clock/test-support",
+    "switchboard-session-events/test-support",
+    "switchboard-session-log/test-support",
+    "switchboard-session-ports/test-support",
+]
+
+[lints]
+workspace = true
+
+[dependencies]
+# The crash child's manual clock start time only (test-support).
+chrono = { workspace = true, optional = true }
+router-clock.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+switchboard-session-calls.workspace = true
+switchboard-session-events.workspace = true
+switchboard-session-log.workspace = true
+switchboard-session-payloads.workspace = true
+switchboard-session-ports.workspace = true
+switchboard-session-read-service.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+workspace-ids.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+router-clock = { workspace = true, features = ["test-support"] }
+sqlx = { workspace = true, features = ["sqlite"] }
+switchboard-session-command-service = { path = ".", features = ["test-support"] }
+switchboard-session-events = { workspace = true, features = ["test-support"] }
+switchboard-session-log = { workspace = true, features = ["test-support"] }
+switchboard-session-ports = { workspace = true, features = ["test-support"] }
+tempfile = "3.27.0"
+
+[[bin]]
+name = "session-command-child"
+path = "src/bin/session_command_child.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
