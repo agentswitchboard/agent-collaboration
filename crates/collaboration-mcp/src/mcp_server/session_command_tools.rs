@@ -11,10 +11,13 @@
 //! call's unavailable answer. Every answer is the call's own reply as the tool result's
 //! structured content, as `application/json`.
 //!
-//! The body range read hands session content out, so its reply is handed to the HTTP body
-//! through the release barrier it was admitted under, as the read tools' are: once that
-//! authority no longer holds, the one refusal goes instead. The other tools' answers carry no
-//! session content; the command owner re-checks authority at each command's effect (R70).
+//! The body range read's reply is handed to the HTTP body through the release barrier it was
+//! admitted under, as the read tools' are: once that authority no longer holds, the one refusal
+//! goes instead. The other tools' answers are not held at hand-over: the command owner checks
+//! authority at admission and again at each command's effect (R70), and the answer goes out as
+//! that effect left it. Those answers can still carry session content: a pulled-back queue
+//! entry returns the prompt's parts, its inline text and each kept body's preview and reference
+//! (R67, R78), and a rename echoes the title.
 
 use std::sync::Arc;
 

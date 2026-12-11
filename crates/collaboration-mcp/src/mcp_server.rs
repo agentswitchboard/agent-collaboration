@@ -117,9 +117,10 @@ impl ToolSurface {
             native_definitions.map(NativeSchemaDefinitions::definitions),
         );
         // The session read and command tools are answered in front of the MCP library, so they
-        // take only read credentials, and every reply that carries session content (the read
-        // tools' and the body range read's) is handed over inside the revocation gate's lock;
-        // they are listed here all the same.
+        // take only read credentials. The read tools' and the body range read's replies are
+        // handed over inside the revocation gate's lock; the other command tools' replies, which
+        // can carry session content such as a pulled-back prompt, go out as the command's effect
+        // left them, after the command owner's own checks. They are listed here all the same.
         if endpoint == McpEndpoint::Session {
             tools.extend(session_read_tools::read_tool_catalog());
             tools.extend(session_command_tools::command_tool_catalog());

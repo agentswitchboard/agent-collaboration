@@ -41,8 +41,8 @@ use central_link_protocol::person_link_rpc::{
 };
 use central_link_protocol::ticket_authority_feed::TicketAuthorityRefusal;
 use feed_expectations::{
-    expect_allowance, expect_grants, expect_key_revoked, expect_membership, expect_person, sorted,
-    sorted_denials,
+    expect_allowance, expect_grants, expect_key_revoked, expect_membership, expect_person,
+    expect_signed_permissions, sorted, sorted_denials,
 };
 use feed_socket::{FeedSocket, Subscription};
 use fleet_runtime_ports::MlDsa65Verification;
@@ -51,6 +51,7 @@ use fleet_signin::ticket_authority::{
     verify_ticket_signature,
 };
 use serde_json::json;
+use workspace_capability_ticket::{VerifiedWorkspaceCapabilityTicket, WorkspacePermissions};
 use workspace_ids::{MachineId, PersonId, TicketAuthoritySyncId, WorkspaceId};
 
 const FIRST_NAME: &str = "Ticket workspace A";
@@ -222,7 +223,10 @@ pub async fn check_workspace_capability_ticket_fences_and_reconnect_sync(
             "the Member's daemon",
         ),
     ] {
-        let admitted = admit(host, feed, binding, &ticket.token).await?;
+        let verified = verify_signed(host, feed, binding, &ticket.token).await?;
+        // The Member is an Operator in both workspaces, a role that drives sessions.
+        expect_signed_permissions(&verified, WorkspacePermissions::ReadWrite, label)?;
+        let admitted = feed.complete_admission(&verified)?;
         expect_grants(&admitted, &[&cast.first, &cast.second], &[], label)?;
     }
     // The ticket binds one machine and one person.
@@ -551,10 +555,19 @@ async fn admit(
     binding: &FeedBinding,
     token: &str,
 ) -> std::result::Result<AdmittedTicket, TicketAdmissionRefusal> {
+    feed.complete_admission(&verify_signed(host, feed, binding, token).await?)
+}
+
+/// Decodes and binds the ticket and checks its signature, before the feed's fences are read.
+async fn verify_signed(
+    host: &impl TicketAuthorityHost,
+    feed: &TicketAuthorityFeed,
+    binding: &FeedBinding,
+    token: &str,
+) -> std::result::Result<VerifiedWorkspaceCapabilityTicket, TicketAdmissionRefusal> {
     let now_ms = u64::try_from(NOW_SECONDS * 1000).unwrap_or_default();
     let pending = feed.prepare_admission(binding, token.as_bytes(), now_ms)?;
-    let verified = verify_ticket_signature(pending, host.verifier()).await?;
-    feed.complete_admission(&verified)
+    verify_ticket_signature(pending, host.verifier()).await
 }
 
 fn ready(subscription: Subscription) -> Result<TicketAuthoritySyncId> {

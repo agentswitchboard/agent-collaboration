@@ -69,6 +69,17 @@ impl MembershipAuthorityChange {
                 .permissions()
                 .contains(WorkspacePermission::ReadSessions)
     }
+
+    /// Whether the membership lets the person drive the workspace's sessions (`DriveSessions`).
+    /// Every change advances the epoch, so a ticket issued before a role lost it no longer holds.
+    #[must_use]
+    pub fn drives_sessions(&self) -> bool {
+        self.state == MembershipState::Active
+            && self
+                .role
+                .permissions()
+                .contains(WorkspacePermission::DriveSessions)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
