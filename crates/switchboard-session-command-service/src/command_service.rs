@@ -468,8 +468,12 @@ impl SessionCommandPort for SessionCommandService {
         principal: &VerifiedReadPrincipal,
         request: CommandRequest,
     ) -> CommandResponse {
+        // A fork shows the session's history; a pull-back hands its prompt back, whole body
+        // included (R67, R79): both need read as well as drive (D43).
         let needed = match request.action {
-            CommandAction::ForkSession { .. } => READ_AND_DRIVE,
+            CommandAction::ForkSession { .. } | CommandAction::PullBackQueued { .. } => {
+                READ_AND_DRIVE
+            }
             _ => DRIVE,
         };
         let admitted = match self

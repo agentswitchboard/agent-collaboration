@@ -17,7 +17,9 @@ use switchboard_session_payloads::{BodyBlobId, CommandRefusalCode};
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 use workspace_ids::RequestId;
 
-use crate::support::command_rig::{Rig, TestSession, driver, person, version, workspace};
+use crate::support::command_rig::{
+    Rig, TestSession, drive_only, driver, person, version, workspace,
+};
 
 /// A body larger than the 256-byte preview its user message shows (R78): 2 KiB of letters
 /// whose position shows in the text, so a cut or a shifted range reads differently.
@@ -259,6 +261,77 @@ async fn deleting_a_waiting_staged_prompt_still_releases_its_body() {
             .await
             .expect("read"),
         BodyBlobRead::Released
+    );
+}
+
+/// Oracle: R67, R79, D43 — a pull-back hands the prompt back, whole body included, so only a
+/// caller who may read the session as well as drive it is admitted. A drive-only caller gets
+/// the one refusal, and nothing is written or changed; a reader who drives gets it whole.
+#[tokio::test]
+async fn pulling_back_a_waiting_prompt_needs_read_as_well_as_drive() {
+    // Arrange: a staged prompt waits behind a running turn.
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("pull-needs-read", Some(&shared)).await;
+    let sender = driver(person(2), &shared);
+    rig.agent.begin_turn("turn-running".parse().expect("turn"));
+    let body = two_kib_body(2);
+    let (target, queued) = stage(&rig, &sender, &session, &body).await;
+    assert!(matches!(queued, CommandEnding::Queued { .. }), "{queued:?}");
+    let blob_id = waiting_body(&rig, &session).await;
+    let waiting_before = rig.waiting(&session).await;
+    let newest_before = rig.newest(&session).await;
+
+    // Act: a drive-only caller asks first, then the reader who drives.
+    let drive_only_answer = rig
+        .submit(
+            &drive_only(person(3), &shared),
+            rig.command(
+                &session,
+                &rig.new_request_id(),
+                entry_change(&target, false),
+            ),
+        )
+        .await;
+    let waiting_after_refusal = rig.waiting(&session).await;
+    let newest_after_refusal = rig.newest(&session).await;
+    let pulled = rig
+        .ending(
+            &sender,
+            rig.command(
+                &session,
+                &rig.new_request_id(),
+                entry_change(&target, false),
+            ),
+        )
+        .await;
+
+    // Assert: the drive-only caller is refused and nothing moved.
+    assert_eq!(drive_only_answer, CommandResponse::Refused);
+    assert_eq!(newest_after_refusal, newest_before, "nothing was written");
+    assert_eq!(
+        waiting_after_refusal, waiting_before,
+        "the entry still waits"
+    );
+    // Assert: the reader who drives gets the prompt back by reference and its whole body.
+    let CommandEnding::QueueChanged {
+        change: QueueChange::PulledBack { parts },
+        ..
+    } = &pulled
+    else {
+        panic!("the pull-back answered {pulled:?}");
+    };
+    assert!(
+        matches!(parts.as_slice(), [PulledBackPart::ByReference { body_ref, .. }] if body_ref.blob_id == blob_id),
+        "{parts:?}"
+    );
+    assert_eq!(
+        read_whole_body(&rig, &sender, &session, &blob_id).await,
+        BodyRangeBody::Range {
+            offset: 0,
+            total_bytes: 2048,
+            bytes: body.as_bytes().to_vec(),
+        }
     );
 }
 

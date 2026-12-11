@@ -13,6 +13,9 @@ pub enum CommandStep {
     /// A prompt's whole body was read and verified, before its claim (R79), and before the
     /// check at effect is made again.
     PromptBodyRead,
+    /// A stop's own claim save found the disk unwritable, before the stop is sent once (D46)
+    /// and before the check at effect is made again.
+    StopClaimSaveFailed,
     /// The agent answered a prompt, before the placement was saved.
     AgentAnswered,
     /// The placement and the user message were flushed (R71).

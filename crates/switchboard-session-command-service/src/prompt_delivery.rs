@@ -101,6 +101,31 @@ impl CommandCore {
             self.step(CommandStep::ReceiptFlushed);
         }
         self.step(CommandStep::ClaimFlushed);
+        // Check 2 once more right before the agent is called (R70): the claim's save may have
+        // outlasted the sender's permission. The claim is flushed, so the prompt is never
+        // queued again or resent (R61); it ends failed before any effect.
+        let check = delivery
+            .fence
+            .as_ref()
+            .map_or(EffectCheck::Withdrawn, |fence| self.effect_allowed(fence));
+        if check != EffectCheck::Allowed {
+            let reason = CommandRefusalCode::PermissionWithdrawn;
+            let saved = self
+                .save(
+                    &delivery.log_key,
+                    request_id,
+                    vec![command(CommandEvent::Ended {
+                        outcome: CommandEndOutcome::FailedBeforeEffect { reason },
+                    })],
+                )
+                .await;
+            return Delivered::Answered(CommandEnding::Refused {
+                reason,
+                next: next_move(reason),
+                event_number: saved.ok().and_then(|numbers| numbers.last().copied()),
+                expected_sequence: None,
+            });
+        }
         let Ok(request) = request_id.parse() else {
             return Delivered::Answered(CommandEnding::MayHaveHappened {
                 event_number: claim_number,

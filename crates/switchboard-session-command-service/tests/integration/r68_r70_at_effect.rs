@@ -1,8 +1,9 @@
 //! R70 and D43 at effect, R68 and D46 at the stop's own save. A command admitted while its
 //! sender may drive, then held behind an earlier command on the same session's owner while that
 //! permission is withdrawn, is refused `PermissionWithdrawn` when its turn comes: nothing
-//! reaches the agent and no title, fork, stop or queue changes. A fork withdrawn once its claim
-//! is saved, and a staged prompt withdrawn once its body is read, are stopped by the check made
+//! reaches the agent and no title, fork, stop or queue changes. A fork, a prompt (sent at once
+//! or from the queue) or a stop withdrawn once its claim is saved, a staged prompt withdrawn once
+//! its body is read, and a stop withdrawn once its own save failed are stopped by the check made
 //! after that await. A stop whose own claim save is the first to find the disk unwritable is
 //! sent once, unrecorded, and never sent again.
 
@@ -20,13 +21,13 @@ use switchboard_session_command_service::{
 };
 use switchboard_session_events::RecordingHealth;
 use switchboard_session_log::{CommandEndOutcome, CommandEvent, SessionLogEventPayload};
-use switchboard_session_payloads::CommandRefusalCode;
+use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode};
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 use switchboard_session_read_service::RevocationGate;
 use workspace_ids::{PersonId, RequestId, WorkspaceId};
 
 use crate::support::command_rig::{
-    Rig, TestSession, driver, interrupt, person, queue, turn, version, workspace,
+    Rig, TestSession, auto, driver, interrupt, person, queue, turn, version, workspace,
 };
 use crate::support::file_lock::{lock_the_file, unlock_the_file};
 use crate::support::made_up_agent::AgentCall;
@@ -438,6 +439,198 @@ async fn a_staged_prompt_whose_sender_is_withdrawn_while_its_body_is_read_is_nev
         "the agent was never handed it"
     );
     assert!(rig.agent.calls().is_empty(), "nothing reached the agent");
+}
+
+/// The claim is saved and the command ends failed before effect, `PermissionWithdrawn`.
+fn claimed_then_failed_withdrawn(commands: &[CommandEvent]) -> bool {
+    commands
+        .iter()
+        .any(|command| matches!(command, CommandEvent::Claimed { .. }))
+        && matches!(
+            commands.last(),
+            Some(CommandEvent::Ended {
+                outcome: CommandEndOutcome::FailedBeforeEffect {
+                    reason: CommandRefusalCode::PermissionWithdrawn
+                }
+            })
+        )
+}
+
+/// A rig whose owner withdraws person 2's drive at `step`, and a session it may drive.
+async fn rig_withdrawing_at(step: CommandStep, name: &str) -> (Rig, Arc<WithdrawAt>, TestSession) {
+    let probe = WithdrawAt::new(step);
+    let rig = Rig::open_with_steps(Arc::clone(&probe) as Arc<dyn CommandStepProbe>).await;
+    let session = rig.add_session(name, Some(&workspace(1))).await;
+    (rig, probe, session)
+}
+
+#[tokio::test]
+async fn a_prompt_whose_sender_is_withdrawn_once_its_claim_is_saved_is_never_sent() {
+    // Arrange: drive is withdrawn right after the prompt's claim save.
+    let (rig, probe, session) =
+        rig_withdrawing_at(CommandStep::ClaimFlushed, "prompt-after-claim").await;
+    probe.arm(&rig.gate, person(2), workspace(1));
+    let request_id = rig.new_request_id();
+
+    // Act
+    let answer = rig
+        .ending(
+            &driver(person(2), &workspace(1)),
+            rig.command(&session, &request_id, auto("never sent")),
+        )
+        .await;
+
+    // Assert: refused by the check before the agent call alone; claimed, then failed.
+    assert!(
+        probe.withdrew(),
+        "the claim was saved and drive withdrawn after it"
+    );
+    assert!(is_withdrawn(&answer), "{answer:?}");
+    assert!(rig.agent.calls().is_empty(), "nothing reached the agent");
+    let commands = saved_commands(&rig, &session, &request_id).await;
+    assert!(claimed_then_failed_withdrawn(&commands), "{commands:?}");
+}
+
+#[tokio::test]
+async fn a_queued_prompt_whose_sender_is_withdrawn_once_its_claim_is_saved_is_never_sent_again() {
+    // Arrange: person 2's prompt waits behind a running turn.
+    let (rig, probe, session) =
+        rig_withdrawing_at(CommandStep::ClaimFlushed, "queued-after-claim").await;
+    rig.agent.begin_turn(turn("turn-running"));
+    let request_id = rig.new_request_id();
+    let queued = rig
+        .ending(
+            &driver(person(2), &workspace(1)),
+            rig.command(&session, &request_id, queue("waits, then never sent")),
+        )
+        .await;
+    assert!(matches!(queued, CommandEnding::Queued { .. }), "{queued:?}");
+    probe.arm(&rig.gate, person(2), workspace(1));
+
+    // Act: the turn ends and the owner runs the waiting prompt.
+    rig.end_turn(&session).await;
+
+    // Assert: claimed, then failed before effect; never sent, never queued again.
+    assert!(
+        probe.withdrew(),
+        "the claim was saved and drive withdrawn after it"
+    );
+    assert_eq!(rig.agent.prompt_calls_for(&request_id), 0, "never sent");
+    let receipt = rig
+        .writer
+        .receipt(&session.key, request_id.as_str())
+        .await
+        .expect("receipt")
+        .expect("on record");
+    assert_eq!(receipt.state, CommandReceiptState::FailedBeforeEffect);
+    assert!(rig.waiting(&session).await.is_empty(), "not queued again");
+    let commands = saved_commands(&rig, &session, &request_id).await;
+    assert!(claimed_then_failed_withdrawn(&commands), "{commands:?}");
+}
+
+#[tokio::test]
+async fn a_stop_whose_sender_is_withdrawn_once_its_claim_is_saved_is_never_sent_or_fenced() {
+    // Arrange: a turn runs; drive is withdrawn right after the stop's claim save.
+    let (rig, probe, session) =
+        rig_withdrawing_at(CommandStep::ClaimFlushed, "stop-after-claim").await;
+    let running = turn("turn-left-running");
+    rig.agent.begin_turn(running.clone());
+    probe.arm(&rig.gate, person(2), workspace(1));
+    let request_id = rig.new_request_id();
+
+    // Act: the withdrawn stop, then the turn ends and person 1 starts the next.
+    let answer = rig
+        .ending(
+            &driver(person(2), &workspace(1)),
+            rig.command(&session, &request_id, interrupt(&running)),
+        )
+        .await;
+    let commands = saved_commands(&rig, &session, &request_id).await;
+    let interrupts = rig.agent.interrupts();
+    rig.end_turn(&session).await;
+    let next = rig
+        .ending(
+            &driver(person(1), &workspace(1)),
+            rig.command(&session, &rig.new_request_id(), auto("next turn")),
+        )
+        .await;
+
+    // Assert: no stop sent, no fence left behind; claimed, then failed.
+    assert!(
+        probe.withdrew(),
+        "the claim was saved and drive withdrawn after it"
+    );
+    assert!(is_withdrawn(&answer), "{answer:?}");
+    assert_eq!(interrupts, 0, "no stop was sent");
+    assert!(claimed_then_failed_withdrawn(&commands), "{commands:?}");
+    assert!(
+        matches!(next, CommandEnding::Started { .. }),
+        "no stop fence holds the next turn: {next:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_whose_own_save_fails_after_its_sender_is_withdrawn_is_never_sent_once() {
+    // Arrange: a healthy writer; the stop's own claim save meets a locked file, and drive is
+    // withdrawn once that save has failed, before D46's send-once.
+    let (rig, probe, session) =
+        rig_withdrawing_at(CommandStep::StopClaimSaveFailed, "stop-save-failed").await;
+    let running = turn("turn-busy-file");
+    rig.agent.begin_turn(running.clone());
+    assert_eq!(
+        rig.writer.recording_health(&session.key),
+        RecordingHealth::Current
+    );
+    probe.arm(&rig.gate, person(2), workspace(1));
+    let stop_id = rig.new_request_id();
+    let holder = lock_the_file(&rig.path).await;
+
+    // Act
+    let answer = rig
+        .ending(
+            &driver(person(2), &workspace(1)),
+            rig.command(&session, &stop_id, interrupt(&running)),
+        )
+        .await;
+    let interrupts = rig.agent.interrupts();
+    unlock_the_file(holder).await;
+    // The idle writer finds the file free again on its own clock; recording is current.
+    while rig.writer.recording_health(&session.key) != RecordingHealth::Current {
+        rig.clock
+            .advance(std::time::Duration::from_millis(250))
+            .expect("advance");
+        tokio::task::yield_now().await;
+    }
+    // Person 1 reuses the stop's id once the turn ended: no stop holds it, no fence blocks it.
+    rig.end_turn(&session).await;
+    let reused = rig
+        .ending(
+            &driver(person(1), &workspace(1)),
+            rig.command(&session, &stop_id, auto("after the refused stop")),
+        )
+        .await;
+
+    // Assert
+    assert!(
+        probe.withdrew(),
+        "the save failed and drive was withdrawn after it"
+    );
+    assert!(
+        matches!(
+            answer,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::PermissionWithdrawn,
+                event_number: None,
+                ..
+            }
+        ),
+        "refused unrecorded: {answer:?}"
+    );
+    assert_eq!(interrupts, 0, "no stop was sent");
+    assert!(
+        matches!(reused, CommandEnding::Started { .. }),
+        "no unrecorded stop holds the id and no fence holds the next turn: {reused:?}"
+    );
 }
 
 #[tokio::test]

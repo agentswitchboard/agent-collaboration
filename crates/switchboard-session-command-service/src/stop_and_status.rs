@@ -14,7 +14,7 @@ use switchboard_session_log::{
 };
 use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId};
 
-use crate::command_core::{Admitted, CommandCore, OwnerState, UnrecordedStop};
+use crate::command_core::{Admitted, CommandCore, EffectCheck, OwnerState, UnrecordedStop};
 use crate::command_ports::StopOutcome;
 use crate::command_steps::CommandStep;
 use crate::command_values::{command, stage_end_reason};
@@ -87,6 +87,7 @@ impl CommandCore {
                 if disk_cannot_write(failure)
                     || self.writer.recording_cannot_write(&admitted.log_key) =>
             {
+                self.step(CommandStep::StopClaimSaveFailed);
                 return self
                     .send_stop_once(state, admitted, request_id, digest, target)
                     .await;
@@ -97,6 +98,26 @@ impl CommandCore {
         };
         self.step(CommandStep::ClaimFlushed);
         let claim_number = numbers.last().copied().unwrap_or_default();
+        // Check 2 once more right before the stop is sent (R70): the claim's save may have
+        // outlasted the sender's permission. No fence is set and nothing is sent.
+        if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
+            let reason = CommandRefusalCode::PermissionWithdrawn;
+            let saved = self
+                .save(
+                    &admitted.log_key,
+                    request_id,
+                    vec![command(CommandEvent::Ended {
+                        outcome: CommandEndOutcome::FailedBeforeEffect { reason },
+                    })],
+                )
+                .await;
+            return CommandEnding::Refused {
+                reason,
+                next: crate::command_values::next_move(reason),
+                event_number: saved.ok().and_then(|numbers| numbers.last().copied()),
+                expected_sequence: None,
+            };
+        }
         state.stop_fence = Some(target.clone());
         match self.agent.interrupt_turn(&admitted.log_key, target).await {
             StopOutcome::Sent => {
@@ -150,7 +171,8 @@ impl CommandCore {
 
     /// D46, "send the stop once" while the disk cannot write: the stop is sent, fences the
     /// next turn and is held in memory by its request id, never repeated or replayed, and is
-    /// answered as unrecorded.
+    /// answered as unrecorded. A sender whose permission was withdrawn by then (R70) sends
+    /// nothing, sets no fence and holds nothing; the refusal is unrecorded too.
     async fn send_stop_once(
         &self,
         state: &mut OwnerState,
@@ -159,6 +181,9 @@ impl CommandCore {
         digest: &Sha256Hex,
         target: &TurnId,
     ) -> CommandEnding {
+        if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
+            return crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn);
+        }
         state.stop_fence = Some(target.clone());
         state.unrecorded_stops.insert(
             request_id.to_owned(),

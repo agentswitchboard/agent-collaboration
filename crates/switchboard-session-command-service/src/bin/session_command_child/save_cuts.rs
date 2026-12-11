@@ -39,6 +39,7 @@ pub fn follow_step(step: CommandStep) {
         CommandStep::AgentAnswered => open_save(PLACEMENT_SAVE),
         CommandStep::BodyFlushed
         | CommandStep::PromptBodyRead
+        | CommandStep::StopClaimSaveFailed
         | CommandStep::TitleFlushed
         | CommandStep::ForkAnswered
         | CommandStep::ForkRegistered => {}
