@@ -10,6 +10,7 @@ use switchboard_session_calls::{
     SearchHitRef, SearchMatchedField, SearchNext, SearchRequest, SearchResponse, SearchSelector,
     SessionPosition, SessionReadEnding, SessionReadiness, SessionTargetError, StartAgainReason,
     UnavailableReason, WaitingApprovalsBody, WaitingApprovalsRequest, WaitingApprovalsResponse,
+    WaitingPromptState, WaitingPromptSummary,
 };
 use switchboard_session_payloads::{Item, LoadBody, LoadState, SessionEventRecord};
 
@@ -94,6 +95,24 @@ pub(super) fn inspect_examples() -> [RootExamples; 2] {
             },
         },
     };
+    let live_with_waiting = InspectResponse::Ok {
+        address: address(),
+        waiting_prompts: vec![WaitingPromptSummary {
+            request_id: "01890f2e-7b4c-7cc0-98c4-000000000009".parse().unwrap(),
+            version: 1.try_into().unwrap(),
+            order: 1.try_into().unwrap(),
+            state: WaitingPromptState::Queued,
+            preview: switchboard_session_payloads::BoundedText::whole("run the tests next"),
+            display_alias: Some("row-7".into()),
+        }],
+        body: InspectBody {
+            readiness: SessionReadiness::Live {
+                history_id: HISTORY_ID.parse().unwrap(),
+                saved_head: 41.into(),
+                router_run_id: RUN_ID.parse().unwrap(),
+            },
+        },
+    };
     let saved_not_loaded = InspectResponse::Ok {
         address: address(),
         waiting_prompts: Vec::new(),
@@ -127,6 +146,7 @@ pub(super) fn inspect_examples() -> [RootExamples; 2] {
             root: "InspectResponse",
             examples: examples(vec![
                 ("live", live),
+                ("live-with-waiting-prompt", live_with_waiting),
                 ("saved-not-loaded", saved_not_loaded),
                 ("attachment-changed", moved),
                 ("refused", refused()),
@@ -601,16 +621,16 @@ pub(super) fn refusals() -> Vec<RootRefusal> {
         },
         RootRefusal {
             root: "InspectResponse",
-            name: "waiting-prompt-published",
+            name: "waiting-prompt-without-its-id",
             input: json!({
                 "kind": "ok",
                 "address": address,
-                "waitingPrompts": [{}],
+                "waitingPrompts": [{"version": 1, "order": 1, "state": "queued", "preview": {"cut": false, "text": "next"}}],
                 "body": {"readiness": {"kind": "savedNotLoaded", "historyId": HISTORY_ID, "savedHead": "1"}},
             }),
             schema_exception: None,
             path: ".",
-            reason: "no waiting prompt is published",
+            reason: "missing field `requestId`",
         },
         RootRefusal {
             root: "PageRequest",

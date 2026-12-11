@@ -1,0 +1,85 @@
+use switchboard_session_log::{
+    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, QueuedAuthority,
+    ReceiptAction, SessionLogEventPayload, WaitingState,
+};
+use switchboard_session_payloads::{CommandReceiptState, SessionEventPayload};
+
+use super::{ReceiptDetail, published_record};
+
+const REQUEST: &str = "019f0000-0000-7000-8000-000000000101";
+
+fn queued() -> SessionLogEventPayload {
+    SessionLogEventPayload::Command {
+        command: CommandEvent::Queued {
+            receipt: CommandReceipt {
+                sender: "019f0000-0000-7000-8000-0000000000aa".parse().unwrap(),
+                content_sha256: "a".repeat(64).parse().unwrap(),
+                action: ReceiptAction::Prompt {
+                    prompt: AdmittedPrompt {
+                        verb: PromptVerb::Queue,
+                        model: None,
+                        mode: None,
+                        parts: vec![AdmittedPart::Text {
+                            text: "secret plan".into(),
+                        }],
+                        display_alias: None,
+                        sender_sequence: None,
+                        expires_at_ms: 1,
+                    },
+                },
+            },
+            queue_order: 1,
+            state: WaitingState::Queued,
+            authority: QueuedAuthority {
+                person_id: "019f0000-0000-7000-8000-0000000000aa".parse().unwrap(),
+                ticket: None,
+                workspaces: Vec::new(),
+            },
+        },
+    }
+}
+
+#[test]
+fn a_reader_who_may_only_read_sees_a_receipt_as_a_step_with_no_content() {
+    let record = published_record(REQUEST, &queued(), ReceiptDetail::StepOnly).unwrap();
+    assert_eq!(record.payload, SessionEventPayload::ReceiptStep);
+    assert_eq!(record.request_id, "", "not even the request id");
+    let wire = serde_json::to_string(&record).unwrap();
+    for leak in ["secret", "019f0000-0000-7000-8000-0000000000aa", REQUEST] {
+        assert!(!wire.contains(leak), "{leak} in {wire}");
+    }
+}
+
+#[test]
+fn a_reader_who_may_drive_sees_the_status_and_request_id_but_never_the_prompt() {
+    let record = published_record(REQUEST, &queued(), ReceiptDetail::Status).unwrap();
+    let SessionEventPayload::ReceiptStatus { status } = &record.payload else {
+        panic!("{record:?}");
+    };
+    assert_eq!(status.state, CommandReceiptState::Queued);
+    assert_eq!(record.request_id, REQUEST);
+    let wire = serde_json::to_string(&record).unwrap();
+    assert!(
+        !wire.contains("secret"),
+        "the raw request never travels (R71)"
+    );
+}
+
+#[test]
+fn a_title_change_is_published_and_turn_events_advance_silently() {
+    let title = SessionLogEventPayload::TitleChanged {
+        title: "Release prep".into(),
+    };
+    assert_eq!(
+        published_record(REQUEST, &title, ReceiptDetail::StepOnly)
+            .unwrap()
+            .payload,
+        SessionEventPayload::TitleChanged {
+            title: "Release prep".into()
+        }
+    );
+    let turn = SessionLogEventPayload::TurnStarted {
+        turn_id: "turn-1".parse().unwrap(),
+    };
+    assert_eq!(published_record("", &turn, ReceiptDetail::Status), None);
+}

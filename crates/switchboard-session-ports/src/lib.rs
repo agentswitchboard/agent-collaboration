@@ -4,6 +4,7 @@
 pub mod authority_mint;
 mod guarded_release;
 mod read_principal;
+mod session_command_port;
 mod session_read_port;
 #[cfg(feature = "test-support")]
 pub mod test_support;
@@ -14,6 +15,7 @@ pub use read_principal::{
     TicketAuthorityFloors, TicketFence, VerifiedReadPrincipal, WorkspaceFence,
     WorkspaceSessionPermission, WorkspaceTicketAuthority,
 };
+pub use session_command_port::SessionCommandPort;
 pub use session_read_port::{
     FollowFrames, GuardedFollowFrames, GuardedSessionReadPort, SessionLoadPort, SessionReadPort,
 };

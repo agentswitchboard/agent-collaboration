@@ -6,19 +6,8 @@ use central_link_protocol::session_lifecycle_rpc::UpdateSessionTitleRpc;
 use fleet_identity_protocol::UpdateSessionTitleReply;
 use switchboard_message_system::CentralWorkOutcome;
 
-/// Central gave no answer for the update. The projection still holds the
-/// title as its newest, so the caller observes it again once a link is up.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum TitleUpdateNotAnswered {
-    #[error("no registered work link is available")]
-    NoLink,
-    #[error("the update may have reached Central but its answer was lost")]
-    AnswerLost,
-    #[error("the link or Central refused the call")]
-    Refused,
-    #[error("the update did not reach Central")]
-    NotReached,
-}
+/// Kept in the leaf settlement module so the title lanes can name it without a module cycle.
+pub use crate::session_title_settlement::TitleUpdateNotAnswered;
 
 impl ProviderSessionRegistration {
     /// Send `update` on the current registered link and return Central's

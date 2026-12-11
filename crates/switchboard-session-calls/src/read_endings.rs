@@ -4,13 +4,14 @@
 //! nonexistent, unauthorized, revoked, local-only, malformed or unsupported-version
 //! request is answered with the same bytes.
 
-use std::{borrow::Cow, num::NonZeroU32};
+use std::num::NonZeroU32;
 
-use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use workspace_ids::{MachineId, SessionReadAddress};
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
+use switchboard_session_payloads::BoundedText;
+use workspace_ids::{MachineId, RequestId, SessionReadAddress};
 
-use crate::object_reader::{deserialize_object, wire_enum, wire_string_enum};
+use crate::object_reader::{deserialize_object, wire_enum, wire_object, wire_string_enum};
 
 wire_string_enum! {
     /// Why an authorized reader must take a fresh cut instead of continuing.
@@ -78,32 +79,28 @@ wire_enum! {
     }
 }
 
-/// A prompt the session is waiting on. No prompt is published in this contract revision
-/// (session-stream R58), so the type has no values and every reply's list is empty.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum WaitingPromptSummary {}
-
-impl Serialize for WaitingPromptSummary {
-    fn serialize<S: Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
-        match *self {}
+wire_string_enum! {
+    /// Whether a waiting prompt runs when its turn comes, or waits until someone acts.
+    pub enum WaitingPromptState {
+        /// It runs, first in first out, when the running turn ends (R66).
+        Queued,
+        /// It waits until someone sends it or resumes the queue: after a stop (D37), after a
+        /// restart (D35), or while Central cannot be asked (R70).
+        Paused,
     }
 }
 
-impl<'de> Deserialize<'de> for WaitingPromptSummary {
-    fn deserialize<D: Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
-        Err(serde::de::Error::custom(
-            "no waiting prompt is published in this read-contract revision",
-        ))
-    }
-}
-
-impl JsonSchema for WaitingPromptSummary {
-    fn schema_name() -> Cow<'static, str> {
-        "WaitingPromptSummary".into()
-    }
-
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!(false)
+wire_object! {
+    /// A prompt waiting in the session's queue, with the id and version a change must name
+    /// (R58, R67, R72). Read from the log at the same cut as the reply it rides in.
+    pub struct WaitingPromptSummary {
+        pub request_id: RequestId,
+        pub version: NonZeroU32,
+        pub order: NonZeroU32,
+        pub state: WaitingPromptState,
+        pub preview: BoundedText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub display_alias: Option<String>,
     }
 }
 

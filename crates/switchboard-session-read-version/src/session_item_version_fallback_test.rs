@@ -69,6 +69,8 @@ fn records() -> Vec<Item> {
                 body: UserBody::Message {
                     text: BoundedText::whole("go"),
                     sender: String::new(),
+                    display_alias: None,
+                    body_ref: None,
                 },
             },
         ),

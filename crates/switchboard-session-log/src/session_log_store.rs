@@ -251,6 +251,34 @@ impl SessionLogStore {
         .transpose()
     }
 
+    /// The session's head now and the last turn its current history started, if any: the idle
+    /// state an explicit start names, read fresh (R64). A stored turn id that is not a valid
+    /// turn id is an invalid row, never no turn.
+    pub async fn current_idle_head(
+        &mut self,
+        session_key: &SessionLogKey,
+    ) -> Result<
+        Option<(SessionLogHead, Option<switchboard_session_payloads::TurnId>)>,
+        SessionLogStoreError,
+    > {
+        let Some(head) = self.head(session_key).await? else {
+            return Ok(None);
+        };
+        let last_turn: Option<String> = sqlx::query_scalar(
+            "SELECT turn_id FROM session_turns WHERE history_id = ? \
+             ORDER BY turn_row_id DESC LIMIT 1",
+        )
+        .bind(head.history_id.as_str())
+        .fetch_optional(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        let last_turn = last_turn
+            .map(|turn_id| turn_id.parse())
+            .transpose()
+            .map_err(|_| SessionLogStoreError::InvalidRow("turn_id"))?;
+        Ok(Some((head, last_turn)))
+    }
+
     /// The events of a history after `after_number`, in order, at most `limit`.
     pub async fn events_after(
         &mut self,
@@ -533,6 +561,20 @@ impl SessionLogStore {
         sqlx::Connection::close(self.connection)
             .await
             .map_err(SessionLogStoreError::from_sqlx)
+    }
+
+    /// Test support, V36's sensitivity control only: turns forcing off on the writer
+    /// connection (`synchronous = OFF`, `fullfsync = 0`), so every later commit completes
+    /// without a forced write, as a wrong build's would. Production never calls it.
+    #[cfg(feature = "test-support")]
+    pub async fn stop_forcing_commits(&mut self) -> Result<(), SessionLogStoreError> {
+        for pragma in ["PRAGMA synchronous = OFF", "PRAGMA fullfsync = 0"] {
+            sqlx::query(pragma)
+                .execute(&mut self.connection)
+                .await
+                .map_err(SessionLogStoreError::from_sqlx)?;
+        }
+        Ok(())
     }
 
     /// Installs the probe every later save calls at its fault points.

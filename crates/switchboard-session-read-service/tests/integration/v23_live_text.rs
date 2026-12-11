@@ -157,7 +157,9 @@ impl Rebuilt {
                 record,
                 ..
             } => {
-                let SessionEventPayload::Item { item } = record.payload;
+                let SessionEventPayload::Item { item } = record.payload else {
+                    return Some(event.get());
+                };
                 if item.id.as_str() == "reply" {
                     self.finished_body = Some(text_of(&item).to_owned());
                 }

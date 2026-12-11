@@ -1,6 +1,11 @@
 //! Private call, reply, ending and position types for the session read calls: inspect, page,
-//! follow, search and waiting approvals, beside the admitted load.
+//! follow, search and waiting approvals, beside the admitted load; and the M4 command calls
+//! that drive a session (prompt, steer, queue, interrupt, rename, fork, staged prompts, the
+//! status question and the body range read).
 
+mod body_range_call;
+mod command_call;
+mod command_reply;
 mod follow_call;
 mod frame_ordinal;
 mod inspect_call;
@@ -11,8 +16,21 @@ mod read_contract_version;
 mod read_endings;
 mod search_call;
 mod session_position;
+mod staged_prompt_call;
 mod waiting_approvals_call;
 
+pub use body_range_call::{
+    BODY_RANGE_MAX_BYTES, BodyRangeBody, BodyRangeRequest, BodyRangeResponse,
+};
+pub use command_call::{
+    CommandAction, CommandRequest, ExpectedIdleState, INLINE_PROMPT_MAX_BYTES, PromptPart,
+    PromptSettings,
+};
+pub use command_reply::{
+    CommandEnding, CommandNextMove, CommandResponse, ForkedSession, PulledBackPart, QueueChange,
+    RequestStanding, RequestStatusOutcome, RequestStatusRequest, RequestStatusResponse,
+    StageEndReason,
+};
 pub use follow_call::{FollowEnd, FollowFrame, FollowRequest, FollowStart};
 pub use frame_ordinal::{FrameOrdinal, FrameOrdinalError, FrameOrdinalExhausted};
 pub use inspect_call::{InspectBody, InspectRequest, InspectResponse, SessionReadiness};
@@ -24,13 +42,19 @@ pub use position_number::{DecimalPositionError, HistoryEpoch, IssuedPosition};
 pub use read_contract_version::{ReadContractVersion, ReadContractVersionError};
 pub use read_endings::{
     AuthorizedSessionEnding, MachineReadEnding, SessionCallResponse, SessionReadEnding,
-    SessionTargetError, StartAgainReason, UnavailableReason, WaitingPromptSummary,
+    SessionTargetError, StartAgainReason, UnavailableReason, WaitingPromptState,
+    WaitingPromptSummary,
 };
 pub use search_call::{
     SearchBody, SearchHit, SearchMatchedField, SearchNext, SearchRequest, SearchResponse,
     SearchSelector, SearchWords, SearchWordsError,
 };
 pub use session_position::SessionPosition;
+pub use staged_prompt_call::{
+    AppendStagePieceRequest, BeginStageRequest, CancelStageRequest, FinalizeStageRequest,
+    FinalizeStageResponse, STAGE_PIECE_MAX_BYTES, StageResponse, StagedVerb,
+};
+pub use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode};
 pub use waiting_approvals_call::{
     AuthorityWaitingList, ObservedWait, ObservedWaitRequest, WaitingApprovalsBody,
     WaitingApprovalsRequest, WaitingApprovalsResponse,

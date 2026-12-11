@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use switchboard_session_payloads::{Item, ItemId, SessionEventEncoding, TurnId};
 
+use crate::command_events::CommandEvent;
+
 /// The event format this Router writes.
 pub const SESSION_LOG_FORMAT_VERSION: u32 = 1;
 
@@ -66,6 +68,22 @@ pub enum SessionLogEventPayload {
         from_turn_id: TurnId,
         refilled_items: u32,
     },
+    /// One of a command's receipt events (D33, R80): never a message, never searched.
+    Command { command: CommandEvent },
+    /// The Router's own title for the session (R75): its one lasting owner.
+    TitleChanged { title: String },
+    /// A new session forked from this one (R76): its Router-made key and history, and the
+    /// user message it was cut at, if any.
+    Forked {
+        child_session_key: String,
+        child_history_id: String,
+        /// The agent's own session id for the new session.
+        child_session_id: String,
+        /// Central's id for the new session, registered before this event (R76).
+        central_session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut_item_id: Option<ItemId>,
+    },
 }
 
 impl SessionLogEventPayload {
@@ -83,7 +101,17 @@ impl SessionLogEventPayload {
             Self::ApprovalWaitOpened { .. } => "approvalWaitOpened",
             Self::ApprovalWaitClosed { .. } => "approvalWaitClosed",
             Self::Refilled { .. } => "refilled",
+            Self::Command { .. } => "command",
+            Self::TitleChanged { .. } => "titleChanged",
+            Self::Forked { .. } => "forked",
         }
+    }
+
+    /// Whether this is a receipt-kind event (R80): a command's receipt, or the fork record,
+    /// shown to a reader who may only read as a step with no content.
+    #[must_use]
+    pub const fn is_receipt(&self) -> bool {
+        matches!(self, Self::Command { .. } | Self::Forked { .. })
     }
 
     #[must_use]
@@ -114,6 +142,15 @@ impl SessionLogEventPayload {
             | Self::ItemFinished { item }
             | Self::ItemCorrected { item }
             | Self::ItemInterrupted { item } => item.turn.as_ref(),
+            Self::Command {
+                command:
+                    CommandEvent::Placed { turn_id, .. }
+                    | CommandEvent::Claimed {
+                        turn_id: Some(turn_id),
+                        ..
+                    },
+            } => Some(turn_id),
+            Self::Command { .. } | Self::TitleChanged { .. } | Self::Forked { .. } => None,
         }
     }
 

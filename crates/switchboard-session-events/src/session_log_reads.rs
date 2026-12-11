@@ -19,6 +19,19 @@ impl SessionLogWriter {
         Ok(self.store.lock().await.head(session).await?)
     }
 
+    /// A session's head now and the last turn its current history started, read fresh: the
+    /// idle state an explicit start names (R64).
+    pub async fn current_idle_head(
+        &self,
+        session: &SessionLogKey,
+    ) -> Result<
+        Option<(SessionLogHead, Option<switchboard_session_payloads::TurnId>)>,
+        SessionLogReadError,
+    > {
+        self.check_ready()?;
+        Ok(self.store.lock().await.current_idle_head(session).await?)
+    }
+
     /// The committed durable cut of a session: its history and every event after `after`.
     pub async fn durable_cut(
         &self,

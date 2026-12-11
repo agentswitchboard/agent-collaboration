@@ -41,6 +41,11 @@ The store's public API on real SQLite files. Shared builders live in
   event carrying the synthetic request id `req-synthetic-0193`, then
   checkpointed so the file alone holds them. Tests open a copy, never the kept
   file, and it is never rewritten.
+- `v29_waiting_bytes_and_kept_bodies`: the bytes every session's waiting
+  entries hold, queued or paused, count a body kept by reference whole and
+  never a deleted entry; a waiting row whose queued event is not a queued
+  prompt is refused, not counted; the restart sweep keeps a pulled-back
+  prompt's body readable and releases a cancelled one's.
 
 ## `e2e` (`tests/e2e/main.rs`)
 

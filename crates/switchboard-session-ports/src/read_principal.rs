@@ -11,6 +11,8 @@ use workspace_ids::{PersonId, TicketAuthoritySyncId, TicketSigningKeyId, Workspa
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum WorkspaceSessionPermission {
     ReadSessions,
+    /// Prompt, steer, queue, interrupt, rename and fork the workspace's sessions (D43, M4).
+    DriveSessions,
 }
 
 /// The ticket-wide authority floors. Advancing either invalidates every workspace on the ticket.

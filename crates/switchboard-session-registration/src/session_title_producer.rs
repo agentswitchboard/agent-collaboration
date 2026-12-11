@@ -8,6 +8,17 @@
 //! replaces the lane's newest title, so it never waits, and a lane that is
 //! waiting on Central sends only the newest title it has seen.
 //!
+//! The Router's own title (`session-stream/DEL-15`, R75) goes through the
+//! same lane, so one projection numbers every title Central sees for the
+//! session. Its publisher waits for Central's settlement:
+//! [`SessionTitleProducer::publish_router_title`] answers `Ok` only once
+//! Central has stored that title, or a title offered after it (Central then
+//! holds the newer one, and an older title must never replace it), and an
+//! error as soon as an attempt to send it goes unanswered, the lane ends
+//! without settling it, or the call budget passes. The lane keeps sending in
+//! the background; the publisher's durable record of the owed title is what
+//! survives a restart.
+//!
 //! A lane ends, and its entry in the registration's lane table goes with it,
 //! as soon as Central has settled the newest title it was given; so does it
 //! when the session's registration ends (the registration retires the lane),
@@ -18,8 +29,9 @@
 //! has passed with its own, and the lane reissues past it.
 
 use super::{CALL_BUDGET, LIVE_REGISTRATION_RETRY, ProviderSessionRegistration};
-use crate::session_title_lanes::LaneId;
+use crate::session_title_lanes::{LaneId, OfferedTitle, OpenedLane};
 use crate::session_title_projection::{SessionTitleProjection, TitleUpdateSettlement};
+use crate::session_title_settlement::RouterTitlePublishError;
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{AttachmentGeneration, SessionTitle, SessionTitleError};
 use switchboard_session_store::ProviderRegistrationState;
@@ -118,16 +130,62 @@ impl SessionTitleProducer {
             return Ok(());
         }
         let lanes = &self.registration.title_lanes;
-        let Some(lane) = lanes.offer(target, title, &self.stopped) else {
-            return Ok(());
-        };
+        if let Some(lane) = lanes.offer(target, title, &self.stopped) {
+            self.run_lane(target, lane);
+        }
+        Ok(())
+    }
+
+    /// Sends the Router's own title `title` for `target` through the
+    /// session's one lane and waits until Central has settled it, at most
+    /// the call budget on the injected clock. `Ok` means Central stores this
+    /// title or one offered after it.
+    ///
+    /// # Errors
+    ///
+    /// Every error leaves the title owed: the title is not a session title,
+    /// the producer stopped, the session is not a registration this Router
+    /// holds or its registration ended, an attempt went unanswered, Central
+    /// accepts no more titles for the session, the work link is gone, the
+    /// lane ended, or the budget passed first.
+    pub async fn publish_router_title(
+        &self,
+        target: &SessionRef,
+        title: &str,
+    ) -> Result<(), RouterTitlePublishError> {
+        let title = title
+            .parse::<SessionTitle>()
+            .map_err(RouterTitlePublishError::Invalid)?;
+        if self.stopped.is_cancelled() {
+            return Err(RouterTitlePublishError::ProducerStopped);
+        }
+        let budget = self.registration.clock.monotonic_now().after(CALL_BUDGET);
+        let (opened, settlement) =
+            self.registration
+                .title_lanes
+                .offer_awaiting_settlement(target, title, &self.stopped);
+        if let Some(lane) = opened {
+            self.run_lane(target, lane);
+        }
+        tokio::select! {
+            biased;
+            settled = settlement => settled.unwrap_or(Err(RouterTitlePublishError::LaneEnded)),
+            () = self.stopped.cancelled() => Err(RouterTitlePublishError::ProducerStopped),
+            () = self.registration.clock.sleep_until(budget) => {
+                Err(RouterTitlePublishError::BudgetElapsed)
+            }
+        }
+    }
+
+    /// Runs a newly opened lane for `target` until it ends, then forgets it.
+    fn run_lane(&self, target: &SessionRef, lane: OpenedLane) {
         let registration = self.registration.clone();
         let target = target.clone();
         self.tasks.spawn(async move {
-            project_titles(&registration, &target, lane.id, lane.titles, &lane.retired).await;
-            registration.title_lanes.finish(&target, lane.id);
+            let why =
+                project_titles(&registration, &target, lane.id, lane.titles, &lane.retired).await;
+            registration.title_lanes.finish(&target, lane.id, why);
         });
-        Ok(())
     }
 
     /// Whether `target` has a running title lane.
@@ -146,57 +204,85 @@ impl SessionTitleProducer {
 }
 
 /// One session's lane: number each newest title, send it, and settle
-/// Central's answer. Returns once Central has settled the newest title and no
-/// newer one is waiting, or when the session's titles can no longer be
-/// projected: the lane was retired (its registration ended, or the producer
-/// stopped), Central stopped accepting them, the session is not a provider
-/// registration this Router holds, or the work link is gone for good.
+/// Central's answer, telling the title's publishers. Returns once Central has
+/// settled the newest title and no newer one is waiting, or when the
+/// session's titles can no longer be projected: the lane was retired (its
+/// registration ended, or the producer stopped), Central stopped accepting
+/// them, the session is not a provider registration this Router holds, or
+/// the work link is gone for good. Returns why, for publishers still waiting.
 async fn project_titles(
     registration: &ProviderSessionRegistration,
     target: &SessionRef,
     lane: LaneId,
-    mut titles: watch::Receiver<SessionTitle>,
+    mut titles: watch::Receiver<OfferedTitle>,
     stopped: &CancellationToken,
-) {
+) -> RouterTitlePublishError {
+    let lanes = &registration.title_lanes;
     let Some(session_id) = registered_session(registration, target, stopped).await else {
-        return;
+        return if stopped.is_cancelled() {
+            RouterTitlePublishError::ProducerStopped
+        } else {
+            RouterTitlePublishError::NotRegistered
+        };
     };
     // Provider registrations hold their first attachment; Central's fence
     // refuses the update if the session has since moved.
     let mut projection =
         SessionTitleProjection::after_registration(session_id, AttachmentGeneration::INITIAL, None);
-    let mut pending = projection.observe(titles.borrow_and_update().clone());
+    let first = titles.borrow_and_update().clone();
+    // The newest offer this lane has read; every update it sends carries
+    // that offer's title, so Central's answer settles every offer up to it.
+    let mut last_read = first.offer;
+    let mut pending = projection.observe(first.title);
+    // Whether Central stores the newest title this lane has read.
+    let mut central_has_newest = false;
     loop {
-        if titles.has_changed().unwrap_or(false)
-            && let Some(newer) = projection.observe(titles.borrow_and_update().clone())
-        {
-            pending = Some(newer);
+        if titles.has_changed().unwrap_or(false) {
+            let offered = titles.borrow_and_update().clone();
+            last_read = offered.offer;
+            if let Some(newer) = projection.observe(offered.title) {
+                pending = Some(newer);
+                central_has_newest = false;
+            }
         }
         let Some(update) = pending.take() else {
-            // Caught up: leave, unless a newer title arrived meanwhile.
-            if registration
-                .title_lanes
-                .finish_if_caught_up(target, lane, &titles)
-            {
-                return;
+            // Caught up: the titles read since Central's last answer repeat
+            // the title it stores. Leave, unless a newer title arrived.
+            if central_has_newest {
+                lanes.settle_through(target, lane, last_read, Ok(()));
+            }
+            if lanes.finish_if_caught_up(target, lane, &titles) {
+                return RouterTitlePublishError::LaneEnded;
             }
             continue;
         };
         let answer = tokio::select! {
             biased;
-            () = stopped.cancelled() => return,
+            () = stopped.cancelled() => return RouterTitlePublishError::ProducerStopped,
             answer = registration.send_title_update(&update) => answer,
         };
         match answer {
             Ok(reply) => match projection.settle(&update, &reply) {
-                TitleUpdateSettlement::Applied | TitleUpdateSettlement::Superseded => {}
+                TitleUpdateSettlement::Applied => {
+                    central_has_newest = true;
+                    lanes.settle_through(target, lane, last_read, Ok(()));
+                }
+                TitleUpdateSettlement::Superseded => {}
                 TitleUpdateSettlement::Reissue(again) => pending = Some(again),
-                TitleUpdateSettlement::Stopped(_) => return,
+                TitleUpdateSettlement::Stopped(why) => {
+                    return RouterTitlePublishError::ProjectionStopped(why);
+                }
             },
-            Err(_) => {
+            Err(not_answered) => {
+                lanes.settle_through(
+                    target,
+                    lane,
+                    last_read,
+                    Err(RouterTitlePublishError::NotAnswered(not_answered)),
+                );
                 pending = Some(update);
-                if !await_retry(registration, &mut titles, stopped).await {
-                    return;
+                if let Err(why) = await_retry(registration, &mut titles, stopped).await {
+                    return why;
                 }
             }
         }
@@ -205,20 +291,24 @@ async fn project_titles(
 
 /// After an unanswered update, wait for a reason to send again: a newer
 /// title, a new work link, or the call budget passing on the same link.
-/// False when the lane must end instead.
+/// An error when the lane must end instead, saying why.
 async fn await_retry(
     registration: &ProviderSessionRegistration,
-    titles: &mut watch::Receiver<SessionTitle>,
+    titles: &mut watch::Receiver<OfferedTitle>,
     stopped: &CancellationToken,
-) -> bool {
+) -> Result<(), RouterTitlePublishError> {
     let current = registration.registered_link().ok();
     let retry = registration.clock.monotonic_now().after(CALL_BUDGET);
     tokio::select! {
         biased;
-        () = stopped.cancelled() => false,
-        changed = titles.changed() => changed.is_ok(),
+        () = stopped.cancelled() => Err(RouterTitlePublishError::ProducerStopped),
+        // An error: the lane was retired and its sender dropped.
+        changed = titles.changed() => changed.map_err(|_| RouterTitlePublishError::RegistrationEnded),
         // `None` or an error: the enrollment ended or the message system stopped.
-        next = registration.calls.next_registered_link(current.as_ref()) => matches!(next, Some(Ok(_))),
-        () = registration.clock.sleep_until(retry) => true,
+        next = registration.calls.next_registered_link(current.as_ref()) => match next {
+            Some(Ok(_)) => Ok(()),
+            _ => Err(RouterTitlePublishError::LinkGone),
+        },
+        () = registration.clock.sleep_until(retry) => Ok(()),
     }
 }

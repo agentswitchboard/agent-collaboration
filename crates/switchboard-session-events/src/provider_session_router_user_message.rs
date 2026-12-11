@@ -1,0 +1,120 @@
+//! The Router's own user message for a prompt it sent, placed by the hub (B1).
+//!
+//! The hub's typed view is the one allocator of item places per session (session-stream
+//! D25, R24, M12). The command owner saves the message it sent at the place the hub gives it
+//! here; the hub never saves it. The agent later echoes the same text back; that echo is bound
+//! to the Router's item rather than placed again.
+
+use std::collections::VecDeque;
+
+use message_board::SessionRef;
+use switchboard_session_payloads::{
+    BoundedText, FirstSeenAtMs, ItemId, ItemOrder, LargeBodyRef, TurnId,
+};
+
+use collaboration_contracts::SessionEventHubError;
+
+use super::ProviderSessionEventHub;
+
+/// A user message the Router sent to the agent, to be placed in the session's typed view.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RouterUserMessage {
+    pub item_id: ItemId,
+    pub turn: TurnId,
+    pub text: BoundedText,
+    /// Who sent the message.
+    pub sender: String,
+    /// The sending screen's own row id (D44).
+    pub display_alias: Option<String>,
+    /// The full body, when the message is kept by reference (R78).
+    pub body_ref: Option<LargeBodyRef>,
+    pub first_seen_at_ms: FirstSeenAtMs,
+    /// The whole text the agent was sent, which its echo repeats. Held in memory only to
+    /// recognise that echo; never placed or saved, as `text` may be a cut preview (B1).
+    pub echo_match_text: String,
+}
+
+/// Where the hub placed the Router's user message, the item id it is known by there and when
+/// the hub first saw it. The id and first sight are the caller's, unless the agent echoed the
+/// message before the Router placed it: then the echo's item, already given its id, place and
+/// first sight, becomes the Router's message and keeps all three (R25, M12). The command owner
+/// saves the message under exactly these.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlacedRouterUserMessage {
+    pub id: ItemId,
+    pub order: ItemOrder,
+    pub first_seen_at_ms: FirstSeenAtMs,
+}
+
+/// Whether the agent's echoed user text is the Router's message: the whole text the agent was
+/// sent, or the start of it as a streamed echo has it so far. An empty echo says nothing.
+pub(super) fn echoes(echo_match_text: &str, echo_text: &str) -> bool {
+    !echo_text.is_empty() && echo_match_text.starts_with(echo_text)
+}
+
+/// One Router-placed message still waiting for the agent's echo of it.
+struct AwaitedEcho {
+    turn: TurnId,
+    /// The whole text the agent was sent.
+    echo_match_text: String,
+    order: u64,
+}
+
+/// The Router-placed messages whose echo has not been seen, oldest first.
+#[derive(Default)]
+pub(super) struct AwaitedRouterEchoes {
+    awaited: VecDeque<AwaitedEcho>,
+}
+
+impl AwaitedRouterEchoes {
+    pub(super) fn await_echo(&mut self, turn: TurnId, echo_match_text: String, order: u64) {
+        self.awaited.push_back(AwaitedEcho {
+            turn,
+            echo_match_text,
+            order,
+        });
+    }
+
+    /// The place of the oldest awaited message on `turn` that `echo_text` echoes, removed
+    /// from the waiting list. A streamed echo's first chunk is the start of the whole text
+    /// the agent was sent, never of the saved preview.
+    pub(super) fn take_echoed(&mut self, turn: &TurnId, echo_text: &str) -> Option<u64> {
+        let position = self.awaited.iter().position(|awaited| {
+            awaited.turn == *turn && echoes(&awaited.echo_match_text, echo_text)
+        })?;
+        self.awaited.remove(position).map(|awaited| awaited.order)
+    }
+
+    /// The turn ended: its messages that were never echoed are no longer awaited.
+    pub(super) fn forget_turn(&mut self, turn: &TurnId) {
+        self.awaited.retain(|awaited| awaited.turn != *turn);
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.awaited.clear();
+    }
+}
+
+impl ProviderSessionEventHub {
+    /// Places the Router's own user message at the next place of the session's typed items
+    /// and returns its id and place; the command owner saves the message under both. Nothing
+    /// is saved to the session log here.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionEventHubError::SessionNotFound`] for a session the hub does not hold or may
+    /// not show; [`SessionEventHubError::Unavailable`] when the view refuses the item, such
+    /// as an item id it has already placed.
+    pub async fn place_router_user_message(
+        &self,
+        session: &SessionRef,
+        message: RouterUserMessage,
+    ) -> Result<PlacedRouterUserMessage, SessionEventHubError> {
+        let history = self.visible_history(session).await?;
+        let mut history = history.lock().await;
+        history
+            .typed
+            .place_router_user_message(message)
+            .map_err(|_| SessionEventHubError::Unavailable)
+    }
+}

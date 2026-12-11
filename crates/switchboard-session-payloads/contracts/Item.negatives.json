@@ -17,4 +17,4 @@
 {"input":{"body":{"body":{"kind":"message","text":{"cut":true,"fullBytes":"1","text":"é"}},"group":{"id":"fixture-group","order":"0"},"kind":"assistant"},"firstSeenAtMs":1700000000000,"id":"fixture-item","order":"0","turn":"fixture-turn"},"name":"bounded-text-full-bytes-below-kept-utf8","path":"body","reason":"fullBytes 1 is less than the 2 UTF-8 bytes kept","root":"Item","schemaException":"bounded-text-full-bytes-ge-utf8-len","schemaExpressible":false},
 {"input":{"body":{"body":{"kind":"message","text":{"cut":false,"text":"Hello"}},"kind":"user"},"firstSeenAtMs":1700000000000,"id":"fixture-item","order":"0","turn":"fixture-turn"},"name":"user-sender-required","path":"body","reason":"missing field `sender`","root":"Item","schemaExpressible":true},
 {"input":{"body":{"body":{"kind":"message","sender":null,"text":{"cut":false,"text":"Hello"}},"kind":"user"},"firstSeenAtMs":1700000000000,"id":"fixture-item","order":"0","turn":"fixture-turn"},"name":"user-sender-null","path":"body","reason":"invalid type: null, expected a string","root":"Item","schemaExpressible":true}
-],"revision":"session-read-contract-v1-r4"}
+],"revision":"session-read-contract-v1-r5"}

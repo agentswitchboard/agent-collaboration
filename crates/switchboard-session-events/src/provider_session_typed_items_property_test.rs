@@ -52,6 +52,8 @@ fn step_body(family: ItemFamily, step: usize) -> (DraftItemBody, String) {
             DraftItemBody::User(switchboard_session_payloads::UserBody::Message {
                 text: BoundedText::whole(text.clone()),
                 sender: String::new(),
+                display_alias: None,
+                body_ref: None,
             })
         }
         _ => message_body(&text),

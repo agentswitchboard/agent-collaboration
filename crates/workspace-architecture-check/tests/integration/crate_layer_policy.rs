@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 65] = [
+const LAYER_POLICY: [(&str, &[&str]); 66] = [
     ("workspace-capability-ticket", &[]),
     ("workspace-ids", &[]),
     // The native-only owner of each process's rustls provider: a leaf that only
@@ -481,6 +481,7 @@ const LAYER_POLICY: [(&str, &[&str]); 65] = [
     ),
     session_owner_layers::SESSION_REGISTRATION,
     session_owner_layers::SESSION_READ_SERVICE,
+    session_owner_layers::SESSION_COMMAND_SERVICE,
     // The Mac's ticket authority receiver (sessions/DEL-23): it applies Central's feed with
     // sign-in's shared receiver and admission, mirrors it into the read service's release
     // barrier, and is the machine link's feed sink.
@@ -517,6 +518,12 @@ const LAYER_POLICY: [(&str, &[&str]); 65] = [
             // The Host makes the read release barrier and the machine link's ticket authority
             // receiver that drives it (sessions/DEL-23).
             "switchboard-session-read-service",
+            // The Host wires the command owner's agent and Central ports (session-stream/DEL-15),
+            // whose calls name the log's session keys and events and the payloads' turn and
+            // item types.
+            "switchboard-session-command-service",
+            "switchboard-session-log",
+            "switchboard-session-payloads",
             "switchboard-ticket-authority",
             "switchboard-coordination-ports",
             "workspace-ids",
