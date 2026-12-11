@@ -1,0 +1,201 @@
+//! A real SQLite `CentralStore` for the MCP control plane's scenario tests:
+//! the production 0001..0033 schema, foreign keys on, every batch one
+//! `BEGIN IMMEDIATE` transaction whose guards roll the whole batch back, and
+//! two crash cuts (a failure before commit, an answer lost after commit).
+use central_engine_model::DueListQuery;
+use central_storage::{
+    AlarmPublication, BatchOutcome, ConstraintKind, EngineAlarmTimes, ReadOutcome, SafeInteger,
+    SqlValue, Statement, StatementBatch, StoreFailure,
+};
+use fleet_runtime_ports::{CentralStore, DueEntry};
+use sqlx::{Column, Connection, Executor, Row, SqliteConnection, TypeInfo, ValueRef};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use tokio::sync::Mutex;
+
+pub(super) struct SqliteCentral {
+    connection: Mutex<SqliteConnection>,
+    /// Cut 1: the next batch fails before its commit (nothing persists).
+    fail_before_commit: AtomicBool,
+    /// Cut 2: the next batch commits but its answer is lost.
+    lose_answer_after_commit: AtomicBool,
+    pub committed_batches: AtomicUsize,
+}
+
+fn bind<'query>(
+    query: sqlx::query::Query<'query, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
+    value: SqlValue,
+) -> sqlx::query::Query<'query, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+    match value {
+        SqlValue::Null => query.bind(Option::<String>::None),
+        SqlValue::Integer(value) => query.bind(value.get()),
+        SqlValue::Text(value) => query.bind(value),
+        SqlValue::Blob(value) => query.bind(value),
+    }
+}
+
+fn constraint(error: &sqlx::Error) -> Option<ConstraintKind> {
+    let sqlx::Error::Database(database) = error else {
+        return None;
+    };
+    match database.kind() {
+        sqlx::error::ErrorKind::UniqueViolation => Some(ConstraintKind::Unique),
+        sqlx::error::ErrorKind::ForeignKeyViolation => Some(ConstraintKind::ForeignKey),
+        sqlx::error::ErrorKind::NotNullViolation => Some(ConstraintKind::NotNull),
+        sqlx::error::ErrorKind::CheckViolation => Some(ConstraintKind::CheckBoolean),
+        _ => None,
+    }
+}
+
+impl SqliteCentral {
+    pub(super) async fn migrated() -> Self {
+        let mut connection = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        connection.execute("PRAGMA foreign_keys=ON").await.unwrap();
+        fleet_storage_schema::workspace_migrations::central_migrator()
+            .run(&mut connection)
+            .await
+            .unwrap();
+        Self {
+            connection: Mutex::new(connection),
+            fail_before_commit: AtomicBool::new(false),
+            lose_answer_after_commit: AtomicBool::new(false),
+            committed_batches: AtomicUsize::new(0),
+        }
+    }
+
+    /// Run raw fixture SQL.
+    pub(super) async fn seed(&self, sql: &str) {
+        let mut connection = self.connection.lock().await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
+
+    pub(super) async fn count(&self, sql: &str) -> i64 {
+        let mut connection = self.connection.lock().await;
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql.to_owned()))
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap()
+    }
+
+    pub(super) async fn text(&self, sql: &str) -> String {
+        let mut connection = self.connection.lock().await;
+        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.to_owned()))
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap()
+    }
+
+    pub(super) fn fail_next_before_commit(&self) {
+        self.fail_before_commit.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn lose_next_answer_after_commit(&self) {
+        self.lose_answer_after_commit.store(true, Ordering::SeqCst);
+    }
+}
+
+impl CentralStore for SqliteCentral {
+    async fn run_batch(&self, batch: StatementBatch) -> Result<BatchOutcome, StoreFailure> {
+        let mut connection = self.connection.lock().await;
+        connection
+            .execute("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| StoreFailure::Unavailable)?;
+        let mut rows_affected = Vec::new();
+        for (index, guarded) in batch.statements.into_iter().enumerate() {
+            let index = u32::try_from(index).unwrap();
+            let mut query = sqlx::query(guarded.statement.sql);
+            for value in guarded.statement.args {
+                query = bind(query, value);
+            }
+            let outcome = match query.execute(&mut *connection).await {
+                Ok(done) if guarded.expect.admits(done.rows_affected()) => {
+                    rows_affected.push(done.rows_affected());
+                    continue;
+                }
+                Ok(done) => BatchOutcome::GuardFailed {
+                    index,
+                    rows_affected: done.rows_affected(),
+                },
+                Err(error) => match constraint(&error) {
+                    Some(kind) => BatchOutcome::ConstraintViolated { index, kind },
+                    None => panic!("statement {index} rejected: {error}"),
+                },
+            };
+            connection.execute("ROLLBACK").await.unwrap();
+            return Ok(outcome);
+        }
+        if self.fail_before_commit.swap(false, Ordering::SeqCst) {
+            connection.execute("ROLLBACK").await.unwrap();
+            return Err(StoreFailure::Unavailable);
+        }
+        connection
+            .execute("COMMIT")
+            .await
+            .map_err(|_| StoreFailure::Unavailable)?;
+        self.committed_batches.fetch_add(1, Ordering::SeqCst);
+        if self.lose_answer_after_commit.swap(false, Ordering::SeqCst) {
+            return Err(StoreFailure::AnswerLost);
+        }
+        Ok(BatchOutcome::Applied {
+            rows_affected,
+            publication: AlarmPublication::Unchanged,
+        })
+    }
+
+    async fn read(&self, statement: Statement) -> Result<ReadOutcome, StoreFailure> {
+        let mut connection = self.connection.lock().await;
+        let mut query = sqlx::query(statement.sql);
+        for value in statement.args {
+            query = bind(query, value);
+        }
+        let fetched = query
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap_or_else(|error| panic!("read failed: {error}: {}", statement.sql));
+        let columns = fetched
+            .first()
+            .map(|row| row.columns().iter().map(|c| c.name().to_owned()).collect())
+            .unwrap_or_default();
+        let rows = fetched
+            .iter()
+            .map(|row| {
+                (0..row.columns().len())
+                    .map(|index| {
+                        let raw = row.try_get_raw(index).unwrap();
+                        if raw.is_null() {
+                            return SqlValue::Null;
+                        }
+                        match raw.type_info().name() {
+                            "INTEGER" => SqlValue::Integer(
+                                SafeInteger::new(row.get::<i64, _>(index)).unwrap(),
+                            ),
+                            "BLOB" => SqlValue::Blob(row.get(index)),
+                            _ => SqlValue::Text(row.get(index)),
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        Ok(ReadOutcome { columns, rows })
+    }
+
+    async fn read_timed_due_entries(
+        &self,
+        _query: DueListQuery,
+    ) -> Result<Vec<DueEntry>, StoreFailure> {
+        Ok(Vec::new())
+    }
+
+    async fn engine_alarm_inputs(&self) -> Result<EngineAlarmTimes, StoreFailure> {
+        Err(StoreFailure::Unavailable)
+    }
+
+    async fn published_alarm(
+        &self,
+    ) -> Result<Option<central_engine_model::EngineTime>, StoreFailure> {
+        Ok(None)
+    }
+}

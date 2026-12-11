@@ -337,6 +337,21 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     now,
                 ));
                 let joins = !cell_is_active(cell) && cell_is_active(next);
+                // D12: a personal MCP integration stops the moment its owner
+                // is removed or leaves, in the same batch.
+                if cell_is_active(cell) && !cell_is_active(next) {
+                    let execution = &self.execution;
+                    statements.extend(
+                        crate::mcp_control_plane::plan_owner_left_autopause(
+                            execution.statement_host(),
+                            workspace_id,
+                            target,
+                            &mut || execution.mint(),
+                            now,
+                        )
+                        .await?,
+                    );
+                }
                 if joins {
                     statements.extend(
                         self.supersede_pending_requests(

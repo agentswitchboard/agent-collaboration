@@ -403,7 +403,7 @@ where
     );
     let owner_items = all!(owners, "due owner comparison");
     let source_rows = all!(sources, "due source comparison");
-    let s4b_alarm = s4b_reference_alarm(&owner_items, &source_rows);
+    let s4b_alarm = owner_view_reference_alarm(&owner_items, &source_rows);
     let sources_in_projection = projection.compare_items(owner_items, &mut differences);
     compare_sources(sources_in_projection, source_rows, &mut differences);
 
@@ -421,6 +421,8 @@ where
         (DueKind::S4aWakeDelivery, DueListKind::S4aWakeDeliveries),
         (DueKind::S4bSchedule, DueListKind::S4bSchedules),
         (DueKind::S4bScheduleRun, DueListKind::S4bScheduleRuns),
+        (DueKind::McpToolApproval, DueListKind::McpToolApprovals),
+        (DueKind::McpOperation, DueListKind::McpOperations),
     ] {
         let query =
             due_list_query(list_kind, horizon, cap).map_err(|_| StoreFailure::Unavailable)?;
@@ -536,24 +538,31 @@ where
     Ok(differences)
 }
 
-fn s4b_reference_alarm(owners: &[OwnerItem], sources: &[StoredSource]) -> Option<i64> {
-    [DueKind::S4bSchedule.tag(), DueKind::S4bScheduleRun.tag()]
-        .into_iter()
-        .filter_map(|kind| {
-            if let Some(source) = sources
+/// The reference alarm of the kinds whose owner times come from an owner view
+/// (S4b and MCP) rather than the legacy alarm query.
+fn owner_view_reference_alarm(owners: &[OwnerItem], sources: &[StoredSource]) -> Option<i64> {
+    [
+        DueKind::S4bSchedule.tag(),
+        DueKind::S4bScheduleRun.tag(),
+        DueKind::McpToolApproval.tag(),
+        DueKind::McpOperation.tag(),
+    ]
+    .into_iter()
+    .filter_map(|kind| {
+        if let Some(source) = sources
+            .iter()
+            .find(|source| source.kind == "engine_source" && source.key == kind)
+        {
+            source.effective_due_ms
+        } else {
+            owners
                 .iter()
-                .find(|source| source.kind == "engine_source" && source.key == kind)
-            {
-                source.effective_due_ms
-            } else {
-                owners
-                    .iter()
-                    .filter(|owner| owner.kind == kind)
-                    .filter_map(|owner| owner.effective_due_ms)
-                    .min()
-            }
-        })
-        .min()
+                .filter(|owner| owner.kind == kind)
+                .filter_map(|owner| owner.effective_due_ms)
+                .min()
+        }
+    })
+    .min()
 }
 
 fn alarm_decision(

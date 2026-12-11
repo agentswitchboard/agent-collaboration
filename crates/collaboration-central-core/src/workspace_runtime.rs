@@ -1,6 +1,7 @@
 //! Organization feature composition over one Fleet runtime.
 pub(crate) mod engine_admin_dispatch;
 pub(crate) mod engine_dispatch;
+mod mcp_dispatch;
 mod s4a_dispatch;
 mod s4b_dispatch;
 

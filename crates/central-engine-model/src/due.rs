@@ -74,6 +74,10 @@ pub enum DueListKind {
     S4aWakeDeliveries,
     S4bSchedules,
     S4bScheduleRuns,
+    /// MCP tool approvals whose pending expiry or consume deadline is due.
+    McpToolApprovals,
+    /// Armed MCP operations whose armed deadline is due.
+    McpOperations,
     #[cfg(feature = "test-support")]
     Probes,
 }
@@ -91,6 +95,8 @@ impl DueListKind {
             Self::S4aWakeDeliveries => "s4a_wake_delivery",
             Self::S4bSchedules => "s4b_schedule",
             Self::S4bScheduleRuns => "s4b_schedule_run",
+            Self::McpToolApprovals => "mcp_tool_approval",
+            Self::McpOperations => "mcp_operation",
             #[cfg(feature = "test-support")]
             Self::Probes => "engine_probe",
         }
