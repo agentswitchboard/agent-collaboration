@@ -5,13 +5,14 @@
 //! access-token check is answered `503`: `MintRefused(503)` means the caller got
 //! past credential acquisition and Sign-in accepted its access token.
 
-use std::time::Duration;
+use std::{fs::File, time::Duration};
 
 use axum::http::StatusCode;
 use central_person_link_client::{
     FleetCredentialError, FleetCredentialStore, PersonLinkError, RefreshUncertainty,
     TokenExchangeError,
 };
+use router_clock::RuntimeClock;
 use tokio::net::TcpListener;
 
 use super::test_issuer::TestIssuer;
@@ -41,18 +42,74 @@ async fn a_saved_access_token_is_reused_until_its_last_minute_without_refreshing
     assert_eq!(second.unwrap_err(), accepted_by_signin());
     assert_eq!(attempts(), 1);
 
-    // The token expires 300 s after issue; 61 s remain.
+    // The token expires 300 s after issue; 61 s remain, more than the margin.
     issuer.clock.advance(Duration::from_secs(239)).unwrap();
     let outside_margin = issuer.client(store.clone()).list_workspaces().await;
     assert_eq!(outside_margin.unwrap_err(), accepted_by_signin());
     assert_eq!(attempts(), 1);
 
-    // 59 s remain: inside the reuse margin.
-    issuer.clock.advance(Duration::from_secs(2)).unwrap();
+    // Exactly 60 s remain: not more than the margin, so it is replaced.
+    issuer.clock.advance(Duration::from_secs(1)).unwrap();
     let inside_margin = issuer.client(store.clone()).list_workspaces().await;
     assert_eq!(inside_margin.unwrap_err(), accepted_by_signin());
     assert_eq!(attempts(), 2);
     assert_eq!(store.document()["state"], "ready");
+}
+
+/// Takes the item's refresh lock the way another process would: a separate open file.
+fn hold_refresh_lock(store: &FixtureCredential) -> File {
+    let path = store.refresh_lock_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let held = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .unwrap();
+    held.lock().unwrap();
+    held
+}
+
+#[tokio::test]
+async fn a_saved_access_token_is_used_while_another_process_holds_the_refresh_lock() {
+    let mut issuer = TestIssuer::new().await;
+    let store = FixtureCredential::new();
+    let signin = issuer.refresh_routes(store.clone());
+    let saved = issuer.client(store.clone()).list_workspaces().await;
+    assert_eq!(saved.unwrap_err(), accepted_by_signin());
+    let held = hold_refresh_lock(&store);
+
+    // This clock never moves, so a cache hit that waited for the lock would never
+    // return; the runner's case timeout bounds that failure.
+    let reused = issuer.client(store.clone()).list_workspaces().await;
+
+    assert_eq!(reused.unwrap_err(), accepted_by_signin());
+    assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 1);
+    drop(held);
+}
+
+#[tokio::test]
+async fn a_refresh_that_cannot_take_the_lock_by_its_deadline_changes_nothing() {
+    let mut issuer = TestIssuer::new().await;
+    let store = FixtureCredential::new();
+    let original = store.load().unwrap().unwrap();
+    let signin = issuer.refresh_routes(store.clone());
+    let held = hold_refresh_lock(&store);
+    let mut client = issuer.client(store.clone());
+    // The person call's 30 s budget starts at this unmoved manual instant.
+    let deadline = issuer.clock.monotonic_now().after(Duration::from_secs(30));
+
+    let (result, ()) = tokio::join!(client.list_workspaces(), async {
+        // With the saved access token expired, the first wait on the call
+        // deadline is the wait for the refresh lock.
+        issuer.clock.not_due_check_now(deadline).await;
+        issuer.clock.advance(Duration::from_secs(30)).unwrap();
+    });
+
+    assert_eq!(result.unwrap_err(), PersonLinkError::Deadline);
+    assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 0);
+    assert!(store.load().unwrap().unwrap().as_slice() == original.as_slice());
+    drop(held);
 }
 
 #[tokio::test]

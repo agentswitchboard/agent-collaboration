@@ -2,7 +2,7 @@ use crate::{FleetCredentialError, FleetCredentialStore, clock_uuid};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ring::{
     digest::{SHA256, digest},
-    rand::{SecureRandom, SystemRandom},
+    rand::SystemRandom,
     signature::{
         ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, ED25519, EcdsaKeyPair,
         Ed25519KeyPair, KeyPair, UnparsedPublicKey,
@@ -83,10 +83,12 @@ impl FixtureCredential {
     }
 
     fn holding(stored: Option<Zeroizing<Vec<u8>>>, public_key: Vec<u8>, jkt: String) -> Arc<Self> {
-        let mut name = [0; 16];
-        SystemRandom::new().fill(&mut name).unwrap();
-        let lock_directory =
-            std::env::temp_dir().join(format!("central-login-fixture-{}", B64.encode(name)));
+        // A UUIDv7 stamped at the fixture's fixed instant, never the system clock;
+        // its random bits keep concurrent fixtures apart.
+        let lock_directory = std::env::temp_dir().join(format!(
+            "central-login-fixture-{}",
+            fresh_request_id(INITIAL_SECONDS)
+        ));
         Arc::new(Self {
             stored: Mutex::new(stored),
             refuse_successor: AtomicBool::new(false),

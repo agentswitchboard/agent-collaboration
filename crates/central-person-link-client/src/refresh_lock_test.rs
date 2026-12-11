@@ -117,6 +117,16 @@ async fn a_lock_held_by_another_process_is_waited_for_and_released_when_it_dies(
             .map(|_guard| ())
     });
 
+    // The acquire's deadline wait is polled only after its `flock` task was polled
+    // and found unfinished, so this check is the waiter observed blocked.
+    clock.not_due_check_now(deadline).await;
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !waiting.is_finished(),
+        "acquire returned while another process held the lock"
+    );
     assert_held_elsewhere(&path);
     child.kill().unwrap();
     child.wait().unwrap();
