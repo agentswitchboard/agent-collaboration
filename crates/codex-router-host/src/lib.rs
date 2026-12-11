@@ -89,6 +89,14 @@ mod external_provider_approval_context;
 mod provider_acp_session_loading;
 /// The command that carries an agent without HTTP MCP to the Router's MCP endpoints.
 pub use acp_client_runtime::McpStdioBridge;
+/// The agent skill folders a session in auto may read but never write (D1 R18).
+pub use acp_provider_adapters::agent_skill_read_only_roots;
+/// The Claude ACP adapter release this Router qualifies, and a read-only look at
+/// the installed one, for `codex-router doctor`.
+pub use acp_provider_adapters::{
+    CLAUDE_ACP_PACKAGE_NAME, QUALIFIED_CLAUDE_ACP_VERSION, QUALIFIED_CLAUDE_SDK_VERSION,
+    inspect_claude_acp_package_version,
+};
 pub use external_provider_approval_context::ExternalProviderApprovalContext;
 pub use external_provider_runtime::{
     ExternalProviderAdmission, ExternalProviderLaunch, ExternalProviderPromptOutcome,

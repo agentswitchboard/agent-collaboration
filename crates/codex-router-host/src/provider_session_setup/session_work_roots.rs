@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 pub(crate) struct ProviderWorkRoots {
     /// The configured roots, already expanded to absolute paths.
     pub(crate) roots: Vec<PathBuf>,
+    /// The agents' skill folders, read without asking and never written.
+    pub(crate) read_only_roots: Vec<PathBuf>,
     /// The hook that makes Claude ask outside the roots.
     pub(crate) hook: WorkRootsHook,
 }
@@ -33,22 +35,26 @@ pub(crate) struct AskOutsideHook {
 
 impl AskOutsideHook {
     /// The command Claude runs before a write or a shell call, naming this
-    /// session's roots.
-    pub(crate) fn command(&self, roots: &[PathBuf]) -> String {
-        let roots = serde_json::to_string(
-            &roots
-                .iter()
-                .map(|root| root.to_string_lossy().into_owned())
-                .collect::<Vec<_>>(),
-        )
-        .unwrap_or_else(|_| "[]".to_owned());
+    /// session's roots, then the folders a read-only command may also read.
+    pub(crate) fn command(&self, roots: &[PathBuf], read_only_roots: &[PathBuf]) -> String {
         format!(
-            "{} {} {}",
+            "{} {} {} {}",
             shell_quoted(&self.node.to_string_lossy()),
             shell_quoted(&self.hook.to_string_lossy()),
-            shell_quoted(&roots)
+            shell_quoted(&json_paths(roots)),
+            shell_quoted(&json_paths(read_only_roots))
         )
     }
+}
+
+fn json_paths(paths: &[PathBuf]) -> String {
+    serde_json::to_string(
+        &paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_else(|_| "[]".to_owned())
 }
 
 /// A session's roots beyond its working and scratch folders: the configured

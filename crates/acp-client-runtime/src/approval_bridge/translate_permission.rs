@@ -1,4 +1,5 @@
-//! Lossless translation for Claude and Cursor `session/request_permission` asks.
+//! Translation for Claude and Cursor `session/request_permission` asks: the
+//! options are carried losslessly, and the display text is bounded to its fields.
 
 use std::collections::BTreeSet;
 
@@ -7,8 +8,9 @@ use agent_client_protocol::schema::v1::{
     RequestPermissionResponse, SelectedPermissionOutcome,
 };
 use approval_request_protocol::{
-    ApprovalOffer, Description, HolderEnding, Label, MAX_OFFERED_OPTIONS, OfferedOption,
-    OfferedOptionId, OfferedOptions, OptionEffect, OptionLifetime, Subject, Title,
+    ApprovalOffer, DESCRIPTION_MAX_CHARACTERS, Description, HolderEnding, Label,
+    MAX_OFFERED_OPTIONS, OfferedOption, OfferedOptionId, OfferedOptions, OptionEffect,
+    OptionLifetime, SUBJECT_MAX_CHARACTERS, Subject, TITLE_MAX_CHARACTERS, Title,
 };
 use session_event_model::ApprovalSubject;
 use switchboard_approval_ports::{
@@ -42,11 +44,16 @@ pub fn translate_permission_request(
         return Err(invalid());
     }
 
+    // An agent may name a whole shell command in its title (claude-agent-acp
+    // does), so display text is clipped to its field's maximum rather than
+    // refusing an ordinary long command; the description carries the command
+    // up to its own, larger, maximum.
     let reviewed = reviewed_approval_fields_untruncated(&request.tool_call);
-    let title = Title::new(reviewed.title).map_err(|_| invalid())?;
+    let title = Title::new(clip_display_text(reviewed.title, TITLE_MAX_CHARACTERS))
+        .map_err(|_| invalid())?;
     let description = reviewed
         .description
-        .map(Description::new)
+        .map(|text| Description::new(clip_display_text(text, DESCRIPTION_MAX_CHARACTERS)))
         .transpose()
         .map_err(|_| invalid())?;
     let subject = reviewed
@@ -63,7 +70,7 @@ pub fn translate_permission_request(
                 }
                 ApprovalSubject::Plan { plan_item_id, .. } => format!("plan:{plan_item_id}"),
             };
-            Subject::new(text)
+            Subject::new(clip_display_text(text, SUBJECT_MAX_CHARACTERS))
         })
         .transpose()
         .map_err(|_| invalid())?;
@@ -120,6 +127,20 @@ pub fn translate_permission_request(
         },
         PermissionReplyTable { option_ids },
     ))
+}
+
+/// Marks display text the bridge shortened to fit its approval field.
+const CLIPPED_MARKER: char = '…';
+
+/// `text` unchanged when it fits `maximum` characters; otherwise its first
+/// `maximum - 1` characters followed by `…`, so the reviewer sees it was cut.
+fn clip_display_text(text: String, maximum: usize) -> String {
+    if text.chars().nth(maximum).is_none() {
+        return text;
+    }
+    let mut clipped: String = text.chars().take(maximum.saturating_sub(1)).collect();
+    clipped.push(CLIPPED_MARKER);
+    clipped
 }
 
 /// Encodes a started custody reply back into the exact ACP `RequestPermissionResponse`.

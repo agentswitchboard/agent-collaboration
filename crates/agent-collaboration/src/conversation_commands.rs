@@ -41,7 +41,7 @@ struct ConversationArguments {
 enum ConversationCommand {
     /// Create a conversation and return its stable SessionRef without submitting a prompt.
     #[command(
-        long_about = "Create a conversation and return its stable SessionRef without submitting a prompt. --model and --effort are required for Codex endpoints. ACP agents (Claude, Cursor, Antigravity) require --mode: auto, or a mode the agent offers; they accept advertised --model and --effort values, and run with fast off unless --fast auto. Example: agent-collaboration conversation create --endpoint codex-local --model gpt-5.6 --effort medium --access workspace-write --cwd /path/to/project"
+        long_about = "Create a conversation and return its stable SessionRef without submitting a prompt. --model and --effort are required for Codex endpoints. ACP agents (Claude, Cursor, Antigravity) require --mode: auto, or a mode the agent offers; they accept advertised --model and --effort values, and run with fast off unless --fast auto. A full-access mode (Claude bypassPermissions) also needs --full-access-approval-id: the id `codex-router session request-full-access` printed, once the Mac owner approved it in Switchboard. Example: agent-collaboration conversation create --endpoint codex-local --model gpt-5.6 --effort medium --access workspace-write --cwd /path/to/project"
     )]
     Create(CreateArguments),
     /// Run an ACP prompt and wait up to the caller deadline. A detached Codex turn
@@ -111,6 +111,10 @@ struct CreateArguments {
     /// session must be admitted on this Mac; --endpoint names the agent on that Mac.
     #[arg(long, conflicts_with_all = ["fork", "root_message_id"])]
     target_machine_id: Option<String>,
+    /// The Mac owner's approved full-access approval id (UUIDv7) for a
+    /// full-access --mode; the Router uses it once at Central. Local creates only.
+    #[arg(long, conflicts_with = "target_machine_id")]
+    full_access_approval_id: Option<String>,
     #[arg(long)]
     service_directory: Option<PathBuf>,
     #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..))]
@@ -167,6 +171,11 @@ struct PromptArguments {
     /// Repeatable.
     #[arg(long = "work-root", requires = "new_session")]
     work_roots: Vec<PathBuf>,
+    /// With --new: the Mac owner's approved full-access approval id (UUIDv7)
+    /// for a full-access --mode, as on conversation create. `prepare` refuses
+    /// it without --new: clap's `requires` counts the unset `--new` flag as given.
+    #[arg(long)]
+    full_access_approval_id: Option<String>,
     #[arg(long)]
     cwd: Option<PathBuf>,
     #[arg(
@@ -516,6 +525,12 @@ fn prepare(args: &PromptArguments) -> Result<(PathBuf, String), String> {
     if !args.new_session && (args.mode.is_some() || args.fast.is_some()) {
         return Err("--mode and --fast are valid only with --new".into());
     }
+    if !args.new_session && args.full_access_approval_id.is_some() {
+        return Err(
+            "--full-access-approval-id is valid only with --new; to move a running session into full access use conversation settings set"
+                .into(),
+        );
+    }
     if args.fork.is_none() && !args.new_session && args.access.is_some() {
         return Err("--access is invalid with --session: access is fixed for a thread".into());
     }
@@ -640,6 +655,24 @@ fn validate_choice_value(value: &str, flag: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Why `--full-access-approval-id` was refused before anything was sent.
+pub(crate) const INVALID_FULL_ACCESS_APPROVAL_ID: &str =
+    "--full-access-approval-id must be a canonical lowercase RFC UUIDv7";
+
+/// The `--full-access-approval-id` value as the approval id the Router uses
+/// once at Central (D119, P1); `None` when the flag was not given.
+pub(crate) fn parse_full_access_approval_id(
+    value: Option<&str>,
+) -> Result<Option<collaboration_client::protocol::SessionApprovalId>, &'static str> {
+    value
+        .map(|value| {
+            collaboration_client::protocol::SessionApprovalId::try_from(value.to_owned())
+                .map_err(|_| INVALID_FULL_ACCESS_APPROVAL_ID)
+        })
+        .transpose()
+}
+
 fn emit_record(event: ConversationEvent, machine: bool) -> Result<(), ClientError> {
     let record = match event {
         ConversationEvent::SessionReady(target) => ConversationRecord::SessionReady { target },
@@ -772,214 +805,9 @@ fn settlement_record(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        ConversationArguments, ConversationCommand, conversation_end_exit, operation_failure_exit,
-        resolve_current_session_ref, settlement_record,
-    };
-    use clap::Parser;
-    use collaboration_client::{
-        ClientError, OperationEffect, OperationFailureKind, operation_failure_from_client_error,
-    };
+#[path = "conversation_full_access_arguments_test.rs"]
+mod full_access_arguments_tests;
 
-    #[test]
-    fn conversation_exit_preserves_rejection_and_post_dispatch_unknown_precedence() {
-        let rejection = operation_failure_from_client_error(
-            ClientError::Rejected {
-                code: -32603,
-                data: Some(serde_json::json!({"kind":"nativeRejected"})),
-            },
-            OperationEffect::Unknown,
-        );
-        assert_eq!(rejection.kind, OperationFailureKind::Rejected);
-        assert_eq!(operation_failure_exit(&rejection), 4);
-
-        let malformed = operation_failure_from_client_error(
-            ClientError::Protocol("malformed result"),
-            OperationEffect::Unknown,
-        );
-        assert_eq!(operation_failure_exit(&malformed), 5);
-    }
-
-    #[test]
-    fn create_is_a_standalone_machine_composable_command() {
-        let parsed = ConversationArguments::try_parse_from([
-            "agent-collaboration conversation",
-            "create",
-            "--endpoint",
-            "codex-local",
-            "--cwd",
-            "/tmp/project",
-            "--model",
-            "gpt-5.6-sol",
-            "--effort",
-            "low",
-            "--access",
-            "workspace-write",
-            "--json",
-        ])
-        .expect("standalone create arguments");
-        assert!(matches!(parsed.command, ConversationCommand::Create(_)));
-    }
-
-    #[test]
-    fn provider_subcommand_is_removed_after_common_cutover() {
-        assert!(
-            ConversationArguments::try_parse_from([
-                "agent-collaboration conversation",
-                "provider",
-                "create",
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn provider_lifecycle_commands_accept_exact_targets_and_operation_ids() {
-        let resume = ConversationArguments::try_parse_from([
-            "agent-collaboration conversation",
-            "resume",
-            "--target",
-            "target-json",
-            "--cwd",
-            "/tmp/project",
-            "--access",
-            "workspace-write",
-            "--operation-id",
-            "019f0000-0000-7000-8000-000000000011",
-        ])
-        .expect("resume arguments");
-        assert!(matches!(resume.command, ConversationCommand::Resume(_)));
-        let close = ConversationArguments::try_parse_from([
-            "agent-collaboration conversation",
-            "close",
-            "--target",
-            "target-json",
-            "--operation-id",
-            "019f0000-0000-7000-8000-000000000012",
-        ])
-        .expect("close arguments");
-        assert!(matches!(close.command, ConversationCommand::Close(_)));
-    }
-
-    #[test]
-    fn create_accepts_from_session_ref_override() {
-        let parsed = ConversationArguments::try_parse_from([
-            "agent-collaboration conversation",
-            "create",
-            "--endpoint",
-            "codex-local",
-            "--cwd",
-            "/tmp/project",
-            "--model",
-            "gpt-5.6-sol",
-            "--effort",
-            "low",
-            "--access",
-            "workspace-write",
-            "--from",
-            r#"{"endpoint":{"serviceId":"018f47d2-24d5-7a68-b9ec-6f759c39458f","endpointId":"codex-local"},"sessionId":"cursor-conversation"}"#,
-            "--json",
-        ])
-        .expect("create with --from");
-        match parsed.command {
-            ConversationCommand::Create(args) => {
-                assert_eq!(
-                    args.from.as_deref(),
-                    Some(
-                        r#"{"endpoint":{"serviceId":"018f47d2-24d5-7a68-b9ec-6f759c39458f","endpointId":"codex-local"},"sessionId":"cursor-conversation"}"#
-                    )
-                );
-            }
-            ConversationCommand::Prompt(_)
-            | ConversationCommand::Load(_)
-            | ConversationCommand::Resume(_)
-            | ConversationCommand::Close(_)
-            | ConversationCommand::Cancel(_)
-            | ConversationCommand::Settings(_)
-            | ConversationCommand::Operation { .. } => {
-                panic!("create parse selected another command")
-            }
-        }
-    }
-
-    #[test]
-    fn from_overrides_missing_and_present_env_identities() {
-        let service_id = "018f47d2-24d5-7a68-b9ec-6f759c39458f"
-            .to_owned()
-            .try_into()
-            .expect("service id");
-        let from = r#"{"endpoint":{"serviceId":"018f47d2-24d5-7a68-b9ec-6f759c39458f","endpointId":"codex-local"},"sessionId":"cursor-conversation"}"#;
-        let harness = |pairs: &'static [(&'static str, &'static str)]| {
-            move || {
-                crate::current_session_identity::resolve_harness_session_identity(|name| {
-                    pairs
-                        .iter()
-                        .find(|(variable, _)| *variable == name)
-                        .map(|(_, value)| std::ffi::OsString::from(*value))
-                })
-            }
-        };
-        let resolved = resolve_current_session_ref(&service_id, Some(from), harness(&[]))
-            .expect("override without env");
-        assert_eq!(String::from(resolved.session_id), "cursor-conversation");
-        let still_override = resolve_current_session_ref(
-            &service_id,
-            Some(from),
-            harness(&[("CODEX_THREAD_ID", "codex-thread")]),
-        )
-        .expect("override wins over env");
-        assert_eq!(
-            String::from(still_override.session_id),
-            "cursor-conversation"
-        );
-        assert!(resolve_current_session_ref(&service_id, None, harness(&[])).is_err());
-        let implicit = resolve_current_session_ref(
-            &service_id,
-            None,
-            harness(&[("CURSOR_CONVERSATION_ID", "cursor-thread")]),
-        )
-        .expect("implicit Cursor env");
-        assert_eq!(String::from(implicit.endpoint.endpoint_id), "cursor-local");
-        assert_eq!(String::from(implicit.session_id), "cursor-thread");
-    }
-
-    #[test]
-    fn cancelled_acp_settlement_without_success_settings_keeps_target_and_terminal_exit() {
-        let target: collaboration_client::protocol::SessionRef = serde_json::from_value(
-            serde_json::json!({
-                "endpoint":{"serviceId":"018f47d2-24d5-7a68-b9ec-6f759c39458f","endpointId":"codex-local"},
-                "sessionId":"cancelled-thread"
-            }),
-        )
-        .expect("target");
-        let receipt = serde_json::json!({
-            "stopReason":"cancelled",
-            "_meta":{"codexRouter":{"interruption":{"requested":true}}}
-        });
-        let record = settlement_record(
-            target.clone(),
-            collaboration_client::protocol::ConversationTerminalReason::Cancelled,
-            receipt.clone(),
-        );
-        let record = serde_json::to_value(record).expect("settlement JSON");
-        assert_eq!(
-            record["target"],
-            serde_json::to_value(target).expect("target JSON")
-        );
-        assert_eq!(record["result"], receipt);
-        assert_eq!(record["terminalReason"], "cancelled");
-        assert_eq!(
-            conversation_end_exit(collaboration_client::ConversationEnd::Cancelled),
-            130
-        );
-        assert_eq!(
-            conversation_end_exit(collaboration_client::ConversationEnd::TimedOut),
-            124
-        );
-        assert_eq!(
-            conversation_end_exit(collaboration_client::ConversationEnd::Detached),
-            0
-        );
-    }
-}
+#[cfg(test)]
+#[path = "conversation_commands_test.rs"]
+mod tests;

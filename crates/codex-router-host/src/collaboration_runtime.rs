@@ -70,6 +70,9 @@ pub struct ExternalProviderLaunchBinding {
     /// absolute. Empty means sessions get no work roots beyond their own
     /// folders.
     pub work_roots: Vec<PathBuf>,
+    /// The agents' skill folders its auto sessions may read without asking
+    /// and never write. Empty means none.
+    pub read_only_roots: Vec<PathBuf>,
     /// The command that carries this agent to the Router's MCP endpoints
     /// over stdio, used only when its hello advertises no HTTP MCP (D84).
     pub mcp_stdio_bridge: Option<acp_client_runtime::McpStdioBridge>,
@@ -93,6 +96,13 @@ impl ExternalProviderLaunchBinding {
     #[must_use]
     pub fn with_work_roots(mut self, work_roots: Vec<PathBuf>) -> Self {
         self.work_roots = work_roots;
+        self
+    }
+
+    /// The folders sessions this binding starts in auto may read but never write.
+    #[must_use]
+    pub fn with_read_only_roots(mut self, read_only_roots: Vec<PathBuf>) -> Self {
+        self.read_only_roots = read_only_roots;
         self
     }
 
@@ -135,6 +145,7 @@ impl ExternalProviderLaunchBinding {
             },
             cache_warm: None,
             work_roots: Vec::new(),
+            read_only_roots: Vec::new(),
             mcp_stdio_bridge: None,
         })
     }

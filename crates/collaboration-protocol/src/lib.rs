@@ -39,6 +39,9 @@ pub use provider_settings_contract::{
     ProviderSettingsAcceptRequest, ProviderSettingsFailure, ProviderSettingsFailureKind,
     ProviderSettingsResult, ProviderSettingsSetRequest,
 };
+/// The owner-approved full-access approval id a create or a settings set
+/// carries (D119, P1), so a client can name the contract's own field type.
+pub use workspace_ids::SessionApprovalId;
 mod access_contract;
 mod permission_diagnostic;
 mod provider_session_inspect;

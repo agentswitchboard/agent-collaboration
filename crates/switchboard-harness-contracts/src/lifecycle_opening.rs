@@ -111,6 +111,9 @@ pub enum FastRequest {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionWorkRoots {
     pub roots: Vec<PathBuf>,
+    /// Folders the session may read without asking and never write: the
+    /// agents' installed skill and plugin folders.
+    pub read_only_roots: Vec<PathBuf>,
     pub ask_outside_command: Option<String>,
     /// The session starts in Router auto and requires the boundary these roots define.
     pub router_auto: bool,

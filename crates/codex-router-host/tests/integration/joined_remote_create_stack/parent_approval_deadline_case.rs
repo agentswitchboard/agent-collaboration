@@ -114,11 +114,11 @@ async fn settle(stack: &TwoMacRemoteCreateStack, dial_leases: [usize; 2]) {
     }
 }
 
-/// Hands both Macs a bearer Central grants now, and renews the holder socket's, so the next
-/// renewal each Router makes on its own schedule presents a fresh grant.
+/// Hands both Macs a bearer Central grants now, and renews the holder socket's when there is
+/// one, so the next renewal each Router makes on its own schedule presents a fresh grant.
 async fn grant_fresh_bearers(
     stack: &TwoMacRemoteCreateStack,
-    holder: &mut ChildHolder,
+    holder: Option<&mut ChildHolder>,
     enrollments: &[String; 2],
 ) {
     for (mac, enrollment) in [&stack.mac_a, &stack.mac_b].into_iter().zip(enrollments) {
@@ -129,17 +129,19 @@ async fn grant_fresh_bearers(
             .unwrap();
         mac.mac.refresh.renew(SecretValue::new(bearer).unwrap());
     }
-    holder.renew(stack).await;
+    if let Some(holder) = holder {
+        holder.renew(stack).await;
+    }
 }
 
 /// Lives through the one clock to `target` as the Routers would: time moves to the earliest
 /// wait still outstanding (registered before the drive began or since), never past it and never
 /// past `target`, once pending I/O is settled;
-/// after each renewal Mac A makes on its own schedule, every bearer is granted afresh. Answers
-/// how many renewals Mac A made.
+/// after each renewal Mac A makes on its own schedule, every bearer is granted afresh (the
+/// delegate holder's too, when a case holds one). Answers how many renewals Mac A made.
 pub(super) async fn live_until(
     stack: &TwoMacRemoteCreateStack,
-    holder: &mut ChildHolder,
+    mut holder: Option<&mut ChildHolder>,
     target: Instant,
 ) -> usize {
     let enrollments = [&stack.mac_a, &stack.mac_b].map(|mac| {
@@ -160,7 +162,7 @@ pub(super) async fn live_until(
         let renewals = stack.mac_a.wire.log().renewals();
         if renewals > renewed {
             renewed = renewals;
-            grant_fresh_bearers(stack, holder, &enrollments).await;
+            grant_fresh_bearers(stack, holder.as_deref_mut(), &enrollments).await;
         }
         let left = (target - stack.clock.utc_now())
             .to_std()
@@ -211,7 +213,7 @@ async fn a_pass_on_one_second_past_the_deadline_is_too_late_and_adds_no_destinat
     );
 
     // Act: live through the hour to one second past the deadline.
-    let renewals = live_until(&stack, &mut holder, past_deadline).await;
+    let renewals = live_until(&stack, Some(&mut holder), past_deadline).await;
 
     // Assert: the request still waits, and Mac A renewed its bearer on its one live link
     // throughout: it never redialled or registered its run again.

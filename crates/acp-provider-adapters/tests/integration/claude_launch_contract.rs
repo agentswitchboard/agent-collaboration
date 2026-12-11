@@ -7,6 +7,9 @@ struct Installation {
     entry: PathBuf,
     library: PathBuf,
     shim: PathBuf,
+    /// A project-local `node_modules/.bin` shim, as `pnpm add` writes it: its
+    /// target is relative to the shim's own folder.
+    relative_shim: PathBuf,
 }
 
 fn installation() -> Result<Installation, Box<dyn std::error::Error>> {
@@ -39,11 +42,19 @@ fn installation() -> Result<Installation, Box<dyn std::error::Error>> {
         &shim,
         format!("#!/bin/sh\n# cmd-shim-target={}\n", entry.display()),
     )?;
+    let local_bin = root.join("project/node_modules/.bin");
+    std::fs::create_dir_all(&local_bin)?;
+    let relative_shim = local_bin.join("claude-agent-acp");
+    std::fs::write(
+        &relative_shim,
+        "#!/bin/sh\n# cmd-shim-target=../../../store/acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js\n",
+    )?;
     Ok(Installation {
         directory,
         entry,
         library: package.join("dist/lib.js"),
         shim,
+        relative_shim,
     })
 }
 
@@ -59,7 +70,7 @@ fn launch(executable: &Path) -> ExternalProviderLaunch {
 #[tokio::test]
 async fn official_direct_and_pnpm_shim_use_canonical_peer_sdk_and_preserve_environment() {
     let fixture = installation().expect("pnpm installation fixture");
-    for executable in [&fixture.entry, &fixture.shim] {
+    for executable in [&fixture.entry, &fixture.shim, &fixture.relative_shim] {
         let original = launch(executable);
         let prepared = prepare_claude_launch(original.clone(), |_| std::future::pending()).await;
         let identity = prepared.qualification.expect("qualified public imports");
@@ -125,6 +136,107 @@ async fn custom_launch_version_and_unsupported_arguments_remain_original_and_una
     let prepared = prepare_claude_launch(original.clone(), |_| std::future::pending()).await;
     assert!(prepared.qualification.is_err());
     assert_eq!(prepared.launch, original);
+}
+
+#[test]
+fn installed_package_version_is_read_through_entry_shim_and_link_without_running_it() {
+    use acp_provider_adapters::{QUALIFIED_CLAUDE_ACP_VERSION, inspect_claude_acp_package_version};
+
+    let fixture = installation().expect("installation");
+    let linked = fixture.directory.path().join("linked-claude-agent-acp");
+    std::os::unix::fs::symlink(&fixture.entry, &linked).expect("npm-style bin link");
+    for executable in [
+        &fixture.entry,
+        &fixture.shim,
+        &fixture.relative_shim,
+        &linked,
+    ] {
+        assert_eq!(
+            inspect_claude_acp_package_version(executable).as_deref(),
+            Some(QUALIFIED_CLAUDE_ACP_VERSION),
+            "{}",
+            executable.display()
+        );
+    }
+    let custom = fixture.directory.path().join("custom");
+    std::fs::write(&custom, "#!/bin/sh\nexit 0\n").expect("custom executable");
+    assert_eq!(inspect_claude_acp_package_version(&custom), None);
+    assert_eq!(
+        inspect_claude_acp_package_version(&fixture.directory.path().join("absent")),
+        None
+    );
+    let manifest = fixture
+        .library
+        .parent()
+        .expect("dist")
+        .parent()
+        .expect("package")
+        .join("package.json");
+    std::fs::write(&manifest, r#"{"name":"other-package","version":"0.81.0"}"#)
+        .expect("foreign package");
+    assert_eq!(inspect_claude_acp_package_version(&fixture.shim), None);
+    std::fs::write(
+        &manifest,
+        r#"{"name":"@agentclientprotocol/claude-agent-acp","version":"0.117.0"}"#,
+    )
+    .expect("newer package");
+    for shim in [&fixture.shim, &fixture.relative_shim] {
+        assert_eq!(
+            inspect_claude_acp_package_version(shim).as_deref(),
+            Some("0.117.0"),
+            "{}",
+            shim.display()
+        );
+    }
+}
+
+/// Oracle: Verifier report on ba0fe334e (LUNA-656): a shim whose
+/// `cmd-shim-target` is empty names no entry, so it stays unrecognized and
+/// its version unknown; a relative target that leads nowhere is no
+/// qualified package. The wrong build resolves an empty target to the
+/// shim's own folder, or reads a version from a missing entry.
+#[tokio::test]
+async fn an_empty_or_dangling_shim_target_names_no_package() {
+    use acp_provider_adapters::{ClaudeLaunchUnavailable, inspect_claude_acp_package_version};
+
+    let fixture = installation().expect("installation");
+    let bin = fixture.directory.path().join("project/node_modules/.bin");
+    let empty = bin.join("empty-target");
+    std::fs::write(&empty, "#!/bin/sh\n# cmd-shim-target=\n").expect("empty-target shim");
+    let dangling = bin.join("dangling-target");
+    std::fs::write(
+        &dangling,
+        "#!/bin/sh\n# cmd-shim-target=../missing/dist/index.js\n",
+    )
+    .expect("dangling-target shim");
+
+    for (shim, reason) in [
+        (&empty, ClaudeLaunchUnavailable::UnrecognizedShim),
+        (&dangling, ClaudeLaunchUnavailable::UnqualifiedPackage),
+    ] {
+        let prepared = prepare_claude_launch(launch(shim), |_| std::future::pending()).await;
+        assert_eq!(prepared.qualification, Err(reason), "{}", shim.display());
+        assert_eq!(inspect_claude_acp_package_version(shim), None);
+    }
+}
+
+#[tokio::test]
+async fn qualification_requires_the_qualified_sdk_release() {
+    let fixture = installation().expect("installation");
+    let sdk_manifest = fixture
+        .directory
+        .path()
+        .join("store/sdk/node_modules/@anthropic-ai/claude-agent-sdk/package.json");
+    std::fs::write(
+        &sdk_manifest,
+        r#"{"name":"@anthropic-ai/claude-agent-sdk","version":"0.3.341","type":"module","exports":{".":"./sdk.mjs"}}"#,
+    )
+    .expect("newer sdk");
+    let prepared = prepare_claude_launch(launch(&fixture.entry), |_| std::future::pending()).await;
+    assert_eq!(
+        prepared.qualification,
+        Err(acp_provider_adapters::ClaudeLaunchUnavailable::PublicApiUnavailable)
+    );
 }
 
 #[tokio::test]
