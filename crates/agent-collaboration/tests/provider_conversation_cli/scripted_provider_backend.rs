@@ -12,7 +12,7 @@ use collaboration_protocol::{
     ConversationOperationSubmission, ConversationOperationWaitRequest,
     ConversationOperationWaitResult, ConversationPromptRequest, ConversationResumeRequest,
     EndpointRef, ProviderBindingIdentity, ProviderSessionInspectRequest,
-    ProviderSettingsAcceptRequest, ProviderSettingsSetRequest,
+    ProviderSettingsAcceptRequest, ProviderSettingsFailure, ProviderSettingsSetRequest,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -165,9 +165,26 @@ impl ProviderConversationBackend for ScriptedProviderBackend {
         Box::pin(async move { Ok(result) })
     }
 
+    /// A `ScriptedAnswer::Failure` here is a `ProviderSettingsFailure`, as JSON.
+    #[expect(
+        clippy::expect_used,
+        reason = "Invalid test fixtures must fail immediately instead of masking the failed setup."
+    )]
     fn settings_set(&self, request: ProviderSettingsSetRequest) -> ProviderSettingsFuture<'_> {
-        let result = self.settled("settingsSet", request);
-        Box::pin(async move { Ok(result) })
+        let request = serde_json::to_value(request).expect("provider request JSON");
+        let answer = self.next_step("settingsSet", &request);
+        Box::pin(async move {
+            match answer {
+                ScriptedAnswer::Answer(value) => {
+                    Ok(serde_json::from_value(value).expect("scripted settings result"))
+                }
+                ScriptedAnswer::Failure(value) => {
+                    Err(serde_json::from_value::<ProviderSettingsFailure>(value)
+                        .expect("scripted settings failure"))
+                }
+                ScriptedAnswer::Never => std::future::pending().await,
+            }
+        })
     }
 
     fn settings_accept(

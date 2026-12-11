@@ -3,12 +3,18 @@
 //!
 //! File reads, searches, edits, deletes and moves whose named paths all lie in the working
 //! folder, the session's scratch folder or one of the Router's work roots
-//! (D1 R18: same rule, wider set) are allowed once. A request names its
+//! (D1 R18: same rule, wider set) are allowed once. Reads and searches may
+//! also name the agents' skill folders (the read-only roots); an edit, a
+//! delete or a move there asks. A request names its
 //! paths in ACP `locations`, in `diff` content, or, for an agent that states
-//! them only in the title (Cursor), as its provider behaviour reads that title. A shell command is
-//! allowed once only when it runs one of a closed set of file utilities, with no
-//! shell syntax, on operands that all lie in the scratch folder or a work root. Anything else,
-//! or anything the rule cannot read for certain, goes to the approval path.
+//! them only in the title (Cursor), as its provider behaviour reads that title.
+//!
+//! A shell command made only of read-only programs (`in_folder_read_only_command`) is
+//! allowed once when every path it names lies in any of those folders, the read-only
+//! roots included. Any other shell command is allowed once only when it runs one of a
+//! closed set of file utilities, with no shell syntax, on operands that all lie in the
+//! scratch folder or a work root. Anything else, or anything the rule cannot read for
+//! certain, goes to the approval path.
 //!
 //! The rule decides only the requests an agent sends. Claude in acceptEdits runs
 //! its own auto-approved file commands (mkdir, touch, rm, rmdir, mv, cp, sed) in
@@ -67,6 +73,8 @@ pub(crate) struct InFolderGrant {
     scratch_folder: PathBuf,
     /// The Router's work roots that exist (D1 R18).
     work_roots: Vec<PathBuf>,
+    /// Folders only read here, never written: the agents' skill folders.
+    read_only_roots: Vec<PathBuf>,
 }
 
 /// A session's folders beyond its working folder, as an agent is told them:
@@ -97,29 +105,30 @@ impl InFolderGrant {
         Some(Self {
             working_folder: std::fs::canonicalize(working_folder).ok()?,
             scratch_folder: std::fs::canonicalize(scratch_folder).ok()?,
-            work_roots: work_roots
-                .iter()
-                .filter_map(|root| std::fs::canonicalize(root).ok())
-                .filter(|root| root.is_dir())
-                .collect(),
+            work_roots: existing_folders(work_roots),
+            read_only_roots: Vec::new(),
         })
     }
 
+    /// This grant, also letting reads name `read_only_roots` (those that
+    /// exist as folders); nothing may write there.
+    #[must_use]
+    pub(crate) fn with_read_only_roots(mut self, read_only_roots: &[PathBuf]) -> Self {
+        self.read_only_roots = existing_folders(read_only_roots);
+        self
+    }
+
     /// Check the normalized request against this run's folders without I/O;
-    /// a refusal names the paths outside every folder.
+    /// a refusal names the paths outside every folder its scope may use.
     pub(crate) fn select(
         &self,
         permission: InFolderPermission,
     ) -> Result<PermissionOptionId, PermissionDenialDetail> {
+        let scope = permission.scope;
         let outside: Vec<&PathBuf> = permission
             .paths
             .iter()
-            .filter(|path| {
-                !((permission.scope == PermissionPathScope::File
-                    && path.starts_with(&self.working_folder))
-                    || path.starts_with(&self.scratch_folder)
-                    || self.work_roots.iter().any(|root| path.starts_with(root)))
-            })
+            .filter(|path| !self.covers(scope, path))
             .collect();
         if outside.is_empty() {
             return Ok(permission.option);
@@ -129,6 +138,25 @@ impl InFolderGrant {
                 .offered
                 .denial(PermissionDenialReason::PathOutsideWorkRoots, outside),
         ))
+    }
+
+    /// Whether `path` lies in a folder `scope` may use: the working folder
+    /// for anything but a utility that changes files, the scratch folder and
+    /// work roots always, the read-only roots only for reads.
+    fn covers(&self, scope: PermissionPathScope, path: &Path) -> bool {
+        let working = !matches!(scope, PermissionPathScope::MutatingCommand)
+            && path.starts_with(&self.working_folder);
+        let read_only = matches!(
+            scope,
+            PermissionPathScope::ReadOnlyFile | PermissionPathScope::ReadOnlyCommand
+        ) && self
+            .read_only_roots
+            .iter()
+            .any(|root| path.starts_with(root));
+        working
+            || read_only
+            || path.starts_with(&self.scratch_folder)
+            || self.work_roots.iter().any(|root| path.starts_with(root))
     }
 
     /// `denial` naming the folders this grant checks against, in order:
@@ -203,10 +231,37 @@ fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What a request does with the paths it names, which sets the folders
+/// they may lie in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PermissionPathScope {
-    File,
-    Command,
+    /// A read or a search: any folder, the read-only roots included.
+    ReadOnlyFile,
+    /// An edit, a delete or a move: never a read-only root.
+    MutatingFile,
+    /// A line of read-only programs: any folder, the read-only roots included.
+    ReadOnlyCommand,
+    /// A file utility that may change files: the scratch folder and work
+    /// roots only.
+    MutatingCommand,
+}
+
+impl PermissionPathScope {
+    /// The narrower of two scopes for one request's commands.
+    const fn narrowest(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::MutatingCommand, _) | (_, Self::MutatingCommand) => Self::MutatingCommand,
+            (scope, _) => scope,
+        }
+    }
+}
+
+fn existing_folders(folders: &[PathBuf]) -> Vec<PathBuf> {
+    folders
+        .iter()
+        .filter_map(|folder| std::fs::canonicalize(folder).ok())
+        .filter(|folder| folder.is_dir())
+        .collect()
 }
 
 /// A sole allow-once option and the request's canonical paths, resolved before
@@ -249,11 +304,11 @@ impl InFolderPermission {
         };
         let (paths, scope) = match fields.kind {
             Some(
-                ToolKind::Read
+                kind @ (ToolKind::Read
                 | ToolKind::Search
                 | ToolKind::Edit
                 | ToolKind::Delete
-                | ToolKind::Move,
+                | ToolKind::Move),
             ) => {
                 let stated_file = match stated(PermissionRequestAction::FileAccess) {
                     Some(StatedPermissionTarget::File(path)) => Some(path),
@@ -282,7 +337,12 @@ impl InFolderPermission {
                     .map(|path| permission_path(path))
                     .collect::<Option<_>>()
                     .ok_or_else(|| unreadable(&named))?;
-                (paths, PermissionPathScope::File)
+                let scope = if matches!(kind, ToolKind::Read | ToolKind::Search) {
+                    PermissionPathScope::ReadOnlyFile
+                } else {
+                    PermissionPathScope::MutatingFile
+                };
+                (paths, scope)
             }
             Some(ToolKind::Execute) => {
                 let stated_command = match stated(PermissionRequestAction::ShellCommand) {
@@ -296,10 +356,14 @@ impl InFolderPermission {
                     .and_then(|input| input.get("command"))
                     .and_then(serde_json::Value::as_str);
                 let mut paths = Vec::new();
+                let mut scope = PermissionPathScope::ReadOnlyCommand;
                 for command in raw_command.into_iter().chain(stated_command.as_deref()) {
-                    paths.extend(command_paths(command).ok_or_else(|| unreadable(&[]))?);
+                    let (named, command_scope) =
+                        command_paths(command).ok_or_else(|| unreadable(&[]))?;
+                    paths.extend(named);
+                    scope = scope.narrowest(command_scope);
                 }
-                (paths, PermissionPathScope::Command)
+                (paths, scope)
             }
             _ => {
                 return Err(offered.denial(
@@ -325,8 +389,21 @@ impl InFolderPermission {
     }
 }
 
+/// The canonical paths a command names and what it may do with them: a line
+/// of read-only programs, or else one file utility.
+fn command_paths(command: &str) -> Option<(Vec<PathBuf>, PermissionPathScope)> {
+    if let Some(named) = read_only_command::read_only_command_paths(command) {
+        let paths = named
+            .iter()
+            .map(|path| permission_path(path))
+            .collect::<Option<Vec<_>>>()?;
+        return Some((paths, PermissionPathScope::ReadOnlyCommand));
+    }
+    file_utility_paths(command).map(|paths| (paths, PermissionPathScope::MutatingCommand))
+}
+
 /// A named file utility with its own options and at least one canonical path.
-fn command_paths(command: &str) -> Option<Vec<PathBuf>> {
+fn file_utility_paths(command: &str) -> Option<Vec<PathBuf>> {
     const SHELL_SYNTAX: &[char] = &[
         '$', '`', '|', ';', '&', '<', '>', '(', ')', '{', '}', '*', '?', '[', ']', '~', '\\', '"',
         '\'', '\n', '\r', '#', '!', '=',
@@ -389,9 +466,16 @@ fn canonical_existing_prefix(path: &Path) -> Option<PathBuf> {
     }
 }
 
+#[path = "in_folder_read_only_command.rs"]
+mod read_only_command;
+
 #[cfg(test)]
 #[path = "in_folder_allowance_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "in_folder_allowance_read_only_test.rs"]
+mod read_only_tests;
 
 #[cfg(test)]
 #[path = "in_folder_allowance_denial_test.rs"]

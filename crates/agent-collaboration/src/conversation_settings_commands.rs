@@ -28,6 +28,10 @@ enum SettingsCommand {
         setting: String,
         #[arg(long)]
         value: String,
+        /// The Mac owner's approved full-access approval id (UUIDv7) for moving
+        /// this running session into a full-access mode (Claude bypassPermissions).
+        #[arg(long)]
+        full_access_approval_id: Option<String>,
         #[arg(long)]
         service_directory: Option<PathBuf>,
         #[arg(long)]
@@ -53,9 +57,24 @@ pub(crate) fn run(arguments: SettingsArguments) -> i32 {
             actor,
             setting,
             value,
+            full_access_approval_id,
             service_directory,
             json,
         } => {
+            let full_access_approval_id =
+                match crate::conversation_commands::parse_full_access_approval_id(
+                    full_access_approval_id.as_deref(),
+                ) {
+                    Ok(value) => value,
+                    Err(message) => {
+                        return crate::endpoint_commands::report_failure(
+                            "invalidField",
+                            message,
+                            2,
+                            json,
+                        );
+                    }
+                };
             let setting = match setting.as_str() {
                 "mode" => ProviderSettingName::Mode,
                 "model" => ProviderSettingName::Model,
@@ -74,7 +93,7 @@ pub(crate) fn run(arguments: SettingsArguments) -> i32 {
             (
                 target,
                 actor,
-                Some((setting, value)),
+                Some((setting, value, full_access_approval_id)),
                 service_directory,
                 json,
             )
@@ -132,14 +151,14 @@ pub(crate) fn run(arguments: SettingsArguments) -> i32 {
             Err(error) => return report_client_failure(error, json_output),
         };
         let result = match setting {
-            Some((setting, value)) => {
+            Some((setting, value, full_access_approval_id)) => {
                 client
                     .set_provider_conversation_setting(ProviderSettingsSetRequest {
                         target,
                         actor,
                         setting,
                         value,
-                        full_access_approval_id: None,
+                        full_access_approval_id,
                     })
                     .await
             }

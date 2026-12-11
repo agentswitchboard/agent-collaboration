@@ -18,6 +18,7 @@ fn folder(path: &Path) -> ProviderWorkingDirectory {
 fn configured(root: &Path) -> ProviderWorkRoots {
     ProviderWorkRoots {
         roots: vec![root.join("configured")],
+        read_only_roots: vec![root.join("home/.claude/plugins")],
         hook: WorkRootsHook::Ready(AskOutsideHook {
             node: PathBuf::from("/usr/local/bin/node"),
             hook: root.join("hooks/router-work-roots-hook.ts"),
@@ -76,6 +77,8 @@ fn an_auto_record_rebuilds_the_configured_and_named_roots_with_its_scratch_folde
             named.clone()
         ]
     );
+    let plugins = root.path().join("home/.claude/plugins");
+    assert_eq!(setup.work_roots.read_only_roots, vec![plugins.clone()]);
     let command = setup
         .work_roots
         .ask_outside_command
@@ -87,6 +90,12 @@ fn an_auto_record_rebuilds_the_configured_and_named_roots_with_its_scratch_folde
             inside.display()
         );
     }
+    // The read-only roots are the hook's second argument, never a work root.
+    assert!(
+        command.ends_with(&format!("'[\"{}\"]'", plugins.display())),
+        "{command} ends with the read-only roots"
+    );
+    assert!(!setup.work_roots.roots.contains(&plugins));
 }
 
 /// Oracle: D1 R18, "a named mode keeps only its own folders": a record whose

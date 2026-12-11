@@ -2,7 +2,10 @@
 
 use std::io::Write;
 
-use super::{EnrollmentDoctorReport, HostDoctorReport, LocalDoctorReport, SettingsStatus};
+use super::{
+    EnrollmentDoctorReport, HostDoctorReport, LocalDoctorReport, ProviderBinaryReport,
+    ProviderVersionStatus, SettingsStatus,
+};
 
 pub(super) fn write_text_report(
     stdout: &mut impl Write,
@@ -121,6 +124,35 @@ pub(super) fn write_text_report(
                 provider.provider, provider.executable
             )?,
         }
+        write_provider_version(stdout, provider)?;
+    }
+    Ok(())
+}
+
+/// The adapter version lines under a provider's line, when doctor read one.
+fn write_provider_version(
+    stdout: &mut impl Write,
+    provider: &ProviderBinaryReport,
+) -> std::io::Result<()> {
+    let Some(status) = provider.version_status else {
+        return Ok(());
+    };
+    let status = match status {
+        ProviderVersionStatus::Qualified => "qualified",
+        ProviderVersionStatus::Outdated => "outdated",
+        ProviderVersionStatus::UnqualifiedNewer => "unqualified newer",
+        ProviderVersionStatus::Unknown => "unknown",
+    };
+    let installed = provider.installed_version.as_deref().unwrap_or("unknown");
+    match provider.qualified_version {
+        Some(qualified) => writeln!(
+            stdout,
+            "    version: {installed} ({status}; Router qualifies {qualified})"
+        )?,
+        None => writeln!(stdout, "    version: {installed} ({status})")?,
+    }
+    if let Some(warning) = &provider.version_warning {
+        writeln!(stdout, "    warning: {warning}")?;
     }
     Ok(())
 }

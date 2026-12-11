@@ -249,10 +249,21 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         ));
     };
     let request_cancellation = responder.cancellation();
-    let (responder, response_guard) = if let Some(custody_scope) =
-        state.approval_bindings.approval_custody()
-        && let Some(turn) = context.turn
-        && let Ok((offer, table)) = crate::approval_bridge::translate_permission_request(&request)
+    let custody_route = match (state.approval_bindings.approval_custody(), context.turn) {
+        (None, _) => Err(CustodyFallthrough::NoApprovalCustody),
+        (Some(_), None) => Err(CustodyFallthrough::NoPromptTurn),
+        (Some(custody_scope), Some(turn)) => {
+            match crate::approval_bridge::translate_permission_request(&request) {
+                Ok(translated) => Ok((custody_scope, turn, translated)),
+                Err(uncarriable) => Err(CustodyFallthrough::UncarriableAsk(uncarriable)),
+            }
+        }
+    };
+    if let Err(fallthrough) = &custody_route {
+        warn_custody_fallthrough(request.session_id.0.as_ref(), fallthrough);
+    }
+    let (responder, response_guard) = if let Ok((custody_scope, turn, (offer, table))) =
+        custody_route
     {
         let sdk_id = responder.id().clone();
         let is_batch = state.callback_claims.is_batch_request(&sdk_id);
@@ -293,7 +304,13 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
                     responder:
                         crate::approval_bridge::PendingAgentResponder::Permission { responder, .. },
                     response_guard,
-                } => (responder, response_guard),
+                } => {
+                    warn_custody_fallthrough(
+                        request.session_id.0.as_ref(),
+                        &CustodyFallthrough::SessionUnbound,
+                    );
+                    (responder, response_guard)
+                }
                 _ => return Ok(()),
             },
         }
@@ -437,6 +454,49 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         let _write_outcome = write_outcome;
         queued
     })
+}
+
+/// Why a permission request did not enter approval custody and goes on to
+/// the Host's request policy instead.
+#[derive(Debug)]
+enum CustodyFallthrough {
+    /// This Host has no approval custody attached (an unenrolled Host).
+    NoApprovalCustody,
+    /// The request arrived with no prompt turn to tie it to.
+    NoPromptTurn,
+    /// The ask could not be carried to custody exactly.
+    UncarriableAsk(switchboard_approval_ports::UncarriableAsk),
+    /// Custody holds no binding for this provider session.
+    SessionUnbound,
+}
+
+impl CustodyFallthrough {
+    const fn code(&self) -> &'static str {
+        match self {
+            Self::NoApprovalCustody => "no_approval_custody",
+            Self::NoPromptTurn => "no_prompt_turn",
+            Self::UncarriableAsk(_) => "uncarriable_ask",
+            Self::SessionUnbound => "session_unbound",
+        }
+    }
+}
+
+/// Says why a permission request skipped approval custody, so a refusal that
+/// follows is never mistaken for a missing approval system.
+fn warn_custody_fallthrough(provider_session_id: &str, fallthrough: &CustodyFallthrough) {
+    let uncarriable = match fallthrough {
+        CustodyFallthrough::UncarriableAsk(reason) => Some(reason.to_string()),
+        CustodyFallthrough::NoApprovalCustody
+        | CustodyFallthrough::NoPromptTurn
+        | CustodyFallthrough::SessionUnbound => None,
+    };
+    tracing::warn!(
+        provider_session_id,
+        method = "session/request_permission",
+        custody_fallthrough = fallthrough.code(),
+        uncarriable_reason = uncarriable.as_deref(),
+        "provider permission request did not enter approval custody",
+    );
 }
 
 async fn handle_contextual_permission_request<P: AcpRequestPayloads>(

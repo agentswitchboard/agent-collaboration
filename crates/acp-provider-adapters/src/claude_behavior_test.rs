@@ -205,6 +205,7 @@ fn work_roots_become_claude_session_settings_with_the_hook() {
             std::path::PathBuf::from("/scratch/s"),
             std::path::PathBuf::from("/tmp/agents"),
         ],
+        read_only_roots: Vec::new(),
         ask_outside_command: Some("'/node' '/hook.ts' '[\"/scratch/s\"]'".to_owned()),
         router_auto: true,
     };

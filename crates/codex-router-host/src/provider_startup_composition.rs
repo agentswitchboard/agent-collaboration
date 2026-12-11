@@ -36,6 +36,18 @@ impl ExternalProviderStartup {
         }
     }
 
+    /// A launch whose auto sessions may read these folders without asking
+    /// and never write them; an unavailable provider is unchanged.
+    #[must_use]
+    pub fn with_read_only_roots(self, read_only_roots: &[std::path::PathBuf]) -> Self {
+        match self {
+            Self::Launch(binding) => {
+                Self::Launch(binding.with_read_only_roots(read_only_roots.to_vec()))
+            }
+            unavailable @ Self::Unavailable { .. } => unavailable,
+        }
+    }
+
     pub fn unavailable(
         provider: ProviderKind,
         reason: String,
@@ -288,6 +300,7 @@ pub(crate) async fn compose_provider_startup(
                             description.endpoint.clone(),
                             crate::provider_session_setup::session_work_roots::ProviderWorkRoots {
                                 roots: binding.work_roots.clone(),
+                                read_only_roots: binding.read_only_roots.clone(),
                                 hook,
                             },
                         ));
