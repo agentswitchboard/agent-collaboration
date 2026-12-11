@@ -1,0 +1,240 @@
+//! A person's list, read and decide of `mcp_tool_call` approvals (R4, D7,
+//! F-35). One decisive gate per approval: a personal account's approval is
+//! seen and decided only by its pinned owner, never even by a Workspace
+//! Manager; an org or no-auth approval by any active member holding
+//! `ApproveToolCalls`. Only a person decides in v1: no session, bot, pass-on or
+//! auto-decide reaches here. A decision never changes a standing rule.
+use super::control_plane::{Committed, McpControlPlane, plan_due_entry};
+use super::operation_rows::read_operation;
+use super::tool_approval_rows::{ToolApprovalRow, read_tool_approval, read_tool_approval_page};
+use super::tool_approval_writes::plan_tool_approval_change;
+use super::workspace_policy_rows::read_attachment;
+use crate::workspace_governance_store::workspace_access::holds_workspace_permission;
+use central_link_protocol::mcp_control_plane_rpc::{
+    McpPersonRefusal, McpPersonReply, McpToolApprovalCard, McpToolApprovalDecision,
+};
+use central_storage::StoreFailure;
+use fleet_engine::DueKind;
+use fleet_runtime_ports::CentralStore;
+use fleet_runtime_ports::workspace_decode_error::corrupt;
+use workspace_ids::{PersonId, WorkspaceId};
+use workspace_model::Timestamp;
+use workspace_model::mcp_control_plane::{McpAuditActorKind, McpAuditOutcome, McpToolApprovalId};
+use workspace_model::workspace_membership::WorkspacePermission;
+use workspace_rules::mcp_tool_approval_machine::{
+    McpToolApprovalEvent, McpToolApprovalMachine, McpToolApprovalOutcomeError,
+    McpToolApprovalRefusal, McpToolApprovalStatus,
+};
+
+/// The most approvals one list page holds.
+pub const MCP_APPROVAL_PAGE_LIMIT: u16 = 100;
+
+fn refused(reason: McpPersonRefusal) -> McpPersonReply {
+    McpPersonReply::Refused { reason }
+}
+
+impl<Host: CentralStore> McpControlPlane<'_, Host> {
+    /// Whether `person` may see and decide this approval now (the F-35 gate).
+    pub async fn may_decide(
+        &self,
+        person: &PersonId,
+        workspace: &WorkspaceId,
+        required_approver: Option<&PersonId>,
+    ) -> Result<bool, StoreFailure> {
+        let permission = match required_approver {
+            Some(owner) if owner != person => return Ok(false),
+            Some(_) => WorkspacePermission::ViewWorkspace,
+            None => WorkspacePermission::ApproveToolCalls,
+        };
+        holds_workspace_permission(
+            self.host,
+            self.organization.as_str(),
+            workspace,
+            person,
+            permission,
+        )
+        .await
+    }
+
+    /// Whether `person` may receive this card on a live push.
+    pub async fn may_see_card(
+        &self,
+        person: &PersonId,
+        card: &McpToolApprovalCard,
+    ) -> Result<bool, StoreFailure> {
+        self.may_decide(
+            person,
+            &card.workspace_id,
+            card.required_approver_person_id.as_ref(),
+        )
+        .await
+    }
+
+    /// The approvals `person` may decide, in id order; others' are omitted.
+    pub async fn list_tool_approvals(
+        &self,
+        person: &PersonId,
+        workspace: Option<&WorkspaceId>,
+        after: Option<&McpToolApprovalId>,
+        limit: u16,
+    ) -> Result<McpPersonReply, StoreFailure> {
+        let limit = limit.clamp(1, MCP_APPROVAL_PAGE_LIMIT);
+        let mut cursor = after.cloned();
+        let mut approvals = Vec::new();
+        // Walk pages until `limit` visible rows or the end: hidden rows never
+        // count, so another person's approval cannot shorten or reveal a page.
+        loop {
+            let page =
+                read_tool_approval_page(self.host, workspace, cursor.as_ref(), limit).await?;
+            let ended = page.len() <= usize::from(limit);
+            for row in page.into_iter().take(usize::from(limit)) {
+                cursor = Some(row.id.clone());
+                if self
+                    .may_decide(person, &row.workspace, row.required_approver.as_ref())
+                    .await?
+                {
+                    approvals.push(row.card());
+                    if approvals.len() == usize::from(limit) {
+                        return Ok(McpPersonReply::Approvals {
+                            approvals,
+                            next: cursor,
+                        });
+                    }
+                }
+            }
+            if ended {
+                return Ok(McpPersonReply::Approvals {
+                    approvals,
+                    next: None,
+                });
+            }
+        }
+    }
+
+    /// One approval, only for someone who may decide it.
+    pub async fn read_tool_approval_card(
+        &self,
+        person: &PersonId,
+        approval: &McpToolApprovalId,
+    ) -> Result<McpPersonReply, StoreFailure> {
+        let Some(row) = read_tool_approval(self.host, approval).await? else {
+            return Ok(refused(McpPersonRefusal::NotFound));
+        };
+        if !self
+            .may_decide(person, &row.workspace, row.required_approver.as_ref())
+            .await?
+        {
+            return Ok(refused(McpPersonRefusal::NotPermitted));
+        }
+        Ok(McpPersonReply::Approval {
+            approval: Box::new(row.card()),
+        })
+    }
+
+    /// Approve or decline one pending approval as `person`. Answers with the
+    /// card, and that card for the host to push to whoever may see it.
+    pub async fn decide_tool_approval(
+        &self,
+        person: &PersonId,
+        approval: &McpToolApprovalId,
+        decision: McpToolApprovalDecision,
+        now: Timestamp,
+    ) -> Result<McpPersonReply, StoreFailure> {
+        let Some(row) = read_tool_approval(self.host, approval).await? else {
+            return Ok(refused(McpPersonRefusal::NotFound));
+        };
+        if !self
+            .may_decide(person, &row.workspace, row.required_approver.as_ref())
+            .await?
+        {
+            return Ok(refused(McpPersonRefusal::NotPermitted));
+        }
+        if row.is_due(now) {
+            let ended = refused(McpPersonRefusal::AlreadyTerminal);
+            self.stage_person_answer(&ended)?;
+            self.expire_tool_approval(&row, now).await?;
+            return Ok(ended);
+        }
+        let now_ms = now.timestamp_millis();
+        let event = match decision {
+            McpToolApprovalDecision::Approve => McpToolApprovalEvent::Approve {
+                approver: person.clone(),
+                now_ms,
+            },
+            McpToolApprovalDecision::Decline => McpToolApprovalEvent::Decline {
+                approver: person.clone(),
+                now_ms,
+            },
+        };
+        let next = match McpToolApprovalMachine::apply(&row.status, event) {
+            Ok((status, _)) => row.moved_to(status, now),
+            Err(McpToolApprovalOutcomeError::Refused(
+                McpToolApprovalRefusal::ApproverNotPermitted,
+            )) => {
+                return Ok(refused(McpPersonRefusal::NotPermitted));
+            }
+            Err(_) => return Ok(refused(McpPersonRefusal::AlreadyTerminal)),
+        };
+        let answer = McpPersonReply::Approval {
+            approval: Box::new(next.card()),
+        };
+        self.stage_person_answer(&answer)?;
+        let applied = match &next.status {
+            McpToolApprovalStatus::ApprovedUnconsumed { .. } => {
+                self.approve(&next, person, now).await?
+            }
+            McpToolApprovalStatus::Pending { .. }
+            | McpToolApprovalStatus::Consumed { .. }
+            | McpToolApprovalStatus::Declined { .. }
+            | McpToolApprovalStatus::Withdrawn
+            | McpToolApprovalStatus::Expired
+            | McpToolApprovalStatus::Superseded => {
+                self.end_approval(
+                    &row,
+                    next.clone(),
+                    McpAuditActorKind::Person,
+                    Some(person.to_string()),
+                    now,
+                )
+                .await?
+            }
+        };
+        if !applied {
+            return Ok(refused(McpPersonRefusal::AlreadyTerminal));
+        }
+        Ok(answer)
+    }
+
+    /// Record an approval and move its due entry to the +10m consume deadline.
+    /// Write an approval with its moved consume deadline and the approving
+    /// person's audit row, in one batch.
+    async fn approve(
+        &self,
+        next: &ToolApprovalRow,
+        person: &PersonId,
+        now: Timestamp,
+    ) -> Result<bool, StoreFailure> {
+        let Some(operation) = read_operation(self.host, &next.operation).await? else {
+            return Err(corrupt("mcp_tool_approval_details.operation_id"));
+        };
+        let Some(attachment) = read_attachment(self.host, &next.attachment).await? else {
+            return Err(corrupt("mcp_tool_approval_details.attachment_id"));
+        };
+        let mut statements = plan_tool_approval_change(next, now)?.to_vec();
+        statements.extend(plan_due_entry(
+            DueKind::McpToolApproval,
+            next.id.as_str(),
+            next.due_at_ms(),
+            now,
+        )?);
+        statements.push(self.audit(
+            &operation,
+            McpAuditActorKind::Person,
+            Some(person.to_string()),
+            &attachment,
+            McpAuditOutcome::Approved,
+            now,
+        )?);
+        Ok(self.commit(statements, true).await? == Committed::Applied)
+    }
+}

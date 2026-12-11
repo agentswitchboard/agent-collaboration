@@ -234,3 +234,59 @@ async fn workspace_governance_calls_answer_people_and_refuse_machines() -> Resul
     fixture.close().await?;
     observed
 }
+
+/// D7 / D11: a machine session never decides (or even reads) an MCP tool
+/// approval: `mcpPerson` on the machine link is `notPermitted`, for a decide
+/// and for a read alike.
+#[tokio::test]
+async fn the_machine_link_refuses_mcp_person_calls() -> Result<()> {
+    use central_link_protocol::mcp_control_plane_rpc::{McpPersonOp, McpToolApprovalDecision};
+    let fixture = start_fixture().await?;
+    let observed = async {
+        let org: OrganizationId = signed::ORGANIZATION.to_owned().try_into()?;
+        let mut machine = fixture.connect().await?;
+        let _welcome = receive(&mut machine).await?;
+        let calls = [
+            (
+                "019f0000-0000-7000-8000-00000000e201",
+                McpPersonOp::DecideMcpToolApproval {
+                    operation_id: "019f0000-0000-7000-8000-00000000e202".parse()?,
+                    approval_id: "019f0000-0000-7000-8000-00000000e203".parse()?,
+                    decision: McpToolApprovalDecision::Approve,
+                },
+            ),
+            (
+                "019f0000-0000-7000-8000-00000000e204",
+                McpPersonOp::ListAccounts {},
+            ),
+        ];
+        for (correlation, body) in calls {
+            let correlation: CorrelationId = correlation.parse()?;
+            send(
+                &mut machine,
+                &LinkFrame::Data(DataFrame::CallCentral {
+                    correlation_id: correlation.clone(),
+                    request: Box::new(CentralCall::McpPerson(Envelope {
+                        target: org.clone(),
+                        body,
+                    })),
+                }),
+            )
+            .await?;
+            let expected = LinkFrame::Data(DataFrame::CentralCallReply {
+                correlation_id: correlation,
+                result: Box::new(TypedCallResult::Refused {
+                    reason: LinkCallRefusal::NotPermitted,
+                }),
+            });
+            let answered = receive(&mut machine).await?;
+            if answered != expected {
+                return Err(format!("machine link answered mcpPerson: {answered:?}").into());
+            }
+        }
+        Ok(())
+    }
+    .await;
+    fixture.close().await?;
+    observed
+}

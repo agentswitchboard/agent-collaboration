@@ -560,6 +560,13 @@ impl DurableObject for CentralObject {
         let path = request.path();
         let is_signin = crate::organization_signin_link::is_signin_path(&path);
         let is_internal_kek_rotation = path.starts_with("/internal/kek-rotation/");
+        use central_link_protocol::mcp_control_plane_rpc::{
+            MCP_PORTAL_ROUTE, PRIVATE_MCP_PORTAL_ENTRY,
+        };
+        let is_mcp_portal = path == MCP_PORTAL_ROUTE;
+        if is_mcp_portal && !has_entry(&request, PRIVATE_MCP_PORTAL_ENTRY)? {
+            return Response::empty().map(|response| response.with_status(403));
+        }
         use crate::workspace_link_entry::{PUBLIC_WS_ENTRY, link_route};
         let upgrade_route = link_route(&path);
         if (is_signin || is_internal_kek_rotation)
@@ -620,6 +627,9 @@ impl DurableObject for CentralObject {
             return self
                 .handle_internal_kek_rotation(organization, request)
                 .await;
+        }
+        if is_mcp_portal {
+            return self.handle_mcp_portal(organization, request).await;
         }
         if is_signin {
             let runtime = match self
@@ -707,8 +717,11 @@ mod signin_launcher_controls;
 
 #[path = "workspace_machine_link.rs"]
 mod workspace_machine_link;
+
 #[path = "workspace_machine_link_io.rs"]
 mod workspace_machine_link_io;
+#[path = "workspace_mcp_portal.rs"]
+mod workspace_mcp_portal;
 
 #[path = "workspace_pending_mac_calls.rs"]
 mod workspace_pending_mac_calls;

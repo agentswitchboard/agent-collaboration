@@ -35,3 +35,4 @@ mod engine_owner_guards;
 mod engine_unit_revival;
 mod engine_window_revival;
 mod entry_boundaries;
+mod mcp_portal_entry;

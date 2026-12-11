@@ -190,7 +190,43 @@ workspace_identifiers!(
     TicketAuthoritySyncId,
     /// One Central workspace-capability ticket signing key (`kid`).
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
-    TicketSigningKeyId
+    TicketSigningKeyId,
+    /// One registered external MCP server or SaaS API (`switchboard-mcp-portal` E2).
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    McpConnectorId,
+    /// One connected upstream account's non-secret metadata (E4); Vault keys its
+    /// sealed credential by the same id.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    McpAccountId,
+    /// One OAuth connect ceremony Central authorized to activate an account.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    McpCeremonyId,
+    /// One workspace's explicit opt-in to a connector (E3).
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    McpAttachmentId,
+    /// One per-machine, per-bot or per-person narrowing grant on an attachment.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    McpSubjectGrantId,
+    /// One exact-tool policy rule (E5).
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    McpToolRuleId,
+    /// One preview -> confirm policy proposal (E8).
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    McpPolicyProposalId,
+    /// One append-only permission change event.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    McpPermissionEventId,
+    /// One tool-call operation (E6).
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    McpOperationId,
+    /// One `mcp_tool_call` durable action approval (E7): its approval id.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    McpToolApprovalId,
+    /// One dispatch lease Central grants when it arms an operation.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    McpDispatchLeaseId,
+    /// One operation audit log row.
+    McpAuditEventId
 );
 
 /// The session operation ID parser returns this when supplied text is not a canonical RFC UUIDv7.

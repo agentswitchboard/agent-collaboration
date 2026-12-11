@@ -159,6 +159,11 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   workspace (never a truncated ticket); an explicit pair issues a ticket the Router admits;
   and at exactly 160 the unselected request issues all 160.
 
+- `organization_signin::mcp_portal_entry`: the private MCP portal route on the
+  owner-only sign-in listener gives the same typed replies as workerd: a poll for an
+  unknown operation, a mixed-credential body refused 400, and the held Stage 1 calls
+  refused `unauthenticated` (DEL-MP-1a M2).
+
 - `organization_signin::machine_login`: the real private device/token decision
   routes, exact immutable three-field approval replies across reopen, both BA1
   grant orders, generation-stable active repeats, code and receipt boundaries,

@@ -287,3 +287,47 @@ fn workspace_bot_call_dispatches_on_both_client_routes_and_refuses_retired_discr
         );
     }
 }
+
+/// DEL-MP-1a: an MCP call reaches Central on both client routes with its
+/// operation intact; another organization's is refused before any read.
+#[test]
+fn mcp_person_calls_dispatch_on_both_routes_and_refuse_another_organization() {
+    use central_link_protocol::mcp_control_plane_rpc::McpPersonOp;
+    use central_link_protocol::{DataFrame, LinkCallRefusal, LinkFrame, TypedCallResult};
+    let decide = json!({"operation":"decideMcpToolApproval",
+        "operationId":"019f0000-0000-7000-8000-00000000f010",
+        "approvalId":"019f0000-0000-7000-8000-00000000f011","decision":"approve"});
+    let foreign = json!({"kind":"callCentral","correlationId":"019f0000-0000-7000-8000-0000000000b1",
+        "request":{"call":"mcpPerson","envelope":{"target":"019f0000-0000-7000-8000-00000000f0ff","body":decide}}})
+    .to_string();
+    for client in [PersonClientType::Web, PersonClientType::Cli] {
+        let connection = attachment(client);
+        let frame = dispatch(&connection, &call(1, "mcpPerson", decide.clone()));
+        assert!(
+            matches!(frame, PersonFrame::McpPerson { ref request, .. }
+                if matches!(request.body, McpPersonOp::DecideMcpToolApproval { .. })),
+            "{client:?}"
+        );
+        let listed = dispatch(
+            &connection,
+            &call(2, "mcpPerson", json!({"operation":"listAccounts"})),
+        );
+        assert!(
+            matches!(listed, PersonFrame::McpPerson { ref request, .. }
+                if matches!(request.body, McpPersonOp::ListAccounts {})),
+            "{client:?}"
+        );
+        assert!(
+            matches!(
+                dispatch(&connection, &foreign),
+                PersonFrame::Reply(ref frames)
+                    if matches!(
+                        frames.as_slice(),
+                        [LinkFrame::Data(DataFrame::CentralCallReply { result, .. })]
+                            if matches!(result.as_ref(), TypedCallResult::Refused { reason: LinkCallRefusal::WrongTarget })
+                    )
+            ),
+            "{client:?}"
+        );
+    }
+}

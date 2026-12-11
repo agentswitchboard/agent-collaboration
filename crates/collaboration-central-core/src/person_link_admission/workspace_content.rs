@@ -248,6 +248,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::IssueMachineCapabilityTicket { .. }
             | PersonFrame::SubscribeTicketAuthority(_)
             | PersonFrame::Board { .. }
+            | PersonFrame::McpPerson { .. }
             | PersonFrame::Approval { .. } => Ok(PersonLinkReply::ProtocolViolation),
         }
     }

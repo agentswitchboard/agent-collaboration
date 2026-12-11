@@ -10,6 +10,7 @@ mod change_record_projection;
 mod frame_turns;
 mod machine_management;
 mod machine_revocation;
+mod mcp_person_calls;
 mod organization_workspaces;
 mod owner_decision;
 mod person_session_list;
@@ -430,6 +431,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::PersonSessionApproval { .. }) => {
                 return self
                     .handle_workspace_governance(connection, turn, frame, organization, person)
+                    .await;
+            }
+            PersonFrame::McpPerson {
+                correlation,
+                request,
+            } => {
+                return self
+                    .handle_mcp_person(connection, turn, correlation, request)
                     .await;
             }
             PersonFrame::AuthorizeSessionReattachment {

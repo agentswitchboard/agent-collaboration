@@ -1,8 +1,9 @@
 //! A dedicated owner-only Unix listener for the modern private sign-in routes.
 //!
-//! It serves only Sign-in's internal HTTP calls: organization provisioning,
-//! floor revisions, device login and digests. It serves no WebSocket; people
-//! dial central's public `/ws/web` and `/ws/cli` routes directly.
+//! It serves only Sign-in's internal HTTP calls (organization provisioning,
+//! floor revisions, device login and digests) and the private MCP portal
+//! route. It serves no WebSocket; people dial central's public `/ws/web` and
+//! `/ws/cli` routes directly.
 
 use crate::TokioWorkspaceHost;
 use futures_util::FutureExt;
@@ -69,7 +70,8 @@ impl OrganizationSignInLink {
             remove_owned_socket(socket, metadata.dev(), metadata.ino())?;
             return Err(error.into());
         }
-        let router = collaboration_central_core::organization_signin_router(host);
+        let router = collaboration_central_core::organization_signin_router(host.clone())
+            .merge(collaboration_central_core::mcp_portal_router(host));
         let stop = CancellationToken::new();
         let stopped = stop.clone();
         let task = tokio::spawn(async move {

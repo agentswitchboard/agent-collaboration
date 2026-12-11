@@ -1,4 +1,5 @@
 //! Core's concrete timed jobs and whole-unit execution.
+use super::mcp_dispatch::{McpDueKind, mcp_operation_subject, mcp_tool_approval_subject};
 use crate::WorkspaceRuntime;
 use crate::s4a_wake_composition::{S4aDueKind, s4a_delivery_subject, s4a_wake_subject};
 use crate::s4b_schedule_composition::{S4bDueKind, s4b_run_subject, s4b_schedule_subject};
@@ -28,6 +29,8 @@ pub enum DueKind {
     S4aWakeDelivery,
     S4bSchedule,
     S4bScheduleRun,
+    McpToolApproval,
+    McpOperation,
     #[cfg(feature = "test-support")]
     Probe,
 }
@@ -46,6 +49,8 @@ impl DueKind {
             Self::S4aWakeDelivery => S4aDueKind::Delivery.machine_kind(),
             Self::S4bSchedule => S4bDueKind::Schedule.machine_kind(),
             Self::S4bScheduleRun => S4bDueKind::Run.machine_kind(),
+            Self::McpToolApproval => McpDueKind::ToolApproval.machine_kind(),
+            Self::McpOperation => McpDueKind::Operation.machine_kind(),
             #[cfg(feature = "test-support")]
             Self::Probe => MachineKind("engine_probe"),
         }
@@ -71,6 +76,10 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             DueKind::S4bSchedule,
             DueKind::ApprovalRequestExpiry,
             DueKind::NoticeWindow,
+            // An approval past its deadline closes its pending operation
+            // before that batch's armed deadlines settle.
+            DueKind::McpToolApproval,
+            DueKind::McpOperation,
             #[cfg(feature = "test-support")]
             DueKind::Probe,
         ]
@@ -88,6 +97,8 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                     | DueKind::S4aWakeDelivery
                     | DueKind::S4bSchedule
                     | DueKind::S4bScheduleRun
+                    | DueKind::McpToolApproval
+                    | DueKind::McpOperation
             ) {
                 DueCutoff::BatchStart
             } else {
@@ -117,6 +128,14 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                 }),
                 DueKind::S4bScheduleRun => TimedRowOrder::OneAtATime(OrderedRowControl {
                     attempt_subject: s4b_run_subject,
+                    retirement_threshold: RetirementThreshold::DEFAULT,
+                }),
+                DueKind::McpToolApproval => TimedRowOrder::OneAtATime(OrderedRowControl {
+                    attempt_subject: mcp_tool_approval_subject,
+                    retirement_threshold: RetirementThreshold::DEFAULT,
+                }),
+                DueKind::McpOperation => TimedRowOrder::OneAtATime(OrderedRowControl {
+                    attempt_subject: mcp_operation_subject,
                     retirement_threshold: RetirementThreshold::DEFAULT,
                 }),
                 DueKind::Wake
@@ -192,6 +211,24 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                 return fleet_engine::read_due_entries(
                     store,
                     central_engine_model::DueListKind::S4aWakeDeliveries,
+                    cutoff,
+                    limit,
+                )
+                .await;
+            }
+            DueKind::McpToolApproval => {
+                return fleet_engine::read_due_entries(
+                    store,
+                    central_engine_model::DueListKind::McpToolApprovals,
+                    cutoff,
+                    limit,
+                )
+                .await;
+            }
+            DueKind::McpOperation => {
+                return fleet_engine::read_due_entries(
+                    store,
+                    central_engine_model::DueListKind::McpOperations,
                     cutoff,
                     limit,
                 )
@@ -329,6 +366,16 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                     .dispatch_due_s4a(engine, S4aDueKind::Delivery, row)
                     .await
             }
+            DueKind::McpToolApproval => {
+                runtime
+                    .dispatch_due_mcp(engine, McpDueKind::ToolApproval, row)
+                    .await
+            }
+            DueKind::McpOperation => {
+                runtime
+                    .dispatch_due_mcp(engine, McpDueKind::Operation, row)
+                    .await
+            }
         };
         match kind {
             // An S4a wake counts only when it fired an occurrence as a new delivery: a
@@ -343,7 +390,9 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             | DueKind::ApprovalRequestExpiry
             | DueKind::NoticeWindow
             | DueKind::S4aWakeDelivery
-            | DueKind::S4bScheduleRun => {}
+            | DueKind::S4bScheduleRun
+            | DueKind::McpToolApproval
+            | DueKind::McpOperation => {}
             #[cfg(feature = "test-support")]
             DueKind::Probe => {}
         }

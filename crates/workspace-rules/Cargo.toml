@@ -12,7 +12,8 @@ central-storage.workspace = true
 state-machine-core.workspace = true
 
 [dev-dependencies]
-hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+central-engine-test-support.workspace = true
+hegel ={ package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 proptest.workspace = true
 serde_json.workspace = true
 
