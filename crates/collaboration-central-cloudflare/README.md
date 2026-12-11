@@ -43,7 +43,11 @@ alone mounts a fetch entry, for its storage and workspace case routes.
 
 ## Private organization sign-in link
 
-The `link` feature builds a separate Worker for the five private sign-in routes.
+The `link` feature builds a separate Worker for the five private sign-in routes and
+the private MCP portal route (`POST /internal/mcp-portal`, which the Dispatch & Vault
+Worker reaches through its `CENTRAL_MCP` binding). It marks each forwarded request
+with its own `x-central-entry` (`private-signin` or `private-mcp-portal`), and the
+object refuses a portal call without `private-mcp-portal` with an empty 403.
 Its `CENTRAL` binding addresses the public Worker's `CentralObject` namespace;
 it owns no separate Durable Object namespace. The deployment template is
 `cloudflare-link.config.ts`, with public URLs and preview URLs disabled.

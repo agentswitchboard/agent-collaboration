@@ -18,11 +18,15 @@ pub enum DueKind {
     S4aWakeDelivery,
     S4bSchedule,
     S4bScheduleRun,
+    /// An MCP tool approval's pending expiry or +10m consume deadline.
+    McpToolApproval,
+    /// An armed MCP operation's +60s armed deadline.
+    McpOperation,
     LegacyWorkspaceDrains,
 }
 
 impl DueKind {
-    pub const GRID: [Self; 10] = [
+    pub const GRID: [Self; 12] = [
         Self::WakeTimer,
         Self::AutomationTimer,
         Self::SystemMessageExpiry,
@@ -33,6 +37,8 @@ impl DueKind {
         Self::S4aWakeDelivery,
         Self::S4bSchedule,
         Self::S4bScheduleRun,
+        Self::McpToolApproval,
+        Self::McpOperation,
     ];
 
     pub const fn tag(self) -> &'static str {
@@ -47,6 +53,8 @@ impl DueKind {
             Self::S4aWakeDelivery => "s4a_wake_delivery",
             Self::S4bSchedule => "s4b_schedule",
             Self::S4bScheduleRun => "s4b_schedule_run",
+            Self::McpToolApproval => "mcp_tool_approval",
+            Self::McpOperation => "mcp_operation",
             Self::LegacyWorkspaceDrains => "legacy_workspace_drains",
         }
     }
@@ -63,6 +71,8 @@ impl DueKind {
             "s4a_wake_delivery" => Some(Self::S4aWakeDelivery),
             "s4b_schedule" => Some(Self::S4bSchedule),
             "s4b_schedule_run" => Some(Self::S4bScheduleRun),
+            "mcp_tool_approval" => Some(Self::McpToolApproval),
+            "mcp_operation" => Some(Self::McpOperation),
             "legacy_workspace_drains" => Some(Self::LegacyWorkspaceDrains),
             _ => None,
         }
@@ -79,7 +89,9 @@ impl DueKind {
             | Self::S4aWake
             | Self::S4aWakeDelivery
             | Self::S4bSchedule
-            | Self::S4bScheduleRun => DueLane::OnGrid,
+            | Self::S4bScheduleRun
+            | Self::McpToolApproval
+            | Self::McpOperation => DueLane::OnGrid,
             Self::LegacyWorkspaceDrains => DueLane::Legacy,
         }
     }

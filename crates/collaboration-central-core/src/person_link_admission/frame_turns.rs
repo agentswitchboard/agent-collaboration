@@ -40,6 +40,7 @@ pub(super) fn person_frame_needs_central_turn(frame: &PersonFrame) -> bool {
             request.body,
             PersonSessionApprovalOp::ListMyMachineSessionApprovals { .. }
         ),
+        PersonFrame::McpPerson { request, .. } => request.body.mutates(),
         PersonFrame::Approval { operation, .. } => {
             matches!(operation, ApprovalPersonOperation::Decide(_))
         }

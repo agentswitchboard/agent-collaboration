@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH effective AS (\n    SELECT timed.subject_key, timed.occurrence_ms,\n        CASE WHEN attempt.uses_subject_attempt THEN attempt.due_at_ms\n             ELSE timed.occurrence_ms END AS due_at_ms\n    FROM mcp_owner_due_times timed\n    LEFT JOIN engine_due_attempt_controls attempt\n        ON attempt.machine_kind = 'mcp_tool_approval' AND attempt.subject_key = timed.subject_key\n    WHERE timed.work_kind = 'mcp_tool_approval'\n        AND (attempt.retired IS NULL OR NOT attempt.retired)\n)\nSELECT subject_key AS \"subject_key?: String\",\n       occurrence_ms AS \"occurrence_ms!: i64\",\n       due_at_ms AS \"effective_due_ms!: i64\"\nFROM effective\nWHERE occurrence_ms BETWEEN -9223372036854 AND 9223372036854 AND due_at_ms <= ?1\nORDER BY due_at_ms, subject_key\nLIMIT ?2;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "subject_key?: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_operations",
+            "name": "operation_id"
+          }
+        }
+      },
+      {
+        "name": "occurrence_ms!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "mcp_operations",
+            "name": "armed_deadline_ms"
+          }
+        }
+      },
+      {
+        "name": "effective_due_ms!: i64",
+        "ordinal": 2,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "73f9eef794d9c0217ed53338fabf4f38550461d5c2b12d225811d785487bf63a"
+}

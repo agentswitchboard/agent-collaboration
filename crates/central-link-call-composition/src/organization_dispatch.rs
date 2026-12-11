@@ -324,6 +324,9 @@ where
                 | CentralCall::PostToThread(_)
                 | CentralCall::FetchPersonInbox(_)
                 | CentralCall::SendPersonDirectNudge(_)
+                // MCP management and tool-approval decisions belong to a
+                // signed-in person; no session decides or passes one on (D7).
+                | CentralCall::McpPerson(_)
                 // Answered by the runtime's governance store before dispatch.
                 | CentralCall::SessionActionApproval(_)
                 | CentralCall::RecordOwnerDecision(_) => Ok(TypedCallResult::Refused {

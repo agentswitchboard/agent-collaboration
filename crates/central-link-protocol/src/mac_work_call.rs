@@ -247,7 +247,8 @@ impl MacReplyExpectation {
             | CentralCall::PostToThread(_)
             | CentralCall::FetchPersonInbox(_)
             | CentralCall::SendPersonDirectNudge(_)
-            | CentralCall::AuthorizeSessionReattachment(_) => {
+            | CentralCall::AuthorizeSessionReattachment(_)
+            | CentralCall::McpPerson(_) => {
                 return Err(NonMacWorkCall::Person);
             }
         };

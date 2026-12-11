@@ -124,6 +124,12 @@ fn damaged_or_foreign_rows_fail_as_corrupt() {
     for overrides in [
         vec![("kind", text("workspace_join"))],
         vec![("kind", text("session_join"))],
+        // 0033 lets an mcp_tool_call row carry no requester; a session
+        // approval reader refuses both that kind and a NULL requester.
+        vec![("kind", text("mcp_tool_call"))],
+        vec![("requester_person_id", SqlValue::Null)],
+        vec![("requester_org_revision", SqlValue::Null)],
+        vec![("requester_person_revision", SqlValue::Null)],
         vec![("state", text("superseded"))],
         vec![("state", text("approved"))],
         vec![("detail_json", text(r#"{"machineId":"x"}"#))],

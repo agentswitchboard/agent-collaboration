@@ -12,9 +12,9 @@ fn approved_row() -> AdmissionApprovalRow {
     AdmissionApprovalRow {
         approval_id: "019f0000-0000-7000-8000-00000000a0f2".to_owned(),
         workspace_id: "019f0000-0000-7000-8000-00000000a0f3".to_owned(),
-        requester_person_id: OWNER.to_owned(),
-        requester_org_revision: 3,
-        requester_person_revision: 4,
+        requester_person_id: Some(OWNER.to_owned()),
+        requester_org_revision: Some(3),
+        requester_person_revision: Some(4),
         state: "approved".to_owned(),
         resolution_reason: Some("manager_approved".to_owned()),
         decided_by_person_id: Some(OWNER.to_owned()),
@@ -48,11 +48,34 @@ fn a_sound_approval_row_decodes_with_its_pinned_revisions() {
 fn an_approval_row_with_a_revision_out_of_range_is_corrupt() {
     for (organization, person) in [(0, 4), (3, 0), (-1, 4), (3, 1 << 53)] {
         let row = AdmissionApprovalRow {
-            requester_org_revision: organization,
-            requester_person_revision: person,
+            requester_org_revision: Some(organization),
+            requester_person_revision: Some(person),
             ..approved_row()
         };
         assert!(is_corrupt(row.decode()), "{organization} {person}");
+    }
+}
+
+/// Migration 0033 makes the requester columns nullable for Workspace Bot
+/// `mcp_tool_call` rows; a session admission row without them is damage.
+#[test]
+fn an_approval_row_without_its_requester_or_pins_is_corrupt() {
+    let rows = [
+        AdmissionApprovalRow {
+            requester_person_id: None,
+            ..approved_row()
+        },
+        AdmissionApprovalRow {
+            requester_org_revision: None,
+            ..approved_row()
+        },
+        AdmissionApprovalRow {
+            requester_person_revision: None,
+            ..approved_row()
+        },
+    ];
+    for row in rows {
+        assert!(is_corrupt(row.decode()));
     }
 }
 

@@ -362,7 +362,9 @@ pub(crate) fn decode_row(
                 detail.consumed_at,
             )
         }
-        DurableActionKind::WorkspaceJoin => return Err(corrupt("durable_action_approvals.kind")),
+        DurableActionKind::WorkspaceJoin | DurableActionKind::McpToolCall => {
+            return Err(corrupt("durable_action_approvals.kind"));
+        }
     };
     let status = match (state, resolution) {
         (JoinRequestState::Pending, None) => SessionApprovalStatus::Pending,

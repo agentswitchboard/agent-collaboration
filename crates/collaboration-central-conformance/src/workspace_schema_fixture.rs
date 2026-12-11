@@ -287,7 +287,14 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "mail_notification_window_items",
     "mail_notification_windows",
     "mail_workspace_drains",
+    "mcp_connected_accounts",
+    "mcp_connector_catalog",
+    "mcp_operation_audit_log",
+    "mcp_operations",
+    "mcp_policy_proposals",
+    "mcp_tool_approval_details",
     "org_kek_commit_floor",
+    "permission_change_events",
     "runtime_request_log",
     "signin_authorization_floors",
     "signin_change_records",
@@ -298,9 +305,12 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "workspace_bot_internal_sessions",
     "workspace_collaborations",
     "workspace_governance_events",
+    "workspace_mcp_attachments",
+    "workspace_mcp_subject_grants",
     "workspace_member_events",
     "workspace_members",
     "workspace_shared_threads",
+    "workspace_tool_rules",
 ];
 
 /// The owning-host fixtures install the due-engine probe migration as well.

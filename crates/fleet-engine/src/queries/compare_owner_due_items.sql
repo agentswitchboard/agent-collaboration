@@ -46,6 +46,8 @@ owner_millis AS (
     UNION ALL
     SELECT work_kind, subject_key, 1, occurrence_ms FROM s4b_owner_due_times
     UNION ALL
+    SELECT work_kind, subject_key, 1, occurrence_ms FROM mcp_owner_due_times
+    UNION ALL
     SELECT 's4b_schedule_run', run_id, 1, retention_ms
     FROM (SELECT run_id, unixepoch(substr(json_extract(state_json, '$.expiredAt'), 1, 19) || 'Z') * 1000
         + CASE WHEN substr(json_extract(state_json, '$.expiredAt'), 20, 1) = '.'

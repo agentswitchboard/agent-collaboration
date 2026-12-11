@@ -243,6 +243,8 @@ declare_timed_due_lists! {
     S4aWakeDeliveries, s4a_wake_delivery_list, "../fleet-wakes/src/queries/read_due_s4a_wake_deliveries.sql";
     S4bSchedules, s4b_schedule_list, "../fleet-schedules/src/queries/read_due_s4b_schedules.sql";
     S4bScheduleRuns, s4b_run_list, "../fleet-schedules/src/queries/read_due_s4b_schedule_runs.sql";
+    McpToolApprovals, mcp_tool_approval_list, "../collaboration-central-core/src/mcp_control_plane/queries/read_due_mcp_tool_approvals.sql";
+    McpOperations, mcp_operation_list, "../collaboration-central-core/src/mcp_control_plane/queries/read_due_mcp_operations.sql";
     #[cfg(feature = "test-support")]
     Probes, probe_list, "../collaboration-central-core/src/engine/queries/read_due_probes.sql";
 }
@@ -320,6 +322,8 @@ where
         DueListKind::S4aWakeDeliveries => DueKind::S4aWakeDelivery,
         DueListKind::S4bSchedules => DueKind::S4bSchedule,
         DueListKind::S4bScheduleRuns => DueKind::S4bScheduleRun,
+        DueListKind::McpToolApprovals => DueKind::McpToolApproval,
+        DueListKind::McpOperations => DueKind::McpOperation,
         #[cfg(feature = "test-support")]
         DueListKind::Probes => return read_due_list(transaction, query, None).await,
     };

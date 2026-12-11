@@ -66,6 +66,7 @@ mod workspace_collaboration_requests;
 mod workspace_collaboration_store;
 #[cfg(feature = "test-support")]
 pub use governance_list_turn::GovernanceExpiryHold;
+mod organization_request_replay;
 mod workspace_governance;
 mod workspace_governance_store;
 pub use workspace_governance_store::GovernanceCaller;
@@ -81,6 +82,7 @@ mod workspace_runtime;
 #[cfg(feature = "test-support")]
 pub use machine_login_test_control::{MachineLoginControl, machine_login_control};
 pub use workspace_runtime::WorkspaceRuntime;
+pub use workspace_runtime::mcp_portal_entry::McpPortalEntryAnswer;
 mod applying_request_failure;
 mod organization_workspace_plans;
 mod organization_workspace_reads;
@@ -101,6 +103,7 @@ mod central_timer_plans;
 mod central_timers;
 mod direct_send_requests;
 mod mail_delivery_authority;
+pub mod mcp_control_plane;
 pub use mail_delivery_authority::{MailRefillOutcome, PreparedMailOffer};
 mod notice_mailbox;
 mod s4a_wake_composition;
@@ -170,6 +173,8 @@ mod private_machine_revocation;
 pub use organization_admin_contract::*;
 pub use organization_signin_http::organization_signin_router;
 pub use organization_signin_port::OrganizationSignInPort;
+mod mcp_portal_http;
+pub use mcp_portal_http::{McpPortalPort, mcp_portal_router};
 
 #[cfg(test)]
 #[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
