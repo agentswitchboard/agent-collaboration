@@ -501,6 +501,31 @@ impl ProviderSessionEventHub {
         Ok(history.typed.attach(history.replay_epoch))
     }
 
+    /// The typed items now and every later change, for a watcher that follows a stored
+    /// session through this run (R62). A stored session this run has not loaded yet is
+    /// followed from its empty view, as [`SessionEventHub::attach`] follows it, so its items
+    /// reach the watcher once it runs. A session that is not stored, or that the hub may not
+    /// show, is not found.
+    pub async fn follow_typed_items(
+        &self,
+        session: SessionRef,
+    ) -> Result<TypedItemsAttachment, SessionEventHubError> {
+        self.check_managed_visibility(&session).await?;
+        let loaded = self.histories.lock().await.contains_key(&session);
+        if !loaded && !self.persisted_session_exists(&session).await? {
+            return Err(SessionEventHubError::SessionNotFound);
+        }
+        let history = self
+            .histories
+            .lock()
+            .await
+            .entry(session)
+            .or_insert_with(|| Arc::new(Mutex::new(SessionHistory::new(self.subscriber_capacity))))
+            .clone();
+        let history = history.lock().await;
+        Ok(history.typed.attach(history.replay_epoch))
+    }
+
     /// The agent's own identity kept beside a placed item's Router id (R25), such as the
     /// tool-call id an approval must be answered under.
     pub async fn typed_item_correlation(

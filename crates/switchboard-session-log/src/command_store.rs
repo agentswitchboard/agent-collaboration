@@ -273,6 +273,28 @@ impl SessionLogStore {
             .collect()
     }
 
+    /// Every session whose current history holds a prompt the agent took into a turn and no
+    /// output has yet been seen answering (R62), so a Router that restarted watches its agent
+    /// output again without waiting to be asked about the session.
+    pub async fn sessions_with_placed_prompts(
+        &mut self,
+    ) -> Result<Vec<SessionLogKey>, SessionLogStoreError> {
+        let keys: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT headers.session_key \
+             FROM session_command_receipts AS receipts \
+             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
+             JOIN session_events AS placed ON placed.event_id = receipts.latest_event_id \
+             WHERE receipts.receipt_state = ? AND receipts.turn_id IS NOT NULL \
+               AND placed.history_id = headers.current_history_id \
+             ORDER BY headers.session_key",
+        )
+        .bind(stored_state(CommandReceiptState::Placed))
+        .fetch_all(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        Ok(keys.into_iter().map(SessionLogKey::new).collect())
+    }
+
     /// The next fixed place an item may be given in the session's current history.
     pub async fn next_item_place(
         &mut self,

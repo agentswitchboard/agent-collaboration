@@ -23,7 +23,9 @@ use tokio_util::sync::CancellationToken;
 use crate::command_service::SessionCommandService;
 
 /// Watches `session`'s agent output until shutdown or until the hub no longer holds it; the
-/// session is then watched again the next time the owner asks about it.
+/// session is then watched again the next time the owner asks about it. A stored session this
+/// Router run has not loaded yet is followed from its empty view, so a prompt placed before a
+/// restart is seen at the output its session gives once it runs again.
 pub(crate) async fn watch_agent_output(
     session: SessionLogKey,
     service: SessionCommandService,
@@ -32,7 +34,7 @@ pub(crate) async fn watch_agent_output(
     shutdown: CancellationToken,
 ) {
     if let Some(hub_session) = hub_session_for_log_key(&session) {
-        while let Ok(attachment) = hub.subscribe_typed_items(hub_session.clone()).await {
+        while let Ok(attachment) = hub.follow_typed_items(hub_session.clone()).await {
             service
                 .agent_output_attached(&session, &attachment.snapshot.items)
                 .await;

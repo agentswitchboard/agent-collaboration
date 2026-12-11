@@ -1,8 +1,9 @@
 //! The command owner's own view of each session it has been asked about: one watcher on the
 //! log writer's live stream telling the owner each `TurnEnded` the log records (R66, D37), and,
 //! when the hub is given, one watcher on the hub's typed items telling it the agent's output
-//! (R62). Whoever drives the agent (the Host's adapter) asks for a session to be watched; the
-//! watches run on a task tracker the composer stops.
+//! (R62). Every session the log holds a placed prompt for is watched from the start; whoever
+//! drives the agent (the Host's adapter) asks for any other session to be watched. The watches
+//! run on a task tracker the composer stops.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -68,7 +69,11 @@ impl TurnEndRequests {
     }
 
     /// Starts the watchers of each requested session on `tasks` until `shutdown`, so whoever
-    /// stops the command owner can wait for every watcher.
+    /// stops the command owner can wait for every watcher. First it watches every session the
+    /// log holds a placed prompt for (R62): a prompt placed before this command owner started
+    /// is seen at the agent's later output without any new command naming its session. When
+    /// the log cannot be read then, those sessions are watched once the owner is asked about
+    /// them, as every other session is.
     pub async fn run(
         mut self,
         service: SessionCommandService,
@@ -76,37 +81,70 @@ impl TurnEndRequests {
         shutdown: CancellationToken,
         tasks: TaskTracker,
     ) {
-        let turn_ends: WatchedSessions = Arc::default();
-        let outputs: WatchedSessions = Arc::default();
+        let watches = SessionWatches {
+            service,
+            writer,
+            agent_output: self.agent_output.take(),
+            turn_ends: Arc::default(),
+            outputs: Arc::default(),
+            shutdown,
+            tasks,
+        };
+        let placed = tokio::select! {
+            biased;
+            () = watches.shutdown.cancelled() => return,
+            placed = watches.writer.sessions_with_placed_prompts() => placed.unwrap_or_default(),
+        };
+        for session in placed {
+            watches.start(session);
+        }
         loop {
             let session = tokio::select! {
                 biased;
-                () = shutdown.cancelled() => return,
+                () = watches.shutdown.cancelled() => return,
                 next = self.requests.recv() => match next {
                     Some(session) => session,
                     None => return,
                 },
             };
-            if start_watching(&turn_ends, &session) {
-                tasks.spawn(watch_turn_ends(
-                    session.clone(),
-                    service.clone(),
-                    Arc::clone(&writer),
-                    Arc::clone(&turn_ends),
-                    shutdown.clone(),
-                ));
-            }
-            if let Some(hub) = &self.agent_output
-                && start_watching(&outputs, &session)
-            {
-                tasks.spawn(watch_agent_output(
-                    session,
-                    service.clone(),
-                    Arc::clone(hub),
-                    Arc::clone(&outputs),
-                    shutdown.clone(),
-                ));
-            }
+            watches.start(session);
+        }
+    }
+}
+
+/// What starting one session's watchers needs, and which sessions are watched now.
+struct SessionWatches {
+    service: SessionCommandService,
+    writer: Arc<SessionLogWriter>,
+    agent_output: Option<Arc<ProviderSessionEventHub>>,
+    turn_ends: WatchedSessions,
+    outputs: WatchedSessions,
+    shutdown: CancellationToken,
+    tasks: TaskTracker,
+}
+
+impl SessionWatches {
+    /// Starts whichever of `session`'s turn-end and agent-output watchers is not running.
+    fn start(&self, session: SessionLogKey) {
+        if start_watching(&self.turn_ends, &session) {
+            self.tasks.spawn(watch_turn_ends(
+                session.clone(),
+                self.service.clone(),
+                Arc::clone(&self.writer),
+                Arc::clone(&self.turn_ends),
+                self.shutdown.clone(),
+            ));
+        }
+        if let Some(hub) = &self.agent_output
+            && start_watching(&self.outputs, &session)
+        {
+            self.tasks.spawn(watch_agent_output(
+                session,
+                self.service.clone(),
+                Arc::clone(hub),
+                Arc::clone(&self.outputs),
+                self.shutdown.clone(),
+            ));
         }
     }
 }

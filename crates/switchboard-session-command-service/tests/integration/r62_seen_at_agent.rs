@@ -84,6 +84,11 @@ async fn a_prompt_placed_before_a_restart_is_seen_at_its_first_output_after_it()
     let before_restart = receipt_state(&rig, &session, &request).await;
     let rig = rig.restart().await;
     let after_restart = receipt_state(&rig, &session, &request).await;
+    let watched_at_start = rig
+        .writer
+        .sessions_with_placed_prompts()
+        .await
+        .expect("placed sessions read");
 
     // Act: the restarted run's hub view is attached, then the agent's first output on the turn.
     rig.service.agent_output_attached(&session.key, &[]).await;
@@ -94,7 +99,16 @@ async fn a_prompt_placed_before_a_restart_is_seen_at_its_first_output_after_it()
         .agent_output_placed(&session.key, &turn, ItemOrder::from(1))
         .await;
 
-    // Assert
+    // Assert: the restarted owner's start would watch exactly this session, and once its
+    // prompt is seen there is nothing left to watch for.
+    assert_eq!(watched_at_start, std::slice::from_ref(&session.key));
+    assert!(
+        rig.writer
+            .sessions_with_placed_prompts()
+            .await
+            .expect("placed sessions read")
+            .is_empty()
+    );
     assert_eq!(before_restart, CommandReceiptState::Placed);
     assert_eq!(
         after_restart,

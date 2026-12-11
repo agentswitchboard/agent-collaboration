@@ -5,20 +5,26 @@
 
 #![expect(
     clippy::expect_used,
-    reason = "A case whose stores cannot be read must fail."
+    clippy::panic,
+    reason = "A case whose stores cannot be read, or an unexpected status answer, must fail."
 )]
 
 use std::path::Path;
 
 use serde_json::{Value, json};
 use session_event_model::ItemFamily;
+use switchboard_session_calls::{
+    ReadContractVersion, RequestStanding, RequestStatusOutcome, RequestStatusRequest,
+    RequestStatusResponse,
+};
 use switchboard_session_log::{CommandEvent, SessionLogEventPayload};
 use switchboard_session_payloads::{CommandReceiptState, Item};
+use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixListener;
 use workspace_ids::RequestId;
 
-use super::commands::{auto, local_owner, person, start, started};
+use super::commands::{address, auto, local_owner, person, start, started};
 use super::rig::{FixtureAgent, Rig, RigSession, user_text};
 
 const PROMPT: &str = "answer once you are let";
@@ -114,6 +120,34 @@ impl Rig {
             .count()
     }
 
+    /// What the command owner answers `principal` asking what happened to `request_id` on the
+    /// `index`th session: a status question, which sends nothing to the agent.
+    async fn what_happened(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        index: usize,
+        request_id: &RequestId,
+    ) -> RequestStanding {
+        let response = self
+            .service
+            .query_request_status(
+                principal,
+                RequestStatusRequest {
+                    address: address(index),
+                    read_version: ReadContractVersion::FIRST,
+                    request_id: request_id.clone(),
+                },
+            )
+            .await;
+        match response {
+            RequestStatusResponse::Answered {
+                outcome: RequestStatusOutcome::OnRecord { standing, .. },
+                ..
+            } => standing,
+            other => panic!("expected the request on record, got {other:?}"),
+        }
+    }
+
     /// Every finished user message the session's whole log holds, whoever saved it.
     async fn every_logged_user_item(&self, session: &RigSession) -> Vec<(String, Item)> {
         self.writer
@@ -178,6 +212,48 @@ async fn a_placed_prompt_is_seen_at_the_agent_only_once_the_agent_outputs() {
     );
     // Assert: the agent's output moved it to seen, once.
     assert_eq!(after_turn, CommandReceiptState::SeenAtAgent);
+    assert_eq!(seen_events, 1, "seen at the agent is recorded once");
+}
+
+/// Oracle: R62 across a restart of the command owner — a prompt placed before the owner
+/// restarts reads `Placed` until the agent's own output after the restart, then `SeenAtAgent`,
+/// recorded once. Nothing is sent to the restarted owner but a status question about the
+/// prompt: no prompt, steer, interrupt, fork or dispatch starts its watch of the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_placed_before_the_command_owner_restarts_is_seen_at_the_agents_later_output() {
+    // Arrange: the prompt is placed while the agent holds its output.
+    let mut rig = start(FixtureAgent::HeldOutput { echo_prompt: None }, 1).await;
+    let session = rig.session(1);
+    let owner = local_owner(person(1));
+    let signal = UnixListener::bind(rig.output_signal_path()).expect("output signal");
+    let (request, ending) = rig.send(&owner, 1, auto(PROMPT)).await;
+    let (turn, _) = started(&ending);
+    let (mut held, _) = signal.accept().await.expect("the agent waits to output");
+    rig.until_user_item_logged(&session, &request).await;
+    while !rig.writer.is_idle() {
+        tokio::task::yield_now().await;
+    }
+    let before_restart = rig.receipt_state(&session, &request).await;
+
+    // Act: the command owner restarts over the same log, hub and agent; nothing is sent to it.
+    rig.restart_command_owner().await;
+    let after_restart = rig.what_happened(&owner, 1, &request).await;
+    // Act: the agent outputs and ends its turn; only the status question follows.
+    held.write_all(b"output").await.expect("signal the agent");
+    rig.until_turn_end_logged(&session, &turn).await;
+    rig.until_seen_at_agent(&session, &request).await;
+    let after_output = rig.what_happened(&owner, 1, &request).await;
+    let seen_events = rig.seen_at_agent_events(&session, &request).await;
+    rig.shutdown().await;
+
+    // Assert
+    assert_eq!(before_restart, CommandReceiptState::Placed);
+    assert_eq!(
+        after_restart,
+        RequestStanding::Placed,
+        "the restart itself is not an answer"
+    );
+    assert_eq!(after_output, RequestStanding::SeenAtAgent);
     assert_eq!(seen_events, 1, "seen at the agent is recorded once");
 }
 

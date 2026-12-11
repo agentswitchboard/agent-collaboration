@@ -124,6 +124,20 @@ impl SessionLogWriter {
             .await?)
     }
 
+    /// Every session whose current history holds a placed prompt no output has yet been seen
+    /// answering (R62).
+    pub async fn sessions_with_placed_prompts(
+        &self,
+    ) -> Result<Vec<SessionLogKey>, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self
+            .store
+            .lock()
+            .await
+            .sessions_with_placed_prompts()
+            .await?)
+    }
+
     /// The next fixed place an item may be given in the session's current history.
     pub async fn next_item_place(
         &self,

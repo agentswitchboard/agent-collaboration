@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use codex_router_host::provider_test_support::{
-    CommandInputs, CommandProviders, compose_session_commands,
+    CommandInputs, CommandProviders, SessionCommandRuntime, compose_session_commands,
 };
 use codex_router_host::{
     ExternalProviderLaunch, ExternalProviderRuntime, ExternalProviderSupervisor,
@@ -164,6 +164,42 @@ pub(super) fn session_id(index: usize) -> SessionId {
         .expect("session id")
 }
 
+/// What the command owner is composed over, kept so the rig can compose it again.
+struct CommandSetup {
+    supervisor: Arc<ExternalProviderSupervisor>,
+    hub: Arc<ProviderSessionEventHub>,
+    route: Arc<ProviderAcpDeliveryRoute>,
+    store: Arc<tokio::sync::Mutex<ProviderOperationStore>>,
+    writer: Arc<SessionLogWriter>,
+    directory: Arc<MapDirectory>,
+    gate: Arc<RevocationGate>,
+    clock: Arc<dyn RuntimeClock>,
+    shutdown: CancellationToken,
+}
+
+impl CommandSetup {
+    /// The production composition; its tasks run until the rig's shutdown token, a parent of
+    /// the runtime's own, or until the runtime is stopped.
+    fn compose(&self) -> SessionCommandRuntime {
+        compose_session_commands(CommandInputs {
+            providers: CommandProviders {
+                supervisor: Arc::clone(&self.supervisor),
+                hub: Arc::clone(&self.hub),
+                delivery: Arc::clone(&self.route),
+                store: Arc::clone(&self.store),
+            },
+            writer: Arc::clone(&self.writer),
+            directory: Arc::clone(&self.directory) as Arc<dyn ReadSessionDirectory>,
+            gate: Arc::clone(&self.gate),
+            machine_id: MACHINE.parse().expect("machine"),
+            router_run_id: RUN.parse::<RouterRunId>().expect("run"),
+            local_owner: human(LOCAL_OWNER),
+            clock: Arc::clone(&self.clock),
+            shutdown: self.shutdown.clone(),
+        })
+    }
+}
+
 /// The composed command owner over one fixture agent.
 pub(super) struct Rig {
     root: tempfile::TempDir,
@@ -173,6 +209,8 @@ pub(super) struct Rig {
     pub(super) hub: Arc<ProviderSessionEventHub>,
     pub(super) supervisor: Arc<ExternalProviderSupervisor>,
     pub(super) service: SessionCommandService,
+    commands: Option<SessionCommandRuntime>,
+    setup: CommandSetup,
     route: Arc<ProviderAcpDeliveryRoute>,
     sessions: Vec<RigSession>,
     next_request: std::sync::atomic::AtomicU64,
@@ -259,23 +297,18 @@ impl Rig {
         let gate = Arc::new(RevocationGate::new(runtime_clock.clone()));
         ready_gate(&gate);
         let shutdown = CancellationToken::new();
-        // Its tasks run until the rig's shutdown token, a parent of the runtime's own.
-        let commands = compose_session_commands(CommandInputs {
-            providers: CommandProviders {
-                supervisor: Arc::clone(&supervisor),
-                hub: Arc::clone(&hub),
-                delivery: Arc::clone(&route),
-                store,
-            },
+        let setup = CommandSetup {
+            supervisor: Arc::clone(&supervisor),
+            hub: Arc::clone(&hub),
+            route: Arc::clone(&route),
+            store,
             writer: Arc::clone(&writer),
-            directory: directory as Arc<dyn ReadSessionDirectory>,
+            directory,
             gate,
-            machine_id: MACHINE.parse().expect("machine"),
-            router_run_id: RUN.parse::<RouterRunId>().expect("run"),
-            local_owner: human(LOCAL_OWNER),
             clock: runtime_clock,
             shutdown: shutdown.clone(),
-        });
+        };
+        let commands = setup.compose();
         Self {
             root,
             receipt,
@@ -284,11 +317,25 @@ impl Rig {
             hub,
             supervisor,
             service: commands.service().clone(),
+            commands: Some(commands),
+            setup,
             route,
             sessions: opened,
             next_request: std::sync::atomic::AtomicU64::new(1),
             shutdown,
         }
+    }
+
+    /// Stops the command owner and composes a fresh one over the same log, hub, agent,
+    /// directory and gate, as a restarted Router composes it: it holds nothing of the earlier
+    /// owner in memory, and composing it sends nothing to it or to the agent.
+    pub(super) async fn restart_command_owner(&mut self) {
+        if let Some(commands) = self.commands.take() {
+            commands.stop().await;
+        }
+        let commands = self.setup.compose();
+        self.service = commands.service().clone();
+        self.commands = Some(commands);
     }
 
     /// The `index`th session (from 1).
