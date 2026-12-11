@@ -56,6 +56,10 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     pub(crate) mail_offer_read_failure: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
     mail_offer_write_failure: std::sync::atomic::AtomicBool,
+    /// A test's hold on the next governance expiry, just before it commits.
+    #[cfg(feature = "test-support")]
+    pub(crate) governance_expiry_hold:
+        std::sync::Mutex<Option<crate::governance_list_turn::ArmedExpiryHold>>,
 }
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub fn new(
@@ -92,6 +96,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             mail_offer_read_failure: Default::default(),
             #[cfg(feature = "test-support")]
             mail_offer_write_failure: Default::default(),
+            #[cfg(feature = "test-support")]
+            governance_expiry_hold: Default::default(),
         }
     }
 

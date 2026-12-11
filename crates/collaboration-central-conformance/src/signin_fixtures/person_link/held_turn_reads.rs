@@ -8,12 +8,10 @@ use super::edge_host::{HeldCentralTurn, PersonLinkEdgeHost, install_owner_floors
 use super::workspace_edges::list_workspace_page;
 use super::{dial, person_link_bearer};
 use crate::ConformanceResult as Result;
-use crate::portable_session_scenarios::{
-    owner_witness::{receive_person_result, send_person_call},
-    uuid_key,
-};
+use crate::fixture_link_reader::read_fixture_frame;
 use central_link_protocol::{
-    CentralCall, CentralCallReply, CentralLinkRpc, TypedCallResult,
+    CentralCall, CentralCallReply, CentralLinkRpc, CorrelationId, DataFrame, FrameDirection,
+    LinkFrame, TypedCallResult, decode_text, encode_text,
     owner_decision_rpc::{OwnerDecisionReply, OwnerDecisionRequest, RecordOwnerDecisionRpc},
     person_link_rpc::{
         FetchPersonInbox, FetchPersonInboxRpc, ListWorkspaceThreads, ListWorkspaceThreadsRpc,
@@ -21,7 +19,8 @@ use central_link_protocol::{
 };
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
-use reqwest_websocket::WebSocket;
+use futures_util::SinkExt;
+use reqwest_websocket::{Message, WebSocket};
 use serde_json::json;
 use std::future::Future;
 
@@ -45,14 +44,46 @@ async fn answers_without_the_turn<Answer>(
     }
 }
 
+/// A fixed UUIDv7-shaped identifier ending in `suffix`.
+fn uuid_key(suffix: u32) -> String {
+    format!("019f0000-0000-7000-8000-{suffix:012x}")
+}
+
+/// One Person call answered on its own correlation.
 async fn person_call(
     socket: &mut WebSocket,
     request: CentralCall,
     key: u32,
     label: &'static str,
 ) -> Result<CentralCallReply> {
-    let correlation = send_person_call(socket, request, key).await?;
-    match receive_person_result(socket, &correlation, label).await? {
+    let correlation: CorrelationId = uuid_key(key).parse()?;
+    let frame = LinkFrame::Data(DataFrame::CallCentral {
+        correlation_id: correlation.clone(),
+        request: Box::new(request),
+    });
+    socket
+        .send(Message::Text(encode_text(
+            &frame,
+            FrameDirection::ToCentral,
+        )?))
+        .await?;
+    let next = read_fixture_frame(socket, label)
+        .await?
+        .ok_or_else(|| format!("person socket closed before {label}"))??;
+    let Message::Text(wire) = next else {
+        return Err(format!("expected a text person reply for {label}, got {next:?}").into());
+    };
+    let LinkFrame::Data(DataFrame::CentralCallReply {
+        correlation_id,
+        result,
+    }) = decode_text(&wire, FrameDirection::ToRouter)?
+    else {
+        return Err(format!("unexpected person reply wire for {label}: {wire}").into());
+    };
+    if correlation_id != correlation {
+        return Err(format!("person correlation mismatch for {label}").into());
+    }
+    match *result {
         TypedCallResult::Answered { reply } => Ok(reply),
         TypedCallResult::Refused { reason } => {
             Err(format!("{label} was refused at the link: {reason:?}").into())

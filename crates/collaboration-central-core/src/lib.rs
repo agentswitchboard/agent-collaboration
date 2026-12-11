@@ -60,9 +60,12 @@ mod workspace_caller;
 pub use fleet_workspace_access::ActorIdentityPlan;
 pub use workspace_caller::PersonActorPlanFuture;
 pub use workspace_caller::{CheckedRequestSession, SessionAdmissionFuture, WorkspaceCaller};
+mod governance_list_turn;
 mod workspace_collaboration_checkpoints;
 mod workspace_collaboration_requests;
 mod workspace_collaboration_store;
+#[cfg(feature = "test-support")]
+pub use governance_list_turn::GovernanceExpiryHold;
 mod workspace_governance;
 mod workspace_governance_store;
 pub use workspace_governance_store::GovernanceCaller;
