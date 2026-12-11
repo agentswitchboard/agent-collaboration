@@ -1,15 +1,29 @@
 //! R70 and D43 at effect, R68 and D46 at the stop's own save. A command admitted while its
 //! sender may drive, then held behind an earlier command on the same session's owner while that
 //! permission is withdrawn, is refused `PermissionWithdrawn` when its turn comes: nothing
-//! reaches the agent and no title, fork, stop or queue changes. A stop whose own claim save is
-//! the first to find the disk unwritable is sent once, unrecorded, and never sent again.
+//! reaches the agent and no title, fork, stop or queue changes. A fork withdrawn once its claim
+//! is saved, and a staged prompt withdrawn once its body is read, are stopped by the check made
+//! after that await. A stop whose own claim save is the first to find the disk unwritable is
+//! sent once, unrecorded, and never sent again.
 
-use switchboard_session_calls::{CommandAction, CommandEnding, CommandRequest, CommandResponse};
-use switchboard_session_command_service::{ForkOutcome, SessionCommandService};
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use switchboard_session_calls::{
+    AppendStagePieceRequest, BeginStageRequest, CommandAction, CommandEnding, CommandRequest,
+    CommandResponse, FinalizeStageRequest, PromptSettings, ReadContractVersion, StageResponse,
+    StagedVerb,
+};
+use switchboard_session_command_service::{
+    CommandStep, CommandStepProbe, ForkOutcome, SessionCommandService, sha256_hex,
+};
 use switchboard_session_events::RecordingHealth;
+use switchboard_session_log::{CommandEndOutcome, CommandEvent, SessionLogEventPayload};
 use switchboard_session_payloads::CommandRefusalCode;
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
-use workspace_ids::RequestId;
+use switchboard_session_read_service::RevocationGate;
+use workspace_ids::{PersonId, RequestId, WorkspaceId};
 
 use crate::support::command_rig::{
     Rig, TestSession, driver, interrupt, person, queue, turn, version, workspace,
@@ -222,6 +236,208 @@ async fn queue_changes_whose_sender_was_withdrawn_while_they_waited_change_nothi
         assert_eq!(rig.waiting(&session).await, rig.rebuilt(&session).await);
         only_the_blocking_fork_reached_the_agent(&rig);
     }
+}
+
+/// Withdraws a sender's drive the moment the command owner reaches `step`, once armed: the
+/// checks before that step have passed, so only the check made after it can stop the command.
+struct WithdrawAt {
+    step: CommandStep,
+    armed: OnceLock<(Arc<RevocationGate>, PersonId, WorkspaceId)>,
+    withdrawn: AtomicBool,
+}
+
+impl WithdrawAt {
+    fn new(step: CommandStep) -> Arc<Self> {
+        Arc::new(Self {
+            step,
+            armed: OnceLock::new(),
+            withdrawn: AtomicBool::new(false),
+        })
+    }
+
+    fn arm(&self, gate: &Arc<RevocationGate>, person_id: PersonId, workspace_id: WorkspaceId) {
+        let _ = self.armed.set((Arc::clone(gate), person_id, workspace_id));
+    }
+
+    fn withdrew(&self) -> bool {
+        self.withdrawn.load(Ordering::SeqCst)
+    }
+}
+
+impl CommandStepProbe for WithdrawAt {
+    fn reached(&self, step: CommandStep) {
+        if step == self.step
+            && let Some((gate, person_id, workspace_id)) = self.armed.get()
+            && !self.withdrawn.swap(true, Ordering::SeqCst)
+        {
+            gate.advance_workspace_auth_epoch(person_id, workspace_id, 2);
+        }
+    }
+}
+
+/// The command events the log saved under `request_id`, in order.
+async fn saved_commands(
+    rig: &Rig,
+    session: &TestSession,
+    request_id: &RequestId,
+) -> Vec<CommandEvent> {
+    rig.writer
+        .request_events(&session.key, request_id.as_str())
+        .await
+        .expect("request events")
+        .into_iter()
+        .filter_map(|event| match event.record.payload {
+            SessionLogEventPayload::Command { command } => Some(command),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_fork_whose_sender_is_withdrawn_once_its_claim_is_saved_never_reaches_the_agent() {
+    // Arrange: drive is withdrawn right after the fork's claim save, past admission and the
+    // check before the claim.
+    let probe = WithdrawAt::new(CommandStep::ClaimFlushed);
+    let rig = Rig::open_with_steps(Arc::clone(&probe) as Arc<dyn CommandStepProbe>).await;
+    let shared = workspace(1);
+    let session = rig.add_session("fork-after-claim", Some(&shared)).await;
+    rig.agent.script_fork(ForkOutcome::Forked {
+        child_session_id: "never-forked".parse().expect("child"),
+    });
+    probe.arm(&rig.gate, person(2), shared.clone());
+    let request_id = rig.new_request_id();
+
+    // Act
+    let answer = rig
+        .ending(
+            &driver(person(2), &shared),
+            rig.command(
+                &session,
+                &request_id,
+                CommandAction::ForkSession { cut_item_id: None },
+            ),
+        )
+        .await;
+
+    // Assert: withdrawn at the claim, refused by the check before the agent call alone.
+    assert!(
+        probe.withdrew(),
+        "the claim was saved and drive withdrawn after it"
+    );
+    assert!(is_withdrawn(&answer), "{answer:?}");
+    assert_eq!(rig.agent.forks(), 0, "the agent was never asked to fork");
+    assert!(rig.central.registrations().is_empty(), "nothing registered");
+    let commands = saved_commands(&rig, &session, &request_id).await;
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, CommandEvent::Claimed { .. })),
+        "the claim was saved first: {commands:?}"
+    );
+    assert!(
+        matches!(
+            commands.last(),
+            Some(CommandEvent::Ended {
+                outcome: CommandEndOutcome::FailedBeforeEffect {
+                    reason: CommandRefusalCode::PermissionWithdrawn
+                }
+            })
+        ),
+        "the claimed fork ends failed before effect: {commands:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_staged_prompt_whose_sender_is_withdrawn_while_its_body_is_read_is_never_claimed_or_sent()
+{
+    // Arrange: drive is withdrawn once the staged body was read whole, past admission and the
+    // check before the read.
+    let probe = WithdrawAt::new(CommandStep::PromptBodyRead);
+    let rig = Rig::open_with_steps(Arc::clone(&probe) as Arc<dyn CommandStepProbe>).await;
+    let shared = workspace(1);
+    let session = rig.add_session("prompt-after-read", Some(&shared)).await;
+    let sender = driver(person(2), &shared);
+    let body = "a staged body the agent must never be handed";
+    let request_id = rig.new_request_id();
+    let begun = rig
+        .service
+        .begin_stage(
+            &sender,
+            BeginStageRequest {
+                address: session.address.clone(),
+                read_version: ReadContractVersion::FIRST,
+                request_id: request_id.clone(),
+                display_alias: None,
+                sender_sequence: None,
+                expires_at_ms: rig.now_ms() + 3_600_000,
+                verb: StagedVerb::Auto,
+                settings: PromptSettings::unchanged(),
+                encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("len"))
+                    .expect("positive"),
+                sha256_hex: sha256_hex(body.as_bytes()),
+                media_type: "text/plain".into(),
+                name: "paste.txt".into(),
+                is_text: true,
+            },
+        )
+        .await;
+    let StageResponse::Staging { stage_id, .. } = begun else {
+        panic!("begin answers staging, got {begun:?}");
+    };
+    let appended = rig
+        .service
+        .append_stage_piece(
+            &sender,
+            AppendStagePieceRequest {
+                address: session.address.clone(),
+                read_version: ReadContractVersion::FIRST,
+                stage_id: stage_id.clone(),
+                offset: 0,
+                piece: body.to_owned(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(appended, StageResponse::Staging { .. }),
+        "{appended:?}"
+    );
+    probe.arm(&rig.gate, person(2), shared.clone());
+
+    // Act
+    let finalized = rig
+        .service
+        .finalize_stage(
+            &sender,
+            FinalizeStageRequest {
+                address: session.address.clone(),
+                read_version: ReadContractVersion::FIRST,
+                stage_id,
+            },
+        )
+        .await;
+
+    // Assert: refused by the check after the read alone; nothing claimed, nothing sent.
+    let CommandResponse::Answered { ending, .. } = finalized else {
+        panic!("finalize answered {finalized:?}");
+    };
+    assert!(
+        probe.withdrew(),
+        "the body was read and drive withdrawn after it"
+    );
+    assert!(is_withdrawn(&ending), "{ending:?}");
+    let commands = saved_commands(&rig, &session, &request_id).await;
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, CommandEvent::Claimed { .. })),
+        "no claim was saved: {commands:?}"
+    );
+    assert_eq!(
+        rig.agent.prompt_calls_for(&request_id),
+        0,
+        "the agent was never handed it"
+    );
+    assert!(rig.agent.calls().is_empty(), "nothing reached the agent");
 }
 
 #[tokio::test]

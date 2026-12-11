@@ -16,7 +16,7 @@ use switchboard_session_calls::{
     RequestStatusResponse,
 };
 use switchboard_session_command_service::{
-    CommandLimits, CommandServiceParts, NoCommandSteps, SessionCommandService,
+    CommandLimits, CommandServiceParts, CommandStepProbe, NoCommandSteps, SessionCommandService,
 };
 use switchboard_session_events::{RecordingBudget, SessionLogWriter, SessionLogWriterTask};
 use switchboard_session_log::{
@@ -173,6 +173,7 @@ pub struct Rig {
     pub service: SessionCommandService,
     pub path: PathBuf,
     limits: CommandLimits,
+    steps: Arc<dyn CommandStepProbe>,
     next_request: Arc<AtomicU64>,
     stop: CancellationToken,
     writer_task: Option<tokio::task::JoinHandle<()>>,
@@ -193,12 +194,25 @@ struct Parts {
     agent: Arc<MadeUpAgent>,
     central: Arc<StandInCentral>,
     limits: CommandLimits,
+    steps: Arc<dyn CommandStepProbe>,
     next_request: Arc<AtomicU64>,
 }
 
 impl Rig {
     pub async fn open() -> Self {
         Self::open_with(CommandLimits::default()).await
+    }
+
+    /// A rig whose command owner tells `steps` each step it reaches, so a test can act at an
+    /// exact point inside a command.
+    pub async fn open_with_steps(steps: Arc<dyn CommandStepProbe>) -> Self {
+        let mut parts = Parts::fresh(
+            Arc::new(tempfile::tempdir().expect("folder")),
+            CommandLimits::default(),
+        );
+        parts.steps = steps;
+        let (writer, task) = parts.open_writer().await;
+        Self::start(parts, writer, task, RUN).await
     }
 
     pub async fn open_with(limits: CommandLimits) -> Self {
@@ -253,7 +267,7 @@ impl Rig {
             machine_id: MACHINE.parse().expect("machine"),
             router_run_id: run_id,
             limits: parts.limits,
-            steps: Arc::new(NoCommandSteps),
+            steps: Arc::clone(&parts.steps),
         });
         Self {
             writer,
@@ -265,6 +279,7 @@ impl Rig {
             service,
             path: parts.folder.path().join("session-log.sqlite"),
             limits: parts.limits,
+            steps: parts.steps,
             next_request: parts.next_request,
             stop,
             writer_task: Some(writer_task),
@@ -286,6 +301,7 @@ impl Rig {
             agent: Arc::clone(&self.agent),
             central: Arc::clone(&self.central),
             limits: self.limits,
+            steps: Arc::clone(&self.steps),
             next_request: Arc::clone(&self.next_request),
         };
         let old_writer = Arc::clone(&self.writer);
@@ -507,6 +523,7 @@ impl Parts {
             agent: Arc::new(MadeUpAgent::default()),
             central: Arc::new(StandInCentral::default()),
             limits,
+            steps: Arc::new(NoCommandSteps),
             next_request: Arc::new(AtomicU64::new(1)),
         }
     }

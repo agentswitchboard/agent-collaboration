@@ -10,6 +10,9 @@ pub enum CommandStep {
     ReceiptFlushed,
     /// The claim and the turn's admission identity were flushed (R61).
     ClaimFlushed,
+    /// A prompt's whole body was read and verified, before its claim (R79), and before the
+    /// check at effect is made again.
+    PromptBodyRead,
     /// The agent answered a prompt, before the placement was saved.
     AgentAnswered,
     /// The placement and the user message were flushed (R71).

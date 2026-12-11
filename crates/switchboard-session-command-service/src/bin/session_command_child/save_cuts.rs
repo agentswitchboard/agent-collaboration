@@ -38,6 +38,7 @@ pub fn follow_step(step: CommandStep) {
         | CommandStep::QueueChangeFlushed => close_save(),
         CommandStep::AgentAnswered => open_save(PLACEMENT_SAVE),
         CommandStep::BodyFlushed
+        | CommandStep::PromptBodyRead
         | CommandStep::TitleFlushed
         | CommandStep::ForkAnswered
         | CommandStep::ForkRegistered => {}

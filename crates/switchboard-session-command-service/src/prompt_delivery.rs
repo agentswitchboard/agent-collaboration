@@ -54,6 +54,7 @@ impl CommandCore {
                 });
             }
         };
+        self.step(CommandStep::PromptBodyRead);
         // Check 2 once more: the body read may have outlasted the sender's permission, so it is
         // checked right before the claim is saved and the agent is called.
         if let Some(stopped) = self.stop_unless_effect_allowed(&delivery, &digest).await {
