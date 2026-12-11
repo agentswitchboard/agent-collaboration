@@ -22,6 +22,7 @@ mod proposal_rows;
 mod sql_columns;
 mod tool_approval_decisions;
 mod tool_approval_rows;
+mod tool_approval_writes;
 mod tool_arming;
 mod tool_calls;
 mod tool_settlement;

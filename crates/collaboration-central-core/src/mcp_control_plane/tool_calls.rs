@@ -15,7 +15,8 @@ use super::operation_rows::{
 use super::policy_evaluator::{
     AdmissionRevisions, PolicyInputs, PolicyVerdict, evaluate_tool_call,
 };
-use super::tool_approval_rows::{ToolApprovalRow, plan_insert_tool_approval, read_tool_approval};
+use super::tool_approval_rows::{ToolApprovalRow, read_tool_approval};
+use super::tool_approval_writes::plan_insert_tool_approval;
 use super::tool_arming::{armed_dispatch, poll_token_hash, settled_reply};
 use super::workspace_policy_rows::{
     AttachmentRow, read_grants, read_rule, read_workspace_attachments,

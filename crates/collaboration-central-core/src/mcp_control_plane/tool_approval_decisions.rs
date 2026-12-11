@@ -6,9 +6,8 @@
 //! auto-decide reaches here. A decision never changes a standing rule.
 use super::control_plane::{Committed, McpControlPlane, plan_due_entry};
 use super::operation_rows::read_operation;
-use super::tool_approval_rows::{
-    ToolApprovalRow, plan_tool_approval_change, read_tool_approval, read_tool_approval_page,
-};
+use super::tool_approval_rows::{ToolApprovalRow, read_tool_approval, read_tool_approval_page};
+use super::tool_approval_writes::plan_tool_approval_change;
 use super::workspace_policy_rows::read_attachment;
 use crate::workspace_governance_store::workspace_access::holds_workspace_permission;
 use central_link_protocol::mcp_control_plane_rpc::{

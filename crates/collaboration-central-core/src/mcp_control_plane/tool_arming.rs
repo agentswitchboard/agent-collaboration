@@ -10,7 +10,8 @@ use super::intent_digest::CanonicalIntent;
 use super::operation_rows::{OperationRow, plan_operation_change, read_operation};
 use super::policy_evaluator::{AdmissionRevisions, PolicyVerdict};
 use super::sql_columns::{integer_value, text_value};
-use super::tool_approval_rows::{ToolApprovalRow, plan_tool_approval_change, read_tool_approval};
+use super::tool_approval_rows::{ToolApprovalRow, read_tool_approval};
+use super::tool_approval_writes::plan_tool_approval_change;
 use super::workspace_policy_rows::read_attachment;
 use central_link_protocol::mcp_control_plane_rpc::{
     ArmedDispatch, McpCallerProvenance, McpPortalRefusal, McpPortalReply,
