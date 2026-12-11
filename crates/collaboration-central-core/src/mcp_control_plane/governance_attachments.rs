@@ -8,11 +8,10 @@ use super::caller_standing::active_member_generation;
 use super::catalog_rows::{read_account, read_connector};
 use super::control_plane::{Committed, McpControlPlane};
 use super::workspace_policy_rows::{
-    AttachmentRow, PermissionChange, plan_attachment_change, plan_insert_attachment,
+    AttachmentRow, PermissionChange, is_subject_id, plan_attachment_change, plan_insert_attachment,
     plan_permission_event, plan_put_grant, read_attachment, read_enabled_personal_attachments,
     read_grants, read_rules, read_workspace_attachments,
 };
-use crate::workspace_governance_store::workspace_access::holds_workspace_permission;
 use central_link_protocol::mcp_control_plane_rpc::{
     AccountOwnership, AttachmentBinding, AttachmentBindingRequest, AttachmentView, ConnectorScope,
     McpPersonRefusal, McpPersonReply, SubjectGrantView, WorkspaceAttachmentPolicy,
@@ -26,7 +25,6 @@ use workspace_model::mcp_control_plane::{
     AttachmentSubjectPolicy, ConnectorAuthMode, GrantCeilingMode, GrantState, GrantSubjectKind,
     McpAccountId, McpAttachmentId, McpConnectorId, PermissionChangeKind, ToolRuleMode,
 };
-use workspace_model::workspace_membership::WorkspacePermission;
 
 fn refused(reason: McpPersonRefusal) -> McpPersonReply {
     McpPersonReply::Refused { reason }
@@ -44,21 +42,6 @@ pub struct AttachRequest {
 }
 
 impl<Host: CentralStore> McpControlPlane<'_, Host> {
-    pub(super) async fn manages(
-        &self,
-        person: &PersonId,
-        workspace: &WorkspaceId,
-    ) -> Result<bool, StoreFailure> {
-        holds_workspace_permission(
-            self.host,
-            self.organization.as_str(),
-            workspace,
-            person,
-            WorkspacePermission::ManageWorkspace,
-        )
-        .await
-    }
-
     pub(super) async fn is_member(
         &self,
         person: &PersonId,
@@ -120,19 +103,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         if !request.ceiling.is_v1() {
             return Ok(refused(McpPersonRefusal::ModeNotAvailable));
         }
-        // C1 / R2: a private connector attaches only to its own workspace and
-        // a personal one only by its owner; everything else needs a Manager.
-        let permitted = match connector.scope() {
-            ConnectorScope::Org {} => self.manages(person, &request.workspace).await?,
-            ConnectorScope::WorkspacePrivate { workspace_id } => {
-                workspace_id == &request.workspace
-                    && self.manages(person, &request.workspace).await?
-            }
-            ConnectorScope::Personal { owner_person_id } => {
-                owner_person_id == person && self.is_member(person, &request.workspace).await?
-            }
-        };
-        if !permitted {
+        if !self
+            .may_attach(person, &connector, &request.workspace)
+            .await?
+        {
             return Ok(refused(McpPersonRefusal::NotPermitted));
         }
         let (binding, state) = match request.binding {
@@ -417,18 +391,21 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         if !self.manages(person, &read.view.workspace_id).await? {
             return Ok(refused(McpPersonRefusal::NotPermitted));
         }
-        let well_formed = match subject_kind {
-            GrantSubjectKind::Machine => subject_id.parse::<workspace_ids::MachineId>().is_ok(),
-            GrantSubjectKind::WorkspaceBot => {
-                subject_id.parse::<workspace_ids::WorkspaceBotId>().is_ok()
-            }
-            GrantSubjectKind::Person => subject_id.parse::<PersonId>().is_ok(),
-        };
-        if !well_formed {
+        if !is_subject_id(subject_kind, subject_id) {
             return Ok(refused(McpPersonRefusal::InvalidRequest));
         }
+        // One grant per attachment and subject: an update keeps the stored
+        // grant's id, so the answer names the row that was written.
+        let existing = read_grants(self.host, attachment)
+            .await?
+            .into_iter()
+            .find(|grant| grant.subject_kind == subject_kind && grant.subject_id == subject_id)
+            .map(|grant| grant.grant_id);
         let grant = SubjectGrantView {
-            grant_id: self.mint()?,
+            grant_id: match existing {
+                Some(grant_id) => grant_id,
+                None => self.mint()?,
+            },
             attachment_id: attachment.clone(),
             subject_kind,
             subject_id: subject_id.to_owned(),

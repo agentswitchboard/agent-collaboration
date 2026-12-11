@@ -16,9 +16,10 @@ use workspace_ids::PersonId;
 use workspace_model::Timestamp;
 
 impl<Host: CentralStore> McpControlPlane<'_, Host> {
-    /// Run one person write as `actor`, through the request log: the same
-    /// actor and intent under a known `operationId` answer as before; another
-    /// actor or intent under it is `OperationConflict`; a fresh one runs and
+    /// Run one person write as `actor`, through the request log. The caller's
+    /// live authority for the operation is checked first; then the same actor
+    /// and intent under a known `operationId` answer as before, another actor
+    /// or intent under it is `OperationConflict`, and a fresh one runs and
     /// commits its answer in its own batch. A read runs as it is.
     pub async fn execute_person_write(
         &self,
@@ -33,6 +34,14 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                 .execute_person_op(person, authority, operation, now)
                 .await;
         };
+        // Authorize first, on live standing, then replay: a retried write never
+        // returns an answer its caller could no longer get fresh.
+        if let Some(refusal) = self
+            .person_write_refusal(person, authority, &operation)
+            .await?
+        {
+            return Ok(refusal);
+        }
         let digest = digest(&operation)?;
         match retained_answer::<McpPersonReply>(
             self.host,

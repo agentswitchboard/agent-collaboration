@@ -2,11 +2,12 @@
 //! `execute_person_op` even for an Org Manager whose link carries the org
 //! settings permission; a member without `ApproveToolCalls` decides nothing;
 //! and a write retried after a lost answer replays its committed answer
-//! through the organization request log (DA-R7) instead of applying twice.
+//! through the organization request log (DA-R7) instead of applying twice,
+//! but only to a caller who still holds the authority to make it fresh.
 use super::CatalogAuthority;
-use super::call_fixtures::{org_world, pending};
+use super::call_fixtures::{Pending, org_world, pending};
 use super::governance_test::{approval_id, personal_world};
-use super::test_fixtures::{ALICE, QUINN, World, at, person, tool};
+use super::test_fixtures::{ALICE, BOT, QUINN, W, World, at, person, tool, workspace};
 use central_link_protocol::mcp_control_plane_rpc::{
     ConnectorDefaults, ConnectorScope, McpPersonOp, McpPersonRefusal, McpPersonReply,
     McpToolApprovalDecision,
@@ -15,7 +16,8 @@ use central_storage::StoreFailure;
 use fleet_workspace_access::ActorIdentityPlan;
 use serde_json::json;
 use workspace_model::mcp_control_plane::{
-    ConnectorAuthMode, McpBackendKind, McpToolDescriptors, ToolRuleMode,
+    ConnectorAuthMode, GrantCeilingMode, GrantState, GrantSubjectKind, McpAttachmentId,
+    McpBackendKind, McpToolDescriptors, ToolRuleMode,
 };
 
 const ORG_MANAGER: CatalogAuthority = CatalogAuthority {
@@ -63,6 +65,172 @@ async fn write(
         .plane()
         .execute_person_write(&person(who), ORG_MANAGER, operation, actor(actor_id), at(5))
         .await
+}
+
+/// The Lab Mac session's `create_issue` call, pending its approval.
+async fn raise_create_issue(world: &World) -> Pending {
+    pending(
+        &world
+            .plane()
+            .evaluate_and_start(
+                &world.session_caller(),
+                "linear__create_issue",
+                json!({"title": "Bug"}),
+                None,
+                at(1),
+            )
+            .await
+            .unwrap()
+            .reply,
+    )
+}
+
+/// SR1: authorize, then replay. Alice's approve commits and its answer is
+/// lost; before she retries she is demoted to a Workspace Member (no
+/// `ApproveToolCalls`) or removed from W. The retry under the same
+/// `operationId` is refused and never hands her the committed card. Quinn,
+/// no longer an Org Manager, likewise gets no replayed connector.
+#[tokio::test]
+async fn a_retry_after_lost_standing_is_refused_not_replayed() {
+    for standing_loss in [
+        "UPDATE workspace_members SET role='workspace_member' WHERE person_id='019f0000-0000-7000-8000-0000000a11ce'",
+        "UPDATE workspace_members SET state='removed',removed_at='2026-12-10T10:00:01.000Z',removed_by_person_id='019f0000-0000-7000-8000-00000000b0b0' WHERE person_id='019f0000-0000-7000-8000-0000000a11ce'",
+    ] {
+        let world = org_world().await;
+        let call = raise_create_issue(&world).await;
+        let decide = || McpPersonOp::DecideMcpToolApproval {
+            operation_id: RETRIED.parse().unwrap(),
+            approval_id: call.approval.clone(),
+            decision: McpToolApprovalDecision::Approve,
+        };
+        world.store.lose_next_answer_after_commit();
+        assert_eq!(
+            write(&world, ALICE, ALICE_ACTOR, decide()).await,
+            Err(StoreFailure::AnswerLost)
+        );
+        world.store.seed(standing_loss).await;
+        assert_eq!(
+            write(&world, ALICE, ALICE_ACTOR, decide()).await.unwrap(),
+            McpPersonReply::Refused {
+                reason: McpPersonRefusal::NotPermitted
+            },
+            "{standing_loss}"
+        );
+        assert_eq!(
+            world
+                .store
+                .count("SELECT count(*) FROM durable_action_approvals WHERE state='approved'")
+                .await,
+            1,
+            "the first decision committed once and stays"
+        );
+    }
+    let world = World::new().await;
+    world.store.lose_next_answer_after_commit();
+    assert_eq!(
+        write(&world, QUINN, QUINN_ACTOR, register(RETRIED, "Linear")).await,
+        Err(StoreFailure::AnswerLost)
+    );
+    let demoted = CatalogAuthority {
+        manages_organization: false,
+    };
+    assert_eq!(
+        world
+            .plane()
+            .execute_person_write(
+                &person(QUINN),
+                demoted,
+                register(RETRIED, "Linear"),
+                actor(QUINN_ACTOR),
+                at(6)
+            )
+            .await
+            .unwrap(),
+        McpPersonReply::Refused {
+            reason: McpPersonRefusal::NotPermitted
+        }
+    );
+}
+
+/// SR2: one grant per attachment and subject keeps its id. Quinn grants the
+/// Triage Bot `ask`, then narrows it to `deny`: the first answer, the
+/// update's answer, the readback and the update's replay all name one grant,
+/// and the stored ceiling is the update's.
+#[tokio::test]
+async fn a_grant_update_keeps_its_grant_id_through_readback_and_replay() {
+    let world = org_world().await;
+    let attachment: McpAttachmentId = world
+        .store
+        .text("SELECT attachment_id FROM workspace_mcp_attachments")
+        .await
+        .parse()
+        .unwrap();
+    let grant = |operation: &str, ceiling| McpPersonOp::SetSubjectGrant {
+        operation_id: operation.parse().unwrap(),
+        attachment_id: attachment.clone(),
+        subject_kind: GrantSubjectKind::WorkspaceBot,
+        subject_id: BOT.into(),
+        ceiling,
+        state: GrantState::Active,
+    };
+    let created = write(
+        &world,
+        QUINN,
+        QUINN_ACTOR,
+        grant(OPERATION, GrantCeilingMode::Ask),
+    )
+    .await
+    .unwrap();
+    let McpPersonReply::SubjectGrant { grant: first } = created else {
+        panic!("{created:?}")
+    };
+    let updated = write(
+        &world,
+        QUINN,
+        QUINN_ACTOR,
+        grant(RETRIED, GrantCeilingMode::Deny),
+    )
+    .await
+    .unwrap();
+    let McpPersonReply::SubjectGrant { grant: second } = &updated else {
+        panic!("{updated:?}")
+    };
+    assert_eq!(second.grant_id, first.grant_id);
+    assert_eq!(second.ceiling, GrantCeilingMode::Deny);
+    let read = world
+        .plane()
+        .execute_person_op(
+            &person(QUINN),
+            ORG_MANAGER,
+            McpPersonOp::ReadWorkspaceMcp {
+                workspace_id: workspace(W),
+            },
+            at(6),
+        )
+        .await
+        .unwrap();
+    let McpPersonReply::WorkspaceMcp { attachments } = read else {
+        panic!("{read:?}")
+    };
+    assert_eq!(attachments[0].grants, vec![second.clone()]);
+    assert_eq!(
+        write(
+            &world,
+            QUINN,
+            QUINN_ACTOR,
+            grant(RETRIED, GrantCeilingMode::Deny)
+        )
+        .await
+        .unwrap(),
+        updated
+    );
+    assert_eq!(
+        world
+            .store
+            .text("SELECT grant_id||' '||ceiling_mode FROM workspace_mcp_subject_grants")
+            .await,
+        format!("{} deny", first.grant_id)
+    );
 }
 
 /// H1 / DA-R7: Quinn registers a connector and the answer is lost after the

@@ -4,6 +4,7 @@
 use super::sql_columns::{
     StoredRow, decode_one, integer_value, json_value, optional_text_value, text_value, time_value,
 };
+use super::workspace_policy_rows::is_valid_rule;
 use central_link_protocol::mcp_control_plane_rpc::{PolicyProposalView, ToolRuleChange};
 use central_storage::{GuardedStatement, Statement, StoreFailure};
 use fleet_runtime_ports::CentralStore;
@@ -12,6 +13,17 @@ use fleet_runtime_ports::workspace_decode_error::corrupt;
 use workspace_ids::PersonId;
 use workspace_model::Timestamp;
 use workspace_model::mcp_control_plane::{McpPolicyProposalId, PolicyProposalState};
+
+/// One proposed change Central may confirm: both sides name the change's own
+/// tool, and each is a rule Central may store (`is_valid_rule`).
+pub(super) fn is_valid_change(change: &ToolRuleChange) -> bool {
+    change.after.tool_name == change.tool_name
+        && is_valid_rule(&change.after)
+        && change
+            .before
+            .as_ref()
+            .is_none_or(|before| before.tool_name == change.tool_name && is_valid_rule(before))
+}
 
 fn decode_proposal(row: &StoredRow<'_>) -> Result<PolicyProposalView, StoreFailure> {
     let state = row.code("state", PolicyProposalState::from_stored)?;
@@ -25,6 +37,9 @@ fn decode_proposal(row: &StoredRow<'_>) -> Result<PolicyProposalView, StoreFailu
         return Err(corrupt("mcp_policy_proposals.state"));
     }
     let changes: Vec<ToolRuleChange> = row.json("proposed_diff_json")?;
+    if changes.is_empty() || !changes.iter().all(is_valid_change) {
+        return Err(corrupt("mcp_policy_proposals.proposed_diff_json"));
+    }
     Ok(PolicyProposalView {
         proposal_id: row.parsed("proposal_id")?,
         workspace_id: row.parsed("workspace_id")?,

@@ -9,7 +9,7 @@ use super::catalog_rows::{
     read_accounts_visible_to, read_connector, read_live_connectors,
 };
 use super::control_plane::{Committed, McpControlPlane};
-use crate::workspace_governance_store::workspace_access::holds_workspace_permission;
+use super::person_write_authority::may_write_account;
 use central_link_protocol::mcp_control_plane_rpc::{
     AccountOwnership, AccountView, ConnectorDefaults, ConnectorScope, ConnectorView,
     McpPersonRefusal, McpPersonReply, McpPortalRefusal, McpPortalReply, PreparedCeremony,
@@ -24,7 +24,6 @@ use workspace_model::mcp_control_plane::{
     McpAccountId, McpBackendKind, McpCeremonyId, McpConnectorId, McpScope, McpToolDescriptor,
     McpToolDescriptors, PinnedHost, ToolRuleMode,
 };
-use workspace_model::workspace_membership::WorkspacePermission;
 use workspace_rules::mcp_account_access_machine::{
     McpAccountAccessEffect, McpAccountAccessEvent, McpAccountAccessMachine,
     McpAccountAccessOutcomeError, McpAccountAccessRefusal, McpAccountAccessStatus,
@@ -80,21 +79,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         registration: ConnectorRegistration,
         now: Timestamp,
     ) -> Result<McpPersonReply, StoreFailure> {
-        let permitted = match &registration.scope {
-            ConnectorScope::Org {} => authority.manages_organization,
-            ConnectorScope::Personal { owner_person_id } => owner_person_id == person,
-            ConnectorScope::WorkspacePrivate { workspace_id } => {
-                holds_workspace_permission(
-                    self.host,
-                    self.organization.as_str(),
-                    workspace_id,
-                    person,
-                    WorkspacePermission::ManageWorkspace,
-                )
-                .await?
-            }
-        };
-        if !permitted {
+        if !self
+            .may_write_catalog(person, authority, &registration.scope)
+            .await?
+        {
             return Ok(refused(McpPersonRefusal::NotPermitted));
         }
         if !registration.defaults.default_mode.is_v1()
@@ -172,21 +160,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         let Some(row) = read_connector(self.host, connector).await? else {
             return Ok(refused(McpPersonRefusal::NotFound));
         };
-        let permitted = match row.scope() {
-            ConnectorScope::Org {} => authority.manages_organization,
-            ConnectorScope::Personal { owner_person_id } => owner_person_id == person,
-            ConnectorScope::WorkspacePrivate { workspace_id } => {
-                holds_workspace_permission(
-                    self.host,
-                    self.organization.as_str(),
-                    workspace_id,
-                    person,
-                    WorkspacePermission::ManageWorkspace,
-                )
-                .await?
-            }
-        };
-        if !permitted {
+        if !self
+            .may_write_catalog(person, authority, row.scope())
+            .await?
+        {
             return Ok(refused(McpPersonRefusal::NotPermitted));
         }
         if row.view.catalog_revision != expected_catalog_revision {
@@ -292,20 +269,13 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         let Some(connector_row) = read_connector(self.host, connector).await? else {
             return Ok(refused(McpPersonRefusal::NotFound));
         };
-        // D12: only the owner binds a personal account; org accounts need an
-        // Org Owner or Manager. A no-auth connector has no account at all.
-        let permitted = match &ownership {
-            AccountOwnership::OrgShared {} => {
-                authority.manages_organization
-                    && matches!(connector_row.scope(), ConnectorScope::Org {})
-            }
-            AccountOwnership::PersonalOwnerOnly { owner_person_id } => {
-                owner_person_id == person && self.sees_connector(person, &connector_row).await?
-            }
-        };
-        if !permitted {
+        if !self
+            .may_connect(person, authority, &connector_row, &ownership)
+            .await?
+        {
             return Ok(refused(McpPersonRefusal::NotPermitted));
         }
+        // A no-auth connector has no account at all.
         if connector_row.view.auth_mode == ConnectorAuthMode::NoAuth
             || connector_row.view.state != ConnectorState::Registered
         {
@@ -403,11 +373,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         let Some(row) = read_account(self.host, account).await? else {
             return Ok(refused(McpPersonRefusal::NotFound));
         };
-        let permitted = match row.owner() {
-            Some(owner) => owner == person,
-            None => authority.manages_organization,
-        };
-        if !permitted {
+        if !may_write_account(person, authority, &row) {
             return Ok(refused(McpPersonRefusal::NotPermitted));
         }
         let Ok((status, _)) =

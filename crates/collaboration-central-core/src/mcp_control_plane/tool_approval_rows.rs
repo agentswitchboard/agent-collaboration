@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use workspace_ids::{PersonId, WorkspaceId};
 use workspace_model::Timestamp;
 use workspace_model::mcp_control_plane::{
-    AttachmentAlias, McpAccountId, McpAttachmentId, McpCallerKind, McpDispatchLeaseId,
-    McpOperationId, McpToolApprovalId, McpToolName,
+    AccountOwnershipKind, AttachmentAlias, McpAccountId, McpAttachmentId, McpCallerKind,
+    McpDispatchLeaseId, McpOperationId, McpToolApprovalId, McpToolName,
 };
 use workspace_model::workspace_membership::{
     DurableActionKind, JoinRequestResolution, JoinRequestState,
@@ -313,6 +313,32 @@ fn decode_status(
     Ok((status, decided_by))
 }
 
+/// The F-35 pin, checked against the account it was raised on: a personal
+/// account's approval names exactly that account's owner, and any other
+/// approval names no one. A damaged pin is corrupt, so a personal approval
+/// can never fall through to the ordinary `ApproveToolCalls` gate.
+fn decode_required_approver(row: &StoredRow<'_>) -> Result<Option<PersonId>, StoreFailure> {
+    let pinned: Option<PersonId> = row.optional_parsed("required_approver_person_id")?;
+    let account: Option<McpAccountId> = row.optional_parsed("account_id")?;
+    let ownership =
+        row.optional_code("account_ownership_kind", AccountOwnershipKind::from_stored)?;
+    let owner: Option<PersonId> = row.optional_parsed("account_owner_person_id")?;
+    let consistent = match (account, ownership, &owner) {
+        (None, None, None) => pinned.is_none(),
+        (Some(_), Some(AccountOwnershipKind::OrgShared), None) => pinned.is_none(),
+        (Some(_), Some(AccountOwnershipKind::PersonalOwnerOnly), Some(owner)) => {
+            pinned.as_ref() == Some(owner)
+        }
+        _ => false,
+    };
+    if !consistent {
+        return Err(corrupt(
+            "mcp_tool_approval_details.required_approver_person_id",
+        ));
+    }
+    Ok(pinned)
+}
+
 fn decode_approval(row: &StoredRow<'_>) -> Result<ToolApprovalRow, StoreFailure> {
     if row.code("kind", DurableActionKind::from_stored)? != DurableActionKind::McpToolCall {
         return Err(corrupt("durable_action_approvals.kind"));
@@ -350,7 +376,7 @@ fn decode_approval(row: &StoredRow<'_>) -> Result<ToolApprovalRow, StoreFailure>
     }
     let state = row.code("state", JoinRequestState::from_stored)?;
     let expires_at = row.time("expires_at")?;
-    let required_approver = row.optional_parsed("required_approver_person_id")?;
+    let required_approver = decode_required_approver(row)?;
     let (status, decided_by) = decode_status(row, state, required_approver.clone(), expires_at)?;
     let updated_at = row.time("updated_at")?;
     let consumed_at = row.optional_time("consumed_at")?;
@@ -381,7 +407,7 @@ fn decode_approval(row: &StoredRow<'_>) -> Result<ToolApprovalRow, StoreFailure>
 macro_rules! select_tool_approvals {
     ($filter:literal) => {
         concat!(
-            "SELECT a.approval_id,a.kind,a.workspace_id,a.requester_person_id,a.requester_org_revision,a.requester_person_revision,a.state,a.resolution_reason,a.decided_by_person_id,a.decided_at,a.expires_at,a.detail_json,a.created_at,a.updated_at,d.operation_id,d.caller_kind,d.caller_person_id,d.source_session_id,d.source_machine_id,d.source_router_run_id,d.source_bot_id,d.attachment_id,w.attachment_alias,d.account_id,d.account_generation,d.tool_name,d.intent_digest,d.required_approver_person_id,d.admission_revisions_json,d.consume_deadline_ms,d.consumed_at,d.armed_lease_id FROM durable_action_approvals a JOIN mcp_tool_approval_details d ON d.approval_id=a.approval_id JOIN workspace_mcp_attachments w ON w.attachment_id=d.attachment_id WHERE a.kind='mcp_tool_call'",
+            "SELECT a.approval_id,a.kind,a.workspace_id,a.requester_person_id,a.requester_org_revision,a.requester_person_revision,a.state,a.resolution_reason,a.decided_by_person_id,a.decided_at,a.expires_at,a.detail_json,a.created_at,a.updated_at,d.operation_id,d.caller_kind,d.caller_person_id,d.source_session_id,d.source_machine_id,d.source_router_run_id,d.source_bot_id,d.attachment_id,w.attachment_alias,d.account_id,d.account_generation,d.tool_name,d.intent_digest,d.required_approver_person_id,d.admission_revisions_json,d.consume_deadline_ms,d.consumed_at,d.armed_lease_id,c.ownership_kind AS account_ownership_kind,c.owner_person_id AS account_owner_person_id FROM durable_action_approvals a JOIN mcp_tool_approval_details d ON d.approval_id=a.approval_id JOIN workspace_mcp_attachments w ON w.attachment_id=d.attachment_id LEFT JOIN mcp_connected_accounts c ON c.account_id=d.account_id WHERE a.kind='mcp_tool_call'",
             $filter
         )
     };

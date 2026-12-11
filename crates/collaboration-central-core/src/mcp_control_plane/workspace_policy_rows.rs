@@ -256,12 +256,41 @@ pub(crate) fn plan_attachment_change(
     ))
 }
 
+/// Whether `subject_id` is a well-formed id of a `kind` subject. The one
+/// check for a grant request and for every stored grant read.
+pub(crate) fn is_subject_id(kind: GrantSubjectKind, subject_id: &str) -> bool {
+    match kind {
+        GrantSubjectKind::Machine => subject_id.parse::<workspace_ids::MachineId>().is_ok(),
+        GrantSubjectKind::WorkspaceBot => {
+            subject_id.parse::<workspace_ids::WorkspaceBotId>().is_ok()
+        }
+        GrantSubjectKind::Person => subject_id.parse::<PersonId>().is_ok(),
+    }
+}
+
+/// A standing rule Central may store and apply: an explicit mode is a v1
+/// mode (never the reserved `auto_decide`), and its review names a real
+/// schema revision (revisions start at 1). Checked on every stored rule read,
+/// every stored proposal change read, and again before a confirm writes.
+pub(crate) fn is_valid_rule(rule: &ToolRuleView) -> bool {
+    let mode_ok = match &rule.setting {
+        ToolRuleSetting::Inherit {} => true,
+        ToolRuleSetting::Explicit { mode } => mode.is_v1(),
+    };
+    mode_ok && rule.reviewed_tool_schema_revision >= 1
+}
+
 fn decode_grant(row: &StoredRow<'_>) -> Result<SubjectGrantView, StoreFailure> {
+    let subject_kind = row.code("subject_kind", GrantSubjectKind::from_stored)?;
+    let subject_id = row.text("subject_id")?;
+    if !is_subject_id(subject_kind, subject_id) {
+        return Err(corrupt("workspace_mcp_subject_grants.subject_id"));
+    }
     Ok(SubjectGrantView {
         grant_id: row.parsed("grant_id")?,
         attachment_id: row.parsed("attachment_id")?,
-        subject_kind: row.code("subject_kind", GrantSubjectKind::from_stored)?,
-        subject_id: row.text("subject_id")?.to_owned(),
+        subject_kind,
+        subject_id: subject_id.to_owned(),
         ceiling: row.code("ceiling_mode", GrantCeilingMode::from_stored)?,
         state: row.code("state", GrantState::from_stored)?,
     })
@@ -316,11 +345,17 @@ fn decode_rule(row: &StoredRow<'_>) -> Result<ToolRuleView, StoreFailure> {
         }
         _ => return Err(corrupt("workspace_tool_rules.override_source")),
     };
-    Ok(ToolRuleView {
+    let rule = ToolRuleView {
         tool_name: row.validated("tool_name")?,
         setting,
         reviewed_tool_schema_revision: row.counter("reviewed_tool_schema_revision")?,
-    })
+    };
+    if !is_valid_rule(&rule) {
+        return Err(corrupt(
+            "workspace_tool_rules.reviewed_tool_schema_revision",
+        ));
+    }
+    Ok(rule)
 }
 
 pub(crate) async fn read_rules(

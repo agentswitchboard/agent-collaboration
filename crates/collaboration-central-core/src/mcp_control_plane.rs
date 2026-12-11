@@ -15,6 +15,7 @@ mod governance_proposals;
 mod intent_digest;
 mod operation_rows;
 mod person_calls;
+mod person_write_authority;
 mod policy_evaluator;
 mod portal_calls;
 mod proposal_rows;
@@ -55,6 +56,8 @@ mod governance_policy_test;
 mod governance_test;
 #[cfg(test)]
 mod person_calls_test;
+#[cfg(test)]
+mod stored_row_validation_test;
 #[cfg(test)]
 mod test_fixtures;
 #[cfg(test)]

@@ -6,7 +6,9 @@
 //! attachment's rules belong to its owner alone (D12).
 use super::catalog_rows::read_connector;
 use super::control_plane::{Committed, McpControlPlane};
-use super::proposal_rows::{plan_end_proposal, plan_insert_proposal, read_proposal};
+use super::proposal_rows::{
+    is_valid_change, plan_end_proposal, plan_insert_proposal, read_proposal,
+};
 use super::sql_columns::{integer_value, text_value};
 use super::workspace_policy_rows::{AttachmentRow, plan_put_rule, read_attachment, read_rules};
 use central_link_protocol::mcp_control_plane_rpc::{
@@ -16,6 +18,7 @@ use central_link_protocol::mcp_control_plane_rpc::{
 use central_storage::StoreFailure;
 use fleet_runtime_ports::CentralStore;
 use fleet_runtime_ports::guarded_statements::exact;
+use fleet_runtime_ports::workspace_decode_error::corrupt;
 use workspace_ids::PersonId;
 use workspace_model::Timestamp;
 use workspace_model::mcp_control_plane::{
@@ -32,7 +35,7 @@ fn refused(reason: McpPersonRefusal) -> McpPersonReply {
 impl<Host: CentralStore> McpControlPlane<'_, Host> {
     /// Who may change an attachment's standing rules: its Managers for org
     /// and no-auth attachments, only its owner for a personal one (D12).
-    async fn may_set_rules(
+    pub(super) async fn may_set_rules(
         &self,
         person: &PersonId,
         attachment: &AttachmentRow,
@@ -169,6 +172,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             ],
         ));
         for change in &draft.changes {
+            // Never write a rule the rule reader would refuse.
+            if !is_valid_change(change) {
+                return Err(corrupt("mcp_policy_proposals.proposed_diff_json"));
+            }
             extra.push(plan_put_rule(
                 &self.mint()?,
                 &read.view.workspace_id,
