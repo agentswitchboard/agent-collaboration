@@ -20,6 +20,7 @@ mod refusals;
 mod saved_answer;
 mod session_actions;
 mod stage_flow;
+mod stage_reservations;
 mod stop_and_status;
 mod turn_end_watches;
 

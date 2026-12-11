@@ -136,6 +136,20 @@ impl SessionCommandService {
         }
     }
 
+    /// Sweeps expired stages from every session on the injected clock until shutdown, so an
+    /// abandoned stage's room and body are given back though nobody calls on it again
+    /// (R60, M19).
+    pub async fn run_stage_sweeper(self, shutdown: CancellationToken) {
+        loop {
+            self.core.sweep_expired_stages();
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return,
+                () = self.core.clock.sleep_for(self.core.limits.stage_sweep_interval) => {}
+            }
+        }
+    }
+
     async fn admitted(
         &self,
         principal: &VerifiedReadPrincipal,
@@ -162,8 +176,18 @@ impl SessionCommandService {
         request_id: &str,
         digest: &Sha256Hex,
     ) -> Option<CommandEnding> {
-        if state.unrecorded_stops.contains(request_id) {
-            return Some(unrecorded(CommandRefusalCode::RequestIdConflict));
+        // D46: a stop sent once unrecorded answers its own repeat the same and sends nothing;
+        // anything else under its id is a conflict.
+        if let Some(stop) = state.unrecorded_stops.get(request_id) {
+            return Some(
+                if stop.sender == admitted.person && stop.content_sha256 == *digest {
+                    CommandEnding::StopRequestedRecordingUnavailable {
+                        turn_id: stop.turn_id.clone(),
+                    }
+                } else {
+                    unrecorded(CommandRefusalCode::RequestIdConflict)
+                },
+            );
         }
         let receipt = match self
             .core
@@ -246,12 +270,15 @@ impl SessionCommandService {
             );
         }
         if let Some(sequence) = new.sender_sequence {
-            let last = self
+            // R69 fails closed: a sender order the log cannot read admits nothing.
+            let Ok(last) = self
                 .core
                 .writer
                 .sender_last_sequence(&admitted.log_key, admitted.person.as_str())
                 .await
-                .ok()?;
+            else {
+                return Some(unrecorded(CommandRefusalCode::RecordingBehind));
+            };
             if sequence != last.saturating_add(1) {
                 // R69: named, not held; unrecorded, so the request can come again in order.
                 return Some(CommandEnding::Refused {
@@ -485,8 +512,26 @@ impl SessionCommandPort for SessionCommandService {
         let command = |ending| StageResponse::Command {
             response: answered(&address, request_id.clone(), ending),
         };
+        let staging = |stage: &crate::command_values::Stage| StageResponse::Staging {
+            address: address.clone(),
+            stage_id: stage.stage_id().clone(),
+            expires_at_ms: stage.expires_at_ms(),
+            received_bytes: stage.received_bytes(),
+        };
+        self.core
+            .purge_expired_stages(&mut state, &admitted.log_key);
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
             return command(answer);
+        }
+        // R60: an open stage binds its request id to its sender and manifest. The same begin
+        // again recovers it; any other is refused, and nothing is recorded before finalize.
+        match self
+            .core
+            .open_stage_for_request(&state, &admitted, &request_text, &digest)
+        {
+            Some(Ok(stage)) => return staging(stage),
+            Some(Err(reason)) => return command(unrecorded(reason)),
+            None => {}
         }
         let new = NewRequest {
             request_id: &request_text,
@@ -498,19 +543,11 @@ impl SessionCommandPort for SessionCommandService {
         if let Some(refused) = self.admit_new(&admitted, &new).await {
             return command(refused);
         }
-        match self.core.begin_stage(&admitted, request, digest) {
-            Ok(stage) => {
-                let response = StageResponse::Staging {
-                    address: address.clone(),
-                    stage_id: stage.stage_id().clone(),
-                    expires_at_ms: stage.expires_at_ms(),
-                    received_bytes: 0,
-                };
-                state
-                    .stages
-                    .insert(stage.stage_id().as_str().to_owned(), stage);
-                response
-            }
+        match self
+            .core
+            .begin_stage(&mut state, &admitted, request, digest)
+        {
+            Ok(stage) => staging(stage),
             Err(reason) => command(unrecorded(reason)),
         }
     }
@@ -594,19 +631,48 @@ impl SessionCommandPort for SessionCommandService {
             return CommandResponse::Refused;
         };
         let request_text = request_id.to_string();
-        let digest = stage_digest(&state, &request.stage_id);
+        let digest = stage.digest();
+        // R69: the stage's own sequence and expiry are checked under the owner before the
+        // stage is consumed, as an inline prompt's are.
+        let sender_sequence = stage
+            .manifest
+            .sender_sequence
+            .map(std::num::NonZeroU64::get);
+        let expires_at_ms = stage.manifest.expires_at_ms;
+        if !self
+            .core
+            .holds_live_stage(&mut state, &admitted, &request.stage_id)
+        {
+            return answered(
+                &request.address,
+                request_id,
+                unrecorded(CommandRefusalCode::StageRetired),
+            );
+        }
         let new = NewRequest {
             request_id: &request_text,
             digest: &digest,
-            expires_at_ms: u64::MAX,
-            sender_sequence: None,
+            expires_at_ms,
+            sender_sequence,
             accepted_while_behind: false,
         };
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
-            state.stages.remove(request.stage_id.as_str());
+            self.core.take_stage(&mut state, request.stage_id.as_str());
             return answered(&request.address, request_id, answer);
         }
         if let Some(refused) = self.admit_new(&admitted, &new).await {
+            // Out of order keeps the stage, so the sender sends the missing prompt first and
+            // finalizes again before it expires; a refusal on record spends the request id,
+            // and its stage goes with it.
+            if matches!(
+                refused,
+                CommandEnding::Refused {
+                    event_number: Some(_),
+                    ..
+                }
+            ) {
+                self.core.take_stage(&mut state, request.stage_id.as_str());
+            }
             return answered(&request.address, request_id, refused);
         }
         let ending = match self
@@ -727,12 +793,4 @@ impl SessionCommandPort for SessionCommandService {
             body,
         }
     }
-}
-
-fn stage_digest(state: &OwnerState, stage_id: &switchboard_session_payloads::StageId) -> Sha256Hex {
-    state
-        .stages
-        .get(stage_id.as_str())
-        .map(crate::command_values::Stage::digest)
-        .unwrap_or_else(|| crate::content_digest::sha256_hex(stage_id.as_str().as_bytes()))
 }

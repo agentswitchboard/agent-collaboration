@@ -11,7 +11,7 @@ use switchboard_session_payloads::CommandRefusalCode;
 use workspace_ids::RequestId;
 
 use crate::support::command_rig::{
-    Rig, TestSession, driver, interrupt, person, queue, text, turn, version, workspace,
+    Rig, TestSession, driver, interrupt, person, pulled_back_text, queue, turn, version, workspace,
 };
 use crate::support::made_up_agent::Placement;
 
@@ -241,7 +241,7 @@ async fn pull_back_returns_the_parts_and_a_stale_version_changes_nothing() {
         matches!(
             &pulled,
             CommandEnding::QueueChanged { change: QueueChange::PulledBack { parts }, .. }
-                if *parts == text("back to the composer")
+                if *parts == pulled_back_text("back to the composer")
         ),
         "{pulled:?}"
     );

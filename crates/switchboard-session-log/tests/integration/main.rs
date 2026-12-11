@@ -10,3 +10,4 @@ mod session_log_fixtures;
 mod v24_search_index;
 mod v28_event_formats;
 mod v29_receipt_index;
+mod v29_waiting_bytes_and_kept_bodies;

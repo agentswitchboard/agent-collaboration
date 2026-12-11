@@ -24,8 +24,8 @@ use workspace_ids::RequestId;
 
 use self::reference_model::{Dispatch, ModelEntry, ReferenceModel};
 use crate::support::command_rig::{
-    Rig, TestSession, auto, driver, interrupt, person, queue, start, steer, text, version,
-    workspace,
+    Rig, TestSession, auto, driver, interrupt, person, pulled_back_text, queue, start, steer,
+    version, workspace,
 };
 use crate::support::made_up_agent::AgentCall;
 
@@ -448,7 +448,11 @@ impl Schedule {
                         ..
                     },
                 ) => {
-                    assert_eq!(parts, text("waits"), "the entry's prompt comes back whole");
+                    assert_eq!(
+                        parts,
+                        pulled_back_text("waits"),
+                        "the entry's prompt comes back whole"
+                    );
                     self.model.remove(&target);
                     reach.hit(Race::PulledBackFromQueue);
                 }

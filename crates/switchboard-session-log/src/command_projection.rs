@@ -529,7 +529,8 @@ async fn apply_command(
     }
 }
 
-/// The sender's last admitted prompt sequence in a session, 0 before the first (R69).
+/// The sender's last admitted prompt sequence in a session, 0 before the first (R69). A stored
+/// sequence below zero is refused as an invalid row, never read as "no prompt yet".
 pub(crate) async fn sender_last_sequence(
     connection: &mut SqliteConnection,
     session_log_id: &str,
@@ -543,5 +544,14 @@ pub(crate) async fn sender_last_sequence(
     .fetch_optional(&mut *connection)
     .await
     .map_err(SessionLogStoreError::from_sqlx)?;
-    Ok(last.and_then(|last| u64::try_from(last).ok()).unwrap_or(0))
+    match last {
+        None => Ok(0),
+        Some(last) => {
+            u64::try_from(last).map_err(|_| SessionLogStoreError::InvalidRow("last_sequence"))
+        }
+    }
 }
+
+#[cfg(test)]
+#[path = "command_projection_test.rs"]
+mod tests;

@@ -14,7 +14,7 @@ use switchboard_session_log::{
 };
 use switchboard_session_payloads::{CommandRefusalCode, ItemId, Sha256Hex};
 
-use crate::command_core::{Admitted, CommandCore};
+use crate::command_core::{Admitted, CommandCore, EffectCheck};
 use crate::command_ports::{ForkOutcome, ForkedChild};
 use crate::command_steps::CommandStep;
 use crate::command_values::command;
@@ -33,6 +33,13 @@ impl CommandCore {
             return self
                 .refuse(admitted, request_id, digest, CommandRefusalCode::EmptyTitle)
                 .await;
+        }
+        // Check 2 (R70): a rename that waited behind another command is checked again.
+        if let Some(refused) = self
+            .refuse_unless_effect_allowed(admitted, request_id, digest)
+            .await
+        {
+            return refused;
         }
         let receipt = CommandReceipt {
             sender: admitted.person.clone(),
@@ -126,6 +133,13 @@ impl CommandCore {
                 )
                 .await;
         }
+        // Check 2 (R70): a fork that waited behind another command is checked again.
+        if let Some(refused) = self
+            .refuse_unless_effect_allowed(admitted, request_id, digest)
+            .await
+        {
+            return refused;
+        }
         let receipt = CommandReceipt {
             sender: admitted.person.clone(),
             content_sha256: digest.clone(),
@@ -154,25 +168,27 @@ impl CommandCore {
         let may_have_happened = CommandEnding::MayHaveHappened {
             event_number: claim_number,
         };
+        // Check 2 (R70) once more right before the agent is asked: the claim's save may have
+        // outlasted the sender's permission.
+        if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
+            return self
+                .end_claimed_fork_before_effect(
+                    admitted,
+                    request_id,
+                    CommandRefusalCode::PermissionWithdrawn,
+                )
+                .await;
+        }
         let child_session_id = match self.agent.fork_session(&admitted.log_key, cut).await {
             ForkOutcome::Forked { child_session_id } => child_session_id,
             ForkOutcome::Unsupported => {
-                let reason = CommandRefusalCode::ForkUnsupported;
-                let saved = self
-                    .save(
-                        &admitted.log_key,
+                return self
+                    .end_claimed_fork_before_effect(
+                        admitted,
                         request_id,
-                        vec![command(CommandEvent::Ended {
-                            outcome: CommandEndOutcome::FailedBeforeEffect { reason },
-                        })],
+                        CommandRefusalCode::ForkUnsupported,
                     )
                     .await;
-                return CommandEnding::Refused {
-                    reason,
-                    next: crate::command_values::next_move(reason),
-                    event_number: saved.ok().and_then(|numbers| numbers.last().copied()),
-                    expected_sequence: None,
-                };
             }
             ForkOutcome::Lost => return may_have_happened,
         };
@@ -248,6 +264,31 @@ impl CommandCore {
                 central_session_id,
                 history_id,
             },
+        }
+    }
+
+    /// A claimed fork that ends before the agent made anything: its ending is saved with
+    /// `reason` and the refusal answered.
+    async fn end_claimed_fork_before_effect(
+        &self,
+        admitted: &Admitted,
+        request_id: &str,
+        reason: CommandRefusalCode,
+    ) -> CommandEnding {
+        let saved = self
+            .save(
+                &admitted.log_key,
+                request_id,
+                vec![command(CommandEvent::Ended {
+                    outcome: CommandEndOutcome::FailedBeforeEffect { reason },
+                })],
+            )
+            .await;
+        CommandEnding::Refused {
+            reason,
+            next: crate::command_values::next_move(reason),
+            event_number: saved.ok().and_then(|numbers| numbers.last().copied()),
+            expected_sequence: None,
         }
     }
 }

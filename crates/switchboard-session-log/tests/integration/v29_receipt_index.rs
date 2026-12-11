@@ -17,11 +17,11 @@ use crate::session_log_fixtures::{AT_MS, add_session, event_with_request, open_s
 
 const SENDER: &str = "019f0000-0000-7000-8000-0000000000aa";
 
-fn request(index: u32) -> String {
+pub(crate) fn request(index: u32) -> String {
     format!("019f0000-0000-7000-8000-{index:012x}")
 }
 
-fn receipt(text: &str) -> CommandReceipt {
+pub(crate) fn receipt(text: &str) -> CommandReceipt {
     CommandReceipt {
         sender: SENDER.parse().expect("sender"),
         content_sha256: "a".repeat(64).parse().expect("digest"),
@@ -42,7 +42,7 @@ fn receipt(text: &str) -> CommandReceipt {
 }
 
 /// The authority a queued prompt was admitted under: identifiers and counters only.
-fn authority() -> QueuedAuthority {
+pub(crate) fn authority() -> QueuedAuthority {
     QueuedAuthority {
         person_id: SENDER.parse().expect("sender"),
         ticket: Some(QueuedTicket {
@@ -61,12 +61,12 @@ fn authority() -> QueuedAuthority {
     }
 }
 
-fn command(command: CommandEvent) -> SessionLogEventPayload {
+pub(crate) fn command(command: CommandEvent) -> SessionLogEventPayload {
     SessionLogEventPayload::Command { command }
 }
 
 /// Saves one event under `request_id` and returns how the log answered it.
-async fn save(
+pub(crate) async fn save(
     store: &mut SessionLogStore,
     key: &SessionLogKey,
     request_id: &str,

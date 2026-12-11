@@ -24,6 +24,13 @@ impl CommandCore {
         digest: &Sha256Hex,
         named: EntryChange,
     ) -> CommandEnding {
+        // Check 2 (R70): a change that waited behind another command is checked again.
+        if let Some(refused) = self
+            .refuse_unless_effect_allowed(admitted, request_id, digest)
+            .await
+        {
+            return refused;
+        }
         let EntryChange {
             target,
             expected_version,
@@ -121,12 +128,20 @@ impl CommandCore {
             },
             QueueChangeKind::SendNow => QueueChange::Released,
         };
-        if matches!(change, QueueChangeKind::Delete | QueueChangeKind::PullBack) {
-            state.queued_fences.remove(target.as_str());
-            self.release_bodies(&entry.prompt.parts).await;
-        } else {
-            self.dispatch_named(state, &admitted.log_key, Some(target.as_str()))
-                .await;
+        match change {
+            QueueChangeKind::Delete => {
+                state.queued_fences.remove(target.as_str());
+                self.release_bodies(&entry.prompt.parts).await;
+            }
+            // The pulled-back prompt names its body to the composer, and a repeat of this
+            // request names it again (R60, R67), so the body stays readable (R78).
+            QueueChangeKind::PullBack => {
+                state.queued_fences.remove(target.as_str());
+            }
+            QueueChangeKind::SendNow => {
+                self.dispatch_named(state, &admitted.log_key, Some(target.as_str()))
+                    .await;
+            }
         }
         CommandEnding::QueueChanged {
             event_number,
@@ -142,6 +157,13 @@ impl CommandCore {
         request_id: &str,
         digest: &Sha256Hex,
     ) -> CommandEnding {
+        // Check 2 (R70): a resume that waited behind another command is checked again.
+        if let Some(refused) = self
+            .refuse_unless_effect_allowed(admitted, request_id, digest)
+            .await
+        {
+            return refused;
+        }
         let receipt = CommandReceipt {
             sender: admitted.person.clone(),
             content_sha256: digest.clone(),

@@ -7,13 +7,14 @@
 
 use switchboard_session_calls::RequestStanding;
 use switchboard_session_calls::{CommandEnding, RequestStatusOutcome, StageEndReason};
+use switchboard_session_events::{RecordingBehindReason, SessionLogCommitFailure};
 use switchboard_session_log::{
     CommandEndOutcome, CommandEvent, CommandReceipt, ReceiptAction, RetiredStageEnd,
     SessionLogEventPayload,
 };
 use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId};
 
-use crate::command_core::{Admitted, CommandCore, OwnerState};
+use crate::command_core::{Admitted, CommandCore, OwnerState, UnrecordedStop};
 use crate::command_ports::StopOutcome;
 use crate::command_steps::CommandStep;
 use crate::command_values::{command, stage_end_reason};
@@ -43,19 +44,21 @@ impl CommandCore {
                 )
                 .await;
         }
-        // R68: the stop retires every stage of the session; none is admitted later.
-        state.stages.retain(|_, stage| {
-            stage.retire(RetiredStageEnd::Stop);
-            false
-        });
+        // Check 2 (R70): a stop that waited behind another command is checked again before it
+        // retires a stage, saves its claim or is sent once.
+        if let Some(refused) = self
+            .refuse_unless_effect_allowed(admitted, request_id, digest)
+            .await
+        {
+            return refused;
+        }
+        // R68: the stop retires every stage of the session, giving back what each reserved;
+        // none is admitted later.
+        self.retire_every_stage(state, RetiredStageEnd::Stop);
         if self.writer.recording_cannot_write(&admitted.log_key) {
-            // D46, "send the stop once": sent, held in memory, never repeated or replayed.
-            state.stop_fence = Some(target.clone());
-            state.unrecorded_stops.insert(request_id.to_owned());
-            let _ = self.agent.interrupt_turn(&admitted.log_key, target).await;
-            return CommandEnding::StopRequestedRecordingUnavailable {
-                turn_id: target.clone(),
-            };
+            return self
+                .send_stop_once(state, admitted, request_id, digest, target)
+                .await;
         }
         let receipt = CommandReceipt {
             sender: admitted.person.clone(),
@@ -77,8 +80,20 @@ impl CommandCore {
                 ],
             )
             .await;
-        let Ok(numbers) = claim else {
-            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
+        let numbers = match claim {
+            Ok(numbers) => numbers,
+            // D46: the claim's own save is what found the disk unwritable.
+            Err(failure)
+                if disk_cannot_write(failure)
+                    || self.writer.recording_cannot_write(&admitted.log_key) =>
+            {
+                return self
+                    .send_stop_once(state, admitted, request_id, digest, target)
+                    .await;
+            }
+            Err(_) => {
+                return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
+            }
         };
         self.step(CommandStep::ClaimFlushed);
         let claim_number = numbers.last().copied().unwrap_or_default();
@@ -133,6 +148,32 @@ impl CommandCore {
         }
     }
 
+    /// D46, "send the stop once" while the disk cannot write: the stop is sent, fences the
+    /// next turn and is held in memory by its request id, never repeated or replayed, and is
+    /// answered as unrecorded.
+    async fn send_stop_once(
+        &self,
+        state: &mut OwnerState,
+        admitted: &Admitted,
+        request_id: &str,
+        digest: &Sha256Hex,
+        target: &TurnId,
+    ) -> CommandEnding {
+        state.stop_fence = Some(target.clone());
+        state.unrecorded_stops.insert(
+            request_id.to_owned(),
+            UnrecordedStop {
+                sender: admitted.person.clone(),
+                content_sha256: digest.clone(),
+                turn_id: target.clone(),
+            },
+        );
+        let _ = self.agent.interrupt_turn(&admitted.log_key, target).await;
+        CommandEnding::StopRequestedRecordingUnavailable {
+            turn_id: target.clone(),
+        }
+    }
+
     /// One of the four honest answers (R62). Never calls the agent (R63).
     pub(crate) async fn request_status(
         &self,
@@ -140,7 +181,7 @@ impl CommandCore {
         admitted: &Admitted,
         request_id: &str,
     ) -> Option<RequestStatusOutcome> {
-        if state.unrecorded_stops.contains(request_id) {
+        if state.unrecorded_stops.contains_key(request_id) {
             return Some(RequestStatusOutcome::StopMayHaveBeenSent);
         }
         let receipt = match self.writer.receipt(&admitted.log_key, request_id).await {
@@ -172,7 +213,7 @@ impl CommandCore {
             .find(|(_, stage)| stage.request_id() == request_id)
             .map(|(stage_id, _)| stage_id.clone());
         let stage_id = stage.as_ref().and_then(|stage_id| {
-            state.stages.remove(stage_id).map(|mut stage| {
+            self.take_stage(state, stage_id).map(|mut stage| {
                 stage.retire(RetiredStageEnd::StatusQuestion);
                 stage.stage_id().clone()
             })
@@ -251,4 +292,18 @@ impl CommandCore {
                 .await;
         }
     }
+}
+
+/// Whether a failed save says the disk cannot be written at all (D46's case), as opposed to
+/// recording that is only late, recovering or a writer that has stopped.
+fn disk_cannot_write(failure: SessionLogCommitFailure) -> bool {
+    matches!(
+        failure,
+        SessionLogCommitFailure::NotSaved(
+            RecordingBehindReason::Full
+                | RecordingBehindReason::Damaged
+                | RecordingBehindReason::Unavailable
+                | RecordingBehindReason::Busy
+        )
+    )
 }

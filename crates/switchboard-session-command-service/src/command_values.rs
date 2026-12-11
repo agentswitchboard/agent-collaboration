@@ -37,15 +37,18 @@ pub(crate) struct NewPrompt {
     pub(crate) encoded_bytes: usize,
 }
 
-/// The encoded bytes a waiting prompt holds in the waiting list.
+/// The bytes a waiting prompt holds in the waiting list: a body kept by reference counts
+/// whole, not its preview (R66, A20).
 pub(crate) fn entry_bytes(parts: &[AdmittedPart]) -> usize {
     parts
         .iter()
         .map(|part| match part {
             AdmittedPart::Text { text } => text.len(),
-            AdmittedPart::ByReference { preview, .. } => preview.len(),
+            AdmittedPart::ByReference { body_ref, .. } => {
+                usize::try_from(body_ref.full_bytes.get()).unwrap_or(usize::MAX)
+            }
         })
-        .sum()
+        .fold(0, usize::saturating_add)
 }
 
 /// The most text a user message's item carries before it is cut (D47: 320 KiB per item).

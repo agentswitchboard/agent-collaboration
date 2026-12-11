@@ -27,8 +27,9 @@ pub use command_call::{
     PromptSettings,
 };
 pub use command_reply::{
-    CommandEnding, CommandNextMove, CommandResponse, ForkedSession, QueueChange, RequestStanding,
-    RequestStatusOutcome, RequestStatusRequest, RequestStatusResponse, StageEndReason,
+    CommandEnding, CommandNextMove, CommandResponse, ForkedSession, PulledBackPart, QueueChange,
+    RequestStanding, RequestStatusOutcome, RequestStatusRequest, RequestStatusResponse,
+    StageEndReason,
 };
 pub use follow_call::{FollowEnd, FollowFrame, FollowRequest, FollowStart};
 pub use frame_ordinal::{FrameOrdinal, FrameOrdinalError, FrameOrdinalExhausted};

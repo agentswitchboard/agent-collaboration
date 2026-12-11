@@ -10,7 +10,9 @@ use crate::{
     SessionLogEventPayload, SessionLogHistoryId, SessionLogKey, SessionLogStore,
     SessionLogStoreError,
     body_blobs::{self, BodyBlobInput, BodyBlobRead},
-    command_events::{CommandEvent, CommandReceipt, PromptVerb, ReceiptAction, WaitingState},
+    command_events::{
+        AdmittedPart, CommandEvent, CommandReceipt, PromptVerb, ReceiptAction, WaitingState,
+    },
     command_projection::{decode_state, sender_last_sequence, stored_state},
     session_rows::{stored_count, stored_flag},
     waiting_list::{WaitingEntry, WaitingList},
@@ -64,6 +66,20 @@ impl StoredTitle {
 }
 
 const PAGE: u32 = 512;
+
+/// The bytes one waiting prompt's parts hold: a part kept by reference counts its whole body,
+/// not its preview, so the waiting caps bound what the list really keeps (R66, A20).
+fn waiting_part_bytes(parts: &[AdmittedPart]) -> usize {
+    parts
+        .iter()
+        .map(|part| match part {
+            AdmittedPart::Text { text } => text.len(),
+            AdmittedPart::ByReference { body_ref, .. } => {
+                usize::try_from(body_ref.full_bytes.get()).unwrap_or(usize::MAX)
+            }
+        })
+        .fold(0, usize::saturating_add)
+}
 
 impl SessionLogStore {
     /// Flushes one body in its own forced save, before any receipt names it (R78). `false`
@@ -432,6 +448,46 @@ impl SessionLogStore {
         };
         self.waiting_prompts_as_of(&head.history_id, head.newest_event_number)
             .await
+    }
+
+    /// The bytes every waiting entry of every session holds, queued or paused (R66, A20): the
+    /// whole body for a part kept by reference, the text for a part sent inline. A waiting row
+    /// whose queued event is not a queued prompt is refused, never counted as empty.
+    pub async fn total_waiting_bytes(&mut self) -> Result<usize, SessionLogStoreError> {
+        let rows = sqlx::query(
+            "SELECT events.format_version, events.encoding, events.event_kind, events.request_id, \
+                    events.body \
+             FROM session_waiting_prompts AS waiting \
+             JOIN session_events AS events ON events.event_id = waiting.queued_event_id",
+        )
+        .fetch_all(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        let mut total: usize = 0;
+        for row in rows {
+            let record = self
+                .codec
+                .decode(row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
+                .map_err(|_| SessionLogStoreError::InvalidRow("waiting entry's queued event"))?;
+            let SessionLogEventPayload::Command {
+                command:
+                    CommandEvent::Queued {
+                        receipt:
+                            CommandReceipt {
+                                action: ReceiptAction::Prompt { prompt },
+                                ..
+                            },
+                        ..
+                    },
+            } = record.payload
+            else {
+                return Err(SessionLogStoreError::InvalidRow(
+                    "waiting entry's queued event",
+                ));
+            };
+            total = total.saturating_add(waiting_part_bytes(&prompt.parts));
+        }
+        Ok(total)
     }
 
     /// The next FIFO place for a new waiting entry in the session.

@@ -168,7 +168,9 @@ pub(crate) async fn full_text_words(
 }
 
 /// The startup sweep (R78): a body no receipt names is removed, since its stage is gone; a body
-/// named only by a prompt that ended before it was placed is released.
+/// named only by a prompt that ended before it was placed is released. A pulled-back prompt's
+/// body stays: the composer got its reference back, and a repeat of the pull-back names it
+/// again (R60, R67).
 pub(crate) async fn sweep_bodies(
     connection: &mut SqliteConnection,
     at_ms: i64,
@@ -187,7 +189,7 @@ pub(crate) async fn sweep_bodies(
          WHERE released = 0 AND EXISTS (SELECT 1 FROM session_command_receipts AS receipts \
            WHERE receipts.session_log_id = session_body_blobs.session_log_id \
              AND receipts.request_id = session_body_blobs.request_id \
-             AND receipts.receipt_state IN ('cancelled', 'pulledBack', 'expired', 'refused', \
+             AND receipts.receipt_state IN ('cancelled', 'expired', 'refused', \
                'failedBeforeEffect', 'retired'))",
     )
     .bind(at_ms)

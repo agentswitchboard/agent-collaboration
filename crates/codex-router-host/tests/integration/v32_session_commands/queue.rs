@@ -10,10 +10,10 @@
 
 use std::num::NonZeroU32;
 
-use switchboard_session_calls::{CommandAction, CommandEnding, QueueChange};
+use switchboard_session_calls::{CommandAction, CommandEnding, PulledBackPart, QueueChange};
 use workspace_ids::RequestId;
 
-use super::commands::{auto, local_owner, person, queue, start, started, text};
+use super::commands::{auto, local_owner, person, queue, start, started};
 use super::rig::{FixtureAgent, user_text};
 
 const RUNNING: &str = "the running turn";
@@ -115,7 +115,9 @@ async fn queued_prompts_change_by_name_and_run_when_the_turn_ends() {
     assert_eq!(
         queue_change(pulled),
         QueueChange::PulledBack {
-            parts: text(PULL_BACK)
+            parts: vec![PulledBackPart::Text {
+                text: PULL_BACK.to_owned()
+            }]
         }
     );
     assert_eq!(queue_change(deleted), QueueChange::Deleted);

@@ -176,16 +176,16 @@ impl Rig {
 
     /// The idle state a screen showing the session now would name (R64).
     pub(super) async fn idle_state(&self, session: &RigSession) -> ExpectedIdleState {
-        let head = self
+        let (head, last_turn) = self
             .writer
-            .head(&session.key)
+            .current_idle_head(&session.key)
             .await
-            .expect("head")
+            .expect("idle head")
             .expect("the session has a log");
         ExpectedIdleState {
             history_id: head.history_id.as_str().parse().expect("history id"),
             last_event_number: head.newest_event_number,
-            last_turn_id: None,
+            last_turn_id: last_turn.map(|turn| turn.as_str().parse().expect("turn id")),
             issued_at_ms: self.now_ms(),
         }
     }

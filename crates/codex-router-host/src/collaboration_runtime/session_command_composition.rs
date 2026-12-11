@@ -94,6 +94,7 @@ pub fn compose_session_commands(inputs: CommandInputs) -> SessionCommandRuntime 
     let stop = inputs.shutdown.child_token();
     let tasks = TaskTracker::new();
     tasks.spawn(service.clone().run_title_publisher(stop.clone()));
+    tasks.spawn(service.clone().run_stage_sweeper(stop.clone()));
     tasks.spawn(turn_end_requests.run(service.clone(), inputs.writer, stop.clone(), tasks.clone()));
     SessionCommandRuntime {
         service,

@@ -13,7 +13,7 @@ use crate::child_runs::{
     ask, command_kinds, entries, first_request, kill_child, resend, resend_as, restart_pauses,
     second_request, standing,
 };
-use crate::support::command_rig::{count_events_of_request, count_rows, version};
+use crate::support::command_rig::{count_events_of_request, count_rows, pulled_back_text, version};
 
 fn auto_first() -> CommandAction {
     CommandAction::AutoPrompt {
@@ -196,7 +196,7 @@ async fn a_pull_back_killed_before_its_commit_leaves_the_entry_waiting() {
         matches!(
             &ending,
             CommandEnding::QueueChanged { change: QueueChange::PulledBack { parts }, .. }
-                if *parts == prompt_text("waits")
+                if *parts == pulled_back_text("waits")
         ),
         "the entry can still be pulled back: {ending:?}"
     );
@@ -231,7 +231,7 @@ async fn a_pull_back_killed_after_its_commit_is_whole_and_a_repeat_returns_the_s
             CommandEnding::QueueChanged {
                 event_number: saved_number,
                 change: QueueChange::PulledBack {
-                    parts: prompt_text("waits"),
+                    parts: pulled_back_text("waits"),
                 },
             },
             "a repeat gets exactly the saved parts and changes nothing"

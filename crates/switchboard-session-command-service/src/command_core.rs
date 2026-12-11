@@ -1,7 +1,7 @@
 //! What every command shares: the parts the Host gives, the one owner per session that decides
 //! commands one at a time (M19, R69), admission check 1 (R70, D43), and the forced saves.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use switchboard_session_events::{SessionLogCommitFailure, SessionLogWriter};
 use switchboard_session_log::{
     NewSessionLogEvent, SessionLogEventPayload, SessionLogHead, SessionLogIdMint, SessionLogKey,
 };
-use switchboard_session_payloads::{StageId, TurnId};
+use switchboard_session_payloads::{Sha256Hex, StageId, TurnId};
 use switchboard_session_ports::{VerifiedReadPrincipal, WorkspaceSessionPermission};
 use switchboard_session_read_service::{
     ReadSessionDirectory, ReleaseFence, RevocationGate, authorize_session_for,
@@ -22,20 +22,33 @@ use crate::agent_output_correlation::AgentOutputCorrelation;
 use crate::command_ports::{CentralSessionCommandPort, CommandAgentPort};
 use crate::command_steps::{CommandStep, CommandStepProbe};
 use crate::command_values::Stage;
+use crate::stage_reservations::StageReservations;
 
 /// The bounds the owner keeps (A20, A21, A22).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CommandLimits {
     /// A20: waiting entries per session.
     pub max_waiting_entries: usize,
-    /// A20: encoded bytes of waiting prompts per session.
+    /// A20: encoded bytes of waiting prompts per session; a body kept by reference counts its
+    /// full length.
     pub max_waiting_bytes: usize,
+    /// A20: encoded bytes of waiting prompts across every session.
+    pub max_waiting_bytes_global: usize,
     /// A21: how old a named idle state may be for an explicit start.
     pub idle_state_lifetime: Duration,
     /// The most bytes one stage may reserve.
     pub max_stage_bytes: u64,
+    /// The most bytes one sender's open stages may reserve together (R60, M19).
+    pub max_stage_bytes_per_sender: u64,
+    /// The most bytes one session's open stages may reserve together.
+    pub max_stage_bytes_per_session: u64,
+    /// The most bytes every open stage may reserve together.
+    pub max_stage_bytes_global: u64,
     /// How long a stage lives after begin.
     pub stage_lifetime: Duration,
+    /// How often expired stages are swept from every session, so an abandoned stage's room
+    /// and body are given back without another call on it.
+    pub stage_sweep_interval: Duration,
     /// How often unmatched titles are published again (R75).
     pub title_retry_interval: Duration,
 }
@@ -45,9 +58,14 @@ impl Default for CommandLimits {
         Self {
             max_waiting_entries: 32,
             max_waiting_bytes: 4 * 1024 * 1024,
+            max_waiting_bytes_global: 16 * 1024 * 1024,
             idle_state_lifetime: Duration::from_secs(30),
             max_stage_bytes: 64 * 1024 * 1024,
+            max_stage_bytes_per_sender: 128 * 1024 * 1024,
+            max_stage_bytes_per_session: 128 * 1024 * 1024,
+            max_stage_bytes_global: 256 * 1024 * 1024,
             stage_lifetime: Duration::from_secs(10 * 60),
+            stage_sweep_interval: Duration::from_secs(30),
             title_retry_interval: Duration::from_secs(5),
         }
     }
@@ -74,11 +92,20 @@ pub(crate) struct OwnerState {
     /// R68: the turn a stop was sent for; no next turn starts until it settles.
     pub(crate) stop_fence: Option<TurnId>,
     /// D46: stops sent once while the disk could not write, by request id.
-    pub(crate) unrecorded_stops: BTreeSet<String>,
+    pub(crate) unrecorded_stops: BTreeMap<String, UnrecordedStop>,
     /// Prompts being sent in pieces, by stage id.
     pub(crate) stages: BTreeMap<String, Stage>,
     /// The authority each queued prompt was admitted under, for the check at effect (R70).
     pub(crate) queued_fences: BTreeMap<String, ReleaseFence>,
+}
+
+/// A stop sent once while the disk could not write (D46): who sent it, what it said and the
+/// turn it stopped, so its repeat gets the same answer and sends nothing, and any other request
+/// under its id is refused.
+pub(crate) struct UnrecordedStop {
+    pub(crate) sender: PersonId,
+    pub(crate) content_sha256: Sha256Hex,
+    pub(crate) turn_id: TurnId,
 }
 
 pub(crate) struct CommandCore {
@@ -95,6 +122,8 @@ pub(crate) struct CommandCore {
     pub(crate) ids: SessionLogIdMint,
     /// Placed prompts awaiting the agent's answering output (R62).
     pub(crate) outputs: AgentOutputCorrelation,
+    /// The room every open stage holds (R60, M19).
+    pub(crate) stage_reservations: StageReservations,
     owners: Mutex<BTreeMap<SessionLogKey, Arc<tokio::sync::Mutex<OwnerState>>>>,
 }
 
@@ -136,6 +165,7 @@ impl CommandCore {
             steps: parts.steps,
             ids: SessionLogIdMint::new(),
             outputs: AgentOutputCorrelation::default(),
+            stage_reservations: StageReservations::default(),
             owners: Mutex::default(),
         }
     }
@@ -166,6 +196,16 @@ impl CommandCore {
                 .entry(session.clone())
                 .or_default(),
         )
+    }
+
+    /// Every session's owner made so far, for a sweep across all of them.
+    pub(crate) fn every_owner(&self) -> Vec<(SessionLogKey, Arc<tokio::sync::Mutex<OwnerState>>)> {
+        self.owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(session, owner)| (session.clone(), Arc::clone(owner)))
+            .collect()
     }
 
     /// Admission check 1 (R70): version, machine, readiness, the session, and the caller's

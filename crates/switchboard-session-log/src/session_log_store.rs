@@ -251,6 +251,34 @@ impl SessionLogStore {
         .transpose()
     }
 
+    /// The session's head now and the last turn its current history started, if any: the idle
+    /// state an explicit start names, read fresh (R64). A stored turn id that is not a valid
+    /// turn id is an invalid row, never no turn.
+    pub async fn current_idle_head(
+        &mut self,
+        session_key: &SessionLogKey,
+    ) -> Result<
+        Option<(SessionLogHead, Option<switchboard_session_payloads::TurnId>)>,
+        SessionLogStoreError,
+    > {
+        let Some(head) = self.head(session_key).await? else {
+            return Ok(None);
+        };
+        let last_turn: Option<String> = sqlx::query_scalar(
+            "SELECT turn_id FROM session_turns WHERE history_id = ? \
+             ORDER BY turn_row_id DESC LIMIT 1",
+        )
+        .bind(head.history_id.as_str())
+        .fetch_optional(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        let last_turn = last_turn
+            .map(|turn_id| turn_id.parse())
+            .transpose()
+            .map_err(|_| SessionLogStoreError::InvalidRow("turn_id"))?;
+        Ok(Some((head, last_turn)))
+    }
+
     /// The events of a history after `after_number`, in order, at most `limit`.
     pub async fn events_after(
         &mut self,

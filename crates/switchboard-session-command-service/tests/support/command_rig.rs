@@ -469,16 +469,16 @@ impl Rig {
 
     /// The idle state a screen showing the session now would name (R64).
     pub async fn idle_state(&self, session: &TestSession) -> ExpectedIdleState {
-        let head = self
+        let (head, last_turn) = self
             .writer
-            .head(&session.key)
+            .current_idle_head(&session.key)
             .await
-            .expect("head")
+            .expect("idle head")
             .expect("session");
         ExpectedIdleState {
             history_id: head.history_id.as_str().parse().expect("history id"),
             last_event_number: head.newest_event_number,
-            last_turn_id: None,
+            last_turn_id: last_turn.map(|turn| turn.as_str().parse().expect("turn id")),
             issued_at_ms: self.now_ms(),
         }
     }
@@ -625,4 +625,11 @@ pub fn version(value: u32) -> NonZeroU32 {
 
 pub fn turn(name: &str) -> TurnId {
     name.parse().expect("turn id")
+}
+
+/// The parts a pull-back of a prompt of `words`, sent inline, returns to the composer (R67).
+pub fn pulled_back_text(words: &str) -> Vec<switchboard_session_calls::PulledBackPart> {
+    vec![switchboard_session_calls::PulledBackPart::Text {
+        text: words.to_owned(),
+    }]
 }

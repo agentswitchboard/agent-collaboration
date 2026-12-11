@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU32;
 
-use switchboard_session_calls::{CommandEnding, ForkedSession, QueueChange};
+use switchboard_session_calls::{CommandEnding, ForkedSession, PulledBackPart, QueueChange};
 use switchboard_session_log::{
     AdmittedPart, CommandEndOutcome, CommandEvent, PromptVerb, QueueChangeKind, ReceiptAction,
     SessionLogEventPayload, StoredSessionLogEvent, WaitingEntry,
@@ -17,7 +17,7 @@ use crate::command_values::next_move;
 pub(crate) fn saved_answer(
     events: &[StoredSessionLogEvent],
     waiting: &[WaitingEntry],
-    pulled_back_parts: Option<Vec<switchboard_session_calls::PromptPart>>,
+    pulled_back_parts: Option<Vec<PulledBackPart>>,
 ) -> Option<CommandEnding> {
     let mut action: Option<&ReceiptAction> = None;
     let mut answer: Option<CommandEnding> = None;
@@ -116,7 +116,7 @@ fn ended(
     action: Option<&ReceiptAction>,
     number: u64,
     forked: Option<ForkedSession>,
-    pulled_back_parts: Option<Vec<switchboard_session_calls::PromptPart>>,
+    pulled_back_parts: Option<Vec<PulledBackPart>>,
 ) -> Option<CommandEnding> {
     Some(match action? {
         ReceiptAction::QueueChange { change, .. } => CommandEnding::QueueChanged {
@@ -168,9 +168,7 @@ pub(crate) fn pulled_back_target(events: &[StoredSessionLogEvent]) -> Option<Str
 
 /// The parts a queued prompt was admitted with, from its own queued receipt: the parts a
 /// repeat of the pull-back that took it gets back (R60, R67), after the entry left the list.
-pub(crate) fn queued_parts(
-    target_events: &[StoredSessionLogEvent],
-) -> Option<Vec<switchboard_session_calls::PromptPart>> {
+pub(crate) fn queued_parts(target_events: &[StoredSessionLogEvent]) -> Option<Vec<PulledBackPart>> {
     target_events
         .iter()
         .find_map(|event| match &event.record.payload {
@@ -184,14 +182,16 @@ pub(crate) fn queued_parts(
         })
 }
 
-/// A waiting prompt's parts as the composer gets them back (R67).
-pub(crate) fn composer_parts(parts: &[AdmittedPart]) -> Vec<switchboard_session_calls::PromptPart> {
+/// A waiting prompt's parts as the composer gets them back (R67): whole, so a body kept by
+/// reference returns as its reference, never cut to its preview (R78).
+pub(crate) fn composer_parts(parts: &[AdmittedPart]) -> Vec<PulledBackPart> {
     parts
         .iter()
-        .map(|part| switchboard_session_calls::PromptPart::Text {
-            text: match part {
-                AdmittedPart::Text { text } => text.clone(),
-                AdmittedPart::ByReference { preview, .. } => preview.clone(),
+        .map(|part| match part {
+            AdmittedPart::Text { text } => PulledBackPart::Text { text: text.clone() },
+            AdmittedPart::ByReference { preview, body_ref } => PulledBackPart::ByReference {
+                preview: preview.clone(),
+                body_ref: body_ref.clone(),
             },
         })
         .collect()

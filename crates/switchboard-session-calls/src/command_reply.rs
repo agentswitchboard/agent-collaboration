@@ -6,13 +6,12 @@
 use std::num::NonZeroU32;
 
 use switchboard_session_payloads::{
-    CommandReceiptState, CommandRefusalCode, ItemId, StageId, TurnId,
+    CommandReceiptState, CommandRefusalCode, ItemId, LargeBodyRef, StageId, TurnId,
 };
 use workspace_ids::{
     CentralSessionId, HistoryId, RequestId, RouterRunId, SessionId, SessionReadAddress,
 };
 
-use crate::command_call::PromptPart;
 use crate::object_reader::{wire_enum, wire_object, wire_string_enum};
 use crate::read_contract_version::ReadContractVersion;
 use crate::read_endings::UnavailableReason;
@@ -99,12 +98,24 @@ wire_enum! {
     /// What a queue change did.
     pub enum QueueChange {
         Deleted,
-        /// The entry's prompt returns to the composer, once, after the event (R67).
-        PulledBack { parts: Vec<PromptPart> },
+        /// The entry's prompt returns to the composer, once, after the event (R67), whole: a
+        /// body kept by reference comes back as its reference, readable by the body range read.
+        PulledBack { parts: Vec<PulledBackPart> },
         /// The entry was released to run now (R66).
         Released,
         /// Every paused entry runs again.
         Resumed,
+    }
+}
+
+wire_enum! {
+    /// One part of a pulled-back prompt, in order, as it was admitted (R67, R78).
+    pub enum PulledBackPart {
+        /// Text the prompt carried inline.
+        Text { text: String },
+        /// A body kept in the log's body store: its preview and the reference that reads the
+        /// whole body back (R78).
+        ByReference { preview: String, body_ref: LargeBodyRef },
     }
 }
 

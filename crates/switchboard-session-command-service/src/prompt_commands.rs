@@ -40,7 +40,10 @@ impl CommandCore {
                 None => PromptVerb::Start { auto: true },
             },
             PromptAsk::Start(expected) => {
-                if let Some(reason) = self.start_refusal(admitted, expected, running.as_ref()) {
+                if let Some(reason) = self
+                    .start_refusal(admitted, expected, running.as_ref())
+                    .await
+                {
                     return refuse(reason).await;
                 }
                 PromptVerb::Start { auto: false }
@@ -84,10 +87,26 @@ impl CommandCore {
                 .queue_or_start(state, admitted, &prompt, receipt, is_running)
                 .await;
         }
-        if matches!(verb, PromptVerb::Start { .. })
-            && let Some(reason) = self.restore_if_unloaded(admitted, live.as_ref()).await
-        {
-            return refuse(reason).await;
+        if matches!(verb, PromptVerb::Start { .. }) {
+            let unloaded = !live.as_ref().is_some_and(|live| live.loaded);
+            if let Some(reason) = self.restore_if_unloaded(admitted, live.as_ref()).await {
+                return refuse(reason).await;
+            }
+            // R64: a restore can change the session; an explicit start is checked again
+            // against the state it named before anything is sent.
+            if unloaded && let PromptAsk::Start(expected) = &prompt.ask {
+                let running_now = self
+                    .agent
+                    .live_state(&admitted.log_key)
+                    .await
+                    .and_then(|live| live.running_turn);
+                if let Some(reason) = self
+                    .start_refusal(admitted, expected, running_now.as_ref())
+                    .await
+                {
+                    return refuse(reason).await;
+                }
+            }
         }
         match self
             .deliver(Delivery {
@@ -107,8 +126,10 @@ impl CommandCore {
         }
     }
 
-    /// R64: why an explicit start may not act, if it may not.
-    fn start_refusal(
+    /// R64: why an explicit start may not act, if it may not. The idle state it named is
+    /// compared, all of it, with the session's head and last turn read now under its owner,
+    /// never with what admission saw before the command waited for the owner.
+    async fn start_refusal(
         &self,
         admitted: &Admitted,
         expected: &ExpectedIdleState,
@@ -122,8 +143,14 @@ impl CommandCore {
         if running.is_some() {
             return Some(CommandRefusalCode::TurnRunning);
         }
-        let unchanged = admitted.head.history_id.as_str() == expected.history_id.as_str()
-            && admitted.head.newest_event_number == expected.last_event_number;
+        let Ok(Some((head, last_turn))) = self.writer.current_idle_head(&admitted.log_key).await
+        else {
+            return Some(CommandRefusalCode::RecordingBehind);
+        };
+        let unchanged = head.history_id.as_str() == expected.history_id.as_str()
+            && head.newest_event_number == expected.last_event_number
+            && last_turn.as_ref().map(|turn| turn.as_str())
+                == expected.last_turn_id.as_ref().map(|turn| turn.as_str());
         (!unchanged).then_some(CommandRefusalCode::SessionStateChanged)
     }
 
@@ -198,12 +225,19 @@ impl CommandCore {
                 }
             };
         }
-        let waiting_bytes: usize = waiting
+        let waiting_bytes = waiting
             .iter()
             .map(|entry| entry_bytes(&entry.prompt.parts))
-            .sum();
+            .fold(0, usize::saturating_add);
+        // A20: every session's waiting entries together stay under the Router's global cap.
+        // A store that cannot say how much waits admits nothing (fails closed).
+        let Ok(total_waiting_bytes) = self.writer.total_waiting_bytes().await else {
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
+        };
         if waiting.len() >= self.limits.max_waiting_entries
             || waiting_bytes.saturating_add(prompt.encoded_bytes) > self.limits.max_waiting_bytes
+            || total_waiting_bytes.saturating_add(prompt.encoded_bytes)
+                > self.limits.max_waiting_bytes_global
         {
             return self
                 .refuse(

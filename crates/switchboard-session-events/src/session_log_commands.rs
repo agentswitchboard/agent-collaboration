@@ -185,6 +185,13 @@ impl SessionLogWriter {
             .await?)
     }
 
+    /// The bytes every session's waiting entries hold, queued or paused, a body kept by
+    /// reference counted whole (R66, A20).
+    pub async fn total_waiting_bytes(&self) -> Result<usize, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self.store.lock().await.total_waiting_bytes().await?)
+    }
+
     /// The next FIFO place for a new waiting entry.
     pub async fn next_queue_order(
         &self,

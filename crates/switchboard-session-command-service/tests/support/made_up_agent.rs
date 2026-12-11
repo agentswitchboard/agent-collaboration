@@ -4,7 +4,8 @@
 //! check can say what each request did at the agent. Neither reads any clock.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use switchboard_session_command_service::{
     AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
@@ -71,6 +72,8 @@ struct AgentScript {
     steer_starts: Option<TurnId>,
     stop: StopOutcome,
     restore: RestoreOutcome,
+    /// A turn the restored session is found running once the next restore completes.
+    restore_begins: Option<TurnId>,
     forks: VecDeque<ForkOutcome>,
     next_place: u64,
     /// The item id and first sight the next placement answers instead of the prompt's own.
@@ -83,6 +86,40 @@ struct AgentScript {
 /// The made-up agent of one session.
 pub struct MadeUpAgent {
     script: Mutex<AgentScript>,
+    /// A hold the next live-state read waits on, so the command making it stays in flight
+    /// under its session's owner until the test releases it.
+    next_live_state_hold: Mutex<Option<Arc<CallHold>>>,
+}
+
+/// One agent call held in flight until the test releases it.
+#[derive(Default)]
+pub struct CallHold {
+    held: AtomicBool,
+    released: tokio::sync::Notify,
+}
+
+impl CallHold {
+    /// Whether the held call has arrived and is waiting.
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::SeqCst)
+    }
+
+    /// Lets the held call answer.
+    pub fn release(&self) {
+        self.released.notify_one();
+    }
+
+    /// Waits, without any clock, until the held call has arrived.
+    pub async fn arrived(&self) {
+        while !self.is_held() {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn hold(&self) {
+        self.held.store(true, Ordering::SeqCst);
+        self.released.notified().await;
+    }
 }
 
 impl Default for MadeUpAgent {
@@ -107,13 +144,26 @@ impl MadeUpAgent {
                 steer_starts: None,
                 stop: StopOutcome::Sent,
                 restore: RestoreOutcome::Restored,
+                restore_begins: None,
                 forks: VecDeque::new(),
                 next_place: first_place,
                 answered_echo: None,
                 calls: Vec::new(),
                 prompts: Vec::new(),
             }),
+            next_live_state_hold: Mutex::new(None),
         }
+    }
+
+    /// The next live-state read waits until the returned hold is released; the reads after it
+    /// answer at once.
+    pub fn hold_next_live_state(&self) -> Arc<CallHold> {
+        let hold = Arc::new(CallHold::default());
+        *self
+            .next_live_state_hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&hold));
+        hold
     }
 
     fn script(&self) -> MutexGuard<'_, AgentScript> {
@@ -148,6 +198,12 @@ impl MadeUpAgent {
 
     pub fn set_restore(&self, restore: RestoreOutcome) {
         self.script().restore = restore;
+    }
+
+    /// The next restore finds the session running `turn_id`, as a session restored with a turn
+    /// already under way would be.
+    pub fn restore_begins_turn(&self, turn_id: TurnId) {
+        self.script().restore_begins = Some(turn_id);
     }
 
     /// The answer the next fork gets; a fork with nothing scripted is unsupported.
@@ -230,6 +286,18 @@ impl MadeUpAgent {
     }
 }
 
+impl MadeUpAgent {
+    /// The session's live state now; `None` when the agent cannot be reached.
+    fn current_live_state(&self) -> Option<AgentLiveState> {
+        let script = self.script();
+        script.reachable.then(|| AgentLiveState {
+            loaded: script.loaded,
+            running_turn: script.running.clone(),
+            capabilities: script.capabilities,
+        })
+    }
+}
+
 fn ready<'call, Answer: Send + 'call>(answer: Answer) -> PortCall<'call, Answer> {
     Box::pin(std::future::ready(answer))
 }
@@ -239,13 +307,19 @@ impl CommandAgentPort for MadeUpAgent {
         &'call self,
         _session: &'call SessionLogKey,
     ) -> PortCall<'call, Option<AgentLiveState>> {
-        let script = self.script();
-        let live = script.reachable.then(|| AgentLiveState {
-            loaded: script.loaded,
-            running_turn: script.running.clone(),
-            capabilities: script.capabilities,
-        });
-        ready(live)
+        let hold = self
+            .next_live_state_hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(hold) = hold {
+            // The held call answers with the state as it is once released.
+            return Box::pin(async move {
+                hold.hold().await;
+                self.current_live_state()
+            });
+        }
+        ready(self.current_live_state())
     }
 
     fn start_turn<'call>(
@@ -329,6 +403,9 @@ impl CommandAgentPort for MadeUpAgent {
         script.calls.push(AgentCall::Restore);
         if script.restore == RestoreOutcome::Restored {
             script.loaded = true;
+            if let Some(turn_id) = script.restore_begins.take() {
+                script.running = Some(turn_id);
+            }
         }
         ready(script.restore)
     }

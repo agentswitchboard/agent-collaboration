@@ -8,7 +8,7 @@ use switchboard_session_log::{
     QueuePauseReason, SessionLogEventPayload, SessionLogKey,
 };
 use switchboard_session_payloads::{
-    CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, UserBody,
+    CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, Sha256Hex, UserBody,
 };
 
 use crate::agent_output_correlation::{AnsweringOutput, steered_into};
@@ -31,32 +31,8 @@ impl CommandCore {
             .map(|receipt| receipt.content_sha256.clone())
             .unwrap_or_else(|| sha256_hex(request_id.as_bytes()));
         // Check 2 (R70): who may drive, again, before any effect.
-        let check = delivery
-            .fence
-            .as_ref()
-            .map_or(EffectCheck::Withdrawn, |fence| self.effect_allowed(fence));
-        match check {
-            EffectCheck::Allowed => {}
-            EffectCheck::AuthorityUnavailable if !immediate => {
-                self.pause_for_authority(&delivery.log_key).await;
-                return Delivered::Paused;
-            }
-            EffectCheck::AuthorityUnavailable | EffectCheck::Withdrawn => {
-                let reason = CommandRefusalCode::PermissionWithdrawn;
-                let saved = self
-                    .save(
-                        &delivery.log_key,
-                        request_id,
-                        vec![refused_event(&delivery.sender, &digest, reason)],
-                    )
-                    .await;
-                return Delivered::Answered(CommandEnding::Refused {
-                    reason,
-                    next: next_move(reason),
-                    event_number: saved.ok().and_then(|numbers| numbers.last().copied()),
-                    expected_sequence: None,
-                });
-            }
+        if let Some(stopped) = self.stop_unless_effect_allowed(&delivery, &digest).await {
+            return stopped;
         }
         // R79: every body kept by reference is read whole and checked before anything acts.
         let text = match self.whole_text(&delivery.log_key, &delivery.prompt).await {
@@ -78,6 +54,11 @@ impl CommandCore {
                 });
             }
         };
+        // Check 2 once more: the body read may have outlasted the sender's permission, so it is
+        // checked right before the claim is saved and the agent is called.
+        if let Some(stopped) = self.stop_unless_effect_allowed(&delivery, &digest).await {
+            return stopped;
+        }
         let turn_id = match &delivery.prompt.verb {
             PromptVerb::Steer { turn_id, .. } => turn_id.clone(),
             PromptVerb::Start { .. } | PromptVerb::Queue => match self.mint().parse() {
@@ -259,6 +240,44 @@ impl CommandCore {
             turn_id,
             item_id,
         })
+    }
+
+    /// Check 2 (R70) for a delivery: `None` while its sender may still drive. Otherwise a
+    /// waiting prompt pauses when Central cannot be asked, and any other prompt is refused
+    /// `PermissionWithdrawn`; nothing reaches the agent.
+    async fn stop_unless_effect_allowed(
+        &self,
+        delivery: &Delivery,
+        digest: &Sha256Hex,
+    ) -> Option<Delivered> {
+        let immediate = delivery.receipt.is_some();
+        let check = delivery
+            .fence
+            .as_ref()
+            .map_or(EffectCheck::Withdrawn, |fence| self.effect_allowed(fence));
+        match check {
+            EffectCheck::Allowed => None,
+            EffectCheck::AuthorityUnavailable if !immediate => {
+                self.pause_for_authority(&delivery.log_key).await;
+                Some(Delivered::Paused)
+            }
+            EffectCheck::AuthorityUnavailable | EffectCheck::Withdrawn => {
+                let reason = CommandRefusalCode::PermissionWithdrawn;
+                let saved = self
+                    .save(
+                        &delivery.log_key,
+                        &delivery.request_id,
+                        vec![refused_event(&delivery.sender, digest, reason)],
+                    )
+                    .await;
+                Some(Delivered::Answered(CommandEnding::Refused {
+                    reason,
+                    next: next_move(reason),
+                    event_number: saved.ok().and_then(|numbers| numbers.last().copied()),
+                    expected_sequence: None,
+                }))
+            }
+        }
     }
 
     /// R70: Central could not be asked whether a waiting prompt's sender may still drive, so

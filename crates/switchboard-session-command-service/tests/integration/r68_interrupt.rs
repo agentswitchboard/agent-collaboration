@@ -298,15 +298,9 @@ async fn while_the_disk_cannot_write_a_stop_is_sent_once_unrecorded_and_never_re
         CommandEnding::StopRequestedRecordingUnavailable { turn_id: running }
     );
     assert_eq!(status, RequestStatusOutcome::StopMayHaveBeenSent);
-    assert!(
-        matches!(
-            repeated,
-            CommandEnding::Refused {
-                reason: CommandRefusalCode::RequestIdConflict,
-                ..
-            }
-        ),
-        "never sent again: {repeated:?}"
+    assert_eq!(
+        repeated, stopped,
+        "the repeat gets the same answer and is never sent again"
     );
     assert!(
         matches!(next, CommandEnding::Refused { .. }),
