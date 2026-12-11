@@ -12,11 +12,10 @@ use switchboard_session_log::{
     ReceiptAction, SessionLogEventPayload, WaitingState,
 };
 use switchboard_session_payloads::{CommandReceiptState, SessionEventPayload};
-use switchboard_session_ports::{SessionReadPort, VerifiedReadPrincipal};
+use switchboard_session_ports::{FollowFrames, SessionReadPort, VerifiedReadPrincipal};
 
 use crate::support::{
-    Rig, TestSession, limit, newest_page, next_within_turns, person, ticket_driver, ticket_reader,
-    workspace,
+    Rig, TestSession, limit, newest_page, person, ticket_driver, ticket_reader, workspace,
 };
 
 const QUEUED: &str = "019f0000-0000-7000-8000-000000000101";
@@ -147,7 +146,8 @@ async fn the_waiting_list_rides_every_reply_at_that_reply_s_own_cut() {
     );
 }
 
-/// Every saved-event frame a follow from the start replays: its number and record.
+/// Every saved-event frame a follow from the start replays through the log's head: its number
+/// and record. It awaits each frame, so a slow store delays the replay but never cuts it short.
 async fn replayed(
     rig: &Rig,
     principal: &VerifiedReadPrincipal,
@@ -176,15 +176,16 @@ async fn replayed(
             },
         )
         .await;
-    let mut seen = Vec::new();
-    while let Some(frame) = next_within_turns(&mut frames, 200).await {
-        if let FollowFrame::Event {
-            position: SessionPosition::SavedHistory { event, .. },
-            record,
-            ..
-        } = frame
-        {
-            seen.push((event.get(), record.request_id, record.payload));
+    let mut seen: Vec<(u64, String, SessionEventPayload)> = Vec::new();
+    while seen.last().map_or(0, |(number, ..)| *number) < head.newest_event_number {
+        match frames.next_frame().await {
+            Some(FollowFrame::Event {
+                position: SessionPosition::SavedHistory { event, .. },
+                record,
+                ..
+            }) => seen.push((event.get(), record.request_id, record.payload)),
+            None | Some(FollowFrame::End { .. }) => break,
+            Some(_) => {}
         }
     }
     seen
