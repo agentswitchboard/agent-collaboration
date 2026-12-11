@@ -5,6 +5,7 @@
 #[cfg(feature = "test-support")]
 extern crate self as acp_provider_adapters;
 
+mod agent_skill_roots;
 mod antigravity_behavior;
 mod claude_behavior;
 mod claude_launch;
@@ -13,10 +14,13 @@ mod model_reasoning_metadata;
 mod selected_skill_content;
 mod standard_behavior;
 
+pub use agent_skill_roots::agent_skill_read_only_roots;
 pub use antigravity_behavior::AntigravityAcpBehavior;
 pub use claude_behavior::{ClaudeAcpBehavior, ClaudeSkillSource};
 pub use claude_launch::{
-    ClaudeLaunchIdentity, ClaudeLaunchUnavailable, PreparedClaudeLaunch, prepare_claude_launch,
+    CLAUDE_ACP_PACKAGE_NAME, ClaudeLaunchIdentity, ClaudeLaunchUnavailable, PreparedClaudeLaunch,
+    QUALIFIED_CLAUDE_ACP_VERSION, QUALIFIED_CLAUDE_SDK_VERSION, inspect_claude_acp_package_version,
+    prepare_claude_launch,
 };
 pub use cursor_behavior::CursorAcpBehavior;
 pub use standard_behavior::StandardAcpBehavior;

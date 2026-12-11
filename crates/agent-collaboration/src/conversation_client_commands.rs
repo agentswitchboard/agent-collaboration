@@ -10,7 +10,8 @@ use super::{
     ConversationStopReason, CreateArguments, Duration, EndpointRef, LoadArguments, OperationEffect,
     OperationFailure, OperationId, PromptArguments, PublicPromptContent, RouterAccess, SessionId,
     SessionRef, Write, conversation_target, current_session_ref, io, operation_failure_exit,
-    operation_failure_from_client_error, prepare, validate_choice_value,
+    operation_failure_from_client_error, parse_full_access_approval_id, prepare,
+    validate_choice_value,
 };
 
 #[path = "conversation_client_command_reporting.rs"]
@@ -111,6 +112,18 @@ pub(super) fn run_create(args: CreateArguments) -> i32 {
             );
         }
     };
+    let full_access_approval_id =
+        match parse_full_access_approval_id(args.full_access_approval_id.as_deref()) {
+            Ok(value) => value,
+            Err(message) => {
+                return crate::endpoint_commands::report_failure(
+                    "invalidField",
+                    message,
+                    2,
+                    args.json,
+                );
+            }
+        };
     let fork: Option<SessionId> = match args.fork.map(TryInto::try_into).transpose() {
         Ok(value) => value,
         Err(_) => {
@@ -247,7 +260,7 @@ pub(super) fn run_create(args: CreateArguments) -> i32 {
             created_by: creator,
             approver,
             root_message_id,
-            full_access_approval_id: None,
+            full_access_approval_id,
         };
         let validated = if args.target_machine_id.is_some() {
             ConversationClient::validate_remote_create_input(&request, &creator_service_id, timeout)
@@ -312,6 +325,18 @@ pub(super) fn run_new_prompt(args: PromptArguments) -> i32 {
         Ok(value) => value,
         Err(exit) => return exit,
     };
+    let full_access_approval_id =
+        match parse_full_access_approval_id(args.full_access_approval_id.as_deref()) {
+            Ok(value) => value,
+            Err(message) => {
+                return crate::endpoint_commands::report_failure(
+                    "invalidField",
+                    message,
+                    2,
+                    args.json,
+                );
+            }
+        };
     if emit_operation_start(&create_operation_id, args.json).is_err() {
         return 3;
     }
@@ -431,7 +456,7 @@ pub(super) fn run_new_prompt(args: PromptArguments) -> i32 {
             fast: args.fast,
             fork: None,
             root_message_id,
-            full_access_approval_id: None,
+            full_access_approval_id,
         };
         let timeout = Duration::from_secs(args.timeout_seconds);
         if let Err(error) = ConversationClient::validate_create_input(&create, timeout) {

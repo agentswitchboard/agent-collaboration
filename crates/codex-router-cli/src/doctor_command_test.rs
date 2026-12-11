@@ -195,6 +195,222 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
     assert_eq!(payload["providers"][2]["configured"], false);
 }
 
+/// A pnpm-style global install of `claude-agent-acp` at `version`: the package
+/// under a store folder and a `claude-agent-acp` shim in `bin` naming its entry.
+fn install_fake_claude_acp_package(root: &Path, version: &str) -> PathBuf {
+    let package = root.join("store/node_modules/@agentclientprotocol/claude-agent-acp");
+    fs::create_dir_all(package.join("dist")).expect("create package dist");
+    fs::write(
+        package.join("package.json"),
+        format!(
+            r#"{{"name":"@agentclientprotocol/claude-agent-acp","version":"{version}","bin":{{"claude-agent-acp":"dist/index.js"}}}}"#
+        ),
+    )
+    .expect("write package manifest");
+    let entry = package.join("dist/index.js");
+    fs::write(&entry, "#!/usr/bin/env node\n").expect("write package entry");
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).expect("create bin dir");
+    let shim = bin.join("claude-agent-acp");
+    fs::write(
+        &shim,
+        format!("#!/bin/sh\n# cmd-shim-target={}\nexit 0\n", entry.display()),
+    )
+    .expect("write pnpm shim");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("shim runnable");
+    }
+    bin
+}
+
+#[tokio::test]
+async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one() {
+    const PIN: &str = "pnpm add -g @agentclientprotocol/claude-agent-acp@0.81.0";
+    for (version, status, warned) in [
+        ("0.70.0", "outdated", true),
+        ("0.81.0", "qualified", false),
+        ("0.117.0", "unqualified_newer", true),
+    ] {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let bin = install_fake_claude_acp_package(temp.path(), version);
+        let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
+        let absent_root = temp.path().join("absent-router-root");
+
+        let mut json_stdout = Vec::new();
+        let mut stderr = Vec::new();
+        crate::run_with_io_async(
+            vec![
+                OsString::from("codex-router"),
+                OsString::from("doctor"),
+                OsString::from("--router-root"),
+                absent_root.clone().into_os_string(),
+                OsString::from("--json"),
+            ],
+            &context,
+            &mut json_stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("doctor json run succeeds");
+        let payload: Value = serde_json::from_slice(&json_stdout).expect("valid doctor json");
+        let claude = &payload["providers"][0];
+        assert_eq!(claude["provider"], "claude", "{version}");
+        assert_eq!(claude["found"], true, "{version}");
+        assert_eq!(claude["installed_version"], version, "{version}");
+        assert_eq!(claude["qualified_version"], "0.81.0", "{version}");
+        assert_eq!(claude["version_status"], status, "{version}");
+        let warning = claude["version_warning"].as_str();
+        if warned {
+            assert!(
+                warning.is_some_and(|warning| warning.contains(PIN) && warning.contains(version)),
+                "{version}: {warning:?}"
+            );
+        } else {
+            assert_eq!(claude.get("version_warning"), None, "{version}");
+        }
+        // Cursor and Antigravity carry no adapter version fields.
+        assert_eq!(payload["providers"][1].get("version_status"), None);
+
+        let mut text_stdout = Vec::new();
+        crate::run_with_io_async(
+            vec![
+                OsString::from("codex-router"),
+                OsString::from("doctor"),
+                OsString::from("--router-root"),
+                absent_root.into_os_string(),
+            ],
+            &context,
+            &mut text_stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("doctor text run succeeds");
+        let text = String::from_utf8(text_stdout).expect("utf-8 doctor text");
+        assert!(
+            text.contains(&format!(
+                "claude: enabled, executable=claude-agent-acp, found ({})\n",
+                bin.join("claude-agent-acp").display()
+            )),
+            "{text}"
+        );
+        let shown_status = status.replace('_', " ");
+        assert!(
+            text.contains(&format!(
+                "    version: {version} ({shown_status}; Router qualifies 0.81.0)\n"
+            )),
+            "{text}"
+        );
+        assert_eq!(text.contains("    warning: "), warned, "{text}");
+        assert_eq!(text.contains(PIN), warned, "{text}");
+        assert!(stderr.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn doctor_reports_unknown_for_a_claude_executable_that_is_no_adapter_package() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin).expect("create bin dir");
+    create_fake_executable(&bin.join("claude-agent-acp"));
+    let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
+    let report = collect_doctor_report(&temp.path().join("absent"), &context).await;
+    let claude = &report.providers[0];
+    assert!(claude.found);
+    assert_eq!(claude.installed_version, None);
+    assert_eq!(claude.qualified_version, Some("0.81.0"));
+    assert_eq!(claude.version_status, Some(ProviderVersionStatus::Unknown));
+    assert!(claude.version_warning.as_deref().is_some_and(|warning| {
+        warning.contains("pnpm add -g @agentclientprotocol/claude-agent-acp@0.81.0")
+    }));
+    // A missing adapter says only that it is missing.
+    let missing = collect_doctor_report(
+        &temp.path().join("absent"),
+        &CliContext::new(vec![(
+            "PATH".to_owned(),
+            temp.path().join("empty").display().to_string(),
+        )]),
+    )
+    .await;
+    assert!(!missing.providers[0].found);
+    assert_eq!(missing.providers[0].version_status, None);
+}
+
+/// A project-local `pnpm add` of `claude-agent-acp` at `version`: the package
+/// in `node_modules/.pnpm` and a `node_modules/.bin` shim whose
+/// `cmd-shim-target` is `shim_target`; returns the `.bin` folder.
+fn install_local_pnpm_claude_acp(root: &Path, version: &str, shim_target: &str) -> PathBuf {
+    let package = root.join(format!(
+        "node_modules/.pnpm/@agentclientprotocol+claude-agent-acp@{version}/node_modules/@agentclientprotocol/claude-agent-acp"
+    ));
+    fs::create_dir_all(package.join("dist")).expect("create package dist");
+    fs::write(
+        package.join("package.json"),
+        format!(r#"{{"name":"@agentclientprotocol/claude-agent-acp","version":"{version}"}}"#),
+    )
+    .expect("write package manifest");
+    fs::write(package.join("dist/index.js"), "#!/usr/bin/env node\n").expect("write entry");
+    let bin = root.join("node_modules/.bin");
+    fs::create_dir_all(&bin).expect("create .bin");
+    let shim = bin.join("claude-agent-acp");
+    fs::write(
+        &shim,
+        format!("#!/bin/sh\n# cmd-shim-target={shim_target}\nexit 0\n"),
+    )
+    .expect("write pnpm shim");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("shim runnable");
+    }
+    bin
+}
+
+/// Oracle: Verifier report on ba0fe334e (LUNA-656): with a project-local
+/// `pnpm add @agentclientprotocol/claude-agent-acp@0.117.0` first on PATH,
+/// doctor reports 0.117.0 as `unqualified_newer` with the pin warning. That
+/// shim names its entry relative to its own folder; the wrong build accepted
+/// only absolute targets and reported `unknown`. An empty target stays
+/// `unknown`.
+#[tokio::test]
+async fn doctor_reads_a_project_local_pnpm_shim_with_a_relative_target() {
+    let relative_target = "../.pnpm/@agentclientprotocol+claude-agent-acp@0.117.0/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js";
+    for (target, installed, status) in [
+        (
+            relative_target,
+            Some("0.117.0"),
+            ProviderVersionStatus::UnqualifiedNewer,
+        ),
+        ("", None, ProviderVersionStatus::Unknown),
+    ] {
+        // Arrange
+        let temp = tempfile::tempdir().expect("temp dir");
+        let bin = install_local_pnpm_claude_acp(temp.path(), "0.117.0", target);
+        let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
+
+        // Act
+        let report = collect_doctor_report(&temp.path().join("absent"), &context).await;
+
+        // Assert
+        let claude = &report.providers[0];
+        assert!(claude.found, "{target:?}");
+        assert_eq!(claude.installed_version.as_deref(), installed, "{target:?}");
+        assert_eq!(claude.version_status, Some(status), "{target:?}");
+        let warning = claude.version_warning.as_deref().unwrap_or_default();
+        assert!(
+            warning.contains("pnpm add -g @agentclientprotocol/claude-agent-acp@0.81.0"),
+            "{target:?}: {warning}"
+        );
+        if installed.is_some() {
+            assert!(
+                warning.contains("0.117.0 is newer") && warning.contains("runAcp"),
+                "{warning}"
+            );
+        }
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn doctor_reports_permissions_settings_enrollment_and_running_host() {

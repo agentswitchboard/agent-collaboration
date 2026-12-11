@@ -12,6 +12,9 @@ use std::process::{Command, Stdio};
 #[path = "provider_work_roots_shell_reading_test.rs"]
 mod shell_reading;
 
+#[path = "provider_work_roots_read_only_test.rs"]
+mod read_only;
+
 struct HookRig {
     _root: tempfile::TempDir,
     home: PathBuf,
@@ -67,9 +70,20 @@ fn answer_with_env(
     call: &serde_json::Value,
     variables: &[(&str, &str)],
 ) -> Answered {
+    answer_with_read_only(rig, roots, &[], call, variables)
+}
+
+/// As [`answer_with_env`], with `read_only_roots` as the hook's read-only roots.
+fn answer_with_read_only(
+    rig: &HookRig,
+    roots: &[PathBuf],
+    read_only_roots: &[PathBuf],
+    call: &serde_json::Value,
+    variables: &[(&str, &str)],
+) -> Answered {
     let mut child = Command::new("/bin/sh")
         .arg("-c")
-        .arg(rig.hook.command(roots))
+        .arg(rig.hook.command(roots, read_only_roots))
         .env("HOME", &rig.home)
         .envs(variables.iter().copied())
         .stdin(Stdio::piped())

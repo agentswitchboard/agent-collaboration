@@ -67,7 +67,7 @@ async fn an_expired_lost_pass_on_on_a_timed_out_request_is_too_late_afresh_with_
     // keeps its one live, renewed link throughout.
     let renewals = live_until(
         &stack,
-        &mut holder,
+        Some(&mut holder),
         raised_at + APPROVAL_WINDOW + Duration::from_secs(1),
     )
     .await;

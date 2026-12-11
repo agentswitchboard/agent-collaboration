@@ -14,6 +14,16 @@ use tokio::process::Command;
 
 const METADATA_MODULE: &str = include_str!("claude_metadata.mjs");
 
+/// The npm package that provides Claude's ACP adapter.
+pub const CLAUDE_ACP_PACKAGE_NAME: &str = "@agentclientprotocol/claude-agent-acp";
+
+/// The one `claude-agent-acp` release this Router qualifies: its `runAcp`
+/// export and the session hooks the Router's entry decorates.
+pub const QUALIFIED_CLAUDE_ACP_VERSION: &str = "0.81.0";
+
+/// The `@anthropic-ai/claude-agent-sdk` release the qualified adapter resolves.
+pub const QUALIFIED_CLAUDE_SDK_VERSION: &str = "0.3.280";
+
 pub struct PreparedClaudeLaunch {
     pub launch: ExternalProviderLaunch,
     pub skill_source: ClaudeSkillSource,
@@ -114,17 +124,9 @@ async fn qualify_launch<Deadline: Future<Output = ()>>(
     let configured = resolve_executable(&launch.executable, &path)
         .ok_or(ClaudeLaunchUnavailable::ExecutableUnavailable)?;
     let entry = official_entry(&configured)?;
-    let package = entry
-        .parent()
-        .and_then(Path::parent)
-        .ok_or(ClaudeLaunchUnavailable::UnqualifiedPackage)?;
-    let manifest: PackageManifest = serde_json::from_slice(
-        &std::fs::read(package.join("package.json"))
-            .map_err(|_| ClaudeLaunchUnavailable::UnqualifiedPackage)?,
-    )
-    .map_err(|_| ClaudeLaunchUnavailable::UnqualifiedPackage)?;
-    if manifest.name != "@agentclientprotocol/claude-agent-acp"
-        || manifest.version != "0.81.0"
+    let (package, manifest) = package_manifest(&entry)?;
+    if manifest.name != CLAUDE_ACP_PACKAGE_NAME
+        || manifest.version != QUALIFIED_CLAUDE_ACP_VERSION
         || manifest
             .bin
             .as_ref()
@@ -152,6 +154,7 @@ async fn qualify_launch<Deadline: Future<Output = ()>>(
     command
         .args(["--input-type=module", "--eval", QUALIFY_IMPORTS, "--"])
         .arg(&library)
+        .arg(QUALIFIED_CLAUDE_SDK_VERSION)
         .envs(launch.environment.iter().map(|(key, value)| (key, value)))
         .kill_on_drop(true);
     let output = tokio::select! {
@@ -201,10 +204,49 @@ fn official_entry(executable: &Path) -> Result<PathBuf, ClaudeLaunchUnavailable>
     let [target] = targets.as_slice() else {
         return Err(ClaudeLaunchUnavailable::UnrecognizedShim);
     };
-    if !Path::new(target).is_absolute() {
+    if target.is_empty() {
         return Err(ClaudeLaunchUnavailable::UnrecognizedShim);
     }
-    std::fs::canonicalize(target).map_err(|_| ClaudeLaunchUnavailable::UnqualifiedPackage)
+    // A global pnpm shim names its entry absolutely; a project's
+    // `node_modules/.bin` shim names it relative to the shim's own folder,
+    // as the shim script itself resolves it.
+    let target = Path::new(target);
+    let entry = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        executable
+            .parent()
+            .ok_or(ClaudeLaunchUnavailable::UnrecognizedShim)?
+            .join(target)
+    };
+    std::fs::canonicalize(entry).map_err(|_| ClaudeLaunchUnavailable::UnqualifiedPackage)
+}
+
+/// The package folder that holds `entry` (`<package>/dist/index.js`) and its
+/// parsed `package.json`.
+fn package_manifest(entry: &Path) -> Result<(&Path, PackageManifest), ClaudeLaunchUnavailable> {
+    let package = entry
+        .parent()
+        .and_then(Path::parent)
+        .ok_or(ClaudeLaunchUnavailable::UnqualifiedPackage)?;
+    let manifest = serde_json::from_slice(
+        &std::fs::read(package.join("package.json"))
+            .map_err(|_| ClaudeLaunchUnavailable::UnqualifiedPackage)?,
+    )
+    .map_err(|_| ClaudeLaunchUnavailable::UnqualifiedPackage)?;
+    Ok((package, manifest))
+}
+
+/// The installed `claude-agent-acp` package version behind `executable` (its
+/// `dist/index.js`, a symlink to it, or a pnpm shim naming it), read from
+/// the package's `package.json` without running anything. `None` when the
+/// executable is not that package.
+#[must_use]
+pub fn inspect_claude_acp_package_version(executable: &Path) -> Option<String> {
+    let executable = std::fs::canonicalize(executable).ok()?;
+    let entry = official_entry(&executable).ok()?;
+    let (_, manifest) = package_manifest(&entry).ok()?;
+    (manifest.name == CLAUDE_ACP_PACKAGE_NAME).then_some(manifest.version)
 }
 
 const QUALIFY_IMPORTS: &str = r#"
@@ -220,7 +262,7 @@ while (directory !== path.dirname(directory)) {
   const manifest = path.join(directory, 'package.json');
   if (fs.existsSync(manifest)) {
     const value = JSON.parse(fs.readFileSync(manifest, 'utf8'));
-    if (value.name === '@anthropic-ai/claude-agent-sdk') { qualified = value.version === '0.3.280'; break; }
+    if (value.name === '@anthropic-ai/claude-agent-sdk') { qualified = value.version === process.argv[2]; break; }
   }
   directory = path.dirname(directory);
 }

@@ -203,7 +203,10 @@ fn shell_commands_are_allowed_once_only_when_every_operand_is_in_the_scratch_fol
         (format!("sort -ooutside.txt {scratch}/a"), false),
         (format!("grep -foutside.txt {scratch}/a"), false),
         (format!("cp --target-directory {scratch}/a"), false),
-        (format!("head -n 5 {scratch}/a"), false),
+        // A read-only program's count option is read with its value
+        // (tmp/acp-fix-plan.md Workstream 3.3).
+        (format!("head -n 5 {scratch}/a"), true),
+        (format!("head -n five {scratch}/a"), false),
         (format!("mkdir -p {scratch}/x/y"), true),
         // Options belong to their utility: `file -f` reads the paths named
         // inside its operand, and `cp -r` follows symbolic links on BSD.
