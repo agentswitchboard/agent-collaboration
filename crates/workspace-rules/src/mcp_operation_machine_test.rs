@@ -257,16 +257,35 @@ fn operation_history_arms_once(case: &hegel::TestCase, reach: &mut ReachTracker)
             approval: APPROVAL.parse().unwrap(),
         }
     };
-    // Weighted toward the one valid settle and the retention step, so the
-    // arm -> complete -> expire path is generated as often as the refusals.
+    // Weighted toward the arm, the one valid settle, the retention step, the
+    // early deadline tick and the two late or oversized settles, so every
+    // reach label (the arm -> complete -> expire path, `deadline_not_reached`,
+    // `armed_deadline_passed`, `result_too_large`) is generated on any seed.
     let mut weighted = every_event();
     for _ in 0..4 {
+        weighted.push(Event::Arm {
+            lease: lease(LEASE),
+            now_ms: NOW,
+        });
         weighted.push(Event::SettleCompleted {
             lease: lease(LEASE),
             now_ms: NOW,
             result_size_bytes: 1,
         });
         weighted.push(Event::RetentionElapsed);
+        weighted.push(Event::ArmedDeadlineReached {
+            now_ms: NOW + MCP_OPERATION_ARMED_DEADLINE_MS - 1,
+        });
+        weighted.push(Event::SettleCompleted {
+            lease: lease(LEASE),
+            now_ms: NOW + MCP_OPERATION_ARMED_DEADLINE_MS,
+            result_size_bytes: 1,
+        });
+        weighted.push(Event::SettleCompleted {
+            lease: lease(LEASE),
+            now_ms: NOW,
+            result_size_bytes: MCP_OPERATION_MAX_RESULT_BYTES + 1,
+        });
     }
     let events = case.draw(gs::vecs(gs::sampled_from(weighted)).max_size(10));
     let mut arms = 0;
