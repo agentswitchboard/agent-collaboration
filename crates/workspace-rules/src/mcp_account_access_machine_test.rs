@@ -212,13 +212,15 @@ const ACCESS_REACH: [&str; 11] = [
     "refused:stale_disconnect_completion",
 ];
 
-/// V2 campaign: generations never go back, an activation only ever uses the
-/// ceremony started last since the latest disconnect, and every edge and
-/// refusal is reached.
+/// V2 campaign against an independent model: from the event history alone
+/// (never the machine's effects) the model says which ceremony may activate,
+/// at which generation, and whether each event moves, is refused or is not
+/// allowed. Every event's whole outcome must match the model; generations
+/// never go back; every edge and refusal is reached.
 #[test]
 fn generated_sagas_never_revive_a_cancelled_ceremony() {
     let mut reach = ReachTracker::new(&ACCESS_REACH);
-    hegel::Hegel::new(|case| saga_keeps_generation_fences(&case, &mut reach))
+    hegel::Hegel::new(|case| saga_matches_the_history_model(&case, &mut reach))
         .settings(hegel::Settings::new().test_cases(600))
         .run();
     eprintln!("mcp account access reach: {reach:?}");
@@ -233,44 +235,193 @@ fn label(text: &str) -> &'static str {
         .unwrap_or("unknown")
 }
 
-fn saga_keeps_generation_fences(case: &hegel::TestCase, reach: &mut ReachTracker) {
+/// The model's own phases: deliberately not the machine's status type.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Phase {
+    AwaitingActivation,
+    Live,
+    Purging,
+    Purged,
+}
+
+/// What the event history alone says about one account.
+#[derive(Clone, Debug)]
+struct HistoryModel {
+    phase: Phase,
+    generation: i64,
+    /// The ceremony started last since the latest activation or disconnect:
+    /// the only one allowed to activate.
+    authorized: Option<McpCeremonyId>,
+    /// The ceremony whose activation produced the current live generation.
+    last_activated: Option<McpCeremonyId>,
+}
+
+/// What the model expects one event to do.
+#[derive(Debug, Eq, PartialEq)]
+enum Expected {
+    Moved(Status, Vec<Effect>),
+    Refused(Refusal),
+    NotAllowed,
+}
+
+impl HistoryModel {
+    fn new(first: McpCeremonyId) -> Self {
+        Self {
+            phase: Phase::AwaitingActivation,
+            generation: 0,
+            authorized: Some(first),
+            last_activated: None,
+        }
+    }
+
+    /// The machine status this history describes.
+    fn status(&self) -> Status {
+        let generation = self.generation;
+        let last_activated = self.last_activated.clone();
+        match self.phase {
+            Phase::AwaitingActivation => Status::Replacing {
+                generation,
+                pending_ceremony: self.authorized.clone().expect("awaiting has a ceremony"),
+                last_activated,
+            },
+            Phase::Live => Status::Connected {
+                generation,
+                pending_ceremony: self.authorized.clone(),
+                last_activated,
+            },
+            Phase::Purging => Status::Disconnecting {
+                generation,
+                last_activated,
+            },
+            Phase::Purged => Status::Disconnected {
+                generation,
+                last_activated,
+            },
+        }
+    }
+
+    /// Apply `event` to the history: the outcome the spec gives it.
+    fn step(&mut self, event: &Event) -> Expected {
+        match event {
+            Event::StartCeremony { ceremony } => {
+                if self.phase == Phase::Purging {
+                    return Expected::NotAllowed;
+                }
+                if self.phase == Phase::Purged {
+                    self.phase = Phase::AwaitingActivation;
+                }
+                self.authorized = Some(ceremony.clone());
+                Expected::Moved(
+                    self.status(),
+                    vec![Effect::CeremonyPrepared {
+                        ceremony: ceremony.clone(),
+                        expected_prior_generation: self.generation,
+                        target_generation: self.generation + 1,
+                    }],
+                )
+            }
+            Event::ActivateAccount {
+                ceremony,
+                expected_prior_generation,
+                target_generation,
+            } => {
+                let retry = self.phase == Phase::Live
+                    && self.last_activated.as_ref() == Some(ceremony)
+                    && self.generation == *target_generation;
+                if retry {
+                    return Expected::Moved(
+                        self.status(),
+                        vec![Effect::AlreadyActivated {
+                            ceremony: ceremony.clone(),
+                            generation: self.generation,
+                        }],
+                    );
+                }
+                let fits = matches!(self.phase, Phase::AwaitingActivation | Phase::Live)
+                    && self.authorized.as_ref() == Some(ceremony)
+                    && self.generation == *expected_prior_generation
+                    && *target_generation == expected_prior_generation + 1;
+                if !fits {
+                    return Expected::Refused(Refusal::StaleOrCancelledCeremony);
+                }
+                self.phase = Phase::Live;
+                self.generation = *target_generation;
+                self.authorized = None;
+                self.last_activated = Some(ceremony.clone());
+                Expected::Moved(
+                    self.status(),
+                    vec![Effect::Activated {
+                        ceremony: ceremony.clone(),
+                        generation: self.generation,
+                    }],
+                )
+            }
+            Event::DisconnectAccount => match self.phase {
+                Phase::Purging => Expected::Refused(Refusal::AlreadyDisconnecting),
+                Phase::Purged => Expected::NotAllowed,
+                Phase::AwaitingActivation | Phase::Live => {
+                    self.phase = Phase::Purging;
+                    self.generation += 1;
+                    self.authorized = None;
+                    Expected::Moved(
+                        self.status(),
+                        vec![Effect::PurgeCredential {
+                            disconnect_generation: self.generation,
+                        }],
+                    )
+                }
+            },
+            Event::CompleteDisconnect {
+                disconnect_generation,
+            } => match self.phase {
+                Phase::Purged => Expected::NotAllowed,
+                Phase::Purging if self.generation == *disconnect_generation => {
+                    self.phase = Phase::Purged;
+                    Expected::Moved(self.status(), Vec::new())
+                }
+                Phase::Purging | Phase::AwaitingActivation | Phase::Live => {
+                    Expected::Refused(Refusal::StaleDisconnectCompletion)
+                }
+            },
+        }
+    }
+}
+
+fn saga_matches_the_history_model(case: &hegel::TestCase, reach: &mut ReachTracker) {
     use hegel::generators as gs;
     let mut status = Status::new_awaiting_ceremony(ceremony(0));
-    // The independent oracle: the one ceremony allowed to activate now.
-    let mut authorized = Some(ceremony(0));
+    let mut model = HistoryModel::new(ceremony(0));
     let events = case.draw(gs::vecs(gs::sampled_from(every_event())).max_size(12));
     let mut seen = Vec::new();
     for event in events {
         let from = status.state_tag();
-        let before = status.generation();
-        match <Machine as StateMachine>::transition(&status, event.clone()) {
-            Ok((next, effects)) => {
-                assert!(next.generation() >= before);
-                for effect in &effects {
-                    match effect {
-                        Effect::Activated { ceremony, .. } => {
-                            assert_eq!(Some(ceremony), authorized.as_ref());
-                            authorized = None;
-                        }
-                        Effect::CeremonyPrepared { ceremony, .. } => {
-                            authorized = Some(ceremony.clone());
-                        }
-                        Effect::PurgeCredential { .. } => authorized = None,
-                        Effect::AlreadyActivated { .. } => seen.push("already activated"),
-                    }
-                }
-                if !effects
+        let before = model.generation;
+        let expected = model.step(&event);
+        let actual = match <Machine as StateMachine>::transition(&status, event.clone()) {
+            Ok((next, effects)) => Expected::Moved(next, effects),
+            Err(TransitionError::Domain(refusal)) => Expected::Refused(refusal),
+            Err(TransitionError::NotAllowed { .. } | TransitionError::Stale) => {
+                Expected::NotAllowed
+            }
+        };
+        assert_eq!(actual, expected, "{from} + {event:?}");
+        assert!(model.generation >= before, "generations never go back");
+        match actual {
+            Expected::Moved(next, effects) => {
+                if effects
                     .iter()
                     .any(|effect| matches!(effect, Effect::AlreadyActivated { .. }))
                 {
+                    seen.push("already activated");
+                } else {
                     seen.push(label(&format!("{from}->{}", next.state_tag())));
                 }
                 status = next;
             }
-            Err(TransitionError::Domain(refusal)) => {
+            Expected::Refused(refusal) => {
                 seen.push(label(&format!("refused:{}", refusal.refusal_tag())));
             }
-            Err(_) => {}
+            Expected::NotAllowed => {}
         }
     }
     assert!(!seen.contains(&"unknown"), "{seen:?}");

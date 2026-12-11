@@ -94,18 +94,76 @@ fn a_descriptor_list_names_each_tool_once_with_a_positive_revision() {
     );
 }
 
-/// Any text an alias accepts exposes tools that split back into exactly that
-/// alias at the first separator, so two aliases never collide.
-#[hegel::test(test_cases = 300)]
-fn accepted_aliases_never_collide_once_exposed(case: hegel::TestCase) {
-    use hegel::generators as gs;
-    let text: String = case.draw(gs::text().max_size(40));
-    let Ok(alias) = AttachmentAlias::try_from(text.as_str()) else {
-        return;
+/// The alias grammar, written independently of the constructor: a lowercase
+/// letter, then lowercase letters and digits with single underscores only
+/// between them, at most 32 characters.
+fn alias_grammar_accepts(text: &str) -> bool {
+    let characters: Vec<char> = text.chars().collect();
+    let word = |character: &char| character.is_ascii_lowercase() || character.is_ascii_digit();
+    let Some(first) = characters.first() else {
+        return false;
     };
-    let tool = McpToolName::try_from("send__email").unwrap();
-    let exposed = alias.exposed_tool_name(&tool);
-    let (prefix, rest) = exposed.split_once("__").unwrap();
-    assert_eq!(prefix, alias.as_str());
-    assert_eq!(rest, tool.as_str());
+    characters.len() <= 32
+        && first.is_ascii_lowercase()
+        && characters.iter().enumerate().all(|(index, character)| {
+            word(character) || (*character == '_' && characters.get(index + 1).is_some_and(word))
+        })
+}
+
+/// Text drawn three ways: arbitrary, built from the grammar, and built from
+/// the grammar then nudged by one near-miss character.
+fn alias_candidate(case: &hegel::TestCase) -> String {
+    use hegel::generators as gs;
+    let letters: Vec<char> = ('a'..='z').collect();
+    let word: Vec<char> = ('a'..='z').chain('0'..='9').collect();
+    match case.draw(gs::sampled_from(vec![0_u8, 1, 2])) {
+        0 => case.draw(gs::text().max_size(40)),
+        shape => {
+            let mut text = String::from(case.draw(gs::sampled_from(letters)));
+            let segments: Vec<Vec<char>> = case
+                .draw(gs::vecs(gs::vecs(gs::sampled_from(word.clone())).max_size(8)).max_size(5));
+            for segment in segments.into_iter().filter(|segment| !segment.is_empty()) {
+                text.push('_');
+                text.extend(segment);
+            }
+            if shape == 2 {
+                let nudge = case.draw(gs::sampled_from(vec!["_", "__", "-", "A", " ", "9"]));
+                if case.draw(gs::booleans()) {
+                    text.push_str(nudge);
+                } else {
+                    text.insert_str(0, nudge);
+                }
+            }
+            text
+        }
+    }
+}
+
+/// Exactly the grammar's aliases are accepted, and any accepted alias
+/// exposes tools that split back into exactly that alias at the first
+/// separator, so two aliases never collide. Both accepted and refused text
+/// is reached.
+#[test]
+fn accepted_aliases_follow_the_grammar_and_never_collide_once_exposed() {
+    let (mut accepted, mut refused) = (0_u32, 0_u32);
+    hegel::Hegel::new(|case| {
+        let text = alias_candidate(&case);
+        let parsed = AttachmentAlias::try_from(text.as_str());
+        assert_eq!(parsed.is_ok(), alias_grammar_accepts(&text), "{text:?}");
+        let Ok(alias) = parsed else {
+            refused += 1;
+            return;
+        };
+        accepted += 1;
+        let tool = McpToolName::try_from("send__email").unwrap();
+        let exposed = alias.exposed_tool_name(&tool);
+        let (prefix, rest) = exposed.split_once("__").unwrap();
+        assert_eq!(prefix, alias.as_str());
+        assert_eq!(rest, tool.as_str());
+    })
+    .settings(hegel::Settings::new().test_cases(300))
+    .run();
+    eprintln!("alias reach: accepted {accepted}, refused {refused}");
+    assert!(accepted > 0, "no generated alias was accepted");
+    assert!(refused > 0, "no generated text was refused");
 }
