@@ -22,6 +22,7 @@ use crate::{
 /// a batch against, before it reports the batch refused.
 pub(super) const FULL_INBOX_WAIT: Duration = Duration::from_secs(10);
 
+#[derive(Clone)]
 pub(super) struct PublishContext {
     pub(super) inbox: HubSessionInbox,
     pub(super) writer: Option<Arc<SessionLogWriter>>,

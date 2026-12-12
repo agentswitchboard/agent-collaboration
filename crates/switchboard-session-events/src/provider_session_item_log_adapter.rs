@@ -109,6 +109,11 @@ impl SessionLogItemRecord {
         self.adopted_by_router.insert(id.clone());
     }
 
+    /// Whether `id` has been adopted by the Router's command owner (F2 rollback guard).
+    pub(crate) fn is_adopted_by_router(&self, id: &ItemId) -> bool {
+        self.adopted_by_router.contains(id)
+    }
+
     /// The events and live text of one batch's `steps`.
     pub(crate) fn plan_batch(&mut self, steps: Vec<ItemLogStep>) -> ItemLogPlan {
         let finished_in_batch = steps

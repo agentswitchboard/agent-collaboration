@@ -159,6 +159,9 @@ struct InboxInner {
     ready: Notify,
     capacity: usize,
     capacity_returned: watch::Sender<()>,
+    /// Per-session staging queue slot shared across owner replacements without introducing a
+    /// `provider_session_event_hub -> durable_publication` module cycle (F5).
+    stage_queue: Mutex<Option<Arc<dyn std::any::Any + Send + Sync>>>,
     #[cfg(test)]
     apply_gate: Mutex<Option<(oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     #[cfg(test)]
@@ -220,6 +223,7 @@ impl ProviderSessionEventHub {
                         ready: Notify::new(),
                         capacity: capacity.get(),
                         capacity_returned: watch::channel(()).0,
+                        stage_queue: Mutex::default(),
                         #[cfg(test)]
                         apply_gate: Mutex::default(),
                         #[cfg(test)]
@@ -244,6 +248,31 @@ impl HubSessionInbox {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether `incarnation` is still the live owner installed on this inbox (F5).
+    #[must_use]
+    pub fn is_incarnation_current(&self, incarnation: Uuid) -> bool {
+        let state = self.state();
+        !state.closed && state.incarnation == Some(incarnation)
+    }
+
+    /// Returns the per-session staging queue shared by every publisher bound to this inbox (F5).
+    pub(crate) fn stage_queue_or_init<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
+        let mut slot = self
+            .inner
+            .stage_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = slot
+            .as_ref()
+            .and_then(|any| Arc::clone(any).downcast::<T>().ok())
+        {
+            return existing;
+        }
+        let created = Arc::new(T::default());
+        *slot = Some(Arc::clone(&created) as Arc<dyn std::any::Any + Send + Sync>);
+        created
     }
 
     /// The registry advances the inbox only for the incarnation it replaces.

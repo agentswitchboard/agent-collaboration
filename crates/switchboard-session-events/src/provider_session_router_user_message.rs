@@ -53,11 +53,12 @@ pub(super) fn echoes(echo_match_text: &str, echo_text: &str) -> bool {
 }
 
 /// One Router-placed message still waiting for the agent's echo of it.
-struct AwaitedEcho {
-    turn: TurnId,
+#[derive(Clone)]
+pub(super) struct AwaitedEcho {
+    pub(super) turn: TurnId,
     /// The whole text the agent was sent.
-    echo_match_text: String,
-    order: u64,
+    pub(super) echo_match_text: String,
+    pub(super) order: u64,
 }
 
 /// The Router-placed messages whose echo has not been seen, oldest first.
@@ -75,23 +76,38 @@ impl AwaitedRouterEchoes {
         });
     }
 
-    /// The place of the oldest awaited message on `turn` that `echo_text` echoes, removed
-    /// from the waiting list. A streamed echo's first chunk is the start of the whole text
-    /// the agent was sent, never of the saved preview.
-    pub(super) fn take_echoed(&mut self, turn: &TurnId, echo_text: &str) -> Option<u64> {
+    /// The oldest awaited message on `turn` that `echo_text` echoes, removed from the waiting
+    /// list and returned so a staged batch rollback can restore it (F2).
+    pub(super) fn take_echoed(&mut self, turn: &TurnId, echo_text: &str) -> Option<AwaitedEcho> {
         let position = self.awaited.iter().position(|awaited| {
             awaited.turn == *turn && echoes(&awaited.echo_match_text, echo_text)
         })?;
-        self.awaited.remove(position).map(|awaited| awaited.order)
+        self.awaited.remove(position)
     }
 
-    /// The turn ended: its messages that were never echoed are no longer awaited.
-    pub(super) fn forget_turn(&mut self, turn: &TurnId) {
-        self.awaited.retain(|awaited| awaited.turn != *turn);
+    /// The turn ended: removes and returns its un-echoed messages so a rollback can restore them.
+    pub(super) fn forget_turn(&mut self, turn: &TurnId) -> Vec<AwaitedEcho> {
+        let mut removed = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.awaited.len());
+        while let Some(awaited) = self.awaited.pop_front() {
+            if awaited.turn == *turn {
+                removed.push(awaited);
+            } else {
+                kept.push_back(awaited);
+            }
+        }
+        self.awaited = kept;
+        removed
     }
 
-    pub(super) fn clear(&mut self) {
-        self.awaited.clear();
+    pub(super) fn take_all(&mut self) -> Vec<AwaitedEcho> {
+        self.awaited.drain(..).collect()
+    }
+
+    pub(super) fn restore_front(&mut self, echoes: Vec<AwaitedEcho>) {
+        for echo in echoes.into_iter().rev() {
+            self.awaited.push_front(echo);
+        }
     }
 }
 

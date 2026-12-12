@@ -314,14 +314,25 @@ async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_z
     drop(hub.hold_history_for_test(session.clone()).await);
     let message = named(ItemFamily::AgentMessage, "msg-b5");
 
-    // 1. Staging path fails closed when `next_item_place` errors.
-    let staged_outcome = pub_handle
-        .publish_commit(
-            mk_stamp(1),
-            vec![drafted(&message, reply("before-ready"))],
-            0,
-        )
-        .await;
+    // 1. Staging path fails closed promptly when `next_item_place` errors (bounded yields so a
+    // bypassed B5 guard fails fast instead of waiting on startup recovery, F6).
+    let staged_task = tokio::spawn(pub_handle.publish_commit(
+        mk_stamp(1),
+        vec![drafted(&message, reply("before-ready"))],
+        0,
+    ));
+    for _ in 0..64 {
+        if staged_task.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    if !staged_task.is_finished() {
+        writer.run_startup_recovery().await.expect("unblock writer");
+        let leaked = staged_task.await.expect("staged task");
+        panic!("publish_commit did not fail closed before startup recovery (got {leaked:?})");
+    }
+    let staged_outcome = staged_task.await.expect("staged task");
     assert_eq!(staged_outcome, DurablePublicationOutcome::Refused);
     assert!(
         hub.typed_items_snapshot(session.clone())

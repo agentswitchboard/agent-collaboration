@@ -14,7 +14,7 @@ use message_board::SessionRef;
 use switchboard_session_log::{SessionLogEventContext, SessionLogEventPayload, SessionLogKey};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use super::super::typed_items::{ItemLogPlan, ItemLogStep, ItemLogUndo};
+use super::super::typed_items::{ItemLogStep, ItemLogUndo, TypedAllocatorUndo};
 use super::super::{ProviderSessionEventHub, SessionHistory};
 use super::{
     HubHistoryAvailability, HubPublicationBaseline, HubPublicationFact, HubSessionInbox,
@@ -22,15 +22,15 @@ use super::{
 };
 use crate::{SessionLogWriter, session_log_writer::LiveTextStep};
 
+/// Paired rollback records for one staged batch: session-log adapter and typed allocator (F2, F4).
+pub(crate) type StagedCommitUndo = (ItemLogUndo, TypedAllocatorUndo);
+
 /// One owner batch staged against the typed view and planned against `log_record`.
-/// Retaining `steps` lets a coalesced run re-plan against the reverted `log_record` without
-/// re-allocating any item id or place should the combined save hit `LogRefused`.
 pub(crate) struct PlannedCommit {
     pub(crate) facts: Vec<HubPublicationFact>,
-    pub(crate) steps: Vec<ItemLogStep>,
     pub(crate) events: Vec<(SessionLogEventPayload, SessionLogEventContext)>,
     pub(crate) live: Vec<(usize, LiveTextStep)>,
-    pub(crate) undo: ItemLogUndo,
+    pub(crate) undo: StagedCommitUndo,
 }
 
 impl PlannedCommit {
@@ -43,10 +43,9 @@ impl PlannedCommit {
             .collect();
         Self {
             facts,
-            steps: Vec::new(),
             events,
             live: Vec::new(),
-            undo: ItemLogUndo::default(),
+            undo: (ItemLogUndo::default(), TypedAllocatorUndo::default()),
         }
     }
 }
@@ -58,30 +57,39 @@ pub(crate) struct StagedSessionLock {
 }
 
 impl StagedSessionLock {
-    /// Stages `facts` against the typed view once (allocating ids and places once) and plans
-    /// the resulting session-log events and live text against `log_record`.
+    /// Stages `facts` against the typed view (recording allocator undo) and plans the resulting
+    /// session-log events and live text against `log_record`. If staging fails partway, reverts
+    /// the partial allocator mutations immediately before returning `Err(StagingRefused)`.
     pub(crate) fn stage_and_plan(
         &mut self,
         facts: Vec<HubPublicationFact>,
     ) -> Result<PlannedCommit, StagingRefused> {
         self.history.typed.begin_staging();
         let staged = stage_facts(&mut self.history, facts, self.observed_at_ms);
-        self.history.typed.end_staging();
-        let (facts, steps) = staged?;
-        let plan = self.history.typed.log_record.plan_batch(steps.clone());
+        let allocator_undo = self.history.typed.end_staging();
+        let (facts, steps) = match staged {
+            Ok(staged) => staged,
+            Err(err) => {
+                self.history.typed.revert_allocator(allocator_undo);
+                return Err(err);
+            }
+        };
+        let plan = self.history.typed.log_record.plan_batch(steps);
         Ok(PlannedCommit {
             facts,
-            steps,
             events: plan.events,
             live: plan.live,
-            undo: plan.undo,
+            undo: (plan.undo, allocator_undo),
         })
     }
 
-    /// Re-plans already-staged `steps` against the current `log_record` (used when a coalesced
-    /// run rolls back on `LogRefused` and replays commits one by one).
-    pub(crate) fn replan_staged(&mut self, steps: Vec<ItemLogStep>) -> ItemLogPlan {
-        self.history.typed.log_record.plan_batch(steps)
+    /// Reverts both `log_record` and `TypedItemView` in reverse order while keeping the history
+    /// lock held (used at the atomic pre-submit cancellation cutoff, F4).
+    pub(crate) fn revert_in_place(&mut self, undos: Vec<StagedCommitUndo>) {
+        for (log_undo, allocator_undo) in undos.into_iter().rev() {
+            self.history.typed.log_record.revert(log_undo);
+            self.history.typed.revert_allocator(allocator_undo);
+        }
     }
 }
 
@@ -183,17 +191,23 @@ impl ProviderSessionEventHub {
             baseline.active_turn_id.as_deref(),
             baseline.turn_running,
         );
-        history.typed.end_staging();
+        let _ = history.typed.end_staging();
         Ok(())
     }
 
-    /// Takes back what one or more staged batches noted in `log_record`, in reverse order.
-    pub(crate) async fn revert_staged_logs(&self, session: &SessionRef, undos: Vec<ItemLogUndo>) {
+    /// Takes back what one or more staged batches noted in both `log_record` and `TypedItemView`,
+    /// in reverse order (F2).
+    pub(crate) async fn revert_staged_commits(
+        &self,
+        session: &SessionRef,
+        undos: Vec<StagedCommitUndo>,
+    ) {
         let history = self.histories.lock().await.get(session).cloned();
         if let Some(history) = history {
             let mut history = history.lock().await;
-            for undo in undos.into_iter().rev() {
-                history.typed.log_record.revert(undo);
+            for (log_undo, allocator_undo) in undos.into_iter().rev() {
+                history.typed.log_record.revert(log_undo);
+                history.typed.revert_allocator(allocator_undo);
             }
         }
     }

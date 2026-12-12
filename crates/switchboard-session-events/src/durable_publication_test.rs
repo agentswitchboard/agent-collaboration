@@ -473,25 +473,57 @@ async fn a_batch_whose_events_a_repair_already_installed_applies_without_showing
     assert_eq!(last_applied(&fixture), Some(2));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_superseded_incarnation_stops_publishing_and_saved_events_stay_as_they_are() {
-    let fixture = fixture(8).await;
-    let publisher = publisher(&fixture);
-    publisher
-        .publish_rebase(stamp(&fixture, 1), baseline())
+    let fixture = closure::ClosureFixture::new(90).await;
+    fixture
+        .publisher
+        .publish_rebase(fixture.stamp(1), baseline())
         .await;
+    let (entered, release) = fixture.arm_group_begun();
+    let in_flight = tokio::spawn(fixture.publisher.publish_commit(
+        fixture.stamp(2),
+        vec![started("turn-1")],
+        0,
+    ));
+    closure::wait_gate(entered).await;
+
+    // Supersede AFTER the save is already in flight: the forced save completes and stays in
+    // SQLite while the inbox refuses the superseded offer; any later commit is fenced pre-save.
     fixture
         .inbox
-        .install_incarnation(Some(fixture.incarnation), fixed_v7(4))
+        .install_incarnation(Some(fixture.incarnation), fixed_v7(94))
         .expect("replacement owner");
+    release.send(()).expect("release in-flight save");
 
-    let outcome = publisher
-        .publish_commit(stamp(&fixture, 2), vec![started("turn-1")], 0)
+    assert_eq!(
+        in_flight.await.expect("in-flight commit"),
+        DurablePublicationOutcome::Refused
+    );
+    assert_eq!(
+        fixture.read_events().await.len(),
+        1,
+        "the forced save is kept"
+    );
+    assert!(
+        fixture
+            .hub
+            .durable_events(&fixture.session)
+            .await
+            .is_empty()
+    );
+
+    // A subsequent commit from the superseded publisher is fenced before staging/saving (F5).
+    let fenced = fixture
+        .publisher
+        .publish_commit(fixture.stamp(3), vec![ended("turn-1")], 0)
         .await;
-
-    assert_eq!(outcome, DurablePublicationOutcome::Refused);
-    assert_eq!(saved_numbers(&fixture).await, 1, "the forced save is kept");
-    assert!(durable_numbers(&fixture).await.is_empty());
+    assert_eq!(fenced, DurablePublicationOutcome::Refused);
+    assert_eq!(
+        fixture.read_events().await.len(),
+        1,
+        "superseded post-fence commit must not save"
+    );
 }
 
 #[tokio::test]
@@ -533,3 +565,6 @@ mod coalescing;
 
 #[path = "durable_publication_closure_test.rs"]
 mod closure;
+
+#[path = "durable_publication_r2_closure_test.rs"]
+mod review_r2;

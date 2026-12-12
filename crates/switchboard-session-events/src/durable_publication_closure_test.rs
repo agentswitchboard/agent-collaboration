@@ -44,28 +44,29 @@ use crate::{
 
 type FaultGate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 
-struct ClosureFixture {
+pub(super) struct ClosureFixture {
     _root: tempfile::TempDir,
-    clock: Arc<ManualClock>,
-    hub: Arc<ProviderSessionEventHub>,
-    session: SessionRef,
-    inbox: HubSessionInbox,
-    writer: Arc<SessionLogWriter>,
-    publisher: DurablePublisher,
-    key: SessionLogKey,
-    incarnation: uuid::Uuid,
-    group_begun_count: Arc<AtomicUsize>,
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) store: Arc<tokio::sync::Mutex<ProviderOperationStore>>,
+    pub(super) hub: Arc<ProviderSessionEventHub>,
+    pub(super) session: SessionRef,
+    pub(super) inbox: HubSessionInbox,
+    pub(super) writer: Arc<SessionLogWriter>,
+    pub(super) publisher: DurablePublisher,
+    pub(super) key: SessionLogKey,
+    pub(super) incarnation: uuid::Uuid,
+    pub(super) group_begun_count: Arc<AtomicUsize>,
     gate: Arc<Mutex<Option<FaultGate>>>,
     stop: CancellationToken,
     writer_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ClosureFixture {
-    async fn new(seed: u64) -> Self {
+    pub(super) async fn new(seed: u64) -> Self {
         Self::build(seed, false).await
     }
 
-    async fn with_isolated_writer(seed: u64) -> Self {
+    pub(super) async fn with_isolated_writer(seed: u64) -> Self {
         Self::build(seed, true).await
     }
 
@@ -117,8 +118,9 @@ impl ClosureFixture {
             tokio::spawn(writer_task.run(stop.clone()));
             None
         };
+        let store = Arc::new(tokio::sync::Mutex::new(store));
         let hub = Arc::new(
-            ProviderSessionEventHub::new(Arc::new(tokio::sync::Mutex::new(store)), runtime_clock)
+            ProviderSessionEventHub::new(Arc::clone(&store), runtime_clock)
                 .with_session_log(Arc::clone(&writer)),
         );
         let session: SessionRef = serde_json::from_value(serde_json::json!({
@@ -136,6 +138,7 @@ impl ClosureFixture {
         Self {
             _root: root,
             clock,
+            store,
             hub,
             session,
             inbox,
@@ -150,29 +153,24 @@ impl ClosureFixture {
         }
     }
 
-    fn stamp(&self, sequence: u64) -> HubPublicationStamp {
+    pub(super) fn stamp(&self, sequence: u64) -> HubPublicationStamp {
         HubPublicationStamp {
             incarnation: self.incarnation,
             sequence,
         }
     }
 
-    async fn rebase_and_start(&self, turn: &str) {
+    pub(super) async fn rebase_and_start(&self, turn: &str) {
         assert_eq!(
             self.publisher
                 .publish_rebase(self.stamp(1), baseline())
                 .await,
             DurablePublicationOutcome::Applied
         );
-        assert_eq!(
-            self.publisher
-                .publish_commit(self.stamp(2), vec![started(turn)], 0)
-                .await,
-            DurablePublicationOutcome::Applied
-        );
+        self.commit_applied(2, vec![started(turn)]).await;
     }
 
-    async fn commit_applied(&self, seq: u64, facts: Vec<HubPublicationFact>) {
+    pub(super) async fn commit_applied(&self, seq: u64, facts: Vec<HubPublicationFact>) {
         assert_eq!(
             self.publisher
                 .publish_commit(self.stamp(seq), facts, 0)
@@ -181,7 +179,7 @@ impl ClosureFixture {
         );
     }
 
-    async fn assert_idle_no_open_parts(&self) {
+    pub(super) async fn assert_idle_no_open_parts(&self) {
         let cut = self
             .writer
             .capture_head_and_subscribe(&self.key)
@@ -192,14 +190,16 @@ impl ClosureFixture {
         assert!(self.writer.is_idle(), "writer must return to idle");
     }
 
-    fn arm_group_begun(&self) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    pub(super) fn arm_group_begun(
+        &self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         *self.gate.lock().expect("gate") = Some((entered_tx, release_rx));
         (entered_rx, release_tx)
     }
 
-    async fn read_events(&self) -> Vec<switchboard_session_log::StoredSessionLogEvent> {
+    pub(super) async fn read_events(&self) -> Vec<switchboard_session_log::StoredSessionLogEvent> {
         let head = self
             .writer
             .head(&self.key)
@@ -226,7 +226,7 @@ impl Drop for ClosureFixture {
     }
 }
 
-async fn wait_gate(rx: std::sync::mpsc::Receiver<()>) {
+pub(super) async fn wait_gate(rx: std::sync::mpsc::Receiver<()>) {
     tokio::task::spawn_blocking(move || rx.recv())
         .await
         .expect("gate task")
@@ -305,7 +305,12 @@ async fn active_caller_cancellation_preserves_rollback_and_surviving_coalesced_c
     assert!(task_c1.await.expect_err("C1 cancelled").is_cancelled());
     release_coalesced.send(()).expect("release coalesced");
 
-    let _outcome_c2 = task_c2.await.expect("surviving C2 completes");
+    let outcome_c2 = task_c2.await.expect("surviving C2 completes");
+    assert_eq!(
+        outcome_c2,
+        DurablePublicationOutcome::Applied,
+        "post-submit C1 cancel must keep C1's hub offer alive so C2 returns Applied (F1)"
+    );
     assert_eq!(
         part2.group_begun_count.load(Ordering::SeqCst) - count_before_coalesced,
         1,
@@ -316,12 +321,19 @@ async fn active_caller_cancellation_preserves_rollback_and_surviving_coalesced_c
         ["turnStarted", "itemOpened", "itemOpened", "itemOpened"]
     );
     let InboxAppliedState::Live {
-        durable_coverage, ..
+        last_applied_stamp,
+        durable_coverage,
+        ..
     } = part2.inbox.applied_state(part2.incarnation)
     else {
         panic!("expected live inbox");
     };
+    assert_eq!(last_applied_stamp, Some(5));
     assert_eq!(durable_coverage, Some(4));
+    assert_eq!(
+        super::review_r2::assistant_texts(&part2).await,
+        ["zero", "one", "two"]
+    );
     assert!(part2.writer.is_idle(), "writer must return to idle");
 }
 
@@ -525,8 +537,7 @@ async fn coalesced_refusal_replay_preserves_original_publication_age_while_block
     );
     wait_gate(entered_ab).await;
 
-    // Hold `SessionHistory` (already released before `save.committed().await`) and advance past
-    // `behind_after = 1s` while the coalesced force is in flight (`Stalled`).
+    // Hold `SessionHistory` and advance past `behind_after = 1s` (`Stalled`).
     let held_history = fixture
         .hub
         .hold_history_for_test(fixture.session.clone())
@@ -538,29 +549,21 @@ async fn coalesced_refusal_replay_preserves_original_publication_age_while_block
     assert_eq!(
         fixture.writer.admit_new_turn(&fixture.key),
         NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Stalled),
-        "in-flight coalesced force must report Stalled before release"
     );
-
-    // Release the writer WITHOUT awaiting/yielding this `current_thread` runtime so the detached
-    // driver cannot wake yet. Once `record_health` clears the coalesced force (`Stalled` ends),
-    // `coalesced_hold` must keep admission `Overdue` with zero transient `Admitted` gap.
+    // Release writer WITHOUT yielding `current_thread` so the detached driver cannot wake yet.
     release_ab.send(()).expect("release coalesced [A, B]");
-    let handoff_admission = loop {
-        let current = fixture.writer.admit_new_turn(&fixture.key);
-        if current != NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Stalled) {
-            break current;
+    let handoff = loop {
+        let cur = fixture.writer.admit_new_turn(&fixture.key);
+        if cur != NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Stalled) {
+            break cur;
         }
         std::thread::yield_now();
     };
     assert_eq!(
-        handoff_admission,
+        handoff,
         NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Overdue),
         "admission must stay Overdue across writer record_health -> driver wakeup handoff"
     );
-
-    // Yield so the detached driver wakes, mints per-commit replay reservations at `T0`, drops
-    // `coalesced_hold`, and blocks on `held_history`: admission must STILL be `Overdue` (if
-    // replay minted at `now = 1200ms`, age would be 0ms -> Admitted).
     for _ in 0..32 {
         tokio::task::yield_now().await;
     }
@@ -569,14 +572,12 @@ async fn coalesced_refusal_replay_preserves_original_publication_age_while_block
         NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Overdue),
         "replay blocked on SessionHistory must preserve original T0 publication age"
     );
-
     drop(held_history);
     assert!(matches!(
         task_a.await.expect("task A"),
         DurablePublicationOutcome::LogRefused(_)
     ));
     let _outcome_b = task_b.await.expect("task B");
-
     assert_eq!(
         saved_payload_kinds(&fixture.writer, &fixture.key).await,
         ["turnStarted", "itemOpened", "itemOpened"]

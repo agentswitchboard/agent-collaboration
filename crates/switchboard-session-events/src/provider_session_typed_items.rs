@@ -43,7 +43,11 @@ pub use shown::{StagedItemChange, StagedItemChanges};
 
 #[path = "provider_session_item_log_adapter.rs"]
 mod item_log_adapter;
-pub(crate) use item_log_adapter::{ItemLogPlan, ItemLogStep, ItemLogUndo, SessionLogItemRecord};
+pub(crate) use item_log_adapter::{ItemLogStep, ItemLogUndo, SessionLogItemRecord};
+
+#[path = "provider_session_typed_items_undo.rs"]
+mod undo;
+pub(crate) use undo::TypedAllocatorUndo;
 
 /// The typed items of a session in their fixed order, under the history's number.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -76,6 +80,7 @@ pub struct TypedItemsAttachment {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TypedItemRejected;
 
+#[derive(Clone)]
 struct PlacedItem {
     item: Item,
     placed_by: PlacedBy,
@@ -85,6 +90,7 @@ struct PlacedItem {
 }
 
 /// Who placed an item, and the agent's identity kept beside it.
+#[derive(Clone)]
 enum PlacedBy {
     /// The agent's own item.
     Agent(ItemCorrelation),
@@ -109,6 +115,7 @@ impl PlacedBy {
     }
 }
 
+#[derive(Clone)]
 struct OpenGroup {
     place: GroupPlace,
     last_was_tool_call: bool,
@@ -130,9 +137,14 @@ pub(super) struct TypedItemView {
     current_turn: Option<TurnId>,
     /// The Router's placed messages whose agent echo is still to come.
     router_echoes: AwaitedRouterEchoes,
+    /// Incremented whenever the Router places a user message so rollbacks leave `open_group`
+    /// closed after a concurrent Router placement (F2).
+    pub(super) router_placements_epoch: u64,
     next_revision: u64,
     /// Changes made while an owner batch is staged, held for its install.
     staging: Option<Vec<StagedItemChange>>,
+    /// Rollback record for allocator mutations made during the active staging pass (F2, F4).
+    pub(super) allocator_undo: Option<TypedAllocatorUndo>,
     /// Set once the owner's publisher stages this view: from then on the allocator follows
     /// staged batches only, and applying a batch changes only what readers are shown.
     staged_by_owner: bool,
@@ -153,8 +165,10 @@ impl TypedItemView {
             open_group: None,
             current_turn: None,
             router_echoes: AwaitedRouterEchoes::default(),
+            router_placements_epoch: 0,
             next_revision: 0,
             staging: None,
+            allocator_undo: None,
             staged_by_owner: false,
             shown: ShownItems::new(subscriber_capacity),
             log_record: SessionLogItemRecord::default(),
@@ -192,10 +206,12 @@ impl TypedItemView {
         self.place_floor = Some(floor);
     }
 
-    /// Starts staging an owner batch: its changes are held for the batch's install.
+    /// Starts staging an owner batch: its changes are held for the batch's install, and every
+    /// allocator mutation is recorded in `allocator_undo` for rollback on save failure (F2, F4).
     pub(super) fn begin_staging(&mut self) {
         self.staged_by_owner = true;
         self.staging = Some(Vec::new());
+        self.allocator_undo = Some(TypedAllocatorUndo::new(self.router_placements_epoch));
     }
 
     /// The changes staged since the last take.
@@ -206,8 +222,9 @@ impl TypedItemView {
             .unwrap_or_default()
     }
 
-    pub(super) fn end_staging(&mut self) {
+    pub(super) fn end_staging(&mut self) -> TypedAllocatorUndo {
         self.staging = None;
+        self.allocator_undo.take().unwrap_or_default()
     }
 
     /// Shows a saved batch's staged changes to readers.
@@ -226,13 +243,24 @@ impl TypedItemView {
         }
         match event {
             SessionEvent::TurnStarted { turn_id, .. } => {
+                if let Some(undo) = &mut self.allocator_undo {
+                    undo.record_turn(&self.current_turn);
+                    undo.record_open_group(&self.open_group);
+                }
                 self.current_turn = turn_id.parse().ok();
                 self.open_group = None;
             }
             SessionEvent::TurnEnded { turn_id, .. } => {
+                if let Some(undo) = &mut self.allocator_undo {
+                    undo.record_turn(&self.current_turn);
+                    undo.record_open_group(&self.open_group);
+                }
                 let ended = turn_id.parse().ok().or_else(|| self.current_turn.take());
                 if let Some(ended) = ended {
-                    self.router_echoes.forget_turn(&ended);
+                    let removed = self.router_echoes.forget_turn(&ended);
+                    if let Some(undo) = &mut self.allocator_undo {
+                        undo.record_removed_echoes(removed);
+                    }
                 }
                 self.current_turn = None;
                 self.open_group = None;
@@ -263,26 +291,17 @@ impl TypedItemView {
         }
     }
 
-    /// The allocator starts again: with `replace_items` the items, their places and the
-    /// harness handles go; agent-named ids and the place floor stay (R25). When `turn_running`
-    /// is true, `active_turn_id` (or the existing turn id if none was named) stays active (S3).
+    /// The allocator starts again: with `replace_items` and a continuing running turn, in-flight
+    /// items of that turn keep their fixed id, order, group and local handle (F3, S3); when idle
+    /// (or no turn is named), items, places and harness handles clear while agent-named ids and
+    /// the place floor stay (R25). Implemented in `provider_session_typed_items_undo.rs`.
     pub(super) fn reset_allocator(
         &mut self,
         replace_items: bool,
         active_turn_id: Option<&str>,
         turn_running: bool,
     ) {
-        self.open_group = None;
-        self.current_turn = active_turn_id
-            .and_then(|id| id.parse().ok())
-            .or_else(|| turn_running.then(|| self.current_turn.clone()).flatten());
-        self.router_echoes.clear();
-        if replace_items {
-            self.items.clear();
-            self.order_by_correlation.clear();
-            self.local_ids.clear();
-            self.next_order = 0;
-        }
+        self.reset_allocator_impl(replace_items, active_turn_id, turn_running);
     }
 
     pub(super) fn apply(
@@ -295,15 +314,19 @@ impl TypedItemView {
                 self.draft(correlation, body, observed_at_ms)
             }
             TypedItemFact::Completed { correlation } => {
-                let completed = self
-                    .order_by_correlation
-                    .get(&correlation)
-                    .and_then(|order| self.items.get_mut(order))
-                    .filter(|placed| !placed.completed)
-                    .map(|placed| {
-                        placed.completed = true;
-                        (placed.item.id.clone(), placed.placed_by.owner())
-                    });
+                let order = self.order_by_correlation.get(&correlation).copied();
+                let completed = order.and_then(|order| {
+                    let needs_complete = self.items.get(&order).is_some_and(|p| !p.completed);
+                    if !needs_complete {
+                        return None;
+                    }
+                    if let Some(undo) = &mut self.allocator_undo {
+                        undo.record_item(order, self.items.get(&order));
+                    }
+                    let placed = self.items.get_mut(&order)?;
+                    placed.completed = true;
+                    Some((placed.item.id.clone(), placed.placed_by.owner()))
+                });
                 if let Some((id, owner)) = completed {
                     self.emit(TypedItemChange::Completed(id), owner);
                 }
@@ -332,6 +355,9 @@ impl TypedItemView {
                 .get(&order)
                 .and_then(|placed| placed.group.clone());
             let (body, group) = self.place(body, fixed_group, false)?;
+            if let Some(undo) = &mut self.allocator_undo {
+                undo.record_item(order, self.items.get(&order));
+            }
             let updated = self.items.get_mut(&order).map(|placed| {
                 placed.group = group;
                 placed.item.body = guarded_body(&placed.item, body);
@@ -361,6 +387,13 @@ impl TypedItemView {
             body,
         };
         item.body = guarded_body(&item, item.body.clone());
+        if let Some(undo) = &mut self.allocator_undo {
+            undo.record_correlation(
+                &correlation,
+                self.order_by_correlation.get(&correlation).copied(),
+            );
+            undo.record_item(order, self.items.get(&order));
+        }
         self.order_by_correlation.insert(correlation.clone(), order);
         self.items.insert(
             order,
@@ -388,6 +421,9 @@ impl TypedItemView {
         Ok(match body {
             DraftItemBody::User(body) => {
                 if first_sight {
+                    if let Some(undo) = &mut self.allocator_undo {
+                        undo.record_open_group(&self.open_group);
+                    }
                     self.open_group = None;
                 }
                 (ItemBody::User { body }, None)
@@ -412,6 +448,9 @@ impl TypedItemView {
     /// Assistant items join the open group; a message or thinking after a tool call opens
     /// a new group, and so does the first assistant item after a user item or turn start.
     fn join_group(&mut self, body: &AssistantBody) -> Result<GroupPlace, TypedItemRejected> {
+        if let Some(undo) = &mut self.allocator_undo {
+            undo.record_open_group(&self.open_group);
+        }
         let is_text = matches!(
             body,
             AssistantBody::Message { .. } | AssistantBody::Thinking { .. }
@@ -453,14 +492,23 @@ impl TypedItemView {
         Ok(id)
     }
 
-    fn remember_router_id(&mut self, correlation: &ItemCorrelation, id: ItemId) {
+    pub(super) fn remember_router_id(&mut self, correlation: &ItemCorrelation, id: ItemId) {
         match &correlation.source_key {
             SourceItemKey::AgentNamed(name) => {
-                self.named_ids
-                    .insert((correlation.family, name.clone()), id);
+                let key = (correlation.family, name.clone());
+                if !self.named_ids.contains_key(&key)
+                    && let Some(undo) = &mut self.allocator_undo
+                {
+                    undo.record_added_named_id(key.clone());
+                }
+                self.named_ids.insert(key, id);
             }
             SourceItemKey::LocalHandle(handle) => {
-                self.local_ids.insert((correlation.family, *handle), id);
+                let key = (correlation.family, *handle);
+                if let Some(undo) = &mut self.allocator_undo {
+                    undo.record_local_id(key, self.local_ids.get(&key));
+                }
+                self.local_ids.insert(key, id);
             }
         }
     }

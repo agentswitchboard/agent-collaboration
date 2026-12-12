@@ -43,6 +43,7 @@ impl TypedItemView {
             echo_match_text,
         } = message;
         self.open_group = None;
+        self.router_placements_epoch = self.router_placements_epoch.wrapping_add(1);
         let order = self.allocate_order();
         let mut item = Item {
             id: item_id,
@@ -169,9 +170,21 @@ impl TypedItemView {
         let Some(turn) = self.current_turn.as_ref() else {
             return false;
         };
-        let Some(order) = self.router_echoes.take_echoed(turn, text.text()) else {
+        let Some(echo) = self.router_echoes.take_echoed(turn, text.text()) else {
             return false;
         };
+        let order = echo.order;
+        if !self.items.contains_key(&order) {
+            return false;
+        }
+        if let Some(undo) = &mut self.allocator_undo {
+            undo.record_removed_echo(echo);
+            undo.record_item(order, self.items.get(&order));
+            undo.record_correlation(
+                correlation,
+                self.order_by_correlation.get(correlation).copied(),
+            );
+        }
         let Some(placed) = self.items.get_mut(&order) else {
             return false;
         };

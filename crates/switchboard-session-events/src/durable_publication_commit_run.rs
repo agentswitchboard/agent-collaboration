@@ -1,116 +1,227 @@
-//! Coalesced commit execution, causal live-text scheduling (`S2`), and per-commit `LogRefused`
-//! replay with R48 original-timestamp continuity for one session's [`super::StageQueue`].
+//! Coalesced commit execution, atomic pre-submit cancellation cutoff (`F4`), incarnation fencing
+//! (`F5`), causal live-text scheduling (`S2`), and zero-gap R48 replay handoff.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use router_clock::ClockInstant;
-use switchboard_session_log::{
-    NewSessionLogEvent, SessionLogEventId, SessionLogEventPayload, SessionLogEventRefusal,
-    SessionLogSessionInput, SessionRegistrationBinding, StoredSessionLogEvent,
-};
+use switchboard_session_log::SessionLogSessionInput;
 use tokio::sync::oneshot;
 
 use super::super::{
-    BatchNotSaved, LastingSave, may_save, publish_context::FULL_INBOX_WAIT, stored_events,
+    BatchNotSaved, DurablePublicationOutcome, OrderedTurn, may_save,
+    publish_context::{FULL_INBOX_WAIT, PublishContext},
+    stored_events,
 };
 use crate::{
-    ProviderSessionEventHub, RegistrationLookup, SessionLogWriter,
-    owner_inbox::{HubPublicationFact, PlannedCommit, StagingRefused, tell_live_text},
-    registration_lookup::RegistrationForSave,
-    session_log_writer::{LiveTextStep, PendingSaveWork},
+    RegistrationLookup, SessionLogWriter,
+    owner_inbox::{
+        HubPublicationFact, HubPublicationStamp, PlannedCommit, StagingRefused, tell_live_text,
+    },
+    session_log_writer::PendingSaveWork,
 };
 
-type EventRecord = (SessionLogEventId, String, SessionLogEventPayload);
+#[path = "durable_publication_commit_replay.rs"]
+mod commit_replay;
 
-/// Result of staging (and saving, when needed) one commit through the staging queue.
-pub(in super::super) enum StagedCommitOutcome {
-    Ready {
-        facts: Vec<HubPublicationFact>,
-        durable: Option<Vec<StoredSessionLogEvent>>,
-    },
-    LogRefused(SessionLogEventRefusal),
-    Unsaved(String),
-    Refused,
+use commit_replay::{
+    EventRecord, append_events_and_records, push_live_at, replay_individually,
+    resolve_registration, spawn_commit_offer, spawn_failed_outcome, submit_save,
+};
+
+#[cfg(test)]
+pub(super) type AfterPlanHook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+/// Atomic pre-submit cancellation gate shared between `StageTicket` and `QueuedCommit` (`F4`).
+pub(super) enum CommitGateState {
+    Pending(Option<PendingSaveWork>),
+    Submitted,
+    Cancelled,
 }
 
-/// Shared handles the detached queue driver needs to stage and commit against the session log.
-#[derive(Clone)]
-pub(in super::super) struct StageDriverContext {
-    pub(in super::super) writer: Arc<SessionLogWriter>,
-    pub(in super::super) session: SessionLogSessionInput,
-    pub(in super::super) registration: Arc<RegistrationLookup>,
-}
-
-pub(super) type SharedReservation = Arc<Mutex<Option<PendingSaveWork>>>;
+pub(super) type CommitGate = Arc<Mutex<CommitGateState>>;
 
 pub(super) struct QueuedCommit {
     pub(super) seq: u64,
+    pub(super) stamp: HubPublicationStamp,
+    pub(super) observed_at_seconds: i64,
     pub(super) facts: Vec<HubPublicationFact>,
-    pub(super) reserved: Option<SharedReservation>,
-    pub(super) reply: oneshot::Sender<StagedCommitOutcome>,
+    pub(super) gate: CommitGate,
+    pub(super) turn: OrderedTurn,
+    pub(super) context: PublishContext,
+    pub(super) session: SessionLogSessionInput,
+    pub(super) writer: Arc<SessionLogWriter>,
+    pub(super) registration: Arc<RegistrationLookup>,
+    pub(super) reply: oneshot::Sender<DurablePublicationOutcome>,
 }
 
-impl QueuedCommit {
-    pub(super) fn take_reserved(&self) -> Option<PendingSaveWork> {
-        self.reserved
-            .as_ref()
-            .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take())
-    }
+fn gate_is_cancelled(gate: &CommitGate) -> bool {
+    matches!(
+        *gate.lock().unwrap_or_else(PoisonError::into_inner),
+        CommitGateState::Cancelled
+    )
 }
 
-struct StagedEntry {
-    reply: oneshot::Sender<StagedCommitOutcome>,
+fn cancel_gate(gate: &CommitGate) {
+    let dropped = {
+        let mut state = gate.lock().unwrap_or_else(PoisonError::into_inner);
+        match std::mem::replace(&mut *state, CommitGateState::Cancelled) {
+            CommitGateState::Pending(work) => work,
+            CommitGateState::Submitted => {
+                *state = CommitGateState::Submitted;
+                None
+            }
+            CommitGateState::Cancelled => None,
+        }
+    };
+    drop(dropped);
+}
+
+pub(super) struct StagedEntry {
+    seq: u64,
+    pub(super) stamp: HubPublicationStamp,
+    pub(super) observed_at_seconds: i64,
+    pub(super) raw_facts: Vec<HubPublicationFact>,
+    gate: CommitGate,
+    pub(super) turn: OrderedTurn,
+    pub(super) context: PublishContext,
+    pub(super) session: SessionLogSessionInput,
+    pub(super) writer: Arc<SessionLogWriter>,
+    pub(super) registration: Arc<RegistrationLookup>,
+    pub(super) reply: oneshot::Sender<DurablePublicationOutcome>,
     planned: PlannedCommit,
     event_count: usize,
     original_queued_at: Option<ClockInstant>,
 }
 
-fn push_live_at(
-    live_at_event_count: &mut Vec<(usize, Vec<LiveTextStep>)>,
-    event_count: usize,
-    step: LiveTextStep,
-) {
-    if let Some((last_count, steps)) = live_at_event_count.last_mut()
-        && *last_count == event_count
-    {
-        steps.push(step);
-    } else {
-        live_at_event_count.push((event_count, vec![step]));
+impl StagedEntry {
+    fn into_queued_commit(self) -> QueuedCommit {
+        QueuedCommit {
+            seq: self.seq,
+            stamp: self.stamp,
+            observed_at_seconds: self.observed_at_seconds,
+            facts: self.raw_facts,
+            gate: self.gate,
+            turn: self.turn,
+            context: self.context,
+            session: self.session,
+            writer: self.writer,
+            registration: self.registration,
+            reply: self.reply,
+        }
     }
 }
 
-async fn resolve_registration(
-    registration: &RegistrationLookup,
-) -> Option<SessionRegistrationBinding> {
-    match registration.for_save_now() {
-        RegistrationForSave::Ready(binding) => binding,
-        RegistrationForSave::NeedsLookup => registration.resolve_for_save().await,
+/// Drops cancelled commits and refuses superseded commits before mutating state (`F4`, `F5`).
+fn filter_live_commits(commits: Vec<QueuedCommit>) -> Vec<QueuedCommit> {
+    let mut live = Vec::with_capacity(commits.len());
+    for commit in commits {
+        if gate_is_cancelled(&commit.gate) {
+            continue;
+        }
+        if !commit
+            .context
+            .inbox
+            .is_incarnation_current(commit.stamp.incarnation)
+        {
+            cancel_gate(&commit.gate);
+            spawn_failed_outcome(
+                commit.turn,
+                commit.reply,
+                DurablePublicationOutcome::Refused,
+            );
+            continue;
+        }
+        live.push(commit);
     }
+    live
+}
+
+/// Atomically claims every staged entry (`Pending(work) -> Submitted`) if all are still live and
+/// current; if any entry cancelled or was superseded, restores prior entries cleanly and returns
+/// `Err(())` so the caller reverts in place and retries surviving entries (`F4`, `F5`).
+fn claim_staged_for_submit(staged: &mut [StagedEntry]) -> Result<Vec<PendingSaveWork>, ()> {
+    let mut claimed: Vec<(usize, Option<PendingSaveWork>)> = Vec::with_capacity(staged.len());
+    for (idx, entry) in staged.iter_mut().enumerate() {
+        let current = entry
+            .context
+            .inbox
+            .is_incarnation_current(entry.stamp.incarnation);
+        let outcome = {
+            let mut state = entry.gate.lock().unwrap_or_else(PoisonError::into_inner);
+            if !current {
+                Err(())
+            } else {
+                match std::mem::replace(&mut *state, CommitGateState::Submitted) {
+                    CommitGateState::Pending(work) => Ok(work),
+                    CommitGateState::Cancelled => {
+                        *state = CommitGateState::Cancelled;
+                        Err(())
+                    }
+                    CommitGateState::Submitted => Ok(None),
+                }
+            }
+        };
+        match outcome {
+            Ok(work) => {
+                entry.original_queued_at = work.as_ref().map(PendingSaveWork::queued_at);
+                claimed.push((idx, work));
+            }
+            Err(()) => {
+                for (prev_idx, work) in claimed {
+                    if let Some(prev) = staged.get_mut(prev_idx) {
+                        let dropped = {
+                            let mut state =
+                                prev.gate.lock().unwrap_or_else(PoisonError::into_inner);
+                            if prev.reply.is_closed() {
+                                *state = CommitGateState::Cancelled;
+                                work
+                            } else {
+                                *state = CommitGateState::Pending(work);
+                                None
+                            }
+                        };
+                        drop(dropped);
+                        prev.original_queued_at = None;
+                    }
+                }
+                return Err(());
+            }
+        }
+    }
+    Ok(claimed.into_iter().filter_map(|(_, work)| work).collect())
 }
 
 pub(super) async fn drive_commit_run(
-    ctx: &StageDriverContext,
-    mut commits: Vec<QueuedCommit>,
+    commits: Vec<QueuedCommit>,
     requeue: impl FnOnce(Vec<QueuedCommit>),
+    #[cfg(test)] after_plan_hook: &AfterPlanHook,
 ) {
+    let commits = filter_live_commits(commits);
+    let Some(first) = commits.first() else {
+        return;
+    };
+    let writer = Arc::clone(&first.writer);
+    let session = first.session.clone();
+    let registration = Arc::clone(&first.registration);
+
     // Resolve any uncached Central registration ONCE before taking `SessionHistory` (B4).
     let binding = if commits.iter().any(|commit| may_save(&commit.facts)) {
-        resolve_registration(&ctx.registration).await
+        resolve_registration(&registration).await
     } else {
         None
     };
-    commits.retain(|commit| !commit.reply.is_closed());
+    let commits = filter_live_commits(commits);
     if commits.is_empty() {
         return;
     }
 
-    let hub = ctx.registration.hub();
+    let hub = registration.hub();
     let mut history_lock = match &hub {
         Some(hub) => match hub
             .lock_staging_history(
-                ctx.registration.session(),
-                &ctx.writer,
-                &ctx.session.session_key,
+                registration.session(),
+                &writer,
+                &session.session_key,
                 FULL_INBOX_WAIT,
             )
             .await
@@ -118,85 +229,155 @@ pub(super) async fn drive_commit_run(
             Ok(lock) => Some(lock),
             Err(StagingRefused) => {
                 for commit in commits {
-                    drop(commit.take_reserved());
-                    let _caller_gone = commit.reply.send(StagedCommitOutcome::Refused);
+                    cancel_gate(&commit.gate);
+                    spawn_failed_outcome(
+                        commit.turn,
+                        commit.reply,
+                        DurablePublicationOutcome::Refused,
+                    );
                 }
                 return;
             }
         },
         None => None,
     };
-    commits.retain(|commit| !commit.reply.is_closed());
-    if commits.is_empty() {
-        return;
-    }
 
-    let mut staged = Vec::with_capacity(commits.len());
-    let mut reservations = Vec::with_capacity(commits.len());
-    let mut all_events = Vec::new();
-    let mut all_records: Vec<EventRecord> = Vec::new();
-    let mut refused_tail: Option<oneshot::Sender<StagedCommitOutcome>> = None;
-
-    let mut iter = commits.into_iter();
-    while let Some(commit) = iter.next() {
-        let reserved = commit.take_reserved();
-        if commit.reply.is_closed() {
-            drop(reserved);
-            continue;
+    let mut pending = commits;
+    let mut requeue = Some(requeue);
+    let (mut staged, mut reservations, all_events, all_records, refused_tail) = 'stage_attempt: loop {
+        let live = filter_live_commits(pending);
+        if live.is_empty() {
+            drop(history_lock);
+            return;
         }
-        let planned = match &mut history_lock {
-            Some(lock) => match lock.stage_and_plan(commit.facts) {
-                Ok(planned) => planned,
-                Err(StagingRefused) => {
-                    drop(reserved);
-                    refused_tail = Some(commit.reply);
-                    let remaining: Vec<QueuedCommit> = iter.collect();
-                    requeue(remaining);
-                    break;
+        let mut staged = Vec::with_capacity(live.len());
+        let mut all_events = Vec::new();
+        let mut all_records: Vec<EventRecord> = Vec::new();
+        let mut refused_tail: Option<(OrderedTurn, oneshot::Sender<DurablePublicationOutcome>)> =
+            None;
+
+        let mut iter = live.into_iter();
+        while let Some(commit) = iter.next() {
+            let raw_facts = commit.facts.clone();
+            let planned = match &mut history_lock {
+                Some(lock) => match lock.stage_and_plan(commit.facts) {
+                    Ok(planned) => planned,
+                    Err(StagingRefused) => {
+                        cancel_gate(&commit.gate);
+                        refused_tail = Some((commit.turn, commit.reply));
+                        if let Some(requeue_fn) = requeue.take() {
+                            requeue_fn(iter.collect());
+                        }
+                        break;
+                    }
+                },
+                None => PlannedCommit::unstaged(commit.facts),
+            };
+            let event_count = planned.events.len();
+            append_events_and_records(
+                &writer,
+                planned.events.iter().cloned(),
+                &mut all_events,
+                &mut all_records,
+            );
+            staged.push(StagedEntry {
+                seq: commit.seq,
+                stamp: commit.stamp,
+                observed_at_seconds: commit.observed_at_seconds,
+                raw_facts,
+                gate: commit.gate,
+                turn: commit.turn,
+                context: commit.context,
+                session: commit.session,
+                writer: commit.writer,
+                registration: commit.registration,
+                reply: commit.reply,
+                planned,
+                event_count,
+                original_queued_at: None,
+            });
+        }
+
+        if staged.is_empty() {
+            drop(history_lock);
+            if let Some((turn, reply)) = refused_tail {
+                spawn_failed_outcome(turn, reply, DurablePublicationOutcome::Refused);
+            }
+            return;
+        }
+
+        #[cfg(test)]
+        if let Some(hook) = after_plan_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            hook();
+        }
+
+        // Atomic submit cutoff: claim all staged gates (`Pending -> Submitted`) while holding
+        // `history_lock`, or roll back everything in place and retry surviving commits (`F4`, `F5`).
+        match claim_staged_for_submit(&mut staged) {
+            Ok(reservations) => {
+                break 'stage_attempt (staged, reservations, all_events, all_records, refused_tail);
+            }
+            Err(()) => {
+                let undos = staged
+                    .iter_mut()
+                    .map(|entry| std::mem::take(&mut entry.planned.undo))
+                    .collect();
+                if let Some(lock) = &mut history_lock {
+                    lock.revert_in_place(undos);
                 }
-            },
-            None => PlannedCommit::unstaged(commit.facts),
-        };
-        let original_queued_at = reserved.as_ref().map(PendingSaveWork::queued_at);
-        if let Some(reserved) = reserved {
-            reservations.push(reserved);
+                if let Some((turn, reply)) = refused_tail {
+                    spawn_failed_outcome(turn, reply, DurablePublicationOutcome::Refused);
+                }
+                let mut survivors = Vec::new();
+                for entry in staged {
+                    if gate_is_cancelled(&entry.gate) {
+                        continue;
+                    }
+                    if !entry
+                        .context
+                        .inbox
+                        .is_incarnation_current(entry.stamp.incarnation)
+                    {
+                        cancel_gate(&entry.gate);
+                        spawn_failed_outcome(
+                            entry.turn,
+                            entry.reply,
+                            DurablePublicationOutcome::Refused,
+                        );
+                        continue;
+                    }
+                    survivors.push(entry.into_queued_commit());
+                }
+                if survivors.is_empty() {
+                    drop(history_lock);
+                    return;
+                }
+                pending = survivors;
+            }
         }
-        let event_count = planned.events.len();
-        append_events_and_records(
-            &ctx.writer,
-            planned.events.iter().cloned(),
-            &mut all_events,
-            &mut all_records,
-        );
-        staged.push(StagedEntry {
-            reply: commit.reply,
-            planned,
-            event_count,
-            original_queued_at,
-        });
-    }
+    };
 
-    // Pure streaming run: no durable save needed, release history and tell live text now (B2).
+    // Pure streaming run: no durable save needed, release history, tell live text, offer (B2, F1).
     if all_events.is_empty() {
         drop(history_lock);
         drop(reservations);
-        for entry in staged {
+        for mut entry in staged {
             if !entry.planned.live.is_empty() {
-                let steps = entry
-                    .planned
-                    .live
+                let steps = std::mem::take(&mut entry.planned.live)
                     .into_iter()
                     .map(|(_, step)| step)
                     .collect();
-                tell_live_text(&ctx.writer, &ctx.session.session_key, steps);
+                tell_live_text(&writer, &session.session_key, steps);
             }
-            let _ = entry.reply.send(StagedCommitOutcome::Ready {
-                facts: entry.planned.facts,
-                durable: None,
-            });
+            let facts = std::mem::take(&mut entry.planned.facts);
+            spawn_commit_offer(entry, facts, None);
         }
-        if let Some(reply) = refused_tail {
-            let _caller_gone = reply.send(StagedCommitOutcome::Refused);
+        if let Some((turn, reply)) = refused_tail {
+            spawn_failed_outcome(turn, reply, DurablePublicationOutcome::Refused);
         }
         return;
     }
@@ -204,10 +385,7 @@ pub(super) async fn drive_commit_run(
     // Submit the coalesced save while `SessionHistory` is held (B4), carrying live text at each
     // causal fact-level event-count boundary so `publish_saved` delivers it atomically (B2, S2).
     if reservations.is_empty() {
-        reservations.push(
-            ctx.writer
-                .reserve_pending_work(ctx.session.session_key.clone()),
-        );
+        reservations.push(writer.reserve_pending_work(session.session_key.clone()));
     }
     let mut live_at_event_count = Vec::new();
     let mut base_events = 0;
@@ -228,38 +406,42 @@ pub(super) async fn drive_commit_run(
                 .min()
         })
         .flatten()
-        .map(|ts| {
-            ctx.writer
-                .reserve_pending_work_at(ctx.session.session_key.clone(), ts)
-        });
-    let save = submit_save(ctx, reservations, binding, all_events, live_at_event_count);
+        .map(|ts| writer.reserve_pending_work_at(session.session_key.clone(), ts));
+    let save = submit_save(
+        &session,
+        reservations,
+        binding,
+        all_events,
+        live_at_event_count,
+    );
     drop(history_lock);
 
-    match save.committed(&ctx.registration).await {
+    match save.committed(&registration).await {
         Ok(committed) => {
             drop(coalesced_hold);
             let mut stored = stored_events(&committed, all_records).into_iter();
-            for entry in staged {
+            for mut entry in staged {
                 let durable = (entry.event_count > 0)
                     .then(|| stored.by_ref().take(entry.event_count).collect());
-                let _ = entry.reply.send(StagedCommitOutcome::Ready {
-                    facts: entry.planned.facts,
-                    durable,
-                });
+                let facts = std::mem::take(&mut entry.planned.facts);
+                spawn_commit_offer(entry, facts, durable);
             }
         }
         Err(BatchNotSaved::Unsaved(reason)) => {
             drop(coalesced_hold);
-            let (undos, replies): (Vec<_>, Vec<_>) = staged
-                .into_iter()
-                .map(|e| (e.planned.undo, e.reply))
-                .unzip();
+            tracing::warn!(%reason, "an owner batch was not saved to the session log");
+            let mut undos = Vec::with_capacity(staged.len());
+            let mut replies = Vec::with_capacity(staged.len());
+            for entry in staged {
+                undos.push(entry.planned.undo);
+                replies.push((entry.turn, entry.reply));
+            }
             if let Some(hub) = &hub {
-                hub.revert_staged_logs(ctx.registration.session(), undos)
+                hub.revert_staged_commits(registration.session(), undos)
                     .await;
             }
-            for reply in replies {
-                let _ = reply.send(StagedCommitOutcome::Unsaved(reason.clone()));
+            for (turn, reply) in replies {
+                spawn_failed_outcome(turn, reply, DurablePublicationOutcome::Refused);
             }
         }
         Err(BatchNotSaved::LogRefused(refusal)) => {
@@ -270,8 +452,7 @@ pub(super) async fn drive_commit_run(
                     .iter()
                     .map(|entry| {
                         entry.original_queued_at.map(|queued_at| {
-                            ctx.writer
-                                .reserve_pending_work_at(ctx.session.session_key.clone(), queued_at)
+                            writer.reserve_pending_work_at(session.session_key.clone(), queued_at)
                         })
                     })
                     .collect::<Vec<_>>()
@@ -279,138 +460,27 @@ pub(super) async fn drive_commit_run(
             drop(coalesced_hold);
             let undos = staged
                 .iter_mut()
-                .map(|e| std::mem::take(&mut e.planned.undo))
+                .map(|entry| std::mem::take(&mut entry.planned.undo))
                 .collect();
             if let Some(hub) = &hub {
-                hub.revert_staged_logs(ctx.registration.session(), undos)
+                hub.revert_staged_commits(registration.session(), undos)
                     .await;
             }
             if let Some(replay_reservations) = replay_reservations {
-                replay_individually(hub.as_ref(), ctx, staged, replay_reservations).await;
+                replay_individually(hub.as_ref(), staged, replay_reservations).await;
             } else {
-                let _ = staged
-                    .remove(0)
-                    .reply
-                    .send(StagedCommitOutcome::LogRefused(refusal));
+                tracing::warn!(%refusal, "the session log refused an owner batch's facts");
+                let only = staged.remove(0);
+                spawn_failed_outcome(
+                    only.turn,
+                    only.reply,
+                    DurablePublicationOutcome::LogRefused(refusal),
+                );
             }
         }
     }
 
-    if let Some(reply) = refused_tail {
-        let _ = reply.send(StagedCommitOutcome::Refused);
-    }
-}
-
-fn submit_save(
-    ctx: &StageDriverContext,
-    reservations: Vec<PendingSaveWork>,
-    binding: Option<SessionRegistrationBinding>,
-    events: Vec<NewSessionLogEvent>,
-    live_at_event_count: Vec<(usize, Vec<LiveTextStep>)>,
-) -> LastingSave {
-    let carries_registration = binding.is_some();
-    LastingSave {
-        receipt: PendingSaveWork::submit_coalesced_events_with_registration(
-            reservations,
-            Some(ctx.session.clone()),
-            binding,
-            events,
-            live_at_event_count,
-        ),
-        carries_registration,
-    }
-}
-
-fn append_events_and_records(
-    writer: &SessionLogWriter,
-    planned: impl IntoIterator<
-        Item = (
-            SessionLogEventPayload,
-            switchboard_session_log::SessionLogEventContext,
-        ),
-    >,
-    events: &mut Vec<NewSessionLogEvent>,
-    records: &mut Vec<EventRecord>,
-) {
-    for (payload, context) in planned {
-        let event = NewSessionLogEvent {
-            context,
-            ..writer.new_event(payload)
-        };
-        records.push((
-            event.event_id.clone(),
-            event.request_id.clone(),
-            event.payload.clone(),
-        ));
-        events.push(event);
-    }
-}
-
-async fn replay_individually(
-    hub: Option<&Arc<ProviderSessionEventHub>>,
-    ctx: &StageDriverContext,
-    entries: Vec<StagedEntry>,
-    replay_reservations: Vec<Option<PendingSaveWork>>,
-) {
-    for (entry, replay_reserved) in entries.into_iter().zip(replay_reservations) {
-        let binding = resolve_registration(&ctx.registration).await;
-        let (mut lock, plan_events, plan_live, plan_undo) = match hub {
-            Some(hub) => {
-                let Some(mut lock) = hub.lock_replan_history(ctx.registration.session()).await
-                else {
-                    drop(replay_reserved);
-                    let _ = entry.reply.send(StagedCommitOutcome::Refused);
-                    continue;
-                };
-                let plan = lock.replan_staged(entry.planned.steps);
-                (Some(lock), plan.events, plan.live, plan.undo)
-            }
-            None => (None, entry.planned.events, Vec::new(), entry.planned.undo),
-        };
-        if plan_events.is_empty() {
-            drop(lock);
-            drop(replay_reserved);
-            if !plan_live.is_empty() {
-                let steps = plan_live.into_iter().map(|(_, step)| step).collect();
-                tell_live_text(&ctx.writer, &ctx.session.session_key, steps);
-            }
-            let _ = entry.reply.send(StagedCommitOutcome::Ready {
-                facts: entry.planned.facts,
-                durable: None,
-            });
-            continue;
-        }
-        let mut events = Vec::with_capacity(plan_events.len());
-        let mut records = Vec::with_capacity(plan_events.len());
-        append_events_and_records(&ctx.writer, plan_events, &mut events, &mut records);
-        let mut live_at_event_count = Vec::new();
-        for (local_offset, step) in plan_live {
-            push_live_at(&mut live_at_event_count, local_offset, step);
-        }
-        let reserved = replay_reserved.unwrap_or_else(|| {
-            ctx.writer
-                .reserve_pending_work(ctx.session.session_key.clone())
-        });
-        let save = submit_save(ctx, vec![reserved], binding, events, live_at_event_count);
-        drop(lock.take());
-        match save.committed(&ctx.registration).await {
-            Ok(committed) => {
-                let _ = entry.reply.send(StagedCommitOutcome::Ready {
-                    facts: entry.planned.facts,
-                    durable: Some(stored_events(&committed, records)),
-                });
-            }
-            Err(error) => {
-                if let Some(hub) = hub {
-                    hub.revert_staged_logs(ctx.registration.session(), vec![plan_undo])
-                        .await;
-                }
-                let outcome = match error {
-                    BatchNotSaved::LogRefused(refusal) => StagedCommitOutcome::LogRefused(refusal),
-                    BatchNotSaved::Unsaved(reason) => StagedCommitOutcome::Unsaved(reason),
-                };
-                let _ = entry.reply.send(outcome);
-            }
-        }
+    if let Some((turn, reply)) = refused_tail {
+        spawn_failed_outcome(turn, reply, DurablePublicationOutcome::Refused);
     }
 }

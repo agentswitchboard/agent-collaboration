@@ -34,7 +34,7 @@ use publish_context::PublishContext;
 
 #[path = "durable_publication_staging_queue.rs"]
 mod staging_queue;
-use staging_queue::{StageDriverContext, StageQueue, StagedCommitOutcome};
+use staging_queue::{QueuedCommitInput, StageQueue};
 
 /// What the owner is told about one batch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -147,7 +147,7 @@ pub fn hub_session_for_log_key(key: &SessionLogKey) -> Option<message_board::Ses
 
 /// One batch's place in an owner-ordered chain: it waits for the batch before it, and lets
 /// the next one go when it is done or dropped.
-struct OrderedTurn {
+pub(super) struct OrderedTurn {
     previous: Option<oneshot::Receiver<()>>,
     done: oneshot::Sender<()>,
 }
@@ -162,13 +162,13 @@ impl OrderedTurn {
         Self { previous, done }
     }
 
-    async fn wait(&mut self) {
+    pub(super) async fn wait(&mut self) {
         if let Some(previous) = self.previous.take() {
             let _previous_dropped = previous.await;
         }
     }
 
-    fn finish(self) {
+    pub(super) fn finish(self) {
         let _next = self.done.send(());
     }
 }
@@ -181,14 +181,22 @@ impl DurablePublisher {
         session: SessionLogSessionInput,
         registration: RegistrationLookup,
     ) -> Self {
+        let stage_queue = inbox.stage_queue_or_init::<StageQueue>();
         Self {
             inbox,
             writer,
             session,
             registration: Arc::new(registration),
             previous_offer: Mutex::default(),
-            stage_queue: Arc::new(StageQueue::default()),
+            stage_queue,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arm_after_plan_pause_for_test(
+        &self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        self.stage_queue.arm_after_plan_pause()
     }
 
     /// The publisher a session owner incarnation offers its batches through: forced into the
@@ -233,99 +241,64 @@ impl DurablePublisher {
 
     /// Stages the batch against the typed view, saves its lasting facts (submitted in the
     /// owner's order, coalescing waiting normal commits into one SQLite save), then offers the
-    /// batch to the inbox and reconciles. The returned future owns everything it needs.
+    /// batch to the inbox and reconciles. Once submitted, the detached queue driver owns both the
+    /// save and the ordered hub offer (S1, F1, F4, F5).
     pub fn publish_commit(
         &self,
         stamp: HubPublicationStamp,
         facts: Vec<HubPublicationFact>,
         observed_at_seconds: i64,
     ) -> impl Future<Output = DurablePublicationOutcome> + Send + 'static {
-        let mut turn = OrderedTurn::take(&self.previous_offer);
+        let turn = OrderedTurn::take(&self.previous_offer);
+        let context = self.context();
+        let registration = Arc::clone(&self.registration);
+        let stage_queue = Arc::clone(&self.stage_queue);
         // Only a publisher with the log stages, and only a batch with something to stage or
         // save: without the log the inbox places the batch's items when it applies them, and
         // any other batch goes straight to its offer, as it always did.
-        let (staged_rx, direct_facts) = if self.writer.is_some() && needs_staging(&facts) {
+        let dispatch = if let Some(writer) = self.writer.as_ref().filter(|_| needs_staging(&facts))
+        {
             // A batch that may save counts toward its session's recording health from its
             // publication, through its staging and any registration lookup (R48).
-            let reserved = self
-                .writer
-                .as_ref()
-                .filter(|_| may_save(&facts))
-                .map(|writer| writer.reserve_pending_work(self.session.session_key.clone()));
-            (Some(self.stage_queue.enqueue_commit(facts, reserved)), None)
-        } else {
-            (None, Some(facts))
-        };
-        let stage_queue = Arc::clone(&self.stage_queue);
-        let context = self.context();
-        let session = self.session.clone();
-        let registration = Arc::clone(&self.registration);
-        async move {
-            let (hub_facts, durable) = match (staged_rx, &context.writer) {
-                (Some(rx), Some(writer)) => {
-                    let driver_ctx = StageDriverContext {
-                        writer: Arc::clone(writer),
-                        session,
-                        registration: Arc::clone(&registration),
-                    };
-                    match stage_queue.drive_until_answered(rx, driver_ctx).await {
-                        Some(StagedCommitOutcome::Ready { facts, durable }) => (facts, durable),
-                        Some(StagedCommitOutcome::LogRefused(refusal)) => {
-                            tracing::warn!(
-                                %refusal,
-                                "the session log refused an owner batch's facts"
-                            );
-                            turn.wait().await;
-                            turn.finish();
-                            return DurablePublicationOutcome::LogRefused(refusal);
-                        }
-                        Some(StagedCommitOutcome::Unsaved(reason)) => {
-                            tracing::warn!(
-                                %reason,
-                                "an owner batch was not saved to the session log"
-                            );
-                            turn.wait().await;
-                            turn.finish();
-                            return DurablePublicationOutcome::Refused;
-                        }
-                        Some(StagedCommitOutcome::Refused) | None => {
-                            turn.wait().await;
-                            turn.finish();
-                            return DurablePublicationOutcome::Refused;
-                        }
-                    }
-                }
-                _ => (direct_facts.unwrap_or_default(), None),
-            };
-            turn.wait().await;
-            let durable_end = durable
-                .as_ref()
-                .and_then(|events| events.last())
-                .map(|event| (event.history_id.clone(), event.event_number));
-            let mut hub_facts = hub_facts;
-            hub_facts.extend(
-                durable
-                    .into_iter()
-                    .flatten()
-                    .map(|event| HubPublicationFact::Durable(Box::new(event))),
-            );
-            let publication = HubPublication::Commit {
+            let reserved = may_save(&facts)
+                .then(|| writer.reserve_pending_work(self.session.session_key.clone()));
+            let ticket = self.stage_queue.enqueue_commit(QueuedCommitInput {
                 stamp,
-                facts: hub_facts,
                 observed_at_seconds,
-            };
-            let offered = context.offer(publication).await;
-            turn.finish();
-            let outcome = context.settle_commit(stamp, durable_end, offered).await;
-            // The fallback for a session Central registered after its first save: its lookup
-            // and header write run only after the batch has reached its readers and released
-            // the next batch, so a batch that saves nothing (a settings change before any turn)
-            // never waits on them. It also finds the registration the next save carries, and
-            // does nothing once a save has bound the header.
-            if let Some(writer) = &context.writer {
-                registration.bind_once(writer, &context.session).await;
+                facts,
+                reserved,
+                turn,
+                context: context.clone(),
+                session: self.session.clone(),
+                writer: Arc::clone(writer),
+                registration: Arc::clone(&registration),
+            });
+            Ok(ticket)
+        } else {
+            Err((turn, facts))
+        };
+        async move {
+            match dispatch {
+                Ok(ticket) => stage_queue
+                    .drive_until_answered(ticket)
+                    .await
+                    .unwrap_or(DurablePublicationOutcome::Refused),
+                Err((mut turn, facts)) => {
+                    turn.wait().await;
+                    let publication = HubPublication::Commit {
+                        stamp,
+                        facts,
+                        observed_at_seconds,
+                    };
+                    let offered = context.offer(publication).await;
+                    turn.finish();
+                    let outcome = context.settle_commit(stamp, None, offered).await;
+                    if let Some(writer) = &context.writer {
+                        registration.bind_once(writer, &context.session).await;
+                    }
+                    outcome
+                }
             }
-            outcome
         }
     }
 
@@ -338,28 +311,24 @@ impl DurablePublisher {
         baseline: HubPublicationBaseline,
     ) -> impl Future<Output = DurablePublicationOutcome> + Send + 'static {
         let mut turn = OrderedTurn::take(&self.previous_offer);
-        let rebase_rx = self.writer.is_some().then(|| {
-            self.stage_queue
-                .enqueue_rebase(self.inbox.clone(), baseline.clone())
+        let rebase_rx = self.writer.as_ref().map(|writer| {
+            self.stage_queue.enqueue_rebase(
+                stamp.incarnation,
+                self.inbox.clone(),
+                baseline.clone(),
+                Arc::clone(writer),
+                Arc::clone(&self.registration),
+            )
         });
         let stage_queue = Arc::clone(&self.stage_queue);
         let context = self.context();
-        let session = self.session.clone();
-        let registration = Arc::clone(&self.registration);
         async move {
-            let staged = match (rebase_rx, &context.writer) {
-                (Some(rx), Some(writer)) => {
-                    let driver_ctx = StageDriverContext {
-                        writer: Arc::clone(writer),
-                        session,
-                        registration: Arc::clone(&registration),
-                    };
-                    match stage_queue.drive_until_answered(rx, driver_ctx).await {
-                        Some(result) => result,
-                        None => Err(crate::owner_inbox::StagingRefused),
-                    }
-                }
-                _ => Ok(()),
+            let staged = match rebase_rx {
+                Some(rx) => match stage_queue.drive_until_answered(rx).await {
+                    Some(result) => result,
+                    None => Err(crate::owner_inbox::StagingRefused),
+                },
+                None => Ok(()),
             };
             turn.wait().await;
             if staged.is_err() {
