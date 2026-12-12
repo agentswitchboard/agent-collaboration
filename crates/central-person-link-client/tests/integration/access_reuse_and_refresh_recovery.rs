@@ -1,22 +1,30 @@
 //! Reusing the saved access token, serializing refreshes, and keeping the saved
 //! login usable when a refresh never reached Sign-in.
 //!
-//! These Sign-in fixtures have no Central, so a CLI-token request that passes every
-//! access-token check is answered `503`: `MintRefused(503)` means the caller got
-//! past credential acquisition and Sign-in accepted its access token.
+//! Except for the rejected-access journey, these Sign-in fixtures have no Central,
+//! so a CLI-token request that passes every access-token check is answered `503`:
+//! `MintRefused(503)` means the caller got past credential acquisition and Sign-in
+//! accepted its access token.
 
-use std::{fs::File, time::Duration};
+use std::{fs::File, sync::Arc, time::Duration};
 
 use axum::http::StatusCode;
+use central_link_protocol::person_link_rpc::OrganizationWorkspaceListEntry;
 use central_person_link_client::{
     FleetCredentialError, FleetCredentialStore, PersonLinkError, RefreshUncertainty,
     TokenExchangeError,
+    workspaces::{
+        CreateOrganizationWorkspaceResult, WorkspaceCreateDescription, WorkspaceCreateName,
+    },
 };
-use router_clock::RuntimeClock;
+use router_clock::{ManualClock, RuntimeClock};
 use tokio::net::TcpListener;
+use workspace_ids::WorkspaceId;
 
-use super::test_issuer::TestIssuer;
-use central_person_link_client::test_support::fixture_authority::FixtureCredential;
+use super::{owner_signin_on_central::OwnerSignInOnCentral, test_issuer::TestIssuer};
+use central_person_link_client::test_support::fixture_authority::{
+    FixtureCredential, INITIAL_SECONDS,
+};
 
 fn accepted_by_signin() -> PersonLinkError {
     PersonLinkError::MintRefused(StatusCode::SERVICE_UNAVAILABLE)
@@ -195,30 +203,73 @@ async fn a_refused_refresh_still_asks_for_a_new_login() {
     }
 }
 
+/// Workspace IDs in the order Central listed them.
+fn workspace_ids(rows: &[OrganizationWorkspaceListEntry]) -> Vec<WorkspaceId> {
+    rows.iter()
+        .map(|row| row.workspace.workspace_id.clone())
+        .collect()
+}
+
+/// This journey runs against a real Tokio Central, so each client below that
+/// returns `Ok` minted a CLI credential, opened its person socket and listed.
+/// Every client shares the relay's one fixture login item.
 #[tokio::test]
 async fn a_rejected_access_token_is_replaced_once_and_a_second_rejection_is_returned() {
-    let mut issuer = TestIssuer::new().await;
-    let store = FixtureCredential::new();
-    let signin = issuer.refresh_routes(store.clone());
+    let clock = Arc::new(ManualClock::new(
+        chrono::DateTime::from_timestamp(INITIAL_SECONDS, 0).unwrap(),
+    ));
+    let fixture = OwnerSignInOnCentral::start(clock).await;
+    let relay = &fixture.signin.relay;
+    // (refreshes, rejected mints, successful mints, socket upgrades)
     let counts = || {
-        let evidence = signin.evidence.lock().unwrap();
-        (evidence.refreshes, evidence.rejected_mints)
+        let evidence = relay.evidence.lock().unwrap();
+        (
+            evidence.refreshes,
+            evidence.rejected_mints,
+            evidence.mints,
+            evidence.upgrades,
+        )
     };
-    let saved = issuer.client(store.clone()).list_workspaces().await;
-    assert_eq!(saved.unwrap_err(), accepted_by_signin());
-    assert_eq!(counts(), (1, 0));
+    let created = {
+        let mut client = fixture.signin.client();
+        let name = WorkspaceCreateName::try_from("Engineering".to_owned()).unwrap();
+        let description =
+            WorkspaceCreateDescription::try_from("Refresh replacement journey".to_owned()).unwrap();
+        let CreateOrganizationWorkspaceResult::Created { workspace } =
+            client.create_workspace(name, description).await.unwrap()
+        else {
+            panic!("the fixture workspace must be created");
+        };
+        let listed = workspace_ids(&client.list_workspaces().await.unwrap());
+        assert!(listed.contains(&workspace.workspace_id));
+        listed
+    };
+    assert_eq!(counts(), (1, 0, 1, 1));
 
-    signin.reject_next_access_tokens(1);
-    let replaced = issuer.client(store.clone()).list_workspaces().await;
-    assert_eq!(replaced.unwrap_err(), accepted_by_signin());
-    assert_eq!(counts(), (2, 1));
+    // Sign-in refuses the saved access token once: one refresh, then the second
+    // mint's credential opens a new socket and Central answers the listing.
+    relay.reject_next_access_tokens(1);
+    let replaced = fixture.signin.client().list_workspaces().await.unwrap();
+    assert_eq!(workspace_ids(&replaced), created);
+    assert_eq!(counts(), (2, 1, 2, 2));
 
-    signin.reject_next_access_tokens(2);
-    let rejected_twice = issuer.client(store.clone()).list_workspaces().await;
+    // The replacement was saved: the next client reuses it without refreshing.
+    let reused = fixture.signin.client().list_workspaces().await.unwrap();
+    assert_eq!(workspace_ids(&reused), created);
+    assert_eq!(counts(), (2, 1, 3, 3));
+
+    // The replacement is refused too: that second refusal is returned, not retried.
+    relay.reject_next_access_tokens(2);
+    let rejected_twice = fixture.signin.client().list_workspaces().await;
     assert_eq!(
         rejected_twice.unwrap_err(),
         PersonLinkError::MintRefused(StatusCode::UNAUTHORIZED)
     );
-    assert_eq!(counts(), (3, 3));
-    assert_eq!(store.document()["state"], "ready");
+    assert_eq!(counts(), (3, 3, 3, 3));
+
+    // The saved login stays ready: a later client lists with the last replacement.
+    let after = fixture.signin.client().list_workspaces().await.unwrap();
+    assert_eq!(workspace_ids(&after), created);
+    assert_eq!(counts(), (3, 3, 4, 4));
+    fixture.close().await;
 }

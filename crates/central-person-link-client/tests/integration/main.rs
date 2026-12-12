@@ -19,6 +19,7 @@ const PERSON: FixturePerson = FixturePerson {
 mod access_reuse_and_refresh_recovery;
 mod login_and_refresh;
 mod machine_allowance_replay;
+mod owner_signin_on_central;
 mod person_approvals;
 mod test_issuer;
 mod workspace_reconnect;
