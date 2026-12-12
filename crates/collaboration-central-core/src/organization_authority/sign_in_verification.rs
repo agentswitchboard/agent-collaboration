@@ -1,6 +1,6 @@
 //! An organization's injected checks against the sign-in service's keys: its
-//! organization stamp, a person's link bearer for the web or CLI route and
-//! machine access tokens.
+//! organization stamp, web and CLI person bearers, machine access tokens
+//! and workspace MCP portal callers.
 use crate::central_link_gate::CentralLinkRoute;
 use crate::person_request::{PersonRequestRefusal, PersonRequestVerifier};
 use fleet_contracts::FleetOrganizationStatementRefusal;
@@ -10,6 +10,9 @@ use fleet_runtime_ports::{Ed25519Verification, IssuerKeySource};
 use fleet_signin::machine_token::{
     MachineTokenRefusal, MachineTokenVerifier, VerifiedMachineToken,
 };
+use fleet_signin::mcp_portal_token::{
+    McpPortalTokenRefusal, McpPortalTokenVerifier, VerifiedMcpPortalToken,
+};
 use fleet_signin::organization_authority::{
     FleetOrganizationStatementVerifier, StoredStatementFacts, VerifiedFleetOrganizationStatement,
 };
@@ -17,6 +20,7 @@ use fleet_signin::person_proof::{PersonClientType, PersonLinkExpectation};
 use futures_util::future::BoxFuture;
 use http::StatusCode;
 use std::sync::Arc;
+use workspace_ids::WorkspaceId;
 
 /// The configured audiences of the web and CLI person bearers.
 #[derive(Clone, Debug)]
@@ -59,6 +63,15 @@ pub trait SignInVerification: fleet_signin::StampVerification + 'static {
         Box::pin(async { Err(MachineTokenRefusal::Unavailable) })
     }
 
+    fn verify_mcp_portal_token<'a>(
+        &'a self,
+        _token: &'a str,
+        _organization: &'a OrganizationId,
+        _workspace: &'a WorkspaceId,
+    ) -> BoxFuture<'a, Result<VerifiedMcpPortalToken, McpPortalTokenRefusal>> {
+        Box::pin(std::future::ready(Err(McpPortalTokenRefusal::Unconfigured)))
+    }
+
     /// Origin recorded for writes made by the sign-in authority for a person.
     fn sign_in_service(&self) -> Option<message_board::ServiceId>;
 
@@ -68,11 +81,12 @@ pub trait SignInVerification: fleet_signin::StampVerification + 'static {
     }
 }
 
-/// The stamp, person and machine verifiers share the configured issuer keys and host crypto.
+/// All token profiles share the configured issuer keys and host crypto.
 pub struct SignInVerifiers<Ed, Es, StatementKeys, PersonKeys> {
     pub statements: FleetOrganizationStatementVerifier<Ed, StatementKeys>,
     pub persons: PersonRequestVerifier<Ed, Es, PersonKeys>,
     pub machines: MachineTokenVerifier<Ed, PersonKeys>,
+    portal: McpPortalTokenVerifier<Ed, PersonKeys>,
     pub sign_in_service: Option<message_board::ServiceId>,
     link_audiences: PersonLinkAudiences,
     #[cfg(feature = "test-support")]
@@ -86,6 +100,7 @@ impl<Ed, Es, StatementKeys, PersonKeys> SignInVerifiers<Ed, Es, StatementKeys, P
         statements: FleetOrganizationStatementVerifier<Ed, StatementKeys>,
         persons: PersonRequestVerifier<Ed, Es, PersonKeys>,
         machines: MachineTokenVerifier<Ed, PersonKeys>,
+        portal: McpPortalTokenVerifier<Ed, PersonKeys>,
         sign_in_service: Option<message_board::ServiceId>,
         issuer_cache: &Arc<fleet_signin::IssuerKeyCache>,
         link_audiences: PersonLinkAudiences,
@@ -96,6 +111,7 @@ impl<Ed, Es, StatementKeys, PersonKeys> SignInVerifiers<Ed, Es, StatementKeys, P
             statements,
             persons,
             machines,
+            portal,
             sign_in_service,
             link_audiences,
             #[cfg(feature = "test-support")]
@@ -178,6 +194,15 @@ where
         expected_organization: Option<&'a OrganizationId>,
     ) -> BoxFuture<'a, Result<VerifiedMachineToken, MachineTokenRefusal>> {
         Box::pin(self.machines.verify(token, expected_organization))
+    }
+
+    fn verify_mcp_portal_token<'a>(
+        &'a self,
+        token: &'a str,
+        organization: &'a OrganizationId,
+        workspace: &'a WorkspaceId,
+    ) -> BoxFuture<'a, Result<VerifiedMcpPortalToken, McpPortalTokenRefusal>> {
+        Box::pin(self.portal.verify(token, organization, workspace))
     }
 
     #[cfg(feature = "test-support")]

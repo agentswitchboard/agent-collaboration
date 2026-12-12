@@ -12,6 +12,7 @@ use fleet_runtime_ports::{IssuerKeySource, KeyFetchFailure, RawJwks};
 use fleet_signin::{
     IssuerKeyCache, IssuerSignatureVerifier,
     machine_token::{MachineTokenPolicy, MachineTokenVerifier},
+    mcp_portal_token::McpPortalTokenVerifier,
     organization_authority::{
         FleetOrganizationStatementTrust, FleetOrganizationStatementVerifier, InvalidStampTrust,
     },
@@ -135,6 +136,8 @@ impl NativeSignInTrust {
                 public_origin: self.settings.public_origin.clone(),
             },
         );
+        let portal =
+            McpPortalTokenVerifier::new(signatures(), clock.clone(), self.settings.issuer.clone());
         let machine_token_verifier = MachineTokenVerifier::new(
             signatures(),
             clock,
@@ -147,6 +150,7 @@ impl NativeSignInTrust {
             statement_verifier,
             person_request_verifier,
             machine_token_verifier,
+            portal,
             self.settings.service_id.clone(),
             &self.cache,
             PersonLinkAudiences::from_settings(&self.settings),

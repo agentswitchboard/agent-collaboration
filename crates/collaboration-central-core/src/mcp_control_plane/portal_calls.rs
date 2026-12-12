@@ -3,12 +3,8 @@
 //! a poll with its operation-bound poll token, a settle with its dispatch
 //! lease, the account sagas with their ceremony and generation fences.
 //!
-//! `ListTools` and `EvaluateAndStart` carry the caller's raw Stage 1 JWT,
-//! which Central must re-verify before it names a principal. Stage 1 (the
-//! `aud = "switchboard-mcp-portal"` token sign-in mints) is not built, so
-//! there is no claim set or issuer to verify against: both calls are held
-//! and refused `Unauthenticated`. A call that shows no proof of who it is
-//! does nothing.
+//! Only the caller verified at entry can reach live tool policy.
+use super::caller_standing::VerifiedMcpCaller;
 use super::control_plane::McpControlPlane;
 use central_link_protocol::mcp_control_plane_rpc::{McpPortalOp, McpPortalRefusal, McpPortalReply};
 use central_storage::StoreFailure;
@@ -16,16 +12,42 @@ use fleet_runtime_ports::CentralStore;
 use workspace_model::Timestamp;
 
 impl<Host: CentralStore> McpControlPlane<'_, Host> {
-    pub async fn execute_portal_op(
+    pub(crate) async fn execute_portal_op(
         &self,
         operation: McpPortalOp,
+        verified_caller: Option<&VerifiedMcpCaller>,
         now: Timestamp,
     ) -> Result<McpPortalReply, StoreFailure> {
+        let unauthenticated = || {
+            Ok(McpPortalReply::Refused {
+                reason: McpPortalRefusal::Unauthenticated,
+            })
+        };
         match operation {
-            McpPortalOp::ListTools { .. } | McpPortalOp::EvaluateAndStart { .. } => {
-                Ok(McpPortalReply::Refused {
-                    reason: McpPortalRefusal::Unauthenticated,
-                })
+            McpPortalOp::ListTools { workspace_id, .. } => {
+                let Some(caller) =
+                    verified_caller.filter(|caller| caller.workspace == workspace_id)
+                else {
+                    return unauthenticated();
+                };
+                self.list_tools(caller).await
+            }
+            McpPortalOp::EvaluateAndStart {
+                workspace_id,
+                exposed_tool_name,
+                arguments,
+                operation_key,
+                ..
+            } => {
+                let Some(caller) =
+                    verified_caller.filter(|caller| caller.workspace == workspace_id)
+                else {
+                    return unauthenticated();
+                };
+                let started = self
+                    .evaluate_and_start(caller, &exposed_tool_name, arguments, operation_key, now)
+                    .await?;
+                Ok(started.reply)
             }
             McpPortalOp::PollDecision {
                 operation_id,
@@ -86,3 +108,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "portal_calls_test.rs"]
+mod tests;

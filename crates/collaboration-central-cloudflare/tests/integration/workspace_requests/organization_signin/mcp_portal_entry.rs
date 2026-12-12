@@ -1,10 +1,12 @@
 //! DEL-MP-1a M2 on workerd: the MCP portal route on an organization's object
 //! answers only a request the private link entry built, marked
 //! `x-central-entry: private-mcp-portal`. A caller-supplied marker on the
-//! public Worker reaches no object, and the held Stage 1 calls do nothing.
+//! public Worker reaches no object, and only verified callers reach the tool policy.
 use super::support::{Fixture, ORG};
 use central_link_protocol::mcp_control_plane_rpc::MCP_PORTAL_ROUTE;
-use serde_json::json;
+use central_storage::SqlValue;
+use collaboration_central_conformance::signin_fixtures as signed;
+use serde_json::{Value, json};
 
 const UNKNOWN_OPERATION: &str = "019f0000-0000-7000-8000-00000000c7a1";
 
@@ -83,7 +85,7 @@ async fn the_portal_route_answers_only_the_private_entry() {
         .await;
     assert_eq!((status, reply), (400, serde_json::Value::Null));
 
-    // Stage 1 is not built: a caller-token call shows no proof and does nothing.
+    // A raw string provides no caller proof.
     let (status, reply) = f
         .post(
             MCP_PORTAL_ROUTE,
@@ -96,5 +98,167 @@ async fn the_portal_route_answers_only_the_private_entry() {
         reply,
         json!({"result": "refused", "reason": {"kind": "unauthenticated"}})
     );
+    f.close().await;
+}
+
+const SPACE: &str = "019f0000-0000-7000-8000-00000000c7a2";
+const OTHER: &str = "019f0000-0000-7000-8000-00000000c7a3";
+
+fn claims(person: &str, now: i64) -> Value {
+    json!({"iss":signed::ISSUER, "aud":"switchboard-mcp-portal",
+        "token_profile":"mcp-portal-caller", "sub":format!("person:{person}"),
+        "jti":"019f0000-0000-7000-8000-00000000c7a4", "iat":now, "exp":now+300,
+        "organization_id":ORG, "workspace_id":SPACE, "caller":{"kind":"person","person_id":person}})
+}
+
+fn bearer(payload: &Value) -> String {
+    signed::sign(
+        &json!({"typ":"at+jwt","alg":"EdDSA","kid":"stamp-a"}),
+        payload,
+        7,
+    )
+    .unwrap()
+}
+
+fn list(token: &str) -> Value {
+    json!({"organizationId":ORG,"call":{"operation":"listTools","workspaceId":SPACE,"callerToken":token}})
+}
+
+fn evaluate(token: &str, tool: &str) -> Value {
+    json!({"organizationId":ORG,"call":{"operation":"evaluateAndStart","workspaceId":SPACE,
+        "callerToken":token,"exposedToolName":tool,"arguments":{"page":2},"operationKey":null}})
+}
+
+async fn portal(f: &Fixture, body: Value) -> (u16, Value) {
+    f.post(MCP_PORTAL_ROUTE, &body).await
+}
+
+// One live member and two reviewed no-auth tools, one allowed and one requiring approval.
+async fn seed_tools(f: &Fixture) {
+    let owner = || SqlValue::Text(signed::OWNER.into());
+    let workspace = || SqlValue::Text(SPACE.into());
+    for (sql, args) in [
+        ("INSERT INTO directory_workspaces(workspace_id,name,description,state,created_at,updated_at)
+          VALUES (?,'Portal','','active','2030-03-17T17:46:40.000Z','2030-03-17T17:46:40.000Z')",
+          vec![workspace()]),
+        ("INSERT INTO workspace_members(membership_id,workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id,created_at,updated_at)
+          VALUES ('019f0000-0000-7000-8000-00000000c7a5',?,?,'workspace_manager','active',1,'creator',?,'2030-03-17T17:46:40.000Z','2030-03-17T17:46:40.000Z')",
+          vec![workspace(), owner(), owner()]),
+        (r#"INSERT INTO mcp_connector_catalog(connector_id,scope_kind,display_name,endpoint_url,backend_kind,auth_mode,default_tool_rules_json,tool_descriptors_json,tool_schema_revision,catalog_revision,state,registered_by_person_id,created_at,updated_at)
+          VALUES ('019f0000-0000-7000-8000-00000000c7a6','org','Docs','https://docs.example.invalid/mcp','remote_mcp','no_auth','{"defaultMode":"ask","perTool":{}}',
+          '[{"toolName":"read","schemaRevision":1,"inputSchema":{},"requiredScopes":[]},{"toolName":"write","schemaRevision":1,"inputSchema":{},"requiredScopes":[]}]',
+          1,1,'registered',?,'2030-03-17T17:46:40.000Z','2030-03-17T17:46:40.000Z')"#, vec![owner()]),
+        ("INSERT INTO workspace_mcp_attachments(attachment_id,workspace_id,connector_id,binding_kind,workspace_manager_ceiling,subject_policy,attachment_alias,loading_mode,state,attachment_revision,workspace_policy_revision,attached_by_person_id,created_at,updated_at)
+          VALUES ('019f0000-0000-7000-8000-00000000c7a7',?,'019f0000-0000-7000-8000-00000000c7a6','no_auth','allow','all_members_and_machines','docs','direct','enabled',1,1,?,'2030-03-17T17:46:40.000Z','2030-03-17T17:46:40.000Z')", vec![workspace(), owner()]),
+        ("INSERT INTO workspace_tool_rules(rule_id,workspace_id,attachment_id,tool_name,override_source,explicit_mode,reviewed_tool_schema_revision,updated_by_person_id,created_at,updated_at)
+          VALUES ('019f0000-0000-7000-8000-00000000c7a8',?,'019f0000-0000-7000-8000-00000000c7a7','read','explicit','allow',1,?,'2030-03-17T17:46:40.000Z','2030-03-17T17:46:40.000Z')", vec![workspace(), owner()]),
+        ("INSERT INTO workspace_tool_rules(rule_id,workspace_id,attachment_id,tool_name,override_source,reviewed_tool_schema_revision,updated_by_person_id,created_at,updated_at)
+          VALUES ('019f0000-0000-7000-8000-00000000c7a9',?,'019f0000-0000-7000-8000-00000000c7a7','write','inherit',1,?,'2030-03-17T17:46:40.000Z','2030-03-17T17:46:40.000Z')", vec![workspace(), owner()]),
+    ] {
+        f.execute(sql, args).await;
+    }
+}
+
+#[tokio::test]
+async fn signed_caller_reaches_live_membership_and_tool_policy() {
+    let f = Fixture::new().await;
+    assert_eq!(f.provision().await.0, 200);
+    f.floors().await;
+    seed_tools(&f).await;
+    let token = bearer(&claims(signed::OWNER, f.clock_time()));
+    let forged = signed::tamper_signature(&token).unwrap();
+    for request in [list(&forged), evaluate(&forged, "docs__read")] {
+        assert_eq!(
+            portal(&f, request).await,
+            (
+                200,
+                json!({"result":"refused","reason":{"kind":"unauthenticated"}})
+            )
+        );
+    }
+    let (status, tools) = portal(&f, list(&token)).await;
+    assert_eq!(status, 200);
+    assert_eq!(tools["result"], "tools", "{tools}");
+    assert_eq!(tools["tools"][0]["exposedName"], "docs__read");
+    assert_eq!(tools["tools"][1]["exposedName"], "docs__write");
+    let (status, armed) = portal(&f, evaluate(&token, "docs__read")).await;
+    assert_eq!(status, 200);
+    assert_eq!(armed["result"], "armed");
+    assert_eq!(armed["dispatch"]["workspaceId"], SPACE);
+    assert_eq!(armed["dispatch"]["toolName"], "read");
+    assert_eq!(armed["dispatch"]["canonicalArguments"], json!({"page":2}));
+    let (status, pending) = portal(&f, evaluate(&token, "docs__write")).await;
+    assert_eq!(status, 200);
+    assert_eq!(pending["result"], "pending");
+    let before = f.keys.fetches();
+    let (status, polled) = portal(
+        &f,
+        json!({"organizationId":ORG,"call":{
+        "operation":"pollDecision","operationId":pending["operationId"],
+        "centralPollToken":pending["centralPollToken"]}}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(polled["result"], "pending");
+    assert_eq!(polled["approvalId"], pending["approvalId"]);
+    assert_eq!(f.keys.fetches(), before);
+    let outsider = bearer(&claims(signed::MEMBER, f.clock_time()));
+    for request in [list(&outsider), evaluate(&outsider, "docs__read")] {
+        assert_eq!(
+            portal(&f, request).await,
+            (
+                200,
+                json!({"result":"refused","reason":{"kind":"notPermitted"}})
+            )
+        );
+    }
+    f.close().await;
+}
+
+#[tokio::test]
+async fn invalid_callers_are_refused_before_key_io_and_an_outage_is_distinct() {
+    let f = Fixture::new().await;
+    let now = f.clock_time();
+    let valid = claims(signed::OWNER, now);
+    let mut tokens = vec![
+        "pcv1.sealed.capability".to_owned(),
+        bearer(&json!({
+            "iss":signed::ISSUER,"aud":"switchboard-mcp-connect",
+            "token_profile":"mcp-connect-grant","sub":signed::OWNER,
+            "jti":OTHER,"sid":signed::SESSION,"iat":now,"exp":now+60,
+            "organization_id":ORG,"workspace_id":SPACE,
+        })),
+        signed::sign(
+            &json!({"typ":"at+jwt","alg":"RS256","kid":"stamp-a"}),
+            &valid,
+            7,
+        )
+        .unwrap(),
+        bearer(&claims(signed::OWNER, now - 300)),
+    ];
+    for (name, value) in [
+        ("aud", "another"),
+        ("token_profile", "mcp-connect-grant"),
+        ("organization_id", OTHER),
+        ("workspace_id", OTHER),
+    ] {
+        let mut invalid = valid.clone();
+        invalid[name] = json!(value);
+        tokens.push(bearer(&invalid));
+    }
+    let refused = (
+        200,
+        json!({"result":"refused","reason":{"kind":"unauthenticated"}}),
+    );
+    let before = f.keys.fetches();
+    for token in tokens {
+        for request in [list(&token), evaluate(&token, "docs__read")] {
+            assert_eq!(portal(&f, request).await, refused);
+        }
+    }
+    assert_eq!(f.keys.fetches(), before);
+    f.keys.fail_fetches();
+    assert_eq!(portal(&f, list(&bearer(&valid))).await.0, 503);
+    assert!(f.keys.fetches() > before);
     f.close().await;
 }
