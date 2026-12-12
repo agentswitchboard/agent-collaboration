@@ -22,6 +22,7 @@ use codex_router_state::{
     antigravity_accounts::{AccountAuthState, AntigravityAccount, EnrolledPrincipal},
     sqlite::AsyncSqliteStateStore,
 };
+use provider_session_machines::session_owner::SessionOwnerReply;
 use router_clock::RuntimeClock;
 pub use runtime_slots::RuntimeSlots;
 use std::{
@@ -208,6 +209,24 @@ impl AntigravityAccountPool {
             .profiles
             .get(&id)
             .is_some_and(|profile| profile.live.contains(session))
+    }
+    pub fn prompt_fence_action(
+        &self,
+        id: Uuid,
+        session: &str,
+        has_active_owner: bool,
+    ) -> PromptFenceAction {
+        prompt_fence::decide_prompt_fence(self.was_live(id, session), has_active_owner)
+    }
+    pub fn prompt_restore_decision(
+        &self,
+        reply: Option<&SessionOwnerReply>,
+    ) -> Result<(), PoolError> {
+        if prompt_fence::is_restored_reply(reply) {
+            Ok(())
+        } else {
+            Err(PoolError::Unavailable)
+        }
     }
     pub fn retire_session(&self, session: &str) {
         let mut state = lock(&self.state);
