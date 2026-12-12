@@ -568,3 +568,6 @@ mod closure;
 
 #[path = "durable_publication_r2_closure_test.rs"]
 mod review_r2;
+
+#[path = "durable_publication_r3_closure_test.rs"]
+mod review_r3;

@@ -361,9 +361,19 @@ impl HubSessionInbox {
         self.inner.capacity_returned.subscribe()
     }
 
-    /// Whether the next owner rebase replaces the projection a displaced owner left.
-    fn displaces_projection(&self) -> bool {
-        self.state().displaced_projection
+    /// Atomically verifies `incarnation` is still current on this inbox and invokes `run` with
+    /// `displaced_projection` while holding the inbox state lock (G4). Uses the same lock order
+    /// as `HubInboxTask::apply_one` (`SessionHistory` first, then inbox `state`).
+    pub(crate) fn with_current_incarnation_displacement<R>(
+        &self,
+        incarnation: Uuid,
+        run: impl FnOnce(bool) -> R,
+    ) -> Option<R> {
+        let state = self.state();
+        if state.closed || state.incarnation != Some(incarnation) {
+            return None;
+        }
+        Some(run(state.displaced_projection))
     }
 
     /// What this inbox has applied for `incarnation`: the owner-stamp order and, separately,

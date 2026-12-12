@@ -100,14 +100,43 @@ impl AwaitedRouterEchoes {
         removed
     }
 
+    /// Retains awaited echoes belonging to `turn`, removing and returning all others (G3).
+    pub(super) fn retain_turn(&mut self, turn: &TurnId) -> Vec<AwaitedEcho> {
+        let mut removed = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.awaited.len());
+        while let Some(awaited) = self.awaited.pop_front() {
+            if awaited.turn == *turn {
+                kept.push_back(awaited);
+            } else {
+                removed.push(awaited);
+            }
+        }
+        self.awaited = kept;
+        removed
+    }
+
     pub(super) fn take_all(&mut self) -> Vec<AwaitedEcho> {
         self.awaited.drain(..).collect()
     }
 
-    pub(super) fn restore_front(&mut self, echoes: Vec<AwaitedEcho>) {
-        for echo in echoes.into_iter().rev() {
-            self.awaited.push_front(echo);
+    /// Restores removed echoes in their original allocation order (`order: u64`) across both
+    /// earlier prompts and any later prompts placed while history was unlocked (G2).
+    pub(super) fn restore_ordered(&mut self, echoes: Vec<AwaitedEcho>) {
+        if echoes.is_empty() {
+            return;
         }
+        for echo in echoes {
+            if !self
+                .awaited
+                .iter()
+                .any(|existing| existing.order == echo.order)
+            {
+                self.awaited.push_back(echo);
+            }
+        }
+        self.awaited
+            .make_contiguous()
+            .sort_by_key(|echo| echo.order);
     }
 }
 

@@ -1,16 +1,7 @@
-//! Independent Review R2 closure proofs (`F1`–`F5`):
-//! - `F1`: failed predecessor does NOT falsely apply successor at skipped stamp (out-of-sequence
-//!   refusal preserved while durable coverage repairs).
-//! - `F2`: `TypedItemView` allocator rolls back on `LogRefused`/`Unsaved` so (a) a failed invalid
-//!   `TurnEnded` coalesced with a new draft restores `current_turn` for replay and subsequent
-//!   `TurnEnded(Lost)`, and (b) a failed `Completed` clears `placed.completed` so retry persists
-//!   `ItemFinished`.
-//! - `F3`: continuing named AND local-handle drafts across running-turn projection replacement
-//!   keep identical `id`, `order`, `group`, `first_seen_at_ms`, and `turn` in SQLite and hub.
-//! - `F4`: cancelling after planning and before submit drops reservation immediately, persists 0
-//!   rows for the cancelled commit, and retries surviving coalesced commits cleanly.
-//! - `F5`: per-session `StageQueue` + incarnation fence serialize and fence a superseded owner
-//!   (both at registration lookup and in-flight rollback) away from a replacement owner.
+//! Independent Review R2 closure proofs (`F1`–`F5`, plus `G1` leading-cancel reconciliation):
+//! failed-predecessor refusal (`F1`), `TypedItemView` allocator rollback (`F2`), fixed identity
+//! across running-turn rebase (`F3`), post-plan/pre-submit cancellation (`F4`/`G1`), and
+//! per-session `StageQueue` + incarnation fence (`F5`).
 
 use session_event_model::{ItemCorrelation, ItemFamily, SessionState, SourceItemKey};
 use switchboard_session_log::{SessionLogEventPayload, TurnEndOutcome};
@@ -30,14 +21,14 @@ use crate::{
     },
 };
 
-fn local(family: ItemFamily, handle: u64) -> ItemCorrelation {
+pub(super) fn local(family: ItemFamily, handle: u64) -> ItemCorrelation {
     ItemCorrelation {
         family,
         source_key: SourceItemKey::LocalHandle(handle),
     }
 }
 
-fn running_baseline(turn_id: &str) -> HubPublicationBaseline {
+pub(super) fn running_baseline(turn_id: &str) -> HubPublicationBaseline {
     HubPublicationBaseline {
         state: SessionState::Running,
         turn_running: true,
@@ -345,8 +336,8 @@ async fn f4_cancellation_after_planning_before_submit_persists_zero_rows_and_ret
     assert!(assistant_texts(&p1).await.is_empty());
     assert!(p1.writer.is_idle());
 
-    // Part 2: coalesced `[C1 (stamp 4), C2 (stamp 5)]` where C2 cancels after planning ->
-    // C2 leaves 0 rows while C1 re-stages cleanly and returns Applied.
+    // Part 2: trailing cancel `[C1(4), C2(5)]` -> C2 cancels after planning -> C1 returns Applied
+    // at stamp 4; SQLite and typed view contain ONLY C1's body (zero rows for C2).
     let p2 = ClosureFixture::new(250).await;
     p2.rebase_and_start("turn-1").await;
     let (entered_0, release_0) = p2.arm_group_begun();
@@ -355,83 +346,109 @@ async fn f4_cancellation_after_planning_before_submit_persists_zero_rows_and_ret
     let m2 = named(ItemFamily::AgentMessage, "msg-f4-m2");
     let task_0 = tokio::spawn(p2.publisher.publish_commit(
         p2.stamp(3),
-        vec![drafted(&m0, reply("zero"))],
+        vec![drafted(&m0, reply("zero")), completed(&m0)],
         0,
     ));
     wait_gate(entered_0).await;
-
     let task_c1 = tokio::spawn(p2.publisher.publish_commit(
         p2.stamp(4),
-        vec![drafted(&m1, reply("one"))],
+        vec![drafted(&m1, reply("one")), completed(&m1)],
         0,
     ));
     let task_c2 = tokio::spawn(p2.publisher.publish_commit(
         p2.stamp(5),
-        vec![drafted(&m2, reply("two-cancelled"))],
+        vec![drafted(&m2, reply("two-cancelled")), completed(&m2)],
         0,
     ));
     let (entered_plan, release_plan) = p2.publisher.arm_after_plan_pause_for_test();
     release_0.send(()).expect("release barrier");
     wait_gate(entered_plan).await;
-
     task_c2.abort();
     assert!(task_c2.await.expect_err("C2 cancelled").is_cancelled());
     release_plan.send(()).expect("release cutoff");
-
     assert_eq!(
         task_0.await.expect("barrier"),
         DurablePublicationOutcome::Applied
     );
     assert_eq!(
-        task_c1.await.expect("C1 survives"),
+        task_c1.await.expect("C1"),
         DurablePublicationOutcome::Applied
     );
     assert_eq!(
-        saved_payload_kinds(&p2.writer, &p2.key).await,
-        ["turnStarted", "itemOpened", "itemOpened"]
+        super::review_r3::saved_finished_texts(&p2).await,
+        ["zero", "one"]
     );
     assert_eq!(assistant_texts(&p2).await, ["zero", "one"]);
+    assert!(matches!(
+        p2.inbox.applied_state(p2.incarnation),
+        InboxAppliedState::Live {
+            last_applied_stamp: Some(4),
+            ..
+        }
+    ));
     assert!(p2.writer.is_idle());
 
-    // Part 3: coalesced `[C1 (stamp 4), C2 (stamp 5)]` where C1 cancels after planning ->
-    // C1 leaves 0 rows while C2 re-stages cleanly and persists its own item.
+    // Part 3 (G1): leading cancel `[C1(4), C2(5)]` -> C1 cancels after planning (0 rows for C1);
+    // C2 re-stages, saves to SQLite, and returns `Refused` (stamp 4 missing), repairing durable
+    // coverage without prematurely installing stamp 5; subsequent rebase advances cleanly.
     let p3 = ClosureFixture::new(260).await;
     p3.rebase_and_start("turn-1").await;
     let (entered_0, release_0) = p3.arm_group_begun();
     let task_0 = tokio::spawn(p3.publisher.publish_commit(
         p3.stamp(3),
-        vec![drafted(&m0, reply("zero"))],
+        vec![drafted(&m0, reply("zero")), completed(&m0)],
         0,
     ));
     wait_gate(entered_0).await;
-
     let task_c1 = tokio::spawn(p3.publisher.publish_commit(
         p3.stamp(4),
-        vec![drafted(&m1, reply("one-cancelled"))],
+        vec![drafted(&m1, reply("one-cancelled")), completed(&m1)],
         0,
     ));
     let task_c2 = tokio::spawn(p3.publisher.publish_commit(
         p3.stamp(5),
-        vec![drafted(&m2, reply("two-survives"))],
+        vec![drafted(&m2, reply("two-survives")), completed(&m2)],
         0,
     ));
     let (entered_plan, release_plan) = p3.publisher.arm_after_plan_pause_for_test();
     release_0.send(()).expect("release barrier");
     wait_gate(entered_plan).await;
-
     task_c1.abort();
     assert!(task_c1.await.expect_err("C1 cancelled").is_cancelled());
     release_plan.send(()).expect("release cutoff");
-
     assert_eq!(
         task_0.await.expect("barrier"),
         DurablePublicationOutcome::Applied
     );
-    let _outcome_c2 = task_c2.await.expect("C2 finishes");
+    let outcome_c2 = task_c2.await.expect("C2 finishes");
+    assert_eq!(outcome_c2, DurablePublicationOutcome::Refused);
     assert_eq!(
-        saved_payload_kinds(&p3.writer, &p3.key).await,
-        ["turnStarted", "itemOpened", "itemOpened"]
+        super::review_r3::saved_finished_texts(&p3).await,
+        ["zero", "two-survives"]
     );
+    assert_eq!(assistant_texts(&p3).await, ["zero"]);
+    assert!(matches!(
+        p3.inbox.applied_state(p3.incarnation),
+        InboxAppliedState::Live {
+            last_applied_stamp: Some(3),
+            durable_coverage: Some(3),
+            ..
+        }
+    ));
+    assert_eq!(
+        p3.publisher
+            .publish_rebase(p3.stamp(6), running_baseline("turn-1"))
+            .await,
+        DurablePublicationOutcome::Applied
+    );
+    assert!(matches!(
+        p3.inbox.applied_state(p3.incarnation),
+        InboxAppliedState::Live {
+            last_applied_stamp: Some(6),
+            durable_coverage: Some(3),
+            ..
+        }
+    ));
     assert!(p3.writer.is_idle());
 }
 

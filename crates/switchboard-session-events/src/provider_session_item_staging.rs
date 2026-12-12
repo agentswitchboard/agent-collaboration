@@ -13,6 +13,7 @@ use std::{sync::Arc, time::Duration};
 use message_board::SessionRef;
 use switchboard_session_log::{SessionLogEventContext, SessionLogEventPayload, SessionLogKey};
 use tokio::sync::{Mutex, OwnedMutexGuard};
+use uuid::Uuid;
 
 use super::super::typed_items::{ItemLogStep, ItemLogUndo, TypedAllocatorUndo};
 use super::super::{ProviderSessionEventHub, SessionHistory};
@@ -170,10 +171,13 @@ impl ProviderSessionEventHub {
     }
 
     /// Stages an owner rebase: the allocator starts again as the inbox will reset what readers
-    /// are shown when it applies the rebase. Refused when the history stays held past `wait`.
+    /// are shown when it applies the rebase. Verifies `incarnation` and reads displacement
+    /// atomically under the inbox lock after acquiring `SessionHistory` (G4). Refused when the
+    /// incarnation was superseded or history stays held past `wait`.
     pub(crate) async fn stage_owner_rebase(
         &self,
         session: &SessionRef,
+        incarnation: Uuid,
         inbox: &HubSessionInbox,
         baseline: &HubPublicationBaseline,
         writer: &SessionLogWriter,
@@ -183,16 +187,19 @@ impl ProviderSessionEventHub {
             .owned_history_within(session, writer, wait)
             .await
             .ok_or(StagingRefused)?;
-        let replace_items =
-            inbox.displaces_projection() || baseline.history == HubHistoryAvailability::Unavailable;
-        history.typed.begin_staging();
-        history.typed.reset_allocator(
-            replace_items,
-            baseline.active_turn_id.as_deref(),
-            baseline.turn_running,
-        );
-        let _ = history.typed.end_staging();
-        Ok(())
+        inbox
+            .with_current_incarnation_displacement(incarnation, |displaced| {
+                let replace_items =
+                    displaced || baseline.history == HubHistoryAvailability::Unavailable;
+                history.typed.begin_staging();
+                history.typed.reset_allocator(
+                    replace_items,
+                    baseline.active_turn_id.as_deref(),
+                    baseline.turn_running,
+                );
+                let _ = history.typed.end_staging();
+            })
+            .ok_or(StagingRefused)
     }
 
     /// Takes back what one or more staged batches noted in both `log_record` and `TypedItemView`,

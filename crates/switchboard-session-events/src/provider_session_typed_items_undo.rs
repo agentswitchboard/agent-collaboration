@@ -90,7 +90,11 @@ impl TypedItemView {
             .and_then(|id| id.parse().ok())
             .or_else(|| turn_running.then(|| self.current_turn.clone()).flatten());
         self.current_turn = preserved_turn.clone();
-        let cleared_echoes = self.router_echoes.take_all();
+        let cleared_echoes = if turn_running && let Some(turn) = &preserved_turn {
+            self.router_echoes.retain_turn(turn)
+        } else {
+            self.router_echoes.take_all()
+        };
         if let Some(undo) = &mut self.allocator_undo {
             undo.record_removed_echoes(cleared_echoes);
         }
@@ -103,7 +107,9 @@ impl TypedItemView {
                 .items
                 .iter()
                 .filter(|(_, placed)| {
-                    !(placed.item.turn.as_ref() == Some(turn) && !placed.completed)
+                    !(placed.item.turn.as_ref() == Some(turn)
+                        && (!placed.completed
+                            || matches!(placed.placed_by, PlacedBy::Router { .. })))
                 })
                 .map(|(&order, _)| order)
                 .collect();
@@ -273,7 +279,7 @@ impl TypedItemView {
                 })
             })
             .collect();
-        self.router_echoes.restore_front(restorable);
+        self.router_echoes.restore_ordered(restorable);
     }
 
     fn item_id_still_referenced(&self, id: &ItemId) -> bool {

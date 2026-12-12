@@ -376,6 +376,7 @@ async fn run_queue_until_empty(queue: Arc<StageQueue>) {
                         Some(hub) => {
                             hub.stage_owner_rebase(
                                 rebase.registration.session(),
+                                rebase.incarnation,
                                 &rebase.inbox,
                                 &rebase.baseline,
                                 &rebase.writer,
