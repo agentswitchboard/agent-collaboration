@@ -97,12 +97,14 @@ pub(crate) async fn start_profiles(
         .await
         .map_err(|_| PoolError::Unavailable)?;
     for session in sessions {
-        pool.record_pin(
-            String::from(session.target.session_id),
-            session
-                .antigravity_account_id
-                .ok_or(PoolError::Unavailable)?,
-        )?;
+        let Some(account_id) = session.antigravity_account_id else {
+            tracing::warn!(
+                session_id = %String::from(session.target.session_id),
+                "skipping legacy Antigravity session without persisted account pin"
+            );
+            continue;
+        };
+        pool.record_pin(String::from(session.target.session_id), account_id)?;
     }
     let mut started = Vec::new();
     for account in pool.accounts() {

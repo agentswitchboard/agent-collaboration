@@ -6,7 +6,7 @@ use crate::provider_session_registration::{
 };
 use crate::{ProviderOperationStore, ProviderOperationStoreError};
 use collaboration_protocol::{
-    ConversationBindingIdentity, EndpointRef, OperationId, ProviderIdentity,
+    ConversationBindingIdentity, EndpointRef, OperationId, ProviderIdentity, ProviderKind,
     ProviderOperationEffect, ProviderOperationKind, ProviderOperationStage,
     ProviderReconciliationState, ProviderRequestedPolicy, ProviderWorkingDirectory, SessionId,
     SessionRef,
@@ -93,15 +93,20 @@ impl ProviderSessionResumeInputs {
 }
 
 impl ProviderSessionRecord {
-    fn validate(&self) -> Result<(), ProviderOperationStoreError> {
+    fn is_legacy_unpinned_antigravity(&self) -> bool {
+        self.antigravity_account_id.is_none()
+            && ProviderKind::from_canonical_endpoint_id(&String::from(
+                self.target.endpoint.endpoint_id.clone(),
+            )) == Some(ProviderKind::Antigravity)
+    }
+
+    fn validate_common(&self) -> Result<ProviderKind, ProviderOperationStoreError> {
         let endpoint_id = String::from(self.target.endpoint.endpoint_id.clone());
-        let kind = collaboration_protocol::ProviderKind::from_canonical_endpoint_id(&endpoint_id)
+        let kind = ProviderKind::from_canonical_endpoint_id(&endpoint_id)
             .ok_or(ProviderOperationStoreError::InvalidRecord)?;
-        if (kind == collaboration_protocol::ProviderKind::Antigravity)
-            != self.antigravity_account_id.is_some()
-            || self
-                .antigravity_account_id
-                .is_some_and(|pin| !crate::provider_operation_record::valid_pin(pin))
+        if self
+            .antigravity_account_id
+            .is_some_and(|pin| !crate::provider_operation_record::valid_pin(pin))
             || self.created_by.session().is_some_and(|session| {
                 session.endpoint.service_id != self.target.endpoint.service_id
             })
@@ -110,6 +115,14 @@ impl ProviderSessionRecord {
             })
             || self.updated_at_ms < 0
         {
+            return Err(ProviderOperationStoreError::InvalidRecord);
+        }
+        Ok(kind)
+    }
+
+    fn validate(&self) -> Result<(), ProviderOperationStoreError> {
+        let kind = self.validate_common()?;
+        if (kind == ProviderKind::Antigravity) != self.antigravity_account_id.is_some() {
             return Err(ProviderOperationStoreError::InvalidRecord);
         }
         Ok(())
@@ -443,6 +456,11 @@ impl ProviderOperationStore {
                     scratch_folder: row.scratch_folder,
                 })?,
             };
+            // Sessions saved before account pins cannot be routed to a profile.
+            if record.is_legacy_unpinned_antigravity() {
+                record.validate_common()?;
+                continue;
+            }
             record.validate()?;
             sessions.push(record);
         }
