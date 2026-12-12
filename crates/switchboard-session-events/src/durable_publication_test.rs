@@ -520,3 +520,9 @@ mod registration;
 
 #[path = "durable_publication_items_test.rs"]
 mod items;
+
+#[path = "durable_publication_recovery_test.rs"]
+mod recovery;
+
+#[path = "durable_publication_adoption_test.rs"]
+mod adoption;

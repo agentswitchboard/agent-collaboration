@@ -171,7 +171,23 @@ impl SessionHistory {
     }
 }
 
+/// How long a caller waits on the hub's injected clock for the local projection to confirm
+/// settings the provider already applied (e.g., while queued behind an earlier durable save).
+/// Owned here rather than in the Host wiring layer (R004).
+pub const SETTINGS_SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl super::super::ProviderSessionEventHub {
+    /// Waits up to [`SETTINGS_SYNC_WAIT`] on the hub's injected clock for `session`'s hub
+    /// projection to confirm `expected` settings.
+    pub async fn wait_for_applied_settings(
+        &self,
+        session: &message_board::SessionRef,
+        expected: &session_event_model::SessionSettings,
+    ) -> bool {
+        self.wait_for_settings(session, expected, SETTINGS_SYNC_WAIT)
+            .await
+    }
+
     /// Waits until `session`'s hub projection holds `expected` settings (e.g. when a confirmed
     /// setting update is queued behind an earlier durable session-log save), bounded by `wait`
     /// on the hub's injected clock.

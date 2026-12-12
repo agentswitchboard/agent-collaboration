@@ -195,7 +195,7 @@ lifecycle profile, in-memory key custody): an operator start registered with
 Central is prompted and closed, reads saved but not loaded, is loaded only by the
 owner's ticket with their local owner proof, and is then live with its history as
 of the saved head (case 3), creating no session; that history holds the agent's reply,
-saved by the session's owner as it was told (`sessions/DEL-12`) and not saved again by the
+saved by the session's owner as it was told (`session-stream/DEL-12`) and not saved again by the
 reload's replay. `live_session_items` follows the same live agent's session from before a
 turn that tells a reply and a tool call: every item the turn saved reaches the follower once
 opened and once finished at most, under the id and place the page holds, and search finds the

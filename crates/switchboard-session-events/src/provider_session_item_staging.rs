@@ -28,6 +28,9 @@ pub(crate) struct StagedCommit {
     pub(crate) facts: Vec<HubPublicationFact>,
     /// The lasting events to save, in the batch's order.
     pub(crate) events: Vec<(SessionLogEventPayload, SessionLogEventContext)>,
+    /// Provisional live text steps for open parts; told immediately for non-saving batches,
+    /// or only after the durable save commits (B2).
+    pub(crate) live: Vec<LiveTextStep>,
     /// Takes back what the item record noted, should the save not land.
     pub(crate) undo: ItemLogUndo,
     /// Released once the save is submitted.
@@ -47,6 +50,7 @@ impl StagedCommit {
         Self {
             facts,
             events,
+            live: Vec::new(),
             undo: ItemLogUndo::default(),
             history: None,
         }
@@ -87,9 +91,10 @@ impl ProviderSessionEventHub {
     }
 
     /// Stages one owner batch against the session's typed view and plans what the session log
-    /// saves and tells of it under `key`. The live text is told now; the log holds it until
-    /// the item's opening save commits (D39). Refused, with nothing staged, when the session's
-    /// history stays held past `wait`.
+    /// saves and tells of it under `key`. Live text steps ride on the returned [`StagedCommit`]
+    /// so the publisher tells them only once any durable save commits (B2). Refused, with
+    /// nothing staged, when the session's history stays held past `wait` or when reading the
+    /// persisted place floor fails (B5).
     pub(crate) async fn stage_owner_commit(
         &self,
         session: &SessionRef,
@@ -102,9 +107,14 @@ impl ProviderSessionEventHub {
             .owned_history_within(session, writer, wait)
             .await
             .ok_or(StagingRefused)?;
-        if history.typed.needs_place_floor()
-            && let Ok(next_place) = writer.next_item_place(key).await
-        {
+        if history.typed.needs_place_floor() {
+            let next_place = writer.next_item_place(key).await.map_err(|error| {
+                tracing::warn!(
+                    %error,
+                    "could not read session log's next item place; refusing batch staging"
+                );
+                StagingRefused
+            })?;
             history
                 .typed
                 .seed_place_floor(next_place.unwrap_or(switchboard_session_log::FIRST_ITEM_PLACE));
@@ -115,14 +125,11 @@ impl ProviderSessionEventHub {
         let staged = stage_facts(&mut history, facts, observed_at_ms);
         history.typed.end_staging();
         let (facts, steps) = staged?;
-        let typed = &mut history.typed;
-        let mut record = std::mem::take(&mut typed.log_record);
-        let plan = record.plan_batch(steps, &|id| typed.is_agent_item(id));
-        typed.log_record = record;
-        tell_live_text(writer, key, plan.live);
+        let plan = history.typed.log_record.plan_batch(steps);
         Ok(StagedCommit {
             facts,
             events: plan.events,
+            live: plan.live,
             undo: plan.undo,
             history: Some(history),
         })
@@ -221,7 +228,11 @@ fn stage_item(
 
 /// Tells the planned live text; a part the log refuses (an item already finished, a stale
 /// revision) is told nothing more, and the item's finish still saves its whole text.
-fn tell_live_text(writer: &SessionLogWriter, key: &SessionLogKey, live: Vec<LiveTextStep>) {
+pub(crate) fn tell_live_text(
+    writer: &SessionLogWriter,
+    key: &SessionLogKey,
+    live: Vec<LiveTextStep>,
+) {
     for step in live {
         let told = match step {
             LiveTextStep::Begin {

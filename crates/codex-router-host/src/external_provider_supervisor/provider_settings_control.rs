@@ -286,11 +286,24 @@ pub(super) async fn apply(
     if let Some(expected) = snapshot.projection.settings.as_ref()
         && let Ok(board_session) = ProviderIdentity::session_to_board(&request.target)
     {
-        let _applied = supervisor
+        let confirmed = supervisor
             .inner
             .owner_hub
-            .wait_for_settings(&board_session, expected, std::time::Duration::from_secs(10))
+            .wait_for_applied_settings(&board_session, expected)
             .await;
+        if !confirmed {
+            return Err(ProviderSettingsFailure {
+                kind: ProviderSettingsFailureKind::Unavailable,
+                stage: None,
+                target: Some(request.target),
+                message: "provider applied the setting, but local session projection did not confirm it before the wait expired"
+                    .into(),
+                setting: Some(request.setting),
+                value: Some(request.value),
+                advertised: Vec::new(),
+            }
+            .into());
+        }
     }
     let observed = snapshot_settings(&snapshot);
     Ok(result(request.target, record, observed))

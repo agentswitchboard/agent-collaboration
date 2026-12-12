@@ -95,6 +95,9 @@ impl AwaitedRouterEchoes {
     }
 }
 
+#[cfg(test)]
+pub(crate) struct VisibleRouterHistory(std::sync::Arc<tokio::sync::Mutex<super::SessionHistory>>);
+
 impl ProviderSessionEventHub {
     /// Places the Router's own user message at the next place of the session's typed items
     /// and returns its id and place; the command owner saves the message under both. Nothing
@@ -111,14 +114,53 @@ impl ProviderSessionEventHub {
         message: RouterUserMessage,
     ) -> Result<PlacedRouterUserMessage, SessionEventHubError> {
         let history = self.visible_history(session).await?;
+        self.place_router_user_message_in_history(session, &history, message)
+            .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn visible_history_for_router_placement_test(
+        &self,
+        session: &SessionRef,
+    ) -> Result<VisibleRouterHistory, SessionEventHubError> {
+        self.visible_history(session)
+            .await
+            .map(VisibleRouterHistory)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn place_router_user_message_after_visibility_test(
+        &self,
+        session: &SessionRef,
+        history: &VisibleRouterHistory,
+        message: RouterUserMessage,
+    ) -> Result<PlacedRouterUserMessage, SessionEventHubError> {
+        self.place_router_user_message_in_history(session, &history.0, message)
+            .await
+    }
+
+    async fn place_router_user_message_in_history(
+        &self,
+        session: &SessionRef,
+        history: &std::sync::Arc<tokio::sync::Mutex<super::SessionHistory>>,
+        message: RouterUserMessage,
+    ) -> Result<PlacedRouterUserMessage, SessionEventHubError> {
         let mut history = history.lock().await;
         // No place below the session log's next item place, as the owner's staging keeps it.
+        // Fail closed on read error rather than silently allocating from place 0 (B5).
         if let Some(writer) = &self.session_log
             && history.typed.needs_place_floor()
-            && let Ok(next_place) = writer
+        {
+            let next_place = writer
                 .next_item_place(&crate::session_log_key(session))
                 .await
-        {
+                .map_err(|error| {
+                    tracing::warn!(
+                        %error,
+                        "could not read session log's next item place; refusing Router user message placement"
+                    );
+                    SessionEventHubError::Unavailable
+                })?;
             history
                 .typed
                 .seed_place_floor(next_place.unwrap_or(switchboard_session_log::FIRST_ITEM_PLACE));

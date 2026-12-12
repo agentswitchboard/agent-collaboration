@@ -16,7 +16,8 @@ use std::{
 
 use switchboard_session_log::{
     NewSessionLogEvent, PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventRecord,
-    SessionLogEventRefusal, SessionLogKey, SessionLogSessionInput, StoredSessionLogEvent,
+    SessionLogEventRefusal, SessionLogKey, SessionLogSessionInput, SessionRegistrationBinding,
+    StoredSessionLogEvent,
 };
 use tokio::sync::oneshot;
 
@@ -24,7 +25,7 @@ use crate::{
     RegistrationLookup, SessionLogCommitFailure, SessionLogCommitted, SessionLogWriter,
     owner_inbox::{
         HubPublication, HubPublicationBaseline, HubPublicationFact, HubPublicationStamp,
-        HubSessionInbox, StagedCommit,
+        HubSessionInbox, StagedCommit, tell_live_text,
     },
     registration_lookup::RegistrationForSave,
     session_log_writer::PendingSaveWork,
@@ -258,6 +259,16 @@ impl DurablePublisher {
             if let Some(stage) = &mut stage {
                 stage.wait().await;
             }
+            // Resolve any uncached Central registration before taking `SessionHistory` so the
+            // history lock stays held continuously from staging through save submission (B4).
+            let resolved_binding = if context.writer.is_some() && may_save(&facts) {
+                match registration.for_save_now() {
+                    RegistrationForSave::Ready(binding) => binding,
+                    RegistrationForSave::NeedsLookup => registration.resolve_for_save().await,
+                }
+            } else {
+                None
+            };
             let hub = registration.hub().filter(|_| stage.is_some());
             let staged = match (&hub, &context.writer) {
                 (Some(hub), Some(writer)) => {
@@ -302,25 +313,58 @@ impl DurablePublisher {
                     let reserved = reserved.unwrap_or_else(|| {
                         writer.reserve_pending_work(session.session_key.clone())
                     });
-                    let save =
-                        submit_lasting(&registration, reserved, &session, &mut staged, events)
-                            .await;
+                    let save = submit_lasting(reserved, &session, resolved_binding, events);
                     Some((save, records))
                 }
-                Some(_) | None => None,
+                Some(_) | None => {
+                    drop(reserved);
+                    None
+                }
             };
             staged.release_history();
-            if let Some(stage) = stage.take() {
-                stage.finish();
-            }
             let durable = match save {
-                None => Ok(None),
-                Some((save, records)) => save
-                    .committed(&registration)
-                    .await
-                    .map(|committed| Some(stored_events(&committed, records))),
+                None => {
+                    // Pure streaming updates have no durable save to wait on (B2): tell live
+                    // text now and release the staging turn immediately (B1).
+                    if let Some(writer) = &context.writer
+                        && !staged.live.is_empty()
+                    {
+                        tell_live_text(
+                            writer,
+                            &session.session_key,
+                            std::mem::take(&mut staged.live),
+                        );
+                    }
+                    if let Some(stage) = stage.take() {
+                        stage.finish();
+                    }
+                    Ok(None)
+                }
+                Some((save, records)) => {
+                    // Keep `stage` held across the commit (and any rollback) so no later batch
+                    // plans against an unconfirmed save (B1), and tell live text only once the
+                    // save commits so refused batches leak zero bytes into `SessionLogLive` (B2).
+                    let committed = save
+                        .committed(&registration)
+                        .await
+                        .map(|committed| Some(stored_events(&committed, records)));
+                    if committed.is_ok() {
+                        if let Some(writer) = &context.writer
+                            && !staged.live.is_empty()
+                        {
+                            tell_live_text(
+                                writer,
+                                &session.session_key,
+                                std::mem::take(&mut staged.live),
+                            );
+                        }
+                        if let Some(stage) = stage.take() {
+                            stage.finish();
+                        }
+                    }
+                    committed
+                }
             };
-            turn.wait().await;
             // A batch whose lasting facts were not saved reaches no reader and is never
             // reported applied, whether the log refused them or could not save (R47).
             let refused = match durable {
@@ -337,14 +381,20 @@ impl DurablePublisher {
             let durable = match refused {
                 Ok(durable) => durable,
                 Err(outcome) => {
+                    drop(staged.live);
                     if let Some(hub) = &hub {
                         hub.revert_staged_log(registration.session(), staged.undo)
                             .await;
                     }
+                    if let Some(stage) = stage.take() {
+                        stage.finish();
+                    }
+                    turn.wait().await;
                     turn.finish();
                     return outcome;
                 }
             };
+            turn.wait().await;
             let durable_end = durable
                 .as_ref()
                 .and_then(|events| events.last())
@@ -466,25 +516,14 @@ fn may_save(facts: &[HubPublicationFact]) -> bool {
     })
 }
 
-/// Submits a batch's lasting events, carrying Central's registration onto the header in the
-/// same commit while the session is unbound (D43). Once the registration is bound or found the
-/// save is submitted while the session's history is still held; otherwise the history is let
-/// go and the registration looked up first. Either way the batch's place in the owner's chain
-/// keeps the log's order.
-async fn submit_lasting(
-    registration: &RegistrationLookup,
+/// Submits a batch's lasting events synchronously while `SessionHistory` is still held,
+/// carrying any Central registration already resolved before staging (D43, B4).
+fn submit_lasting(
     reserved: PendingSaveWork,
     session: &SessionLogSessionInput,
-    staged: &mut StagedCommit,
+    binding: Option<SessionRegistrationBinding>,
     events: Vec<NewSessionLogEvent>,
 ) -> LastingSave {
-    let binding = match registration.for_save_now() {
-        RegistrationForSave::Ready(binding) => binding,
-        RegistrationForSave::NeedsLookup => {
-            staged.release_history();
-            registration.resolve_for_save().await
-        }
-    };
     let carries_registration = binding.is_some();
     LastingSave {
         receipt: reserved.submit_events_with_registration(Some(session.clone()), binding, events),

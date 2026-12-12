@@ -89,6 +89,11 @@ impl TypedItemView {
             let PlacedBy::Agent(_) = placed.placed_by else {
                 return None;
             };
+            // Never adopt an echo the session log adapter already finished (e.g. at turn end);
+            // the command owner's ItemFinished save would hit ItemNotOpen (B4).
+            if self.log_record.is_finished(&placed.item.id) {
+                return None;
+            }
             let ItemBody::User {
                 body: UserBody::Message { text, .. },
             } = &placed.item.body
@@ -137,6 +142,9 @@ impl TypedItemView {
             order: item.order,
             first_seen_at_ms: item.first_seen_at_ms,
         };
+        // Transfer ownership in the session log record explicitly so a subsequent turn end
+        // (or projection replacement) leaves finishing this item to the command owner (B3).
+        self.log_record.mark_adopted_by_router(&adopted.id);
         self.emit(TypedItemChange::Updated(item), StagedItemOwner::Router);
         if newly_completed {
             self.emit(

@@ -218,6 +218,65 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
     let live = readiness(inspect().await);
     assert_eq!(live["kind"], "live", "{live}");
     let history_id = live["historyId"].clone();
+    // Wait until the earlier exchange's reply AND following TurnEnded have committed in SQLite
+    // before closing, so `saved_head` read after close reflects the settled turn (B1 serializes
+    // saving batches so TurnEnded commits after ItemFinished).
+    let mut drain_request = serde_json::to_value(FollowRequest {
+        address: address.clone(),
+        start: FollowStart::AfterPage {
+            history_id: history_id
+                .as_str()
+                .expect("history id string")
+                .parse()
+                .expect("history id"),
+            as_of: 0_u64.into(),
+        },
+        max_bytes: (1_u32 << 20).try_into().expect("bytes"),
+        read_version: ReadContractVersion::FIRST,
+    })
+    .expect("drain follow request");
+    drain_request["address"] = address_json.clone();
+    let mut drain_follow = stack
+        .reader
+        .open_follow(&drain_request, &ticket)
+        .await
+        .expect("drain follow");
+    let reply_event: u64 = loop {
+        let message = drain_follow
+            .next_message()
+            .await
+            .expect("drain frame")
+            .expect("drain stream stays open");
+        let frame = &message["params"]["frame"];
+        if frame["kind"] == "event"
+            && frame["record"]["payload"]["kind"] == "item"
+            && frame["record"]["payload"]["item"]["body"]["body"]["text"]["text"] == "beforeafter"
+        {
+            break frame["position"]["event"]
+                .as_str()
+                .expect("reply event number")
+                .parse()
+                .expect("u64 event number");
+        }
+    };
+    drop(drain_follow);
+    let mut turn_ended_saved = false;
+    for _ in 0..LOAD_QUERY_ATTEMPTS {
+        let current_head: u64 = readiness(inspect().await)["savedHead"]
+            .as_str()
+            .expect("savedHead string")
+            .parse()
+            .expect("u64 savedHead");
+        if current_head > reply_event {
+            turn_ended_saved = true;
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        turn_ended_saved,
+        "TurnEnded committed after reply_event={reply_event}"
+    );
 
     close(&stack, &target, "019f0000-0000-7000-8000-00000000f003").await;
     let registered = registered_sessions(&stack).await;
@@ -304,27 +363,32 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
         .follow_events(&follow, &ticket, 1)
         .await
         .expect("follow");
-    let [frame] = baseline.as_slice() else {
-        panic!("one baseline frame: {baseline:?}");
-    };
-    let body = &frame["params"]["frame"];
+    let items = baseline
+        .first()
+        .and_then(|frame| frame["params"]["frame"]["items"].as_array())
+        .expect("baseline items");
     assert_eq!(
-        (&body["kind"], &body["historyId"], &body["asOf"]),
-        (&json!("baseline"), &history_id, &saved_head),
-        "{frame}"
+        baseline,
+        vec![json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/switchboard/session_follow_frame",
+            "params": {"frame": {
+                "kind": "baseline", "ordinal": 1, "historyId": history_id,
+                "asOf": saved_head, "items": items,
+            }},
+        })]
     );
-    let items = body["items"].as_array().expect("baseline items");
     let replies: Vec<&Value> = items
         .iter()
         .filter(|item| item["body"]["kind"] == "assistant")
         .collect();
     let [reply] = replies.as_slice() else {
-        panic!("the reply once: the reload's replay of it was not saved again: {frame}");
+        panic!("the reply once: the reload's replay of it was not saved again: {baseline:?}");
     };
     assert_eq!(
         reply["body"]["body"],
         json!({"kind": "message", "text": {"text": "beforeafter", "cut": false}}),
-        "the agent's whole reply was saved: {frame}"
+        "the agent's whole reply was saved: {baseline:?}"
     );
     let reply_id = reply["id"].as_str().expect("the reply's id");
     assert_eq!(
@@ -336,7 +400,7 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
         items
             .iter()
             .all(|item| item["body"]["kind"] == "assistant" || item["body"]["kind"] == "session"),
-        "beside the reply, only the agent's notes about the session: {frame}"
+        "beside the reply, only the agent's notes about the session: {baseline:?}"
     );
     assert_eq!(
         registered_sessions(&stack).await,

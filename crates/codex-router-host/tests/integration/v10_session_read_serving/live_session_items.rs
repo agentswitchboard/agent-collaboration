@@ -27,16 +27,18 @@ fn limit(value: u32) -> std::num::NonZeroU32 {
     std::num::NonZeroU32::new(value).expect("positive")
 }
 
-/// Classifies a follow wire `Item` frame as `"opened"` or `"finished"` from its wire body
+/// Classifies a follow wire `Item` frame as `"opened"` or `"finished"` for this fixture's
+/// non-empty messages (`"before"` / `"after"`) and `Completed` tool call
 /// (`SessionEventPayload::Item` carries no separate lifecycle tag on the follow wire):
-/// - `toolCall`: terminal states (`completed`/`failed`/`cancelled`) are `"finished"`, others `"opened"`.
-/// - `message`/`thinking`: empty text is the DEL-12 opening shell (`"opened"`), non-empty is `"finished"`.
+/// - `toolCall`: terminal `ToolState` (`completed`/`failed`/`declined`) is `"finished"`, others `"opened"`.
+/// - `message`/`thinking`: empty text is the DEL-12 opening shell (`"opened"`; an empty final
+///   message would also match here outside this fixture), non-empty is `"finished"`.
 /// - Any other body (e.g. session note): `"finished"`.
 fn item_lifecycle_kind(item: &Value) -> &'static str {
     let inner = &item["body"]["body"];
     match inner["kind"].as_str() {
         Some("toolCall") => match inner["call"]["state"]["kind"].as_str() {
-            Some("completed" | "failed" | "cancelled") => "finished",
+            Some("completed" | "failed" | "declined") => "finished",
             _ => "opened",
         },
         Some("message" | "thinking")

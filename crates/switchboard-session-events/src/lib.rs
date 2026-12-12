@@ -18,7 +18,7 @@ pub use durable_publication::{
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_session_event_hub::HeldSessionHistory;
 pub use provider_session_event_hub::owner_inbox;
-pub use provider_session_event_hub::owner_inbox::lasting_log_facts;
+pub use provider_session_event_hub::owner_inbox::{SETTINGS_SYNC_WAIT, lasting_log_facts};
 pub use provider_session_event_hub::{
     HubReceiveError, ITEM_LIMIT_BYTES, PlacedRouterUserMessage, ProviderSessionEventHub,
     RouterUserMessage, SessionTitleObserver, TypedItemChange, TypedItemsAttachment,

@@ -111,12 +111,8 @@ fn ended(outcome: TurnEndOutcome) -> ItemLogStep {
     })
 }
 
-fn every_item_is_the_agents(_: &ItemId) -> bool {
-    true
-}
-
 fn plan(record: &mut SessionLogItemRecord, steps: Vec<ItemLogStep>) -> ItemLogPlan {
-    record.plan_batch(steps, &every_item_is_the_agents)
+    record.plan_batch(steps)
 }
 
 fn payloads(plan: &ItemLogPlan) -> Vec<SessionLogEventPayload> {
@@ -397,8 +393,8 @@ fn an_agent_user_message_stays_open_until_its_turn_ends_and_the_router_may_adopt
     );
 
     // The Router adopted the echo as its own message before the turn ended.
-    let adopted = |item_id: &ItemId| item_id.as_str() != "echo";
-    let ended_turn = record.plan_batch(vec![ended(TurnEndOutcome::Ended)], &adopted);
+    record.mark_adopted_by_router(&id("echo"));
+    let ended_turn = record.plan_batch(vec![ended(TurnEndOutcome::Ended)]);
 
     assert_eq!(
         payloads(&opened),

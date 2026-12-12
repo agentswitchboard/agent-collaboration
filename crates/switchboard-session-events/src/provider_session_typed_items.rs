@@ -177,13 +177,6 @@ impl TypedItemView {
             .and_then(|placed| placed.placed_by.correlation().cloned())
     }
 
-    /// Whether the item is the agent's own, not the Router's user message.
-    pub(super) fn is_agent_item(&self, id: &ItemId) -> bool {
-        self.items
-            .values()
-            .any(|placed| placed.item.id == *id && matches!(placed.placed_by, PlacedBy::Agent(_)))
-    }
-
     /// Whether the place floor still waits for the session log's next item place.
     pub(super) const fn needs_place_floor(&self) -> bool {
         self.place_floor.is_none()

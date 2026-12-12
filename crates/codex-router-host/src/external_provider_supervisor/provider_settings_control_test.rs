@@ -1,38 +1,30 @@
+use std::{sync::Arc, time::Duration};
+
+use collaboration_contracts::SessionEventHub as _;
+use collaboration_protocol::{
+    ConversationBindingIdentity, OperationId, ProviderKind, ProviderOperationKind,
+    ProviderRequestedPolicy, ProviderWorkingDirectory, RouterAccess, SessionId,
+};
+use provider_session_machines::session_lifecycle_machine::RestoreVia;
+use router_clock::{ClockInstant, ManualClock, RuntimeClock as _};
+use serde_json::json;
+use session_event_model::SessionEvent;
+use switchboard_session_events::{ProviderSessionEventHub, SETTINGS_SYNC_WAIT};
+use switchboard_session_store::{ProviderOperationAdmission, ProviderOperationStore};
+use tokio::sync::Mutex;
+
 use super::*;
 
-#[test]
-fn unknown_setting_outcome_preserves_the_complete_public_failure() {
-    let target = crate::external_provider_supervisor::tests::requester();
-    let failure = setting_outcome_unknown(&target, ProviderSettingKind::Mode, "ask".to_owned());
-
-    assert_eq!(failure.kind, ProviderSettingsFailureKind::OutcomeUnknown);
-    assert!(failure.stage.is_none());
-    assert_eq!(failure.target, Some(target));
-    assert_eq!(failure.setting, Some(ProviderSettingName::Mode));
-    assert_eq!(failure.value.as_deref(), Some("ask"));
-    assert!(failure.advertised.is_empty());
-    assert_eq!(
-        failure.message,
-        "provider setting outcome is unknown; Session remains gated"
-    );
+struct SettingsFixture {
+    _root: tempfile::TempDir,
+    clock: Arc<ManualClock>,
+    supervisor: ExternalProviderSupervisor,
+    hub: Arc<ProviderSessionEventHub>,
+    target: SessionRef,
+    board_session: message_board::SessionRef,
 }
 
-#[tokio::test]
-async fn set_waits_for_owner_hub_settings_before_returning_when_history_is_held() {
-    use std::{sync::Arc, time::Duration};
-
-    use collaboration_contracts::SessionEventHub as _;
-    use collaboration_protocol::{
-        ConversationBindingIdentity, OperationId, ProviderKind, ProviderOperationKind,
-        ProviderRequestedPolicy, ProviderWorkingDirectory, RouterAccess, SessionId,
-    };
-    use provider_session_machines::session_lifecycle_machine::RestoreVia;
-    use router_clock::{ClockInstant, ManualClock};
-    use serde_json::json;
-    use session_event_model::SessionEvent;
-    use switchboard_session_store::{ProviderOperationAdmission, ProviderOperationStore};
-    use tokio::sync::Mutex;
-
+async fn scripted_settings_fixture(session_id: &str) -> SettingsFixture {
     let root = tempfile::tempdir().expect("temporary root");
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let mut identity = crate::external_provider_supervisor::tests::binding();
@@ -43,7 +35,7 @@ async fn set_waits_for_owner_hub_settings_before_returning_when_history_is_held(
     .expect("endpoint id");
     let target = SessionRef {
         endpoint: identity.endpoint.clone(),
-        session_id: SessionId::try_from("settings-sync-session".to_owned()).expect("session id"),
+        session_id: SessionId::try_from(session_id.to_owned()).expect("session id"),
     };
     let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
         .await
@@ -99,16 +91,12 @@ async fn set_waits_for_owner_hub_settings_before_returning_when_history_is_held(
                 "agentInfo": {"name": "settings-sync-fixture", "version": "1"}
             }),
         )
-        .expect_request(
-            "load",
-            "session/load",
-            json!({"sessionId": "settings-sync-session"}),
-        )
+        .expect_request("load", "session/load", json!({"sessionId": session_id}))
         .respond("load", catalogue("old"))
         .expect_terminal_request(
             "setter",
             "session/set_config_option",
-            json!({"sessionId": "settings-sync-session", "configId": "model", "value": "new"}),
+            json!({"sessionId": session_id, "configId": "model", "value": "new"}),
         )
         .respond("setter", catalogue("new"));
 
@@ -143,20 +131,76 @@ async fn set_waits_for_owner_hub_settings_before_returning_when_history_is_held(
         .expect("initial load settings");
     assert_eq!(initial_settings.model.as_deref(), Some("old"));
     assert!(
-        hub.wait_for_settings(&board_session, &initial_settings, Duration::from_secs(10))
+        hub.wait_for_applied_settings(&board_session, &initial_settings)
             .await,
         "initial load settings must reach owner_hub"
     );
 
+    SettingsFixture {
+        _root: root,
+        clock,
+        supervisor,
+        hub,
+        target,
+        board_session,
+    }
+}
+
+async fn latest_hub_model(
+    hub: &ProviderSessionEventHub,
+    board_session: message_board::SessionRef,
+) -> Option<String> {
+    let attachment = hub
+        .attach(board_session)
+        .await
+        .expect("independent hub attachment");
+    attachment
+        .snapshot
+        .iter()
+        .rev()
+        .find_map(|event| match &event.event {
+            SessionEvent::SettingsChanged { settings } => settings.model.clone(),
+            _ => None,
+        })
+}
+
+#[test]
+fn unknown_setting_outcome_preserves_the_complete_public_failure() {
+    let target = crate::external_provider_supervisor::tests::requester();
+    let failure = setting_outcome_unknown(&target, ProviderSettingKind::Mode, "ask".to_owned());
+
+    assert_eq!(failure.kind, ProviderSettingsFailureKind::OutcomeUnknown);
+    assert!(failure.stage.is_none());
+    assert_eq!(failure.target, Some(target));
+    assert_eq!(failure.setting, Some(ProviderSettingName::Mode));
+    assert_eq!(failure.value.as_deref(), Some("ask"));
+    assert!(failure.advertised.is_empty());
+    assert_eq!(
+        failure.message,
+        "provider setting outcome is unknown; Session remains gated"
+    );
+}
+
+#[tokio::test]
+async fn set_waits_for_owner_hub_settings_before_returning_when_history_is_held() {
+    let fixture = scripted_settings_fixture("settings-sync-session").await;
+    let owner = fixture
+        .supervisor
+        .session_owner_for(&fixture.target)
+        .expect("session owner");
+
     // Hold the session history lock so the hub inbox cannot apply the upcoming SettingsChanged
     // batch until we release it (forcing the exact race where a queued save holds publication).
-    let held = hub.hold_history_for_test(board_session.clone()).await;
+    let held = fixture
+        .hub
+        .hold_history_for_test(fixture.board_session.clone())
+        .await;
     let mut snapshots = owner.snapshots();
     let set_future = set(
-        &supervisor,
+        &fixture.supervisor,
         ProviderSettingsSetRequest {
-            target: target.clone(),
-            actor: target.clone().into(),
+            target: fixture.target.clone(),
+            actor: fixture.target.clone().into(),
             setting: ProviderSettingName::Model,
             value: "new".to_owned(),
             full_access_approval_id: None,
@@ -166,8 +210,7 @@ async fn set_waits_for_owner_hub_settings_before_returning_when_history_is_held(
     tokio::pin!(set_future);
 
     // 1. Owner settles the provider setting to "new", but `set` MUST stay pending while the hub
-    //    cannot apply SettingsChanged yet. Removing `owner_hub.wait_for_settings(...)` at
-    //    provider_settings_control.rs:288-294 makes `set_future` return immediately here and fail.
+    //    cannot apply SettingsChanged yet.
     tokio::select! {
         result = &mut set_future => {
             panic!("provider_settings_control::set returned before hub applied SettingsChanged: {result:?}");
@@ -186,9 +229,9 @@ async fn set_waits_for_owner_hub_settings_before_returning_when_history_is_held(
     }
     tokio::select! {
         result = &mut set_future => {
-            panic!("provider_settings_control::set bypassed owner_hub.wait_for_settings while history was held: {result:?}");
+            panic!("provider_settings_control::set bypassed owner_hub wait while history was held: {result:?}");
         }
-        () = clock.not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(10))) => {}
+        () = fixture.clock.not_due_check_now(ClockInstant::ZERO.after(SETTINGS_SYNC_WAIT)) => {}
     }
 
     // 2. Release the history lock so the hub applies SettingsChanged; `set` now returns and an
@@ -196,24 +239,127 @@ async fn set_waits_for_owner_hub_settings_before_returning_when_history_is_held(
     drop(held);
     let applied = set_future.await.expect("setting change succeeds");
     assert_eq!(applied.effective_settings.model.as_deref(), Some("new"));
-
-    let attachment = hub
-        .attach(board_session)
-        .await
-        .expect("independent hub attachment");
-    let latest_model = attachment
-        .snapshot
-        .iter()
-        .rev()
-        .find_map(|event| match &event.event {
-            SessionEvent::SettingsChanged { settings } => settings.model.as_deref(),
-            _ => None,
-        });
     assert_eq!(
-        latest_model,
+        latest_hub_model(&fixture.hub, fixture.board_session.clone())
+            .await
+            .as_deref(),
         Some("new"),
         "independent hub readback must already observe model=new the moment set() returns"
     );
 
-    supervisor.shutdown().await.expect("supervisor shutdown");
+    fixture
+        .supervisor
+        .shutdown()
+        .await
+        .expect("supervisor shutdown");
+}
+
+/// B6: when hub history stays held past `SETTINGS_SYNC_WAIT`, `set()` MUST return
+/// `Unavailable` noting that the provider applied the setting rather than silent `Ok`; once
+/// history is released, an independent hub readback reflects the applied setting.
+#[tokio::test]
+async fn set_returns_unavailable_when_owner_hub_wait_expires_and_later_readback_sees_setting() {
+    let fixture = scripted_settings_fixture("settings-timeout-session").await;
+    let owner = fixture
+        .supervisor
+        .session_owner_for(&fixture.target)
+        .expect("session owner");
+
+    let held = fixture
+        .hub
+        .hold_history_for_test(fixture.board_session.clone())
+        .await;
+    let mut snapshots = owner.snapshots();
+    let set_future = set(
+        &fixture.supervisor,
+        ProviderSettingsSetRequest {
+            target: fixture.target.clone(),
+            actor: fixture.target.clone().into(),
+            setting: ProviderSettingName::Model,
+            value: "new".to_owned(),
+            full_access_approval_id: None,
+        },
+        SettingsTransportAuthority::OwnerSocket,
+    );
+    tokio::pin!(set_future);
+
+    tokio::select! {
+        result = &mut set_future => {
+            panic!("set returned before owner settled model=new: {result:?}");
+        }
+        settled = snapshots.wait_for(|snapshot| {
+            !snapshot.setting_in_progress
+                && snapshot
+                    .projection
+                    .settings
+                    .as_ref()
+                    .and_then(|settings| settings.model.as_deref())
+                    == Some("new")
+        }) => {
+            settled.expect("owner settled model=new");
+        }
+    }
+
+    // Step the injected clock while polling `set_future` so `wait_for_applied_settings` is
+    // guaranteed to arm its deadline before the clock crosses `SETTINGS_SYNC_WAIT`.
+    let started_wait = fixture.clock.monotonic_now();
+    let err = loop {
+        tokio::select! {
+            biased;
+            result = &mut set_future => {
+                break result.expect_err("expired hub sync wait must not return silent Ok");
+            }
+            () = tokio::task::yield_now() => {
+                fixture
+                    .clock
+                    .advance(Duration::from_secs(1))
+                    .expect("advance injected clock");
+            }
+        }
+    };
+    assert!(
+        fixture
+            .clock
+            .monotonic_now()
+            .saturating_duration_since(started_wait)
+            >= SETTINGS_SYNC_WAIT,
+        "wait must not expire before SETTINGS_SYNC_WAIT"
+    );
+    assert_eq!(err.kind, ProviderSettingsFailureKind::Unavailable);
+    assert!(
+        err.message.contains("provider applied the setting"),
+        "error must preserve that the provider applied the setting: {}",
+        err.message
+    );
+    assert_eq!(err.setting, Some(ProviderSettingName::Model));
+    assert_eq!(err.value.as_deref(), Some("new"));
+
+    // Release history: once queued publication applies, independent hub readback observes "new".
+    drop(held);
+    let expected = owner
+        .snapshots()
+        .borrow()
+        .projection
+        .settings
+        .clone()
+        .expect("settled settings");
+    assert!(
+        fixture
+            .hub
+            .wait_for_applied_settings(&fixture.board_session, &expected)
+            .await,
+        "hub projection catches up once history lock releases"
+    );
+    assert_eq!(
+        latest_hub_model(&fixture.hub, fixture.board_session.clone())
+            .await
+            .as_deref(),
+        Some("new")
+    );
+
+    fixture
+        .supervisor
+        .shutdown()
+        .await
+        .expect("supervisor shutdown");
 }

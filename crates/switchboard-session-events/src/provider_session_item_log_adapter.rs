@@ -87,6 +87,10 @@ struct LoggedItem {
 #[derive(Debug, Default)]
 pub(crate) struct SessionLogItemRecord {
     items: HashMap<ItemId, LoggedItem>,
+    /// Agent echoes the Router adopted as its own user messages: owned by the command owner
+    /// (R62), tracked explicitly here so replacing the typed allocator never confuses open
+    /// agent items with Router-adopted ones (B3).
+    adopted_by_router: HashSet<ItemId>,
 }
 
 /// One batch's work against the record.
@@ -101,13 +105,22 @@ struct BatchPlanner<'record> {
 }
 
 impl SessionLogItemRecord {
-    /// The events and live text of one batch's `steps`. `is_agent_item` says whether an item
-    /// is still the agent's when its turn ends, rather than the Router's message.
-    pub(crate) fn plan_batch(
-        &mut self,
-        steps: Vec<ItemLogStep>,
-        is_agent_item: &dyn Fn(&ItemId) -> bool,
-    ) -> ItemLogPlan {
+    /// Whether the adapter has already finished `id` in the session log.
+    pub(crate) fn is_finished(&self, id: &ItemId) -> bool {
+        self.items
+            .get(id)
+            .is_some_and(|logged| logged.state == LoggedState::Finished)
+    }
+
+    /// Records that the Router adopted `id` as its own user message: the command owner now
+    /// owns finishing it, and no turn end or revert may close or resurrect it as an agent item.
+    pub(crate) fn mark_adopted_by_router(&mut self, id: &ItemId) {
+        self.items.remove(id);
+        self.adopted_by_router.insert(id.clone());
+    }
+
+    /// The events and live text of one batch's `steps`.
+    pub(crate) fn plan_batch(&mut self, steps: Vec<ItemLogStep>) -> ItemLogPlan {
         let finished_in_batch = steps
             .iter()
             .filter_map(|step| match step {
@@ -127,7 +140,7 @@ impl SessionLogItemRecord {
         };
         for step in steps {
             match step {
-                ItemLogStep::Lasting(payload) => planner.lasting(payload, is_agent_item),
+                ItemLogStep::Lasting(payload) => planner.lasting(payload),
                 ItemLogStep::Change(staged) => planner.change(staged),
             }
         }
@@ -137,6 +150,9 @@ impl SessionLogItemRecord {
     /// Takes back what a batch recorded: its save did not land.
     pub(crate) fn revert(&mut self, undo: ItemLogUndo) {
         for (id, prior) in undo.prior.into_iter().rev() {
+            if self.adopted_by_router.contains(&id) {
+                continue;
+            }
             match prior {
                 Some(prior) => {
                     self.items.insert(id, prior);
@@ -161,11 +177,7 @@ impl BatchPlanner<'_> {
         self.plan.events.push((payload, context));
     }
 
-    fn lasting(
-        &mut self,
-        payload: SessionLogEventPayload,
-        is_agent_item: &dyn Fn(&ItemId) -> bool,
-    ) {
+    fn lasting(&mut self, payload: SessionLogEventPayload) {
         if let SessionLogEventPayload::TurnEnded { turn_id, outcome } = &payload {
             let mut closing: Vec<(u64, ItemId)> = self
                 .record
@@ -180,11 +192,6 @@ impl BatchPlanner<'_> {
             closing.sort();
             for (_, id) in closing {
                 self.touch(&id);
-                if !is_agent_item(&id) {
-                    // The Router adopted it as its own message; the command owner finished it.
-                    self.record.items.remove(&id);
-                    continue;
-                }
                 let lost = *outcome == TurnEndOutcome::Lost;
                 if let Some(logged) = self.record.items.get_mut(&id) {
                     logged.state = LoggedState::Finished;
@@ -235,6 +242,9 @@ impl BatchPlanner<'_> {
 
     fn body(&mut self, item: Item, correlation: &ItemCorrelation) {
         let id = item.id.clone();
+        if self.record.adopted_by_router.contains(&id) {
+            return;
+        }
         self.touch(&id);
         if let Some(pending) = self.pending.get_mut(&id) {
             pending.0 = item;
@@ -306,6 +316,9 @@ impl BatchPlanner<'_> {
     }
 
     fn completed(&mut self, id: &ItemId) {
+        if self.record.adopted_by_router.contains(id) {
+            return;
+        }
         self.touch(id);
         if let Some((item, context)) = self.pending.remove(id) {
             self.finish_whole(item, context, true);
