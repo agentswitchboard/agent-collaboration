@@ -14,28 +14,11 @@ use fleet_runtime_ports::CentralStore;
 use fleet_signin::authorization_floor_store::{read_organization_floor, read_person_floor};
 use fleet_signin::person_proof::{OrganizationFloorState, PersonFloorState};
 use fleet_workspace_directory::CentralWorkspaceDirectory;
-use workspace_ids::{
-    CentralSessionId, MachineId, PersonId, RouterRunId, WorkspaceBotId, WorkspaceId,
-};
+use workspace_ids::{CentralSessionId, MachineId, PersonId, WorkspaceId};
 use workspace_model::WorkspaceState;
 use workspace_model::workspace_membership::WorkspacePermission;
 
-/// The caller a Stage 1 JWT named, after Central verified its signature,
-/// audience, organization, workspace and expiry.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum McpCallerIdentity {
-    MachineSession {
-        central_session_id: CentralSessionId,
-        machine_id: MachineId,
-        router_run_id: Option<RouterRunId>,
-    },
-    Person {
-        person_id: PersonId,
-    },
-    WorkspaceBot {
-        bot_id: WorkspaceBotId,
-    },
-}
+pub use fleet_signin::mcp_portal_token::McpPortalCallerClaim as McpCallerIdentity;
 
 /// A verified caller in one workspace.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -48,13 +31,7 @@ impl VerifiedMcpCaller {
     /// The operation-key principal: one caller never coalesces onto another's
     /// operation (V3 verified-principal isolation).
     pub(crate) fn principal(&self) -> String {
-        match &self.identity {
-            McpCallerIdentity::MachineSession {
-                central_session_id, ..
-            } => format!("machine_session:{central_session_id}"),
-            McpCallerIdentity::Person { person_id } => format!("person:{person_id}"),
-            McpCallerIdentity::WorkspaceBot { bot_id } => format!("workspace_bot:{bot_id}"),
-        }
+        self.identity.subject()
     }
 
     pub(crate) fn provenance(&self) -> McpCallerProvenance {

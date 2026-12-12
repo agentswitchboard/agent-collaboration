@@ -1,0 +1,341 @@
+use super::*;
+use crate::IssuerKeyCache;
+use fleet_runtime_ports::{KeyFetchFailure, RawJwks, SyncTime, VerifyFailure};
+use hegel::generators as gs;
+use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+const ORG: &str = "019f0000-0000-7000-8000-00000000c701";
+const SPACE: &str = "019f0000-0000-7000-8000-00000000c702";
+const ID: &str = "019f0000-0000-7000-8000-00000000c703";
+const OTHER: &str = "019f0000-0000-7000-8000-00000000c704";
+const ISSUER: &str = "https://signin.example.invalid";
+const NOW: i64 = 1_900_000_000;
+
+struct TestClock(AtomicI64);
+impl Clock for TestClock {
+    fn now(&self) -> SyncTime {
+        SyncTime::from_unix_millis(self.0.load(Ordering::SeqCst) * 1000)
+    }
+}
+
+struct TestKeys {
+    fetches: Arc<AtomicUsize>,
+    clock: Arc<TestClock>,
+    receipt: Option<i64>,
+}
+
+impl IssuerKeySource for TestKeys {
+    fn configured_source(&self) -> &str {
+        "https://signin.example.invalid/keys"
+    }
+
+    async fn fetch_issuer_keys(&self) -> Result<RawJwks, KeyFetchFailure> {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
+        self.clock.0.store(
+            self.receipt.ok_or(KeyFetchFailure::Unreachable)?,
+            Ordering::SeqCst,
+        );
+        let public = URL_SAFE_NO_PAD.encode(key().public_key().as_ref());
+        Ok(RawJwks {
+            body: serde_json::to_vec(
+                &json!({"keys":[{"kid":"portal","kty":"OKP","crv":"Ed25519","x":public}]}),
+            )
+            .unwrap(),
+            cache_control: None,
+        })
+    }
+}
+
+#[derive(Clone)]
+struct TestCrypto;
+impl Ed25519Verification for TestCrypto {
+    async fn verify_ed25519(
+        &self,
+        public: &[u8],
+        signed: &[u8],
+        signature: &[u8],
+    ) -> Result<SignatureValidity, VerifyFailure> {
+        Ok(
+            if UnparsedPublicKey::new(&ED25519, public)
+                .verify(signed, signature)
+                .is_ok()
+            {
+                SignatureValidity::Valid
+            } else {
+                SignatureValidity::Invalid
+            },
+        )
+    }
+}
+
+fn key() -> Ed25519KeyPair {
+    Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap()
+}
+
+fn header() -> Value {
+    json!({"typ":"at+jwt","alg":"EdDSA","kid":"portal"})
+}
+
+fn claims() -> Value {
+    json!({"iss":ISSUER,"aud":"switchboard-mcp-portal","token_profile":"mcp-portal-caller",
+        "organization_id":ORG,"workspace_id":SPACE,"iat":NOW,"exp":NOW+300,"jti":OTHER,
+        "sub":format!("person:{ID}"),"caller":{"kind":"person","person_id":ID}})
+}
+
+fn sign(header: &Value, claims: &Value) -> String {
+    let input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header.to_string()),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    );
+    format!(
+        "{input}.{}",
+        URL_SAFE_NO_PAD.encode(key().sign(input.as_bytes()).as_ref())
+    )
+}
+
+async fn verify(
+    token: &str,
+    receipt: Option<i64>,
+    expected_fetches: usize,
+) -> Result<VerifiedMcpPortalToken, McpPortalTokenRefusal> {
+    verify_for_issuer(token, receipt, expected_fetches, ISSUER).await
+}
+
+async fn verify_for_issuer(
+    token: &str,
+    receipt: Option<i64>,
+    expected_fetches: usize,
+    issuer: &str,
+) -> Result<VerifiedMcpPortalToken, McpPortalTokenRefusal> {
+    let clock = Arc::new(TestClock(AtomicI64::new(NOW)));
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let source = TestKeys {
+        fetches: fetches.clone(),
+        clock: clock.clone(),
+        receipt,
+    };
+    let signatures = IssuerSignatureVerifier::new(
+        TestCrypto,
+        source,
+        Arc::<IssuerKeyCache>::default(),
+        clock.clone(),
+    );
+    let verifier = McpPortalTokenVerifier::new(signatures, clock, issuer.into());
+    let outcome = verifier
+        .verify(
+            token,
+            &ORG.to_owned().try_into().unwrap(),
+            &SPACE.parse().unwrap(),
+        )
+        .await;
+    assert_eq!(fetches.load(Ordering::SeqCst), expected_fetches);
+    outcome
+}
+
+#[tokio::test]
+async fn issuer_must_be_configured_and_a_url_even_on_an_exact_match() {
+    for (issuer, reason) in [
+        ("", McpPortalTokenRefusal::Unconfigured),
+        ("issuer", McpPortalTokenRefusal::Rejected),
+    ] {
+        let mut payload = claims();
+        payload["iss"] = json!(issuer);
+        assert_eq!(
+            verify_for_issuer(&sign(&header(), &payload), None, 0, issuer).await,
+            Err(reason)
+        );
+    }
+}
+
+#[tokio::test]
+async fn all_three_caller_kinds_preserve_the_signed_principal() {
+    for (caller, subject, expected) in [
+        (
+            json!({"kind":"person","person_id":ID}),
+            "person",
+            McpPortalCallerClaim::Person {
+                person_id: ID.parse().unwrap(),
+            },
+        ),
+        (
+            json!({"kind":"workspace_bot","bot_id":ID}),
+            "workspace_bot",
+            McpPortalCallerClaim::WorkspaceBot {
+                bot_id: ID.parse().unwrap(),
+            },
+        ),
+        (
+            json!({"kind":"machine_session","central_session_id":ID,"machine_id":OTHER}),
+            "machine_session",
+            McpPortalCallerClaim::MachineSession {
+                central_session_id: ID.parse().unwrap(),
+                machine_id: OTHER.parse().unwrap(),
+                router_run_id: None,
+            },
+        ),
+        (
+            json!({"kind":"machine_session","central_session_id":ID,"machine_id":OTHER,"router_run_id":SPACE}),
+            "machine_session",
+            McpPortalCallerClaim::MachineSession {
+                central_session_id: ID.parse().unwrap(),
+                machine_id: OTHER.parse().unwrap(),
+                router_run_id: Some(SPACE.parse().unwrap()),
+            },
+        ),
+    ] {
+        let mut payload = claims();
+        payload["caller"] = caller;
+        payload["sub"] = json!(format!("{subject}:{ID}"));
+        let verified = verify(&sign(&header(), &payload), Some(NOW), 1)
+            .await
+            .unwrap();
+        assert_eq!(verified.workspace_id().as_str(), SPACE);
+        assert_eq!(verified.expires_at(), UnixSeconds(NOW + 300));
+        assert_eq!(verified.into_caller(), expected);
+        payload["sub"] = json!(format!("{subject}:{OTHER}"));
+        assert_eq!(
+            verify(&sign(&header(), &payload), None, 0).await,
+            Err(McpPortalTokenRefusal::Rejected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_profile_and_tenancy_never_consult_keys() {
+    use McpPortalTokenRefusal::{Rejected, WrongOrganization, WrongWorkspace};
+    for (field, value, reason) in [
+        ("iss", json!("https://other.invalid"), Rejected),
+        ("aud", json!(["switchboard-mcp-portal"]), Rejected),
+        ("aud", json!("switchboard-mcp-connect"), Rejected),
+        ("token_profile", json!("mcp-connect-grant"), Rejected),
+        ("organization_id", json!(OTHER), WrongOrganization),
+        ("workspace_id", json!(OTHER), WrongWorkspace),
+        ("jti", json!(OTHER.to_uppercase()), Rejected),
+        ("jti", json!(OTHER.replace("-7000-", "-4000-")), Rejected),
+        ("jti", json!(OTHER.replace("-8000-", "-0000-")), Rejected),
+        ("iat", json!(-1), Rejected),
+        ("iat", json!(NOW + 6), Rejected),
+        ("exp", json!(NOW + 301), Rejected),
+        ("exp", json!(NOW), Rejected),
+        ("exp", json!(9_007_199_254_740_992_i64), Rejected),
+        ("extra", json!(true), Rejected),
+        (
+            "caller",
+            json!({"kind":"person","person_id":ID,"bot_id":ID}),
+            Rejected,
+        ),
+    ] {
+        let mut payload = claims();
+        payload[field] = value;
+        assert_eq!(
+            verify(&sign(&header(), &payload), None, 0).await,
+            Err(reason),
+            "{field}"
+        );
+    }
+    let mut payload = claims();
+    payload["sub"] = json!(format!("machine_session:{ID}"));
+    payload["caller"] = json!({"kind":"machine_session","central_session_id":ID,"machine_id":OTHER,"router_run_id":null});
+    assert_eq!(
+        verify(&sign(&header(), &payload), None, 0).await,
+        Err(Rejected)
+    );
+}
+
+#[tokio::test]
+async fn malformed_compact_or_header_does_not_fetch() {
+    let token = sign(&header(), &claims());
+    let (input, signature) = token.rsplit_once('.').unwrap();
+    let (head, body) = input.split_once('.').unwrap();
+    for invalid in [
+        format!("pcv1.{token}"),
+        format!("{token}."),
+        input.to_owned(),
+        format!("{head}=.{body}.{signature}"),
+        format!("{head}.{body}=.{signature}"),
+        format!("{token}="),
+        format!("{input}.{}", URL_SAFE_NO_PAD.encode([1; 63])),
+        format!("{input}.{}", URL_SAFE_NO_PAD.encode([1; 65])),
+    ] {
+        assert_eq!(
+            verify(&invalid, None, 0).await,
+            Err(McpPortalTokenRefusal::Rejected)
+        );
+    }
+    for (field, value) in [("typ", "JWT"), ("alg", "RS256"), ("kid", "")] {
+        let mut bad = header();
+        bad[field] = json!(value);
+        assert_eq!(
+            verify(&sign(&bad, &claims()), None, 0).await,
+            Err(McpPortalTokenRefusal::Rejected)
+        );
+    }
+    let mut huge = header();
+    huge["kid"] = json!("a".repeat(16_384));
+    assert_eq!(
+        verify(&sign(&huge, &claims()), None, 0).await,
+        Err(McpPortalTokenRefusal::Rejected)
+    );
+}
+
+#[tokio::test]
+async fn signature_outage_and_expiry_during_fetch_are_distinct() {
+    use McpPortalTokenRefusal::{Rejected, Unavailable};
+    let token = sign(&header(), &claims());
+    let (input, _) = token.rsplit_once('.').unwrap();
+    let forged = format!("{input}.{}", URL_SAFE_NO_PAD.encode([0; 64]));
+    assert_eq!(verify(&forged, Some(NOW), 1).await, Err(Rejected));
+    assert_eq!(verify(&token, None, 1).await, Err(Unavailable));
+    assert_eq!(verify(&token, Some(NOW + 300), 1).await, Err(Rejected));
+    assert!(verify(&token, Some(NOW + 299), 1).await.is_ok());
+}
+
+#[test]
+fn issued_at_and_expiry_define_a_bounded_acceptance_window() {
+    let mut reach = std::collections::BTreeMap::new();
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        let issued = case.draw(
+            gs::integers::<i64>()
+                .min_value(1_000)
+                .max_value(9_007_199_254_740_000),
+        );
+        let lifetime = case.draw(gs::integers::<i64>().min_value(-2).max_value(305));
+        let elapsed = case.draw(gs::integers::<i64>().min_value(-10).max_value(320));
+        let bounded = case.draw(gs::integers::<i64>().min_value(2).max_value(300));
+        for (duration, age) in [
+            (lifetime, elapsed),
+            (bounded, -5),
+            (bounded, -6),
+            (bounded, bounded - 1),
+            (bounded, bounded),
+            (300, 0),
+            (301, 0),
+            (0, 0),
+        ] {
+            let expected = (1..=300).contains(&duration) && (-5..duration).contains(&age);
+            let actual = valid_window(
+                UnixSeconds(issued),
+                UnixSeconds(issued + duration),
+                issued + age,
+            );
+            assert_eq!(actual, expected, "duration={duration} age={age}");
+            let bin = match (duration, age) {
+                (..=0, _) => "nonpositive",
+                (301.., _) => "overlong",
+                (_, ..=-6) => "future",
+                (_, -5) => "skew limit",
+                (d, a) if a >= d => "expired",
+                (d, a) if a == d - 1 => "last second",
+                _ => "inside",
+            };
+            *reach.entry(bin).or_insert(0_u64) += 1;
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(300))
+    .run();
+    eprintln!("MCP portal window Hegel reach (test_cases=300) {reach:?}");
+    assert_eq!(reach.len(), 7);
+}
