@@ -65,7 +65,7 @@ pub use session_log_probe::SessionLogProbe;
 pub use session_log_store::{
     SessionLogHead, SessionLogStore, SessionLogViewRow, StoredApprovalWait, StoredSessionLogEvent,
 };
-pub use session_rows::{SessionLogSessionInput, SessionRegistrationBinding};
+pub use session_rows::{FIRST_ITEM_PLACE, SessionLogSessionInput, SessionRegistrationBinding};
 pub use waiting_list::{WaitingEntry, WaitingList};
 
 /// The log's file name under the Router's state folder, beside `provider_operations.sqlite`.

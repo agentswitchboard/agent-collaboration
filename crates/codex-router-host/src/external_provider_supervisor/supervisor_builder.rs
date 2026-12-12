@@ -456,7 +456,6 @@ impl ExternalProviderSupervisor {
                 started_at_ms,
                 #[cfg(any(test, feature = "test-support"))]
                 allow_unregistered_create_for_test: std::sync::atomic::AtomicBool::new(false),
-                #[cfg(test)]
                 owner_hub,
                 #[cfg(test)]
                 admission_test_pause: StdMutex::new(None),

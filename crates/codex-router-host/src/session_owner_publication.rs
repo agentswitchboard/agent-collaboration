@@ -174,7 +174,13 @@ fn adapt_fact(fact: PublicationFact, hub: &mut Vec<HubPublicationFact>) {
             hub.push(HubPublicationFact::Skills(view));
             return;
         }
-        PublicationFact::ReplayItem { fact, .. } | PublicationFact::StreamItem { fact, .. } => {
+        // A replayed item updates the typed view only; a streamed item is also saved to the
+        // session log (R40, DEL-12).
+        PublicationFact::ReplayItem { fact, .. } => {
+            hub.push(HubPublicationFact::ReplayedItem(fact));
+            return;
+        }
+        PublicationFact::StreamItem { fact, .. } => {
             hub.push(HubPublicationFact::Item(fact));
             return;
         }

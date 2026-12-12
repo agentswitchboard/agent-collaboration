@@ -282,7 +282,17 @@ pub(super) async fn apply(
         }
         RemoteEffect::Applied => {}
     }
-    let observed = snapshot_settings(&owner.snapshots().borrow());
+    let snapshot = owner.snapshots().borrow().clone();
+    if let Some(expected) = snapshot.projection.settings.as_ref()
+        && let Ok(board_session) = ProviderIdentity::session_to_board(&request.target)
+    {
+        let _applied = supervisor
+            .inner
+            .owner_hub
+            .wait_for_settings(&board_session, expected, std::time::Duration::from_secs(10))
+            .await;
+    }
+    let observed = snapshot_settings(&snapshot);
     Ok(result(request.target, record, observed))
 }
 #[expect(

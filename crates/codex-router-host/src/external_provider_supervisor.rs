@@ -145,7 +145,6 @@ struct SupervisorInner {
     started_at_ms: i64,
     #[cfg(any(test, feature = "test-support"))]
     allow_unregistered_create_for_test: std::sync::atomic::AtomicBool,
-    #[cfg(test)]
     owner_hub: Arc<switchboard_session_events::ProviderSessionEventHub>,
     #[cfg(test)]
     admission_test_pause: StdMutex<Option<AdmissionTestPause>>,

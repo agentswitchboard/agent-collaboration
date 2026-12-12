@@ -112,6 +112,17 @@ impl ProviderSessionEventHub {
     ) -> Result<PlacedRouterUserMessage, SessionEventHubError> {
         let history = self.visible_history(session).await?;
         let mut history = history.lock().await;
+        // No place below the session log's next item place, as the owner's staging keeps it.
+        if let Some(writer) = &self.session_log
+            && history.typed.needs_place_floor()
+            && let Ok(next_place) = writer
+                .next_item_place(&crate::session_log_key(session))
+                .await
+        {
+            history
+                .typed
+                .seed_place_floor(next_place.unwrap_or(switchboard_session_log::FIRST_ITEM_PLACE));
+        }
         history
             .typed
             .place_router_user_message(message)

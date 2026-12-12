@@ -1,0 +1,455 @@
+//! What the session log saves of the agent's typed items (DEL-12, R34, R37, R62).
+//!
+//! An owner batch is staged against the typed view; this adapter turns its staged changes and
+//! lasting turn facts, in their order, into the log's events and the live text of open parts.
+//! An item placed and finished in the same batch is saved once, finished. An item still being
+//! written is opened with its streamed text empty and that text told as live text; its updates
+//! add live text only, and its finish saves the whole item. A finished item that changes again
+//! is corrected. When a turn ends, every item of it still open is finished, or interrupted
+//! when the turn was lost before the agent finished it.
+//!
+//! The Router's own user message is saved by the command owner, never here (R62). An agent
+//! user message on a turn may yet become the Router's message (an echo seen before the Router
+//! placed its own), so it is closed only at its turn's end: by then the Router has either
+//! adopted it, and the command owner finishes it, or it is the agent's and is finished here.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use session_event_model::{ItemCorrelation, ItemFamily, SourceItemKey};
+use switchboard_session_log::{SessionLogEventContext, SessionLogEventPayload, TurnEndOutcome};
+use switchboard_session_payloads::{
+    AssistantBody, BoundedText, Item, ItemBody, ItemId, PartId, ToolState, UserBody,
+};
+
+use super::{
+    TypedItemChange,
+    shown::{StagedItemChange, StagedItemOwner},
+};
+use crate::{LivePartKind, LiveTextAddition};
+
+/// One step of an owner batch, in the batch's order.
+pub(crate) enum ItemLogStep {
+    /// A lasting turn fact, saved as it is.
+    Lasting(SessionLogEventPayload),
+    /// A change the typed view staged for the agent's item or the Router's.
+    Change(StagedItemChange),
+}
+
+/// One change to an open part's live text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum LiveTextStep {
+    Begin {
+        item_id: ItemId,
+        part_id: PartId,
+        kind: LivePartKind,
+        part_revision: u32,
+    },
+    Append(LiveTextAddition),
+}
+
+/// What a batch saves and tells, and how to take back what it recorded if it is not saved.
+#[derive(Debug, Default)]
+pub(crate) struct ItemLogPlan {
+    pub(crate) events: Vec<(SessionLogEventPayload, SessionLogEventContext)>,
+    pub(crate) live: Vec<LiveTextStep>,
+    pub(crate) undo: ItemLogUndo,
+}
+
+/// Each item the batch touched as the record held it before.
+#[derive(Debug, Default)]
+pub(crate) struct ItemLogUndo {
+    prior: Vec<(ItemId, Option<LoggedItem>)>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LoggedState {
+    Open,
+    Finished,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PartCursor {
+    part_revision: u32,
+    /// The text told so far for this revision.
+    sent: String,
+}
+
+#[derive(Clone, Debug)]
+struct LoggedItem {
+    state: LoggedState,
+    latest: Item,
+    completed: bool,
+    context: SessionLogEventContext,
+    parts: BTreeMap<PartId, PartCursor>,
+}
+
+/// What the session log holds of each agent item of one session.
+#[derive(Debug, Default)]
+pub(crate) struct SessionLogItemRecord {
+    items: HashMap<ItemId, LoggedItem>,
+}
+
+/// One batch's work against the record.
+struct BatchPlanner<'record> {
+    record: &'record mut SessionLogItemRecord,
+    plan: ItemLogPlan,
+    touched: HashSet<ItemId>,
+    /// Items the batch also finishes, so their first sight is saved once, finished.
+    finished_in_batch: HashSet<ItemId>,
+    /// Items first seen in this batch and saved at their finish.
+    pending: HashMap<ItemId, (Item, SessionLogEventContext)>,
+}
+
+impl SessionLogItemRecord {
+    /// The events and live text of one batch's `steps`. `is_agent_item` says whether an item
+    /// is still the agent's when its turn ends, rather than the Router's message.
+    pub(crate) fn plan_batch(
+        &mut self,
+        steps: Vec<ItemLogStep>,
+        is_agent_item: &dyn Fn(&ItemId) -> bool,
+    ) -> ItemLogPlan {
+        let finished_in_batch = steps
+            .iter()
+            .filter_map(|step| match step {
+                ItemLogStep::Change(StagedItemChange {
+                    change: TypedItemChange::Completed(id),
+                    ..
+                }) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut planner = BatchPlanner {
+            record: self,
+            plan: ItemLogPlan::default(),
+            touched: HashSet::new(),
+            finished_in_batch,
+            pending: HashMap::new(),
+        };
+        for step in steps {
+            match step {
+                ItemLogStep::Lasting(payload) => planner.lasting(payload, is_agent_item),
+                ItemLogStep::Change(staged) => planner.change(staged),
+            }
+        }
+        planner.plan
+    }
+
+    /// Takes back what a batch recorded: its save did not land.
+    pub(crate) fn revert(&mut self, undo: ItemLogUndo) {
+        for (id, prior) in undo.prior.into_iter().rev() {
+            match prior {
+                Some(prior) => {
+                    self.items.insert(id, prior);
+                }
+                None => {
+                    self.items.remove(&id);
+                }
+            }
+        }
+    }
+}
+
+impl BatchPlanner<'_> {
+    fn touch(&mut self, id: &ItemId) {
+        if self.touched.insert(id.clone()) {
+            let prior = self.record.items.get(id).cloned();
+            self.plan.undo.prior.push((id.clone(), prior));
+        }
+    }
+
+    fn save(&mut self, payload: SessionLogEventPayload, context: SessionLogEventContext) {
+        self.plan.events.push((payload, context));
+    }
+
+    fn lasting(
+        &mut self,
+        payload: SessionLogEventPayload,
+        is_agent_item: &dyn Fn(&ItemId) -> bool,
+    ) {
+        if let SessionLogEventPayload::TurnEnded { turn_id, outcome } = &payload {
+            let mut closing: Vec<(u64, ItemId)> = self
+                .record
+                .items
+                .iter()
+                .filter(|(_, logged)| {
+                    logged.state == LoggedState::Open
+                        && logged.latest.turn.as_ref() == Some(turn_id)
+                })
+                .map(|(id, logged)| (logged.latest.order.get(), id.clone()))
+                .collect();
+            closing.sort();
+            for (_, id) in closing {
+                self.touch(&id);
+                if !is_agent_item(&id) {
+                    // The Router adopted it as its own message; the command owner finished it.
+                    self.record.items.remove(&id);
+                    continue;
+                }
+                let lost = *outcome == TurnEndOutcome::Lost;
+                if let Some(logged) = self.record.items.get_mut(&id) {
+                    logged.state = LoggedState::Finished;
+                    logged.parts.clear();
+                    let item = logged.latest.clone();
+                    let close = if logged.completed || !lost {
+                        SessionLogEventPayload::ItemFinished { item }
+                    } else {
+                        SessionLogEventPayload::ItemInterrupted { item }
+                    };
+                    let context = logged.context.clone();
+                    self.save(close, context);
+                }
+            }
+        }
+        self.save(payload, SessionLogEventContext::default());
+    }
+
+    fn change(&mut self, staged: StagedItemChange) {
+        let StagedItemChange { change, owner, .. } = staged;
+        let correlation = match owner {
+            StagedItemOwner::Agent(correlation) => correlation,
+            StagedItemOwner::Router => {
+                // The Router's message is the command owner's to save (R62).
+                let id = match &change {
+                    TypedItemChange::Placed(item) | TypedItemChange::Updated(item) => {
+                        Some(item.id.clone())
+                    }
+                    TypedItemChange::Completed(id) => Some(id.clone()),
+                    TypedItemChange::Reset { .. } => None,
+                };
+                if let Some(id) = id {
+                    self.touch(&id);
+                    self.record.items.remove(&id);
+                    self.pending.remove(&id);
+                }
+                return;
+            }
+        };
+        match change {
+            TypedItemChange::Placed(item) | TypedItemChange::Updated(item) => {
+                self.body(item, &correlation);
+            }
+            TypedItemChange::Completed(id) => self.completed(&id),
+            TypedItemChange::Reset { .. } => {}
+        }
+    }
+
+    fn body(&mut self, item: Item, correlation: &ItemCorrelation) {
+        let id = item.id.clone();
+        self.touch(&id);
+        if let Some(pending) = self.pending.get_mut(&id) {
+            pending.0 = item;
+            return;
+        }
+        let Some(logged) = self.record.items.get_mut(&id) else {
+            let context = agent_context(correlation);
+            if self.finished_in_batch.contains(&id) && !closes_at_turn_end(&item) {
+                self.pending.insert(id, (item, context));
+            } else {
+                self.open(item, context);
+            }
+            return;
+        };
+        match logged.state {
+            LoggedState::Finished => {
+                if logged.latest != item {
+                    logged.latest = item.clone();
+                    let context = logged.context.clone();
+                    self.save(SessionLogEventPayload::ItemCorrected { item }, context);
+                }
+            }
+            LoggedState::Open => {
+                let steps = tell_parts(&item, &mut logged.parts);
+                logged.latest = item;
+                self.plan.live.extend(steps);
+            }
+        }
+    }
+
+    fn open(&mut self, item: Item, context: SessionLogEventContext) {
+        let mut parts = BTreeMap::new();
+        let steps = tell_parts(&item, &mut parts);
+        self.save(
+            SessionLogEventPayload::ItemOpened {
+                item: without_streamed_text(&item),
+            },
+            context.clone(),
+        );
+        self.plan.live.extend(steps);
+        self.record.items.insert(
+            item.id.clone(),
+            LoggedItem {
+                state: LoggedState::Open,
+                latest: item,
+                completed: false,
+                context,
+                parts,
+            },
+        );
+    }
+
+    /// Saves an item the log has not held, finished, in one event.
+    fn finish_whole(&mut self, item: Item, context: SessionLogEventContext, completed: bool) {
+        self.save(
+            SessionLogEventPayload::ItemFinished { item: item.clone() },
+            context.clone(),
+        );
+        self.record.items.insert(
+            item.id.clone(),
+            LoggedItem {
+                state: LoggedState::Finished,
+                latest: item,
+                completed,
+                context,
+                parts: BTreeMap::new(),
+            },
+        );
+    }
+
+    fn completed(&mut self, id: &ItemId) {
+        self.touch(id);
+        if let Some((item, context)) = self.pending.remove(id) {
+            self.finish_whole(item, context, true);
+            return;
+        }
+        let Some(logged) = self.record.items.get_mut(id) else {
+            return;
+        };
+        logged.completed = true;
+        if logged.state != LoggedState::Open || closes_at_turn_end(&logged.latest) {
+            return;
+        }
+        logged.state = LoggedState::Finished;
+        logged.parts.clear();
+        let item = logged.latest.clone();
+        let context = logged.context.clone();
+        self.save(SessionLogEventPayload::ItemFinished { item }, context);
+    }
+}
+
+/// An agent user message on a turn may still become the Router's message (see the module).
+const fn closes_at_turn_end(item: &Item) -> bool {
+    matches!(item.body, ItemBody::User { .. }) && item.turn.is_some()
+}
+
+/// The agent's own ids saved beside the item (R25).
+fn agent_context(correlation: &ItemCorrelation) -> SessionLogEventContext {
+    let SourceItemKey::AgentNamed(name) = &correlation.source_key else {
+        return SessionLogEventContext::default();
+    };
+    match correlation.family {
+        ItemFamily::AgentMessage | ItemFamily::AgentThought | ItemFamily::UserMessage => {
+            SessionLogEventContext {
+                agent_message_id: Some(name.clone()),
+                ..SessionLogEventContext::default()
+            }
+        }
+        ItemFamily::ToolCall => SessionLogEventContext {
+            agent_tool_call_id: Some(name.clone()),
+            ..SessionLogEventContext::default()
+        },
+        ItemFamily::Plan | ItemFamily::SessionNote => SessionLogEventContext::default(),
+    }
+}
+
+const TEXT_PART: &str = "text";
+const TOOL_OUTPUT_PART: &str = "toolOutput";
+
+/// The item's text still arriving, by part: a message's or thinking's text, and a running
+/// tool's output so far.
+fn streamed_parts(item: &Item) -> Vec<(&'static str, LivePartKind, &str)> {
+    match &item.body {
+        ItemBody::User {
+            body: UserBody::Message { text, .. },
+        }
+        | ItemBody::Assistant {
+            body: AssistantBody::Message { text } | AssistantBody::Thinking { text },
+            ..
+        } => vec![(TEXT_PART, LivePartKind::Text, text.text())],
+        ItemBody::Assistant {
+            body: AssistantBody::ToolCall { call },
+            ..
+        } => match &call.state {
+            ToolState::Running {
+                output_so_far: Some(output),
+            } => vec![(TOOL_OUTPUT_PART, LivePartKind::ToolOutput, output.text())],
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// The item as opened: its streamed text is told as live text, never saved twice.
+fn without_streamed_text(item: &Item) -> Item {
+    let mut opened = item.clone();
+    match &mut opened.body {
+        ItemBody::User {
+            body: UserBody::Message { text, .. },
+        }
+        | ItemBody::Assistant {
+            body: AssistantBody::Message { text } | AssistantBody::Thinking { text },
+            ..
+        } => *text = BoundedText::whole(""),
+        ItemBody::Assistant {
+            body: AssistantBody::ToolCall { call },
+            ..
+        } => {
+            if let ToolState::Running { output_so_far } = &mut call.state {
+                *output_so_far = None;
+            }
+        }
+        _ => {}
+    }
+    opened
+}
+
+/// The live text that brings each part from what was told to the item's text now: what was
+/// added to it, or, when the text no longer continues what was told, a new revision whole.
+fn tell_parts(item: &Item, parts: &mut BTreeMap<PartId, PartCursor>) -> Vec<LiveTextStep> {
+    let mut steps = Vec::new();
+    for (part, kind, text) in streamed_parts(item) {
+        let Ok(part_id) = part.parse::<PartId>() else {
+            continue;
+        };
+        let cursor = parts.get(&part_id);
+        let continued = cursor.and_then(|cursor| {
+            text.strip_prefix(cursor.sent.as_str())
+                .map(|added| (cursor.part_revision, cursor.sent.len(), added))
+        });
+        let (part_revision, from, added) = match continued {
+            Some((_, _, "")) => continue,
+            Some(continued) => continued,
+            None => {
+                let part_revision =
+                    cursor.map_or(1, |cursor| cursor.part_revision.saturating_add(1));
+                steps.push(LiveTextStep::Begin {
+                    item_id: item.id.clone(),
+                    part_id: part_id.clone(),
+                    kind,
+                    part_revision,
+                });
+                (part_revision, 0, text)
+            }
+        };
+        if let (false, Ok(from_byte)) = (added.is_empty(), u32::try_from(from)) {
+            steps.push(LiveTextStep::Append(LiveTextAddition {
+                item_id: item.id.clone(),
+                part_id: part_id.clone(),
+                part_revision,
+                from_byte,
+                text: added.to_owned(),
+            }));
+        }
+        parts.insert(
+            part_id,
+            PartCursor {
+                part_revision,
+                sent: text.to_owned(),
+            },
+        );
+    }
+    steps
+}
+
+#[cfg(test)]
+#[path = "provider_session_item_log_adapter_test.rs"]
+mod tests;

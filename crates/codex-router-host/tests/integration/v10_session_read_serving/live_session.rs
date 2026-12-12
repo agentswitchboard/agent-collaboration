@@ -176,8 +176,9 @@ async fn registered_sessions(stack: &V10Stack) -> usize {
 /// live; a follow from the baseline sends that history once, as of the saved head. No read
 /// creates a session.
 ///
-/// Not covered here: no production code yet records a session's items into the session log
-/// (G15), so the baseline holds no items and no item event follows it.
+/// The agent's reply to the earlier exchange was saved by the session's owner as it was told
+/// (DEL-12), so the baseline holds it, whole, under the Router's own UUIDv7 id. The reload's
+/// replay of the same reply is not saved again (R40).
 #[tokio::test]
 async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_live() {
     use super::read_client::ticket_credential;
@@ -303,16 +304,39 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
         .follow_events(&follow, &ticket, 1)
         .await
         .expect("follow");
+    let [frame] = baseline.as_slice() else {
+        panic!("one baseline frame: {baseline:?}");
+    };
+    let body = &frame["params"]["frame"];
     assert_eq!(
-        baseline,
-        vec![json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/switchboard/session_follow_frame",
-            "params": {"frame": {
-                "kind": "baseline", "ordinal": 1, "historyId": history_id,
-                "asOf": saved_head, "items": [],
-            }},
-        })]
+        (&body["kind"], &body["historyId"], &body["asOf"]),
+        (&json!("baseline"), &history_id, &saved_head),
+        "{frame}"
+    );
+    let items = body["items"].as_array().expect("baseline items");
+    let replies: Vec<&Value> = items
+        .iter()
+        .filter(|item| item["body"]["kind"] == "assistant")
+        .collect();
+    let [reply] = replies.as_slice() else {
+        panic!("the reply once: the reload's replay of it was not saved again: {frame}");
+    };
+    assert_eq!(
+        reply["body"]["body"],
+        json!({"kind": "message", "text": {"text": "beforeafter", "cut": false}}),
+        "the agent's whole reply was saved: {frame}"
+    );
+    let reply_id = reply["id"].as_str().expect("the reply's id");
+    assert_eq!(
+        uuid::Uuid::parse_str(reply_id).map(|id| id.get_version_num()),
+        Ok(7),
+        "the Router's own UUIDv7 id"
+    );
+    assert!(
+        items
+            .iter()
+            .all(|item| item["body"]["kind"] == "assistant" || item["body"]["kind"] == "session"),
+        "beside the reply, only the agent's notes about the session: {frame}"
     );
     assert_eq!(
         registered_sessions(&stack).await,
