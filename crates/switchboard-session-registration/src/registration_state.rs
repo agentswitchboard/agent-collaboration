@@ -176,6 +176,11 @@ impl StartupReadCustody {
     }
 }
 
+pub(super) enum StartupSnapshotState {
+    Pending,
+    Loaded(Vec<StartupRegistration>),
+}
+
 pub(super) struct StartupRegistration {
     pub(super) target: SessionRef,
     pub(super) attachment: ProviderRegistrationAttachment,

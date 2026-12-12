@@ -23,17 +23,12 @@ use super::{
     attachment_uses_link,
     registration_state::{
         RegisterFailure, RegistrationAttempt, RegistrationEndDuty, SaveDisposition, StartupDuty,
-        StartupRegistration, save_disposition,
+        StartupRegistration, StartupSnapshotState, save_disposition,
     },
     replacement_for,
 };
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
-
-enum StartupSnapshotState {
-    Pending,
-    Loaded(Vec<StartupRegistration>),
-}
 
 impl ProviderSessionRegistration {
     /// An error reports the first scan to the Host. The tracked watcher still retries it.
