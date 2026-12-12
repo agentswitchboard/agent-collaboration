@@ -141,6 +141,7 @@ fn peer_launch_with_behavior(
     behavior: &str,
 ) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
+        env_policy: Default::default(),
         persistence_target: ProviderPersistenceTarget::Unspecified,
         executable: std::path::PathBuf::from("node"),
         arguments: vec![

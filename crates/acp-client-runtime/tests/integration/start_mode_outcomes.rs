@@ -134,6 +134,7 @@ async fn lost_auto_answer_is_unconfirmed_held_and_has_no_allowance() {
     let approvals = Arc::new(CountingApprovals::default());
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 PERMISSION_MODE_AGENT.to_owned(),

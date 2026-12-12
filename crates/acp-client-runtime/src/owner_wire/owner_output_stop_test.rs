@@ -1,5 +1,6 @@
 //! The actual ordered receiver owns every admitted frame until it settles.
 
+use super::route_handover::restore_setting_frame;
 use super::*;
 use crate::{
     owner_opening_instance::OpeningInstance,
@@ -119,6 +120,7 @@ async fn stopped_writer_settles_each_queued_frame_once_as_unsent() {
                 UntypedMessage::new("session/prompt", serde_json::json!({}))
                     .expect("prompt request"),
                 ResponseKind::Prompt {
+                    quota: None,
                     authorization: authorization.clone(),
                     turn: TurnId(Uuid::now_v7()),
                     compact: false,

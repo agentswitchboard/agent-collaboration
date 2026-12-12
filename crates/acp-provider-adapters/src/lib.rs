@@ -7,6 +7,8 @@ extern crate self as acp_provider_adapters;
 
 mod agent_skill_roots;
 mod antigravity_behavior;
+pub mod antigravity_profile_adapter;
+pub mod antigravity_steps;
 mod claude_behavior;
 mod claude_launch;
 mod cursor_behavior;
@@ -29,3 +31,9 @@ pub use standard_behavior::StandardAcpBehavior;
 /// checker (`examples/check_recording.rs`). Never built for production.
 #[cfg(feature = "test-support")]
 pub mod owned_contract_checks;
+
+#[cfg(feature = "test-support")]
+pub const ANTIGRAVITY_FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/support/antigravity_fixture.ts"
+);

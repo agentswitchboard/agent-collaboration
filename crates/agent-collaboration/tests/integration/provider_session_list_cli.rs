@@ -51,6 +51,7 @@ async fn cli_dispatches_provider_session_list_by_endpoint_channel() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(
                 root.path().display().to_string(),

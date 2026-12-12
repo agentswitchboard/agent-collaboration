@@ -34,6 +34,7 @@ fn require_fixture_process_settled(root: &std::path::Path) -> TestResult {
 
 fn launch_authentication_fixture(root: &std::path::Path, scenario: &str) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
+        env_policy: Default::default(),
         executable: PathBuf::from("node"),
         arguments: vec![
             node_test_fixture::fixture_program("supervisor-integration-agent.ts")

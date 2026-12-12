@@ -65,6 +65,7 @@ pub(crate) enum OwnerCreateFailure {
 }
 
 struct ProvisionalCreate {
+    reservation: Option<std::sync::Weak<codex_router_antigravity_pool::AccountReservationGuard>>,
     door: std::sync::Weak<SessionOwnerDoor>,
     endpoint: EndpointRef,
     operation: OperationId,
@@ -105,7 +106,7 @@ impl SessionOwnerDoor {
         work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
     ) -> Result<OwnerCreateReport, OwnerCreateFailure> {
         self.create_with_registration(
-            endpoint, operation, setup, requested, work_roots, None, None,
+            endpoint, operation, setup, requested, work_roots, None, None, None,
         )
         .await
     }
@@ -123,6 +124,9 @@ impl SessionOwnerDoor {
         work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
         registration: Option<ProviderLaunchRegistration>,
         mcp_token_custody: Option<PendingCreateTokenCustody>,
+        reservation: Option<
+            std::sync::Weak<codex_router_antigravity_pool::AccountReservationGuard>,
+        >,
     ) -> Result<OwnerCreateReport, OwnerCreateFailure> {
         if self.retired.is_cancelled() {
             return Err(OwnerCreateFailure::TransportUnavailable);
@@ -148,6 +152,7 @@ impl SessionOwnerDoor {
         let recover_roots = work_roots.clone();
         let provisional_operation = operation.clone();
         let ports = ProvisionalCreate {
+            reservation,
             door: Arc::downgrade(self),
             endpoint,
             operation,
@@ -246,6 +251,7 @@ impl ProvisionalCreate {
             })
             .transpose()?;
         let reply = Box::new(CreateOpeningReply {
+            reservation: self.reservation.take(),
             operation,
             completion,
             prepared: self.prepared.clone(),

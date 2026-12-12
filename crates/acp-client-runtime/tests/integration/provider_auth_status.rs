@@ -137,6 +137,7 @@ async fn auth_update_before_first_session_is_shared_without_private_fields() {
     let root = tempfile::tempdir().expect("fixture root");
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![AUTH_FIXTURE.to_owned()],
             environment: Vec::new(),
@@ -173,6 +174,7 @@ async fn later_auth_change_publishes_capabilities_and_logged_out_status() {
     let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![AUTH_FIXTURE.to_owned(), "two-sessions".to_owned()],
             environment: Vec::new(),

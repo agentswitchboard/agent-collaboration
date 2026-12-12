@@ -2,3 +2,6 @@
 
 mod default_router_port_cutover;
 mod root_conversion_credentials;
+
+#[cfg(test)]
+mod antigravity_multi_account_e2e;

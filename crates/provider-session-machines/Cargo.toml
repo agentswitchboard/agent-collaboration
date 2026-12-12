@@ -14,6 +14,7 @@ state-machine-core.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+central-engine-test-support.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 
 [lints]

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO provider_session_records (\n                target_service_id,target_endpoint_id,target_session_id,\n                working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,\n                requested_mode,work_roots_json,scratch_folder,antigravity_account_id\n            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?\n            WHERE NOT EXISTS (\n                SELECT 1 FROM provider_session_records\n                WHERE target_session_id=? AND registration_phase IS NOT NULL\n            )\n            ON CONFLICT(target_service_id,target_endpoint_id,target_session_id) DO UPDATE SET\n                working_directory=excluded.working_directory,\n                requested_policy_json=excluded.requested_policy_json,\n                approver_json=excluded.approver_json,\n                updated_at_ms=excluded.updated_at_ms,\n                requested_mode=COALESCE(excluded.requested_mode,provider_session_records.requested_mode),\n                work_roots_json=COALESCE(excluded.work_roots_json,provider_session_records.work_roots_json),\n                scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder),\n                antigravity_account_id=COALESCE(excluded.antigravity_account_id,provider_session_records.antigravity_account_id)\n             WHERE provider_session_records.antigravity_account_id IS excluded.antigravity_account_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "8c928a580428081542c99eb59aab2f5c3bfe53fb766db3da1ee2aa0960e3019e"
+}

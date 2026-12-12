@@ -30,7 +30,8 @@ impl ExternalProviderSupervisor {
         >,
         owner_values: Arc<SessionOwnerApprovalValues>,
     ) {
-        for binding in self.inner.bindings.values() {
+        let clock = self.inner.clock.clone();
+        let attach: Arc<super::account_doors::AttachAccount> = Arc::new(move |binding| {
             let endpoint_attachment = attachment.for_endpoint();
             let reg_attachment = endpoint_attachment.clone();
             let ret_attachment = endpoint_attachment.clone();
@@ -41,7 +42,7 @@ impl ExternalProviderSupervisor {
                 switchboard_approval_custody::SessionOwnerApprovalBindings::with_close_notifier(
                     Arc::clone(&session_binding_port),
                     Arc::clone(&owner_values),
-                    Arc::clone(&self.inner.clock),
+                    Arc::clone(&clock),
                     move |provider_session_id, local_binding| {
                         reg_attachment
                             .register_local_session_binding(provider_session_id, local_binding);
@@ -64,7 +65,11 @@ impl ExternalProviderSupervisor {
             binding
                 .connection
                 .attach_approval_custody(endpoint_attachment);
+        });
+        for binding in self.inner.all_doors() {
+            attach(&binding);
         }
+        let _installed = self.inner.attach_account.set(attach);
     }
 
     /// Host composition calls this before serving its provider entry points.
@@ -112,7 +117,7 @@ impl ExternalProviderSupervisor {
                     async move {
                         if let Some(inner) = inner.upgrade() {
                             inner.revoke_session_mcp_token(&target);
-                            if let Some(binding) = inner.bindings.get(&target.endpoint) {
+                            if let Some(binding) = inner.for_session(&target) {
                                 let provider_session_id = String::from(target.session_id.clone());
                                 binding
                                     .connection

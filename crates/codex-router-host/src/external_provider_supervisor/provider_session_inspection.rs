@@ -15,11 +15,6 @@ pub(super) async fn inspect(
 ) -> Result<ProviderSessionInspectResult, ProviderInspectFailure> {
     let target = request.target;
     use provider_session_machines::session_owner::{HistoryAvailability, ObservedSetting};
-    let binding = supervisor
-        .inner
-        .bindings
-        .get(&target.endpoint)
-        .ok_or_else(|| failure(ProviderInspectFailureKind::Unavailable, &target))?;
     let record = router_clock::timeout(
         supervisor.inner.clock.as_ref(),
         std::time::Duration::from_secs(10),
@@ -37,6 +32,22 @@ pub(super) async fn inspect(
     .map_err(|_| failure(ProviderInspectFailureKind::Unavailable, &target))?
     .map_err(|_| failure(ProviderInspectFailureKind::Unavailable, &target))?
     .ok_or_else(|| failure(ProviderInspectFailureKind::NotFound, &target))?;
+    if let Some(profile) = supervisor
+        .inner
+        .bindings
+        .get(&target.endpoint)
+        .and_then(|b| b.profile.as_ref())
+        && let Some(id) = record.antigravity_account_id
+    {
+        profile
+            .pool
+            .record_pin(String::from(target.session_id.clone()), id)
+            .map_err(|_| failure(ProviderInspectFailureKind::Unavailable, &target))?;
+    }
+    let binding = supervisor
+        .inner
+        .for_session(&target)
+        .ok_or_else(|| failure(ProviderInspectFailureKind::Unavailable, &target))?;
     let snapshot = supervisor.owner_session_snapshot(&target);
     let capabilities = match snapshot
         .as_ref()

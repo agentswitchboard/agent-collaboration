@@ -11,6 +11,7 @@ async fn cursor_effort_setting_reports_adjusted_catalog_without_public_api_expan
     let provider_endpoint = endpoint("cursor-local")?;
     let creator = actor(provider_endpoint.clone(), "creator")?;
     let mut provider_launch = ExternalProviderLaunch {
+        env_policy: Default::default(),
         executable: PathBuf::from("node"),
         arguments: vec![
             concat!(

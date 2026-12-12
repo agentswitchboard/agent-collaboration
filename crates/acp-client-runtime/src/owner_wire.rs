@@ -23,10 +23,12 @@ pub mod owner_session_setting;
 pub mod owner_session_stream;
 mod owner_work_offers;
 mod prompt_terminal;
+mod turn_quota;
 pub(crate) use prompt_terminal::PromptTerminalReceiver;
 #[cfg(feature = "test-observation")]
 pub use prompt_terminal::TerminalAdmission;
 use prompt_terminal::{PromptTerminalSender, prompt_terminal_channel};
+pub use turn_quota::{QuotaFuture, TurnQuotaInspector};
 mod writer_reply_signals;
 
 use crate::acp_transport::{
@@ -39,9 +41,9 @@ use crate::owner_session_setting::{CorrelatedSetting, OwnerSettingWirePlan, Sett
 #[cfg(feature = "test-support")]
 use crate::session_owner_task::OwnerCompletion;
 use agent_client_protocol::schema::v1::CancelNotification;
-use agent_client_protocol::{Error, UntypedMessage};
 #[cfg(any(test, feature = "test-support"))]
-use agent_client_protocol::{JsonRpcMessage as _, schema::v1::CloseSessionRequest};
+use agent_client_protocol::schema::v1::CloseSessionRequest;
+use agent_client_protocol::{Error, UntypedMessage};
 use provider_session_machines::SessionGeneration;
 use provider_session_machines::harness_lifecycle::{CloseFact, LifecycleReply, SettingFact};
 #[cfg(feature = "test-support")]
@@ -99,6 +101,7 @@ type FixtureDispatchObservation =
 
 enum ResponseKind {
     Prompt {
+        quota: Option<Box<turn_quota::TurnQuota>>,
         authorization: DispatchAuthorization,
         turn: TurnId,
         compact: bool,
@@ -134,6 +137,7 @@ pub enum OwnerWireRefusal {
 pub(crate) type AcpOwnerEvents = dyn HarnessOwnerEvents<ProviderAuthStatus>;
 
 pub struct OwnerAcpWire {
+    quota: std::sync::OnceLock<Arc<dyn TurnQuotaInspector>>,
     transport: AcpTransport<AcpFrame>,
     pub(crate) provisional_permissions:
         Arc<crate::owner_opening_instance::ProvisionalPermissionRoutes>,
@@ -152,6 +156,9 @@ pub struct OwnerAcpWire {
 }
 
 impl OwnerAcpWire {
+    pub fn attach_quota_inspector(&self, inspector: Arc<dyn TurnQuotaInspector>) -> bool {
+        self.quota.set(inspector).is_ok()
+    }
     #[cfg(all(debug_assertions, feature = "test-observation"))]
     pub fn pause_work_handover_for_test(
         &self,
@@ -178,6 +185,7 @@ impl OwnerAcpWire {
         (
             Self {
                 transport,
+                quota: Default::default(),
                 provisional_permissions: Arc::default(),
                 route_edits: Mutex::default(),
                 #[cfg(any(test, feature = "test-observation"))]
@@ -564,178 +572,8 @@ impl OwnerAcpWire {
     pub(crate) fn allows_explicit_tool_request(&self, session: &str, tool: &str) -> bool {
         self.transport.allows_explicit_tool_request(session, tool)
     }
-
-    #[cfg(feature = "test-support")]
-    pub fn reapply_setting(
-        &self,
-        owner: OwnerIncarnation,
-        run: RunAttempt<LoadAttempt>,
-        setting: OwnerSetting,
-        plan: OwnerSettingWirePlan,
-        completion: OwnerCompletion,
-    ) -> Result<(), TransportRefusal> {
-        self.reapply_lifecycle_setting(
-            owner,
-            run,
-            setting,
-            plan,
-            completion.map(owner_event_for_restore_setting),
-        )
-    }
-
-    #[cfg(feature = "test-support")]
-    pub(crate) fn reapply_lifecycle_setting(
-        &self,
-        owner: OwnerIncarnation,
-        run: RunAttempt<LoadAttempt>,
-        setting: OwnerSetting,
-        plan: OwnerSettingWirePlan,
-        completion: LifecycleReply<SettingFact>,
-    ) -> Result<(), TransportRefusal> {
-        self.transport.enqueue_request(
-            TransportRun {
-                incarnation: owner,
-                generation: run.generation,
-            },
-            restore_setting_frame(run, setting, plan, completion),
-        )
-    }
-
-    pub(crate) fn reapply_exact_setting(
-        &self,
-        route: &crate::acp_transport::LifecycleRoute,
-        run: RunAttempt<LoadAttempt>,
-        setting: OwnerSetting,
-        plan: OwnerSettingWirePlan,
-        claim: &crate::owner_opening_instance::OpeningOffer,
-        completion: LifecycleReply<SettingFact>,
-    ) -> Result<(), TransportRefusal> {
-        self.transport.enqueue_lifecycle_request(
-            route,
-            claim,
-            restore_setting_frame(run, setting, plan, completion),
-        )
-    }
 }
-
-fn restore_setting_frame(
-    run: RunAttempt<LoadAttempt>,
-    setting: OwnerSetting,
-    plan: OwnerSettingWirePlan,
-    completion: LifecycleReply<SettingFact>,
-) -> AcpFrame {
-    let correlation = match setting.kind {
-        provider_session_machines::ProviderSettingKind::Fast => {
-            SettingCorrelation::RestoreFastOff {
-                run,
-                setting,
-                completion,
-            }
-        }
-        _ => SettingCorrelation::RestoreMode {
-            run,
-            setting,
-            completion,
-        },
-    };
-    let (message, setting) = plan.correlate(correlation);
-    AcpFrame::Request {
-        message,
-        correlation: ResponseKind::Setting(Box::new(setting)),
-    }
-}
-
-impl OwnerAcpWire {
-    pub(crate) fn take(
-        &self,
-        authorization: &DispatchAuthorization,
-    ) -> Result<DispatchResult, TransportRefusal> {
-        self.hand_over_work(authorization, || true)
-            .map_err(TransportRefusal::from)
-    }
-
-    pub(crate) fn hand_over_work(
-        &self,
-        authorization: &DispatchAuthorization,
-        still_requested: impl FnOnce() -> bool,
-    ) -> Result<DispatchResult, HandOverRefusal> {
-        let result = self
-            .transport
-            .hand_over_work(authorization, still_requested)?;
-        if matches!(result, DispatchResult::Taken(_))
-            && authorization.target
-                == provider_session_machines::session_owner::AuthorizationTarget::NewTurn
-        {
-            crate::provider_transport_diagnostics::record_prompt_enqueued();
-        }
-        Ok(result)
-    }
-
-    pub(crate) fn revoke(
-        &self,
-        authorization: &DispatchAuthorization,
-    ) -> Result<DispatchResult, TransportRefusal> {
-        self.transport.revoke(authorization)
-    }
-
-    pub fn revoke_incarnation(
-        &self,
-        owner: OwnerIncarnation,
-    ) -> Vec<(DispatchAuthorization, SlotEvidence)> {
-        self.transport.revoke_incarnation(owner)
-    }
-
-    pub fn forget(&self, authorization: &DispatchAuthorization) {
-        self.transport.forget(authorization);
-    }
-
-    pub fn abandon_incarnation(
-        &self,
-        owner: OwnerIncarnation,
-        asked_inputs: &BTreeSet<InputId>,
-    ) -> OwnerEvidence {
-        let evidence = self.transport.give_up_owner(owner, asked_inputs);
-        for generation in self.transport.runs_of(owner) {
-            self.apply_membership(owner, TurnMembership::Retire(generation));
-        }
-        evidence
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn enqueue_close(
-        &self,
-        owner: OwnerIncarnation,
-        run: RunAttempt<CloseAttempt>,
-        session: String,
-        completion: OwnerCompletion,
-    ) -> Result<(), OwnerWireRefusal> {
-        self.enqueue_lifecycle_close(owner, run, session, completion.map(owner_event_for_close))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn enqueue_lifecycle_close(
-        &self,
-        owner: OwnerIncarnation,
-        run: RunAttempt<CloseAttempt>,
-        session: String,
-        completion: LifecycleReply<CloseFact>,
-    ) -> Result<(), OwnerWireRefusal> {
-        let frame = AcpFrame::Request {
-            message: CloseSessionRequest::new(session)
-                .to_untyped_message()
-                .map_err(|_| OwnerWireRefusal::Encoding)?,
-            correlation: ResponseKind::Close { run, completion },
-        };
-        Ok(self.transport.enqueue_close(
-            TransportRun {
-                incarnation: owner,
-                generation: run.generation,
-            },
-            run.attempt,
-            frame,
-        )?)
-    }
-}
+mod route_handover;
 
 #[cfg(test)]
 #[path = "owner_wire/owner_output_stop_test.rs"]

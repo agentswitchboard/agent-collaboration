@@ -42,6 +42,7 @@ async fn cached_history_requires_the_current_managed_enrollment() {
         "agent_program":"claude", "session_kind":{"kind":"ordinary"}, "creator":{"kind":"router_operator"}
     })).expect("launch");
     let record = ProviderSessionRecord {
+        antigravity_account_id: None,
         target: super::to_stored_session(&managed).expect("stored target"),
         working_directory: root.path().display().to_string().try_into().expect("cwd"),
         requested_policy: collaboration_protocol::ProviderRequestedPolicy {
@@ -117,6 +118,7 @@ async fn publish_uses_injected_clock_for_inventory_activity() {
         serde_json::from_value(serde_json::json!({"humanId": "owner"})).expect("owner");
     store
         .record_session(&switchboard_session_store::ProviderSessionRecord {
+            antigravity_account_id: None,
             target: serde_json::from_value(serde_json::to_value(&session).expect("target"))
                 .expect("target"),
             working_directory: root.path().display().to_string().try_into().expect("cwd"),
@@ -164,6 +166,7 @@ async fn inventory_uses_first_user_message_and_existing_session_title() {
         serde_json::from_value(serde_json::json!({"humanId":"owner"})).expect("owner");
     store
         .record_session(&switchboard_session_store::ProviderSessionRecord {
+            antigravity_account_id: None,
             target: serde_json::from_value(serde_json::to_value(&session).expect("target"))
                 .expect("target"),
             working_directory: root.path().display().to_string().try_into().expect("cwd"),

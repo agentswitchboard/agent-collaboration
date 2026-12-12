@@ -59,6 +59,9 @@ pub const FULL_ACCESS_LAUNCH_REFUSAL: &str = "the launch arguments switch every 
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExternalProviderLaunchBinding {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fixture_principal: Option<String>,
+    pub antigravity_root: Option<PathBuf>,
     pub endpoint_id: EndpointId,
     pub label: NonEmptyText,
     pub provider: ProviderKind,
@@ -133,11 +136,15 @@ impl ExternalProviderLaunchBinding {
             return Err(FULL_ACCESS_LAUNCH_REFUSAL);
         }
         Ok(Self {
+            #[cfg(any(test, feature = "test-support"))]
+            fixture_principal: None,
+            antigravity_root: None,
             endpoint_id: EndpointId::try_from(provider.canonical_endpoint_id().to_owned())
                 .map_err(|_| "invalid external provider endpoint ID")?,
             label: NonEmptyText::try_from(profile.label.to_owned())?,
             provider,
             launch: crate::ExternalProviderLaunch {
+                env_policy: Default::default(),
                 persistence_target: acp_client_runtime::ProviderPersistenceTarget::Unspecified,
                 executable,
                 arguments,

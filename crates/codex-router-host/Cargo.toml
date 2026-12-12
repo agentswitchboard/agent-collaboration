@@ -31,6 +31,7 @@ keychain-test-support = [
 workspace = true
 
 [dependencies]
+codex-router-antigravity-pool = { path = "../codex-router-antigravity-pool" }
 router-clock.workspace = true
 state-machine-core.workspace = true
 provider-session-machines.workspace = true
@@ -89,6 +90,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+central-engine-test-support.workspace = true
+acp-provider-adapters = {path = "../acp-provider-adapters", features = ["test-support"]}
 # Tests install the process TLS provider before any client, as each entry does.
 switchboard-outbound-tls.workspace = true
 approval-request-protocol.workspace = true

@@ -39,6 +39,7 @@ async fn provider_process_transport_failure_remains_retryable() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from("/tmp".to_owned()).expect("cwd"),
             requested_policy: ProviderRequestedPolicy {
@@ -123,6 +124,7 @@ async fn live_peer_recheck_prevents_provider_load() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from("/tmp".to_owned()).expect("cwd"),
             requested_policy: ProviderRequestedPolicy {

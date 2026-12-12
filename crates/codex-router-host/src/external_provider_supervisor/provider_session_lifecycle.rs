@@ -22,6 +22,9 @@ pub(super) fn resume(
         backend
             .require_registered_target(deadline, &request.operation_id, &target)
             .await?;
+        let lease = backend
+            .fence_dispatch(&target, &request.operation_id)
+            .await?;
         let (binding, runtime) = backend.runtime_binding(
             &target.endpoint,
             &request.operation_id,
@@ -59,8 +62,13 @@ pub(super) fn resume(
         match prepared {
             PreparedOperation::Existing(operation) => Ok(existing_submission(operation)),
             PreparedOperation::Admitted { snapshot, live } => {
+                *live
+                    .lease
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = lease;
                 let operation_id = request.operation_id.clone();
                 let record = Box::new(provider_session_record(
+                    backend.inner.pin(&target),
                     target,
                     request.working_directory,
                     request.requested_policy,

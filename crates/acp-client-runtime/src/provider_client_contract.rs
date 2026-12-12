@@ -38,8 +38,16 @@ impl Display for ProviderErrorCorrelationId {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum LaunchEnvPolicy {
+    #[default]
+    InheritWithOverrides,
+    ClearAndAllowlist,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExternalProviderLaunch {
+    pub env_policy: LaunchEnvPolicy,
     pub executable: PathBuf,
     pub arguments: Vec<String>,
     pub environment: Vec<(String, String)>,

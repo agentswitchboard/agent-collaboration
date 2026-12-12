@@ -29,6 +29,12 @@ impl OwnerAcpWire {
         compact: bool,
         completion: ReservedWorkReply,
     ) -> Result<(), WorkOfferRefusal> {
+        let quota = self.quota.get().map(|hook| {
+            Box::new(super::turn_quota::TurnQuota::new(
+                hook.clone(),
+                session.clone(),
+            ))
+        });
         let request = PromptRequest::new(session, blocks);
         let route = TransportRun {
             incarnation: authorization.incarnation,
@@ -45,6 +51,7 @@ impl OwnerAcpWire {
             Some(turn),
             request.to_untyped_message(),
             ResponseKind::Prompt {
+                quota,
                 authorization,
                 turn,
                 compact,

@@ -99,6 +99,7 @@ members = [
     "crates/agent-session-tui",
     "crates/node-test-fixture",
     "crates/codex-router-auth",
+    "crates/codex-router-antigravity-pool",
     "crates/codex-router-cli",
     "crates/codex-router-quota-service",
     "crates/agent-router-quota-tui",

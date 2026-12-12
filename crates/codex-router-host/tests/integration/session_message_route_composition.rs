@@ -146,6 +146,7 @@ async fn host_router_selects_peer_and_provider_without_cross_loading() {
     for target in [&unloaded, &unloaded_cursor] {
         store
             .record_session(&ProviderSessionRecord {
+                antigravity_account_id: None,
                 target: target.clone(),
                 working_directory: ProviderWorkingDirectory::try_from(
                     root.path().display().to_string(),

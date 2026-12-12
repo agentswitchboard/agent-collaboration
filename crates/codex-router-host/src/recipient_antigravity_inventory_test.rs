@@ -43,6 +43,8 @@ fn provider_record(
     };
     let actor = ProviderIdentity::Session(target.clone());
     ProviderSessionRecord {
+        antigravity_account_id: (provider == ProviderKind::Antigravity)
+            .then(|| uuid::Uuid::from_u128(0x00000000000070008000000000000001)),
         target,
         working_directory: ProviderWorkingDirectory::try_from(folder.display().to_string())
             .unwrap(),

@@ -137,6 +137,7 @@ async fn assert_cancel_order(kind: &str, expired: bool) {
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let client = AgentSessionClient::initialize_with_mcp_http(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 INTERACTION_FIXTURE.to_owned(),

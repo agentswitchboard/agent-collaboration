@@ -112,6 +112,7 @@ impl ExternalProviderSupervisor {
         let backend = self;
         {
             let target = request.target.clone();
+            let lease = backend.fence_prompt(&target, &request.operation_id).await?;
             let (binding, runtime) = backend.runtime_binding(
                 &target.endpoint,
                 &request.operation_id,
@@ -167,6 +168,10 @@ impl ExternalProviderSupervisor {
                     acceptance: None,
                 }),
                 PreparedOperation::Admitted { mut snapshot, live } => {
+                    *live
+                        .lease
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = lease;
                     let operation = request.operation_id.clone();
                     let input = request.input_id.clone();
                     match backend
@@ -213,11 +218,8 @@ impl ExternalProviderSupervisor {
                                     .await;
                                 }
                                 match settled {
-                                    Ok(settled) => retained_prompt(
-                                        runtime.connection.as_ref(),
-                                        operation,
-                                        target,
-                                        settled,
+                                    Ok(settled) => retained_profile_prompt(
+                                        &runtime, operation, target, settled,
                                     ),
                                     Err(_) => ProviderOperationCompletion::Failure(owner_failure(
                                         operation,
@@ -427,6 +429,34 @@ async fn wait_at_steer_fixture(pause: &std::sync::Mutex<Option<super::AdmissionT
     }
 }
 
+pub(super) fn retained_profile_prompt(
+    runtime: &super::RuntimeBinding,
+    operation: OperationId,
+    target: SessionRef,
+    settled: crate::session_owner_calls::OwnedSettlement,
+) -> ProviderOperationCompletion {
+    let detail = match &settled.reply {
+        SessionOwnerReply::PromptFailed { failure, .. } => runtime
+            .profile
+            .as_ref()
+            .and_then(|profile| profile.pool.take_detail(failure.correlation_id)),
+        _ => None,
+    };
+    let mut completion = retained_prompt(runtime.connection.as_ref(), operation, target, settled);
+    if let (
+        Some(message),
+        ProviderOperationCompletion::Owned {
+            result: Err(failure),
+            ..
+        },
+    ) = (detail, &mut completion)
+        && let Ok(message) = NonEmptyText::try_from(message)
+    {
+        failure.message = message;
+    }
+    completion
+}
+
 pub(super) fn retained_prompt(
     connection: &dyn super::HarnessConnection,
     operation: OperationId,
@@ -543,80 +573,11 @@ pub(super) fn retained_prompt(
 /// A prompt whose permission request the Router refused: the refusal, then
 /// why the in-folder allowance did not allow the request, cut to fit a
 /// failure message, with the full detail alongside.
-fn permission_rejected_failure(
-    refusal: &session_event_model::ExternalProviderApprovalRefusalReason,
-    operation: OperationId,
-    target: SessionRef,
-) -> ConversationOperationFailure {
-    let denial = refusal.permission_denial();
-    let message = match denial {
-        Some(denial) => format!("{}; {denial}", refusal.message()),
-        None => refusal.message().to_owned(),
-    };
-    let mut rejected = failure(
-        ConversationOperationFailureKind::PermissionRejected,
-        ConversationOperationFailureStage::Settlement,
-        ProviderOperationEffect::Applied,
-        within_failure_message_limit(&message),
-        operation,
-        Some(target),
-    );
-    rejected.permission_denial = denial.cloned();
-    rejected
-}
-
-/// The longest prefix of `message` a failure message holds, on a character
-/// boundary.
-fn within_failure_message_limit(message: &str) -> &str {
-    const MAX_FAILURE_MESSAGE_BYTES: usize = 4096;
-    let end = message.floor_char_boundary(MAX_FAILURE_MESSAGE_BYTES);
-    message.get(..end).unwrap_or(message)
-}
-
-fn reported_prompt_failure(reply: &SessionOwnerReply) -> Option<OperationFailureCause> {
-    match reply {
-        SessionOwnerReply::PromptFailed { failure, .. } => {
-            Some(OperationFailureCause::HarnessCoded(*failure))
-        }
-        SessionOwnerReply::PromptCompleted { completion, .. } => {
-            match completion.local_cause.as_ref() {
-                Some(session_event_model::LocalCause::Other(cause))
-                    if cause == "compactionUnconfirmed" =>
-                {
-                    Some(OperationFailureCause::CompactionUnconfirmed)
-                }
-                Some(session_event_model::LocalCause::OutputOverflow) => {
-                    Some(OperationFailureCause::PromptOutputLimitExceeded)
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-fn message_size_failure(oversized: bool) -> Option<OperationFailureCause> {
-    oversized.then_some(OperationFailureCause::MessageTooLarge)
-}
-
-fn unsettled_prompt_failure(
-    operation: OperationId,
-    target: &SessionRef,
-    oversized: bool,
-) -> ConversationOperationFailure {
-    match message_size_failure(oversized) {
-        Some(cause) => runtime_failure(operation, Some(target.clone()), cause),
-        None => failure(
-            ConversationOperationFailureKind::OutcomeUnknown,
-            ConversationOperationFailureStage::Dispatch,
-            ProviderOperationEffect::Unknown,
-            "provider dispatch outcome is unknown",
-            operation,
-            Some(target.clone()),
-        ),
-    }
-}
-
+#[path = "prompt_failure_mapping.rs"]
+mod prompt_failure_mapping;
+use prompt_failure_mapping::{
+    permission_rejected_failure, reported_prompt_failure, unsettled_prompt_failure,
+};
 #[cfg(test)]
 #[path = "provider_owner_prompt_failure_test.rs"]
 mod failure_tests;

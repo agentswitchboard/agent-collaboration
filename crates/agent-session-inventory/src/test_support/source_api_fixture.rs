@@ -147,6 +147,7 @@ impl SourceApiFixture {
                 .lock()
                 .await
                 .record_session(&ProviderSessionRecord {
+                    antigravity_account_id: None,
                     target: target.clone(),
                     working_directory: "/source/provider".to_owned().try_into().unwrap(),
                     requested_policy: ProviderRequestedPolicy {

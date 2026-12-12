@@ -119,6 +119,7 @@ async fn run_elicitation(
     });
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 ELICITATION_FIXTURE.to_owned(),

@@ -8,6 +8,7 @@ pub mod cache_warm_machine;
 pub mod cache_warm_policy;
 pub mod harness_lifecycle;
 pub mod monotonic_instant;
+pub mod operation_scope;
 mod provider_model_reasoning;
 mod provider_setting_choice;
 pub mod provider_setting_kind;
@@ -24,6 +25,7 @@ pub mod session_refusal_answers;
 pub mod session_setting_machine;
 pub mod session_turn_machine;
 pub mod tool_ownership;
+pub mod uncertainty_cell_machine;
 
 pub use monotonic_instant::MonotonicInstant;
 pub use provider_model_reasoning::{

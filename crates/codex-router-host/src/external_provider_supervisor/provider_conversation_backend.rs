@@ -9,11 +9,11 @@ use super::{
     Duration, EndpointRef, ExternalProviderSupervisor, OperationId, PreparedOperation,
     ProviderBindingIdentity, ProviderConversationBackend, ProviderConversationFuture,
     ProviderOperationEffect, ProviderOperationKind, ProviderOperationStage,
-    ProviderPromptContentsRequest, ProviderReconciliationState, ProviderSessionInspectFuture,
-    ProviderSessionInspectRequest, ProviderSettingsAcceptRequest, ProviderSettingsFuture,
-    ProviderSettingsSetRequest, admitted_submission, existing_submission, failure,
-    provider_session_inspection, provider_session_lifecycle, provider_session_record,
-    provider_settings_control, snapshot_failure, snapshot_from_record, unavailable_failure,
+    ProviderPromptContentsRequest, ProviderSessionInspectFuture, ProviderSessionInspectRequest,
+    ProviderSettingsAcceptRequest, ProviderSettingsFuture, ProviderSettingsSetRequest,
+    admitted_submission, existing_submission, failure, provider_session_inspection,
+    provider_session_lifecycle, provider_session_record, provider_settings_control,
+    snapshot_failure, snapshot_from_record, unavailable_failure,
 };
 
 impl ProviderConversationBackend for ExternalProviderSupervisor {
@@ -153,6 +153,9 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
             backend
                 .require_registered_target(deadline, &request.operation_id, &target)
                 .await?;
+            let lease = backend
+                .fence_dispatch(&target, &request.operation_id)
+                .await?;
             let (binding, runtime) = backend.runtime_binding(
                 &target.endpoint,
                 &request.operation_id,
@@ -180,8 +183,13 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
             match prepared {
                 PreparedOperation::Existing(operation) => Ok(existing_submission(operation)),
                 PreparedOperation::Admitted { snapshot, live } => {
+                    *live
+                        .lease
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = lease;
                     let operation_id = request.operation_id.clone();
                     let record = Box::new(provider_session_record(
+                        backend.inner.pin(&target),
                         target,
                         request.working_directory,
                         request.requested_policy,
@@ -523,14 +531,11 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
                 return snapshot_from_record(record)
                     .map_err(|message| snapshot_failure(request.operation_id, message));
             }
-            let record = if record.reconciliation_state == ProviderReconciliationState::Unresolved {
-                store
-                    .record_not_reconcilable(&request.operation_id, self.inner.now_ms())
-                    .await
-                    .map_err(|_| unavailable_failure(request.operation_id.clone(), record.target))?
-            } else {
-                record
-            };
+            let target = record.target.clone();
+            let record = store
+                .reconcile_unowned_operation(record, self.inner.now_ms())
+                .await
+                .map_err(|_| unavailable_failure(request.operation_id.clone(), target))?;
             self.inner.refresh_durable_operation(&record);
             drop(store);
             snapshot_from_record(record).map_err(|message| {

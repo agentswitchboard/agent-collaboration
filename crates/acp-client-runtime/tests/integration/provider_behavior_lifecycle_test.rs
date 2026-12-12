@@ -57,6 +57,7 @@ async fn lifecycle_profile_reopens_same_id_and_replays_only_on_load() {
         Duration::from_secs(3),
         AgentSessionClient::initialize(
             ExternalProviderLaunch {
+                env_policy: Default::default(),
                 executable: PathBuf::from("node"),
                 arguments: vec![
                     concat!(

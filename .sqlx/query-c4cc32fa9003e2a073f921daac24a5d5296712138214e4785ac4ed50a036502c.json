@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT operation_id,operation_kind,binding_json,\n                    target_service_id,target_endpoint_id,target_session_id,\n                    stage,effect,reconciliation_state,admitted_at_ms,dispatched_at_ms,\n                    terminal_at_ms,terminal_stop_reason,updated_at_ms\n             FROM provider_operations WHERE operation_id=?",
+  "query": "SELECT operation_id,operation_kind,binding_json,\n                    target_service_id,target_endpoint_id,target_session_id,\n                    stage,effect,reconciliation_state,admitted_at_ms,dispatched_at_ms,\n                    terminal_at_ms,terminal_stop_reason,updated_at_ms,antigravity_account_id\n             FROM provider_operations WHERE operation_id=?",
   "describe": {
     "columns": [
       {
@@ -156,6 +156,17 @@
             "name": "updated_at_ms"
           }
         }
+      },
+      {
+        "name": "antigravity_account_id",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_operations",
+            "name": "antigravity_account_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -175,8 +186,9 @@
       true,
       true,
       true,
-      false
+      false,
+      true
     ]
   },
-  "hash": "80169c9ef0c1ae435e5fb211b7b096ac8b04bc12748de0a1b8fd958fb120ac98"
+  "hash": "c4cc32fa9003e2a073f921daac24a5d5296712138214e4785ac4ed50a036502c"
 }

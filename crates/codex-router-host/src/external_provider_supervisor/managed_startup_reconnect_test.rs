@@ -134,6 +134,7 @@ async fn host_retries_startup_recovery_when_the_selected_carrier_retires_before_
     before_restart
         .record_provider_launch(
             &ProviderSessionRecord {
+                antigravity_account_id: None,
                 target: target.clone(),
                 working_directory: host_root.path().display().to_string().try_into().unwrap(),
                 requested_policy: ProviderRequestedPolicy {

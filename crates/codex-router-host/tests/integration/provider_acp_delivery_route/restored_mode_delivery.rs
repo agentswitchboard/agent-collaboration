@@ -72,6 +72,7 @@ async fn an_already_loaded_session_accepts_delivery_despite_a_mode_difference() 
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: working_directory.clone(),
             requested_policy: policy.clone(),

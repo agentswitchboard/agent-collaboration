@@ -66,6 +66,7 @@ impl RouterCloseFixture {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                antigravity_account_id: None,
                 target: target.clone(),
                 working_directory: cwd.clone(),
                 requested_policy: policy.clone(),

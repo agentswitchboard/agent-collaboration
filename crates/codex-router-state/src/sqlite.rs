@@ -4,6 +4,7 @@ mod account_removal;
 mod account_store;
 mod active_leases;
 mod affinity_store;
+mod antigravity_registry;
 #[cfg(any(test, feature = "sync-rusqlite-fixtures"))]
 mod legacy_schema_v1to5;
 #[cfg(any(test, feature = "sync-rusqlite-fixtures"))]

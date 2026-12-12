@@ -126,6 +126,7 @@ async fn run_permission_fixture(mode: &str) -> (Arc<CaptureInteractionPort>, ser
     let port = Arc::new(CaptureInteractionPort::default());
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 PERMISSION_FIXTURE.to_owned(),

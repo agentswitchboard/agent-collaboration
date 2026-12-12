@@ -147,9 +147,15 @@ impl OwnerAcpOutput {
                     };
                     // A steer by concurrent prompt goes out only while its
                     // turn is still running on the wire.
-                    let Some(correlation) = correlation.enter_turn(&turns) else {
+                    let Some(mut correlation) = correlation.enter_turn(&turns) else {
                         continue;
                     };
+                    if let ResponseKind::Prompt {
+                        quota: Some(turn), ..
+                    } = &mut correlation
+                    {
+                        turn.capture(&replies).await;
+                    }
                     let request = connection.send_request(message);
                     #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
                     if let Some((authorization, method)) = witness {
@@ -313,6 +319,7 @@ impl ResponseKind {
                 authorization,
                 turn,
                 compact,
+                quota,
                 reader,
                 completion,
             } => {
@@ -322,7 +329,8 @@ impl ResponseKind {
                     completion.send(WorkReply::ConnectionLost);
                 } else if let Some((terminal, reader)) = turns.primary_settled(
                     key,
-                    PromptTerminal::new(turn, compact, authorization, reply, completion),
+                    PromptTerminal::new(turn, compact, authorization, reply, completion)
+                        .with_quota(quota),
                     reader,
                 ) {
                     terminal.route(reader);

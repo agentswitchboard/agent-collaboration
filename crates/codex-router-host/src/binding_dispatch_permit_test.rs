@@ -62,6 +62,7 @@ fn guarded_refresh_tracks_every_committed_blocker(case: hegel::TestCase) {
     let outcomes = cell.outcomes.get().unwrap();
     lock(outcomes).record_unknown(unrelated.clone(), None, UnknownRecovery::Blocks);
     let mut row = ProviderOperationRecord {
+        antigravity_account_id: None,
         operation_id: operation.clone(),
         operation_kind: ProviderOperationKind::ConversationPrompt,
         binding: ConversationBindingIdentity::ExternalProvider { binding: identity },

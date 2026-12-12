@@ -129,6 +129,7 @@ impl SessionEventSink for ReplaySink {
 
 fn fixture_launch(marker: &std::path::Path) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
+        env_policy: Default::default(),
         executable: PathBuf::from("node"),
         arguments: vec![
             REPLAY_FIXTURE.to_owned(),
@@ -150,6 +151,7 @@ async fn live_update_continues_replayed_item_projection() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![REPLAY_LIVE_TOOL_FIXTURE.to_owned(), "live".to_owned()],
             environment: Vec::new(),
@@ -358,6 +360,7 @@ async fn session_load_publishes_two_historical_turns_and_items() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![REPLAY_ITEMS_FIXTURE.to_owned(), "items".to_owned()],
             environment: Vec::new(),

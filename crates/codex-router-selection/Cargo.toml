@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+chrono.workspace = true
 codex-router-core.workspace = true
 codex-router-quota.workspace = true
 base64.workspace = true
@@ -20,6 +21,8 @@ sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+central-engine-test-support.workspace = true
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 proptest.workspace = true
 
 [[test]]

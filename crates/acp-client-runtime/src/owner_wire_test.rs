@@ -142,6 +142,7 @@ async fn settle_prompt_error(provider_shutdown: CancellationToken) -> SessionSna
         panic!("reserve prompt completion");
     };
     let correlation = ResponseKind::Prompt {
+        quota: None,
         authorization: authorization.clone(),
         turn,
         compact: false,

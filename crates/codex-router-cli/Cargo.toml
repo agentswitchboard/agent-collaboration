@@ -27,6 +27,7 @@ keychain-test-support = [
 workspace = true
 
 [dependencies]
+codex-router-antigravity-pool = { path = "../codex-router-antigravity-pool" }
 collaboration-client = { path = "../collaboration-client", version = "0.1.14" }
 codex-router-quota-service = { version = "0.1.105", path = "../codex-router-quota-service" }
 agent-router-quota-tui = { version = "0.1.105", path = "../agent-router-quota-tui" }
@@ -85,13 +86,19 @@ switchboard-machine-enrollment-store = { path = "../switchboard-machine-enrollme
 uuid.workspace = true
 
 [dev-dependencies]
+central-engine-test-support.workspace = true
+acp-provider-adapters = { path = "../acp-provider-adapters", features = ["test-support"] }
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+node-test-fixture = { path = "../node-test-fixture" }
+switchboard-session-store.workspace = true
+
 nix = { workspace = true, features = ["process", "signal"] }
 codex-router-quota-reset-test-harness = { path = "../codex-router-quota-reset-test-harness", version = "0.1.126", default-features = false }
 agent-collaboration-tui = { workspace = true, features = ["test-support"] }
 agent-router-quota-tui = { version = "0.1.105", path = "../agent-router-quota-tui", features = ["test-support"] }
 codex-router-quota-service = { version = "0.1.105", path = "../codex-router-quota-service", features = ["test-support"] }
 tempfile = "3.27.0"
-codex-router-host = { path = "../codex-router-host", version = "0.1.4", features = ["keychain-test-support"] }
+codex-router-host = { path = "../codex-router-host", version = "0.1.4", features = ["keychain-test-support","runtime-test-support","test-support"] }
 codex-router-secret-store = { path = "../codex-router-secret-store", version = "0.1.4", features = ["keychain-test-guard", "test-support"] }
 codex-router-auth = { path = "../codex-router-auth", version = "0.1.4", features = ["sync-rusqlite-fixtures", "test-support"] }
 codex-router-state = { path = "../codex-router-state", version = "0.1.4", features = ["sync-rusqlite-fixtures"] }

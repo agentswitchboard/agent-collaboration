@@ -60,6 +60,7 @@ fn installation() -> Result<Installation, Box<dyn std::error::Error>> {
 
 fn launch(executable: &Path) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
+        env_policy: Default::default(),
         executable: executable.into(),
         arguments: vec![],
         environment: vec![("ROUTER_NONSECRET_FIXTURE".into(), "preserve".into())],
