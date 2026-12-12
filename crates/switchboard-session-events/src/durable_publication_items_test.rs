@@ -1,0 +1,519 @@
+//! DEL-12 through the durable publisher: typed items reach the session log under the ids and
+//! places the typed view gave them, their text reaches live readers, a replayed or
+//! Router-placed item is never saved here, and an item of a batch the log did not save is
+//! never shown (R47).
+
+use session_event_model::{
+    DraftItemBody, ItemCorrelation, ItemFamily, SessionEvent, SourceItemKey, StopReason,
+    TurnOutcome, TypedItemFact,
+};
+use switchboard_session_log::{PlaceWindow, SearchReadScope, SessionLogEventPayload};
+use switchboard_session_payloads::{
+    AssistantBody, BoundedText, FirstSeenAtMs, Item, ItemBody, UserBody,
+};
+
+use super::{
+    Fixture, baseline, durable_numbers, ended, fixture, last_applied, log_key, publisher,
+    saved_numbers, stamp, started,
+};
+use crate::{
+    DurablePublicationOutcome, RouterUserMessage, SessionLiveChange, TypedItemChange,
+    owner_inbox::HubPublicationFact,
+};
+
+fn named(family: ItemFamily, name: &str) -> ItemCorrelation {
+    ItemCorrelation {
+        family,
+        source_key: SourceItemKey::AgentNamed(name.to_owned()),
+    }
+}
+
+fn drafted(correlation: &ItemCorrelation, body: DraftItemBody) -> HubPublicationFact {
+    HubPublicationFact::Item(TypedItemFact::Drafted {
+        correlation: correlation.clone(),
+        body,
+    })
+}
+
+fn completed(correlation: &ItemCorrelation) -> HubPublicationFact {
+    HubPublicationFact::Item(TypedItemFact::Completed {
+        correlation: correlation.clone(),
+    })
+}
+
+fn reply(text: &str) -> DraftItemBody {
+    DraftItemBody::Assistant(AssistantBody::Message {
+        text: BoundedText::whole(text),
+    })
+}
+
+fn user(text: &str) -> DraftItemBody {
+    DraftItemBody::User(UserBody::Message {
+        text: BoundedText::whole(text),
+        sender: String::new(),
+        display_alias: None,
+        body_ref: None,
+    })
+}
+
+fn finished(turn: &str) -> HubPublicationFact {
+    HubPublicationFact::Event(SessionEvent::TurnEnded {
+        turn_id: turn.to_owned(),
+        outcome: TurnOutcome::Ended {
+            stop_reason: StopReason::EndTurn,
+            local_cause: None,
+        },
+    })
+}
+
+/// Every saved item event in the log, in order, as `(kind, item id, place)`.
+async fn saved_item_events(fixture: &Fixture) -> Vec<(&'static str, String, u64)> {
+    let Some(head) = fixture.writer.head(&log_key()).await.expect("head") else {
+        return Vec::new();
+    };
+    fixture
+        .writer
+        .events_after(&head.history_id, 0, 100)
+        .await
+        .expect("events")
+        .into_iter()
+        .filter_map(|event| match event.record.payload {
+            SessionLogEventPayload::ItemOpened { item } => Some(("opened", item)),
+            SessionLogEventPayload::ItemFinished { item } => Some(("finished", item)),
+            SessionLogEventPayload::ItemCorrected { item } => Some(("corrected", item)),
+            SessionLogEventPayload::ItemInterrupted { item } => Some(("interrupted", item)),
+            _ => None,
+        })
+        .map(|(kind, item)| (kind, item.id.as_str().to_owned(), item.order.get()))
+        .collect()
+}
+
+fn text_of(item: &Item) -> &str {
+    match &item.body {
+        ItemBody::Assistant {
+            body: AssistantBody::Message { text },
+            ..
+        }
+        | ItemBody::User {
+            body: UserBody::Message { text, .. },
+        } => text.text(),
+        _ => "",
+    }
+}
+
+#[tokio::test]
+async fn a_streamed_reply_reaches_the_log_and_live_readers_under_the_views_own_id_and_place() {
+    let fixture = fixture(8).await;
+    let publisher = publisher(&fixture);
+    let message = named(ItemFamily::AgentMessage, "msg-1");
+    publisher
+        .publish_rebase(stamp(&fixture, 1), baseline())
+        .await;
+    let first = publisher
+        .publish_commit(stamp(&fixture, 2), vec![started("turn-1")], 0)
+        .await;
+    let mut live = fixture
+        .writer
+        .capture_head_and_subscribe(&log_key())
+        .await
+        .expect("join")
+        .expect("the session has a log");
+
+    let outcomes = [
+        publisher
+            .publish_commit(stamp(&fixture, 3), vec![drafted(&message, reply("Hel"))], 0)
+            .await,
+        publisher
+            .publish_commit(
+                stamp(&fixture, 4),
+                vec![drafted(&message, reply("Hello world"))],
+                0,
+            )
+            .await,
+        publisher
+            .publish_commit(
+                stamp(&fixture, 5),
+                vec![completed(&message), finished("turn-1")],
+                0,
+            )
+            .await,
+    ];
+    let mut changes = Vec::new();
+    while let Ok(change) = live.changes.try_recv() {
+        changes.push(change);
+    }
+    let shown = fixture
+        .hub
+        .typed_items_snapshot(fixture.session.clone())
+        .await
+        .expect("typed items");
+    let head = fixture
+        .writer
+        .head(&log_key())
+        .await
+        .expect("head")
+        .expect("log");
+    let saved_items = fixture
+        .writer
+        .items_as_of(
+            &head.history_id,
+            head.newest_event_number,
+            PlaceWindow::Older {
+                before: None,
+                limit: 10,
+            },
+        )
+        .await
+        .expect("saved items");
+    let hits = fixture
+        .writer
+        .search("world", &SearchReadScope::ThisMachine, 10)
+        .await
+        .expect("search");
+
+    assert_eq!(first, DurablePublicationOutcome::Applied);
+    assert_eq!(outcomes, [DurablePublicationOutcome::Applied; 3]);
+    let [shown_item] = shown.items.as_slice() else {
+        panic!("one item is shown: {:?}", shown.items);
+    };
+    let id = shown_item.id.as_str().to_owned();
+    let place = shown_item.order.get();
+    assert_eq!(
+        saved_item_events(&fixture).await,
+        [
+            ("opened", id.clone(), place),
+            ("finished", id.clone(), place)
+        ],
+        "the log saved the view's own id and place, opened once and finished once"
+    );
+    let kinds: Vec<String> = changes
+        .iter()
+        .map(|change| match change {
+            SessionLiveChange::Saved(event) => format!("saved {}", event.record.payload.kind()),
+            SessionLiveChange::PartRevision { part_revision, .. } => {
+                format!("revision {part_revision}")
+            }
+            SessionLiveChange::TextAdded(addition) => {
+                format!("text {} {}", addition.from_byte, addition.text)
+            }
+            SessionLiveChange::PartClosed { .. } => "closed".to_owned(),
+            SessionLiveChange::HistoryReplaced { .. } => "replaced".to_owned(),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "saved itemOpened",
+            "revision 1",
+            "text 0 Hel",
+            "text 3 lo world",
+            "saved itemFinished",
+            "closed",
+            "saved turnEnded",
+        ],
+        "a live reader sees the opening, the text once, then the finish before the turn's end"
+    );
+    let [saved] = saved_items.as_slice() else {
+        panic!("one saved item: {saved_items:?}");
+    };
+    assert_eq!(saved.item.id.as_str(), id);
+    assert_eq!(text_of(&saved.item), "Hello world");
+    assert_eq!(text_of(shown_item), "Hello world");
+    assert!(
+        hits.iter().any(|hit| hit.item_id == id),
+        "the finished reply is searchable: {hits:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_replayed_item_is_shown_and_never_saved_again() {
+    let fixture = fixture(8).await;
+    let publisher = publisher(&fixture);
+    let old = named(ItemFamily::AgentMessage, "old-reply");
+    publisher
+        .publish_rebase(stamp(&fixture, 1), baseline())
+        .await;
+
+    let replayed = publisher
+        .publish_commit(
+            stamp(&fixture, 2),
+            vec![
+                HubPublicationFact::ReplayedItem(TypedItemFact::Drafted {
+                    correlation: old.clone(),
+                    body: reply("from before"),
+                }),
+                HubPublicationFact::ReplayedItem(TypedItemFact::Completed { correlation: old }),
+            ],
+            0,
+        )
+        .await;
+    let shown = fixture
+        .hub
+        .typed_items_snapshot(fixture.session.clone())
+        .await
+        .expect("typed items");
+
+    assert_eq!(replayed, DurablePublicationOutcome::Applied);
+    assert_eq!(shown.items.len(), 1, "the replayed item is shown");
+    assert_eq!(saved_numbers(&fixture).await, 0, "nothing was saved");
+}
+
+/// R62: the Router's user message is saved by the command owner; neither its echo after the
+/// placement nor an echo seen before it is saved by the publisher, and an earlier echo it
+/// opened never stops the command owner from finishing the adopted message.
+#[tokio::test]
+async fn the_routers_user_messages_and_their_echoes_are_never_saved_by_the_publisher() {
+    let fixture = fixture(8).await;
+    let publisher = publisher(&fixture);
+    publisher
+        .publish_rebase(stamp(&fixture, 1), baseline())
+        .await;
+    publisher
+        .publish_commit(stamp(&fixture, 2), vec![started("turn-1")], 0)
+        .await;
+    let router_message = |item_id: &str, text: &str| RouterUserMessage {
+        item_id: item_id.parse().expect("item id"),
+        turn: "turn-1".parse().expect("turn id"),
+        text: BoundedText::whole(text),
+        sender: "person".to_owned(),
+        display_alias: None,
+        body_ref: None,
+        first_seen_at_ms: FirstSeenAtMs::try_from(0_u64).expect("time"),
+        echo_match_text: text.to_owned(),
+    };
+    // Placed first, echoed after.
+    fixture
+        .hub
+        .place_router_user_message(&fixture.session, router_message("prompt-1", "first"))
+        .await
+        .expect("placed");
+    let late_echo = named(ItemFamily::UserMessage, "echo-1");
+    let echoed_after = publisher
+        .publish_commit(
+            stamp(&fixture, 3),
+            vec![drafted(&late_echo, user("first")), completed(&late_echo)],
+            0,
+        )
+        .await;
+    // Echoed first, placed after: the echo's item becomes the Router's message.
+    let early_echo = named(ItemFamily::UserMessage, "echo-2");
+    let echoed_before = publisher
+        .publish_commit(
+            stamp(&fixture, 4),
+            vec![drafted(&early_echo, user("second")), completed(&early_echo)],
+            0,
+        )
+        .await;
+    let adopted = fixture
+        .hub
+        .place_router_user_message(&fixture.session, router_message("prompt-2", "second"))
+        .await
+        .expect("adopted");
+    // What the command owner saves for the adopted message (prompt_delivery, R71).
+    let adopted_item = Item {
+        id: adopted.id.clone(),
+        turn: Some("turn-1".parse().expect("turn id")),
+        order: adopted.order,
+        first_seen_at_ms: adopted.first_seen_at_ms,
+        body: ItemBody::User {
+            body: UserBody::Message {
+                text: BoundedText::whole("second"),
+                sender: "person".to_owned(),
+                display_alias: None,
+                body_ref: None,
+            },
+        },
+    };
+    let command_owner_save = fixture
+        .writer
+        .commit_events(
+            log_key(),
+            None,
+            vec![
+                fixture
+                    .writer
+                    .new_event(SessionLogEventPayload::ItemFinished { item: adopted_item }),
+            ],
+        )
+        .await;
+    let ended_turn = publisher
+        .publish_commit(stamp(&fixture, 5), vec![finished("turn-1")], 0)
+        .await;
+
+    assert_eq!(echoed_after, DurablePublicationOutcome::Applied);
+    assert_eq!(echoed_before, DurablePublicationOutcome::Applied);
+    assert!(command_owner_save.is_ok(), "{command_owner_save:?}");
+    assert_eq!(ended_turn, DurablePublicationOutcome::Applied);
+    assert_eq!(
+        saved_item_events(&fixture).await,
+        [
+            (
+                "opened",
+                adopted.id.as_str().to_owned(),
+                adopted.order.get()
+            ),
+            (
+                "finished",
+                adopted.id.as_str().to_owned(),
+                adopted.order.get()
+            ),
+        ],
+        "only the early echo's opening was saved here; the command owner finished it"
+    );
+}
+
+/// R47: an item of a batch the log refused or could not save is never shown.
+#[tokio::test]
+async fn an_item_of_a_batch_the_log_did_not_save_is_never_shown() {
+    let fixture = fixture(8).await;
+    let publisher = publisher(&fixture);
+    let message = named(ItemFamily::AgentMessage, "msg-1");
+    publisher
+        .publish_rebase(stamp(&fixture, 1), baseline())
+        .await;
+    let mut typed = fixture
+        .hub
+        .subscribe_typed_items(fixture.session.clone())
+        .await
+        .expect("subscribe");
+
+    // The log refuses the end of a turn it never saw start, and the item with it.
+    let refused = publisher
+        .publish_commit(
+            stamp(&fixture, 2),
+            vec![drafted(&message, reply("unsaved")), ended("never-started")],
+            0,
+        )
+        .await;
+    let shown_after_refusal = fixture
+        .hub
+        .typed_items_snapshot(fixture.session.clone())
+        .await
+        .expect("typed items");
+    // Then the log cannot save at all.
+    fixture.writer_stop.cancel();
+    while !fixture.writer_task.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    let unsaved = publisher
+        .publish_commit(
+            stamp(&fixture, 2),
+            vec![started("turn-1"), drafted(&message, reply("unsaved too"))],
+            0,
+        )
+        .await;
+    let shown_after_failure = fixture
+        .hub
+        .typed_items_snapshot(fixture.session.clone())
+        .await
+        .expect("typed items");
+    let mut seen: Vec<TypedItemChange> = Vec::new();
+    while let Ok(change) = typed.receiver.try_recv() {
+        seen.push(change);
+    }
+
+    assert!(matches!(refused, DurablePublicationOutcome::LogRefused(_)));
+    assert_eq!(unsaved, DurablePublicationOutcome::Refused);
+    assert!(
+        shown_after_refusal.items.is_empty(),
+        "{shown_after_refusal:?}"
+    );
+    assert!(
+        shown_after_failure.items.is_empty(),
+        "{shown_after_failure:?}"
+    );
+    assert!(
+        seen.is_empty(),
+        "no subscriber saw an unsaved item: {seen:?}"
+    );
+    assert_eq!(last_applied(&fixture), Some(1));
+    assert!(durable_numbers(&fixture).await.is_empty());
+}
+
+/// Every event a subscriber has been sent so far, without waiting.
+fn emitted(
+    receiver: &mut tokio::sync::broadcast::Receiver<collaboration_contracts::HubEvent>,
+) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    while let Ok(event) = receiver.try_recv() {
+        events.push(event.event);
+    }
+    events
+}
+
+#[tokio::test]
+async fn facts_the_log_refuses_by_its_own_rules_reach_no_reader_and_are_never_applied() {
+    use collaboration_contracts::SessionEventHub as _;
+    let fixture = fixture(8).await;
+    let publisher = publisher(&fixture);
+    publisher
+        .publish_rebase(stamp(&fixture, 1), baseline())
+        .await;
+    let mut subscriber = fixture
+        .hub
+        .attach(fixture.session.clone())
+        .await
+        .expect("attach")
+        .receiver;
+
+    // A turn that never started in the log cannot end in it; the hub alone would take it.
+    let outcome = publisher
+        .publish_commit(stamp(&fixture, 2), vec![ended("never-started")], 0)
+        .await;
+    let emitted_after_refusal = emitted(&mut subscriber);
+    let stamp_after_refusal = last_applied(&fixture);
+    // Control: once the owner rebases (which asks subscribers to attach again), a batch the log
+    // accepts reaches a subscriber attached the same way.
+    let rebased = publisher
+        .publish_rebase(stamp(&fixture, 3), baseline())
+        .await;
+    let mut subscriber = fixture
+        .hub
+        .attach(fixture.session.clone())
+        .await
+        .expect("attach again")
+        .receiver;
+    let accepted = publisher
+        .publish_commit(stamp(&fixture, 4), vec![started("turn-1")], 0)
+        .await;
+    let emitted_after_accepted = emitted(&mut subscriber);
+
+    assert_eq!(
+        outcome,
+        DurablePublicationOutcome::LogRefused(
+            switchboard_session_log::SessionLogEventRefusal::TurnNotOpen
+        )
+    );
+    assert!(
+        emitted_after_refusal.is_empty(),
+        "no lasting fact of the refused batch reached a subscriber: {emitted_after_refusal:?}"
+    );
+    assert_eq!(
+        stamp_after_refusal,
+        Some(1),
+        "the refused batch's stamp never applied"
+    );
+    assert_eq!(rebased, DurablePublicationOutcome::Applied);
+    assert_eq!(accepted, DurablePublicationOutcome::Applied);
+    assert!(
+        emitted_after_accepted
+            .iter()
+            .any(|event| matches!(event, SessionEvent::TurnStarted { turn_id, .. } if turn_id == "turn-1")),
+        "the subscriber does receive a batch the log accepts: {emitted_after_accepted:?}"
+    );
+    assert!(
+        !emitted_after_accepted
+            .iter()
+            .any(|event| matches!(event, SessionEvent::TurnEnded { .. })),
+        "the refused end never appears later either: {emitted_after_accepted:?}"
+    );
+    assert_eq!(
+        saved_numbers(&fixture).await,
+        1,
+        "only the accepted start was saved"
+    );
+    assert_eq!(durable_numbers(&fixture).await, [1]);
+}
+
+#[path = "durable_publication_places_test.rs"]
+mod places;

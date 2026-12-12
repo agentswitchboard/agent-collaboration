@@ -143,9 +143,11 @@ async fn command_port_rig(fixture: AgentFixture) -> CommandPortRig {
         .await
         .expect("record session");
     let supervisor = Arc::new(
-        ExternalProviderSupervisor::new(
+        ExternalProviderSupervisor::new_with_hub(
             vec![runtime.into_binding(binding.clone())],
             Arc::clone(&store),
+            Some(Arc::clone(&hub)),
+            None,
             clock.clone(),
         )
         .expect("supervisor"),

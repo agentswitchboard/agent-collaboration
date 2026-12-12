@@ -1,0 +1,304 @@
+//! An owner batch staged against the session's typed view before its save (DEL-12, R47).
+//!
+//! The typed view is the one owner of item ids and places. Each owner batch is staged against
+//! it in the owner's order, while the durable publisher holds the session's history: its items
+//! are given their ids, places and groups, and the session log's events and live text for them
+//! are planned from exactly those items. The staged changes ride the batch to the inbox and are
+//! shown only when the inbox applies the saved batch. The history stays held until the batch's
+//! save is submitted, so the Router's own user message can never be placed between an item's
+//! staging and the save that opens it.
+
+use std::{sync::Arc, time::Duration};
+
+use message_board::SessionRef;
+use switchboard_session_log::{SessionLogEventContext, SessionLogEventPayload, SessionLogKey};
+use tokio::sync::{Mutex, OwnedMutexGuard};
+use uuid::Uuid;
+
+use super::super::typed_items::{ItemLogStep, ItemLogUndo, TypedAllocatorUndo};
+use super::super::{ProviderSessionEventHub, SessionHistory};
+use super::{
+    HubHistoryAvailability, HubPublicationBaseline, HubPublicationFact, HubSessionInbox,
+    StagedItemChange, StagedItemChanges, session_log_facts::lasting_log_fact,
+};
+use crate::{SessionLogWriter, session_log_writer::LiveTextStep};
+
+/// Paired rollback records for one staged batch: session-log adapter and typed allocator (F2, F4).
+pub(crate) type StagedCommitUndo = (ItemLogUndo, TypedAllocatorUndo);
+
+/// One owner batch staged against the typed view and planned against `log_record`.
+pub(crate) struct PlannedCommit {
+    pub(crate) facts: Vec<HubPublicationFact>,
+    pub(crate) events: Vec<(SessionLogEventPayload, SessionLogEventContext)>,
+    pub(crate) live: Vec<(usize, LiveTextStep)>,
+    pub(crate) undo: StagedCommitUndo,
+}
+
+impl PlannedCommit {
+    /// A batch with nothing to stage against (no hub): only its lasting turn facts are saved.
+    pub(crate) fn unstaged(facts: Vec<HubPublicationFact>) -> Self {
+        let events = facts
+            .iter()
+            .filter_map(lasting_log_fact)
+            .map(|payload| (payload, SessionLogEventContext::default()))
+            .collect();
+        Self {
+            facts,
+            events,
+            live: Vec::new(),
+            undo: (ItemLogUndo::default(), TypedAllocatorUndo::default()),
+        }
+    }
+}
+
+/// Held `SessionHistory` guard for staging a single or coalesced commit run.
+pub(crate) struct StagedSessionLock {
+    history: OwnedMutexGuard<SessionHistory>,
+    observed_at_ms: u64,
+}
+
+impl StagedSessionLock {
+    /// Stages `facts` against the typed view (recording allocator undo) and plans the resulting
+    /// session-log events and live text against `log_record`. If staging fails partway, reverts
+    /// the partial allocator mutations immediately before returning `Err(StagingRefused)`.
+    pub(crate) fn stage_and_plan(
+        &mut self,
+        facts: Vec<HubPublicationFact>,
+    ) -> Result<PlannedCommit, StagingRefused> {
+        self.history.typed.begin_staging();
+        let staged = stage_facts(&mut self.history, facts, self.observed_at_ms);
+        let allocator_undo = self.history.typed.end_staging();
+        let (facts, steps) = match staged {
+            Ok(staged) => staged,
+            Err(err) => {
+                self.history.typed.revert_allocator(allocator_undo);
+                return Err(err);
+            }
+        };
+        let plan = self.history.typed.log_record.plan_batch(steps);
+        Ok(PlannedCommit {
+            facts,
+            events: plan.events,
+            live: plan.live,
+            undo: (plan.undo, allocator_undo),
+        })
+    }
+
+    /// Reverts both `log_record` and `TypedItemView` in reverse order while keeping the history
+    /// lock held (used at the atomic pre-submit cancellation cutoff, F4).
+    pub(crate) fn revert_in_place(&mut self, undos: Vec<StagedCommitUndo>) {
+        for (log_undo, allocator_undo) in undos.into_iter().rev() {
+            self.history.typed.log_record.revert(log_undo);
+            self.history.typed.revert_allocator(allocator_undo);
+        }
+    }
+}
+
+/// Nothing of the batch was staged, saved or shown: the session's history stayed held past the
+/// publisher's wait, or the view could not give an item a valid id or time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct StagingRefused;
+
+impl ProviderSessionEventHub {
+    /// The session's history, once no one else holds it; `None` when it stays held past
+    /// `wait` on the writer's clock, as a full inbox refuses a batch after the same wait.
+    async fn owned_history_within(
+        &self,
+        session: &SessionRef,
+        writer: &SessionLogWriter,
+        wait: Duration,
+    ) -> Option<OwnedMutexGuard<SessionHistory>> {
+        let history = self
+            .histories
+            .lock()
+            .await
+            .entry(session.clone())
+            .or_insert_with(|| Arc::new(Mutex::new(SessionHistory::new(self.subscriber_capacity))))
+            .clone();
+        let clock = writer.clock();
+        let deadline = clock.monotonic_now().after(wait);
+        router_clock::timeout_at(clock.as_ref(), deadline, history.lock_owned())
+            .await
+            .ok()
+    }
+
+    /// Acquires `SessionHistory` for staging a commit run and seeds the persisted place floor
+    /// if not yet known. Fails closed with [`StagingRefused`] before mutating the allocator if
+    /// `next_item_place` errors or the history lock stays held past `wait` (B5).
+    pub(crate) async fn lock_staging_history(
+        &self,
+        session: &SessionRef,
+        writer: &Arc<SessionLogWriter>,
+        key: &SessionLogKey,
+        wait: Duration,
+    ) -> Result<StagedSessionLock, StagingRefused> {
+        let mut history = self
+            .owned_history_within(session, writer, wait)
+            .await
+            .ok_or(StagingRefused)?;
+        if history.typed.needs_place_floor() {
+            let next_place = writer.next_item_place(key).await.map_err(|error| {
+                tracing::warn!(
+                    %error,
+                    "could not read session log's next item place; refusing batch staging"
+                );
+                StagingRefused
+            })?;
+            history
+                .typed
+                .seed_place_floor(next_place.unwrap_or(switchboard_session_log::FIRST_ITEM_PLACE));
+        }
+        let observed_at_ms = u64::try_from(self.clock.utc_now().timestamp_millis()).unwrap_or(0);
+        Ok(StagedSessionLock {
+            history,
+            observed_at_ms,
+        })
+    }
+
+    /// Acquires `SessionHistory` to re-plan already-staged steps during individual replay after
+    /// a coalesced `LogRefused` rollback.
+    pub(crate) async fn lock_replan_history(
+        &self,
+        session: &SessionRef,
+    ) -> Option<StagedSessionLock> {
+        let history = self.histories.lock().await.get(session).cloned()?;
+        let history = history.lock_owned().await;
+        let observed_at_ms = u64::try_from(self.clock.utc_now().timestamp_millis()).unwrap_or(0);
+        Some(StagedSessionLock {
+            history,
+            observed_at_ms,
+        })
+    }
+
+    /// Stages an owner rebase: the allocator starts again as the inbox will reset what readers
+    /// are shown when it applies the rebase. Verifies `incarnation` and reads displacement
+    /// atomically under the inbox lock after acquiring `SessionHistory` (G4). Refused when the
+    /// incarnation was superseded or history stays held past `wait`.
+    pub(crate) async fn stage_owner_rebase(
+        &self,
+        session: &SessionRef,
+        incarnation: Uuid,
+        inbox: &HubSessionInbox,
+        baseline: &HubPublicationBaseline,
+        writer: &SessionLogWriter,
+        wait: Duration,
+    ) -> Result<(), StagingRefused> {
+        let mut history = self
+            .owned_history_within(session, writer, wait)
+            .await
+            .ok_or(StagingRefused)?;
+        inbox
+            .with_current_incarnation_displacement(incarnation, |displaced| {
+                let replace_items =
+                    displaced || baseline.history == HubHistoryAvailability::Unavailable;
+                history.typed.begin_staging();
+                history.typed.reset_allocator(
+                    replace_items,
+                    baseline.active_turn_id.as_deref(),
+                    baseline.turn_running,
+                );
+                let _ = history.typed.end_staging();
+            })
+            .ok_or(StagingRefused)
+    }
+
+    /// Takes back what one or more staged batches noted in both `log_record` and `TypedItemView`,
+    /// in reverse order (F2).
+    pub(crate) async fn revert_staged_commits(
+        &self,
+        session: &SessionRef,
+        undos: Vec<StagedCommitUndo>,
+    ) {
+        let history = self.histories.lock().await.get(session).cloned();
+        if let Some(history) = history {
+            let mut history = history.lock().await;
+            for (log_undo, allocator_undo) in undos.into_iter().rev() {
+                history.typed.log_record.revert(log_undo);
+                history.typed.revert_allocator(allocator_undo);
+            }
+        }
+    }
+}
+
+type StagedFacts = (Vec<HubPublicationFact>, Vec<ItemLogStep>);
+
+/// Each fact in order: typed items staged, turn boundaries observed, lasting facts noted.
+fn stage_facts(
+    history: &mut SessionHistory,
+    facts: Vec<HubPublicationFact>,
+    observed_at_ms: u64,
+) -> Result<StagedFacts, StagingRefused> {
+    let mut staged_facts = Vec::with_capacity(facts.len());
+    let mut steps = Vec::new();
+    for fact in facts {
+        if let Some(payload) = lasting_log_fact(&fact) {
+            steps.push(ItemLogStep::Lasting(payload));
+        }
+        match fact {
+            HubPublicationFact::Item(item) => {
+                let staged = stage_item(history, item, observed_at_ms)?;
+                steps.extend(staged.iter().cloned().map(ItemLogStep::Change));
+                staged_facts.push(HubPublicationFact::StagedItems(StagedItemChanges {
+                    changes: staged,
+                }));
+            }
+            // A replayed item takes its place in the view in order, but is never saved again.
+            HubPublicationFact::ReplayedItem(item) => {
+                let staged = stage_item(history, item, observed_at_ms)?;
+                staged_facts.push(HubPublicationFact::StagedItems(StagedItemChanges {
+                    changes: staged,
+                }));
+            }
+            HubPublicationFact::Event(event) => {
+                history.typed.observe_event(&event);
+                staged_facts.push(HubPublicationFact::Event(event));
+            }
+            HubPublicationFact::ReplayedEvent(event) => {
+                history.typed.observe_event(&event);
+                staged_facts.push(HubPublicationFact::ReplayedEvent(event));
+            }
+            HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable => {
+                history.typed.reset_allocator(true, None, false);
+                staged_facts.push(fact);
+            }
+            HubPublicationFact::PreviousTurnEnded { .. }
+            | HubPublicationFact::Skills(_)
+            | HubPublicationFact::StagedItems(_)
+            | HubPublicationFact::Durable(_) => staged_facts.push(fact),
+        }
+    }
+    Ok((staged_facts, steps))
+}
+
+fn stage_item(
+    history: &mut SessionHistory,
+    item: session_event_model::TypedItemFact,
+    observed_at_ms: u64,
+) -> Result<Vec<StagedItemChange>, StagingRefused> {
+    let applied = history.typed.apply(item, observed_at_ms);
+    let staged = history.typed.take_staged();
+    applied.map(|()| staged).map_err(|_| StagingRefused)
+}
+
+/// Tells the planned live text; a part the log refuses (an item already finished, a stale
+/// revision) is told nothing more, and the item's finish still saves its whole text.
+pub(crate) fn tell_live_text(
+    writer: &SessionLogWriter,
+    key: &SessionLogKey,
+    live: Vec<LiveTextStep>,
+) {
+    for step in live {
+        let told = match step {
+            LiveTextStep::Begin {
+                item_id,
+                part_id,
+                kind,
+                part_revision,
+            } => writer.begin_live_part(key, &item_id, &part_id, kind, part_revision),
+            LiveTextStep::Append(addition) => writer.append_live_text(key, addition),
+        };
+        if let Err(refusal) = told {
+            tracing::debug!(%refusal, "live text of a typed item was not told");
+        }
+    }
+}

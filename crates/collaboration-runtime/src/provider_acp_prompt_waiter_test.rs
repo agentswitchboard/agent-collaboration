@@ -31,6 +31,7 @@ fn rebase(incarnation: Uuid, sequence: u64, state: SessionState) -> HubPublicati
         },
         baseline: Box::new(HubPublicationBaseline {
             turn_running: state == SessionState::Running,
+            active_turn_id: None,
             state,
             capabilities: Some(CapabilityReport::default()),
             settings: None,

@@ -10,7 +10,8 @@ use switchboard_session_log::{
 };
 
 use super::{
-    EventsReceipt, SessionLogCommitFailure, SessionLogWriter, events_not_queued, events_request,
+    EventsReceipt, LiveTextStep, SessionLogCommitFailure, SessionLogWriter,
+    coalesced_events_request, events_not_queued,
 };
 
 /// One save's work, counted as its session's unanswered work since it was reserved. The count
@@ -32,7 +33,16 @@ impl SessionLogWriter {
         self: &Arc<Self>,
         session: SessionLogKey,
     ) -> PendingSaveWork {
-        let queued_at = self.clock.monotonic_now();
+        self.reserve_pending_work_at(session, self.clock.monotonic_now())
+    }
+
+    /// Counts a save for `session` as unanswered work anchored at `queued_at` (preserves original
+    /// publication age across coalesced `LogRefused` replay for R48).
+    pub(crate) fn reserve_pending_work_at(
+        self: &Arc<Self>,
+        session: SessionLogKey,
+        queued_at: ClockInstant,
+    ) -> PendingSaveWork {
         self.health_state().work_queued(&session, queued_at);
         PendingSaveWork {
             writer: Arc::clone(self),
@@ -44,25 +54,39 @@ impl SessionLogWriter {
 }
 
 impl PendingSaveWork {
-    /// [`SessionLogWriter::submit_events_with_registration`] for this reserved save: the
-    /// request carries the reservation's count and its age, so it is counted once, from when
-    /// the save was reserved.
-    pub(crate) fn submit_events_with_registration(
-        mut self,
+    /// When this save's work was first reserved on the writer's clock.
+    pub(crate) const fn queued_at(&self) -> ClockInstant {
+        self.queued_at
+    }
+    /// Submits one coalesced `WriterRequest::Events` carrying every reservation in `reservations`
+    /// atomically (all for the same session), so `record_health` / `queue_counted` uncount every
+    /// timestamp together with zero `is_idle()` race (R48), and `publish_saved` delivers
+    /// `live_at_event_count` in causal event order only on commit.
+    pub(crate) fn submit_coalesced_events_with_registration(
+        mut reservations: Vec<Self>,
         ensure: Option<SessionLogSessionInput>,
         registration: Option<SessionRegistrationBinding>,
         events: Vec<NewSessionLogEvent>,
+        live_at_event_count: Vec<(usize, Vec<LiveTextStep>)>,
     ) -> Result<EventsReceipt, SessionLogCommitFailure> {
-        let (request, receiver) = events_request(
-            self.session.clone(),
+        let mut primary = reservations.remove(0);
+        let mut extra_queued_at = Vec::with_capacity(reservations.len());
+        for mut extra in reservations {
+            extra.handed_over = true;
+            extra_queued_at.push(extra.queued_at);
+        }
+        primary.handed_over = true;
+        let (request, receiver) = coalesced_events_request(
+            primary.session.clone(),
             ensure,
             registration,
             events,
-            self.queued_at,
+            primary.queued_at,
+            extra_queued_at,
+            live_at_event_count,
         );
-        // Queued, the writer answers the count; refused, the queue uncounts it.
-        self.handed_over = true;
-        self.writer
+        primary
+            .writer
             .queue_counted(request)
             .map_err(events_not_queued)?;
         Ok(receiver)

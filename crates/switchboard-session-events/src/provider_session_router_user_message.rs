@@ -53,11 +53,12 @@ pub(super) fn echoes(echo_match_text: &str, echo_text: &str) -> bool {
 }
 
 /// One Router-placed message still waiting for the agent's echo of it.
-struct AwaitedEcho {
-    turn: TurnId,
+#[derive(Clone)]
+pub(super) struct AwaitedEcho {
+    pub(super) turn: TurnId,
     /// The whole text the agent was sent.
-    echo_match_text: String,
-    order: u64,
+    pub(super) echo_match_text: String,
+    pub(super) order: u64,
 }
 
 /// The Router-placed messages whose echo has not been seen, oldest first.
@@ -75,25 +76,72 @@ impl AwaitedRouterEchoes {
         });
     }
 
-    /// The place of the oldest awaited message on `turn` that `echo_text` echoes, removed
-    /// from the waiting list. A streamed echo's first chunk is the start of the whole text
-    /// the agent was sent, never of the saved preview.
-    pub(super) fn take_echoed(&mut self, turn: &TurnId, echo_text: &str) -> Option<u64> {
+    /// The oldest awaited message on `turn` that `echo_text` echoes, removed from the waiting
+    /// list and returned so a staged batch rollback can restore it (F2).
+    pub(super) fn take_echoed(&mut self, turn: &TurnId, echo_text: &str) -> Option<AwaitedEcho> {
         let position = self.awaited.iter().position(|awaited| {
             awaited.turn == *turn && echoes(&awaited.echo_match_text, echo_text)
         })?;
-        self.awaited.remove(position).map(|awaited| awaited.order)
+        self.awaited.remove(position)
     }
 
-    /// The turn ended: its messages that were never echoed are no longer awaited.
-    pub(super) fn forget_turn(&mut self, turn: &TurnId) {
-        self.awaited.retain(|awaited| awaited.turn != *turn);
+    /// The turn ended: removes and returns its un-echoed messages so a rollback can restore them.
+    pub(super) fn forget_turn(&mut self, turn: &TurnId) -> Vec<AwaitedEcho> {
+        let mut removed = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.awaited.len());
+        while let Some(awaited) = self.awaited.pop_front() {
+            if awaited.turn == *turn {
+                removed.push(awaited);
+            } else {
+                kept.push_back(awaited);
+            }
+        }
+        self.awaited = kept;
+        removed
     }
 
-    pub(super) fn clear(&mut self) {
-        self.awaited.clear();
+    /// Retains awaited echoes belonging to `turn`, removing and returning all others (G3).
+    pub(super) fn retain_turn(&mut self, turn: &TurnId) -> Vec<AwaitedEcho> {
+        let mut removed = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.awaited.len());
+        while let Some(awaited) = self.awaited.pop_front() {
+            if awaited.turn == *turn {
+                kept.push_back(awaited);
+            } else {
+                removed.push(awaited);
+            }
+        }
+        self.awaited = kept;
+        removed
+    }
+
+    pub(super) fn take_all(&mut self) -> Vec<AwaitedEcho> {
+        self.awaited.drain(..).collect()
+    }
+
+    /// Restores removed echoes in their original allocation order (`order: u64`) across both
+    /// earlier prompts and any later prompts placed while history was unlocked (G2).
+    pub(super) fn restore_ordered(&mut self, echoes: Vec<AwaitedEcho>) {
+        if echoes.is_empty() {
+            return;
+        }
+        for echo in echoes {
+            if !self
+                .awaited
+                .iter()
+                .any(|existing| existing.order == echo.order)
+            {
+                self.awaited.push_back(echo);
+            }
+        }
+        self.awaited
+            .make_contiguous()
+            .sort_by_key(|echo| echo.order);
     }
 }
+
+#[cfg(test)]
+pub(crate) struct VisibleRouterHistory(std::sync::Arc<tokio::sync::Mutex<super::SessionHistory>>);
 
 impl ProviderSessionEventHub {
     /// Places the Router's own user message at the next place of the session's typed items
@@ -111,7 +159,57 @@ impl ProviderSessionEventHub {
         message: RouterUserMessage,
     ) -> Result<PlacedRouterUserMessage, SessionEventHubError> {
         let history = self.visible_history(session).await?;
+        self.place_router_user_message_in_history(session, &history, message)
+            .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn visible_history_for_router_placement_test(
+        &self,
+        session: &SessionRef,
+    ) -> Result<VisibleRouterHistory, SessionEventHubError> {
+        self.visible_history(session)
+            .await
+            .map(VisibleRouterHistory)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn place_router_user_message_after_visibility_test(
+        &self,
+        session: &SessionRef,
+        history: &VisibleRouterHistory,
+        message: RouterUserMessage,
+    ) -> Result<PlacedRouterUserMessage, SessionEventHubError> {
+        self.place_router_user_message_in_history(session, &history.0, message)
+            .await
+    }
+
+    async fn place_router_user_message_in_history(
+        &self,
+        session: &SessionRef,
+        history: &std::sync::Arc<tokio::sync::Mutex<super::SessionHistory>>,
+        message: RouterUserMessage,
+    ) -> Result<PlacedRouterUserMessage, SessionEventHubError> {
         let mut history = history.lock().await;
+        // No place below the session log's next item place, as the owner's staging keeps it.
+        // Fail closed on read error rather than silently allocating from place 0 (B5).
+        if let Some(writer) = &self.session_log
+            && history.typed.needs_place_floor()
+        {
+            let next_place = writer
+                .next_item_place(&crate::session_log_key(session))
+                .await
+                .map_err(|error| {
+                    tracing::warn!(
+                        %error,
+                        "could not read session log's next item place; refusing Router user message placement"
+                    );
+                    SessionEventHubError::Unavailable
+                })?;
+            history
+                .typed
+                .seed_place_floor(next_place.unwrap_or(switchboard_session_log::FIRST_ITEM_PLACE));
+        }
         history
             .typed
             .place_router_user_message(message)

@@ -6,7 +6,6 @@ mod durable_publication;
 mod provider_session_event_hub;
 mod recording_health;
 mod registration_lookup;
-mod session_log_facts;
 mod session_log_writer;
 
 pub use draft_journal_writer::{
@@ -19,6 +18,7 @@ pub use durable_publication::{
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_session_event_hub::HeldSessionHistory;
 pub use provider_session_event_hub::owner_inbox;
+pub use provider_session_event_hub::owner_inbox::{SETTINGS_SYNC_WAIT, lasting_log_facts};
 pub use provider_session_event_hub::{
     HubReceiveError, ITEM_LIMIT_BYTES, PlacedRouterUserMessage, ProviderSessionEventHub,
     RouterUserMessage, SessionTitleObserver, TypedItemChange, TypedItemsAttachment,
@@ -29,7 +29,6 @@ pub use recording_health::{
     RecordingHealth,
 };
 pub use registration_lookup::RegistrationLookup;
-pub use session_log_facts::lasting_log_facts;
 pub use session_log_writer::{
     ApprovalWaitRecord, DraftSaveFailure, LivePartKind, LiveTextAddition, LiveTextRefusal,
     OpenPartText, RecoveryReadinessGate, SessionLiveChange, SessionLiveCut,

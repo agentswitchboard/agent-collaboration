@@ -78,7 +78,7 @@ impl SessionOwnerPublisher {
             AdaptedBatch::Rebase { id, baseline } => (
                 id,
                 futures_util::future::Either::Right(
-                    self.publisher.publish_rebase(stamp(id), baseline),
+                    self.publisher.publish_rebase(stamp(id), *baseline),
                 ),
             ),
         };
@@ -118,7 +118,7 @@ enum AdaptedBatch {
     },
     Rebase {
         id: BatchId,
-        baseline: HubPublicationBaseline,
+        baseline: Box<HubPublicationBaseline>,
     },
 }
 
@@ -145,16 +145,23 @@ fn adapt_batch(batch: PublicationBatch, observed_at_seconds: i64) -> AdaptedBatc
                 HistoryAvailability::Unavailable => HubHistoryAvailability::Unavailable,
             };
             let current = baseline.projection;
+            let active_turn_id = match baseline.turn {
+                SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => {
+                    Some(turn.0.to_string())
+                }
+                SessionTurn::Idle => None,
+            };
             AdaptedBatch::Rebase {
                 id,
-                baseline: HubPublicationBaseline {
+                baseline: Box::new(HubPublicationBaseline {
                     state: current.state,
-                    turn_running: !matches!(baseline.turn, SessionTurn::Idle),
+                    turn_running: active_turn_id.is_some(),
+                    active_turn_id,
                     capabilities: current.capabilities,
                     settings: current.settings,
                     skills: current.skills,
                     history,
-                },
+                }),
             }
         }
     }
@@ -174,7 +181,13 @@ fn adapt_fact(fact: PublicationFact, hub: &mut Vec<HubPublicationFact>) {
             hub.push(HubPublicationFact::Skills(view));
             return;
         }
-        PublicationFact::ReplayItem { fact, .. } | PublicationFact::StreamItem { fact, .. } => {
+        // A replayed item updates the typed view only; a streamed item is also saved to the
+        // session log (R40, DEL-12).
+        PublicationFact::ReplayItem { fact, .. } => {
+            hub.push(HubPublicationFact::ReplayedItem(fact));
+            return;
+        }
+        PublicationFact::StreamItem { fact, .. } => {
             hub.push(HubPublicationFact::Item(fact));
             return;
         }

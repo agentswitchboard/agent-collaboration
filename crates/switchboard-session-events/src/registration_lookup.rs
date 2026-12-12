@@ -48,6 +48,16 @@ impl RegistrationLookup {
         }
     }
 
+    /// The hub the session's batches are staged on, while it still runs.
+    pub(crate) fn hub(&self) -> Option<std::sync::Arc<crate::ProviderSessionEventHub>> {
+        self.hub.upgrade()
+    }
+
+    /// The hub session this lookup is for.
+    pub(crate) const fn session(&self) -> &message_board::SessionRef {
+        &self.session
+    }
+
     fn is_bound(&self) -> bool {
         self.bound.load(Ordering::Acquire)
     }

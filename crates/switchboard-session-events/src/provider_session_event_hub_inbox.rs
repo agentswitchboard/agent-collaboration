@@ -1,11 +1,23 @@
 //! One bounded publication inbox for each hub session.
 
-use super::{HubEvent, ProviderSessionEventHub, SessionHistory};
+use super::{ProviderSessionEventHub, SessionHistory};
 use crate::session_log_writer::SessionLogDurableCut;
 use message_board::SessionRef;
 use session_event_model::{
     CapabilityReport, SessionEvent, SessionSettings, SessionState, SkillView, TypedItemFact,
 };
+
+#[path = "provider_session_item_staging.rs"]
+mod item_staging;
+#[path = "provider_session_owner_facts.rs"]
+mod owner_facts;
+#[path = "session_log_facts.rs"]
+mod session_log_facts;
+pub use super::typed_items::{StagedItemChange, StagedItemChanges};
+pub(crate) use item_staging::{PlannedCommit, StagingRefused, tell_live_text};
+pub use owner_facts::SETTINGS_SYNC_WAIT;
+pub(crate) use session_log_facts::lasting_log_fact;
+pub use session_log_facts::lasting_log_facts;
 use std::{
     collections::VecDeque,
     num::NonZeroUsize,
@@ -34,8 +46,15 @@ pub enum HubPublicationFact {
     /// An event the agent replayed from its own history on load; projected like `Event`, but
     /// never saved to the session log as a new fact (R40 refill owns replays).
     ReplayedEvent(SessionEvent),
-    /// A typed item change the owner admitted; the hub gives it its id and place.
+    /// A typed item change the owner admitted; the hub gives it its id and place. The
+    /// durable publisher saves it to the session log before readers see it (DEL-12).
     Item(TypedItemFact),
+    /// A typed item the agent replayed from its own history on load: it updates the typed
+    /// view like `Item`, but is never saved to the session log as a new fact (R40).
+    ReplayedItem(TypedItemFact),
+    /// The typed view's changes the durable publisher staged for one `Item` or
+    /// `ReplayedItem` fact before the batch was saved, shown when the batch is applied.
+    StagedItems(StagedItemChanges),
     PreviousTurnEnded {
         turn_id: String,
         outcome: session_event_model::TurnOutcome,
@@ -52,6 +71,9 @@ pub enum HubPublicationFact {
 pub struct HubPublicationBaseline {
     pub state: SessionState,
     pub turn_running: bool,
+    /// Active turn id when `turn_running` is true, so a replacing rebase keeps new drafts
+    /// associated with the running turn (S3).
+    pub active_turn_id: Option<String>,
     pub capabilities: Option<CapabilityReport>,
     pub settings: Option<SessionSettings>,
     pub skills: SkillView,
@@ -137,6 +159,9 @@ struct InboxInner {
     ready: Notify,
     capacity: usize,
     capacity_returned: watch::Sender<()>,
+    /// Per-session staging queue slot shared across owner replacements without introducing a
+    /// `provider_session_event_hub -> durable_publication` module cycle (F5).
+    stage_queue: Mutex<Option<Arc<dyn std::any::Any + Send + Sync>>>,
     #[cfg(test)]
     apply_gate: Mutex<Option<(oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     #[cfg(test)]
@@ -198,6 +223,7 @@ impl ProviderSessionEventHub {
                         ready: Notify::new(),
                         capacity: capacity.get(),
                         capacity_returned: watch::channel(()).0,
+                        stage_queue: Mutex::default(),
                         #[cfg(test)]
                         apply_gate: Mutex::default(),
                         #[cfg(test)]
@@ -222,6 +248,31 @@ impl HubSessionInbox {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether `incarnation` is still the live owner installed on this inbox (F5).
+    #[must_use]
+    pub fn is_incarnation_current(&self, incarnation: Uuid) -> bool {
+        let state = self.state();
+        !state.closed && state.incarnation == Some(incarnation)
+    }
+
+    /// Returns the per-session staging queue shared by every publisher bound to this inbox (F5).
+    pub(crate) fn stage_queue_or_init<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
+        let mut slot = self
+            .inner
+            .stage_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = slot
+            .as_ref()
+            .and_then(|any| Arc::clone(any).downcast::<T>().ok())
+        {
+            return existing;
+        }
+        let created = Arc::new(T::default());
+        *slot = Some(Arc::clone(&created) as Arc<dyn std::any::Any + Send + Sync>);
+        created
     }
 
     /// The registry advances the inbox only for the incarnation it replaces.
@@ -308,6 +359,21 @@ impl HubSessionInbox {
     #[must_use]
     pub fn capacity_returned(&self) -> watch::Receiver<()> {
         self.inner.capacity_returned.subscribe()
+    }
+
+    /// Atomically verifies `incarnation` is still current on this inbox and invokes `run` with
+    /// `displaced_projection` while holding the inbox state lock (G4). Uses the same lock order
+    /// as `HubInboxTask::apply_one` (`SessionHistory` first, then inbox `state`).
+    pub(crate) fn with_current_incarnation_displacement<R>(
+        &self,
+        incarnation: Uuid,
+        run: impl FnOnce(bool) -> R,
+    ) -> Option<R> {
+        let state = self.state();
+        if state.closed || state.incarnation != Some(incarnation) {
+            return None;
+        }
+        Some(run(state.displaced_projection))
     }
 
     /// What this inbox has applied for `incarnation`: the owner-stamp order and, separately,
@@ -502,166 +568,6 @@ fn install_durable_events(
         history.durable_events.insert(event.event_number, event);
     }
 }
-
-impl SessionHistory {
-    fn apply_owner_facts(
-        &mut self,
-        facts: Vec<HubPublicationFact>,
-        observed_at_seconds: i64,
-        observed_at_ms: u64,
-    ) -> Result<(), HubPublicationRefusal> {
-        // Validate projection against a disposable view, then apply all facts
-        // while attach and any other publisher are excluded. A rejected batch
-        // cannot expose a valid prefix to existing subscribers.
-        let mut projected = Self::new(1);
-        projected.state = self.state.clone();
-        projected.settings = self.settings.clone();
-        projected.pending.clone_from(&self.pending);
-        projected.turn_running = self.turn_running;
-        projected.next_sequence = self.next_sequence;
-        projected.replay_epoch = self.replay_epoch;
-        for fact in &facts {
-            projected.validate_owner_fact(fact)?;
-        }
-        for fact in facts {
-            match fact {
-                HubPublicationFact::Event(event) | HubPublicationFact::ReplayedEvent(event) => {
-                    self.commit_owner_event(event)?;
-                }
-                HubPublicationFact::Item(fact) => self
-                    .typed
-                    .apply(fact, observed_at_ms)
-                    .map_err(|_| HubPublicationRefusal::Projection)?,
-                HubPublicationFact::PreviousTurnEnded { turn_id, outcome } => {
-                    self.retain_owner_event(SessionEvent::TurnEnded { turn_id, outcome })?;
-                }
-                HubPublicationFact::Skills(skills) => {
-                    self.skill_view.send_replace(skills);
-                }
-                HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable => {
-                    self.reset_owner_history(true)?;
-                }
-                // Durable events are installed by the inbox against its coverage.
-                HubPublicationFact::Durable(_) => {}
-            }
-        }
-        self.inventory_metadata
-            .observe_activity_at(observed_at_seconds);
-        Ok(())
-    }
-
-    fn validate_owner_fact(
-        &mut self,
-        fact: &HubPublicationFact,
-    ) -> Result<(), HubPublicationRefusal> {
-        match fact {
-            HubPublicationFact::Event(event) | HubPublicationFact::ReplayedEvent(event) => {
-                self.project(event)
-                    .map_err(|_| HubPublicationRefusal::Projection)?;
-                self.advance_owner_sequence()?;
-            }
-            HubPublicationFact::PreviousTurnEnded { .. } => {
-                self.advance_owner_sequence()?;
-            }
-            HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable => {
-                self.reset_owner_history(true)?;
-            }
-            HubPublicationFact::Skills(_)
-            | HubPublicationFact::Item(_)
-            | HubPublicationFact::Durable(_) => {}
-        }
-        Ok(())
-    }
-
-    fn advance_owner_sequence(&mut self) -> Result<u64, HubPublicationRefusal> {
-        let sequence = self.next_sequence;
-        self.next_sequence = sequence
-            .checked_add(1)
-            .ok_or(HubPublicationRefusal::Projection)?;
-        Ok(sequence)
-    }
-
-    fn commit_owner_event(&mut self, event: SessionEvent) -> Result<(), HubPublicationRefusal> {
-        self.project(&event)
-            .map_err(|_| HubPublicationRefusal::Projection)?;
-        self.retain_owner_event(event)
-    }
-
-    fn retain_owner_event(&mut self, event: SessionEvent) -> Result<(), HubPublicationRefusal> {
-        let sequence = self.advance_owner_sequence()?;
-        let item = HubEvent { sequence, event };
-        match &item.event {
-            SessionEvent::ItemStarted { item: snapshot }
-            | SessionEvent::ItemUpdated { item: snapshot } => {
-                self.items
-                    .entry(snapshot.item_id.clone())
-                    .or_default()
-                    .latest = Some(item.clone());
-            }
-            SessionEvent::ItemCompleted { item_id } => {
-                self.items.entry(item_id.clone()).or_default().completion = Some(item.clone());
-            }
-            _ => {
-                self.events.insert(sequence, item.clone());
-            }
-        }
-        let _no_subscribers = self.sender.send(item);
-        Ok(())
-    }
-
-    pub(super) fn reset_owner_history(
-        &mut self,
-        replace_history: bool,
-    ) -> Result<(), HubPublicationRefusal> {
-        let replay_epoch = self
-            .replay_epoch
-            .checked_add(1)
-            .ok_or(HubPublicationRefusal::Projection)?;
-        let _no_subscribers = self.sender.send(HubEvent {
-            sequence: self.next_sequence,
-            event: SessionEvent::ResyncRequired { replay_epoch },
-        });
-        self.sender = tokio::sync::broadcast::channel(self.subscriber_capacity).0;
-        self.replay_epoch = replay_epoch;
-        self.skill_view.send_replace(SkillView::Unknown);
-        self.pending.clear();
-        self.turn_running = false;
-        self.state = SessionState::Unloaded;
-        self.settings = None;
-        self.typed.reset(replay_epoch, replace_history);
-        if replace_history {
-            self.events.clear();
-            self.items.clear();
-            self.next_sequence = 1;
-        }
-        Ok(())
-    }
-
-    fn rebase_owner_projection(
-        &mut self,
-        baseline: HubPublicationBaseline,
-        displaced: bool,
-    ) -> Result<(), HubPublicationRefusal> {
-        let replace_history = displaced || baseline.history == HubHistoryAvailability::Unavailable;
-        if !replace_history && self.next_sequence.checked_add(3).is_none() {
-            return Err(HubPublicationRefusal::Projection);
-        }
-        self.reset_owner_history(replace_history)?;
-        self.turn_running = baseline.turn_running;
-        if let Some(capabilities) = baseline.capabilities {
-            self.commit_owner_event(SessionEvent::CapabilitiesChanged { capabilities })?;
-        }
-        if let Some(settings) = baseline.settings {
-            self.commit_owner_event(SessionEvent::SettingsChanged { settings })?;
-        }
-        self.commit_owner_event(SessionEvent::StateChanged {
-            state: baseline.state,
-        })?;
-        self.skill_view.send_replace(baseline.skills);
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 #[path = "provider_session_event_hub_inbox_test.rs"]
 mod tests;

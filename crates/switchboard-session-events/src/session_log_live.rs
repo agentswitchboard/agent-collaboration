@@ -58,6 +58,19 @@ pub struct LiveTextAddition {
     pub text: String,
 }
 
+/// One change to an open part's live text, owned beside the live publisher to avoid a cycle
+/// between `session_log_writer` and `provider_session_event_hub`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum LiveTextStep {
+    Begin {
+        item_id: ItemId,
+        part_id: PartId,
+        kind: LivePartKind,
+        part_revision: u32,
+    },
+    Append(LiveTextAddition),
+}
+
 /// One change on a session's live stream, in the order the writer made it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SessionLiveChange {
@@ -221,6 +234,87 @@ impl SessionLive {
         }
     }
 
+    fn begin_part(
+        &mut self,
+        item_id: &ItemId,
+        part_id: &PartId,
+        kind: LivePartKind,
+        part_revision: u32,
+    ) -> Result<(), LiveTextRefusal> {
+        if self.finished_items.contains(item_id) {
+            return Err(LiveTextRefusal::ItemFinished);
+        }
+        let key = (item_id.clone(), part_id.clone());
+        if self
+            .parts
+            .get(&key)
+            .is_some_and(|part| part.revision >= part_revision)
+        {
+            return Err(LiveTextRefusal::StaleRevision);
+        }
+        let visible = self.opened_items.contains(item_id);
+        self.parts.insert(
+            key,
+            LivePart {
+                kind,
+                revision: part_revision,
+                text: String::new(),
+                visible,
+            },
+        );
+        if visible {
+            self.send(SessionLiveChange::PartRevision {
+                item_id: item_id.clone(),
+                part_id: part_id.clone(),
+                kind,
+                part_revision,
+            });
+        }
+        Ok(())
+    }
+
+    fn append_text(&mut self, addition: LiveTextAddition) -> Result<(), LiveTextRefusal> {
+        if self.finished_items.contains(&addition.item_id) {
+            return Err(LiveTextRefusal::ItemFinished);
+        }
+        let part = self
+            .parts
+            .get_mut(&(addition.item_id.clone(), addition.part_id.clone()))
+            .ok_or(LiveTextRefusal::UnknownPart)?;
+        if part.revision != addition.part_revision {
+            return Err(LiveTextRefusal::StaleRevision);
+        }
+        if usize::try_from(addition.from_byte).ok() != Some(part.text.len()) {
+            return Err(LiveTextRefusal::OffsetMismatch);
+        }
+        if u32::try_from(part.text.len().saturating_add(addition.text.len())).is_err() {
+            return Err(LiveTextRefusal::TooLong);
+        }
+        part.text.push_str(&addition.text);
+        let visible = part.visible;
+        if visible && !addition.text.is_empty() {
+            self.send(SessionLiveChange::TextAdded(addition));
+        }
+        Ok(())
+    }
+
+    fn apply_live_steps(&mut self, steps: &[LiveTextStep]) {
+        for step in steps {
+            let told = match step {
+                LiveTextStep::Begin {
+                    item_id,
+                    part_id,
+                    kind,
+                    part_revision,
+                } => self.begin_part(item_id, part_id, *kind, *part_revision),
+                LiveTextStep::Append(addition) => self.append_text(addition.clone()),
+            };
+            if let Err(refusal) = told {
+                tracing::warn!(%refusal, "live text of a typed item was not told");
+            }
+        }
+    }
+
     fn snapshot(&self) -> Vec<OpenPartText> {
         self.parts
             .iter()
@@ -271,7 +365,10 @@ impl SessionLogLive {
         for (request, outcome) in group.iter().zip(outcomes) {
             let (
                 WriterRequest::Events {
-                    session, events, ..
+                    session,
+                    events,
+                    live_at_event_count,
+                    ..
                 },
                 Some(SessionLogMemberOutcome::EventsSaved {
                     history_id,
@@ -284,7 +381,14 @@ impl SessionLogLive {
             let live = sessions
                 .entry(session.clone())
                 .or_insert_with(SessionLive::new);
-            for (event, number) in events.iter().zip(saved) {
+            let mut next_live = 0;
+            while let Some((at, steps)) = live_at_event_count.get(next_live)
+                && *at == 0
+            {
+                live.apply_live_steps(steps);
+                next_live += 1;
+            }
+            for (idx, (event, number)) in events.iter().zip(saved).enumerate() {
                 live.apply_saved(StoredSessionLogEvent {
                     event_id: event.event_id.clone(),
                     history_id: history_id.clone(),
@@ -296,6 +400,13 @@ impl SessionLogLive {
                         payload: event.payload.clone(),
                     },
                 });
+                let count = idx + 1;
+                while let Some((at, steps)) = live_at_event_count.get(next_live)
+                    && *at == count
+                {
+                    live.apply_live_steps(steps);
+                    next_live += 1;
+                }
             }
         }
     }
@@ -355,36 +466,7 @@ impl SessionLogWriter {
         let live = sessions
             .entry(session.clone())
             .or_insert_with(SessionLive::new);
-        if live.finished_items.contains(item_id) {
-            return Err(LiveTextRefusal::ItemFinished);
-        }
-        let key = (item_id.clone(), part_id.clone());
-        if live
-            .parts
-            .get(&key)
-            .is_some_and(|part| part.revision >= part_revision)
-        {
-            return Err(LiveTextRefusal::StaleRevision);
-        }
-        let visible = live.opened_items.contains(item_id);
-        live.parts.insert(
-            key,
-            LivePart {
-                kind,
-                revision: part_revision,
-                text: String::new(),
-                visible,
-            },
-        );
-        if visible {
-            live.send(SessionLiveChange::PartRevision {
-                item_id: item_id.clone(),
-                part_id: part_id.clone(),
-                kind,
-                part_revision,
-            });
-        }
-        Ok(())
+        live.begin_part(item_id, part_id, kind, part_revision)
     }
 
     /// Appends `text` to the part's current revision, which must end at `from_byte`.
@@ -397,28 +479,7 @@ impl SessionLogWriter {
         let live = sessions
             .get_mut(session)
             .ok_or(LiveTextRefusal::UnknownPart)?;
-        if live.finished_items.contains(&addition.item_id) {
-            return Err(LiveTextRefusal::ItemFinished);
-        }
-        let part = live
-            .parts
-            .get_mut(&(addition.item_id.clone(), addition.part_id.clone()))
-            .ok_or(LiveTextRefusal::UnknownPart)?;
-        if part.revision != addition.part_revision {
-            return Err(LiveTextRefusal::StaleRevision);
-        }
-        if usize::try_from(addition.from_byte).ok() != Some(part.text.len()) {
-            return Err(LiveTextRefusal::OffsetMismatch);
-        }
-        if u32::try_from(part.text.len().saturating_add(addition.text.len())).is_err() {
-            return Err(LiveTextRefusal::TooLong);
-        }
-        part.text.push_str(&addition.text);
-        let visible = part.visible;
-        if visible && !addition.text.is_empty() {
-            live.send(SessionLiveChange::TextAdded(addition));
-        }
-        Ok(())
+        live.append_text(addition)
     }
 
     /// Starts a new history for a session whose history the agent replaced, and tells every

@@ -8,6 +8,12 @@
 //! and the agent's echo of it is bound to that place, never placed again (B1). An echo the
 //! agent sent before the Router placed its message becomes the message: its id and place stay
 //! as first given, and only its body is replaced (R25, M12).
+//!
+//! The view's allocator is the one owner of ids and places. An owner batch is staged against
+//! it in the owner's order before its save, and what readers are shown changes only when the
+//! inbox installs the staged changes of a saved batch (R47). Once the session has a log, no
+//! place is given below the log's next item place, so items after a Router restart sort after
+//! the ones saved before it.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,17 +21,33 @@ use session_event_model::{
     DraftItemBody, ItemCorrelation, ItemFamily, SessionEvent, SourceItemKey, TypedItemFact,
 };
 use switchboard_session_payloads::{
-    AssistantBody, DecimalCount, FirstSeenAtMs, GroupId, GroupPlace, Item, ItemBody, ItemId,
-    ItemOrder, SessionBody, TurnId, UserBody,
+    AssistantBody, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemId, ItemOrder, TurnId,
 };
 use tokio::sync::broadcast;
 
-use super::router_user_message::{
-    AwaitedRouterEchoes, PlacedRouterUserMessage, RouterUserMessage, echoes,
-};
+use super::router_user_message::AwaitedRouterEchoes;
 
-/// The most an item may encode to: one watch frame carries it whole (D22).
-pub const ITEM_LIMIT_BYTES: usize = 384 * 1024;
+#[path = "provider_session_router_placement.rs"]
+mod router_placement;
+
+#[path = "provider_session_item_guard.rs"]
+mod item_guard;
+pub use item_guard::ITEM_LIMIT_BYTES;
+use item_guard::{guarded_body, new_group_id, new_item_id};
+
+#[path = "provider_session_typed_items_shown.rs"]
+mod shown;
+use shown::ShownItems;
+pub(crate) use shown::StagedItemOwner;
+pub use shown::{StagedItemChange, StagedItemChanges};
+
+#[path = "provider_session_item_log_adapter.rs"]
+mod item_log_adapter;
+pub(crate) use item_log_adapter::{ItemLogStep, ItemLogUndo, SessionLogItemRecord};
+
+#[path = "provider_session_typed_items_undo.rs"]
+mod undo;
+pub(crate) use undo::TypedAllocatorUndo;
 
 /// The typed items of a session in their fixed order, under the history's number.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,6 +80,7 @@ pub struct TypedItemsAttachment {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TypedItemRejected;
 
+#[derive(Clone)]
 struct PlacedItem {
     item: Item,
     placed_by: PlacedBy,
@@ -67,6 +90,7 @@ struct PlacedItem {
 }
 
 /// Who placed an item, and the agent's identity kept beside it.
+#[derive(Clone)]
 enum PlacedBy {
     /// The agent's own item.
     Agent(ItemCorrelation),
@@ -82,8 +106,16 @@ impl PlacedBy {
             Self::Router { echo } => echo.as_ref(),
         }
     }
+
+    fn owner(&self) -> StagedItemOwner {
+        match self {
+            Self::Agent(correlation) => StagedItemOwner::Agent(correlation.clone()),
+            Self::Router { .. } => StagedItemOwner::Router,
+        }
+    }
 }
 
+#[derive(Clone)]
 struct OpenGroup {
     place: GroupPlace,
     last_was_tool_call: bool,
@@ -95,49 +127,60 @@ pub(super) struct TypedItemView {
     /// The Router's id for each harness handle; a handle lasts one run.
     local_ids: HashMap<(ItemFamily, u64), ItemId>,
     order_by_correlation: HashMap<ItemCorrelation, u64>,
+    /// Every item the allocator has placed, staged batches included.
     items: BTreeMap<u64, PlacedItem>,
     next_order: u64,
+    /// The lowest place a new item may take once the session's log is known: the log's next
+    /// item place, then past every place given since. A reset never lowers it.
+    place_floor: Option<u64>,
     open_group: Option<OpenGroup>,
     current_turn: Option<TurnId>,
     /// The Router's placed messages whose agent echo is still to come.
     router_echoes: AwaitedRouterEchoes,
-    sender: broadcast::Sender<TypedItemChange>,
-    subscriber_capacity: usize,
+    /// Incremented whenever the Router places a user message so rollbacks leave `open_group`
+    /// closed after a concurrent Router placement (F2).
+    pub(super) router_placements_epoch: u64,
+    next_revision: u64,
+    /// Changes made while an owner batch is staged, held for its install.
+    staging: Option<Vec<StagedItemChange>>,
+    /// Rollback record for allocator mutations made during the active staging pass (F2, F4).
+    pub(super) allocator_undo: Option<TypedAllocatorUndo>,
+    /// Set once the owner's publisher stages this view: from then on the allocator follows
+    /// staged batches only, and applying a batch changes only what readers are shown.
+    staged_by_owner: bool,
+    shown: ShownItems,
+    /// What the session log holds of each agent item (DEL-12).
+    pub(super) log_record: SessionLogItemRecord,
 }
 
 impl TypedItemView {
     pub(super) fn new(subscriber_capacity: usize) -> Self {
-        let subscriber_capacity = subscriber_capacity.max(1);
         Self {
             named_ids: HashMap::new(),
             local_ids: HashMap::new(),
             order_by_correlation: HashMap::new(),
             items: BTreeMap::new(),
             next_order: 0,
+            place_floor: None,
             open_group: None,
             current_turn: None,
             router_echoes: AwaitedRouterEchoes::default(),
-            sender: broadcast::channel(subscriber_capacity).0,
-            subscriber_capacity,
+            router_placements_epoch: 0,
+            next_revision: 0,
+            staging: None,
+            allocator_undo: None,
+            staged_by_owner: false,
+            shown: ShownItems::new(subscriber_capacity),
+            log_record: SessionLogItemRecord::default(),
         }
     }
 
     pub(super) fn snapshot(&self, replay_epoch: u64) -> TypedItemsSnapshot {
-        TypedItemsSnapshot {
-            replay_epoch,
-            items: self
-                .items
-                .values()
-                .map(|placed| placed.item.clone())
-                .collect(),
-        }
+        self.shown.snapshot(replay_epoch)
     }
 
     pub(super) fn attach(&self, replay_epoch: u64) -> TypedItemsAttachment {
-        TypedItemsAttachment {
-            snapshot: self.snapshot(replay_epoch),
-            receiver: self.sender.subscribe(),
-        }
+        self.shown.attach(replay_epoch)
     }
 
     /// The agent's identity kept beside the Router's id of a placed item.
@@ -148,18 +191,76 @@ impl TypedItemView {
             .and_then(|placed| placed.placed_by.correlation().cloned())
     }
 
+    /// Whether the place floor still waits for the session log's next item place.
+    pub(super) const fn needs_place_floor(&self) -> bool {
+        self.place_floor.is_none()
+    }
+
+    /// No place below `next_item_place`, the session log's next place, is given from now on.
+    pub(super) fn seed_place_floor(&mut self, next_item_place: u64) {
+        let floor = self
+            .place_floor
+            .unwrap_or(0)
+            .max(next_item_place)
+            .max(self.next_order);
+        self.place_floor = Some(floor);
+    }
+
+    /// Starts staging an owner batch: its changes are held for the batch's install, and every
+    /// allocator mutation is recorded in `allocator_undo` for rollback on save failure (F2, F4).
+    pub(super) fn begin_staging(&mut self) {
+        self.staged_by_owner = true;
+        self.staging = Some(Vec::new());
+        self.allocator_undo = Some(TypedAllocatorUndo::new(self.router_placements_epoch));
+    }
+
+    /// The changes staged since the last take.
+    pub(super) fn take_staged(&mut self) -> Vec<StagedItemChange> {
+        self.staging
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn end_staging(&mut self) -> TypedAllocatorUndo {
+        self.staging = None;
+        self.allocator_undo.take().unwrap_or_default()
+    }
+
+    /// Shows a saved batch's staged changes to readers.
+    pub(super) fn install(&mut self, staged: StagedItemChanges) {
+        for change in staged.changes {
+            self.shown.install(change);
+        }
+    }
+
     /// Turn boundaries from the chronological stream close the open assistant group. A
-    /// turn's end also stops awaiting the echo of the Router's messages on it.
+    /// turn's end also stops awaiting the echo of the Router's messages on it. Once the owner
+    /// stages the view, only a staged batch's events move the allocator.
     pub(super) fn observe_event(&mut self, event: &SessionEvent) {
+        if self.staged_by_owner && self.staging.is_none() {
+            return;
+        }
         match event {
             SessionEvent::TurnStarted { turn_id, .. } => {
+                if let Some(undo) = &mut self.allocator_undo {
+                    undo.record_turn(&self.current_turn);
+                    undo.record_open_group(&self.open_group);
+                }
                 self.current_turn = turn_id.parse().ok();
                 self.open_group = None;
             }
             SessionEvent::TurnEnded { turn_id, .. } => {
+                if let Some(undo) = &mut self.allocator_undo {
+                    undo.record_turn(&self.current_turn);
+                    undo.record_open_group(&self.open_group);
+                }
                 let ended = turn_id.parse().ok().or_else(|| self.current_turn.take());
                 if let Some(ended) = ended {
-                    self.router_echoes.forget_turn(&ended);
+                    let removed = self.router_echoes.forget_turn(&ended);
+                    if let Some(undo) = &mut self.allocator_undo {
+                        undo.record_removed_echoes(removed);
+                    }
                 }
                 self.current_turn = None;
                 self.open_group = None;
@@ -168,154 +269,39 @@ impl TypedItemView {
         }
     }
 
-    /// Places the Router's own user message at the next place, from the same count agent
-    /// items use, as a finished item under the caller's id (B1). Its agent echo is awaited on
-    /// its turn. When the agent already echoed it, the echo's item becomes the message and
-    /// keeps the id and place it was given.
-    pub(super) fn place_router_user_message(
-        &mut self,
-        message: RouterUserMessage,
-    ) -> Result<PlacedRouterUserMessage, TypedItemRejected> {
-        // One id names one item at one place (R24).
-        if self
-            .items
-            .values()
-            .any(|placed| placed.item.id == message.item_id)
-        {
-            return Err(TypedItemRejected);
-        }
-        if let Some(order) = self.earlier_echo_of(&message) {
-            return self
-                .adopt_earlier_echo(order, message)
-                .ok_or(TypedItemRejected);
-        }
-        let RouterUserMessage {
-            item_id,
-            turn,
-            text,
-            sender,
-            display_alias,
-            body_ref,
-            first_seen_at_ms,
-            echo_match_text,
-        } = message;
-        self.open_group = None;
-        let order = self.allocate_order();
-        let mut item = Item {
-            id: item_id,
-            turn: Some(turn.clone()),
-            order: ItemOrder::from(order),
-            first_seen_at_ms,
-            body: ItemBody::User {
-                body: UserBody::Message {
-                    text,
-                    sender,
-                    display_alias,
-                    body_ref,
-                },
-            },
-        };
-        item.body = guarded_body(&item, item.body.clone());
-        self.items.insert(
-            order,
-            PlacedItem {
-                item: item.clone(),
-                placed_by: PlacedBy::Router { echo: None },
-                group: None,
-                completed: true,
-            },
-        );
-        self.router_echoes.await_echo(turn, echo_match_text, order);
-        let placed = PlacedRouterUserMessage {
-            id: item.id.clone(),
-            order: item.order,
-            first_seen_at_ms: item.first_seen_at_ms,
-        };
-        let _no_subscribers = self.sender.send(TypedItemChange::Placed(item));
-        let _no_subscribers = self
-            .sender
-            .send(TypedItemChange::Completed(placed.id.clone()));
-        Ok(placed)
-    }
-
-    /// The place of the oldest agent user message on the message's turn that echoes it and
-    /// is not yet bound to a Router message: the agent echoed before the Router placed it.
-    fn earlier_echo_of(&self, message: &RouterUserMessage) -> Option<u64> {
-        self.items.iter().find_map(|(order, placed)| {
-            let PlacedBy::Agent(_) = placed.placed_by else {
-                return None;
-            };
-            let ItemBody::User {
-                body: UserBody::Message { text, .. },
-            } = &placed.item.body
-            else {
-                return None;
-            };
-            (placed.item.turn.as_ref() == Some(&message.turn)
-                && echoes(&message.echo_match_text, text.text()))
-            .then_some(*order)
-        })
-    }
-
-    /// The agent's earlier echo becomes the Router's message: the item keeps the id, place and
-    /// first sight the hub gave it (R25, M12), only its body is replaced by the Router's, and
-    /// the echo's identity stays beside it so its later drafts and completion stay with it.
-    /// Readers see the body change under the same id and place, then its completion.
-    fn adopt_earlier_echo(
-        &mut self,
-        order: u64,
-        message: RouterUserMessage,
-    ) -> Option<PlacedRouterUserMessage> {
-        let RouterUserMessage {
-            text,
-            sender,
-            display_alias,
-            body_ref,
-            ..
-        } = message;
-        let placed = self.items.get_mut(&order)?;
-        let echo = placed.placed_by.correlation().cloned();
-        placed.placed_by = PlacedBy::Router { echo };
-        let body = ItemBody::User {
-            body: UserBody::Message {
-                text,
-                sender,
-                display_alias,
-                body_ref,
-            },
-        };
-        placed.item.body = guarded_body(&placed.item, body);
-        let newly_completed = !placed.completed;
-        placed.completed = true;
-        let item = placed.item.clone();
-        let adopted = PlacedRouterUserMessage {
-            id: item.id.clone(),
-            order: item.order,
-            first_seen_at_ms: item.first_seen_at_ms,
-        };
-        let _no_subscribers = self.sender.send(TypedItemChange::Updated(item));
-        if newly_completed {
-            let _no_subscribers = self
-                .sender
-                .send(TypedItemChange::Completed(adopted.id.clone()));
-        }
-        Some(adopted)
-    }
-
     /// A new history number: old subscribers must attach again. With `replace_items` the
-    /// items, their places and the harness handles go; agent-named ids stay (R25).
+    /// shown items go. Before the owner stages the view, the allocator starts again with them;
+    /// after, the allocator was already reset when the batch was staged.
     pub(super) fn reset(&mut self, replay_epoch: u64, replace_items: bool) {
-        let _no_subscribers = self.sender.send(TypedItemChange::Reset { replay_epoch });
-        self.sender = broadcast::channel(self.subscriber_capacity).0;
-        self.open_group = None;
-        self.current_turn = None;
-        self.router_echoes.clear();
-        if replace_items {
-            self.items.clear();
-            self.order_by_correlation.clear();
-            self.local_ids.clear();
-            self.next_order = 0;
+        self.reset_with_turn(replay_epoch, replace_items, None, false);
+    }
+
+    /// Resets shown items and (when unstaged) the allocator, preserving or restoring the active
+    /// turn across a running-turn projection replacement (S3).
+    pub(super) fn reset_with_turn(
+        &mut self,
+        replay_epoch: u64,
+        replace_items: bool,
+        active_turn_id: Option<&str>,
+        turn_running: bool,
+    ) {
+        self.shown.reset(replay_epoch, replace_items);
+        if !self.staged_by_owner {
+            self.reset_allocator(replace_items, active_turn_id, turn_running);
         }
+    }
+
+    /// The allocator starts again: with `replace_items` and a continuing running turn, in-flight
+    /// items of that turn keep their fixed id, order, group and local handle (F3, S3); when idle
+    /// (or no turn is named), items, places and harness handles clear while agent-named ids and
+    /// the place floor stay (R25). Implemented in `provider_session_typed_items_undo.rs`.
+    pub(super) fn reset_allocator(
+        &mut self,
+        replace_items: bool,
+        active_turn_id: Option<&str>,
+        turn_running: bool,
+    ) {
+        self.reset_allocator_impl(replace_items, active_turn_id, turn_running);
     }
 
     pub(super) fn apply(
@@ -328,17 +314,21 @@ impl TypedItemView {
                 self.draft(correlation, body, observed_at_ms)
             }
             TypedItemFact::Completed { correlation } => {
-                let placed = self
-                    .order_by_correlation
-                    .get(&correlation)
-                    .and_then(|order| self.items.get_mut(order));
-                if let Some(placed) = placed
-                    && !placed.completed
-                {
+                let order = self.order_by_correlation.get(&correlation).copied();
+                let completed = order.and_then(|order| {
+                    let needs_complete = self.items.get(&order).is_some_and(|p| !p.completed);
+                    if !needs_complete {
+                        return None;
+                    }
+                    if let Some(undo) = &mut self.allocator_undo {
+                        undo.record_item(order, self.items.get(&order));
+                    }
+                    let placed = self.items.get_mut(&order)?;
                     placed.completed = true;
-                    let _no_subscribers = self
-                        .sender
-                        .send(TypedItemChange::Completed(placed.item.id.clone()));
+                    Some((placed.item.id.clone(), placed.placed_by.owner()))
+                });
+                if let Some((id, owner)) = completed {
+                    self.emit(TypedItemChange::Completed(id), owner);
                 }
                 Ok(())
             }
@@ -365,12 +355,19 @@ impl TypedItemView {
                 .get(&order)
                 .and_then(|placed| placed.group.clone());
             let (body, group) = self.place(body, fixed_group, false)?;
-            if let Some(placed) = self.items.get_mut(&order) {
+            if let Some(undo) = &mut self.allocator_undo {
+                undo.record_item(order, self.items.get(&order));
+            }
+            let updated = self.items.get_mut(&order).map(|placed| {
                 placed.group = group;
                 placed.item.body = guarded_body(&placed.item, body);
-                let _no_subscribers = self
-                    .sender
-                    .send(TypedItemChange::Updated(placed.item.clone()));
+                placed.item.clone()
+            });
+            if let Some(item) = updated {
+                self.emit(
+                    TypedItemChange::Updated(item),
+                    StagedItemOwner::Agent(correlation),
+                );
             }
             return Ok(());
         }
@@ -390,17 +387,27 @@ impl TypedItemView {
             body,
         };
         item.body = guarded_body(&item, item.body.clone());
+        if let Some(undo) = &mut self.allocator_undo {
+            undo.record_correlation(
+                &correlation,
+                self.order_by_correlation.get(&correlation).copied(),
+            );
+            undo.record_item(order, self.items.get(&order));
+        }
         self.order_by_correlation.insert(correlation.clone(), order);
         self.items.insert(
             order,
             PlacedItem {
                 item: item.clone(),
-                placed_by: PlacedBy::Agent(correlation),
+                placed_by: PlacedBy::Agent(correlation.clone()),
                 group,
                 completed: false,
             },
         );
-        let _no_subscribers = self.sender.send(TypedItemChange::Placed(item));
+        self.emit(
+            TypedItemChange::Placed(item),
+            StagedItemOwner::Agent(correlation),
+        );
         Ok(())
     }
 
@@ -414,6 +421,9 @@ impl TypedItemView {
         Ok(match body {
             DraftItemBody::User(body) => {
                 if first_sight {
+                    if let Some(undo) = &mut self.allocator_undo {
+                        undo.record_open_group(&self.open_group);
+                    }
                     self.open_group = None;
                 }
                 (ItemBody::User { body }, None)
@@ -438,6 +448,9 @@ impl TypedItemView {
     /// Assistant items join the open group; a message or thinking after a tool call opens
     /// a new group, and so does the first assistant item after a user item or turn start.
     fn join_group(&mut self, body: &AssistantBody) -> Result<GroupPlace, TypedItemRejected> {
+        if let Some(undo) = &mut self.allocator_undo {
+            undo.record_open_group(&self.open_group);
+        }
         let is_text = matches!(
             body,
             AssistantBody::Message { .. } | AssistantBody::Thinking { .. }
@@ -479,104 +492,51 @@ impl TypedItemView {
         Ok(id)
     }
 
-    fn remember_router_id(&mut self, correlation: &ItemCorrelation, id: ItemId) {
+    pub(super) fn remember_router_id(&mut self, correlation: &ItemCorrelation, id: ItemId) {
         match &correlation.source_key {
             SourceItemKey::AgentNamed(name) => {
-                self.named_ids
-                    .insert((correlation.family, name.clone()), id);
+                let key = (correlation.family, name.clone());
+                if !self.named_ids.contains_key(&key)
+                    && let Some(undo) = &mut self.allocator_undo
+                {
+                    undo.record_added_named_id(key.clone());
+                }
+                self.named_ids.insert(key, id);
             }
             SourceItemKey::LocalHandle(handle) => {
-                self.local_ids.insert((correlation.family, *handle), id);
+                let key = (correlation.family, *handle);
+                if let Some(undo) = &mut self.allocator_undo {
+                    undo.record_local_id(key, self.local_ids.get(&key));
+                }
+                self.local_ids.insert(key, id);
             }
         }
     }
 
-    /// The agent's first sight of a user message on the current turn that echoes a message
-    /// the Router placed binds to the Router's item: no second place is given, and the
-    /// Router's id, place and fields stay. Returns whether the echo was bound.
-    fn bind_router_echo(&mut self, correlation: &ItemCorrelation, body: &DraftItemBody) -> bool {
-        let DraftItemBody::User(UserBody::Message { text, .. }) = body else {
-            return false;
-        };
-        let Some(turn) = self.current_turn.as_ref() else {
-            return false;
-        };
-        let Some(order) = self.router_echoes.take_echoed(turn, text.text()) else {
-            return false;
-        };
-        let Some(placed) = self.items.get_mut(&order) else {
-            return false;
-        };
-        placed.placed_by = PlacedBy::Router {
-            echo: Some(correlation.clone()),
-        };
-        let id = placed.item.id.clone();
-        self.order_by_correlation.insert(correlation.clone(), order);
-        self.remember_router_id(correlation, id);
-        true
-    }
-
     fn allocate_order(&mut self) -> u64 {
-        let order = self.next_order;
-        self.next_order = self.next_order.saturating_add(1);
+        let order = self
+            .place_floor
+            .map_or(self.next_order, |floor| self.next_order.max(floor));
+        self.next_order = order.saturating_add(1);
+        if let Some(floor) = &mut self.place_floor {
+            *floor = (*floor).max(self.next_order);
+        }
         order
     }
-}
 
-/// The last guard (D47): an item that would still encode over the item limit after every
-/// part was cut is replaced at its id and place by a notice of its kind and full size.
-fn guarded_body(item: &Item, body: ItemBody) -> ItemBody {
-    let candidate = Item {
-        body,
-        ..item.clone()
-    };
-    let encoded_bytes = serde_json::to_vec(&candidate).map_or(usize::MAX, |encoded| encoded.len());
-    if encoded_bytes <= ITEM_LIMIT_BYTES {
-        return candidate.body;
+    /// Records one change: held for its batch's install while staging, else shown at once.
+    fn emit(&mut self, change: TypedItemChange, owner: StagedItemOwner) {
+        let staged = StagedItemChange {
+            revision: self.next_revision,
+            change,
+            owner,
+        };
+        self.next_revision = self.next_revision.saturating_add(1);
+        match &mut self.staging {
+            Some(held) => held.push(staged),
+            None => self.shown.install(staged),
+        }
     }
-    ItemBody::Session {
-        body: SessionBody::OversizedNotice {
-            original_kind: body_kind(&candidate.body).to_owned(),
-            full_bytes: DecimalCount::from(u64::try_from(encoded_bytes).unwrap_or(u64::MAX)),
-        },
-    }
-}
-
-/// The body's own kind, as written on the wire.
-fn body_kind(body: &ItemBody) -> &'static str {
-    match body {
-        ItemBody::User {
-            body: UserBody::Message { .. },
-        } => "message",
-        ItemBody::Assistant { body, .. } => match body {
-            AssistantBody::Message { .. } => "message",
-            AssistantBody::Thinking { .. } => "thinking",
-            AssistantBody::ToolCall { .. } => "toolCall",
-            AssistantBody::Plan { .. } => "plan",
-            AssistantBody::Other { .. } => "other",
-        },
-        ItemBody::Session { body } => match body {
-            SessionBody::Notice { .. } => "notice",
-            SessionBody::SettingChange { .. } => "settingChange",
-            SessionBody::Usage { .. } => "usage",
-            SessionBody::OversizedNotice { .. } => "oversizedNotice",
-            SessionBody::Other { .. } => "other",
-        },
-    }
-}
-
-fn new_item_id() -> Result<ItemId, TypedItemRejected> {
-    uuid::Uuid::now_v7()
-        .to_string()
-        .parse()
-        .map_err(|_| TypedItemRejected)
-}
-
-fn new_group_id() -> Result<GroupId, TypedItemRejected> {
-    uuid::Uuid::now_v7()
-        .to_string()
-        .parse()
-        .map_err(|_| TypedItemRejected)
 }
 
 #[cfg(test)]

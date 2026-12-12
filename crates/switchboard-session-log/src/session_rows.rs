@@ -80,6 +80,10 @@ pub(crate) async fn ensure_session_in(
     insert_history(connection, &history_id, &session_log_id, false, at_ms).await
 }
 
+/// The first place an item may take in a history. Places start above zero: a reader's
+/// baseline reads every place after 0.
+pub const FIRST_ITEM_PLACE: u64 = 1;
+
 /// Inserts an empty history for a session inside the caller's transaction.
 pub(crate) async fn insert_history(
     connection: &mut SqliteConnection,
@@ -91,10 +95,14 @@ pub(crate) async fn insert_history(
     sqlx::query(
         "INSERT INTO session_histories (history_id, session_log_id, newest_event_number, \
          next_item_place, start_may_be_missing, replaced, created_at, updated_at) \
-         VALUES (?, ?, 0, 1, ?, 0, ?, ?)",
+         VALUES (?, ?, 0, ?, ?, 0, ?, ?)",
     )
     .bind(history_id)
     .bind(session_log_id)
+    .bind(
+        i64::try_from(FIRST_ITEM_PLACE)
+            .map_err(|_| SessionLogStoreError::InvalidRow("next_item_place"))?,
+    )
     .bind(i64::from(start_may_be_missing))
     .bind(at_ms)
     .bind(at_ms)
