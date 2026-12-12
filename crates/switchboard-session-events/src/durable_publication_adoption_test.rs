@@ -271,7 +271,7 @@ async fn b4b_uncached_registration_lookup_serializes_item_opened_ahead_of_router
 /// B5: when `writer.next_item_place` fails (e.g. startup recovery not yet complete), BOTH
 /// `stage_owner_commit` and `place_router_user_message` fail closed without mutating the
 /// allocator or allocating place 0; once ready, both recover cleanly at place >= FIRST_ITEM_PLACE.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_zero_place() {
     let root = tempfile::tempdir().expect("tempdir");
     let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
@@ -314,38 +314,25 @@ async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_z
     drop(hub.hold_history_for_test(session.clone()).await);
     let message = named(ItemFamily::AgentMessage, "msg-b5");
 
-    // 1. Staging path fails closed promptly when `next_item_place` errors: wait until either
-    // `publish_commit` finishes (expected) or a staged item leaks into `history.typed` (a bypassed
-    // B5 guard that moved past `next_item_place` and blocked waiting on startup recovery). Note
-    // that `publish_commit` reserves `PendingSaveWork` synchronously before `resolve_registration`
-    // (R48), so `writer.is_idle()` is `false` until staging fails closed and drops the reservation;
-    // checking `typed_items_snapshot` avoids any race against `resolve_registration`'s blocking
-    // SQLite lookup on loaded CI while still failing fast under mutant `m16` with zero sleeps.
+    // 1. Staging path fails closed promptly when `next_item_place` errors: arm the post-plan
+    // pause hook so a bypassed B5 guard (mutant `m16`) trips `entered_after_plan` immediately
+    // before blocking on startup recovery, while valid code fails closed in `lock_staging_history`
+    // and resolves to `Refused` without any fixed yield count or wall-clock sleep.
+    let (entered_after_plan, release_after_plan) = pub_handle.arm_after_plan_pause_for_test();
     let staged_task = tokio::spawn(pub_handle.publish_commit(
         mk_stamp(1),
         vec![drafted(&message, reply("before-ready"))],
         0,
     ));
-    let mut leaked_staged_item = false;
     while !staged_task.is_finished() {
-        if !hub
-            .typed_items_snapshot(session.clone())
-            .await
-            .expect("snapshot")
-            .items
-            .is_empty()
-        {
-            leaked_staged_item = true;
-            break;
+        if entered_after_plan.try_recv().is_ok() {
+            staged_task.abort();
+            let _ = release_after_plan.send(());
+            panic!(
+                "publish_commit bypassed B5 next_item_place failure and reached post-plan submit"
+            );
         }
         tokio::task::yield_now().await;
-    }
-    if leaked_staged_item {
-        writer.run_startup_recovery().await.expect("unblock writer");
-        let leaked = staged_task.await.expect("staged task");
-        panic!(
-            "publish_commit did not fail closed before startup recovery (staged item leaked; got {leaked:?})"
-        );
     }
     let staged_outcome = staged_task.await.expect("staged task");
     assert_eq!(staged_outcome, DurablePublicationOutcome::Refused);
@@ -353,6 +340,8 @@ async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_z
         writer.is_idle(),
         "refused staging before startup recovery must release its save reservation and leave writer idle"
     );
+    // Pre-release the unused one-shot pause hook so step 3's post-recovery commit passes through.
+    let _ = release_after_plan.send(());
     assert!(
         hub.typed_items_snapshot(session.clone())
             .await
