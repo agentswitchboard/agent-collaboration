@@ -22,12 +22,18 @@ impl SupervisorInner {
         if cell.outcomes.get().is_none() {
             let mut store = self.store.lock().await;
             if cell.outcomes.get().is_none() {
-                let rows = store
-                    .stored_uncertain_operations(binding)
+                let scan = store
+                    .stored_uncertain_operations_scan(binding)
                     .await
                     .map_err(|_| ())?;
+                if scan.skipped_legacy_unpinned_creates > 0 {
+                    tracing::warn!(
+                        skipped = scan.skipped_legacy_unpinned_creates,
+                        "Skipped legacy unpinned Antigravity create operations during uncertainty recovery"
+                    );
+                }
                 let mut unknown = BindingOutcomes::default();
-                for row in rows {
+                for row in scan.operations {
                     use crate::session_close_evidence::{
                         RestoreCloseEvidence, RestoreUncertainty, classify_restore_uncertainty,
                     };

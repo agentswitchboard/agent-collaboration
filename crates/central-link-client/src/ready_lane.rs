@@ -510,6 +510,7 @@ pub enum LinkLocalFault {
 /// The socket owner supplies readiness, typed commands and events to link users.
 ///
 /// Work commands require registration on their exact connection. Admission is enough for intake.
+/// The caller's `send_before` bounds queueing, writing and waiting for the answer together.
 /// Once the socket owner accepts a command, it owns settlement. Dropping the waiting future
 /// withdraws the caller's interest in the result and leaves the accepted command in driver custody.
 /// The event consumer saves each offer durably to its local store and continues taking offers

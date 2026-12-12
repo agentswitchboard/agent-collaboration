@@ -170,6 +170,17 @@ fn no_lane_termination_reports_not_reached_after_a_first_byte(case: TestCase) {
     });
 }
 
+#[tokio::test]
+async fn partial_write_loses_the_answer_at_the_shorter_admission_deadline() {
+    check_termination(
+        WriteCheckpoint::PartialFrame,
+        Termination::WindowElapsed,
+        1,
+        2,
+    )
+    .await;
+}
+
 async fn check_termination(
     checkpoint: WriteCheckpoint,
     termination: Termination,

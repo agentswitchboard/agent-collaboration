@@ -3,11 +3,13 @@
 //! Applies a due schedule or run and returns the start to send after commit.
 
 use crate::s4b_due_entries::projected_run_due;
-use crate::s4b_run_model::retry_takeup_deadline;
+#[path = "s4b_schedule_predecessor.rs"]
+mod predecessor;
 use central_engine_model::{Context, EngineTime, Machine, TransitionError};
 use central_storage::StoreFailure;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
+use predecessor::{expired_predecessor_event, predecessor_spanned_mark};
 use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
 use workspace_ids::{AutomationId, CentralSessionId, MachineId, SessionRef};
 
@@ -25,6 +27,7 @@ pub enum ScheduleDueResult {
         recorded_run: bool,
         start: Option<RunStart>,
         dispatched_attachment: Option<Box<DispatchedRunAttachment>>,
+        missing_live_attachment: Option<CentralSessionId>,
     },
 }
 
@@ -83,6 +86,7 @@ where
             recorded_run: false,
             start: None,
             dispatched_attachment: None,
+            missing_live_attachment: None,
         });
     }
     if schedule.next_due_at != Some(occurrence) || context.now < occurrence {
@@ -124,6 +128,7 @@ where
     };
     let mut start = None;
     let mut dispatched_attachment = None;
+    let mut missing_live_attachment = None;
     let mut recorded_run = false;
     for effect in effects {
         match effect {
@@ -133,6 +138,7 @@ where
                     target_central_session_id.as_ref(),
                     &run.target,
                     connected,
+                    &mut missing_live_attachment,
                 )
                 .await?;
                 let event = ScheduleRunEvent::DispatchAttempt { mac };
@@ -170,6 +176,7 @@ where
         recorded_run,
         start,
         dispatched_attachment,
+        missing_live_attachment,
     })
 }
 
@@ -197,32 +204,26 @@ where
     if projected_run_due(&run)? != Some(occurrence) {
         return Ok(ScheduleDueResult::Stale);
     }
+    let mut missing_live_attachment = None;
     let (event, live_attachment) = match run.state {
-        ScheduleRunState::Due {} => {
+        ScheduleRunState::Due {} | ScheduleRunState::Retrying { .. } => {
             let (mac, live_attachment) = resolve_dispatch_attachment(
                 repository,
                 entry.target_central_session_id.as_ref(),
                 &run.target,
                 connected,
+                &mut missing_live_attachment,
             )
             .await?;
-            (ScheduleRunEvent::DispatchAttempt { mac }, live_attachment)
-        }
-        ScheduleRunState::Retrying { .. } => {
-            let (mac, live_attachment) = resolve_dispatch_attachment(
-                repository,
-                entry.target_central_session_id.as_ref(),
-                &run.target,
-                connected,
-            )
-            .await?;
-            (
+            let event = if matches!(run.state, ScheduleRunState::Due {}) {
+                ScheduleRunEvent::DispatchAttempt { mac }
+            } else {
                 ScheduleRunEvent::RetryDue {
                     mark: occurrence,
                     mac,
-                },
-                live_attachment,
-            )
+                }
+            };
+            (event, live_attachment)
         }
         ScheduleRunState::Running { timeout_at, .. } => {
             (ScheduleRunEvent::TimeoutDue { at: timeout_at }, None)
@@ -257,6 +258,7 @@ where
                 recorded_run: false,
                 start: None,
                 dispatched_attachment: None,
+                missing_live_attachment: None,
             });
         }
     };
@@ -279,6 +281,7 @@ where
         recorded_run: false,
         start: dispatched_start,
         dispatched_attachment: start_attachment.cloned().map(Box::new),
+        missing_live_attachment,
     })
 }
 
@@ -462,63 +465,12 @@ where
     Ok(())
 }
 
-/// Whether a predecessor run was still active at `occurrence`, regardless of whether
-/// Central already settled its timeout or completion before processing `occurrence`.
-fn predecessor_spanned_mark(run: &crate::ScheduleRunRecord, occurrence: EngineTime) -> bool {
-    let window_open =
-        || retry_takeup_deadline(run.due_at).is_none_or(|closes| occurrence <= closes);
-    match run.state {
-        ScheduleRunState::Running { timeout_at, .. } => timeout_at > occurrence,
-        ScheduleRunState::TimedOut { started_at, .. } => started_at
-            .checked_add_signed(run.effective_timeout.duration())
-            .is_none_or(|timeout_at| timeout_at > occurrence),
-        ScheduleRunState::Finished { finished_at, .. }
-        | ScheduleRunState::Failed { finished_at, .. } => finished_at > occurrence,
-        ScheduleRunState::Due {}
-        | ScheduleRunState::Starting { .. }
-        | ScheduleRunState::Retrying { .. }
-        | ScheduleRunState::StartUnconfirmed { .. } => window_open(),
-        ScheduleRunState::Missed { .. } => false,
-    }
-}
-
-fn expired_predecessor_event(
-    run: &crate::ScheduleRunRecord,
-    now: EngineTime,
-) -> Option<ScheduleRunEvent> {
-    let past_takeup = || retry_takeup_deadline(run.due_at).is_some_and(|closes| now > closes);
-    match run.state {
-        ScheduleRunState::Running { timeout_at, .. } if timeout_at <= now => {
-            Some(ScheduleRunEvent::TimeoutDue { at: timeout_at })
-        }
-        ScheduleRunState::Starting { .. } if past_takeup() => {
-            Some(ScheduleRunEvent::RecoverStart {
-                mac: MacConnection::Offline,
-            })
-        }
-        ScheduleRunState::Retrying { next_retry_at, .. } if past_takeup() => {
-            Some(ScheduleRunEvent::RetryDue {
-                mark: next_retry_at,
-                mac: MacConnection::Offline,
-            })
-        }
-        ScheduleRunState::Due {}
-        | ScheduleRunState::Running { .. }
-        | ScheduleRunState::Starting { .. }
-        | ScheduleRunState::Retrying { .. }
-        | ScheduleRunState::Finished { .. }
-        | ScheduleRunState::TimedOut { .. }
-        | ScheduleRunState::Failed { .. }
-        | ScheduleRunState::Missed { .. }
-        | ScheduleRunState::StartUnconfirmed { .. } => None,
-    }
-}
-
 async fn resolve_dispatch_attachment<T: CentralTransaction>(
     repository: &mut ScheduleRepository<'_, T>,
     target_central_session_id: Option<&CentralSessionId>,
     fallback: &SessionRef,
     connected: &(dyn Fn(&MachineId) -> bool + Sync),
+    missing_live_attachment: &mut Option<CentralSessionId>,
 ) -> Result<(MacConnection, Option<DispatchedRunAttachment>), StoreFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
@@ -536,7 +488,10 @@ where
             .await?
         {
             Some(live) => live,
-            None => return Ok((MacConnection::Offline, None)),
+            None => {
+                *missing_live_attachment = Some(central_id.clone());
+                return Ok((MacConnection::Offline, None));
+            }
         },
         None => DispatchedRunAttachment {
             target: fallback.clone(),

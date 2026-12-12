@@ -37,6 +37,18 @@ pub(crate) enum ScheduleLinkCall {
     Report(<ReportScheduleRunOutcomeRpc as Rpc>::Request),
 }
 
+impl ScheduleLinkCall {
+    fn alarm_publication(&self) -> ApprovalAlarmPublication {
+        match self {
+            // Confirming session authentication writes a row, but cannot move a due mark.
+            Self::Command(command) if command.input.operation_id().is_none() => {
+                ApprovalAlarmPublication::AtDueBatchEnd
+            }
+            Self::Command(_) | Self::Report(_) => ApprovalAlarmPublication::WithCommit,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum ScheduleApplied {
     Refused(LinkCallRefusal),
@@ -66,12 +78,11 @@ where
     let applying = machine.clone();
     let clock = application.clock.clone();
     let ids = application.ids.clone();
-    // Publish only when the admitted command or report marks the loan.
     let committed = application
         .transactions
         .apply_approval(
             machine.organization_id().clone(),
-            ApprovalAlarmPublication::WithCommit,
+            call.alarm_publication(),
             move |loan| apply_schedule_call(loan, applying, call, clock, ids),
         )
         .await;
@@ -210,3 +221,7 @@ where
         Ok(ScheduleApplied::Answered(Box::new(reply)))
     })
 }
+
+#[cfg(test)]
+#[path = "schedule_dispatch_test.rs"]
+mod tests;

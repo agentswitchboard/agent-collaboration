@@ -122,32 +122,54 @@ pub(super) fn save_disposition(
 
 /// The persisted binding remains private until Host startup opens it with MustExist.
 #[derive(Clone, Default)]
-pub(super) struct StartupReadCustody(Arc<RwLock<Option<BTreeSet<SessionRef>>>>);
+pub(super) struct StartupReadCustody(Arc<RwLock<ReadScope>>);
+
+enum ReadScope {
+    Pending { live_launches: BTreeSet<SessionRef> },
+    Loaded { waiting: BTreeSet<SessionRef> },
+}
+
+impl Default for ReadScope {
+    fn default() -> Self {
+        Self::Pending {
+            live_launches: BTreeSet::new(),
+        }
+    }
+}
 
 impl StartupReadCustody {
-    pub(super) fn install(&self, rows: &[(SessionRef, ProviderRegistrationState)]) {
-        let pending = rows
+    pub(super) fn note_live_launch(&self, target: &SessionRef) {
+        if let ReadScope::Pending { live_launches } =
+            &mut *self.0.write().unwrap_or_else(PoisonError::into_inner)
+        {
+            live_launches.insert(target.clone());
+        }
+    }
+
+    pub(super) fn install(&self, rows: &mut Vec<(SessionRef, ProviderRegistrationState)>) {
+        let mut scope = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        if let ReadScope::Pending { live_launches } = &*scope {
+            rows.retain(|(target, state)| {
+                !matches!(state, ProviderRegistrationState::Launched { .. })
+                    || !live_launches.contains(target)
+            });
+        }
+        let waiting = rows
             .iter()
             .filter(|(_, row)| matches!(row, ProviderRegistrationState::Registered { .. }))
             .map(|(target, _)| target.clone())
             .collect();
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Some(pending);
+        *scope = ReadScope::Loaded { waiting };
     }
 
     pub(super) fn allows(&self, target: &SessionRef) -> bool {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|waiting| !waiting.contains(target))
+        matches!(&*self.0.read().unwrap_or_else(PoisonError::into_inner),
+            ReadScope::Loaded { waiting } if !waiting.contains(target))
     }
 
     pub(super) fn checked(&self, target: &SessionRef) {
-        if let Some(waiting) = self
-            .0
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
+        if let ReadScope::Loaded { waiting } =
+            &mut *self.0.write().unwrap_or_else(PoisonError::into_inner)
         {
             waiting.remove(target);
         }
@@ -190,3 +212,7 @@ impl StartupRegistration {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "registration_state_test.rs"]
+mod tests;

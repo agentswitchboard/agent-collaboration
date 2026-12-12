@@ -30,6 +30,7 @@ fn prepared(connection: ConnectionAttempt) -> (LaneRequest, oneshot::Receiver<La
     let id: CorrelationId = "01890f2e-7b4c-7cc0-98c4-000000000001".parse().unwrap();
     (
         LaneRequest {
+            claim: QueueClaim::default(),
             connection,
             send_before: ClockInstant::ZERO.after(std::time::Duration::from_secs(3)),
             wire: "test".to_owned(),
@@ -55,7 +56,10 @@ fn submitter_paused_after_admission_cannot_enqueue_after_final_withdrawal() {
     assert!(handle.is_admitted(&admitted.connection));
     let (late, _) = prepared(admitted.connection.clone());
     let (accepted, mut disposition) = prepared(admitted.connection);
-    assert_eq!(handle.intake.enqueue(&handle.commands, accepted), Ok(()));
+    assert_eq!(
+        handle.intake.enqueue(&handle.commands, accepted).map(drop),
+        Ok(())
+    );
     drop(socket);
     owner.reject_queued();
     assert_eq!(
@@ -66,7 +70,7 @@ fn submitter_paused_after_admission_cannot_enqueue_after_final_withdrawal() {
     );
 
     assert_eq!(
-        handle.intake.enqueue(&handle.commands, late),
+        handle.intake.enqueue(&handle.commands, late).map(drop),
         Err(UntouchedCommand::ConnectionUnavailable)
     );
     assert!(owner.commands.try_recv().is_err());
@@ -88,11 +92,11 @@ fn the_queue_admits_exactly_its_capacity_and_refuses_the_next_as_writer_busy() {
     let admissions: Vec<_> = (0..OPERATION_CAPACITY)
         .map(|_| {
             let (request, _) = prepared(admitted.connection.clone());
-            handle.intake.enqueue(&handle.commands, request)
+            handle.intake.enqueue(&handle.commands, request).map(drop)
         })
         .collect();
     let (overflow, _) = prepared(admitted.connection);
-    let refused = handle.intake.enqueue(&handle.commands, overflow);
+    let refused = handle.intake.enqueue(&handle.commands, overflow).map(drop);
 
     // Assert
     assert!(admissions.iter().all(Result::is_ok), "{admissions:?}");
@@ -195,7 +199,7 @@ fn intake_history(case: &hegel::TestCase, reached: &mut IntakeReach) {
                         Ok(())
                     };
                     assert_eq!(
-                        handle.intake.enqueue(&handle.commands, request),
+                        handle.intake.enqueue(&handle.commands, request).map(drop),
                         expected,
                         "{step:?}"
                     );
@@ -227,4 +231,42 @@ fn intake_history(case: &hegel::TestCase, reached: &mut IntakeReach) {
             IntakeStep::AdmitFirst | IntakeStep::AdmitSecond => {}
         }
     }
+}
+
+#[test]
+fn queued_command_expires_at_admission_deadline_even_after_flush() {
+    use router_clock::RuntimeClock;
+    use std::time::Duration;
+
+    let (handle, mut owner) = link_lane_channel();
+    let admitted = admitted_connection();
+    let clock = Arc::new(ManualClock::new(admitted.clock_anchor.central_time));
+    let fence = WireWriteFence::new(clock.clone());
+    let mut socket = AdmittedSocketLane::new(&owner, &fence);
+    assert!(socket.admit(admitted.clone()));
+    let (mut request, mut result) = prepared(admitted.connection);
+    request.send_before = clock.monotonic_now().after(Duration::from_secs(25));
+    handle
+        .intake
+        .enqueue(&handle.commands, request)
+        .map(drop)
+        .unwrap();
+
+    clock.advance(Duration::from_secs(15)).unwrap();
+    let began = clock.monotonic_now();
+    let queued = owner.commands.try_recv().unwrap();
+    assert!(matches!(
+        socket.offer(queued, began),
+        crate::admitted_lane_socket::FrameOffer::Queued { .. }
+    ));
+    assert!(socket.start_write());
+    clock.advance(Duration::from_secs(2)).unwrap();
+    socket.finish_write(began, clock.monotonic_now());
+
+    clock.advance(Duration::from_secs(7)).unwrap();
+    socket.expire(clock.monotonic_now());
+    assert_eq!(result.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+    clock.advance(Duration::from_secs(1)).unwrap();
+    socket.expire(clock.monotonic_now());
+    assert_eq!(result.try_recv(), Ok(LaneResult::SingleLost));
 }

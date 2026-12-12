@@ -17,12 +17,16 @@ use switchboard_coordination_ports::schedule_tools::{
 use crate::wake_tool_port::{LocalSessionProofProvider, WakeToolRefusal};
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome, CentralWorkPort};
 
-const SCHEDULE_COMMAND_BUDGET: Duration = Duration::from_secs(30);
+const SCHEDULE_COMMAND_BUDGET: Duration = Duration::from_secs(25);
 
 pub struct ScheduleCoordinator {
     link: CentralWorkPort,
     proof_provider: Arc<dyn LocalSessionProofProvider>,
     clock: Arc<dyn RuntimeClock>,
+}
+
+fn schedule_deadline(clock: &dyn RuntimeClock) -> router_clock::ClockInstant {
+    clock.monotonic_now().after(SCHEDULE_COMMAND_BUDGET)
 }
 
 impl ScheduleCoordinator {
@@ -54,19 +58,22 @@ impl ScheduleCoordinationPort for ScheduleCoordinator {
         operation: ScheduleOperation,
     ) -> ScheduleOperationFuture<'call, ScheduleAnswer> {
         Box::pin(async move {
-            let proof = self
-                .proof_provider
-                .proof_for(caller)
-                .await
-                .map_err(schedule_proof_refusal)?
-                .ok_or(ScheduleToolRefusal::SessionNotAdmitted)?;
+            let deadline = schedule_deadline(self.clock.as_ref());
+            let proof = router_clock::timeout_at(
+                self.clock.as_ref(),
+                deadline,
+                self.proof_provider.proof_for(caller),
+            )
+            .await
+            .map_err(|_| ScheduleToolRefusal::TransportUnavailable)?
+            .map_err(schedule_proof_refusal)?
+            .ok_or(ScheduleToolRefusal::SessionNotAdmitted)?;
             let lost = LostAnswer::of(&operation);
             let call = ScheduleSessionCall {
                 session_id: proof.central_session_id,
                 secret: proof.secret,
                 input: operation,
             };
-            let deadline = self.clock.monotonic_now().after(SCHEDULE_COMMAND_BUDGET);
             let reply = self
                 .link
                 .call::<ScheduleCommandRpc>(proof.organization_id, call, deadline)
@@ -86,6 +93,9 @@ fn schedule_reply(
     lost: LostAnswer,
 ) -> Result<ScheduleResult, ScheduleToolRefusal> {
     use ScheduleToolRefusal as Refusal;
+    if let CentralWorkOutcome::AnswerLost(ending) = &outcome {
+        tracing::warn!(ending = ?ending, lost = ?lost, "Central schedule answer lost");
+    }
     match outcome {
         CentralWorkOutcome::Answered(reply) => Ok(reply.result),
         CentralWorkOutcome::RefusedByCentral(

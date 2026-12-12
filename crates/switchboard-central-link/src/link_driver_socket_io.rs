@@ -55,7 +55,7 @@ where
                 let fence = SendFence {
                     send_before,
                     authority_until,
-                    write_until: link_frame_write_deadline(write_began_at),
+                    write_until: link_frame_write_deadline(write_began_at).min(send_before),
                 };
                 let stalled =
                     admitted_lane.wait_for_delivery_stall(clock.as_ref(), delivery_stall_at);

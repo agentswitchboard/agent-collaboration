@@ -44,6 +44,10 @@ impl WireWriteFence {
         }
     }
 
+    pub(super) fn clock(&self) -> Arc<dyn RuntimeClock> {
+        self.clock.clone()
+    }
+
     pub(super) fn watch_frame(
         &self,
         first_byte_before: ClockInstant,

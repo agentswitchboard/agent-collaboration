@@ -66,6 +66,7 @@ pub(super) struct AdmittedSocketLane<'fence> {
 }
 
 struct PendingOperation {
+    settle_before: ClockInstant,
     correlations: Vec<CorrelationId>,
     settled: oneshot::Sender<LaneResult>,
 }
@@ -149,7 +150,8 @@ impl<'fence> AdmittedSocketLane<'fence> {
         // Only this socket publishes. Holding the withdrawal permit makes
         // termination lossless even with a full delivery queue.
         self.withdrawal = Some(withdrawal);
-        self.intake.open(admitted.connection.clone());
+        self.intake
+            .open(admitted.connection.clone(), self.write_fence.clock());
         self.admitted.send_replace(Some(admitted.clone()));
         admission.send(LinkLaneEvent::ConnectionAdmitted(admitted));
         true
@@ -386,13 +388,14 @@ impl<'fence> AdmittedSocketLane<'fence> {
 
     pub(super) fn offer(&mut self, request: LaneRequest, now: ClockInstant) -> FrameOffer {
         let LaneRequest {
+            claim,
             connection,
             send_before,
             wire,
             expected,
             settled,
         } = request;
-        if settled.is_closed() {
+        if settled.is_closed() || !claim.take() {
             // The submitter stopped waiting while this command sat in the
             // queue. Nothing can observe its answer, so it never reaches the
             // wire and the lane moves on to the next command.
@@ -428,6 +431,7 @@ impl<'fence> AdmittedSocketLane<'fence> {
             return FrameOffer::Declined;
         }
         self.operation = Some(PendingOperation {
+            settle_before: send_before,
             correlations,
             settled,
         });
@@ -450,9 +454,12 @@ impl<'fence> AdmittedSocketLane<'fence> {
     }
 
     pub(super) fn finish_write(&mut self, write_began_at: ClockInstant, flushed_at: ClockInstant) {
-        self.apply(LaneInput::WriteFlushed {
-            deadline: link_frame_answer_deadline(write_began_at, flushed_at),
-        });
+        if let Some(operation) = &self.operation {
+            let deadline =
+                link_frame_answer_deadline(write_began_at, flushed_at).min(operation.settle_before);
+            self.apply(LaneInput::WriteFlushed { deadline });
+            self.expire(flushed_at);
+        }
     }
 }
 

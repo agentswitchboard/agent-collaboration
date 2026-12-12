@@ -12,7 +12,7 @@ pub use provider_operation_record::ProviderOperationRecord;
 pub use provider_operation_store::{
     PROVIDER_OPERATION_RETENTION_MONTHS, ProviderOperationAdmission,
     ProviderOperationAdmissionResult, ProviderOperationStore, StoredUncertainOperation,
-    provider_operation_retention_cutoff_ms,
+    StoredUncertainOperationsScan, provider_operation_retention_cutoff_ms,
 };
 pub use provider_session_record::{
     ProviderRegistrationRead, ProviderSessionRecord, ProviderSessionResumeInputs,

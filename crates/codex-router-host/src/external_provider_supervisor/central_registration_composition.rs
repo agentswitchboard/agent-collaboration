@@ -131,7 +131,9 @@ impl ExternalProviderSupervisor {
             )
             .await;
         if started.is_err() {
-            tracing::warn!("Central session registration startup scan was unavailable");
+            tracing::warn!(
+                "Central session registration startup scan failed, retrying on link changes and sweeps"
+            );
         }
     }
 }

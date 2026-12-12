@@ -30,7 +30,13 @@ use super::{
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 
+enum StartupSnapshotState {
+    Pending,
+    Loaded(Vec<StartupRegistration>),
+}
+
 impl ProviderSessionRegistration {
+    /// An error reports the first scan to the Host. The tracked watcher still retries it.
     pub async fn start_reconciliation<Close>(
         &self,
         status: watch::Receiver<MessageSystemObservation>,
@@ -41,20 +47,23 @@ impl ProviderSessionRegistration {
     where
         Close: Future<Output = ()> + Send,
     {
-        let startup_rows = self.install_read_scope_and_snapshot().await?;
+        self.install_read_scope().await;
+        let (snapshot, initial_scan) = match self.load_startup_snapshot().await {
+            Ok(rows) => (StartupSnapshotState::Loaded(rows), Ok(())),
+            Err(error) => (StartupSnapshotState::Pending, Err(error)),
+        };
+        let first_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL);
         let registrar = self.clone();
         tasks.spawn(async move {
             tokio::select! {
                 () = stopped.cancelled() => {},
-                () = registrar.watch_registrations(startup_rows, status, stopped.clone(), close_local) => {},
+                () = registrar.watch_registrations(snapshot, first_sweep, status, stopped.clone(), close_local) => {},
             }
         });
-        Ok(())
+        initial_scan
     }
 
-    async fn install_read_scope_and_snapshot(
-        &self,
-    ) -> Result<Vec<(SessionRef, ProviderRegistrationState)>, RegistrationFailure> {
+    async fn install_read_scope(&self) {
         let mut store = self.store.lock().await;
         let calls = self.calls.clone();
         let read_custody = self.read_custody.clone();
@@ -64,61 +73,72 @@ impl ProviderSessionRegistration {
                     .registered_link()
                     .is_ok_and(|link| attachment_uses_link(attachment, &link))
         });
-        let rows = store
+    }
+
+    async fn load_startup_snapshot(&self) -> Result<Vec<StartupRegistration>, RegistrationFailure> {
+        let mut store = self.store.lock().await;
+        let mut rows = store
             .unsettled_provider_registrations()
             .await
             .map_err(|_| RegistrationFailure::Store)?;
-        self.read_custody.install(&rows);
+        self.read_custody.install(&mut rows);
         self.local_records.seed_from_rows(&rows);
-        Ok(rows)
+        Ok(rows
+            .into_iter()
+            .filter_map(StartupRegistration::from_row)
+            .collect())
     }
 
     async fn watch_registrations<Close: Future<Output = ()>>(
         &self,
-        startup_rows: Vec<(SessionRef, ProviderRegistrationState)>,
+        mut snapshot: StartupSnapshotState,
+        mut next_sweep: router_clock::ClockInstant,
         mut status: watch::Receiver<MessageSystemObservation>,
         stopped: CancellationToken,
         close_local: impl Fn(SessionRef) -> Close,
     ) {
-        // The snapshot precedes API serving. A launch made later in this Host
-        // lifetime can never become eligible for CrashRecovery in this task.
-        let mut startup_rows: Vec<_> = startup_rows
-            .into_iter()
-            .filter_map(StartupRegistration::from_row)
-            .collect();
         let mut last_link = None;
         loop {
             if stopped.is_cancelled() {
                 break;
             }
-            let observation = *status.borrow_and_update();
-            if let Ok(link) = self.registered_link() {
-                if let Some(old_link) = last_link.as_ref()
-                    && !same_enrollment(old_link, &link)
-                {
-                    self.retire_enrollment(old_link.enrollment(), &close_local)
+            if let StartupSnapshotState::Loaded(startup_rows) = &mut snapshot {
+                let observation = *status.borrow_and_update();
+                if let Ok(link) = self.registered_link() {
+                    if let Some(old_link) = last_link.as_ref()
+                        && !same_enrollment(old_link, &link)
+                    {
+                        self.retire_enrollment(old_link.enrollment(), &close_local)
+                            .await;
+                    }
+                    *startup_rows = self
+                        .recover_startup_rows(&link, std::mem::take(startup_rows), &close_local)
                         .await;
+                    self.catch_up_endings(&link, &close_local).await;
+                    last_link = Some(link);
+                } else if observation.status == MessageSystemStatus::EnrollmentEnded {
+                    let ending = self
+                        .calls
+                        .ended_enrollment()
+                        .or_else(|| last_link.take().map(|link| link.enrollment().clone()));
+                    if let Some(ending) = ending {
+                        self.retire_enrollment(&ending, &close_local).await;
+                    }
                 }
-                startup_rows = self
-                    .recover_startup_rows(&link, startup_rows, &close_local)
-                    .await;
-                self.catch_up_endings(&link, &close_local).await;
-                last_link = Some(link);
-            } else if observation.status == MessageSystemStatus::EnrollmentEnded {
-                let ending = self
-                    .calls
-                    .ended_enrollment()
-                    .or_else(|| last_link.take().map(|link| link.enrollment().clone()));
-                if let Some(ending) = ending {
-                    self.retire_enrollment(&ending, &close_local).await;
-                }
+
+                next_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL);
             }
-            let next_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL);
             tokio::select! {
                 biased;
                 () = stopped.cancelled() => break,
                 changed = status.changed() => if changed.is_err() { break },
                 () = self.clock.sleep_until(next_sweep) => {},
+            }
+            if matches!(snapshot, StartupSnapshotState::Pending) {
+                match self.load_startup_snapshot().await {
+                    Ok(rows) => snapshot = StartupSnapshotState::Loaded(rows),
+                    Err(_) => next_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL),
+                }
             }
         }
     }
