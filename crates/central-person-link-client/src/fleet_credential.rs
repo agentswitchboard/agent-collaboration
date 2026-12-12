@@ -1,18 +1,17 @@
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{
     Client, Response, StatusCode,
     header::{AUTHORIZATION, HeaderValue},
 };
-use router_clock::{ClockInstant, RuntimeClock, timeout_at};
+use router_clock::RuntimeClock;
 use serde::{Deserialize, Serialize};
 use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
-    FleetCredentialError, FleetTarget, PersonLinkError, RefreshUncertainty, TokenExchangeError,
-    clock_uuid,
+    FleetCredentialError, FleetTarget, PersonLinkError, TokenExchangeError,
     dpop_proof::{DpopKey, ProofRequest},
 };
 
@@ -24,18 +23,30 @@ pub trait FleetCredentialStore: Send + Sync + 'static {
         expected: Option<&[u8]>,
         replacement: &[u8],
     ) -> Result<(), FleetCredentialError>;
+    /// The file whose exclusive lock serializes refreshes of this item. Every
+    /// process that uses the same item must return the same path.
+    fn refresh_lock_path(&self) -> &Path;
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase", deny_unknown_fields)]
-enum StoredFleetCredential {
+pub(crate) enum StoredFleetCredential {
     Ready {
         private_key: Zeroizing<String>,
         refresh_token: Zeroizing<String>,
+        access: CachedFleetAccess,
     },
-    LoginRequired {
-        refresh_attempt: uuid::Uuid,
-    },
+    /// A refresh sent, or may have sent, the predecessor and saved no successor.
+    LoginRequired { refresh_attempt: uuid::Uuid },
+}
+
+/// The last access token Sign-in issued for the saved key, reused until near its expiry.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CachedFleetAccess {
+    pub(crate) token: Zeroizing<String>,
+    /// The `exp` claim `verify_binding` read from the token.
+    pub(crate) expires_at_seconds: i64,
 }
 
 #[derive(Deserialize)]
@@ -46,9 +57,8 @@ struct TokenResponse {
 }
 
 pub(crate) struct FleetTokenExchange {
-    access_token: Zeroizing<String>,
+    pub(crate) access: CachedFleetAccess,
     pub(crate) refresh_token: Zeroizing<String>,
-    access_expires_at_seconds: i64,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +118,18 @@ pub(crate) struct CliWsUpgrade {
 }
 
 impl FleetAccessGrant {
+    pub(crate) fn new(access: CachedFleetAccess, key: DpopKey) -> Self {
+        Self {
+            access_token: access.token,
+            key,
+            expires_at_seconds: access.expires_at_seconds,
+        }
+    }
+
+    pub(crate) fn access_token(&self) -> &str {
+        &self.access_token
+    }
+
     pub(crate) fn has_expired(&self, clock: &dyn RuntimeClock) -> bool {
         clock.now().unix_millis().div_euclid(1000) >= self.expires_at_seconds
     }
@@ -217,7 +239,7 @@ pub(crate) async fn load_item(
         .map_err(|_| FleetCredentialError::Read)?
 }
 
-async fn save_item(
+pub(crate) async fn save_item(
     store: Arc<dyn FleetCredentialStore>,
     expected: Option<Zeroizing<Vec<u8>>>,
     replacement: Zeroizing<Vec<u8>>,
@@ -236,80 +258,29 @@ pub(crate) async fn save_login(
     store: Arc<dyn FleetCredentialStore>,
     expected: Option<Zeroizing<Vec<u8>>>,
     private_key: Zeroizing<String>,
-    refresh_token: Zeroizing<String>,
+    tokens: FleetTokenExchange,
 ) -> Result<(), FleetCredentialError> {
     let credential = StoredFleetCredential::Ready {
         private_key,
-        refresh_token,
+        refresh_token: tokens.refresh_token,
+        access: tokens.access,
     };
     save_item(store, expected, encode_item(&credential)?).await
 }
 
-pub(crate) async fn refresh_fleet_access(
-    http: &Client,
-    target: &FleetTarget,
-    store: Arc<dyn FleetCredentialStore>,
-    clock: &dyn RuntimeClock,
-    deadline: ClockInstant,
-) -> Result<FleetAccessGrant, PersonLinkError> {
-    let loaded = load_item(store.clone())
-        .await?
-        .ok_or(FleetCredentialError::Missing)?;
-    let credential = serde_json::from_slice(&loaded)
-        .map_err(|_| FleetCredentialError::InvalidStoredCredential)?;
-    let StoredFleetCredential::Ready {
-        private_key,
-        refresh_token,
-    } = credential
-    else {
-        return Err(FleetCredentialError::SignInAgain(RefreshUncertainty::NoSavedSuccessor).into());
-    };
-    if refresh_token.is_empty() {
-        return Err(FleetCredentialError::InvalidStoredCredential.into());
+/// Any item this build cannot read, including one an older build wrote, asks for a new login.
+pub(crate) fn decode_item(item: &[u8]) -> Result<StoredFleetCredential, FleetCredentialError> {
+    let credential: StoredFleetCredential =
+        serde_json::from_slice(item).map_err(|_| FleetCredentialError::InvalidStoredCredential)?;
+    if let StoredFleetCredential::Ready { refresh_token, .. } = &credential
+        && refresh_token.is_empty()
+    {
+        return Err(FleetCredentialError::InvalidStoredCredential);
     }
-    let key = DpopKey::import(&private_key)?;
-    let proof = key.proof(ProofRequest::TokenEndpoint, &target.token_url(), clock)?;
-    let thumbprint = key.thumbprint()?;
-    if clock.monotonic_now() >= deadline {
-        return Err(PersonLinkError::Deadline);
-    }
-
-    // Only the process that installs this marker may send the predecessor or save its successor.
-    let marker = encode_item(&StoredFleetCredential::LoginRequired {
-        refresh_attempt: clock_uuid(clock.now().unix_millis()),
-    })?;
-    save_item(store.clone(), Some(loaded), marker.clone()).await?;
-
-    let tokens = timeout_at(
-        clock,
-        deadline,
-        exchange_token(
-            http,
-            target,
-            TokenGrant::Refresh(&refresh_token),
-            proof,
-            &thumbprint,
-        ),
-    )
-    .await
-    .map_err(|_| FleetCredentialError::SignInAgain(RefreshUncertainty::Deadline))?
-    .map_err(|error| FleetCredentialError::SignInAgain(RefreshUncertainty::Exchange(error)))?;
-
-    save_login(store, Some(marker), private_key, tokens.refresh_token)
-        .await
-        .map_err(|error| match error {
-            FleetCredentialError::Changed => error,
-            _ => FleetCredentialError::SignInAgain(RefreshUncertainty::Save),
-        })?;
-
-    Ok(FleetAccessGrant {
-        access_token: tokens.access_token,
-        key,
-        expires_at_seconds: tokens.access_expires_at_seconds,
-    })
+    Ok(credential)
 }
 
-fn encode_item(
+pub(crate) fn encode_item(
     credential: &StoredFleetCredential,
 ) -> Result<Zeroizing<Vec<u8>>, FleetCredentialError> {
     serde_json::to_vec(credential)
@@ -350,7 +321,15 @@ pub(crate) async fn exchange_token(
         .form(&form)
         .send()
         .await
-        .map_err(|_| TokenExchangeError::Transport)?;
+        .map_err(|error| {
+            // A connector failure (name resolution, TCP connect, TLS handshake)
+            // happens before the request is written, so Sign-in never saw it.
+            if error.is_connect() {
+                TokenExchangeError::Unreached
+            } else {
+                TokenExchangeError::Transport
+            }
+        })?;
     if !response.status().is_success() {
         return Err(TokenExchangeError::Refused(response.status()));
     }
@@ -361,11 +340,13 @@ pub(crate) async fn exchange_token(
     if tokens.access_token.is_empty() || tokens.refresh_token.is_empty() {
         return Err(invalid);
     }
-    let access_expires_at_seconds = verify_binding(&tokens.access_token, target, thumbprint)?;
+    let expires_at_seconds = verify_binding(&tokens.access_token, target, thumbprint)?;
     Ok(FleetTokenExchange {
-        access_token: tokens.access_token,
+        access: CachedFleetAccess {
+            token: tokens.access_token,
+            expires_at_seconds,
+        },
         refresh_token: tokens.refresh_token,
-        access_expires_at_seconds,
     })
 }
 

@@ -139,6 +139,8 @@ pub struct ObservedAllowanceCall {
 pub struct SignInEvidence {
     pub refresh_attempts: usize,
     pub refreshes: usize,
+    /// CLI-token requests refused by `reject_next_access_tokens`.
+    pub rejected_mints: usize,
     pub mints: usize,
     pub recovery_mints: usize,
     pub upgrades: usize,
@@ -172,6 +174,8 @@ pub struct TestSignIn {
     approval_fault: Mutex<Option<ApprovalRelayFault>>,
     refresh_gate: Mutex<Option<Arc<RefreshGate>>>,
     next_upgrade_refusal: Mutex<Option<StatusCode>>,
+    next_refresh_refusal: Mutex<Option<StatusCode>>,
+    access_rejections_left: Mutex<usize>,
 }
 
 pub struct FixtureCentral {
@@ -307,6 +311,7 @@ impl TestSignIn {
             evidence: Mutex::new(SignInEvidence {
                 refresh_attempts: 0,
                 refreshes: 0,
+                rejected_mints: 0,
                 mints: 0,
                 recovery_mints: 0,
                 upgrades: 0,
@@ -329,6 +334,8 @@ impl TestSignIn {
             approval_fault: Mutex::new(None),
             refresh_gate: Mutex::new(None),
             next_upgrade_refusal: Mutex::new(None),
+            next_refresh_refusal: Mutex::new(None),
+            access_rejections_left: Mutex::new(0),
         })
     }
 
@@ -354,6 +361,22 @@ impl TestSignIn {
                 .replace(status)
                 .is_none()
         );
+    }
+
+    /// The next refresh request is refused with `status` without rotating the token.
+    pub fn refuse_next_refresh(&self, status: StatusCode) {
+        assert!(
+            self.next_refresh_refusal
+                .lock()
+                .unwrap()
+                .replace(status)
+                .is_none()
+        );
+    }
+
+    /// The next `count` CLI-token requests answer `401`, whatever access token they carry.
+    pub fn reject_next_access_tokens(&self, count: usize) {
+        *self.access_rejections_left.lock().unwrap() = count;
     }
 
     pub fn rotation_saved(&self) -> bool {
@@ -406,6 +429,9 @@ async fn refresh(
     Form(form): Form<RefreshForm>,
 ) -> Result<Json<Value>, StatusCode> {
     signin.evidence.lock().unwrap().refresh_attempts += 1;
+    if let Some(status) = signin.next_refresh_refusal.lock().unwrap().take() {
+        return Err(status);
+    }
     let now = signin.clock.utc_now().timestamp();
     let invalid = StatusCode::UNAUTHORIZED;
     let proof = verify_dpop(
@@ -458,6 +484,14 @@ async fn mint_cli_token(
 ) -> Result<Json<Value>, StatusCode> {
     let now = signin.clock.utc_now().timestamp();
     let invalid = StatusCode::UNAUTHORIZED;
+    {
+        let mut rejections_left = signin.access_rejections_left.lock().unwrap();
+        if *rejections_left > 0 {
+            *rejections_left -= 1;
+            signin.evidence.lock().unwrap().rejected_mints += 1;
+            return Err(invalid);
+        }
+    }
     let recovery = match body {
         body if body == json!({}) => false,
         body if body == json!({"previousAttempt":"not-opened"}) => true,

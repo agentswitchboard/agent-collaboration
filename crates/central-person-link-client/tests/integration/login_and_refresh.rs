@@ -16,102 +16,24 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use central_person_link_client::{
-    FleetCredentialError, FleetCredentialStore, FleetLoginError, FleetTarget, PersonLinkClient,
-    PersonLinkError, RefreshUncertainty,
+    FleetCredentialError, FleetCredentialStore, FleetLoginError, PersonLinkClient, PersonLinkError,
+    RefreshUncertainty,
 };
-use collaboration_central_conformance::signin_fixtures::{ORGANIZATION, fresh_request_id};
+use collaboration_central_conformance::signin_fixtures::fresh_request_id;
 use ring::{
     rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
 };
-use router_clock::ManualClock;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+use tokio::sync::oneshot;
 use url::Url;
 
-use super::PERSON;
-use central_person_link_client::test_support::{
-    fixture_authority::{
-        ADMIN_AUDIENCE, CLIENT_ID, FixtureCredential, INITIAL_SECONDS, IssuerKey, decode_segment,
-        fleet_claims, sha256_url, verify_dpop_key,
-    },
-    fixture_signin::{TestSignIn, TestTlsListener},
+use super::{PERSON, test_issuer::TestIssuer};
+use central_person_link_client::test_support::fixture_authority::{
+    ADMIN_AUDIENCE, CLIENT_ID, FixtureCredential, INITIAL_SECONDS, IssuerKey, decode_segment,
+    fleet_claims, sha256_url, verify_dpop_key,
 };
-
-struct TestIssuer {
-    origin: String,
-    certificate: reqwest::Certificate,
-    clock: Arc<ManualClock>,
-    listener: Option<TestTlsListener>,
-    task: Option<JoinHandle<io::Result<()>>>,
-}
-
-impl TestIssuer {
-    async fn new() -> Self {
-        let (listener, certificate) =
-            TestTlsListener::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
-        let origin = format!("https://{}", listener.tcp.local_addr().unwrap());
-        Self {
-            origin,
-            certificate,
-            clock: Arc::new(ManualClock::new(
-                chrono::DateTime::from_timestamp(INITIAL_SECONDS, 0).unwrap(),
-            )),
-            listener: Some(listener),
-            task: None,
-        }
-    }
-
-    fn serve(&mut self, routes: Router) {
-        let listener = self.listener.take().unwrap();
-        self.task = Some(tokio::spawn(axum::serve(listener, routes).into_future()));
-    }
-
-    fn client(&self, store: Arc<FixtureCredential>) -> PersonLinkClient {
-        let target = FleetTarget::from_json(
-            &serde_json::to_vec(&json!({
-                "issuer": self.origin,
-                "organizationId": ORGANIZATION,
-                "centralAdminAudience": ADMIN_AUDIENCE,
-                "centralPublicOrigin": "https://central.example.invalid",
-                "ownerFleetCliClientId": CLIENT_ID,
-                "ownerCliRedirectUri": "http://127.0.0.1/callback",
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        PersonLinkClient::with_trusted_root(
-            target,
-            store,
-            self.clock.clone(),
-            self.certificate.clone(),
-        )
-        .unwrap()
-    }
-
-    fn refresh_routes(&mut self, credential: Arc<FixtureCredential>) -> Arc<TestSignIn> {
-        // These cases stop before a workspace upgrade.
-        let signin = TestSignIn::new(
-            self.clock.clone(),
-            self.origin.clone(),
-            None,
-            Arc::new(IssuerKey::generate()),
-            credential,
-            PERSON,
-        );
-        self.serve(signin.router());
-        signin
-    }
-}
-
-impl Drop for TestIssuer {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-    }
-}
 
 struct LoginIssuer {
     origin: String,
@@ -249,6 +171,61 @@ async fn exchange_code(
     Ok(Json(
         json!({ "access_token": token, "token_type": "DPoP", "refresh_token": issuer.refresh }),
     ))
+}
+
+/// Completes the browser half of a login whose address `client.login` shows.
+async fn log_in(
+    client: &mut PersonLinkClient,
+    login: &LoginIssuer,
+    issuer: &str,
+) -> Result<(), FleetLoginError> {
+    let (show, shown) = oneshot::channel();
+    let browser = async {
+        let address: Url = shown.await.unwrap();
+        let callback = login.callback(&address, issuer);
+        let response = reqwest::Client::new().get(callback).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    };
+    let (result, ()) = tokio::join!(
+        client.login(|address| {
+            show.send(address.clone())
+                .map_err(|_| io::ErrorKind::BrokenPipe.into())
+        }),
+        browser
+    );
+    result
+}
+
+#[tokio::test]
+async fn login_replaces_an_item_this_build_cannot_read_with_one_that_caches_the_access_token() {
+    let older_ready =
+        json!({"state":"ready", "private_key":"older-key", "refresh_token":"older-refresh"});
+    let unknown_state = json!({"state":"retired"});
+    for unreadable in [older_ready, unknown_state] {
+        let mut issuer = TestIssuer::new().await;
+        let login = LoginIssuer::start(&mut issuer);
+        let store = FixtureCredential::empty();
+        store
+            .compare_and_save(None, &serde_json::to_vec(&unreadable).unwrap())
+            .unwrap();
+        let mut client = issuer.client(store.clone());
+        assert_eq!(
+            client.list_workspaces().await.unwrap_err(),
+            PersonLinkError::Credential(FleetCredentialError::InvalidStoredCredential)
+        );
+
+        let result = log_in(&mut client, &login, &issuer.origin).await;
+
+        assert_eq!(result, Ok(()));
+        let document = store.document();
+        assert_eq!(document["state"], "ready");
+        assert!(store.refresh_matches(&login.refresh));
+        let access = &document["access"];
+        let token = access["token"].as_str().unwrap();
+        let claims = decode_segment(token.split('.').nth(1).unwrap()).unwrap();
+        assert_eq!(access["expires_at_seconds"], claims["exp"]);
+        assert_eq!(access["expires_at_seconds"], INITIAL_SECONDS + 300);
+    }
 }
 
 #[tokio::test]

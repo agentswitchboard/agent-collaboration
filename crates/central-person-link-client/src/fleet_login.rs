@@ -77,7 +77,9 @@ pub(crate) async fn login(
     .map_err(|_| FleetLoginError::Deadline)?
     .map_err(FleetCredentialError::from)?;
 
-    save_login(store, expected_item, private_key, tokens.refresh_token).await?;
+    // The expected item is the raw bytes loaded above, never decoded, so a login
+    // replaces an item this build cannot read.
+    save_login(store, expected_item, private_key, tokens).await?;
     Ok(())
 }
 
