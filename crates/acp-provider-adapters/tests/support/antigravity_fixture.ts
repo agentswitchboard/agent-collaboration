@@ -104,6 +104,8 @@ export async function runFixture(): Promise<void> {
     );
     return;
   }
+  // An idle child also supplies evidence of zero dispatches. Preserve earlier runs on restart.
+  appendFileSync(marker("calls"), "");
   appendFileSync(marker("starts"), String(process.pid) + "\n");
   const agent = new AcpExchange();
   await agent.initialize("agy", {
