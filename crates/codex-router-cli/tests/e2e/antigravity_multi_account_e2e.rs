@@ -89,6 +89,37 @@ impl Fixture {
             ok,
         );
     }
+    fn account_id(&self, label: &str) -> uuid::Uuid {
+        let rows: serde_json::Value =
+            serde_json::from_slice(&self.invoke(self.command("list").arg("--json"), true).stdout)
+                .unwrap();
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["label"] == label)
+            .unwrap();
+        uuid::Uuid::parse_str(row["account_id"].as_str().unwrap()).unwrap()
+    }
+    async fn assert_pin(&self, target: &SessionRef, id: uuid::Uuid) {
+        use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+        let mut db = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(self.root().join("provider-operations.sqlite"))
+                .read_only(true),
+        )
+        .await
+        .unwrap();
+        let pins: Vec<String> = sqlx::query_scalar(
+            "SELECT antigravity_account_id FROM provider_session_records WHERE target_session_id=?",
+        )
+        .bind(String::from(target.session_id.clone()))
+        .fetch_all(&mut db)
+        .await
+        .unwrap();
+        assert_eq!(pins, [id.to_string()]);
+        db.close().await.unwrap();
+    }
     fn login(&self, name: &str, ok: bool) {
         fs::write(self.profile("first").join("next"), name).unwrap();
         self.invoke(self.command("login").args(["--label", "first"]), ok);
@@ -303,22 +334,21 @@ async fn orphan_trial(fixture: &Fixture, host: &Host, target: &SessionRef) {
     assert_eq!(byte, [b'R']);
     parent.kill().unwrap();
     assert!(!parent.wait().unwrap().success());
+    fs::remove_file(socket).unwrap();
+    let id = fixture.account_id("first");
+    let file = codex_router_antigravity_pool::profile_lock::lock_file(fixture.root(), id).unwrap();
+    assert_eq!(
+        fs2::FileExt::try_lock_shared(&file).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the surviving child must hold the writer lock"
+    );
     let refused = fixture.invoke(fixture.command("login").args(["--label", "first"]), false);
     assert!(String::from_utf8_lossy(&refused.stderr).contains("already re-authenticating"));
     host.prompt(target, false).await;
-    fs::remove_file(socket).unwrap();
     writer.write_all(b"go").unwrap();
     writer.shutdown(std::net::Shutdown::Write).unwrap();
     writer.read_to_end(&mut Vec::new()).unwrap();
     drop(writer);
-    let rows: serde_json::Value = serde_json::from_slice(
-        &fixture
-            .invoke(fixture.command("list").arg("--json"), true)
-            .stdout,
-    )
-    .unwrap();
-    let id = uuid::Uuid::parse_str(rows[0]["account_id"].as_str().unwrap()).unwrap();
-    let file = codex_router_antigravity_pool::profile_lock::lock_file(fixture.root(), id).unwrap();
     fs2::FileExt::lock_exclusive(&file).unwrap();
     drop(file);
     fixture.login("private-principal-a", true);
@@ -335,6 +365,8 @@ async fn history(orphan: bool, mismatch: bool, third: bool) {
     let host = fixture.start().await;
     let first = host.create().await;
     assert!(String::from(first.session_id.clone()).contains("-100000000001"));
+    let first_id = fixture.account_id("first");
+    fixture.assert_pin(&first, first_id).await;
     if orphan {
         orphan_trial(&fixture, &host, &first).await;
     }
@@ -362,6 +394,10 @@ async fn history(orphan: bool, mismatch: bool, third: bool) {
     let second_host = fixture.start().await;
     let second = second_host.create().await;
     assert!(String::from(second.session_id.clone()).contains("-200000000001"));
+    fixture.assert_pin(&first, first_id).await;
+    fixture
+        .assert_pin(&second, fixture.account_id("second"))
+        .await;
     second_host.load(&first).await;
     second_host.prompt(&first, true).await;
     second_host.prompt(&second, true).await;
@@ -386,36 +422,6 @@ async fn history(orphan: bool, mismatch: bool, third: bool) {
 async fn live_login_child_excludes_second_writer_and_dispatch() {
     history(true, true, false).await;
 }
-#[test]
-fn generated_profile_histories() {
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let mut reach = ReachTracker::new(&["orphan", "mismatch", "third", "restart"]);
-    let mut histories = 0;
-    hegel::Hegel::new(|case| {
-        let orphan = case.draw(gs::booleans());
-        let mismatch = case.draw(gs::booleans());
-        let third = case.draw(gs::integers::<u8>().max_value(30)) > 10;
-        rt.block_on(history(orphan, mismatch, third));
-        histories += 1;
-        if orphan {
-            reach.mark("orphan");
-        }
-        if mismatch {
-            reach.mark("mismatch");
-        }
-        if third {
-            reach.mark("third");
-        }
-        reach.mark("restart");
-    })
-    // A case includes two signed Host startups and a CLI process for each account action.
-    .settings(
-        hegel::Settings::new()
-            .test_cases(18)
-            .suppress_health_check([hegel::HealthCheck::TooSlow]),
-    )
-    .run();
-    assert!(histories >= 15);
-    eprintln!("{histories} histories {reach:?}");
-    reach.assert_all_reached();
-}
+
+#[path = "antigravity_profile_actions.rs"]
+mod profile_actions;

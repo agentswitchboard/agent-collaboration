@@ -2,8 +2,15 @@
 #![forbid(unsafe_code)]
 pub mod native_sign_in;
 pub mod profile_lock;
+mod prompt_fence;
 mod quota_inspector;
+pub use prompt_fence::PromptFenceAction;
+#[cfg(test)]
+#[path = "account_probe_test.rs"]
+mod probe_tests;
 mod runtime_slots;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 use acp_provider_adapters::antigravity_profile_adapter::{AntigravityCliPort, UsageBucket};
 pub use codex_router_selection::antigravity_account_selection::ModelFamily;
@@ -196,7 +203,7 @@ impl AntigravityAccountPool {
             .live
             .insert(session);
     }
-    pub fn was_live(&self, id: Uuid, session: &str) -> bool {
+    fn was_live(&self, id: Uuid, session: &str) -> bool {
         lock(&self.state)
             .profiles
             .get(&id)
@@ -215,6 +222,14 @@ impl AntigravityAccountPool {
         lock(&self.state).details.remove(&correlation)
     }
     pub async fn dispatch_lease(&self, id: Uuid) -> Result<DispatchLease, PoolError> {
+        self.probe_account(id, None).await
+    }
+
+    async fn probe_account(
+        &self,
+        id: Uuid,
+        selection: Option<ModelFamily>,
+    ) -> Result<DispatchLease, PoolError> {
         let account = self.account(id)?;
         let root = self.root.clone();
         let label = || account.label.as_str().to_owned();
@@ -241,18 +256,48 @@ impl AntigravityAccountPool {
                 return Err(PoolError::Authentication(label()));
             }
         }
-        let principal = router_clock::timeout(
-            &*self.clock,
-            PROBE_LIMIT,
-            self.cli.status(account.profile_home.path()),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten()
-        .and_then(|v| EnrolledPrincipal::from_status(&v).ok());
-        if principal.as_ref() != Some(&account.principal) {
-            return Err(PoolError::Authentication(label()));
+        let now = self.clock.utc_now();
+        let refresh = selection.is_some_and(|family| {
+            let state = lock(&self.state);
+            let health = state.profiles.get(&id);
+            health
+                .and_then(|h| h.marks.get(&family))
+                .is_some_and(|mark| mark.expired(now))
+                || health
+                    .and_then(|h| h.snapshot.as_ref())
+                    .is_none_or(|s| s.needs_refresh(family, now))
+        });
+        let verify = async {
+            let principal = router_clock::timeout(
+                &*self.clock,
+                PROBE_LIMIT,
+                self.cli.status(account.profile_home.path()),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .and_then(|v| EnrolledPrincipal::from_status(&v).ok());
+            if principal.as_ref() != Some(&account.principal) {
+                return Err(PoolError::Authentication(label()));
+            }
+            Ok(())
+        };
+        if refresh {
+            // A failed status cancels any pending usage probe. Publish only after verification.
+            let read_usage = async {
+                let usage = router_clock::timeout(
+                    &*self.clock,
+                    PROBE_LIMIT,
+                    self.cli.usage(account.profile_home.path()),
+                )
+                .await;
+                Ok(usage.ok().and_then(Result::ok))
+            };
+            let ((), usage) = tokio::try_join!(verify, read_usage)?;
+            self.record_usage(id, now, usage);
+        } else {
+            verify.await?;
         }
         Ok(DispatchLease {
             _lock: file,
@@ -260,48 +305,28 @@ impl AntigravityAccountPool {
         })
     }
 
-    async fn refresh(&self, id: Uuid, family: ModelFamily) {
-        let now = self.clock.utc_now();
-        {
-            let mut state = lock(&self.state);
-            let health = state.profiles.entry(id).or_default();
-            if health.marks.get(&family).is_some_and(|m| m.expired(now)) {
-                health.marks.remove(&family);
-            } else if health
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| !s.needs_refresh(family, now))
-            {
-                return;
-            }
-        }
-        let Ok(account) = self.account(id) else {
-            return;
-        };
-        let usage = router_clock::timeout(
-            &*self.clock,
-            PROBE_LIMIT,
-            self.cli.usage(account.profile_home.path()),
-        )
-        .await;
+    fn record_usage(
+        &self,
+        id: Uuid,
+        now: chrono::DateTime<chrono::Utc>,
+        usage: Option<acp_provider_adapters::antigravity_profile_adapter::Usage>,
+    ) {
         let mut state = lock(&self.state);
         let health = state.profiles.entry(id).or_default();
         if health.snapshot.as_ref().is_some_and(|s| s.read_at > now) {
             return;
         }
-        health.snapshot = usage
-            .ok()
-            .and_then(Result::ok)
-            .map(|usage| AccountQuotaSnapshot {
-                read_at: now,
-                gemini: reading(usage.gemini),
-                third_party: reading(usage.third_party),
-            });
+        health.snapshot = usage.map(|usage| AccountQuotaSnapshot {
+            read_at: now,
+            gemini: reading(usage.gemini),
+            third_party: reading(usage.third_party),
+        });
         health.marks.retain(|family, mark| {
-            !matches!(
-                family_capacity(health.snapshot.as_ref(), Some(*mark), *family, now),
-                codex_router_selection::antigravity_account_selection::Capacity::Known(_)
-            )
+            !mark.expired(now)
+                && !matches!(
+                    family_capacity(health.snapshot.as_ref(), Some(*mark), *family, now),
+                    codex_router_selection::antigravity_account_selection::Capacity::Known(_)
+                )
         });
     }
 
@@ -309,15 +334,24 @@ impl AntigravityAccountPool {
         self: &Arc<Self>,
         family: ModelFamily,
     ) -> Result<AccountReservationGuard, PoolError> {
-        let mut leases = HashMap::new();
+        let probes = self
+            .accounts
+            .keys()
+            .copied()
+            .map(|id| async move { (id, self.probe_account(id, Some(family)).await) });
+        let mut results = futures_util::future::join_all(probes).await;
+        results.sort_unstable_by_key(|(id, _)| *id);
+        let mut leases = std::collections::BTreeMap::new();
         let mut failures = Vec::new();
-        for (&id, account) in &self.accounts {
-            match self.dispatch_lease(id).await {
+        for (id, result) in results {
+            match result {
                 Ok(lease) => {
-                    self.refresh(id, family).await;
                     leases.insert(id, lease);
                 }
-                Err(error) => failures.push(format!("{} ({error})", account.label.as_str())),
+                Err(error) => failures.push((
+                    id,
+                    format!("{} ({error})", self.account(id)?.label.as_str()),
+                )),
             }
         }
         let mut state = lock(&self.state);
@@ -349,9 +383,17 @@ impl AntigravityAccountPool {
             Err(SelectionError::AllEligibleAccountsCreating) => return Err(PoolError::Busy),
             Err(SelectionError::NoEligibleAccount(reasons)) => {
                 for (id, reason) in reasons {
-                    failures.push(format!("{} ({reason:?})", self.account(id)?.label.as_str()));
+                    failures.push((
+                        id,
+                        format!("{} ({reason:?})", self.account(id)?.label.as_str()),
+                    ));
                 }
-                return Err(PoolError::NoEligible(failures.join(", ")));
+                failures.sort_unstable_by_key(|(id, _)| *id);
+                let reasons = failures
+                    .into_iter()
+                    .map(|(_, reason)| reason)
+                    .collect::<Vec<_>>();
+                return Err(PoolError::NoEligible(reasons.join(", ")));
             }
         };
         let lease = leases.remove(&id).ok_or(PoolError::Unavailable)?;

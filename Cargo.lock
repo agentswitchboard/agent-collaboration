@@ -1250,6 +1250,7 @@ dependencies = [
  "codex-router-selection",
  "codex-router-state",
  "fs2",
+ "futures-util",
  "provider-session-machines",
  "router-clock",
  "rustix",

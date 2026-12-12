@@ -9,7 +9,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
+futures-util.workspace = true
 acp-client-runtime = { path = "../acp-client-runtime", version = "0.1.40" }
 acp-provider-adapters = { path = "../acp-provider-adapters", version = "0.1.118" }
 codex-router-state = { path = "../codex-router-state", version = "0.1.4" }

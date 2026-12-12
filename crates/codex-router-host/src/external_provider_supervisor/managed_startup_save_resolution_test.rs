@@ -323,18 +323,22 @@ include!("registration_commit_recovery_test.rs");
 #[tokio::test]
 async fn managed_antigravity_host_start_registers_with_central_and_stores_secret_only_in_0600_credentials_sqlite()
  {
-    use collaboration_contracts::ProviderConversationBackend;
-    use collaboration_protocol::{
-        ConversationCreateRequest, ConversationOperationSettlement,
-        ConversationOperationWaitOutput, ConversationOperationWaitRequest, OperationId,
-        ProviderRequestedSettings,
-    };
-    use std::os::unix::fs::PermissionsExt as _;
-    use switchboard_credentials_store::{
-        CREDENTIALS_DATABASE, CredentialsStore, StoredCredentialHarness,
-    };
-    use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
+    check_managed_pin(false).await;
+}
 
+#[tokio::test]
+async fn managed_antigravity_failure_with_session_persists_before_central() {
+    check_managed_pin(true).await;
+}
+
+#[path = "antigravity_process_restart_test.rs"]
+mod process_restart;
+
+async fn with_profile_host(
+    root: &std::path::Path,
+    launch: crate::ExternalProviderLaunch,
+    exercise: impl AsyncFnOnce(&HostConversationFixture),
+) {
     let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
     let central = start_session_link_fixture(clock.clone()).await.unwrap();
     let central_ref = &central;
@@ -376,19 +380,9 @@ async fn managed_antigravity_host_start_registers_with_central_and_stores_secret
         )
         .await;
 
-    let host_root = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(host_root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let custody = super::fixture_session_key_custody(enrolled.root());
-    let launch = crate::external_provider_runtime::acp_scripted_fixture::launch_fixture_agent(
-        "permission-mode-agent.ts",
-        vec![
-            host_root.path().join("provider.json").display().to_string(),
-            "claude".to_owned(),
-            "grants-directories".to_owned(),
-        ],
-    );
     let host = HostConversationFixture::start_antigravity_with_launch(
-        host_root.path(),
+        root,
         &mac.system,
         clock.clone(),
         custody.clone(),
@@ -399,30 +393,42 @@ async fn managed_antigravity_host_start_registers_with_central_and_stores_secret
         .start_central_registration_reconciliation(mac.system.status())
         .await;
 
+    exercise(&host).await;
+    host.supervisor.shutdown().await.unwrap();
+    assert_eq!(mac.system.close().await, CloseReport::Closed);
+    central.close().await.unwrap();
+}
+
+fn admitted_profile(
+    host: &HostConversationFixture,
+    root: &std::path::Path,
+    operation_id: collaboration_protocol::OperationId,
+    mode: &str,
+) -> switchboard_session_registration::AdmittedProviderStart {
+    use collaboration_protocol::{ConversationCreateRequest, ProviderRequestedSettings};
+    use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
     let caller: ProviderIdentity =
         serde_json::from_value(serde_json::json!({"humanId":"antigravity-operator"})).unwrap();
-    let operation_id = OperationId::generate();
+
     let request = ConversationCreateRequest {
-        operation_id: operation_id.clone(),
+        operation_id,
         endpoint: host.binding.endpoint.clone(),
         generation: None,
-        working_directory: host_root.path().display().to_string().try_into().unwrap(),
+        working_directory: root.display().to_string().try_into().unwrap(),
         created_by: caller.clone(),
         approver: caller,
         requested_policy: ProviderRequestedPolicy {
             access: RouterAccess::WriteRestricted,
         },
         settings: Some(ProviderRequestedSettings {
-            mode: Some("plan".to_owned()),
+            mode: Some(mode.to_owned()),
             ..Default::default()
         }),
         work_roots: Vec::new(),
-
         target_machine_id: None,
         full_access_approval_id: None,
     };
-    let admitted = host
-        .supervisor
+    host.supervisor
         .inner
         .central_start_admission
         .get()
@@ -433,59 +439,7 @@ async fn managed_antigravity_host_start_registers_with_central_and_stores_secret
                 workspace: OperatorWorkspaceSelection::Named(SESSION_WORKSPACE.parse().unwrap()),
             },
         )
-        .unwrap_or_else(|error| panic!("{}", error.message()));
-    host.supervisor.create_admitted(admitted).await.unwrap();
-    let target = loop {
-        let waited = host
-            .supervisor
-            .wait(ConversationOperationWaitRequest {
-                operation_id: operation_id.clone(),
-                timeout_seconds: 5.try_into().unwrap(),
-            })
-            .await
-            .unwrap();
-        if let ConversationOperationWaitOutput::Available {
-            settlement: ConversationOperationSettlement::Created { target, .. },
-        } = waited.output
-        {
-            break target;
-        }
-    };
-
-    // Verify 0600 credentials.sqlite holds the Antigravity session credential with valid ciphertext,
-    // while provider-operations.sqlite holds the Registered binding with zero secret column.
-    let credentials_path = host_root.path().join(CREDENTIALS_DATABASE);
-    let mode = std::fs::symlink_metadata(&credentials_path)
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(mode, 0o600);
-
-    let Some(ProviderRegistrationState::Registered { binding, .. }) = host
-        .store
-        .lock()
-        .await
-        .provider_registration_state(&target)
-        .await
-        .unwrap()
-    else {
-        panic!("managed Antigravity start must commit Registered state");
-    };
-    let mut creds = CredentialsStore::open(&credentials_path).await.unwrap();
-    let stored = creds
-        .lookup_session_credential_by_central_id(&binding.central_session_id)
-        .await
-        .unwrap()
-        .expect("managed Antigravity start must persist credential in credentials.sqlite");
-    assert_eq!(stored.agent_program, StoredCredentialHarness::Antigravity);
-    assert_eq!(
-        stored.agent_session_id.as_str(),
-        String::from(target.session_id.clone())
-    );
-    creds.close().await.unwrap();
-
-    host.supervisor.shutdown().await.unwrap();
-    assert_eq!(mac.system.close().await, CloseReport::Closed);
-    central.close().await.unwrap();
+        .unwrap_or_else(|error| panic!("{}", error.message()))
 }
+
+include!("managed_profile_pin_test.rs");

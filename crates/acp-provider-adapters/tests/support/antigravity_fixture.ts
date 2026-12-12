@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -72,7 +73,22 @@ function step(session: string, action: string): string {
     db.close();
   }
 }
-export async function runFixture(): Promise<void> {
+// Only this process holds the descendant witness socket. Its parent's exit
+// cannot close it. The test also closes the socket on a failed assertion.
+async function witnessDescendant(): Promise<void> {
+  const witness = createConnection(marker("descendant.sock"));
+  await once(witness, "connect");
+  const pid = Buffer.alloc(4);
+  pid.writeUInt32BE(process.pid);
+  witness.write(pid);
+  witness.resume();
+  await once(witness, "close");
+}
+
+export async function runFixture(configuration: unknown): Promise<void> {
+  if (process.argv[2] === "profile-descendant") return witnessDescendant();
+  const options = z.object({ launchReceipt: z.string() }).nullish().parse(configuration);
+  if (options) appendFileSync(options.launchReceipt, "started\n");
   assert.equal(process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
   assert.ok(process.env.PATH);
   for (const name of Object.keys(process.env)) {
@@ -103,6 +119,13 @@ export async function runFixture(): Promise<void> {
       }),
     );
     return;
+  }
+  await runAcp();
+}
+
+async function runAcp(): Promise<void> {
+  if (existsSync(marker("descendant.sock"))) {
+    spawn(process.execPath, [process.argv[1], "profile-descendant"], { stdio: "ignore" });
   }
   // An idle child also supplies evidence of zero dispatches. Preserve earlier runs on restart.
   appendFileSync(marker("calls"), "");

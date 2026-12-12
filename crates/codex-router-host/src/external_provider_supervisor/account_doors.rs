@@ -133,24 +133,30 @@ impl ExternalProviderSupervisor {
         let lease = self.fence_dispatch(target, operation).await?;
         if let Some(entry) = self.inner.for_session(target)
             && let Some(profile) = &entry.profile
-            && profile
-                .pool
-                .was_live(profile.id, &String::from(target.session_id.clone()))
-            && entry.owners.existing(target).is_none()
         {
-            let unavailable =
-                || pool_failure(PoolError::Unavailable, operation, Some(target.clone()));
-            let owner = self.session_owner_for(target).map_err(|_| unavailable())?;
-            let attempt =
-                codex_router_state::antigravity_accounts::new_identity(self.inner.clock.utc_now())
+            let action = profile.pool.prompt_fence_action(
+                profile.id,
+                &String::from(target.session_id.clone()),
+                entry.owners.existing(target).is_some(),
+            );
+            match action {
+                codex_router_antigravity_pool::PromptFenceAction::UseActive => {}
+                codex_router_antigravity_pool::PromptFenceAction::RestorePinned => {
+                    let unavailable =
+                        || pool_failure(PoolError::Unavailable, operation, Some(target.clone()));
+                    let owner = self.session_owner_for(target).map_err(|_| unavailable())?;
+                    let attempt = codex_router_state::antigravity_accounts::new_identity(
+                        self.inner.clock.utc_now(),
+                    )
                     .map_err(|_| unavailable())?;
-            let outcome = owner
-                .restore_for_delivery(attempt)
-                .await
-                .map_err(|_| unavailable())?;
-            if !matches!(outcome.reply,provider_session_machines::session_owner::SessionOwnerReply::RestoreFinished(ref result) if matches!(result.disposition,provider_session_machines::session_owner::RestoreDisposition::Restored{..}))
-            {
-                return Err(unavailable());
+                    let outcome = owner.restore_for_delivery(attempt).await;
+                    profile
+                        .pool
+                        .prompt_restore_decision(
+                            outcome.as_ref().ok().map(|settled| &settled.reply),
+                        )
+                        .map_err(|error| pool_failure(error, operation, Some(target.clone())))?;
+                }
             }
         }
         Ok(lease)

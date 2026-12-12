@@ -18,13 +18,33 @@ impl AntigravityAccountPool {
         self: &Arc<Self>,
         id: Uuid,
     ) -> Result<Arc<dyn TurnQuotaInspector>, super::PoolError> {
+        Ok(Arc::new(self.profile_inspector(id)?))
+    }
+
+    fn profile_inspector(self: &Arc<Self>, id: Uuid) -> Result<ProfileInspector, super::PoolError> {
         let account = self.account(id)?;
-        Ok(Arc::new(ProfileInspector {
+        Ok(ProfileInspector {
             pool: self.clone(),
             id,
             label: account.label.as_str().into(),
             home: account.profile_home.path().to_owned(),
-        }))
+        })
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn observe_fixture_refusal(
+        self: &Arc<Self>,
+        id: Uuid,
+        session: &str,
+        reset_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ProviderWireFailure, super::PoolError> {
+        Ok(self.profile_inspector(id)?.failure(
+            session,
+            Some(QuotaRefusal {
+                model: None,
+                reset_at: Some(reset_at),
+            }),
+        ))
     }
 }
 impl ProfileInspector {

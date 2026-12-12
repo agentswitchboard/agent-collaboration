@@ -90,6 +90,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+codex-router-antigravity-pool = { workspace = true, features = ["test-support"] }
 central-engine-test-support.workspace = true
 acp-provider-adapters = { path = "../acp-provider-adapters", version = "0.1.118", features = ["test-support"] }
 # Tests install the process TLS provider before any client, as each entry does.

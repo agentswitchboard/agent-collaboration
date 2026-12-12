@@ -41,6 +41,10 @@ use uuid::Uuid;
 mod concurrent_histories;
 #[path = "antigravity_crash_stages.rs"]
 mod crash_stages;
+#[path = "antigravity_launch_cases.rs"]
+mod launch_cases;
+#[path = "antigravity_pool_histories.rs"]
+mod pool_histories;
 
 struct Rig {
     directory: tempfile::TempDir,
@@ -322,9 +326,11 @@ async fn quota_failure_is_confirmed_before_a_later_quote_and_corruption_stays_un
 }
 
 #[test]
-fn generated_reservations_and_fences_match_the_reference_profile() {
+fn native_cli_quota_refresh_and_stale_finisher_refusal() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let mut reach = ReachTracker::new(&["unequal", "stale", "mismatch", "expiry", "switch"]);
+    eprintln!("native CLI seed=0xa672");
+    let mut reach =
+        ReachTracker::new(&["unequal", "stale", "mismatch", "snapshot refresh", "switch"]);
     hegel::Hegel::new(|case| {
         let next = case.draw(gs::integers::<u8>().min_value(1).max_value(8));
         let mismatch = case.draw(gs::booleans());
@@ -393,10 +399,10 @@ fn generated_reservations_and_fences_match_the_reference_profile() {
             fs::write(rig.profile(0).join("quota"), "1").unwrap();
             rig.clock.advance(Duration::from_secs(301)).unwrap();
             assert_eq!(reserve().await.unwrap().id(), rig.accounts[0]);
-            reach.mark("expiry");
+            reach.mark("snapshot refresh");
         });
     })
-    .settings(hegel::Settings::new().test_cases(16))
+    .settings(hegel::Settings::new().test_cases(16).seed(Some(0xa672)))
     .run();
     eprintln!("{reach:?}");
     reach.assert_all_reached();

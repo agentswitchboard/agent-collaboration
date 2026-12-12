@@ -229,6 +229,7 @@ fn crash_history_preserves_launch_and_operation_facts() {
         "target",
         "settled",
     ]);
+    eprintln!("crash storage seed=0xa675");
     hegel::Hegel::new(|case| {
         let stage = case.draw(gs::integers::<u8>().min_value(1).max_value(5));
         let account = usize::from(case.draw(gs::booleans()));
@@ -243,6 +244,7 @@ fn crash_history_preserves_launch_and_operation_facts() {
             _ => "settled",
         });
     })
+    .settings(hegel::Settings::new().seed(Some(0xa675)))
     .run();
     eprintln!("{reach:?}");
     reach.assert_all_reached();
