@@ -9,7 +9,9 @@
 
 use session_event_model::{DraftItemBody, ItemFamily};
 use switchboard_session_log::SessionLogEventPayload;
-use switchboard_session_payloads::{AssistantBody, BoundedText, FirstSeenAtMs, ItemBody, UserBody};
+use switchboard_session_payloads::{
+    AssistantBody, BoundedText, FirstSeenAtMs, Item, ItemBody, UserBody,
+};
 
 use super::{
     baseline,
@@ -151,14 +153,42 @@ async fn g3_running_rebase_retains_pending_router_echo_while_idle_rebase_clears_
     let fixture = ClosureFixture::new(310).await;
     fixture.rebase_and_start("turn-1").await;
 
+    let prompt_hello = router_prompt("019f0000-0000-7000-8000-00000000c101", "turn-1", "hello");
     let placed = fixture
         .hub
-        .place_router_user_message(
-            &fixture.session,
-            router_prompt("019f0000-0000-7000-8000-00000000c101", "turn-1", "hello"),
-        )
+        .place_router_user_message(&fixture.session, prompt_hello.clone())
         .await
         .expect("place hello");
+    let placed_item = Item {
+        id: placed.id.clone(),
+        turn: Some(prompt_hello.turn.clone()),
+        order: placed.order,
+        first_seen_at_ms: placed.first_seen_at_ms,
+        body: ItemBody::User {
+            body: UserBody::Message {
+                text: prompt_hello.text.clone(),
+                sender: prompt_hello.sender.clone(),
+                display_alias: prompt_hello.display_alias.clone(),
+                body_ref: prompt_hello.body_ref.clone(),
+            },
+        },
+    };
+    let committed = fixture
+        .writer
+        .commit_events(
+            fixture.key.clone(),
+            None,
+            vec![
+                fixture
+                    .writer
+                    .new_event(SessionLogEventPayload::ItemFinished {
+                        item: placed_item.clone(),
+                    }),
+            ],
+        )
+        .await
+        .expect("persist canonical Router prompt");
+    assert_eq!(committed.events.len(), 1);
 
     // Displace the owner (setting `displaced_projection = true`) and rebase while turn-1 runs.
     let new_inc = fixed_v7(319);
@@ -205,8 +235,39 @@ async fn g3_running_rebase_retains_pending_router_echo_while_idle_rebase_clears_
     );
     assert_eq!(
         saved_payload_kinds(&fixture.writer, &fixture.key).await,
-        ["turnStarted", "turnEnded"],
-        "zero second agent user row may be saved for a retained Router echo"
+        ["turnStarted", "itemFinished", "turnEnded"],
+        "only the canonical Router prompt row may be saved for turn-1; zero second agent user row"
+    );
+    let turn1_finished: Vec<_> = fixture
+        .read_events()
+        .await
+        .into_iter()
+        .filter_map(|ev| match ev.record.payload {
+            SessionLogEventPayload::ItemFinished { item } => Some(item),
+            _ => None,
+        })
+        .collect();
+    let [saved_hello] = turn1_finished.as_slice() else {
+        panic!(
+            "expected exactly 1 ItemFinished row for turn-1, found {}",
+            turn1_finished.len()
+        );
+    };
+    assert_eq!(saved_hello.id, placed.id);
+    assert_eq!(saved_hello.order, placed.order);
+    assert_eq!(saved_hello.turn, placed_item.turn);
+    assert_eq!(
+        saved_hello.turn.as_ref().map(|turn| turn.as_str()),
+        Some("turn-1")
+    );
+    assert!(
+        matches!(
+            &saved_hello.body,
+            ItemBody::User {
+                body: UserBody::Message { text, .. }
+            } if text.text() == "hello"
+        ),
+        "saved turn-1 item must remain the canonical 'hello' Router prompt: {saved_hello:?}"
     );
 
     // Non-running rebase (`turn_running: false`) must clear awaited echoes on its own (without
@@ -266,12 +327,48 @@ async fn g3_running_rebase_retains_pending_router_echo_while_idle_rebase_clears_
         saved_payload_kinds(&fixture.writer, &fixture.key).await,
         [
             "turnStarted",
+            "itemFinished",
             "turnEnded",
             "turnStarted",
             "itemFinished",
             "turnEnded",
         ],
         "after idle rebase clears awaited echoes, fresh agent user items save normally"
+    );
+    let all_finished: Vec<_> = fixture
+        .read_events()
+        .await
+        .into_iter()
+        .filter_map(|ev| match ev.record.payload {
+            SessionLogEventPayload::ItemFinished { item } => Some(item),
+            _ => None,
+        })
+        .collect();
+    let [final_hello, final_agent_bye] = all_finished.as_slice() else {
+        panic!(
+            "expected exactly 2 ItemFinished rows total, found {}",
+            all_finished.len()
+        );
+    };
+    assert_eq!(final_hello.id, placed.id);
+    assert_eq!(final_hello.order, placed.order);
+    assert_eq!(
+        final_hello.turn.as_ref().map(|turn| turn.as_str()),
+        Some("turn-1")
+    );
+    assert_ne!(final_agent_bye.id, placed_bye.id);
+    assert_ne!(
+        final_agent_bye.turn.as_ref().map(|turn| turn.as_str()),
+        Some("turn-1")
+    );
+    assert!(
+        matches!(
+            &final_agent_bye.body,
+            ItemBody::User {
+                body: UserBody::Message { text, .. }
+            } if text.text() == "bye"
+        ),
+        "second ItemFinished row must be the fresh agent 'bye' item: {final_agent_bye:?}"
     );
     fixture.assert_idle_no_open_parts().await;
 }
