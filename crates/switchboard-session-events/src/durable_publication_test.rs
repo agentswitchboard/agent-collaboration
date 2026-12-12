@@ -526,3 +526,6 @@ mod recovery;
 
 #[path = "durable_publication_adoption_test.rs"]
 mod adoption;
+
+#[path = "durable_publication_coalescing_test.rs"]
+mod coalescing;

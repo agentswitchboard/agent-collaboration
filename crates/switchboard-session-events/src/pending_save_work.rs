@@ -10,7 +10,8 @@ use switchboard_session_log::{
 };
 
 use super::{
-    EventsReceipt, SessionLogCommitFailure, SessionLogWriter, events_not_queued, events_request,
+    EventsReceipt, SessionLogCommitFailure, SessionLogWriter, coalesced_events_request,
+    events_not_queued, events_request,
 };
 
 /// One save's work, counted as its session's unanswered work since it was reserved. The count
@@ -63,6 +64,37 @@ impl PendingSaveWork {
         // Queued, the writer answers the count; refused, the queue uncounts it.
         self.handed_over = true;
         self.writer
+            .queue_counted(request)
+            .map_err(events_not_queued)?;
+        Ok(receiver)
+    }
+
+    /// Submits one coalesced `WriterRequest::Events` carrying every reservation in `reservations`
+    /// atomically (all for the same session), so `record_health` / `queue_counted` uncount every
+    /// timestamp together with zero `is_idle()` race (R48).
+    pub(crate) fn submit_coalesced_events_with_registration(
+        mut reservations: Vec<Self>,
+        ensure: Option<SessionLogSessionInput>,
+        registration: Option<SessionRegistrationBinding>,
+        events: Vec<NewSessionLogEvent>,
+    ) -> Result<EventsReceipt, SessionLogCommitFailure> {
+        let mut primary = reservations.remove(0);
+        let mut extra_queued_at = Vec::with_capacity(reservations.len());
+        for mut extra in reservations {
+            extra.handed_over = true;
+            extra_queued_at.push(extra.queued_at);
+        }
+        primary.handed_over = true;
+        let (request, receiver) = coalesced_events_request(
+            primary.session.clone(),
+            ensure,
+            registration,
+            events,
+            primary.queued_at,
+            extra_queued_at,
+        );
+        primary
+            .writer
             .queue_counted(request)
             .map_err(events_not_queued)?;
         Ok(receiver)

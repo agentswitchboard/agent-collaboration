@@ -15,9 +15,8 @@ use std::{
 };
 
 use switchboard_session_log::{
-    NewSessionLogEvent, PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventRecord,
-    SessionLogEventRefusal, SessionLogKey, SessionLogSessionInput, SessionRegistrationBinding,
-    StoredSessionLogEvent,
+    PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventRecord, SessionLogEventRefusal,
+    SessionLogKey, SessionLogSessionInput, StoredSessionLogEvent,
 };
 use tokio::sync::oneshot;
 
@@ -25,15 +24,17 @@ use crate::{
     RegistrationLookup, SessionLogCommitFailure, SessionLogCommitted, SessionLogWriter,
     owner_inbox::{
         HubPublication, HubPublicationBaseline, HubPublicationFact, HubPublicationStamp,
-        HubSessionInbox, StagedCommit, tell_live_text,
+        HubSessionInbox,
     },
-    registration_lookup::RegistrationForSave,
-    session_log_writer::PendingSaveWork,
 };
 
 #[path = "durable_publication_context.rs"]
 mod publish_context;
 use publish_context::PublishContext;
+
+#[path = "durable_publication_staging_queue.rs"]
+mod staging_queue;
+use staging_queue::{StageDriverContext, StageQueue, StagedCommitOutcome};
 
 /// What the owner is told about one batch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,9 +68,9 @@ pub struct DurablePublisher {
     /// The previous batch's offer; each batch offers only after it, so the inbox sees the
     /// owner's order even though each save finishes on its own task.
     previous_offer: Mutex<Option<oneshot::Receiver<()>>>,
-    /// The previous batch's staging and save submission; each batch is staged against the
-    /// typed view and submitted to the log only after it, so both see the owner's order.
-    previous_stage: Mutex<Option<oneshot::Receiver<()>>>,
+    /// Single-flight coalesced staging and save queue: at most one save is in flight per
+    /// session (`B1`), while waiting normal commits coalesce into one SQLite save.
+    stage_queue: Arc<StageQueue>,
 }
 
 type SaveReceipt = Result<
@@ -186,7 +187,7 @@ impl DurablePublisher {
             session,
             registration: Arc::new(registration),
             previous_offer: Mutex::default(),
-            previous_stage: Mutex::default(),
+            stage_queue: Arc::new(StageQueue::default()),
         }
     }
 
@@ -231,8 +232,8 @@ impl DurablePublisher {
     }
 
     /// Stages the batch against the typed view, saves its lasting facts (submitted in the
-    /// owner's order), then offers the batch to the inbox and reconciles. The returned future
-    /// owns everything it needs.
+    /// owner's order, coalescing waiting normal commits into one SQLite save), then offers the
+    /// batch to the inbox and reconciles. The returned future owns everything it needs.
     pub fn publish_commit(
         &self,
         stamp: HubPublicationStamp,
@@ -243,163 +244,65 @@ impl DurablePublisher {
         // Only a publisher with the log stages, and only a batch with something to stage or
         // save: without the log the inbox places the batch's items when it applies them, and
         // any other batch goes straight to its offer, as it always did.
-        let mut stage = (self.writer.is_some() && needs_staging(&facts))
-            .then(|| OrderedTurn::take(&self.previous_stage));
-        // A batch that may save counts toward its session's recording health from its
-        // publication, through its staging and any registration lookup (R48).
-        let reserved = self
-            .writer
-            .as_ref()
-            .filter(|_| may_save(&facts))
-            .map(|writer| writer.reserve_pending_work(self.session.session_key.clone()));
+        let (staged_rx, direct_facts) = if self.writer.is_some() && needs_staging(&facts) {
+            // A batch that may save counts toward its session's recording health from its
+            // publication, through its staging and any registration lookup (R48).
+            let reserved = self
+                .writer
+                .as_ref()
+                .filter(|_| may_save(&facts))
+                .map(|writer| writer.reserve_pending_work(self.session.session_key.clone()));
+            (Some(self.stage_queue.enqueue_commit(facts, reserved)), None)
+        } else {
+            (None, Some(facts))
+        };
+        let stage_queue = Arc::clone(&self.stage_queue);
         let context = self.context();
         let session = self.session.clone();
         let registration = Arc::clone(&self.registration);
         async move {
-            if let Some(stage) = &mut stage {
-                stage.wait().await;
-            }
-            // Resolve any uncached Central registration before taking `SessionHistory` so the
-            // history lock stays held continuously from staging through save submission (B4).
-            let resolved_binding = if context.writer.is_some() && may_save(&facts) {
-                match registration.for_save_now() {
-                    RegistrationForSave::Ready(binding) => binding,
-                    RegistrationForSave::NeedsLookup => registration.resolve_for_save().await,
-                }
-            } else {
-                None
-            };
-            let hub = registration.hub().filter(|_| stage.is_some());
-            let staged = match (&hub, &context.writer) {
-                (Some(hub), Some(writer)) => {
-                    hub.stage_owner_commit(
-                        registration.session(),
-                        facts,
-                        writer,
-                        &session.session_key,
-                        publish_context::FULL_INBOX_WAIT,
-                    )
-                    .await
-                }
-                _ => Ok(StagedCommit::unstaged(facts)),
-            };
-            let Ok(mut staged) = staged else {
-                if let Some(stage) = stage.take() {
-                    stage.finish();
-                }
-                turn.wait().await;
-                turn.finish();
-                return DurablePublicationOutcome::Refused;
-            };
-            let save = match &context.writer {
-                Some(writer) if !staged.events.is_empty() => {
-                    let events = std::mem::take(&mut staged.events)
-                        .into_iter()
-                        .map(|(payload, context)| NewSessionLogEvent {
-                            context,
-                            ..writer.new_event(payload)
-                        })
-                        .collect::<Vec<_>>();
-                    let records = events
-                        .iter()
-                        .map(|event| {
-                            (
-                                event.event_id.clone(),
-                                event.request_id.clone(),
-                                event.payload.clone(),
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    let reserved = reserved.unwrap_or_else(|| {
-                        writer.reserve_pending_work(session.session_key.clone())
-                    });
-                    let save = submit_lasting(reserved, &session, resolved_binding, events);
-                    Some((save, records))
-                }
-                Some(_) | None => {
-                    drop(reserved);
-                    None
-                }
-            };
-            staged.release_history();
-            let durable = match save {
-                None => {
-                    // Pure streaming updates have no durable save to wait on (B2): tell live
-                    // text now and release the staging turn immediately (B1).
-                    if let Some(writer) = &context.writer
-                        && !staged.live.is_empty()
-                    {
-                        tell_live_text(
-                            writer,
-                            &session.session_key,
-                            std::mem::take(&mut staged.live),
-                        );
-                    }
-                    if let Some(stage) = stage.take() {
-                        stage.finish();
-                    }
-                    Ok(None)
-                }
-                Some((save, records)) => {
-                    // Keep `stage` held across the commit (and any rollback) so no later batch
-                    // plans against an unconfirmed save (B1), and tell live text only once the
-                    // save commits so refused batches leak zero bytes into `SessionLogLive` (B2).
-                    let committed = save
-                        .committed(&registration)
-                        .await
-                        .map(|committed| Some(stored_events(&committed, records)));
-                    if committed.is_ok() {
-                        if let Some(writer) = &context.writer
-                            && !staged.live.is_empty()
-                        {
-                            tell_live_text(
-                                writer,
-                                &session.session_key,
-                                std::mem::take(&mut staged.live),
+            let (hub_facts, durable) = match (staged_rx, &context.writer) {
+                (Some(rx), Some(writer)) => {
+                    let driver_ctx = StageDriverContext {
+                        writer: Arc::clone(writer),
+                        session,
+                        registration: Arc::clone(&registration),
+                    };
+                    match stage_queue.drive_until_answered(rx, &driver_ctx).await {
+                        Some(StagedCommitOutcome::Ready { facts, durable }) => (facts, durable),
+                        Some(StagedCommitOutcome::LogRefused(refusal)) => {
+                            tracing::warn!(
+                                %refusal,
+                                "the session log refused an owner batch's facts"
                             );
+                            turn.wait().await;
+                            turn.finish();
+                            return DurablePublicationOutcome::LogRefused(refusal);
                         }
-                        if let Some(stage) = stage.take() {
-                            stage.finish();
+                        Some(StagedCommitOutcome::Unsaved(reason)) => {
+                            tracing::warn!(
+                                %reason,
+                                "an owner batch was not saved to the session log"
+                            );
+                            turn.wait().await;
+                            turn.finish();
+                            return DurablePublicationOutcome::Refused;
+                        }
+                        Some(StagedCommitOutcome::Refused) | None => {
+                            turn.wait().await;
+                            turn.finish();
+                            return DurablePublicationOutcome::Refused;
                         }
                     }
-                    committed
                 }
-            };
-            // A batch whose lasting facts were not saved reaches no reader and is never
-            // reported applied, whether the log refused them or could not save (R47).
-            let refused = match durable {
-                Ok(durable) => Ok(durable),
-                Err(BatchNotSaved::LogRefused(refusal)) => {
-                    tracing::warn!(%refusal, "the session log refused an owner batch's facts");
-                    Err(DurablePublicationOutcome::LogRefused(refusal))
-                }
-                Err(BatchNotSaved::Unsaved(reason)) => {
-                    tracing::warn!(%reason, "an owner batch was not saved to the session log");
-                    Err(DurablePublicationOutcome::Refused)
-                }
-            };
-            let durable = match refused {
-                Ok(durable) => durable,
-                Err(outcome) => {
-                    drop(staged.live);
-                    if let Some(hub) = &hub {
-                        hub.revert_staged_log(registration.session(), staged.undo)
-                            .await;
-                    }
-                    if let Some(stage) = stage.take() {
-                        stage.finish();
-                    }
-                    turn.wait().await;
-                    turn.finish();
-                    return outcome;
-                }
+                _ => (direct_facts.unwrap_or_default(), None),
             };
             turn.wait().await;
             let durable_end = durable
                 .as_ref()
                 .and_then(|events| events.last())
                 .map(|event| (event.history_id.clone(), event.event_number));
-            let mut hub_facts = staged.facts;
+            let mut hub_facts = hub_facts;
             hub_facts.extend(
                 durable
                     .into_iter()
@@ -435,25 +338,29 @@ impl DurablePublisher {
         baseline: HubPublicationBaseline,
     ) -> impl Future<Output = DurablePublicationOutcome> + Send + 'static {
         let mut turn = OrderedTurn::take(&self.previous_offer);
-        let mut stage = OrderedTurn::take(&self.previous_stage);
+        let rebase_rx = self.writer.is_some().then(|| {
+            self.stage_queue
+                .enqueue_rebase(self.inbox.clone(), baseline.clone())
+        });
+        let stage_queue = Arc::clone(&self.stage_queue);
         let context = self.context();
+        let session = self.session.clone();
         let registration = Arc::clone(&self.registration);
         async move {
-            stage.wait().await;
-            let staged = match (registration.hub(), &context.writer) {
-                (Some(hub), Some(writer)) => {
-                    hub.stage_owner_rebase(
-                        registration.session(),
-                        &context.inbox,
-                        &baseline,
-                        writer,
-                        publish_context::FULL_INBOX_WAIT,
-                    )
-                    .await
+            let staged = match (rebase_rx, &context.writer) {
+                (Some(rx), Some(writer)) => {
+                    let driver_ctx = StageDriverContext {
+                        writer: Arc::clone(writer),
+                        session,
+                        registration: Arc::clone(&registration),
+                    };
+                    match stage_queue.drive_until_answered(rx, &driver_ctx).await {
+                        Some(result) => result,
+                        None => Err(crate::owner_inbox::StagingRefused),
+                    }
                 }
                 _ => Ok(()),
             };
-            stage.finish();
             turn.wait().await;
             if staged.is_err() {
                 turn.finish();
@@ -514,21 +421,6 @@ fn may_save(facts: &[HubPublicationFact]) -> bool {
         matches!(fact, HubPublicationFact::Item(_))
             || crate::owner_inbox::lasting_log_fact(fact).is_some()
     })
-}
-
-/// Submits a batch's lasting events synchronously while `SessionHistory` is still held,
-/// carrying any Central registration already resolved before staging (D43, B4).
-fn submit_lasting(
-    reserved: PendingSaveWork,
-    session: &SessionLogSessionInput,
-    binding: Option<SessionRegistrationBinding>,
-    events: Vec<NewSessionLogEvent>,
-) -> LastingSave {
-    let carries_registration = binding.is_some();
-    LastingSave {
-        receipt: reserved.submit_events_with_registration(Some(session.clone()), binding, events),
-        carries_registration,
-    }
 }
 
 fn stored_events(

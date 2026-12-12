@@ -28,6 +28,7 @@ use super::{
 use crate::{LivePartKind, LiveTextAddition};
 
 /// One step of an owner batch, in the batch's order.
+#[derive(Clone)]
 pub(crate) enum ItemLogStep {
     /// A lasting turn fact, saved as it is.
     Lasting(SessionLogEventPayload),

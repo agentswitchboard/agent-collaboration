@@ -43,7 +43,9 @@ pub use shown::{StagedItemChange, StagedItemChanges};
 
 #[path = "provider_session_item_log_adapter.rs"]
 mod item_log_adapter;
-pub(crate) use item_log_adapter::{ItemLogStep, ItemLogUndo, LiveTextStep, SessionLogItemRecord};
+pub(crate) use item_log_adapter::{
+    ItemLogPlan, ItemLogStep, ItemLogUndo, LiveTextStep, SessionLogItemRecord,
+};
 
 /// The typed items of a session in their fixed order, under the history's number.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -14,7 +14,7 @@ use message_board::SessionRef;
 use switchboard_session_log::{SessionLogEventContext, SessionLogEventPayload, SessionLogKey};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use super::super::typed_items::{ItemLogStep, ItemLogUndo, LiveTextStep};
+use super::super::typed_items::{ItemLogPlan, ItemLogStep, ItemLogUndo, LiveTextStep};
 use super::super::{ProviderSessionEventHub, SessionHistory};
 use super::{
     HubHistoryAvailability, HubPublicationBaseline, HubPublicationFact, HubSessionInbox,
@@ -22,25 +22,19 @@ use super::{
 };
 use crate::SessionLogWriter;
 
-/// An owner batch staged and planned, holding its session's history until it is submitted.
-pub(crate) struct StagedCommit {
-    /// The batch's facts, each typed item fact replaced by the changes it staged.
+/// One owner batch staged against the typed view and planned against `log_record`.
+/// Retaining `steps` lets a coalesced run re-plan against the reverted `log_record` without
+/// re-allocating any item id or place should the combined save hit `LogRefused`.
+pub(crate) struct PlannedCommit {
     pub(crate) facts: Vec<HubPublicationFact>,
-    /// The lasting events to save, in the batch's order.
+    pub(crate) steps: Vec<ItemLogStep>,
     pub(crate) events: Vec<(SessionLogEventPayload, SessionLogEventContext)>,
-    /// Provisional live text steps for open parts; told immediately for non-saving batches,
-    /// or only after the durable save commits (B2).
     pub(crate) live: Vec<LiveTextStep>,
-    /// Takes back what the item record noted, should the save not land.
     pub(crate) undo: ItemLogUndo,
-    /// Released once the save is submitted.
-    history: Option<OwnedMutexGuard<SessionHistory>>,
 }
 
-impl StagedCommit {
-    /// A batch with nothing to stage against: a publisher without the log, whose typed items
-    /// are placed when the inbox applies them, or one whose hub is gone. Only its lasting turn
-    /// facts are saved.
+impl PlannedCommit {
+    /// A batch with nothing to stage against (no hub): only its lasting turn facts are saved.
     pub(crate) fn unstaged(facts: Vec<HubPublicationFact>) -> Self {
         let events = facts
             .iter()
@@ -49,16 +43,45 @@ impl StagedCommit {
             .collect();
         Self {
             facts,
+            steps: Vec::new(),
             events,
             live: Vec::new(),
             undo: ItemLogUndo::default(),
-            history: None,
         }
     }
+}
 
-    /// Lets the session's history go: the batch's save has been submitted, or there is none.
-    pub(crate) fn release_history(&mut self) {
-        self.history = None;
+/// Held `SessionHistory` guard for staging a single or coalesced commit run.
+pub(crate) struct StagedSessionLock {
+    history: OwnedMutexGuard<SessionHistory>,
+    observed_at_ms: u64,
+}
+
+impl StagedSessionLock {
+    /// Stages `facts` against the typed view once (allocating ids and places once) and plans
+    /// the resulting session-log events and live text against `log_record`.
+    pub(crate) fn stage_and_plan(
+        &mut self,
+        facts: Vec<HubPublicationFact>,
+    ) -> Result<PlannedCommit, StagingRefused> {
+        self.history.typed.begin_staging();
+        let staged = stage_facts(&mut self.history, facts, self.observed_at_ms);
+        self.history.typed.end_staging();
+        let (facts, steps) = staged?;
+        let plan = self.history.typed.log_record.plan_batch(steps.clone());
+        Ok(PlannedCommit {
+            facts,
+            steps,
+            events: plan.events,
+            live: plan.live,
+            undo: plan.undo,
+        })
+    }
+
+    /// Re-plans already-staged `steps` against the current `log_record` (used when a coalesced
+    /// run rolls back on `LogRefused` and replays commits one by one).
+    pub(crate) fn replan_staged(&mut self, steps: Vec<ItemLogStep>) -> ItemLogPlan {
+        self.history.typed.log_record.plan_batch(steps)
     }
 }
 
@@ -90,19 +113,16 @@ impl ProviderSessionEventHub {
             .ok()
     }
 
-    /// Stages one owner batch against the session's typed view and plans what the session log
-    /// saves and tells of it under `key`. Live text steps ride on the returned [`StagedCommit`]
-    /// so the publisher tells them only once any durable save commits (B2). Refused, with
-    /// nothing staged, when the session's history stays held past `wait` or when reading the
-    /// persisted place floor fails (B5).
-    pub(crate) async fn stage_owner_commit(
+    /// Acquires `SessionHistory` for staging a commit run and seeds the persisted place floor
+    /// if not yet known. Fails closed with [`StagingRefused`] before mutating the allocator if
+    /// `next_item_place` errors or the history lock stays held past `wait` (B5).
+    pub(crate) async fn lock_staging_history(
         &self,
         session: &SessionRef,
-        facts: Vec<HubPublicationFact>,
         writer: &Arc<SessionLogWriter>,
         key: &SessionLogKey,
         wait: Duration,
-    ) -> Result<StagedCommit, StagingRefused> {
+    ) -> Result<StagedSessionLock, StagingRefused> {
         let mut history = self
             .owned_history_within(session, writer, wait)
             .await
@@ -119,19 +139,25 @@ impl ProviderSessionEventHub {
                 .typed
                 .seed_place_floor(next_place.unwrap_or(switchboard_session_log::FIRST_ITEM_PLACE));
         }
-        // Typed items are first seen when the hub stages them, on its injected clock.
         let observed_at_ms = u64::try_from(self.clock.utc_now().timestamp_millis()).unwrap_or(0);
-        history.typed.begin_staging();
-        let staged = stage_facts(&mut history, facts, observed_at_ms);
-        history.typed.end_staging();
-        let (facts, steps) = staged?;
-        let plan = history.typed.log_record.plan_batch(steps);
-        Ok(StagedCommit {
-            facts,
-            events: plan.events,
-            live: plan.live,
-            undo: plan.undo,
-            history: Some(history),
+        Ok(StagedSessionLock {
+            history,
+            observed_at_ms,
+        })
+    }
+
+    /// Acquires `SessionHistory` to re-plan already-staged steps during individual replay after
+    /// a coalesced `LogRefused` rollback.
+    pub(crate) async fn lock_replan_history(
+        &self,
+        session: &SessionRef,
+    ) -> Option<StagedSessionLock> {
+        let history = self.histories.lock().await.get(session).cloned()?;
+        let history = history.lock_owned().await;
+        let observed_at_ms = u64::try_from(self.clock.utc_now().timestamp_millis()).unwrap_or(0);
+        Some(StagedSessionLock {
+            history,
+            observed_at_ms,
         })
     }
 
@@ -157,11 +183,14 @@ impl ProviderSessionEventHub {
         Ok(())
     }
 
-    /// Takes back what a batch noted in the session's item record: its save did not land.
-    pub(crate) async fn revert_staged_log(&self, session: &SessionRef, undo: ItemLogUndo) {
+    /// Takes back what one or more staged batches noted in `log_record`, in reverse order.
+    pub(crate) async fn revert_staged_logs(&self, session: &SessionRef, undos: Vec<ItemLogUndo>) {
         let history = self.histories.lock().await.get(session).cloned();
         if let Some(history) = history {
-            history.lock().await.typed.log_record.revert(undo);
+            let mut history = history.lock().await;
+            for undo in undos.into_iter().rev() {
+                history.typed.log_record.revert(undo);
+            }
         }
     }
 }

@@ -119,6 +119,8 @@ enum WriterRequest {
         registration: Option<SessionRegistrationBinding>,
         events: Vec<NewSessionLogEvent>,
         queued_at: ClockInstant,
+        /// Additional reserved timestamps coalesced into this single save request (R48).
+        extra_queued_at: Vec<ClockInstant>,
         reply: oneshot::Sender<Result<SessionLogCommitted, SessionLogCommitFailure>>,
     },
     Draft {
@@ -141,6 +143,15 @@ impl WriterRequest {
             Self::Events { queued_at, .. } | Self::Draft { queued_at, .. } => *queued_at,
         }
     }
+
+    fn extra_queued_at(&self) -> &[ClockInstant] {
+        match self {
+            Self::Events {
+                extra_queued_at, ..
+            } => extra_queued_at,
+            Self::Draft { .. } => &[],
+        }
+    }
 }
 
 type EventsReceipt = oneshot::Receiver<Result<SessionLogCommitted, SessionLogCommitFailure>>;
@@ -153,6 +164,18 @@ fn events_request(
     events: Vec<NewSessionLogEvent>,
     queued_at: ClockInstant,
 ) -> (WriterRequest, EventsReceipt) {
+    coalesced_events_request(session, ensure, registration, events, queued_at, Vec::new())
+}
+
+/// A coalesced request carrying `events` and every reserved timestamp in the run.
+fn coalesced_events_request(
+    session: SessionLogKey,
+    ensure: Option<SessionLogSessionInput>,
+    registration: Option<SessionRegistrationBinding>,
+    events: Vec<NewSessionLogEvent>,
+    queued_at: ClockInstant,
+    extra_queued_at: Vec<ClockInstant>,
+) -> (WriterRequest, EventsReceipt) {
     let (reply, receiver) = oneshot::channel();
     let request = WriterRequest::Events {
         session,
@@ -160,6 +183,7 @@ fn events_request(
         registration,
         events,
         queued_at,
+        extra_queued_at,
         reply,
     };
     (request, receiver)
@@ -344,8 +368,13 @@ impl SessionLogWriter {
     /// queue. From the queue on, the writer answers it.
     fn queue_counted(&self, request: WriterRequest) -> Result<(), mpsc::error::TrySendError<()>> {
         let (session, queued_at) = (request.session().clone(), request.queued_at());
+        let extra_queued_at = request.extra_queued_at().to_vec();
         self.requests.try_send(request).map_err(|error| {
-            self.health_state().work_answered(&session, queued_at);
+            let mut health = self.health_state();
+            health.work_answered(&session, queued_at);
+            for extra in extra_queued_at {
+                health.work_answered(&session, extra);
+            }
             match error {
                 mpsc::error::TrySendError::Full(_) => mpsc::error::TrySendError::Full(()),
                 mpsc::error::TrySendError::Closed(_) => mpsc::error::TrySendError::Closed(()),
@@ -858,6 +887,9 @@ impl SessionLogWriter {
         health.force_ended(trouble);
         for request in group {
             health.work_answered(request.session(), request.queued_at());
+            for &extra in request.extra_queued_at() {
+                health.work_answered(request.session(), extra);
+            }
         }
     }
 }
