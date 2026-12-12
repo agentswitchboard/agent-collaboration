@@ -32,6 +32,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
+use tokio::sync::watch;
 use uuid::Uuid;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -51,6 +52,8 @@ pub enum PoolError {
     Reauthenticating(String),
     #[error("no eligible Antigravity account: {0}")]
     NoEligible(String),
+    #[error("Antigravity profile '{0}' runtime retired; restart the Host to relaunch it")]
+    RuntimeRetired(String),
     #[error("Antigravity account runtime unavailable")]
     Unavailable,
 }
@@ -62,6 +65,8 @@ struct Health {
     live: HashSet<String>,
     creating: bool,
     retired: bool,
+    runtime_generation: u64,
+    verified_revision: Option<i64>,
 }
 #[derive(Default)]
 struct PoolState {
@@ -77,6 +82,7 @@ pub struct AntigravityAccountPool {
     clock: Arc<dyn RuntimeClock>,
     cli: Arc<dyn AntigravityCliPort>,
     state: Mutex<PoolState>,
+    endpoint_retired: watch::Sender<bool>,
 }
 
 pub struct DispatchLease {
@@ -171,6 +177,7 @@ impl AntigravityAccountPool {
             clock,
             cli,
             state: Mutex::default(),
+            endpoint_retired: watch::Sender::new(false),
         }))
     }
     pub fn accounts(&self) -> impl Iterator<Item = &AntigravityAccount> {
@@ -234,8 +241,48 @@ impl AntigravityAccountPool {
             state.profiles.entry(id).or_default().live.remove(session);
         }
     }
-    pub fn set_retired(&self, id: Uuid, retired: bool) {
-        lock(&self.state).profiles.entry(id).or_default().retired = retired;
+    pub async fn wait_endpoint_retired(&self) {
+        let mut retired = self.endpoint_retired.subscribe();
+        // The pool owns the sender for the lifetime of this wait.
+        let _observed = retired.wait_for(|ready| *ready).await;
+    }
+
+    pub fn register_live_runtime(&self, id: Uuid) -> u64 {
+        let mut state = lock(&self.state);
+        let health = state.profiles.entry(id).or_default();
+        health.runtime_generation += 1;
+        health.retired = false;
+        health.runtime_generation
+    }
+
+    /// Invalidate the old exit watcher before stopping its child.
+    pub fn begin_runtime_replacement(&self, id: Uuid) -> u64 {
+        let mut state = lock(&self.state);
+        let health = state.profiles.entry(id).or_default();
+        health.runtime_generation += 1;
+        health.runtime_generation
+    }
+
+    pub fn retire_runtime_if_current(&self, id: Uuid, generation: u64) -> bool {
+        let mut state = lock(&self.state);
+        let Some(health) = state.profiles.get_mut(&id) else {
+            return false;
+        };
+        if health.runtime_generation != generation {
+            return false;
+        }
+        health.retired = true;
+        // Unvisited profiles may still start. A failed last startup must also
+        // account for any earlier child that exited during initialization.
+        if self.accounts.keys().all(|key| {
+            state
+                .profiles
+                .get(key)
+                .is_some_and(|profile| profile.retired)
+        }) {
+            self.endpoint_retired.send_replace(true);
+        }
+        true
     }
     pub fn take_detail(&self, correlation: Uuid) -> Option<String> {
         lock(&self.state).details.remove(&correlation)
@@ -287,19 +334,31 @@ impl AntigravityAccountPool {
                     .is_none_or(|s| s.needs_refresh(family, now))
         });
         let verify = async {
+            if selection.is_none()
+                && lock(&self.state)
+                    .profiles
+                    .get(&id)
+                    .and_then(|health| health.verified_revision)
+                    == Some(fence.revision)
+            {
+                return Ok(());
+            }
             let principal = router_clock::timeout(
                 &*self.clock,
                 PROBE_LIMIT,
                 self.cli.status(account.profile_home.path()),
             )
             .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten()
+            .map_err(|_| PoolError::Unavailable)?
+            .map_err(|_| PoolError::Unavailable)?
             .and_then(|v| EnrolledPrincipal::from_status(&v).ok());
+            let mut state = lock(&self.state);
+            let health = state.profiles.entry(id).or_default();
             if principal.as_ref() != Some(&account.principal) {
+                health.verified_revision = None;
                 return Err(PoolError::Authentication(label()));
             }
+            health.verified_revision = Some(fence.revision);
             Ok(())
         };
         if refresh {

@@ -20,6 +20,17 @@ pub(crate) struct ProfileLaunch {
     clock: Arc<dyn RuntimeClock>,
 }
 impl ProfileLaunch {
+    pub(crate) fn endpoint_retirement(&self) -> super::CancellationToken {
+        let token = super::CancellationToken::new();
+        let signal = token.clone();
+        let pool = self.pool.clone();
+        tokio::spawn(async move {
+            pool.wait_endpoint_retired().await;
+            signal.cancel();
+        });
+        token
+    }
+
     pub(crate) async fn start(&self) -> Result<ExternalProviderRuntime, PoolError> {
         let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
             self.launch.clone(),
@@ -40,6 +51,14 @@ impl ProfileLaunch {
                 crate::external_provider_supervisor::HarnessConnection::shutdown(&runtime).await;
             return Err(PoolError::Unavailable);
         }
+        let id = self.id;
+        let pool = self.pool.clone();
+        let generation = pool.register_live_runtime(id);
+        let retirement = runtime.retirement();
+        tokio::spawn(async move {
+            retirement.cancelled().await;
+            pool.retire_runtime_if_current(id, generation);
+        });
         Ok(runtime)
     }
 }
@@ -88,10 +107,11 @@ pub(crate) async fn start_profiles(
     let mut started = Vec::new();
     for account in pool.accounts() {
         let id = account.account_id.uuid();
-        pool.set_retired(id, true);
+        let pending = pool.begin_runtime_replacement(id);
         let lease = match pool.dispatch_lease(id).await {
             Ok(lease) => lease,
             Err(error) => {
+                pool.retire_runtime_if_current(id, pending);
                 tracing::warn!(%error,"native profile not ready");
                 continue;
             }
@@ -119,8 +139,9 @@ pub(crate) async fn start_profiles(
             clock: clock.clone(),
         };
         if let Ok(runtime) = profile.start().await {
-            pool.set_retired(id, false);
             started.push((runtime, profile));
+        } else {
+            pool.retire_runtime_if_current(id, pending);
         }
     }
     Ok(started)

@@ -96,10 +96,13 @@ impl SupervisorInner {
         self.accounts
             .for_revision(id, revision, |old| async move {
                 let mut profile = old.profile.clone().ok_or(PoolError::Unavailable)?;
+                let pending = profile.pool.begin_runtime_replacement(id);
                 old.retirement.cancel();
                 old.owners.shutdown().await;
                 old.connection.shutdown().await;
-                let runtime = profile.start().await?;
+                let runtime = profile.start().await.inspect_err(|_| {
+                    profile.pool.retire_runtime_if_current(id, pending);
+                })?;
                 profile.revision = revision;
                 let mut binding = runtime.into_binding(old.identity.clone());
                 binding.profile = Some(profile);
@@ -124,6 +127,22 @@ impl SupervisorInner {
 }
 
 impl ExternalProviderSupervisor {
+    #[cfg(feature = "runtime-test-support")]
+    pub fn antigravity_pool_for_test(
+        &self,
+        endpoint: &collaboration_protocol::EndpointRef,
+    ) -> Option<Arc<codex_router_antigravity_pool::AntigravityAccountPool>> {
+        Some(
+            self.inner
+                .bindings
+                .get(endpoint)?
+                .profile
+                .as_ref()?
+                .pool
+                .clone(),
+        )
+    }
+
     #[expect(clippy::result_large_err, reason = "Retain the typed dispatch refusal")]
     pub(super) async fn fence_prompt(
         &self,
@@ -203,10 +222,17 @@ impl ExternalProviderSupervisor {
         }
         let id = profile.pool.pin(&session).map_err(refusal)?;
         let lease = profile.pool.dispatch_lease(id).await.map_err(refusal)?;
-        self.inner
+        let door = self
+            .inner
             .account_door(id, lease.revision)
             .await
             .map_err(refusal)?;
+        if door.retirement.is_cancelled() {
+            let account = profile.pool.account(id).map_err(refusal)?;
+            return Err(refusal(PoolError::RuntimeRetired(
+                account.label.as_str().to_owned(),
+            )));
+        }
         if let Some(catalog) = self.owner_session_catalog(target).await
             && let Some(model) = catalog.effective_settings().model
         {
@@ -228,7 +254,7 @@ pub(super) fn pool_failure(
         PoolError::Authentication(_) | PoolError::Reauthenticating(_) => {
             ConversationOperationFailureKind::AuthenticationRequired
         }
-        PoolError::NoEligible(_) | PoolError::Unavailable => {
+        PoolError::NoEligible(_) | PoolError::RuntimeRetired(_) | PoolError::Unavailable => {
             ConversationOperationFailureKind::Unavailable
         }
     };

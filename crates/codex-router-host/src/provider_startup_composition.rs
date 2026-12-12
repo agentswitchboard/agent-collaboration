@@ -346,9 +346,11 @@ pub(crate) async fn compose_provider_startup(
                                 hook,
                             },
                         ));
-                        if first.is_none() {
-                            retirements.push((runtime.retirement(), description.clone()));
-                        }
+                        let retirement = first.as_ref().map_or_else(
+                            || runtime.retirement(),
+                            ProfileLaunch::endpoint_retirement,
+                        );
+                        retirements.push((retirement, description.clone()));
                         endpoints.push(description);
                         let mut primary = runtime.into_binding(identity.clone());
                         primary.profile = first;

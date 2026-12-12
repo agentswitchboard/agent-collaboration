@@ -45,6 +45,8 @@ mod crash_stages;
 mod launch_cases;
 #[path = "antigravity_pool_histories.rs"]
 mod pool_histories;
+#[path = "antigravity_runtime_retirement.rs"]
+mod runtime_retirement;
 
 struct Rig {
     directory: tempfile::TempDir,
