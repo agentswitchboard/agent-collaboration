@@ -13,11 +13,15 @@ pub(super) async fn build_person_client(
     {
         use central_person_link_client::{FleetTarget, LoginKeychainCredential};
 
+        let home = std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(std::path::PathBuf::from)
+            .ok_or(CentralCommandError::MissingHome)?;
         let path = target.to_owned();
         let target = tokio::task::spawn_blocking(move || FleetTarget::read(&path))
             .await
             .map_err(|_| CentralCommandError::LocalTask)??;
-        let store = Arc::new(LoginKeychainCredential::for_target(&target));
+        let store = Arc::new(LoginKeychainCredential::for_target(&target, &home));
         Ok(PersonLinkClient::new(target, store, clock)?)
     }
     #[cfg(not(target_os = "macos"))]

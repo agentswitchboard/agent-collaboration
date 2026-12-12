@@ -15,7 +15,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use super::PERSON;
+use super::{PERSON, owner_signin_on_central::OwnerSignInOnCentral};
 use central_person_link_client::test_support::{
     fixture_authority::{
         ADMIN_AUDIENCE, AUDIENCE, CLIENT_ID, FixtureCredential, INITIAL_SECONDS as NOW, IssuerKey,
@@ -195,43 +195,16 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
 
 #[tokio::test]
 async fn creates_a_workspace_and_surfaces_refusals_on_real_central() {
-    use central_person_link_client::test_support::fixture_signin::ApprovalSignIn;
     use central_person_link_client::workspaces::{
         CreateOrganizationWorkspaceRefusal, CreateOrganizationWorkspaceResult,
         WorkspaceCreateDescription, WorkspaceCreateName,
     };
-    use collaboration_central_conformance::signin_fixtures::{
-        Person,
-        person_link::{LinkRoute, client_link_bearer},
-    };
-    use collaboration_central_tokio::test_support::start_session_link_fixture;
 
     let clock = Arc::new(ManualClock::new(
         chrono::DateTime::from_timestamp(NOW, 0).unwrap(),
     ));
-    let central = start_session_link_fixture(clock.clone()).await.unwrap();
-    let runtime = central
-        .host
-        .central(&central.organization_id)
-        .await
-        .unwrap();
-    for floor in [
-        json!({"kind":"organization", "organizationId":ORGANIZATION, "revision":3,
-            "state":"active", "permissionPolicyDigest":POLICY}),
-        json!({"kind":"person", "organizationId":ORGANIZATION, "personId":OWNER,
-            "subjectId":OWNER_SUBJECT, "revision":4, "state":"active"}),
-    ] {
-        runtime
-            .deliver_authorization_revision(&serde_json::from_value(floor).unwrap())
-            .await
-            .unwrap();
-    }
-    let signin = ApprovalSignIn::start(clock.clone(), central.origin(), PERSON, move |now, _| {
-        let mut person = Person::owner(ORGANIZATION, now).unwrap();
-        person.second_factor_at = Some(now - 30);
-        client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap()
-    })
-    .await;
+    let fixture = OwnerSignInOnCentral::start(clock).await;
+    let signin = &fixture.signin;
     let mut client = signin.client();
 
     let name = WorkspaceCreateName::try_from("Engineering".to_owned()).unwrap();
@@ -277,8 +250,7 @@ async fn creates_a_workspace_and_surfaces_refusals_on_real_central() {
     }
 
     drop(client);
-    signin.close().await;
-    central.close().await.unwrap();
+    fixture.close().await;
 }
 
 /// The listed names are the expected ones, and the owner who created each

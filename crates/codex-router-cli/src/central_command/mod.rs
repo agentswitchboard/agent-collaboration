@@ -62,6 +62,8 @@ pub enum CentralCommandError {
     },
     #[error("could not resolve default Central target: {0}")]
     TargetResolution(String),
+    #[error("HOME must be set: the Central login refresh lock lives under it")]
+    MissingHome,
     #[error("{0}")]
     ApprovalOutcome(ApprovalExit),
     #[error("{0}")]
