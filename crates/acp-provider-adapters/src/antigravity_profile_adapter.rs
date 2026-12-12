@@ -36,12 +36,14 @@ pub struct Usage {
 fn parse_status(text: &str) -> Result<Option<String>, ProbeUnavailable> {
     match text.trim() {
         "Error: not signed in" | "not signed in" => Ok(None),
-        line => line
-            .strip_prefix("Signed in as ")
-            .and_then(|v| v.strip_suffix(" (Google OAuth)"))
-            .filter(|id| !id.is_empty() && !id.chars().any(char::is_whitespace))
-            .map(|id| Some(id.to_owned()))
-            .ok_or(ProbeUnavailable),
+        line => {
+            let line = line.strip_suffix('.').unwrap_or(line);
+            line.strip_prefix("Signed in as ")
+                .and_then(|v| v.strip_suffix(" (Google OAuth)"))
+                .filter(|id| !id.is_empty() && !id.chars().any(char::is_whitespace))
+                .map(|id| Some(id.to_owned()))
+                .ok_or(ProbeUnavailable)
+        }
     }
 }
 
@@ -51,13 +53,35 @@ fn parse_usage(bytes: &[u8]) -> Result<Usage, ProbeUnavailable> {
         buckets: Vec<serde_json::Value>,
     }
     #[derive(Deserialize)]
+    struct UsageData {
+        groups: Vec<Group>,
+    }
+    #[derive(Deserialize)]
+    struct UsageCommand {
+        name: String,
+        data: UsageData,
+    }
+    #[derive(Deserialize)]
     #[serde(untagged)]
     enum Report {
-        Named { groups: Vec<Group> },
+        Envelope {
+            status: String,
+            command: UsageCommand,
+        },
+        Named {
+            groups: Vec<Group>,
+        },
         Groups(Vec<Group>),
     }
-    let (Report::Named { groups } | Report::Groups(groups)) =
-        serde_json::from_slice(bytes).map_err(|_| ProbeUnavailable)?;
+    let groups = match serde_json::from_slice(bytes).map_err(|_| ProbeUnavailable)? {
+        Report::Envelope { status, command } => {
+            if status != "SUCCESS" || command.name != "usage" {
+                return Err(ProbeUnavailable);
+            }
+            command.data.groups
+        }
+        Report::Named { groups } | Report::Groups(groups) => groups,
+    };
     let mut usage = Usage {
         gemini: None,
         third_party: None,
