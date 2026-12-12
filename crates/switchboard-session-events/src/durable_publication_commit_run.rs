@@ -1,7 +1,7 @@
 //! Coalesced commit execution, causal live-text scheduling (`S2`), and per-commit `LogRefused`
 //! replay with R48 original-timestamp continuity for one session's [`super::StageQueue`].
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use router_clock::ClockInstant;
 use switchboard_session_log::{
@@ -41,11 +41,21 @@ pub(in super::super) struct StageDriverContext {
     pub(in super::super) registration: Arc<RegistrationLookup>,
 }
 
+pub(super) type SharedReservation = Arc<Mutex<Option<PendingSaveWork>>>;
+
 pub(super) struct QueuedCommit {
     pub(super) seq: u64,
     pub(super) facts: Vec<HubPublicationFact>,
-    pub(super) reserved: Option<PendingSaveWork>,
+    pub(super) reserved: Option<SharedReservation>,
     pub(super) reply: oneshot::Sender<StagedCommitOutcome>,
+}
+
+impl QueuedCommit {
+    pub(super) fn take_reserved(&self) -> Option<PendingSaveWork> {
+        self.reserved
+            .as_ref()
+            .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take())
+    }
 }
 
 struct StagedEntry {
@@ -80,7 +90,7 @@ async fn resolve_registration(
 
 pub(super) async fn drive_commit_run(
     ctx: &StageDriverContext,
-    commits: Vec<QueuedCommit>,
+    mut commits: Vec<QueuedCommit>,
     requeue: impl FnOnce(Vec<QueuedCommit>),
 ) {
     // Resolve any uncached Central registration ONCE before taking `SessionHistory` (B4).
@@ -89,6 +99,10 @@ pub(super) async fn drive_commit_run(
     } else {
         None
     };
+    commits.retain(|commit| !commit.reply.is_closed());
+    if commits.is_empty() {
+        return;
+    }
 
     let hub = ctx.registration.hub();
     let mut history_lock = match &hub {
@@ -104,7 +118,7 @@ pub(super) async fn drive_commit_run(
             Ok(lock) => Some(lock),
             Err(StagingRefused) => {
                 for commit in commits {
-                    drop(commit.reserved);
+                    drop(commit.take_reserved());
                     let _caller_gone = commit.reply.send(StagedCommitOutcome::Refused);
                 }
                 return;
@@ -112,6 +126,10 @@ pub(super) async fn drive_commit_run(
         },
         None => None,
     };
+    commits.retain(|commit| !commit.reply.is_closed());
+    if commits.is_empty() {
+        return;
+    }
 
     let mut staged = Vec::with_capacity(commits.len());
     let mut reservations = Vec::with_capacity(commits.len());
@@ -121,11 +139,16 @@ pub(super) async fn drive_commit_run(
 
     let mut iter = commits.into_iter();
     while let Some(commit) = iter.next() {
+        let reserved = commit.take_reserved();
+        if commit.reply.is_closed() {
+            drop(reserved);
+            continue;
+        }
         let planned = match &mut history_lock {
             Some(lock) => match lock.stage_and_plan(commit.facts) {
                 Ok(planned) => planned,
                 Err(StagingRefused) => {
-                    drop(commit.reserved);
+                    drop(reserved);
                     refused_tail = Some(commit.reply);
                     let remaining: Vec<QueuedCommit> = iter.collect();
                     requeue(remaining);
@@ -134,8 +157,8 @@ pub(super) async fn drive_commit_run(
             },
             None => PlannedCommit::unstaged(commit.facts),
         };
-        let original_queued_at = commit.reserved.as_ref().map(PendingSaveWork::queued_at);
-        if let Some(reserved) = commit.reserved {
+        let original_queued_at = reserved.as_ref().map(PendingSaveWork::queued_at);
+        if let Some(reserved) = reserved {
             reservations.push(reserved);
         }
         let event_count = planned.events.len();

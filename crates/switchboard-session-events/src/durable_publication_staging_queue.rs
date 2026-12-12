@@ -22,7 +22,7 @@ use crate::{
 #[path = "durable_publication_commit_run.rs"]
 mod commit_run;
 
-use commit_run::{QueuedCommit, drive_commit_run};
+use commit_run::{QueuedCommit, SharedReservation, drive_commit_run};
 pub(super) use commit_run::{StageDriverContext, StagedCommitOutcome};
 
 /// Upper bound on how many consecutive normal commits coalesce into one SQLite save.
@@ -69,16 +69,19 @@ pub(super) struct StageQueue {
     state: Mutex<StageQueueState>,
 }
 
-/// Removes a still-waiting entry (and immediately drops its `PendingSaveWork`) if the caller's
-/// future is dropped before the detached driver pops it from `waiting` (R48).
+/// Removes a still-waiting entry and synchronously drops any pre-submit `PendingSaveWork` if
+/// the caller's future is dropped before `submit_save` (R48), while leaving post-submit saves
+/// and rollbacks intact (`S1`).
 pub(super) struct StageTicket<T> {
     queue: Arc<StageQueue>,
     seq: u64,
     rx: oneshot::Receiver<T>,
+    reserved: Option<SharedReservation>,
 }
 
 impl<T> Drop for StageTicket<T> {
     fn drop(&mut self) {
+        self.rx.close();
         let removed = {
             let mut state = self.queue.lock_state();
             state
@@ -87,7 +90,12 @@ impl<T> Drop for StageTicket<T> {
                 .position(|entry| entry.seq() == self.seq)
                 .and_then(|index| state.waiting.remove(index))
         };
-        // Drop outside the queue lock so `PendingSaveWork::drop` never nests locks.
+        let pre_submit = self
+            .reserved
+            .as_ref()
+            .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take());
+        // Drop outside locks so `PendingSaveWork::drop` never nests locks.
+        drop(pre_submit);
         drop(removed);
     }
 }
@@ -136,6 +144,7 @@ impl StageQueue {
 
     fn enqueue<T>(
         self: &Arc<Self>,
+        reserved: Option<SharedReservation>,
         build: impl FnOnce(u64, oneshot::Sender<T>) -> QueuedStage,
     ) -> StageTicket<T> {
         let (reply, rx) = oneshot::channel();
@@ -150,6 +159,7 @@ impl StageQueue {
             queue: Arc::clone(self),
             seq,
             rx,
+            reserved,
         }
     }
 
@@ -159,11 +169,13 @@ impl StageQueue {
         facts: Vec<HubPublicationFact>,
         reserved: Option<PendingSaveWork>,
     ) -> StageTicket<StagedCommitOutcome> {
-        self.enqueue(|seq, reply| {
+        let shared = reserved.map(|work| Arc::new(Mutex::new(Some(work))));
+        let queued_reserved = shared.clone();
+        self.enqueue(shared, |seq, reply| {
             QueuedStage::Commit(QueuedCommit {
                 seq,
                 facts,
-                reserved,
+                reserved: queued_reserved,
                 reply,
             })
         })
@@ -175,7 +187,7 @@ impl StageQueue {
         inbox: HubSessionInbox,
         baseline: HubPublicationBaseline,
     ) -> StageTicket<Result<(), StagingRefused>> {
-        self.enqueue(|seq, reply| {
+        self.enqueue(None, |seq, reply| {
             QueuedStage::Rebase(Box::new(QueuedRebase {
                 seq,
                 inbox,
