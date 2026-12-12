@@ -20,3 +20,7 @@ of the database. The fixture's SHA-256 is
 The registration integration cases reopen the store across launch, registration
 and settlement. They also race two writes for the same agent session ID and
 check that an invalid stored registration fails closed.
+
+`antigravity_legacy_pin` checks that inventory skips an otherwise valid
+Antigravity session without an account pin. Direct reads and writes reject it,
+and a corrupt timestamp still fails the inventory read.
