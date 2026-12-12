@@ -48,6 +48,7 @@ impl StoreFixture {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                antigravity_account_id: None,
                 target: session.clone(),
                 working_directory: absolute_record_path(self.root.path()),
                 requested_policy: ProviderRequestedPolicy {

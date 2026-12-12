@@ -28,6 +28,7 @@ async fn selected_skill_removed_while_fifo_waits_is_refused_without_a_provider_p
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(
                 root.path().display().to_string(),
@@ -49,6 +50,7 @@ async fn selected_skill_removed_while_fifo_waits_is_refused_without_a_provider_p
         collaboration_protocol::ProviderIdentity::session_to_board(&target).expect("board address");
     let runtime = ExternalProviderRuntime::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: "node".into(),
             arguments: vec![
                 concat!(

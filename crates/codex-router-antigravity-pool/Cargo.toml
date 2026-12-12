@@ -1,0 +1,32 @@
+[package]
+name = "codex-router-antigravity-pool"
+autotests = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+futures-util.workspace = true
+acp-client-runtime = { path = "../acp-client-runtime", version = "0.1.40" }
+acp-provider-adapters = { path = "../acp-provider-adapters", version = "0.1.118" }
+codex-router-state = { path = "../codex-router-state", version = "0.1.4" }
+codex-router-selection = { path = "../codex-router-selection", version = "0.1.4" }
+router-clock.workspace = true
+provider-session-machines.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+fs2.workspace = true
+rustix.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+router-clock = {workspace = true, features = ["test-support"]}
+tempfile = "3.27.0"

@@ -1,12 +1,15 @@
 //! The binding uncertainty record used at admission and at lane acceptance.
 
-use crate::operation_machines::uncertainty_cell_machine::{
-    UncertaintyCellMachine, UncertaintyEvent, UncertaintyRefusal, UnknownOutcomes,
-};
 use crate::provider_operation_custody::{LaneCustodyLookup, LatePromptRepairLookup};
 use collaboration_protocol::{
     ConversationBindingIdentity, OperationId, ProviderBindingIdentity, ProviderOperationEffect,
     ProviderOperationKind, ProviderOperationStage, ProviderReconciliationState, SessionRef,
+};
+use provider_session_machines::operation_scope::{
+    DurableOutcome, OperationScope, apply_durable_row_reconciliation,
+};
+use provider_session_machines::uncertainty_cell_machine::{
+    UncertaintyCellMachine, UncertaintyEvent, UncertaintyRefusal, UnknownOutcomes,
 };
 use state_machine_core::{StateMachine, TransitionError};
 use std::{
@@ -108,7 +111,7 @@ pub(crate) fn lock(record: &Mutex<BindingOutcomes>) -> MutexGuard<'_, BindingOut
 
 #[derive(Default)]
 pub(crate) struct BindingOutcomes {
-    unknown: UnknownOutcomes<OperationId, SessionRef>,
+    unknown: UnknownOutcomes<OperationId, OperationScope<SessionRef>>,
     recoverable: BTreeMap<OperationId, (SessionRef, UnknownRecovery)>,
     pending_dispatches: BTreeMap<OperationId, (SessionRef, Uuid)>,
 }
@@ -189,11 +192,21 @@ impl BindingOutcomes {
         row: &ProviderOperationRecord,
         recovery: Option<UnknownRecovery>,
     ) {
-        if row.effect != ProviderOperationEffect::Unknown
-            || (row.operation_kind == ProviderOperationKind::ConversationPrompt
-                && row.stage == ProviderOperationStage::Terminal
-                && row.reconciliation_state == ProviderReconciliationState::NotReconcilable)
+        let scope = OperationScope::for_target(row.target.as_ref(), row.antigravity_account_id);
+        let outcome = if row.effect != ProviderOperationEffect::Unknown {
+            DurableOutcome::Known
+        } else if row.stage == ProviderOperationStage::Terminal
+            && row.reconciliation_state == ProviderReconciliationState::NotReconcilable
         {
+            DurableOutcome::TerminalNotReconcilable
+        } else {
+            DurableOutcome::Unknown
+        };
+        if !apply_durable_row_reconciliation(
+            &scope,
+            row.operation_kind == ProviderOperationKind::ConversationPrompt,
+            outcome,
+        ) {
             self.record_reconciled(row.operation_id.clone());
             return;
         }
@@ -209,7 +222,12 @@ impl BindingOutcomes {
             })
             .unwrap_or(UnknownRecovery::Blocks);
         self.record_reconciled(row.operation_id.clone());
-        self.record_unknown(row.operation_id.clone(), row.target.clone(), recovery);
+        self.record_scoped_unknown(
+            row.operation_id.clone(),
+            row.target.clone(),
+            row.antigravity_account_id,
+            recovery,
+        );
     }
 
     pub(crate) fn record_unknown(
@@ -218,13 +236,25 @@ impl BindingOutcomes {
         target: Option<SessionRef>,
         recovery: UnknownRecovery,
     ) {
+        self.record_scoped_unknown(operation, target, None, recovery);
+    }
+    pub(crate) fn record_scoped_unknown(
+        &mut self,
+        operation: OperationId,
+        target: Option<SessionRef>,
+        account: Option<Uuid>,
+        recovery: UnknownRecovery,
+    ) {
         if recovery != UnknownRecovery::Blocks
             && let Some(target) = &target
         {
             self.recoverable
                 .insert(operation.clone(), (target.clone(), recovery));
         }
-        self.apply(UncertaintyEvent::BecameUnknown { operation, target });
+        self.apply(UncertaintyEvent::BecameUnknown {
+            operation,
+            target: OperationScope::for_target(target, account).uncertainty_key(),
+        });
     }
 
     pub(crate) fn blockers(
@@ -232,10 +262,18 @@ impl BindingOutcomes {
         target: Option<&SessionRef>,
         can_recover_close: bool,
     ) -> Vec<OperationId> {
+        self.scoped_blockers(target, None, can_recover_close)
+    }
+    pub(crate) fn scoped_blockers(
+        &self,
+        target: Option<&SessionRef>,
+        account: Option<Uuid>,
+        can_recover_close: bool,
+    ) -> Vec<OperationId> {
         let result = UncertaintyCellMachine::transition(
             &self.unknown,
             UncertaintyEvent::AdmissionCheck {
-                target: target.cloned(),
+                target: OperationScope::for_target(target.cloned(), account).uncertainty_key(),
             },
         );
         let Err(TransitionError::Domain(UncertaintyRefusal::EarlierOutcomeUnknown {
@@ -254,7 +292,7 @@ impl BindingOutcomes {
         operations
     }
 
-    fn apply(&mut self, event: UncertaintyEvent<OperationId, SessionRef>) {
+    fn apply(&mut self, event: UncertaintyEvent<OperationId, OperationScope<SessionRef>>) {
         if let Ok((next, _effects)) = UncertaintyCellMachine::transition(&self.unknown, event) {
             self.unknown = next;
         }

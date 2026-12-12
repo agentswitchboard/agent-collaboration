@@ -13,6 +13,9 @@ workspace = true
 sync-rusqlite-fixtures = ["dep:rusqlite"]
 
 [dependencies]
+chrono.workspace = true
+sha2.workspace = true
+uuid.workspace = true
 codex-router-core.workspace = true
 codex-router-selection = { path = "../codex-router-selection", version = "0.1.4" }
 futures-util.workspace = true
@@ -23,4 +26,5 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+tempfile = "3.27.0"
 rusqlite.workspace = true

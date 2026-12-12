@@ -279,6 +279,7 @@ async fn run_permission_fixture(
 
 fn permission_fixture_launch(mode: &str, receipt: &Path) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
+        env_policy: Default::default(),
         executable: PathBuf::from("node"),
         arguments: vec![
             PERMISSION_FIXTURE.to_owned(),

@@ -55,6 +55,7 @@ impl RequestSlotHolder {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                antigravity_account_id: None,
                 target: target.clone(),
                 working_directory: ProviderWorkingDirectory::try_from(
                     directory.display().to_string(),

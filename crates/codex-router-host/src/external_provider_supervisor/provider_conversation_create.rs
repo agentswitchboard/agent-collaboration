@@ -177,13 +177,30 @@ impl ExternalProviderSupervisor {
                     None,
                 ));
             }
+            let family = codex_router_antigravity_pool::ModelFamily::for_model(
+                request.settings.as_ref().and_then(|settings| settings.model.as_deref()),
+            );
+            let (runtime, reserved) = if let Some(profile) = &runtime.profile {
+                let reject = |error| super::account_doors::pool_failure(error, &request.operation_id, None);
+                let held = backend.within_admission(
+                    deadline, &request.operation_id, None, profile.pool.select_and_reserve(family),
+                ).await?.map_err(reject)?;
+                let selected = backend.inner.account_door(held.id(), held.lease.revision)
+                    .await.map_err(reject)?;
+                (selected, Some(Arc::new(held)))
+            } else {
+                (runtime, None)
+            };
+            let reservation = reserved.as_ref().map(Arc::downgrade);
+            let account = reserved.as_ref().map(|held| held.id());
             let prepared = backend
-                .prepare_operation(
+                .admit_scoped(
                     deadline,
                     request.operation_id.clone(),
                     ProviderOperationKind::ConversationCreate,
                     binding.clone(),
                     None,
+                    super::provider_admission_policy::AdmissionMode::HANDOFF, reserved,
                 )
                 .await?;
             match prepared {
@@ -269,12 +286,10 @@ impl ExternalProviderSupervisor {
                         let cwd = PathBuf::from(String::from(working_directory.clone()));
                         let work_roots = crate::provider_session_setup::session_work_roots(&configured_roots, &cwd, scratch_folder.as_deref(), &named_roots, auto);
                         let resume = crate::provider_operation_settlement::created_session_resume_inputs(requested_settings.mode.clone(), named_work_roots, scratch_folder.as_deref());
-                        let Some(owner_door) = completion_backend.owner_door(&endpoint) else {
-                            return ProviderOperationCompletion::Failure(unavailable_failure(operation_id, None));
-                        };
+                        let owner_door = runtime.owners.clone();
                         let registration = registration.map(|registration| {
                             let (cwd, policy, creator, approver, resume) = (working_directory.clone(), requested_policy.clone(), created_by.clone(), approver.clone(), resume.clone());
-                            registration.with_record(move |target, now| provider_session_record(target, cwd, policy, creator, approver, resume, now))
+                            registration.with_record(move |target, now| provider_session_record(account, target, cwd, policy, creator, approver, resume, now))
                         });
                         let result = owner_door.create_with_registration(
                             endpoint.clone(),
@@ -292,6 +307,7 @@ impl ExternalProviderSupervisor {
                             configured_roots,
                             registration,
                             Some(mcp_token_custody),
+                            reservation.clone(),
                         ).await;
                         if let Err(OwnerCreateFailure::RegistrationBeforeLaunch(ref reason)) = result {
                             return ProviderOperationCompletion::Failure(failure(
@@ -327,7 +343,7 @@ impl ExternalProviderSupervisor {
                                             operation_id,
                                             Some(target.clone()),
                                         ),
-                                        session_record: Box::new(provider_session_record(
+                                        session_record: Box::new(provider_session_record(account,
                                             target,
                                             working_directory,
                                             requested_policy,
@@ -358,7 +374,10 @@ impl ExternalProviderSupervisor {
                                                 endpoint,
                                                 session_id,
                                             };
-                                            if let Some(catalog) = completion_backend.owner_session_catalog(&target).await {
+                                            if let Some(profile) = &runtime.profile {
+                                            profile.pool.set_session_family(String::from(target.session_id.clone()), family);
+                                        }
+                                        if let Some(catalog) = completion_backend.owner_session_catalog(&target).await {
                                                 completion_inner.record_settings_catalog(target.clone(), catalog).await;
                                             }
                                             let mut observed = effective_settings(requested_policy.clone());
@@ -376,7 +395,7 @@ impl ExternalProviderSupervisor {
                                                 },
                                                 target: Some(target.clone()),
                                                 session_record: Some(Box::new(
-                                                    provider_session_record(
+                                                    provider_session_record(account,
                                                         target,
                                                         working_directory,
                                                         requested_policy,
@@ -408,6 +427,9 @@ impl ExternalProviderSupervisor {
                                     match SessionId::try_from(provider_session_id) {
                                     Ok(session_id) => {
                                         let target = SessionRef { endpoint, session_id };
+                                        if let Some(profile) = &runtime.profile {
+                                            profile.pool.set_session_family(String::from(target.session_id.clone()), family);
+                                        }
                                         if let Some(catalog) = completion_backend.owner_session_catalog(&target).await {
                                             completion_inner.record_settings_catalog(target.clone(), catalog).await;
                                         }
@@ -421,7 +443,7 @@ impl ExternalProviderSupervisor {
                                                 not_applied: not_applied.into_iter().map(crate::provider_operation_settlement::provider_not_applied_setting).collect(),
                                             },
                                             target: Some(target.clone()),
-                                            session_record: Some(Box::new(provider_session_record(
+                                            session_record: Some(Box::new(provider_session_record(account,
                                                 target,
                                                 working_directory,
                                                 requested_policy,
@@ -464,7 +486,7 @@ impl ExternalProviderSupervisor {
                                         (Some(target), InvalidSettingSessionDisposition::RemainsCreated) => {
                                             ProviderOperationCompletion::FailureWithSession {
                                                 failure,
-                                                session_record: Box::new(provider_session_record(
+                                                session_record: Box::new(provider_session_record(account,
                                                     target,
                                                     working_directory,
                                                     requested_policy,
@@ -499,6 +521,11 @@ impl ExternalProviderSupervisor {
                             let outcome =
                                 completion_inner.session_token_at_creation.request(session).await;
                             tracing::debug!(?outcome, "session token at creation");
+                        }
+                        if matches!(&completion, ProviderOperationCompletion::Success { .. } | ProviderOperationCompletion::FailureWithSession { .. })
+                            && let Some(held) = reservation.and_then(|weak| weak.upgrade())
+                        {
+                            held.commit_to_live_session();
                         }
                         if managed {
                             return match completion {

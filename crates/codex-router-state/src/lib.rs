@@ -5,6 +5,7 @@ mod account_migrations;
 pub mod account_routing_policy;
 mod account_schema;
 pub mod affinity_owner;
+pub mod antigravity_accounts;
 pub mod credential_maintenance;
 mod credential_maintenance_store;
 pub mod credit_store;

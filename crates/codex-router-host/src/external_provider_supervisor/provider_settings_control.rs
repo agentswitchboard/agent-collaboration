@@ -184,8 +184,7 @@ pub(super) async fn apply(
                 expected_model: expected_model.map(SettingValueId),
                 reuse_confirmed: supervisor
                     .inner
-                    .bindings
-                    .get(&request.target.endpoint)
+                    .for_session(&request.target)
                     .is_some_and(|binding| binding.connection.reuses_setting_confirmation(kind)),
             }
         }

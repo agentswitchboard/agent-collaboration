@@ -66,6 +66,7 @@ rl.on('line', (line) => {
 
 pub(super) fn peer_launch(capture_path: &Path) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
+        env_policy: Default::default(),
         persistence_target: ProviderPersistenceTarget::Unspecified,
         executable: std::path::PathBuf::from("node"),
         arguments: vec![

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO provider_operations (\n                operation_id,operation_kind,binding_json,\n                target_service_id,target_endpoint_id,target_session_id,\n                stage,effect,reconciliation_state,admitted_at_ms,dispatched_at_ms,updated_at_ms,antigravity_account_id\n             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "6885ffcae8244063182ff4fa3819f80c816d63c3c44ce365d36fddc587dc6f4f"
+}

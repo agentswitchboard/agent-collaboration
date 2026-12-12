@@ -51,6 +51,10 @@ pub(super) enum Reservation {
 /// §11.5, §12.5): reserving, admitted, may-have-dispatched under one
 /// attempt, settling an unknown outcome, settled.
 pub(super) struct LiveOperation {
+    pub(super) account: Option<uuid::Uuid>,
+    pub(super) reservation:
+        StdMutex<Option<Arc<codex_router_antigravity_pool::AccountReservationGuard>>>,
+    pub(super) lease: StdMutex<Option<codex_router_antigravity_pool::DispatchLease>>,
     pub(super) result:
         Mutex<Option<Result<ConversationOperationSettlement, ConversationOperationFailure>>>,
     pub(super) changed: Arc<Notify>,
@@ -122,6 +126,9 @@ impl LiveOperation {
         let changed = Arc::new(Notify::new());
         Self {
             result: Mutex::new(None),
+            reservation: StdMutex::default(),
+            lease: StdMutex::default(),
+            account: mode.account,
             changed: Arc::clone(&changed),
             binding: binding.map(|binding| (binding.endpoint.clone(), binding.generation.clone())),
             kind,
@@ -158,7 +165,12 @@ impl LiveOperation {
     }
 
     pub(super) fn finish_write(&self, reason: CustodyEnd) -> bool {
-        self.lifecycle.finish_host(reason)
+        let ended = self.lifecycle.finish_host(reason);
+        if ended {
+            lock(&self.reservation).take();
+            lock(&self.lease).take();
+        }
+        ended
     }
 
     pub(super) fn host_write_begun(&self) {
@@ -503,6 +515,16 @@ impl LiveOperations {
                     endpoint == &binding.endpoint && generation == &binding.generation
                 })
                 && holds(operation)
+                && provider_session_machines::operation_scope::operation_admission_conflict(
+                    provider_session_machines::operation_scope::OperationScope::for_target(
+                        operation.target().as_ref(),
+                        operation.account,
+                    ),
+                    provider_session_machines::operation_scope::OperationScope::for_target(
+                        request.target,
+                        request.mode.account,
+                    ),
+                )
                 && request.blocked_by(
                     id,
                     EarlierOperation::InFlight {

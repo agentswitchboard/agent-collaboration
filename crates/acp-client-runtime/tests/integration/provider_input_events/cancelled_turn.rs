@@ -13,6 +13,7 @@ async fn ready_cancelled_turn_update_is_not_a_successor_turn_item() {
     let (event_sender, mut events) = tokio::sync::mpsc::unbounded_channel();
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 concat!(

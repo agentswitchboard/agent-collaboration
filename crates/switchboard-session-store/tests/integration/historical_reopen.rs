@@ -65,6 +65,7 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
     };
     Ok([
         ProviderSessionRecord {
+            antigravity_account_id: None,
             target: session_ref("claude-local", "saved-with-setup")?,
             working_directory: "/v5-historical/project-a".to_owned().try_into()?,
             requested_policy: policy.clone(),
@@ -83,6 +84,7 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
             },
         },
         ProviderSessionRecord {
+            antigravity_account_id: None,
             target: session_ref("claude-local", "saved-without-setup")?,
             working_directory: "/v5-historical/project-b".to_owned().try_into()?,
             requested_policy: policy,
@@ -128,6 +130,7 @@ fn expected_operation() -> TestResult<ProviderOperationRecord> {
         },
     }))?;
     Ok(ProviderOperationRecord {
+        antigravity_account_id: None,
         operation_id: OperationId::try_from("019abcde-f001-7a23-8b45-6789abcdef22".to_owned())?,
         operation_kind: ProviderOperationKind::ConversationPrompt,
         binding,
@@ -182,14 +185,18 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
         (existing_file.dev(), existing_file.ino()),
         "the store must open the existing file",
     );
-    assert!(after.len() == before.len() + 2);
+    assert!(after.len() == before.len() + 3);
     let (original_history, added) = after.split_at(before.len());
     assert_eq!(
         added
             .iter()
             .map(|migration| (migration.version, migration.success))
             .collect::<Vec<_>>(),
-        vec![(202612030001, true), (202612040001, true)]
+        vec![
+            (202612030001, true),
+            (202612040001, true),
+            (202612110001, true)
+        ]
     );
     assert_eq!(
         original_history, before,

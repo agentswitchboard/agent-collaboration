@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT account_id,label,profile_home,principal_key,principal_redacted,\n             auth_state,auth_revision,reauth_attempt_id,created_at,updated_at FROM antigravity_accounts ORDER BY label",
+  "describe": {
+    "columns": [
+      {
+        "name": "account_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "account_id"
+          }
+        }
+      },
+      {
+        "name": "label",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "label"
+          }
+        }
+      },
+      {
+        "name": "profile_home",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "profile_home"
+          }
+        }
+      },
+      {
+        "name": "principal_key",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "principal_key"
+          }
+        }
+      },
+      {
+        "name": "principal_redacted",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "principal_redacted"
+          }
+        }
+      },
+      {
+        "name": "auth_state",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "auth_state"
+          }
+        }
+      },
+      {
+        "name": "auth_revision",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "auth_revision"
+          }
+        }
+      },
+      {
+        "name": "reauth_attempt_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "reauth_attempt_id"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "b44369bcb0e6fdb3f736bc5006537947979d3c8ea4e38bd72317e5e4977d1284"
+}

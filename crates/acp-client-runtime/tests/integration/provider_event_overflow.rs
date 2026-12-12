@@ -167,6 +167,7 @@ async fn run_fixture(
     let root = tempfile::tempdir().expect("fixture root");
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![fixture.to_owned()],
             environment: Vec::new(),

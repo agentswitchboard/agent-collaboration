@@ -133,12 +133,13 @@ impl ManagedAcpWakeAdapter {
         let mut owners = self
             .supervisor
             .inner
-            .bindings
-            .iter()
+            .all_doors()
+            .into_iter()
+            .map(|binding| (binding.identity.endpoint.clone(), binding))
             .filter(|(_, binding)| !binding.retirement.is_cancelled())
             .filter_map(|(endpoint, binding)| {
                 let target = SessionRef {
-                    endpoint: endpoint.clone(),
+                    endpoint,
                     session_id: id.clone(),
                 };
                 let snapshot = binding

@@ -109,6 +109,7 @@ async fn failed_prompt_partial_item_is_not_a_successor_turn_item() {
             std::time::Duration::from_secs(5),
             AgentSessionClient::initialize(
                 ExternalProviderLaunch {
+                    env_policy: Default::default(),
                     executable: PathBuf::from("node"),
                     arguments: vec![
                         FAILED_PROMPT_ORDER_FIXTURE.into(),

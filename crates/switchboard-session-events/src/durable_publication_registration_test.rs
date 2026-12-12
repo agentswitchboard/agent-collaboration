@@ -66,6 +66,7 @@ async fn register(store: &mut ProviderOperationStore, root: &std::path::Path) {
     }))
     .expect("launch");
     let record = ProviderSessionRecord {
+        antigravity_account_id: None,
         target,
         working_directory: root.display().to_string().try_into().expect("cwd"),
         requested_policy: collaboration_protocol::ProviderRequestedPolicy {

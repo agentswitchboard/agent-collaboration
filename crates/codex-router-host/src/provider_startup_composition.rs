@@ -1,6 +1,11 @@
 //! Isolated provider admission and endpoint publication for one Host start.
+#[path = "antigravity_startup.rs"]
+mod antigravity_startup;
 use crate::built_in_provider_profile::built_in_provider_profile;
 use crate::{ExternalProviderLaunchBinding, ExternalProviderRuntime, ExternalProviderSupervisor};
+pub(crate) use antigravity_startup::ProfileLaunch;
+#[cfg(test)]
+pub(crate) use antigravity_startup::start_profiles as start_fixture_profiles;
 use collaboration_protocol::{
     ChannelDescription, CodexGeneration, EndpointAvailability, EndpointDescription, EndpointId,
     EndpointRef, GenerationNumber, NonEmptyText, ObservationTimestamp, ProviderBindingId,
@@ -16,6 +21,10 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "One launch descriptor per configured provider exists only during startup"
+)]
 pub enum ExternalProviderStartup {
     Launch(ExternalProviderLaunchBinding),
     Unavailable {
@@ -124,7 +133,7 @@ pub(crate) async fn compose_provider_startup(
             }
             ExternalProviderStartup::Launch(binding) => {
                 let executable = binding.launch.executable.display().to_string();
-                let mut launch = binding.launch;
+                let mut launch = binding.launch.clone();
                 if binding.provider == ProviderKind::ClaudeCode
                     && !crate::global_claude_executable::bind_global_claude_executable(
                         &mut launch.environment,
@@ -198,25 +207,58 @@ pub(crate) async fn compose_provider_startup(
                     crate::provider_operation_settlement::provider_auto_realization(
                         behavior.auto_permission_mode().realization,
                     );
-                let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
-                    launch,
-                    profile.model_picker,
-                    mcp_servers
-                        .iter()
-                        .cloned()
-                        .map(|server| match &binding.mcp_stdio_bridge {
-                            Some(bridge) => server.with_stdio_bridge(bridge.clone()),
-                            None => server,
-                        })
-                        .collect(),
-                    Arc::clone(hub.as_ref().ok_or_else(|| {
-                        io::Error::other("provider Session hub unavailable for configured launch")
-                    })?),
-                    hub_endpoint,
-                    behavior,
-                    Arc::clone(&clock),
-                )
-                .await;
+                let servers = mcp_servers
+                    .iter()
+                    .cloned()
+                    .map(|server| match &binding.mcp_stdio_bridge {
+                        Some(bridge) => server.with_stdio_bridge(bridge.clone()),
+                        None => server,
+                    })
+                    .collect();
+                let event_hub = Arc::clone(
+                    hub.as_ref()
+                        .ok_or_else(|| io::Error::other("provider session hub unavailable"))?,
+                );
+                let mut accounts = Vec::new();
+                let mut first = None;
+                let runtime = if binding.provider == ProviderKind::Antigravity {
+                    let operations = store
+                        .as_ref()
+                        .ok_or_else(|| io::Error::other("provider store unavailable"))?;
+                    match antigravity_startup::start_profiles(
+                        &binding,
+                        operations,
+                        &endpoint,
+                        servers,
+                        event_hub,
+                        hub_endpoint,
+                        clock.clone(),
+                    )
+                    .await
+                    {
+                        Ok(started) => accounts = started,
+                        Err(error) => {
+                            tracing::warn!(%error,"Antigravity account startup unavailable")
+                        }
+                    }
+                    let Some((runtime, profile)) = accounts.pop() else {
+                        endpoints.push(unavailable_endpoint(service_id,binding.provider,text("No signed-in Antigravity account is available")?,text("Run codex-router account antigravity add --label <name> or sign in again, then restart the Host")?,clock.as_ref())?);
+                        continue;
+                    };
+                    first = Some(profile);
+                    Ok(runtime)
+                } else {
+                    ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
+                        launch,
+                        profile.model_picker,
+                        servers,
+                        event_hub,
+                        hub_endpoint,
+                        behavior,
+                        clock.clone(),
+                    )
+                    .await
+                };
                 match runtime {
                     Ok(runtime) => {
                         runtime
@@ -304,9 +346,20 @@ pub(crate) async fn compose_provider_startup(
                                 hook,
                             },
                         ));
-                        retirements.push((runtime.retirement(), description.clone()));
+                        let retirement = first.as_ref().map_or_else(
+                            || runtime.retirement(),
+                            ProfileLaunch::endpoint_retirement,
+                        );
+                        retirements.push((retirement, description.clone()));
                         endpoints.push(description);
-                        bindings.push(runtime.into_binding(identity));
+                        let mut primary = runtime.into_binding(identity.clone());
+                        primary.profile = first;
+                        bindings.push(primary);
+                        for (runtime, profile) in accounts {
+                            let mut entry = runtime.into_binding(identity.clone());
+                            entry.profile = Some(profile);
+                            bindings.push(entry);
+                        }
                     }
                     Err(error) => {
                         endpoints.push(unavailable_endpoint(

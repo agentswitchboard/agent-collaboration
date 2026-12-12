@@ -1,5 +1,7 @@
 //! Host-owned admission and settlement for external ACP provider operations.
 
+mod account_doors;
+mod binding_reconciliation;
 mod harness_connection;
 mod provider_admission_policy;
 pub use harness_connection::{
@@ -119,6 +121,8 @@ pub struct ExternalProviderSupervisor {
 }
 
 struct SupervisorInner {
+    accounts: codex_router_antigravity_pool::RuntimeSlots<RuntimeBinding>,
+    attach_account: std::sync::OnceLock<Arc<account_doors::AttachAccount>>,
     bindings: HashMap<EndpointRef, Arc<RuntimeBinding>>,
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn router_clock::RuntimeClock>,
@@ -145,7 +149,6 @@ struct SupervisorInner {
     started_at_ms: i64,
     #[cfg(any(test, feature = "test-support"))]
     allow_unregistered_create_for_test: std::sync::atomic::AtomicBool,
-    #[cfg(test)]
     owner_hub: Arc<switchboard_session_events::ProviderSessionEventHub>,
     #[cfg(test)]
     admission_test_pause: StdMutex<Option<AdmissionTestPause>>,
@@ -182,6 +185,7 @@ struct AdmissionTestPause {
 }
 
 struct RuntimeBinding {
+    profile: Option<crate::provider_startup_composition::ProfileLaunch>,
     identity: ProviderBindingIdentity,
     connection: Arc<dyn HarnessConnection>,
     retirement: CancellationToken,
@@ -214,7 +218,11 @@ impl ExternalProviderSupervisor {
         operation_id: &OperationId,
         target: Option<SessionRef>,
     ) -> Result<(ProviderBindingIdentity, Arc<RuntimeBinding>), ConversationOperationFailure> {
-        let binding = self.inner.bindings.get(endpoint).ok_or_else(|| {
+        let binding = match &target {
+            Some(session) => self.inner.for_session(session),
+            None => self.inner.bindings.get(endpoint).cloned(),
+        }
+        .ok_or_else(|| {
             failure(
                 ConversationOperationFailureKind::NotFound,
                 ConversationOperationFailureStage::Binding,
@@ -224,7 +232,7 @@ impl ExternalProviderSupervisor {
                 target.clone(),
             )
         })?;
-        if binding.retirement.is_cancelled() {
+        if binding.retirement.is_cancelled() && binding.profile.is_none() {
             return Err(failure(
                 ConversationOperationFailureKind::Unavailable,
                 ConversationOperationFailureStage::Binding,
@@ -234,7 +242,7 @@ impl ExternalProviderSupervisor {
                 target,
             ));
         }
-        Ok((binding.identity.clone(), Arc::clone(binding)))
+        Ok((binding.identity.clone(), binding))
     }
 
     #[expect(

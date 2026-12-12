@@ -115,3 +115,6 @@ async fn provider_socket_event(
         () = retirement.cancelled() => Err(std::io::Error::other("provider retired before its wire event")),
     }
 }
+
+#[cfg(test)]
+mod antigravity_stateful_pbt;

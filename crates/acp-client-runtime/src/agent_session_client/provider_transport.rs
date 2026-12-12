@@ -30,9 +30,37 @@ impl ProviderTransport {
         launch: &ExternalProviderLaunch,
     ) -> Result<Self, ExternalProviderRuntimeError> {
         use tokio_util::compat::{FuturesAsyncReadCompatExt as _, FuturesAsyncWriteCompatExt as _};
-        let (stdin, stdout, stderr, child) = AcpAgent::new(launch.sdk_config())
-            .spawn_process()
-            .map_err(|error| ExternalProviderRuntimeError::Launch(error.to_string()))?;
+        let (stdin, stdout, stderr, child) = match launch.env_policy {
+            crate::LaunchEnvPolicy::InheritWithOverrides => AcpAgent::new(launch.sdk_config())
+                .spawn_process()
+                .map_err(|error| ExternalProviderRuntimeError::Launch(error.to_string()))?,
+            crate::LaunchEnvPolicy::ClearAndAllowlist => {
+                use std::process::{Command, Stdio};
+                let mut command = Command::new(&launch.executable);
+                command
+                    .env_clear()
+                    .args(&launch.arguments)
+                    .envs(launch.environment.iter().map(|(k, v)| (k, v)));
+                #[cfg(unix)]
+                std::os::unix::process::CommandExt::process_group(&mut command, 0);
+                // Conversion resets async-process's stream configuration flags.
+                let mut child = async_process::Command::from(command)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .map_err(|error| ExternalProviderRuntimeError::Launch(error.to_string()))?;
+                let missing =
+                    || ExternalProviderRuntimeError::Launch("provider stdio unavailable".into());
+                (
+                    child.stdin.take().ok_or_else(missing)?,
+                    child.stdout.take().ok_or_else(missing)?,
+                    child.stderr.take().ok_or_else(missing)?,
+                    child,
+                )
+            }
+        };
         Ok(Self {
             writer: Box::pin(stdin.compat_write()),
             reader: Box::pin(stdout.compat()),

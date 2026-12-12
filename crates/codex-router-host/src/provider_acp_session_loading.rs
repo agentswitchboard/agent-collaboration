@@ -161,6 +161,13 @@ pub(crate) async fn ensure_provider_session_loaded(
         }
         ProviderSessionLoadability::Unavailable { reason } => return unavailable(reason),
     }
+    let _lease = match supervisor
+        .fence_dispatch(target, &collaboration_protocol::OperationId::generate())
+        .await
+    {
+        Ok(lease) => lease,
+        Err(failure) => return unavailable(String::from(failure.message)),
+    };
     let Ok(owner) = supervisor.session_owner_for(target) else {
         return unavailable("provider session owner is unavailable");
     };

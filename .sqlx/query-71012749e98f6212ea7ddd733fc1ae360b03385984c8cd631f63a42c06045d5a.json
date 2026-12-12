@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO antigravity_accounts\n            (account_id,label,profile_home,principal_key,principal_redacted,auth_state,auth_revision,created_at,updated_at)\n            VALUES (?,?,?,?,?,'valid',0,?,?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "71012749e98f6212ea7ddd733fc1ae360b03385984c8cd631f63a42c06045d5a"
+}

@@ -138,7 +138,7 @@ pub use permission_mode_plan::{
 };
 pub use provider_behavior::*;
 pub use provider_capability_report::ProviderCapabilityReport;
-pub use provider_client_contract::ProviderPromptDispatchObservation;
+pub use provider_client_contract::{LaunchEnvPolicy, ProviderPromptDispatchObservation};
 pub use provider_client_contract::{ProviderSessionActivity, ProviderSteeringOutcome};
 pub use provider_item_drafts::DEBUG_DROP_TOOL_INPUT_ENV;
 pub use provider_model_picker::ProviderModelPicker;

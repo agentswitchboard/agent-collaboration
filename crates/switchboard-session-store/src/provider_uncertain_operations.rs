@@ -10,6 +10,7 @@ use collaboration_protocol::{
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoredUncertainOperation {
+    pub antigravity_account_id: Option<uuid::Uuid>,
     pub operation: OperationId,
     pub kind: ProviderOperationKind,
     pub stage: ProviderOperationStage,
@@ -23,12 +24,13 @@ impl ProviderOperationStore {
     ) -> Result<Vec<StoredUncertainOperation>, ProviderOperationStoreError> {
         let unknown = encode_enum(ProviderOperationEffect::Unknown)?;
         let candidates = sqlx::query!(
-            "SELECT operation_id,operation_kind,stage,binding_json,target_service_id,target_endpoint_id,target_session_id
+            "SELECT antigravity_account_id,operation_id,operation_kind,stage,binding_json,target_service_id,target_endpoint_id,target_session_id
              FROM provider_operations WHERE effect=?
-                AND NOT (operation_kind=? AND stage=? AND reconciliation_state=?)
+                AND NOT ((operation_kind=? OR (operation_kind=? AND antigravity_account_id IS NOT NULL)) AND stage=? AND reconciliation_state=?)
              ORDER BY operation_id",
             unknown,
             encode_enum(ProviderOperationKind::ConversationPrompt)?,
+            encode_enum(ProviderOperationKind::ConversationCreate)?,
             encode_enum(ProviderOperationStage::Terminal)?,
             encode_enum(collaboration_protocol::ProviderReconciliationState::NotReconcilable)?,
         )
@@ -68,12 +70,21 @@ impl ProviderOperationStore {
                 }),
                 _ => return Err(ProviderOperationStoreError::InvalidRecord),
             };
+            let antigravity_account_id =
+                crate::provider_operation_record::decode_pin(candidate.antigravity_account_id)?;
+            let kind = decode_enum(candidate.operation_kind)?;
+            super::validate_create_pin(
+                &ConversationBindingIdentity::ExternalProvider { binding: stored },
+                kind,
+                antigravity_account_id,
+            )?;
             rows.push(StoredUncertainOperation {
+                antigravity_account_id,
                 operation: candidate
                     .operation_id
                     .try_into()
                     .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                kind: decode_enum(candidate.operation_kind)?,
+                kind,
                 stage: decode_enum(candidate.stage)?,
                 target,
             });

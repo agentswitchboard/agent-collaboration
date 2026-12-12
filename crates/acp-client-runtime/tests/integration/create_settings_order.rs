@@ -197,6 +197,7 @@ async fn closed_settings_sink_does_not_retire_the_created_session() {
     let root = tempfile::tempdir().expect("fixture root");
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![CLOSED_SETTINGS_SINK_FIXTURE.to_owned(), "closed".to_owned()],
             environment: Vec::new(),
@@ -243,6 +244,7 @@ async fn create_applies_requested_settings_before_first_prompt() {
     let sink = Arc::new(SettingsEventSink::default());
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 SETTINGS_FIXTURE.to_owned(),
@@ -305,6 +307,7 @@ async fn create_applies_requested_settings_before_first_prompt() {
 
 fn failure_fixture_launch(mode: &str, receipt: &std::path::Path) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
+        env_policy: Default::default(),
         executable: PathBuf::from("node"),
         arguments: vec![
             FAILED_SETTINGS_FIXTURE.to_owned(),
@@ -534,6 +537,7 @@ async fn legacy_mode_is_selected_before_prompt_when_no_mode_config_exists() {
     let receipt = root.path().join("legacy-mode.txt");
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 LEGACY_MODE_FIXTURE.to_owned(),
@@ -584,6 +588,7 @@ async fn legacy_mode_is_selected_before_prompt_when_no_mode_config_exists() {
 
 fn setting_response_launch(mode: &str) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
+        env_policy: Default::default(),
         executable: PathBuf::from("node"),
         arguments: vec![SETTING_RESPONSE_FIXTURE.to_owned(), mode.to_owned()],
         environment: Vec::new(),

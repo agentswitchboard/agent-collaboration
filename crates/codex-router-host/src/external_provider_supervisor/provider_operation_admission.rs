@@ -200,10 +200,7 @@ impl ExternalProviderSupervisor {
             return None;
         }
         let target = request.target?;
-        let snapshots = self
-            .owner_door(&target.endpoint)?
-            .existing(target)?
-            .snapshots();
+        let snapshots = self.session_door(target)?.existing(target)?.snapshots();
         let snapshot = snapshots.borrow();
         snapshot.live_idle_ended_turn().map(|turn| turn.operation)
     }
@@ -265,7 +262,11 @@ impl ExternalProviderSupervisor {
                     })
                 });
                 let unknown = outcomes.as_ref().map_or_else(Vec::new, |outcomes| {
-                    outcomes.blockers(request.target, context.can_recover_close)
+                    outcomes.scoped_blockers(
+                        request.target,
+                        request.mode.account,
+                        context.can_recover_close,
+                    )
                 });
                 let blocked_by_unknown = unknown.iter().any(|operation| {
                     request.blocked_by(
@@ -420,6 +421,33 @@ impl ExternalProviderSupervisor {
         known_target: Option<&SessionRef>,
         mode: AdmissionMode,
     ) -> Result<PreparedOperation, ConversationOperationFailure> {
+        self.admit_scoped(
+            deadline,
+            operation_id,
+            operation_kind,
+            binding,
+            known_target,
+            mode,
+            None,
+        )
+        .await
+    }
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::result_large_err,
+        reason = "Admission carries the selected profile's reservation into live custody"
+    )]
+    pub(super) async fn admit_scoped(
+        &self,
+        deadline: ClockInstant,
+        operation_id: OperationId,
+        operation_kind: ProviderOperationKind,
+        binding: ProviderBindingIdentity,
+        known_target: Option<&SessionRef>,
+        mut mode: AdmissionMode,
+        reservation: Option<Arc<codex_router_antigravity_pool::AccountReservationGuard>>,
+    ) -> Result<PreparedOperation, ConversationOperationFailure> {
+        mode.account = reservation.as_ref().map(|held| held.id());
         let admitted_at_ms = self.inner.now_ms();
         let failure_target = known_target.cloned();
         if let Some(target) = known_target {
@@ -460,6 +488,10 @@ impl ExternalProviderSupervisor {
             operation_kind,
             mode,
         ));
+        *live
+            .reservation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = reservation;
         if matches!(
             self.reserve_operation(deadline, &binding, request, &context, &live)
                 .await?,
@@ -504,289 +536,10 @@ impl ExternalProviderSupervisor {
         let _admission_task_ended = accept.send(());
         Ok(prepared)
     }
-
-    async fn complete_admission(
-        &self,
-        write: AdmissionWrite,
-        reply: oneshot::Sender<Result<PreparedOperation, ConversationOperationFailure>>,
-        accepted: oneshot::Receiver<()>,
-    ) {
-        let AdmissionWrite {
-            operation,
-            target,
-            deadline,
-            live,
-        } = write;
-        let operation_id = operation.operation_id.clone();
-        live.host_write_begun();
-        let kind = operation.operation_kind;
-        let target = target.as_ref();
-        let clock = self.inner.clock.as_ref();
-        let acquire_store = async {
-            // Tests can hold the reservation before any admission SQL runs.
-            #[cfg(test)]
-            {
-                let pause = self
-                    .inner
-                    .admission_test_pause
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take();
-                if let Some(pause) = pause {
-                    let _result = pause.entered.send(());
-                    let _result = pause.release.await;
-                }
-            }
-            self.inner.store.lock().await
-        };
-        let Ok(mut store) = self
-            .within_admission(deadline, &operation_id, target, acquire_store)
-            .await
-        else {
-            self.drop_reservation(&operation_id, &live, false);
-            let _result = reply.send(Err(admission_expired(&operation_id, target)));
-            return;
-        };
-        let eligible = || clock.monotonic_now() < deadline && !reply.is_closed();
-        match store
-            .admit_with_target(operation, target, None, eligible)
-            .await
-        {
-            Ok(Some(ProviderOperationAdmissionResult::Admitted(record))) => {
-                // Keep the same store guard until a late admission is terminal.
-                // Nobody can hand it to an owner after the caller gets known unsent.
-                if eligible() {
-                    let result = snapshot_from_record(record)
-                        .map(|snapshot| PreparedOperation::Admitted {
-                            snapshot,
-                            live: Arc::clone(&live),
-                        })
-                        .map_err(|message| snapshot_failure(operation_id.clone(), message));
-                    if result.is_ok() {
-                        // A queued reply can race the caller's deadline. Custody
-                        // transfers only if the caller consumed the admission.
-                        if reply.send(result).is_ok() && accepted.await.is_ok() {
-                            live.admitted();
-                            return;
-                        }
-                    } else {
-                        let _result = reply.send(result);
-                    }
-                }
-                let end = match store
-                    .record_terminal(
-                        &operation_id,
-                        ProviderOperationEffect::None,
-                        ProviderReconciliationState::Confirmed,
-                        None,
-                        self.inner.now_ms(),
-                    )
-                    .await
-                {
-                    Ok(row) => {
-                        self.inner.refresh_durable_operation(&row);
-                        CustodyEnd::Written
-                    }
-                    Err(error) => {
-                        tracing::error!(operation = operation_id.as_str(), %error, "could not settle unsent provider admission");
-                        CustodyEnd::Failed
-                    }
-                };
-                self.drop_reservation_after(&operation_id, &live, false, end);
-            }
-            Ok(Some(ProviderOperationAdmissionResult::Existing(record))) => {
-                self.drop_reservation(&operation_id, &live, true);
-                let _result =
-                    reply.send(Self::existing_operation(operation_id, record, kind, target));
-            }
-            Ok(None) => {
-                self.drop_reservation(&operation_id, &live, false);
-                let _result = reply.send(Err(admission_expired(&operation_id, target)));
-            }
-            Err(error) => {
-                self.drop_reservation_after(&operation_id, &live, false, CustodyEnd::Failed);
-                tracing::warn!(operation = operation_id.as_str(), %error, "could not persist provider admission");
-                let _result = reply.send(Err(admission_failure(
-                    operation_id,
-                    "provider operation admission could not be persisted",
-                    target.cloned(),
-                )));
-            }
-        }
-    }
-
-    /// The operation's durable row, read in one statement.
-    #[expect(
-        clippy::result_large_err,
-        reason = "The typed failure retains the full published operation payload."
-    )]
-    async fn stored_operation(
-        &self,
-        operation_id: &OperationId,
-        failure_target: &Option<SessionRef>,
-    ) -> Result<Option<ProviderOperationRecord>, ConversationOperationFailure> {
-        self.inner
-            .store
-            .lock()
-            .await
-            .inspect(operation_id)
-            .await
-            .map_err(|_| {
-                admission_failure(
-                    operation_id.clone(),
-                    "provider operation admission could not be inspected",
-                    failure_target.clone(),
-                )
-            })
-    }
-
-    /// Waits while another request's reservation of this ID awaits its
-    /// durable insert.
-    pub(super) async fn wait_for_reservation(&self, operation_id: &OperationId) {
-        loop {
-            let reserved = self
-                .inner
-                .live_operations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .operations
-                .get(operation_id)
-                .filter(|operation| operation.is_reserving())
-                .cloned();
-            let Some(reserved) = reserved else {
-                return;
-            };
-            let changed = reserved.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if !reserved.is_reserving() {
-                return;
-            }
-            changed.await;
-        }
-    }
-
-    /// Ends a reservation that cannot be handed to a dispatch caller.
-    pub(super) fn drop_reservation(
-        &self,
-        operation_id: &OperationId,
-        live: &Arc<LiveOperation>,
-        conflict: bool,
-    ) {
-        self.drop_reservation_after(operation_id, live, conflict, CustodyEnd::Dropped);
-    }
-
-    fn drop_reservation_after(
-        &self,
-        operation_id: &OperationId,
-        live: &Arc<LiveOperation>,
-        conflict: bool,
-        end: CustodyEnd,
-    ) {
-        let mut operations = self
-            .inner
-            .live_operations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if operations
-            .operations
-            .get(operation_id)
-            .is_some_and(|held| Arc::ptr_eq(held, live))
-        {
-            operations.operations.remove(operation_id);
-        }
-        drop(operations);
-        live.dropped(conflict, end);
-        self.inner.wake_operation_eligibility(live);
-    }
 }
+#[path = "admission_persistence.rs"]
+mod admission_persistence;
 
 #[cfg(test)]
 #[path = "provider_operation_admission_test.rs"]
 mod tests;
-
-impl super::SupervisorInner {
-    pub(super) fn refresh_durable_operation(&self, row: &ProviderOperationRecord) {
-        if let ConversationBindingIdentity::ExternalProvider { binding } = &row.binding {
-            self.uncertainty
-                .slot(&binding.endpoint)
-                .refresh_durable_row(row, None);
-        }
-    }
-
-    /// The binding's uncertainty cell, seeded on first use from its durable
-    /// Unknown rows (design note §14.1).
-    pub(super) async fn binding_uncertainty(
-        &self,
-        binding: &ProviderBindingIdentity,
-    ) -> Result<Arc<crate::binding_dispatch_permit::BindingUncertainty>, ()> {
-        use crate::binding_dispatch_permit::{BindingOutcomes, UnknownRecovery};
-        let cell = self.uncertainty.slot(&binding.endpoint);
-        if cell.outcomes.get().is_none() {
-            let mut store = self.store.lock().await;
-            if cell.outcomes.get().is_none() {
-                let rows = store
-                    .stored_uncertain_operations(binding)
-                    .await
-                    .map_err(|_| ())?;
-                let mut unknown = BindingOutcomes::default();
-                for row in rows {
-                    use crate::session_close_evidence::{
-                        RestoreCloseEvidence, RestoreUncertainty, classify_restore_uncertainty,
-                    };
-                    let recovery = match classify_restore_uncertainty(
-                        &row,
-                        RestoreCloseEvidence::ReopenedStore,
-                    ) {
-                        RestoreUncertainty::EarlierRestoreRetired => {
-                            UnknownRecovery::RetiredRestore
-                        }
-                        RestoreUncertainty::EarlierCloseIncomplete => UnknownRecovery::RetiredClose,
-                        RestoreUncertainty::BlocksRestore => UnknownRecovery::Blocks,
-                    };
-                    unknown.record_unknown(row.operation, row.target, recovery);
-                }
-                let _ = cell.outcomes.set(std::sync::Mutex::new(unknown));
-            }
-        }
-        Ok(cell)
-    }
-
-    /// The binding's identity, for its uncertainty cell's seed.
-    fn binding_identity(
-        &self,
-        endpoint: &collaboration_protocol::EndpointRef,
-    ) -> Option<ProviderBindingIdentity> {
-        self.bindings
-            .get(endpoint)
-            .map(|binding| binding.identity.clone())
-    }
-
-    /// Record the unknown outcome before releasing row custody. Later
-    /// admissions need to see either the live writer or the uncertainty.
-    pub(super) async fn record_became_unknown(
-        &self,
-        operation_id: &OperationId,
-        live: &LiveOperation,
-        target: Option<SessionRef>,
-    ) {
-        let Some(identity) = live
-            .binding()
-            .and_then(|endpoint| self.binding_identity(endpoint))
-        else {
-            return;
-        };
-        let Ok(cell) = self.binding_uncertainty(&identity).await else {
-            return;
-        };
-        let Some(record) = cell.outcomes.get() else {
-            return;
-        };
-        crate::binding_dispatch_permit::lock(record).record_unknown(
-            operation_id.clone(),
-            target.or_else(|| live.target()),
-            crate::binding_dispatch_permit::UnknownRecovery::Blocks,
-        );
-        live.uncertainty_recorded();
-    }
-}

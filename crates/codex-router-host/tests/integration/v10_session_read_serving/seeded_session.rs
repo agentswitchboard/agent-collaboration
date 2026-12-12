@@ -67,6 +67,7 @@ pub(super) async fn seed_registered_session(
         ProviderOperationStore::open(&collaboration.join("provider-operations.sqlite")).await?;
     store
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: collaboration.display().to_string().try_into()?,
             requested_policy: ProviderRequestedPolicy {

@@ -18,6 +18,7 @@ pub use managed_registration::{ProviderRegistrationRead, ReadableProviderRegistr
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderSessionRecord {
     pub target: SessionRef,
+    pub antigravity_account_id: Option<uuid::Uuid>,
     pub working_directory: ProviderWorkingDirectory,
     pub requested_policy: ProviderRequestedPolicy,
     pub created_by: ProviderIdentity,
@@ -94,7 +95,13 @@ impl ProviderSessionResumeInputs {
 impl ProviderSessionRecord {
     fn validate(&self) -> Result<(), ProviderOperationStoreError> {
         let endpoint_id = String::from(self.target.endpoint.endpoint_id.clone());
-        if collaboration_protocol::ProviderKind::from_canonical_endpoint_id(&endpoint_id).is_none()
+        let kind = collaboration_protocol::ProviderKind::from_canonical_endpoint_id(&endpoint_id)
+            .ok_or(ProviderOperationStoreError::InvalidRecord)?;
+        if (kind == collaboration_protocol::ProviderKind::Antigravity)
+            != self.antigravity_account_id.is_some()
+            || self
+                .antigravity_account_id
+                .is_some_and(|pin| !crate::provider_operation_record::valid_pin(pin))
             || self.created_by.session().is_some_and(|session| {
                 session.endpoint.service_id != self.target.endpoint.service_id
             })
@@ -124,7 +131,10 @@ impl ProviderOperationStore {
         let ConversationBindingIdentity::ExternalProvider { binding } = &operation.binding else {
             return Err(ProviderOperationStoreError::InvalidRecord);
         };
-        if binding.endpoint != record.target.endpoint {
+        if binding.endpoint != record.target.endpoint
+            || (operation.operation_kind == ProviderOperationKind::ConversationCreate
+                && operation.antigravity_account_id != record.antigravity_account_id)
+        {
             return Err(ProviderOperationStoreError::InvalidRecord);
         }
         let target_service_id = String::from(record.target.endpoint.service_id.clone());
@@ -179,8 +189,8 @@ impl ProviderOperationStore {
             "INSERT INTO provider_session_records (
                 target_service_id,target_endpoint_id,target_session_id,
                 working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                requested_mode,work_roots_json,scratch_folder
-            ) SELECT ?,?,?,?,?,?,?,?,?,?,?
+                requested_mode,work_roots_json,scratch_folder,antigravity_account_id
+            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?
             WHERE NOT EXISTS (
                 SELECT 1 FROM provider_session_records
                 WHERE target_session_id=? AND registration_phase IS NOT NULL
@@ -194,7 +204,9 @@ impl ProviderOperationStore {
                 updated_at_ms=excluded.updated_at_ms,
                 requested_mode=COALESCE(excluded.requested_mode,provider_session_records.requested_mode),
                 work_roots_json=COALESCE(excluded.work_roots_json,provider_session_records.work_roots_json),
-                scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder)",
+                scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder),
+                antigravity_account_id=COALESCE(excluded.antigravity_account_id,provider_session_records.antigravity_account_id)
+             WHERE provider_session_records.antigravity_account_id IS excluded.antigravity_account_id",
             target_service_id,
             target_endpoint_id,
             target_session_id,
@@ -206,6 +218,7 @@ impl ProviderOperationStore {
             resume.requested_mode,
             resume.work_roots_json,
             resume.scratch_folder,
+            record.antigravity_account_id.map(|id|id.to_string()),
             target_session_id,
             target_service_id,
             target_endpoint_id,
@@ -237,8 +250,8 @@ impl ProviderOperationStore {
             "INSERT INTO provider_session_records (
                 target_service_id,target_endpoint_id,target_session_id,
                 working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                requested_mode,work_roots_json,scratch_folder
-            ) SELECT ?,?,?,?,?,?,?,?,?,?,?
+                requested_mode,work_roots_json,scratch_folder,antigravity_account_id
+            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?
             WHERE NOT EXISTS (
                 SELECT 1 FROM provider_session_records
                 WHERE target_session_id=? AND registration_phase IS NOT NULL
@@ -250,7 +263,9 @@ impl ProviderOperationStore {
                 updated_at_ms=excluded.updated_at_ms,
                 requested_mode=COALESCE(excluded.requested_mode,provider_session_records.requested_mode),
                 work_roots_json=COALESCE(excluded.work_roots_json,provider_session_records.work_roots_json),
-                scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder)",
+                scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder),
+                antigravity_account_id=COALESCE(excluded.antigravity_account_id,provider_session_records.antigravity_account_id)
+             WHERE provider_session_records.antigravity_account_id IS excluded.antigravity_account_id",
             target_service_id,
             target_endpoint_id,
             target_session_id,
@@ -262,6 +277,7 @@ impl ProviderOperationStore {
             resume.requested_mode,
             resume.work_roots_json,
             resume.scratch_folder,
+            record.antigravity_account_id.map(|id|id.to_string()),
             target_session_id,
         )
         .execute_as_transaction(self)
@@ -313,7 +329,7 @@ impl ProviderOperationStore {
         let target_session_id = String::from(target.session_id.clone());
         let row = sqlx::query!(
             "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                    requested_mode,work_roots_json,scratch_folder,
+                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
                     registration_phase,registration_attachment_json,registration_launch_json,
                     central_session_id,central_settlement_json
              FROM provider_session_records
@@ -346,6 +362,9 @@ impl ProviderOperationStore {
             let approver = serde_json::from_str(&row.approver_json)
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
             let record = ProviderSessionRecord {
+                antigravity_account_id: crate::provider_operation_record::decode_pin(
+                    row.antigravity_account_id,
+                )?,
                 target: target.clone(),
                 working_directory,
                 requested_policy,
@@ -375,7 +394,7 @@ impl ProviderOperationStore {
         let rows = sqlx::query!(
             "SELECT target_session_id,working_directory,requested_policy_json,
                     created_by_json,approver_json,updated_at_ms,
-                    requested_mode,work_roots_json,scratch_folder,
+                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
                     registration_phase,registration_attachment_json,registration_launch_json,
                     central_session_id,central_settlement_json
              FROM provider_session_records
@@ -405,6 +424,9 @@ impl ProviderOperationStore {
                 continue;
             }
             let record = ProviderSessionRecord {
+                antigravity_account_id: crate::provider_operation_record::decode_pin(
+                    row.antigravity_account_id,
+                )?,
                 target,
                 working_directory: ProviderWorkingDirectory::try_from(row.working_directory)
                     .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,

@@ -151,6 +151,7 @@ fn provider_record_for_session(
     };
     let actor = ProviderIdentity::Session(target.clone());
     ProviderSessionRecord {
+        antigravity_account_id: None,
         target,
         working_directory: ProviderWorkingDirectory::try_from(folder.display().to_string())
             .unwrap(),

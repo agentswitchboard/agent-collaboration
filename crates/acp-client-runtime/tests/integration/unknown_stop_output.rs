@@ -93,6 +93,7 @@ async fn unknown_stop_reason_preserves_both_output_chunks() {
     let root = tempfile::tempdir().expect("fixture root");
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![UNKNOWN_STOP_FIXTURE.to_owned()],
             environment: Vec::new(),

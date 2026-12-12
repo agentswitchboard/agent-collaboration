@@ -15,6 +15,8 @@ use uuid::Uuid;
 use super::{CreatePreparation, OwnerCreateFailure, PreparedCreate, save};
 
 pub(super) struct CreateOpeningReply {
+    pub(super) reservation:
+        Option<std::sync::Weak<codex_router_antigravity_pool::AccountReservationGuard>>,
     pub(super) operation: Uuid,
     pub(super) completion: OwnerCompletion,
     pub(super) prepared: Arc<Mutex<Option<PreparedCreate>>>,
@@ -54,6 +56,25 @@ impl ReservedReply<OpeningFact> for CreateOpeningReply {
             ),
             _ => return,
         };
+        if let (Some(reservation), CreateProgress::ProviderId { provider_id, .. }) =
+            (&self.reservation, &progress)
+            && reservation
+                .upgrade()
+                .is_none_or(|held| held.record_pin(provider_id.clone()).is_err())
+        {
+            save(
+                &self.prepared,
+                Some(Err(OwnerCreateFailure::Operation(
+                    "Antigravity account pin collision".into(),
+                ))),
+            );
+            self.completion
+                .send(OwnerEvent::Create(CreateProgress::Failed {
+                    operation,
+                    remote: RemoteEffect::Applied,
+                }));
+            return;
+        }
         if let Some((endpoint, registration, waiting)) = self.registration.take()
             && let CreateProgress::ProviderId { provider_id, .. } = &progress
         {

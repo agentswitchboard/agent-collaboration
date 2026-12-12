@@ -59,21 +59,22 @@ impl ManagedNoticePort for ManagedAcpNoticeAdapter {
             let id =
                 collaboration_protocol::SessionId::try_from(target.session_id.as_str().to_owned())
                     .map_err(|_| NoticeDeferred::UnprovedRecipient)?;
-            let mut owners =
-                self.supervisor
-                    .inner
-                    .bindings
-                    .iter()
-                    .filter_map(|(endpoint, binding)| {
-                        let target = SessionRef {
-                            endpoint: endpoint.clone(),
-                            session_id: id.clone(),
-                        };
-                        let owner = binding.owners.existing(&target)?;
-                        let snapshots = owner.snapshots();
-                        let snapshot = snapshots.borrow().clone();
-                        Some((target, snapshots, snapshot))
-                    });
+            let mut owners = self
+                .supervisor
+                .inner
+                .all_doors()
+                .into_iter()
+                .map(|binding| (binding.identity.endpoint.clone(), binding))
+                .filter_map(|(endpoint, binding)| {
+                    let target = SessionRef {
+                        endpoint,
+                        session_id: id.clone(),
+                    };
+                    let owner = binding.owners.existing(&target)?;
+                    let snapshots = owner.snapshots();
+                    let snapshot = snapshots.borrow().clone();
+                    Some((target, snapshots, snapshot))
+                });
             let (local_target, snapshots, snapshot) =
                 owners.next().ok_or(NoticeDeferred::NotOpen)?;
             if owners.next().is_some() {
