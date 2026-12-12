@@ -18,6 +18,7 @@ pub(crate) struct PromptTerminal {
 }
 
 struct PromptReply {
+    quota: Option<Box<super::turn_quota::TurnQuota>>,
     authorization: DispatchAuthorization,
     wire_result: Option<Result<serde_json::Value, Error>>,
     completion: ReservedWorkReply,
@@ -35,6 +36,7 @@ impl PromptTerminal {
             turn,
             compact,
             owned_reply: Some(PromptReply {
+                quota: None,
                 authorization,
                 wire_result,
                 completion,
@@ -42,6 +44,12 @@ impl PromptTerminal {
         }
     }
 
+    pub(super) fn with_quota(mut self, quota: Option<Box<super::turn_quota::TurnQuota>>) -> Self {
+        if let Some(reply) = &mut self.owned_reply {
+            reply.quota = quota;
+        }
+        self
+    }
     pub(super) fn route(self, reader: Option<PromptTerminalSender>) {
         if let Some(reader) = reader {
             reader.send_or_finish(self);
@@ -97,7 +105,44 @@ impl Drop for PromptTerminal {
 }
 
 impl PromptReply {
-    fn finish(self, response: String, local_cause: Option<LocalCause>) {
+    fn reject(self, failure: provider_session_machines::session_owner::ProviderWireFailure) {
+        self.completion
+            .send(WorkReply::Dispatch(DispatchResult::PromptFailed {
+                authorization: self.authorization,
+                failure,
+            }));
+    }
+    fn finish(mut self, response: String, local_cause: Option<LocalCause>) {
+        if let Some(mut turn) = self.quota.take() {
+            match &self.wire_result {
+                Some(Err(error)) if super::turn_quota::coded_exhaustion(error) => {
+                    self.reject(turn.inspector.coded_exhaustion(&turn.session));
+                    return;
+                }
+                Some(Ok(reply))
+                    if matches!(decode_prompt_result(reply), Ok(StopReason::EndTurn)) =>
+                {
+                    if let Some(tasks) = turn.replies.take() {
+                        tasks.spawn(async move {
+                            if let Some(failure) = turn
+                                .inspector
+                                .inspect(&turn.session, turn.cursor, &response)
+                                .await
+                            {
+                                self.reject(failure);
+                            } else {
+                                self.finish_observed(response, local_cause);
+                            }
+                        });
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.finish_observed(response, local_cause);
+    }
+    fn finish_observed(self, response: String, local_cause: Option<LocalCause>) {
         if let Some(Err(error)) = &self.wire_result
             && let Some(failure) =
                 crate::provider_acp_error_mapping::acp_operation_error(error.clone())

@@ -95,6 +95,7 @@ async fn idle_mode_config_unknown_and_late_tool_updates_are_projected() {
     let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 IDLE_UPDATE_FIXTURE.to_owned(),

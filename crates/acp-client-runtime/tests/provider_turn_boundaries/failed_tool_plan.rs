@@ -46,6 +46,7 @@ async fn failed_tool_plan_cursors_are_not_successor_turn_items() {
             std::time::Duration::from_secs(5),
             AgentSessionClient::initialize(
                 ExternalProviderLaunch {
+                    env_policy: Default::default(),
                     executable: PathBuf::from("node"),
                     arguments: vec![
                         FAILED_TOOL_PLAN_FIXTURE.into(),

@@ -74,6 +74,7 @@ async fn an_unloaded_record_is_loaded_before_the_frozen_prompt_and_reports_its_c
         .unwrap();
     store
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: root.path().display().to_string().try_into().unwrap(),
             requested_policy: ProviderRequestedPolicy {
@@ -244,6 +245,7 @@ async fn cancellation_during_pre_handoff_submit_wait_never_marks_submission_star
         .unwrap();
     store
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: root.path().display().to_string().try_into().unwrap(),
             requested_policy: ProviderRequestedPolicy {

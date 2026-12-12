@@ -6,7 +6,9 @@ use super::{
     ProviderOperationCompletion, ProviderOperationEffect, ProviderOperationKind, failure,
     provider_admission_policy::AdmissionMode,
     provider_owner_operations::owner_failure,
-    provider_owner_prompt::{SessionQueuePlan, WarmRun, explicit_steer_refusal, retained_prompt},
+    provider_owner_prompt::{
+        SessionQueuePlan, WarmRun, explicit_steer_refusal, retained_profile_prompt,
+    },
     provider_prompt_contents::ProviderPromptContentsRequest,
     runtime_failure,
 };
@@ -245,11 +247,12 @@ impl ExternalProviderSupervisor {
         let deadline = self.admission_deadline();
         let target = request.target.clone();
         let operation = request.operation_id.clone();
+        let lease = self.fence_dispatch(&target, &operation).await?;
         let (binding, runtime) =
             self.runtime_binding(&target.endpoint, &operation, Some(target.clone()))?;
         let owner = if matches!(admission, DeliveryAdmission::Notice(_)) {
             let Some(owner) = self
-                .owner_door(&target.endpoint)
+                .session_door(&target)
                 .and_then(|door| door.existing(&target))
             else {
                 return Ok(InputAcceptance::Unsent {
@@ -382,6 +385,10 @@ impl ExternalProviderSupervisor {
             };
             live
         };
+        *live
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = lease;
         let steering_supported = snapshot
             .projection
             .capabilities
@@ -522,7 +529,7 @@ impl ExternalProviderSupervisor {
                                 } else {
                                     completion_backend.queued_operation_registry().clear(&operation);
                                 }
-                                retained_prompt(runtime.connection.as_ref(), operation, target, settled)
+                                retained_profile_prompt(&runtime, operation, target, settled)
                             }
                             Err(_) => ProviderOperationCompletion::Failure(failure(
                                 ConversationOperationFailureKind::OutcomeUnknown,

@@ -4,6 +4,9 @@ pub(super) const ACCOUNT_HELP_TEXT: &str = "\
 codex-router account
 
 commands:
+  antigravity add --label <name> [--profile-home <directory>]  Register a native account
+  antigravity login --label <name>  Sign in again with the original account
+  antigravity list [--json]  Show native account status
   disable --account <name>  Stop routing to an account while retaining its credentials
   enable --account <name>   Resume routing to an account
   remove --account <name>   Delete a disabled account and its stored credentials

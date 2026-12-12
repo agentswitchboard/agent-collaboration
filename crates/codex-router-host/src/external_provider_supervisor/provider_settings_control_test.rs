@@ -51,6 +51,7 @@ async fn scripted_settings_fixture(session_id: &str) -> SettingsFixture {
         approver: target.clone().into(),
         updated_at_ms: 0,
         resume: Default::default(),
+        antigravity_account_id: None,
     };
     let operation = OperationId::generate();
     store.record_session(&record).await.expect("record session");

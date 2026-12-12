@@ -13,6 +13,7 @@ use fleet_runtime_ports::{IssuerKeySource, KeyFetchFailure, RawJwks};
 use fleet_signin::{
     IssuerKeyCache, IssuerSignatureVerifier, StampVerification, StoredStampVerificationFailure,
     machine_token::{MachineTokenPolicy, MachineTokenVerifier},
+    mcp_portal_token::{McpPortalTokenRefusal, McpPortalTokenVerifier, VerifiedMcpPortalToken},
     organization_authority::{
         FleetOrganizationStatementTrust, FleetOrganizationStatementVerifier, InvalidStampTrust,
         StoredStatementFacts, VerifiedFleetOrganizationStatement,
@@ -146,7 +147,7 @@ impl CloudflareSignInTrust {
         settings: SignInTrustSettings,
         cache: Arc<IssuerKeyCache>,
     ) -> worker::Result<Self> {
-        // Machine audience, five distinct audiences and a canonical web origin.
+        // Configured audiences must also be distinct from the fixed portal audience.
         if !settings.link_trust_is_valid() {
             return Err(invalid_configuration());
         }
@@ -191,13 +192,16 @@ impl CloudflareSignInTrust {
             clock.clone(),
             trust,
         );
-        let person_request_verifier = PersonRequestVerifier::new(
+        let signatures = || {
             IssuerSignatureVerifier::new(
                 WorkerEd25519,
                 self.keys.clone(),
                 self.cache.clone(),
                 clock.clone(),
-            ),
+            )
+        };
+        let person_request_verifier = PersonRequestVerifier::new(
+            signatures(),
             WorkerEs256,
             clock.clone(),
             PersonRequestPolicy {
@@ -206,13 +210,10 @@ impl CloudflareSignInTrust {
                 public_origin: self.settings.public_origin.clone(),
             },
         );
+        let portal =
+            McpPortalTokenVerifier::new(signatures(), clock.clone(), self.settings.issuer.clone());
         let machine_token_verifier = MachineTokenVerifier::new(
-            IssuerSignatureVerifier::new(
-                WorkerEd25519,
-                self.keys.clone(),
-                self.cache.clone(),
-                clock.clone(),
-            ),
+            signatures(),
             clock,
             MachineTokenPolicy {
                 issuer: self.settings.issuer.clone(),
@@ -223,6 +224,7 @@ impl CloudflareSignInTrust {
             statement_verifier,
             person_request_verifier,
             machine_token_verifier,
+            portal,
             self.settings.service_id.clone(),
             &self.cache,
             PersonLinkAudiences::from_settings(&self.settings),
@@ -256,6 +258,15 @@ impl StampVerification for UnavailableSignInVerification {
 }
 
 impl SignInVerification for UnavailableSignInVerification {
+    fn verify_mcp_portal_token<'a>(
+        &'a self,
+        _token: &'a str,
+        _organization: &'a OrganizationId,
+        _workspace: &'a workspace_ids::WorkspaceId,
+    ) -> BoxFuture<'a, Result<VerifiedMcpPortalToken, McpPortalTokenRefusal>> {
+        Box::pin(std::future::ready(Err(McpPortalTokenRefusal::Unavailable)))
+    }
+
     fn verify_person_link<'a>(
         &'a self,
         _token: &'a str,

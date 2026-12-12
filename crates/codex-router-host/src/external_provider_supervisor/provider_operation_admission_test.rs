@@ -11,6 +11,7 @@ use switchboard_session_store::ProviderOperationRecord;
 
 fn record(kind: ProviderOperationKind, target: Option<SessionRef>) -> ProviderOperationRecord {
     ProviderOperationRecord {
+        antigravity_account_id: None,
         operation_id: OperationId::generate(),
         operation_kind: kind,
         binding: ConversationBindingIdentity::ExternalProvider {

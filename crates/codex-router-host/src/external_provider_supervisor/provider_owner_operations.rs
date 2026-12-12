@@ -96,6 +96,18 @@ pub(super) async fn restore(
             let mut settings = effective_settings(policy);
             settings.mode = read_confirmed(ProviderSettingKind::Mode);
             settings.model = read_confirmed(ProviderSettingKind::Model);
+            if let Some(runtime) = supervisor.inner.for_session(&target)
+                && let Some(profile) = &runtime.profile
+            {
+                let session = String::from(target.session_id.clone());
+                profile.pool.record_live(profile.id, session.clone());
+                profile.pool.set_session_family(
+                    session,
+                    codex_router_antigravity_pool::ModelFamily::for_model(
+                        settings.model.as_deref(),
+                    ),
+                );
+            }
             settings.effort = read_confirmed(ProviderSettingKind::Effort);
             settings.fast = read_confirmed(ProviderSettingKind::Fast).map(|fast| {
                 if matches!(fast.as_str(), "off" | "false") {
@@ -386,6 +398,13 @@ pub(super) async fn close(
     let evidence = crate::session_close_evidence::classify_close(outcome);
     let result = match outcome {
         CloseOutcome::Confirmed | CloseOutcome::RouterOnly => {
+            if let Some(runtime) = supervisor.inner.for_session(&target)
+                && let Some(profile) = &runtime.profile
+            {
+                profile
+                    .pool
+                    .retire_session(&String::from(target.session_id.clone()));
+            }
             Ok(ConversationOperationSettlement::Closed {
                 target: target.clone(),
                 router_closed: outcome == CloseOutcome::RouterOnly,

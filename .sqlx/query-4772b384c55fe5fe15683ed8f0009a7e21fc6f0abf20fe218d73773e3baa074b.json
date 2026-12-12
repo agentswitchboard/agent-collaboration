@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT auth_state,auth_revision,reauth_attempt_id FROM antigravity_accounts WHERE account_id=?",
+  "describe": {
+    "columns": [
+      {
+        "name": "auth_state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "auth_state"
+          }
+        }
+      },
+      {
+        "name": "auth_revision",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "auth_revision"
+          }
+        }
+      },
+      {
+        "name": "reauth_attempt_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "antigravity_accounts",
+            "name": "reauth_attempt_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "4772b384c55fe5fe15683ed8f0009a7e21fc6f0abf20fe218d73773e3baa074b"
+}

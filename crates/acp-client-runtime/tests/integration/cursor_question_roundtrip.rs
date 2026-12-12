@@ -129,6 +129,7 @@ async fn cursor_question_preserves_choice_ids_and_answer_shape() {
     });
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 ASK_QUESTION_FIXTURE.to_owned(),

@@ -90,6 +90,7 @@ impl PromptFixture {
         });
         let client = AgentSessionClient::initialize(
             ExternalProviderLaunch {
+                env_policy: Default::default(),
                 executable: PathBuf::from("node"),
                 arguments: vec![
                     PROVIDER_FIXTURE.into(),

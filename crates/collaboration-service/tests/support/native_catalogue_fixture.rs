@@ -66,6 +66,7 @@ impl CatalogueFixture {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                antigravity_account_id: None,
                 target: target.clone(),
                 working_directory: ProviderWorkingDirectory::try_from("/managed/saved".to_owned())?,
                 requested_policy: ProviderRequestedPolicy {

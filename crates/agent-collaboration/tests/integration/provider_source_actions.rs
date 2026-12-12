@@ -27,6 +27,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
         collaboration_protocol::ProviderKind::Antigravity,
     ] {
         let endpoint_id = provider_kind.canonical_endpoint_id();
+        let antigravity_account_id=(provider_kind==collaboration_protocol::ProviderKind::Antigravity).then(||uuid::Uuid::from_u128(0x00000000000070008000000000000001));
         let root = tempfile::Builder::new()
             .prefix("source-action-")
             .tempdir_in("/tmp")?;
@@ -54,11 +55,13 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
             vec![ExternalProviderStartup::Launch(match provider_kind {
                 collaboration_protocol::ProviderKind::Cursor
                 | collaboration_protocol::ProviderKind::Antigravity => {
-                    ExternalProviderLaunchBinding::built_in(
+                    let mut binding=ExternalProviderLaunchBinding::built_in(
                         provider_kind,
                         provider,
                         vec![provider_log.display().to_string()],
-                    )?
+                    )?;
+                    if let Some(id)=antigravity_account_id{binding.register_fixture_profile(&root_path,id).await?;}
+                    binding
                 }
                 collaboration_protocol::ProviderKind::ClaudeCode => {
                     let mut binding = ExternalProviderLaunchBinding::claude(
@@ -96,6 +99,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
             ProviderOperationStore::open(&root_path.join("provider-operations.sqlite")).await?;
         store
             .record_session(&ProviderSessionRecord {
+                antigravity_account_id,
                 target: target.clone(),
                 working_directory: ProviderWorkingDirectory::try_from(
                     saved_directory.display().to_string(),
@@ -207,6 +211,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
                 };
                 store
                     .record_session(&ProviderSessionRecord {
+                antigravity_account_id,
                         target: target.clone(),
                         working_directory: ProviderWorkingDirectory::try_from(
                             saved_directory.display().to_string(),
@@ -506,6 +511,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
         };
         store
             .record_session(&ProviderSessionRecord {
+                antigravity_account_id,
                 target: explicit_target.clone(),
                 working_directory: ProviderWorkingDirectory::try_from(
                     saved_directory.display().to_string(),

@@ -35,6 +35,7 @@ impl AdmissionClass {
 
 #[derive(Clone, Copy)]
 pub(super) struct AdmissionMode {
+    pub(super) account: Option<uuid::Uuid>,
     pub(super) mark: DispatchMark,
     pub(super) class: AdmissionClass,
     pub(super) cancel_target: Option<uuid::Uuid>,
@@ -45,6 +46,7 @@ impl AdmissionMode {
         mark: DispatchMark::BeforeHandoff,
         class: AdmissionClass::Independent,
         cancel_target: None,
+        account: None,
     };
 
     pub(super) const fn deferred(class: AdmissionClass) -> Self {
@@ -52,6 +54,7 @@ impl AdmissionMode {
             mark: DispatchMark::Deferred,
             class,
             cancel_target: None,
+            account: None,
         }
     }
 

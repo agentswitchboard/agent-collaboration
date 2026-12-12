@@ -59,6 +59,7 @@ async fn malformed_legacy_set_mode_response_is_outcome_unknown() {
     let root = tempfile::tempdir().expect("fixture root");
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 LEGACY_SETTING_RESPONSE_FIXTURE.to_owned(),
@@ -204,6 +205,7 @@ async fn queued_prompt_is_gated_after_in_flight_setting_becomes_uncertain() {
     }
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 HELD_SETTING_RESPONSE_FIXTURE.to_owned(),
@@ -290,6 +292,7 @@ async fn silent_setting_response_expires_to_unknown_and_gates_session() {
     let root = tempfile::tempdir().expect("fixture root");
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 SILENT_SETTING_RESPONSE_FIXTURE.to_owned(),

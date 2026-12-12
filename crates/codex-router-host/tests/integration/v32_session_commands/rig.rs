@@ -529,6 +529,7 @@ async fn record_session(
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: session.clone(),
             working_directory: ProviderWorkingDirectory::try_from(root.display().to_string())
                 .expect("working directory"),

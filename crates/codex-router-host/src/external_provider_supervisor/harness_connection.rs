@@ -96,6 +96,7 @@ pub(crate) struct HarnessConnectionTestSupport {
 }
 
 pub struct ExternalProviderBinding {
+    pub(crate) profile: Option<crate::provider_startup_composition::ProfileLaunch>,
     pub(super) identity: ProviderBindingIdentity,
     pub(super) connection: Arc<dyn HarnessConnection>,
     pub(super) retirement: CancellationToken,
@@ -117,6 +118,7 @@ impl ExternalProviderBinding {
         work_observer: Arc<dyn crate::session_owner_work_observation::WorkObservationSink>,
     ) -> Self {
         Self {
+            profile: None,
             identity,
             connection,
             retirement,

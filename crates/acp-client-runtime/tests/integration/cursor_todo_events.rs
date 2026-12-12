@@ -116,6 +116,7 @@ async fn concurrent_cursor_todos_publish_to_their_observed_sessions() {
     let sink = Arc::new(CaptureEventSink::default());
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![TWO_SESSION_TODOS.to_owned(), "two".to_owned()],
             environment: Vec::new(),
@@ -199,6 +200,7 @@ async fn a_single_running_turn_routes_an_unobserved_cursor_todo() {
     let sink = Arc::new(CaptureEventSink::default());
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![SINGLE_RUNNING_TODO.to_owned(), "single".to_owned()],
             environment: Vec::new(),
@@ -276,6 +278,7 @@ async fn a_late_cursor_todo_for_an_ended_turns_tool_call_is_dropped() {
     let sink = Arc::new(CaptureEventSink::default());
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![SINGLE_RUNNING_TODO.to_owned(), "late".to_owned()],
             environment: Vec::new(),

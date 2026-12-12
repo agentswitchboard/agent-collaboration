@@ -18,6 +18,7 @@ use support::{NoLivePeer, available_directory, provider_binding, target};
 fn two_block_fixture() -> ExternalProviderLaunch {
     let script = node_test_fixture::fixture_program("provider-content-command-agent.ts");
     ExternalProviderLaunch {
+        env_policy: Default::default(),
         persistence_target: acp_client_runtime::ProviderPersistenceTarget::Unspecified,
         executable: PathBuf::from("node"),
         arguments: vec![script.to_string_lossy().into_owned(), "content".to_owned()],
@@ -47,6 +48,7 @@ async fn non_creator_content_prompt_is_accepted_after_capability_validation() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from("/tmp".to_owned()).expect("cwd"),
             requested_policy: ProviderRequestedPolicy {
@@ -145,6 +147,7 @@ fn cancellable_prompt_fixture(
 ) -> ExternalProviderLaunch {
     let script = node_test_fixture::fixture_program("provider-content-command-agent.ts");
     ExternalProviderLaunch {
+        env_policy: Default::default(),
         persistence_target: acp_client_runtime::ProviderPersistenceTarget::Unspecified,
         executable: PathBuf::from("node"),
         arguments: vec![
@@ -183,6 +186,7 @@ async fn active_control_turn_cancel_uses_operation_bound_path_and_settles_after_
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from("/tmp".to_owned()).expect("cwd"),
             requested_policy: ProviderRequestedPolicy {

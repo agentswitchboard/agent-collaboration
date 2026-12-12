@@ -53,6 +53,7 @@ async fn a_settlement_that_fails_to_save_answers_its_outcome_and_durable_stage()
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(
                 root.path().display().to_string(),

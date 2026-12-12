@@ -99,6 +99,7 @@ members = [
     "crates/agent-session-tui",
     "crates/node-test-fixture",
     "crates/codex-router-auth",
+    "crates/codex-router-antigravity-pool",
     "crates/codex-router-cli",
     "crates/codex-router-quota-service",
     "crates/agent-router-quota-tui",
@@ -218,6 +219,7 @@ uuid = { version = "1.26.0", features = ["v5", "v7"] }
 codex-router-core = { path = "crates/codex-router-core", version = "0.1.6" }
 agent-collaboration-tui = { path = "crates/agent-collaboration-tui", version = "0.1.96" }
 codex-native-integration = { path = "crates/codex-native-integration", version = "0.1.6" }
+codex-router-antigravity-pool = { path = "crates/codex-router-antigravity-pool", version = "0.1.210" }
 codex-router-host = { path = "crates/codex-router-host", version = "0.1.6" }
 codex-router-quota = { path = "crates/codex-router-quota", version = "0.1.6" }
 axum = { version = "0.8.8", default-features = false }

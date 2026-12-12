@@ -283,7 +283,7 @@ impl ApprovalNoticeAdapter {
         let Some(owner) = self
             .0
             .supervisor
-            .owner_door(&target.endpoint)
+            .session_door(target)
             .and_then(|door| door.existing(target))
         else {
             return RunDelivery::Answered(ApprovalNoticeDelivery::NotHere);
@@ -446,7 +446,7 @@ impl ApprovalNoticeAdapter {
         let owner = self
             .0
             .supervisor
-            .owner_door(&target.endpoint)
+            .session_door(target)
             .and_then(|door| door.existing(target))?;
         live_run(&owner.snapshots().borrow())
     }

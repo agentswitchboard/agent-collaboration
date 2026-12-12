@@ -5,8 +5,7 @@
 use crate::{ProviderOperationStoreError, provider_operation_record::ProviderOperationRecord};
 use collaboration_protocol::{
     ConversationBindingIdentity, OperationId, ProviderBindingIdentity, ProviderOperationEffect,
-    ProviderOperationKind, ProviderOperationStage, ProviderPromptStopReason,
-    ProviderReconciliationState, SessionRef,
+    ProviderOperationKind, ProviderOperationStage, ProviderReconciliationState, SessionRef,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{
@@ -14,8 +13,6 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
 };
 use std::{
-    collections::HashSet,
-    num::NonZeroU32,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -28,62 +25,11 @@ use sqlite_storage_maintenance::{
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 const RETENTION_BATCH_LIMIT: i64 = 1_000;
 
-/// Default terminal provider-operation retention is two calendar months.
-pub const PROVIDER_OPERATION_RETENTION_MONTHS: u32 = 2;
-
-/// Uses the default calendar-month window unless the CLI supplies a day override.
-pub fn provider_operation_retention_cutoff_ms(
-    now_ms: i64,
-    retention_days_override: Option<NonZeroU32>,
-) -> Result<i64, ProviderOperationStoreError> {
-    if now_ms < 0 {
-        return Err(ProviderOperationStoreError::InvalidRecord);
-    }
-    if let Some(days) = retention_days_override {
-        let duration_ms = i64::from(days.get())
-            .checked_mul(24 * 60 * 60 * 1_000)
-            .ok_or(ProviderOperationStoreError::InvalidRecord)?;
-        return now_ms
-            .checked_sub(duration_ms)
-            .ok_or(ProviderOperationStoreError::InvalidRecord);
-    }
-    let now = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms)
-        .ok_or(ProviderOperationStoreError::InvalidRecord)?;
-    let cutoff =
-        sqlite_storage_maintenance::months_before(now, PROVIDER_OPERATION_RETENTION_MONTHS)
-            .ok_or(ProviderOperationStoreError::InvalidRecord)?;
-    Ok(cutoff.timestamp_millis())
-}
-
-/// The first moment at or after `now_ms` when [`provider_operation_retention_cutoff_ms`]
-/// passes an operation that settled at `terminal_at_ms`: its cutoff must be strictly after
-/// the settlement.
-fn first_retention_ms(
-    terminal_at_ms: i64,
-    retention_days_override: Option<NonZeroU32>,
-    now_ms: i64,
-) -> Result<i64, ProviderOperationStoreError> {
-    if let Some(days) = retention_days_override {
-        return i64::from(days.get())
-            .checked_mul(24 * 60 * 60 * 1_000)
-            .and_then(|duration_ms| terminal_at_ms.checked_add(duration_ms))
-            .and_then(|cutoff_equals_stamp_ms| cutoff_equals_stamp_ms.checked_add(1))
-            .map(|first_ms| first_ms.max(now_ms))
-            .ok_or(ProviderOperationStoreError::InvalidRecord);
-    }
-    let moment = |millis: i64| {
-        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(millis)
-            .ok_or(ProviderOperationStoreError::InvalidRecord)
-    };
-    sqlite_storage_maintenance::first_deletable_at(
-        moment(terminal_at_ms)?,
-        PROVIDER_OPERATION_RETENTION_MONTHS,
-        moment(now_ms)?,
-    )
-    .map(|due| due.timestamp_millis())
-    .ok_or(ProviderOperationStoreError::InvalidRecord)
-}
-const EXPECTED_COLUMNS: [&str; 14] = [
+#[path = "provider_retention_cutoff.rs"]
+mod cutoff;
+use cutoff::first_retention_ms;
+pub use cutoff::{PROVIDER_OPERATION_RETENTION_MONTHS, provider_operation_retention_cutoff_ms};
+const EXPECTED_COLUMNS: [&str; 15] = [
     "operation_id",
     "operation_kind",
     "binding_json",
@@ -98,6 +44,7 @@ const EXPECTED_COLUMNS: [&str; 14] = [
     "terminal_at_ms",
     "updated_at_ms",
     "terminal_stop_reason",
+    "antigravity_account_id",
 ];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -167,6 +114,7 @@ where
 }
 
 struct StoredProviderOperationRow {
+    antigravity_account_id: Option<String>,
     operation_id: String,
     operation_kind: String,
     binding_json: String,
@@ -279,33 +227,9 @@ impl ProviderOperationStore {
         &mut self,
         admission: ProviderOperationAdmission,
     ) -> Result<ProviderOperationAdmissionResult, ProviderOperationStoreError> {
-        let operation_kind = encode_enum(admission.operation_kind)?;
-        let binding_json = encode_closed(&admission.binding)?;
-        let result = sqlx::query!(
-            "INSERT OR IGNORE INTO provider_operations (
-                operation_id,operation_kind,binding_json,
-                stage,effect,reconciliation_state,admitted_at_ms,updated_at_ms
-             ) VALUES (?,?,?,?,?,?,?,?)",
-            admission.operation_id.as_str(),
-            operation_kind,
-            binding_json,
-            encode_enum(ProviderOperationStage::Admitted)?,
-            encode_enum(ProviderOperationEffect::None)?,
-            encode_enum(ProviderReconciliationState::Unresolved)?,
-            admission.admitted_at_ms,
-            admission.admitted_at_ms,
-        )
-        .execute_as_transaction(self)
-        .await?;
-        let record = self
-            .inspect(&admission.operation_id)
+        self.admit_with_target(admission, None, None, None, || true)
             .await?
-            .ok_or(ProviderOperationStoreError::InvalidRecord)?;
-        if result.rows_affected() == 1 {
-            Ok(ProviderOperationAdmissionResult::Admitted(record))
-        } else {
-            Ok(ProviderOperationAdmissionResult::Existing(record))
-        }
+            .ok_or(ProviderOperationStoreError::TransitionConflict)
     }
 
     /// A queued prompt first acquires a durable row when its dispatch mark
@@ -320,7 +244,13 @@ impl ProviderOperationStore {
             return Err(ProviderOperationStoreError::InvalidRecord);
         }
         match self
-            .admit_with_target(admission, Some(target), Some(dispatched_at_ms), || true)
+            .admit_with_target(
+                admission,
+                Some(target),
+                Some(dispatched_at_ms),
+                None,
+                || true,
+            )
             .await?
         {
             Some(ProviderOperationAdmissionResult::Admitted(record)) => Ok(record),
@@ -335,8 +265,14 @@ impl ProviderOperationStore {
         admission: ProviderOperationAdmission,
         target: Option<&SessionRef>,
         dispatched_at_ms: Option<i64>,
+        antigravity_account_id: Option<uuid::Uuid>,
         may_commit: impl FnOnce() -> bool + Send,
     ) -> Result<Option<ProviderOperationAdmissionResult>, ProviderOperationStoreError> {
+        validate_create_pin(
+            &admission.binding,
+            admission.operation_kind,
+            antigravity_account_id,
+        )?;
         let dispatched_at_ms = dispatched_at_ms.map(|stamp| stamp.max(admission.admitted_at_ms));
         let (stage, effect) = if dispatched_at_ms.is_some() {
             (
@@ -354,8 +290,8 @@ impl ProviderOperationStore {
             "INSERT OR IGNORE INTO provider_operations (
                 operation_id,operation_kind,binding_json,
                 target_service_id,target_endpoint_id,target_session_id,
-                stage,effect,reconciliation_state,admitted_at_ms,dispatched_at_ms,updated_at_ms
-             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                stage,effect,reconciliation_state,admitted_at_ms,dispatched_at_ms,updated_at_ms,antigravity_account_id
+             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             admission.operation_id.as_str(),
             encode_enum(admission.operation_kind)?,
             encode_closed(&admission.binding)?,
@@ -368,6 +304,7 @@ impl ProviderOperationStore {
             admission.admitted_at_ms,
             dispatched_at_ms,
             dispatched_at_ms.unwrap_or(admission.admitted_at_ms),
+            antigravity_account_id.map(|id|id.to_string()),
         )
         .execute(&mut *transaction)
         .await?;
@@ -400,7 +337,7 @@ impl ProviderOperationStore {
             "SELECT operation_id,operation_kind,binding_json,
                     target_service_id,target_endpoint_id,target_session_id,
                     stage,effect,reconciliation_state,admitted_at_ms,dispatched_at_ms,
-                    terminal_at_ms,terminal_stop_reason,updated_at_ms
+                    terminal_at_ms,terminal_stop_reason,updated_at_ms,antigravity_account_id
              FROM provider_operations WHERE operation_id=?",
             operation_id.as_str(),
         )
@@ -454,323 +391,24 @@ impl ProviderOperationStore {
             .map(|(operation, _)| operation)
             .collect())
     }
+}
 
-    pub async fn mark_may_have_dispatched(
-        &mut self,
-        operation_id: &OperationId,
-        dispatched_at_ms: i64,
-    ) -> Result<ProviderOperationRecord, ProviderOperationStoreError> {
-        self.mark_may_have_dispatched_if(operation_id, dispatched_at_ms, || true)
-            .await?
-            .ok_or(ProviderOperationStoreError::TransitionConflict)
-    }
+#[path = "provider_operation_transitions.rs"]
+mod transitions;
 
-    /// Return the dispatch mark only after the guarded transaction commits.
-    /// The record is read in the transaction so no fallible read follows COMMIT.
-    pub async fn mark_may_have_dispatched_if(
-        &mut self,
-        operation_id: &OperationId,
-        dispatched_at_ms: i64,
-        may_commit: impl FnOnce() -> bool + Send,
-    ) -> Result<Option<ProviderOperationRecord>, ProviderOperationStoreError> {
-        #[cfg(any(test, feature = "test-support"))]
-        if self.dispatch_mark_fault.as_ref() == Some(operation_id) {
-            self.dispatch_mark_fault = None;
-            return Err(ProviderOperationStoreError::TransitionConflict);
-        }
-        let mut transaction = self.transaction(TransactionStart::Immediate).await?;
-        let result = sqlx::query!(
-            "UPDATE provider_operations
-             SET stage=?,effect=?,dispatched_at_ms=MAX(admitted_at_ms,?),updated_at_ms=MAX(updated_at_ms,admitted_at_ms,?)
-             WHERE operation_id=? AND stage=?",
-             encode_enum(ProviderOperationStage::MayHaveDispatched)?,
-             encode_enum(ProviderOperationEffect::Unknown)?, dispatched_at_ms,
-             dispatched_at_ms, operation_id.as_str(),
-             encode_enum(ProviderOperationStage::Admitted)?,
-        )
-        .execute(&mut *transaction)
-        .await?;
-        let record = Self::read_operation(&mut transaction, operation_id)
-            .await?
-            .ok_or(ProviderOperationStoreError::NotFound)?;
-        if result.rows_affected() == 0
-            && (record.stage != ProviderOperationStage::MayHaveDispatched
-                || record.dispatched_at_ms.is_none())
-        {
-            return Err(ProviderOperationStoreError::TransitionConflict);
-        }
-        let committed = transaction.commit_if(may_commit).await?;
-        #[cfg(any(test, feature = "test-support"))]
-        if committed && self.dispatch_mark_receipt_fault.as_ref() == Some(operation_id) {
-            self.dispatch_mark_receipt_fault = None;
-            return Err(ProviderOperationStoreError::Database(
-                sqlx::Error::Protocol("injected dispatch mark receipt failure".to_owned()),
-            ));
-        }
-        Ok(committed.then_some(record))
+fn validate_create_pin(
+    binding: &ConversationBindingIdentity,
+    kind: ProviderOperationKind,
+    pin: Option<uuid::Uuid>,
+) -> Result<(), ProviderOperationStoreError> {
+    let required = kind == ProviderOperationKind::ConversationCreate
+        && matches!(binding, ConversationBindingIdentity::ExternalProvider{binding} if binding.runtime.provider==collaboration_protocol::ProviderKind::Antigravity);
+    if required != pin.is_some()
+        || pin.is_some_and(|id| !crate::provider_operation_record::valid_pin(id))
+    {
+        return Err(ProviderOperationStoreError::InvalidRecord);
     }
-
-    /// Returns a row marked for dispatch to Admitted with no effect when the
-    /// send was refused before anything reached the agent: a steer the agent
-    /// answered promptRequired, or a prompt the runtime refused because a
-    /// turn was running (D1 R12, R14). Never for a send that may have left.
-    pub async fn unmark_undispatched(
-        &mut self,
-        operation_id: &OperationId,
-        updated_at_ms: i64,
-    ) -> Result<ProviderOperationRecord, ProviderOperationStoreError> {
-        let result = sqlx::query!(
-            "UPDATE provider_operations
-             SET stage=?,effect=?,dispatched_at_ms=NULL,updated_at_ms=MAX(updated_at_ms,admitted_at_ms,?)
-             WHERE operation_id=? AND stage=?",
-             encode_enum(ProviderOperationStage::Admitted)?,
-             encode_enum(ProviderOperationEffect::None)?, updated_at_ms,
-             operation_id.as_str(), encode_enum(ProviderOperationStage::MayHaveDispatched)?,
-        )
-        .execute_as_transaction(self)
-        .await?;
-        self.transition_result(operation_id, result.rows_affected(), |record| {
-            record.stage == ProviderOperationStage::Admitted
-                && record.effect == ProviderOperationEffect::None
-                && record.dispatched_at_ms.is_none()
-        })
-        .await
-    }
-
-    pub async fn record_target(
-        &mut self,
-        operation_id: &OperationId,
-        target: &SessionRef,
-        observed_at_ms: i64,
-    ) -> Result<ProviderOperationRecord, ProviderOperationStoreError> {
-        let target_service_id = String::from(target.endpoint.service_id.clone());
-        let target_endpoint_id = String::from(target.endpoint.endpoint_id.clone());
-        let target_session_id = String::from(target.session_id.clone());
-        let result = sqlx::query!(
-            "UPDATE provider_operations
-             SET target_service_id=?,target_endpoint_id=?,target_session_id=?,updated_at_ms=MAX(updated_at_ms,admitted_at_ms,?)
-             WHERE operation_id=? AND (
-                target_session_id IS NULL OR (
-                    target_service_id=? AND target_endpoint_id=? AND target_session_id=?
-                )
-             )",
-             target_service_id, target_endpoint_id, target_session_id, observed_at_ms,
-             operation_id.as_str(), target_service_id, target_endpoint_id, target_session_id,
-        )
-        .execute_as_transaction(self)
-        .await?;
-        self.transition_result(operation_id, result.rows_affected(), |record| {
-            record.target.as_ref() == Some(target)
-        })
-        .await
-    }
-
-    pub async fn record_terminal(
-        &mut self,
-        operation_id: &OperationId,
-        effect: ProviderOperationEffect,
-        reconciliation_state: ProviderReconciliationState,
-        terminal_stop_reason: Option<ProviderPromptStopReason>,
-        terminal_at_ms: i64,
-    ) -> Result<ProviderOperationRecord, ProviderOperationStoreError> {
-        #[cfg(any(test, feature = "test-support"))]
-        if self.terminal_write_fault.as_ref() == Some(operation_id) {
-            self.terminal_write_fault = None;
-            return Err(ProviderOperationStoreError::Database(
-                sqlx::Error::Protocol("injected terminal write failure".to_owned()),
-            ));
-        }
-        let encoded_stop_reason = terminal_stop_reason.as_ref().map(encode_enum).transpose()?;
-        let result = sqlx::query!(
-            "UPDATE provider_operations
-             SET stage=?,effect=?,reconciliation_state=?,terminal_stop_reason=?,terminal_at_ms=MAX(admitted_at_ms,?),updated_at_ms=MAX(updated_at_ms,admitted_at_ms,?)
-             WHERE operation_id=? AND stage!=?",
-             encode_enum(ProviderOperationStage::Terminal)?, encode_enum(effect)?,
-             encode_enum(reconciliation_state)?, encoded_stop_reason, terminal_at_ms, terminal_at_ms,
-             operation_id.as_str(), encode_enum(ProviderOperationStage::Terminal)?,
-        )
-        .execute_as_transaction(self)
-        .await?;
-        self.transition_result(operation_id, result.rows_affected(), |record| {
-            record.stage == ProviderOperationStage::Terminal
-                && record.effect == effect
-                && record.reconciliation_state == reconciliation_state
-                && record.terminal_stop_reason == terminal_stop_reason
-                && record.terminal_at_ms.is_some()
-        })
-        .await
-    }
-
-    pub async fn record_not_reconcilable(
-        &mut self,
-        operation_id: &OperationId,
-        observed_at_ms: i64,
-    ) -> Result<ProviderOperationRecord, ProviderOperationStoreError> {
-        let result = sqlx::query!(
-            "UPDATE provider_operations
-             SET stage=?,reconciliation_state=?,terminal_at_ms=COALESCE(terminal_at_ms,MAX(admitted_at_ms,?)),updated_at_ms=MAX(updated_at_ms,admitted_at_ms,?)
-             WHERE operation_id=? AND reconciliation_state=?",
-             encode_enum(ProviderOperationStage::Terminal)?,
-             encode_enum(ProviderReconciliationState::NotReconcilable)?, observed_at_ms,
-             observed_at_ms, operation_id.as_str(),
-             encode_enum(ProviderReconciliationState::Unresolved)?,
-        )
-        .execute_as_transaction(self)
-        .await?;
-        self.transition_result(operation_id, result.rows_affected(), |record| {
-            record.stage == ProviderOperationStage::Terminal
-                && record.reconciliation_state == ProviderReconciliationState::NotReconcilable
-                && record.terminal_at_ms.is_some()
-        })
-        .await
-    }
-
-    pub async fn confirm_recorded_target(
-        &mut self,
-        operation_id: &OperationId,
-        observed_at_ms: i64,
-    ) -> Result<ProviderOperationRecord, ProviderOperationStoreError> {
-        let result = sqlx::query!(
-            "UPDATE provider_operations
-             SET stage=?,effect=?,reconciliation_state=?,
-                 terminal_at_ms=COALESCE(terminal_at_ms,MAX(admitted_at_ms,?)),
-                 updated_at_ms=MAX(updated_at_ms,admitted_at_ms,?)
-             WHERE operation_id=? AND target_session_id IS NOT NULL
-               AND stage!=? AND reconciliation_state!=?",
-            encode_enum(ProviderOperationStage::Terminal)?,
-            encode_enum(ProviderOperationEffect::Applied)?,
-            encode_enum(ProviderReconciliationState::Confirmed)?,
-            observed_at_ms,
-            observed_at_ms,
-            operation_id.as_str(),
-            encode_enum(ProviderOperationStage::Admitted)?,
-            encode_enum(ProviderReconciliationState::Confirmed)?,
-        )
-        .execute_as_transaction(self)
-        .await?;
-        self.transition_result(operation_id, result.rows_affected(), |record| {
-            record.stage == ProviderOperationStage::Terminal
-                && record.effect == ProviderOperationEffect::Applied
-                && record.reconciliation_state == ProviderReconciliationState::Confirmed
-                && record.target.is_some()
-        })
-        .await
-    }
-
-    /// Terminal operations retention may delete, oldest first, settled before `before_ms`:
-    /// the one rule the prune deletes by and the due read arms by.
-    async fn retention_candidates(
-        &mut self,
-        before_ms: i64,
-        limit: i64,
-    ) -> Result<Vec<(OperationId, i64)>, ProviderOperationStoreError> {
-        sqlx::query!(
-            r#"SELECT operation_id, terminal_at_ms AS "terminal_at_ms!" FROM provider_operations
-             WHERE stage=? AND reconciliation_state!=? AND effect!=? AND terminal_at_ms<?
-             ORDER BY terminal_at_ms,operation_id LIMIT ?"#,
-            encode_enum(ProviderOperationStage::Terminal)?,
-            encode_enum(ProviderReconciliationState::Unresolved)?,
-            encode_enum(ProviderOperationEffect::Unknown)?,
-            before_ms,
-            limit,
-        )
-        .fetch_all(&mut self.connection)
-        .await?
-        .into_iter()
-        .map(|row| {
-            OperationId::try_from(row.operation_id)
-                .map(|operation_id| (operation_id, row.terminal_at_ms))
-                .map_err(|_| ProviderOperationStoreError::InvalidRecord)
-        })
-        .collect()
-    }
-
-    /// The first moment at or after `now_ms` when retention may delete an operation the
-    /// store holds now, or `None` when it holds none retention could ever delete. An
-    /// operation in `protected_operation_ids` is still live in the supervisor and is
-    /// skipped; the supervisor's completion signal tells the caller when that ends.
-    pub async fn retention_due_ms(
-        &mut self,
-        now_ms: i64,
-        retention_days_override: Option<NonZeroU32>,
-        protected_operation_ids: &HashSet<OperationId>,
-    ) -> Result<Option<i64>, ProviderOperationStoreError> {
-        if now_ms < 0 {
-            return Err(ProviderOperationStoreError::InvalidRecord);
-        }
-        // Only protected operations can come before the oldest one retention may take.
-        let limit = i64::try_from(protected_operation_ids.len())
-            .ok()
-            .and_then(|protected| protected.checked_add(1))
-            .ok_or(ProviderOperationStoreError::InvalidRecord)?;
-        self.retention_candidates(i64::MAX, limit)
-            .await?
-            .into_iter()
-            .find(|(operation_id, _)| !protected_operation_ids.contains(operation_id))
-            .map(|(_, terminal_at_ms)| {
-                first_retention_ms(terminal_at_ms, retention_days_override, now_ms)
-            })
-            .transpose()
-    }
-
-    pub async fn prune_terminal_before(
-        &mut self,
-        cutoff_ms: i64,
-        protected_operation_ids: &HashSet<OperationId>,
-    ) -> Result<u64, ProviderOperationStoreError> {
-        // Protected operations are read past, so they can never use up the batch: the
-        // operation the due read found is always among the candidates. A batch still
-        // removes at most RETENTION_BATCH_LIMIT operations.
-        let limit = i64::try_from(protected_operation_ids.len())
-            .ok()
-            .and_then(|protected| protected.checked_add(RETENTION_BATCH_LIMIT))
-            .ok_or(ProviderOperationStoreError::InvalidRecord)?;
-        let batch = usize::try_from(RETENTION_BATCH_LIMIT)
-            .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
-        let candidates = self.retention_candidates(cutoff_ms, limit).await?;
-        let mut transaction = self.transaction(TransactionStart::Deferred).await?;
-        let mut removed = 0_u64;
-        for (typed_id, _) in candidates
-            .into_iter()
-            .filter(|(operation_id, _)| !protected_operation_ids.contains(operation_id))
-            .take(batch)
-        {
-            let operation_id = typed_id.as_str();
-            removed = removed.saturating_add(
-                sqlx::query!(
-                    "DELETE FROM provider_operations
-                     WHERE operation_id=? AND stage=? AND reconciliation_state!=? AND effect!=? AND terminal_at_ms<?",
-                    operation_id,
-                    encode_enum(ProviderOperationStage::Terminal)?,
-                    encode_enum(ProviderReconciliationState::Unresolved)?,
-                    encode_enum(ProviderOperationEffect::Unknown)?,
-                    cutoff_ms,
-                )
-                .execute(&mut *transaction)
-                .await?
-                .rows_affected(),
-            );
-        }
-        transaction.commit().await?;
-        Ok(removed)
-    }
-
-    async fn transition_result(
-        &mut self,
-        operation_id: &OperationId,
-        rows_affected: u64,
-        matches_requested_state: impl FnOnce(&ProviderOperationRecord) -> bool,
-    ) -> Result<ProviderOperationRecord, ProviderOperationStoreError> {
-        let record = self
-            .inspect(operation_id)
-            .await?
-            .ok_or(ProviderOperationStoreError::NotFound)?;
-        if rows_affected == 1 || matches_requested_state(&record) {
-            Ok(record)
-        } else {
-            Err(ProviderOperationStoreError::TransitionConflict)
-        }
-    }
+    Ok(())
 }
 
 fn decode_record(
@@ -796,6 +434,9 @@ fn decode_record(
         _ => return Err(ProviderOperationStoreError::InvalidRecord),
     };
     let record = ProviderOperationRecord {
+        antigravity_account_id: crate::provider_operation_record::decode_pin(
+            row.antigravity_account_id,
+        )?,
         operation_id: OperationId::try_from(row.operation_id)
             .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
         operation_kind: decode_enum(row.operation_kind)?,
@@ -872,6 +513,11 @@ fn decode_binding(value: &str) -> Result<ConversationBindingIdentity, ProviderOp
 }
 
 fn validate_record(record: &ProviderOperationRecord) -> Result<(), ProviderOperationStoreError> {
+    validate_create_pin(
+        &record.binding,
+        record.operation_kind,
+        record.antigravity_account_id,
+    )?;
     let timestamps_valid = record.updated_at_ms >= record.admitted_at_ms
         && record
             .dispatched_at_ms

@@ -54,6 +54,7 @@ async fn provider_inventory_control_reads_durable_rows_with_hub_state() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(
                 root.path().display().to_string(),
@@ -82,6 +83,7 @@ async fn provider_inventory_control_reads_durable_rows_with_hub_state() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: cursor_target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(
                 root.path().display().to_string(),
@@ -101,6 +103,7 @@ async fn provider_inventory_control_reads_durable_rows_with_hub_state() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: older.clone(),
             working_directory: ProviderWorkingDirectory::try_from(
                 root.path().display().to_string(),

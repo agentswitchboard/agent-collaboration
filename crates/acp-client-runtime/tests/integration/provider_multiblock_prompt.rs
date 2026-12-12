@@ -112,6 +112,7 @@ async fn fixture_client(
     let port = Arc::new(NoopInteractionPort::default());
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![MULTIBLOCK_FIXTURE.to_owned(), mode.to_owned()],
             environment: Vec::new(),

@@ -118,6 +118,7 @@ fn fixture_launch(
     receipt: &std::path::Path,
 ) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
+        env_policy: Default::default(),
         executable: PathBuf::from("node"),
         arguments: vec![
             LIFECYCLE_FIXTURE.to_owned(),
@@ -432,6 +433,7 @@ async fn unadvertised_lifecycle_methods_send_no_acp_request() {
     let marker = root.path().join("unexpected.txt");
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 UNADVERTISED_FIXTURE.to_owned(),

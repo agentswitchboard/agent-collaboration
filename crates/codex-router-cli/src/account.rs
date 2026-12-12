@@ -38,6 +38,9 @@ use crate::ArgumentParser;
 use crate::CliError;
 use crate::router_root_or_default;
 
+#[path = "antigravity_command.rs"]
+mod antigravity_command;
+pub use antigravity_command::AntigravityCommand;
 #[path = "account_help.rs"]
 mod account_help;
 #[path = "account_login_identity.rs"]
@@ -62,6 +65,7 @@ use account_options::{
 /// Account CLI command.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AccountCommand {
+    Antigravity(AntigravityCommand),
     /// Permanently removes a disabled account and its credentials.
     Remove {
         /// Router-owned root.
@@ -126,6 +130,7 @@ impl AccountCommand {
         };
 
         match command.as_str() {
+            "antigravity" => antigravity_command::parse(parser),
             "remove" => {
                 if parser.next_if_help()? {
                     parser.reject_remaining()?;
@@ -212,6 +217,10 @@ impl AccountCommand {
 /// Account command failure.
 #[derive(Debug, Error)]
 pub enum AccountCommandError {
+    #[error(transparent)]
+    AntigravityRegistry(#[from] codex_router_state::antigravity_accounts::RegistryError),
+    #[error("{0}")]
+    Antigravity(String),
     /// State-owned account removal was refused or failed.
     #[error(transparent)]
     RemovalState(#[from] codex_router_state::sqlite::AccountRemovalError),
@@ -426,6 +435,7 @@ fn run_account_command_with_input_and_provider_flows_and_store_overrides(
     claude_secret_store_override: Option<RuntimeCredentialStore>,
 ) -> Result<(), AccountCommandError> {
     match command {
+        AccountCommand::Antigravity(action) => antigravity_command::run(stdout, action),
         AccountCommand::Remove {
             router_root,
             account_label,
@@ -489,415 +499,19 @@ fn run_account_command_with_input_and_provider_flows_and_store_overrides(
     }
 }
 
-fn login_with_openai_device_auth(
-    stdout: &mut impl Write,
-    router_root: PathBuf,
-    label: String,
-    client: &OpenAiOAuthDeviceLoginClient,
-    secret_store_override: Option<RuntimeCredentialStore>,
-) -> Result<(), AccountCommandError> {
-    let label = normalize_label(&label)?;
-    let account_id =
-        resolve_login_account_id_at_router_root(&router_root, &label, Provider::Openai)?;
-    let runtime = account_command_runtime()?;
-    let tokens = collect_openai_oauth_tokens(stdout, client, &runtime)?;
-
-    create_router_root(&router_root)?;
-    let state = runtime.block_on(AsyncSqliteStateStore::open(
-        &codex_router_state::provider_proxy_database_path(&router_root),
-    ))?;
-    if resolve_login_account_id(&state, &label, Provider::Openai, &runtime)? != account_id {
-        return Err(AccountCommandError::DuplicateAccountLabel { label });
-    }
-    let secret_store = match secret_store_override {
-        Some(secret_store) => secret_store,
-        None => runtime
-            .block_on(crate::secret_store_factory::open_cli_secret_store_async(
-                router_root.join("secrets"),
-            ))
-            .map_err(|_| AccountCommandError::CredentialStoreInitialization)?,
-    };
-
-    let mut bundle = AccountCredentialBundle::imported_codex_auth(
-        tokens.access_token().expose_secret().to_owned(),
-        Some(tokens.refresh_token().expose_secret().to_owned()),
-    );
-    if let Some(chatgpt_account_id) = tokens.chatgpt_account_id() {
-        bundle = bundle.with_chatgpt_account_id(chatgpt_account_id.as_str());
-    }
-    let activation_request = CredentialActivationRequest::new(
-        Provider::Openai,
-        account_id.clone(),
-        label.clone(),
-        bundle.into(),
-    );
-    runtime
-        .block_on(CredentialActivation::activate_login(
-            &state,
-            &secret_store,
-            activation_request,
-        ))
-        .map_err(map_credential_activation_error)?;
-    runtime.block_on(state.close())?;
-
-    writeln!(stdout, "logged in account: {label}").map_err(AccountCommandError::Stdout)?;
-    writeln!(stdout, "account_id: {}", account_id.as_str()).map_err(AccountCommandError::Stdout)?;
-    writeln!(
-        stdout,
-        "next: codex-router quota refresh --router-root {}",
-        router_root.display()
-    )
-    .map_err(AccountCommandError::Stdout)?;
-    Ok(())
-}
-
-fn collect_openai_oauth_tokens(
-    stdout: &mut impl Write,
-    client: &OpenAiOAuthDeviceLoginClient,
-    runtime: &tokio::runtime::Runtime,
-) -> Result<OpenAiOAuthLoginTokens, AccountCommandError> {
-    let cancellation = CancellationToken::new();
-    let device_code = runtime.block_on(client.request_user_code(&cancellation))?;
-    writeln!(
-        stdout,
-        "Open this URL and enter the code to sign in to OpenAI:"
-    )
-    .map_err(AccountCommandError::Stdout)?;
-    writeln!(stdout, "{}", device_code.verification_url()).map_err(AccountCommandError::Stdout)?;
-    writeln!(stdout, "Code: {}", device_code.user_code()).map_err(AccountCommandError::Stdout)?;
-    writeln!(stdout, "Waiting for approval...").map_err(AccountCommandError::Stdout)?;
-    stdout.flush().map_err(AccountCommandError::Stdout)?;
-
-    runtime
-        .block_on(client.complete_device_code_login(&device_code, &cancellation))
-        .map_err(Into::into)
-}
-
-fn collect_claude_oauth_bundle(
-    stdout: &mut impl Write,
-    reader: &mut impl BufRead,
-    flow: &(impl AccountLoginFlow<PendingLogin = PendingClaudeOAuthLogin> + ?Sized),
-) -> Result<codex_router_secret_store::credential_bundle::CredentialBundle, AccountCommandError> {
-    let pending = flow.begin_login()?;
-    let authorization_url = flow.authorization_url(&pending)?;
-    writeln!(stdout, "Open this URL and finish the Claude authorization:")
-        .map_err(AccountCommandError::Stdout)?;
-    writeln!(stdout, "{authorization_url}").map_err(AccountCommandError::Stdout)?;
-    write!(stdout, "Paste the returned code#state: ").map_err(AccountCommandError::Stdout)?;
-    stdout.flush().map_err(AccountCommandError::Stdout)?;
-    let mut pasted_callback = String::new();
-    reader.read_line(&mut pasted_callback)?;
-    flow.finish_login(pending, &pasted_callback)
-        .map_err(Into::into)
-}
-
-fn map_credential_activation_error(error: CredentialActivationError) -> AccountCommandError {
-    match error {
-        CredentialActivationError::AccountProviderMismatch => {
-            AccountCommandError::AccountProviderMismatch
-        }
-        other => AccountCommandError::CredentialActivation(other),
-    }
-}
-
-fn login_with_claude_oauth(
-    stdout: &mut impl Write,
-    reader: &mut impl BufRead,
-    router_root: PathBuf,
-    label: String,
-    flow: &(impl AccountLoginFlow<PendingLogin = PendingClaudeOAuthLogin> + ?Sized),
-    secret_store_override: Option<RuntimeCredentialStore>,
-) -> Result<(), AccountCommandError> {
-    let label = normalize_label(&label)?;
-    let account_id =
-        resolve_login_account_id_at_router_root(&router_root, &label, Provider::Claude)?;
-    let bundle = collect_claude_oauth_bundle(stdout, reader, flow)?;
-
-    create_router_root(&router_root)?;
-    let runtime = account_command_runtime()?;
-    let state = runtime.block_on(AsyncSqliteStateStore::open(
-        &codex_router_state::provider_proxy_database_path(&router_root),
-    ))?;
-    if resolve_login_account_id(&state, &label, Provider::Claude, &runtime)? != account_id {
-        return Err(AccountCommandError::DuplicateAccountLabel { label });
-    }
-    let secret_store = match secret_store_override {
-        Some(secret_store) => secret_store,
-        None => runtime
-            .block_on(crate::secret_store_factory::open_cli_secret_store_async(
-                router_root.join("secrets"),
-            ))
-            .map_err(|_| AccountCommandError::CredentialStoreInitialization)?,
-    };
-    let activation_request = CredentialActivationRequest::new(
-        Provider::Claude,
-        account_id.clone(),
-        label.clone(),
-        bundle,
-    );
-    runtime
-        .block_on(CredentialActivation::activate_login(
-            &state,
-            &secret_store,
-            activation_request,
-        ))
-        .map_err(map_credential_activation_error)?;
-    runtime.block_on(state.close())?;
-
-    writeln!(stdout, "logged in Claude account: {label}").map_err(AccountCommandError::Stdout)?;
-    writeln!(stdout, "account_id: {}", account_id.as_str()).map_err(AccountCommandError::Stdout)?;
-    writeln!(
-        stdout,
-        "next: codex-router quota refresh --router-root {}",
-        router_root.display()
-    )
-    .map_err(AccountCommandError::Stdout)?;
-    Ok(())
-}
-
-/// OpenAI credential activation request used by account storage tests.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AccountImportRequest {
-    account_id: AccountId,
-    label: String,
-    access_token: String,
-    refresh_token: Option<String>,
-    chatgpt_account_id: Option<String>,
-}
-
-impl AccountImportRequest {
-    /// Creates an account import request.
-    #[must_use]
-    pub fn new(
-        account_id: AccountId,
-        label: impl Into<String>,
-        access_token: impl Into<String>,
-    ) -> Self {
-        Self {
-            account_id,
-            label: label.into(),
-            access_token: access_token.into(),
-            refresh_token: None,
-            chatgpt_account_id: None,
-        }
-    }
-
-    /// Sets a required refresh token.
-    #[must_use]
-    pub fn with_refresh_token(mut self, refresh_token: impl Into<String>) -> Self {
-        self.refresh_token = Some(refresh_token.into());
-        self
-    }
-
-    /// Sets an optional refresh token.
-    #[must_use]
-    pub fn with_optional_refresh_token(mut self, refresh_token: Option<String>) -> Self {
-        self.refresh_token = refresh_token;
-        self
-    }
-
-    /// Sets the ChatGPT account id used by ChatGPT backend requests.
-    #[must_use]
-    pub fn with_chatgpt_account_id(mut self, chatgpt_account_id: impl Into<String>) -> Self {
-        let chatgpt_account_id = chatgpt_account_id.into();
-        if !chatgpt_account_id.trim().is_empty() {
-            self.chatgpt_account_id = Some(chatgpt_account_id);
-        }
-        self
-    }
-}
-
-/// Imports an already-parsed Codex OAuth auth record into router-owned SQLx state.
-pub async fn import_codex_auth_from_request_async<S>(
-    state: &AsyncSqliteStateStore,
-    secrets: &S,
-    request: AccountImportRequest,
-) -> Result<(), AccountCommandError>
-where
-    S: SecretStore + Clone + Send + Sync + 'static,
-{
-    let mut bundle =
-        AccountCredentialBundle::imported_codex_auth(request.access_token, request.refresh_token);
-    if let Some(chatgpt_account_id) = request.chatgpt_account_id {
-        bundle = bundle.with_chatgpt_account_id(chatgpt_account_id);
-    }
-    let activation_request = CredentialActivationRequest::new(
-        Provider::Openai,
-        request.account_id,
-        request.label,
-        bundle.into(),
-    );
-    CredentialActivation::activate_login(state, secrets, activation_request)
-        .await
-        .map_err(|error| match error {
-            CredentialActivationError::AccountProviderMismatch => {
-                AccountCommandError::AccountProviderMismatch
-            }
-            other => AccountCommandError::CredentialActivation(other),
-        })?;
-
-    Ok(())
-}
-
-fn list_accounts(stdout: &mut impl Write, router_root: PathBuf) -> Result<(), AccountCommandError> {
-    let runtime = account_command_runtime()?;
-    let credential_store = runtime
-        .block_on(crate::secret_store_factory::open_cli_secret_store_async(
-            router_root.join("secrets"),
-        ))
-        .map_err(|_| AccountCommandError::CredentialStoreInitialization)?;
-    let state = runtime.block_on(AsyncSqliteStateStore::open_read_only(
-        &codex_router_state::provider_proxy_database_path(&router_root),
-    ))?;
-    let accounts = runtime.block_on(state.list_accounts())?;
-    let policies = runtime.block_on(state.list_account_routing_policies())?;
-    let mut table = Table::new();
-    table.load_preset(UTF8_FULL);
-    table.set_header(["provider", "account", "status", "weekly floor", "OAuth"]);
-    for account in accounts {
-        let weekly_floor = policies
-            .iter()
-            .find(|policy| policy.account_id() == account.account_id())
-            .map_or_else(
-                || "disabled".to_owned(),
-                |policy| format!("{}%", policy.weekly_quota_floor_basis_points().percent()),
-            );
-        let maintenance =
-            runtime.block_on(state.load_credential_maintenance(account.account_id()))?;
-        let oauth_status = match credential_store.status() {
-            RuntimeCredentialStoreStatus::KeyUnavailable => "keychain_locked".to_owned(),
-            RuntimeCredentialStoreStatus::MigrationIncomplete { accounts, failure } => {
-                if accounts.is_empty() {
-                    format!("migration incomplete ({failure})")
-                } else {
-                    format!("migration incomplete ({failure}): {}", accounts.join(", "))
-                }
-            }
-            RuntimeCredentialStoreStatus::Ready => match maintenance
-                .as_ref()
-                .filter(|record| {
-                    Some(record.credential_generation) == account.active_credential_generation()
-                })
-                .map(|record| record.state.as_str())
-            {
-                Some("healthy") => "healthy".to_owned(),
-                Some("retrying") => "retrying".to_owned(),
-                Some("reauth_required" | "unrefreshable") => "re-login required".to_owned(),
-                _ => "unknown".to_owned(),
-            },
-        };
-        table.add_row([
-            account.provider().as_str(),
-            account.label(),
-            account.status().as_str(),
-            &weekly_floor,
-            &oauth_status,
-        ]);
-    }
-    writeln!(stdout, "{table}").map_err(AccountCommandError::Stdout)?;
-
-    Ok(())
-}
-
-fn set_weekly_floor(
-    stdout: &mut impl Write,
-    router_root: PathBuf,
-    account_label: String,
-    percent: u16,
-) -> Result<(), AccountCommandError> {
-    let runtime = account_command_runtime()?;
-    let database_path = codex_router_state::provider_proxy_database_path(&router_root);
-    let floor = if percent == 0 {
-        None
-    } else {
-        let basis_points = percent
-            .checked_mul(100)
-            .ok_or(AccountCommandError::InvalidWeeklyFloorPercent)?;
-        Some(
-            WeeklyQuotaFloorBasisPoints::new(basis_points)
-                .map_err(|_| AccountCommandError::InvalidWeeklyFloorPercent)?,
-        )
-    };
-    let mutation = runtime
-        .block_on(AsyncWeeklyQuotaFloorMutationStore::open(&database_path))
-        .map_err(redacted_weekly_floor_state_error)?;
-    let mutation_result =
-        runtime.block_on(mutation.set_weekly_quota_floor_by_label(&account_label, floor));
-    runtime.block_on(mutation.close());
-    mutation_result.map_err(redacted_weekly_floor_state_error)?;
-
-    if percent == 0 {
-        writeln!(
-            stdout,
-            "updated weekly floor: {account_label} = disabled (0%)"
-        )
-        .map_err(AccountCommandError::Stdout)
-    } else {
-        writeln!(stdout, "updated weekly floor: {account_label} = {percent}%")
-            .map_err(AccountCommandError::Stdout)
-    }
-}
-
-fn set_account_status(
-    stdout: &mut impl Write,
-    router_root: PathBuf,
-    account_label: String,
-    status: AccountStatus,
-) -> Result<(), AccountCommandError> {
-    let runtime = account_command_runtime()?;
-    let mutation = runtime
-        .block_on(AsyncWeeklyQuotaFloorMutationStore::open(
-            &codex_router_state::provider_proxy_database_path(&router_root),
-        ))
-        .map_err(redacted_account_status_state_error)?;
-    let mutation_result =
-        runtime.block_on(mutation.set_account_status_by_label(&account_label, status));
-    runtime.block_on(mutation.close());
-    mutation_result.map_err(redacted_account_status_state_error)?;
-    writeln!(
-        stdout,
-        "updated account status: {account_label} = {}",
-        status.as_str()
-    )
-    .map_err(AccountCommandError::Stdout)
-}
-
-fn redacted_weekly_floor_state_error(error: StateStoreError) -> AccountCommandError {
-    match error {
-        StateStoreError::WeeklyQuotaFloorDatabaseBusy => {
-            AccountCommandError::WeeklyFloorDatabaseBusy
-        }
-        StateStoreError::WeeklyQuotaFloorSchemaUpgradeRequired => {
-            AccountCommandError::WeeklyFloorSchemaUpgradeRequired
-        }
-        StateStoreError::WeeklyQuotaFloorAccountNotFound => {
-            AccountCommandError::WeeklyFloorAccountNotFound
-        }
-        StateStoreError::WeeklyQuotaFloorAccountLabelAmbiguous => {
-            AccountCommandError::WeeklyFloorAccountAmbiguous
-        }
-        _ => AccountCommandError::WeeklyFloorStateOperationFailed,
-    }
-}
-
-fn redacted_account_status_state_error(error: StateStoreError) -> AccountCommandError {
-    match error {
-        StateStoreError::AccountStatusDatabaseBusy => {
-            AccountCommandError::AccountStatusDatabaseBusy
-        }
-        StateStoreError::AccountStatusSchemaUpgradeRequired
-        | StateStoreError::WeeklyQuotaFloorSchemaUpgradeRequired => {
-            AccountCommandError::AccountStatusSchemaUpgradeRequired
-        }
-        StateStoreError::AccountStatusAccountNotFound => {
-            AccountCommandError::AccountStatusAccountNotFound
-        }
-        StateStoreError::AccountStatusAccountLabelAmbiguous => {
-            AccountCommandError::AccountStatusAccountAmbiguous
-        }
-        _ => AccountCommandError::AccountStatusStateOperationFailed,
-    }
-}
+#[path = "provider_account_login.rs"]
+mod provider_account_login;
+#[cfg(test)]
+use provider_account_login::{collect_claude_oauth_bundle, map_credential_activation_error};
+use provider_account_login::{login_with_claude_oauth, login_with_openai_device_auth};
+#[path = "account_administration.rs"]
+mod account_administration;
+#[cfg(test)]
+use account_administration::redacted_account_status_state_error;
+use account_administration::{list_accounts, set_account_status, set_weekly_floor};
+#[path = "account_import.rs"]
+mod account_import;
+pub use account_import::{AccountImportRequest, import_codex_auth_from_request_async};
 
 #[cfg(test)]
 #[path = "account_tests.rs"]

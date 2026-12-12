@@ -42,3 +42,5 @@ and the separate ignored-cutover job's original selection and profile.
 The Claude parser unit uses `claude_acceptance_fixture` inside its retained
 test root to avoid a repeated module name. Its body and leaf case name are
 unchanged; the case mapping records that one namespace adjustment.
+
+`e2e/antigravity_multi_account_e2e.rs` exercises native Antigravity account enrollment, reauthentication and child lock custody through the compiled CLI.

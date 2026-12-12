@@ -209,7 +209,16 @@ impl AcpBusyHost {
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
             .unwrap_or_else(|error| panic!("private runtime root: {error}"));
         let receipt = root.path().join("wire.json");
-        let binding = agent.binding(root.path(), &receipt);
+        let mut binding = agent.binding(root.path(), &receipt);
+        if matches!(agent, BusyAgent::Antigravity) {
+            binding
+                .register_fixture_profile(
+                    root.path(),
+                    uuid::Uuid::from_u128(0x00000000000070008000000000000001),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("enroll Antigravity fixture: {error}"));
+        }
         let owner = message_board::HumanId::try_from(OWNER.to_owned())
             .unwrap_or_else(|error| panic!("owner: {error}"));
         let runtime = Box::pin(

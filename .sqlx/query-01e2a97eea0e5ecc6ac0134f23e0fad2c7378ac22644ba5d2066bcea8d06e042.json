@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE antigravity_accounts SET auth_state='reauthenticating',\n            auth_revision=auth_revision+1,reauth_attempt_id=?,updated_at=MAX(updated_at,?)\n            WHERE account_id=? AND auth_revision=? AND auth_revision<9223372036854775806",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "01e2a97eea0e5ecc6ac0134f23e0fad2c7378ac22644ba5d2066bcea8d06e042"
+}

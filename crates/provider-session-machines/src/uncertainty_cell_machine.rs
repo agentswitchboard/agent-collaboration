@@ -1,10 +1,4 @@
-//! One binding's unknown outcomes, as a pure machine: the single place an
-//! admission asks "is an earlier send's outcome unknown?" (D1 state machines;
-//! design note §14.1). Every write to the set and every admission check run
-//! under this one cell, so each admission sees one consistent moment. The
-//! machine is generic over its operation and target keys; the Host uses its
-//! protocol identifiers and words the refusal.
-
+//! Unknown operation outcomes for a single provider binding.
 use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
 };
@@ -207,14 +201,8 @@ impl<Operation: UncertaintyKey, Target: UncertaintyKey> StateMachine
 
 /// The start-up seed: today's durable scan of unknown rows, before any
 /// admission on the binding (design note §14.1).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Constructs the existing uncertainty machine test states."
-    )
-)]
-pub fn seeded<'a, Operation: UncertaintyKey + 'a, Target: UncertaintyKey + 'a>(
+#[cfg(test)]
+fn seeded<'a, Operation: UncertaintyKey + 'a, Target: UncertaintyKey + 'a>(
     rows: impl IntoIterator<Item = (&'a Operation, Option<&'a Target>)>,
 ) -> UnknownOutcomes<Operation, Target> {
     rows.into_iter()

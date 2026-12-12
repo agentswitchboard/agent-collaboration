@@ -1,11 +1,22 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,\n                    requested_mode,work_roots_json,scratch_folder,\n                    registration_phase,registration_attachment_json,registration_launch_json,\n                    central_session_id,central_settlement_json\n             FROM provider_session_records\n             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
+  "query": "SELECT target_session_id,working_directory,requested_policy_json,\n                    created_by_json,approver_json,updated_at_ms,\n                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,\n                    registration_phase,registration_attachment_json,registration_launch_json,\n                    central_session_id,central_settlement_json\n             FROM provider_session_records\n             WHERE target_service_id=? AND target_endpoint_id=?\n             ORDER BY updated_at_ms DESC,target_session_id ASC",
   "describe": {
     "columns": [
       {
-        "name": "working_directory",
+        "name": "target_session_id",
         "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "target_session_id"
+          }
+        }
+      },
+      {
+        "name": "working_directory",
+        "ordinal": 1,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -16,7 +27,7 @@
       },
       {
         "name": "requested_policy_json",
-        "ordinal": 1,
+        "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -27,7 +38,7 @@
       },
       {
         "name": "created_by_json",
-        "ordinal": 2,
+        "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -38,7 +49,7 @@
       },
       {
         "name": "approver_json",
-        "ordinal": 3,
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -49,7 +60,7 @@
       },
       {
         "name": "updated_at_ms",
-        "ordinal": 4,
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -60,7 +71,7 @@
       },
       {
         "name": "requested_mode",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +82,7 @@
       },
       {
         "name": "work_roots_json",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +93,7 @@
       },
       {
         "name": "scratch_folder",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -92,8 +103,19 @@
         }
       },
       {
+        "name": "antigravity_account_id",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "antigravity_account_id"
+          }
+        }
+      },
+      {
         "name": "registration_phase",
-        "ordinal": 8,
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +126,7 @@
       },
       {
         "name": "registration_attachment_json",
-        "ordinal": 9,
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +137,7 @@
       },
       {
         "name": "registration_launch_json",
-        "ordinal": 10,
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -126,7 +148,7 @@
       },
       {
         "name": "central_session_id",
-        "ordinal": 11,
+        "ordinal": 13,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -137,7 +159,7 @@
       },
       {
         "name": "central_settlement_json",
-        "ordinal": 12,
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -148,7 +170,7 @@
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 2
     },
     "nullable": [
       false,
@@ -156,6 +178,8 @@
       false,
       false,
       false,
+      false,
+      true,
       true,
       true,
       true,
@@ -166,5 +190,5 @@
       true
     ]
   },
-  "hash": "776fbe856f6beca14554ee1e6bdf9eb9cb72c08eb06177502348a18401c3c9fc"
+  "hash": "c3f62d58ae702ae038b1b5ccbe140f35bd9036b52dccf4e1b9bbd62ce4ef16ad"
 }

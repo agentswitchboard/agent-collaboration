@@ -70,6 +70,7 @@ impl Rig {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                antigravity_account_id: None,
                 target: target.clone(),
                 working_directory: "/fixture/project".to_owned().try_into().expect("dir"),
                 requested_policy: ProviderRequestedPolicy {

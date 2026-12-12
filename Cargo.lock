@@ -49,15 +49,21 @@ name = "acp-provider-adapters"
 version = "0.1.211"
 dependencies = [
  "acp-client-runtime",
+ "chrono",
  "codex-router-test-support",
+ "hex",
+ "prost",
  "provider-session-machines",
  "serde",
  "serde_json",
  "session-event-model",
+ "sqlx",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "url",
+ "uuid",
  "vendor-protocol",
 ]
 
@@ -1235,6 +1241,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-router-antigravity-pool"
+version = "0.1.211"
+dependencies = [
+ "acp-client-runtime",
+ "acp-provider-adapters",
+ "chrono",
+ "codex-router-selection",
+ "codex-router-state",
+ "fs2",
+ "futures-util",
+ "provider-session-machines",
+ "router-clock",
+ "rustix",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "codex-router-auth"
 version = "0.1.211"
 dependencies = [
@@ -1261,15 +1287,18 @@ dependencies = [
 name = "codex-router-cli"
 version = "0.1.211"
 dependencies = [
+ "acp-provider-adapters",
  "agent-collaboration-tui",
  "agent-router-quota-tui",
  "base64 0.22.1",
+ "central-engine-test-support",
  "central-link-protocol",
  "central-person-link-client",
  "central-storage",
  "chrono",
  "clap",
  "codex-native-integration",
+ "codex-router-antigravity-pool",
  "codex-router-auth",
  "codex-router-core",
  "codex-router-host",
@@ -1290,11 +1319,13 @@ dependencies = [
  "fleet-runtime",
  "fs2",
  "futures-util",
+ "hegeltest",
  "indicatif",
  "iocraft",
  "jsonc-parser",
  "message-board",
  "nix",
+ "node-test-fixture",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
@@ -1312,6 +1343,7 @@ dependencies = [
  "switchboard-machine-enrollment",
  "switchboard-machine-enrollment-store",
  "switchboard-outbound-tls",
+ "switchboard-session-store",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1389,6 +1421,7 @@ dependencies = [
  "agent-client-protocol",
  "approval-request-protocol",
  "axum",
+ "central-engine-test-support",
  "central-link-client",
  "central-link-protocol",
  "central-person-link-client",
@@ -1398,6 +1431,7 @@ dependencies = [
  "claude-code-peer-messaging",
  "codex-acp-adapter",
  "codex-native-integration",
+ "codex-router-antigravity-pool",
  "codex-router-core",
  "codex-router-host",
  "codex-router-secret-store",
@@ -1598,8 +1632,11 @@ name = "codex-router-selection"
 version = "0.1.211"
 dependencies = [
  "base64 0.22.1",
+ "central-engine-test-support",
+ "chrono",
  "codex-router-core",
  "codex-router-quota",
+ "hegeltest",
  "hmac 0.12.1",
  "proptest",
  "serde",
@@ -1612,14 +1649,18 @@ dependencies = [
 name = "codex-router-state"
 version = "0.1.211"
 dependencies = [
+ "chrono",
  "codex-router-core",
  "codex-router-selection",
  "futures-util",
  "rusqlite",
+ "sha2 0.10.9",
  "sqlite-storage-maintenance",
  "sqlx",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -4940,6 +4981,7 @@ dependencies = [
 name = "provider-session-machines"
 version = "0.1.211"
 dependencies = [
+ "central-engine-test-support",
  "hegeltest",
  "serde",
  "session-event-model",

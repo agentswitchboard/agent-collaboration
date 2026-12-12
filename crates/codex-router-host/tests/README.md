@@ -325,3 +325,5 @@ tools (`keep_warm_set`, `keep_warm_clear`, `keep_warm_list`,
 WebSocket link, and Tokio Central SQLite, verifying caller proof enforcement,
 scope membership checks, precedence, keyset pagination, clear reversion,
 harness-scoped change hooks, and cross-organization refusals.
+
+`integration/antigravity_stateful_pbt.rs` exercises native Antigravity account selection, reservation and durable session affinity with isolated provider profiles.

@@ -74,6 +74,8 @@ pub struct ProviderWireFailure {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProviderWireFailureKind {
+    QuotaExhausted,
+    QuotaInspectionUnavailable,
     AuthenticationRequired,
     SessionNotFound,
     ResourceNotFound,
@@ -90,7 +92,8 @@ impl ProviderWireFailure {
     pub const fn definitely_no_effect(self) -> bool {
         matches!(
             self.kind,
-            ProviderWireFailureKind::AuthenticationRequired
+            ProviderWireFailureKind::QuotaExhausted
+                | ProviderWireFailureKind::AuthenticationRequired
                 | ProviderWireFailureKind::SessionNotFound
                 | ProviderWireFailureKind::ResourceNotFound
                 | ProviderWireFailureKind::UnsupportedMethod

@@ -146,7 +146,12 @@ pub(crate) fn optional_message_text(output: String) -> Result<Option<MessageText
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the admitted account with the explicit session inputs"
+)]
 pub(crate) fn provider_session_record(
+    antigravity_account_id: Option<uuid::Uuid>,
     target: SessionRef,
     working_directory: ProviderWorkingDirectory,
     requested_policy: ProviderRequestedPolicy,
@@ -156,6 +161,7 @@ pub(crate) fn provider_session_record(
     updated_at_ms: i64,
 ) -> ProviderSessionRecord {
     ProviderSessionRecord {
+        antigravity_account_id,
         target,
         working_directory,
         requested_policy,

@@ -8,6 +8,7 @@ pub(super) fn convert_current_fixture_to_v10(database_path: &Path) {
     connection
         .execute_batch(
             "DROP TABLE IF EXISTS _sqlx_migrations;
+                 DROP TABLE IF EXISTS antigravity_accounts;
                  DROP TABLE IF EXISTS account_credit_observations;
                  DROP TABLE IF EXISTS account_credit_policies;
                  DROP TABLE IF EXISTS account_window_observations;
@@ -27,6 +28,7 @@ pub(super) fn convert_current_fixture_to_v11(database_path: &Path) {
     connection
         .execute_batch(
             "DROP TABLE IF EXISTS _sqlx_migrations;
+                 DROP TABLE IF EXISTS antigravity_accounts;
                  DROP TABLE IF EXISTS account_credit_observations;
                  DROP TABLE IF EXISTS account_credit_policies;
                  DROP TABLE IF EXISTS account_window_observations;
@@ -57,6 +59,7 @@ pub(super) fn convert_current_fixture_to_v12(database_path: &Path) {
     connection
         .execute_batch(
             "DROP TABLE IF EXISTS _sqlx_migrations;
+                 DROP TABLE IF EXISTS antigravity_accounts;
                  DROP TABLE IF EXISTS account_credit_observations;
                  DROP TABLE IF EXISTS account_credit_policies;
                  DROP TABLE IF EXISTS account_window_observations;

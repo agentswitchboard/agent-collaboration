@@ -25,6 +25,11 @@ workspace = true
 test-support = []
 
 [dependencies]
+chrono = { workspace = true, features = ["serde"] }
+prost = "0.14.4"
+sqlx = { workspace = true, features = ["sqlite"] }
+thiserror.workspace = true
+uuid.workspace = true
 provider-session-machines.workspace = true
 acp-client-runtime = { path = "../acp-client-runtime", version = "0.1.114" }
 session-event-model = { path = "../session-event-model", version = "0.1.114" }
@@ -35,6 +40,7 @@ tokio.workspace = true
 vendor-protocol.workspace = true
 
 [dev-dependencies]
+hex = "0.4.3"
 acp-client-runtime = { path = "../acp-client-runtime", version = "0.1.114", features = ["test-support"] }
 codex-router-test-support = { path = "../codex-router-test-support", version = "0.1.4", default-features = false }
 tempfile = "3.27.0"

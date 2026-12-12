@@ -42,6 +42,8 @@ impl CodedRestoreFailure {
             }
             ProviderWireFailureKind::RestoreRefused
             | ProviderWireFailureKind::AuthenticationRequired
+            | ProviderWireFailureKind::QuotaExhausted
+            | ProviderWireFailureKind::QuotaInspectionUnavailable
             | ProviderWireFailureKind::Rejected => {
                 return Self::Rejected {
                     kind: RestoreRejectionKind::ProviderRejected,

@@ -178,6 +178,7 @@ impl TitleCentral {
         };
         let owner = ProviderIdentity::try_human("title-fixture-owner".to_owned()).unwrap();
         let record = ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: "/fixture/title-project".to_owned().try_into().unwrap(),
             created_by: owner.clone(),

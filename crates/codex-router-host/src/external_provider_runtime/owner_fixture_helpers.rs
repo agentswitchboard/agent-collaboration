@@ -84,6 +84,7 @@ impl RuntimeFixture {
     ) -> Result<ProviderSessionRecord, ExternalProviderRuntimeError> {
         let actor = ProviderIdentity::from(target.clone());
         Ok(ProviderSessionRecord {
+            antigravity_account_id: None,
             target,
             working_directory: cwd
                 .display()

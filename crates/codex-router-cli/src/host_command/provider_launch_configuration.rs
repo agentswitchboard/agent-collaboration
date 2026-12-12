@@ -41,9 +41,12 @@ pub(super) fn configured_provider_startups(
             ];
             // Antigravity is opt-in: its settings entry or its explicit flag
             // starts it; neither means no Antigravity endpoint at all.
-            if let Some(startup) =
+            if let Some(mut startup) =
                 opted_in_antigravity(configuration.antigravity(), explicit_launches)?
             {
+                if let ExternalProviderStartup::Launch(binding) = &mut startup {
+                    binding.antigravity_root = Some(router_root.to_path_buf());
+                }
                 startups.push(
                     startup
                         .with_work_roots(&work_roots)

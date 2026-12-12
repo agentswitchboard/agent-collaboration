@@ -369,6 +369,32 @@ fn coded_runtime_failure(
                 },
             })
         }
+        ProviderWireFailureKind::QuotaExhausted
+        | ProviderWireFailureKind::QuotaInspectionUnavailable => {
+            let (effect, explanation) = if failure.kind == ProviderWireFailureKind::QuotaExhausted {
+                (
+                    ProviderOperationEffect::None,
+                    "Antigravity quota exhausted (RESOURCE_EXHAUSTED)",
+                )
+            } else {
+                (
+                    ProviderOperationEffect::Unknown,
+                    "Antigravity quota inspection unavailable",
+                )
+            };
+            correlated_provider_failure(CorrelatedProviderFailureProps {
+                kind: ConversationOperationFailureKind::ProviderRejected,
+                stage: ConversationOperationFailureStage::Settlement,
+                effect,
+                explanation,
+                operation_id,
+                target,
+                provider_error: ProviderErrorReference {
+                    provider_code: code,
+                    correlation_id,
+                },
+            })
+        }
         ProviderWireFailureKind::Rejected => {
             correlated_provider_failure(CorrelatedProviderFailureProps {
                 kind: ConversationOperationFailureKind::ProviderRejected,

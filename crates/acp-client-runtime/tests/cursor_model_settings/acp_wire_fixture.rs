@@ -186,6 +186,7 @@ impl AcpWireFixture {
         let root = tempfile::tempdir().expect("fixture root");
         let receipt = root.path().join("wire.json");
         let launch = ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![
                 concat!(

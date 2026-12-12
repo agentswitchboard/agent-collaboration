@@ -42,6 +42,7 @@ async fn check_metadata_projection(replay: bool) {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
             target: target.clone(),
             working_directory: cwd.clone(),
             requested_policy: policy.clone(),
@@ -62,6 +63,7 @@ async fn check_metadata_projection(replay: bool) {
         .expect("real event subscriber");
     let runtime = ExternalProviderRuntime::initialize(
         ExternalProviderLaunch {
+            env_policy: Default::default(),
             executable: PathBuf::from("node"),
             arguments: vec![METADATA_PROVIDER.into()],
             environment: Vec::new(),

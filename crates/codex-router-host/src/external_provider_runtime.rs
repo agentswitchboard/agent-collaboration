@@ -120,6 +120,12 @@ impl std::fmt::Debug for ExternalProviderRuntime {
 }
 
 impl ExternalProviderRuntime {
+    pub(crate) fn attach_turn_quota(
+        &self,
+        hook: Arc<dyn acp_client_runtime::owner_wire::TurnQuotaInspector>,
+    ) -> bool {
+        self.client.owner_wire().attach_quota_inspector(hook)
+    }
     #[must_use]
     pub fn into_binding(self, identity: ProviderBindingIdentity) -> ExternalProviderBinding {
         let retirement = self.retirement();
