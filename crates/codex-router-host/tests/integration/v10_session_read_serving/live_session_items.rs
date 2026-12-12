@@ -27,13 +27,38 @@ fn limit(value: u32) -> std::num::NonZeroU32 {
     std::num::NonZeroU32::new(value).expect("positive")
 }
 
-/// The id of an item frame's item, with the item, when `message` is one.
-fn item_frame(message: &Value) -> Option<(String, Value)> {
+/// Classifies a follow wire `Item` frame as `"opened"` or `"finished"` from its wire body
+/// (`SessionEventPayload::Item` carries no separate lifecycle tag on the follow wire):
+/// - `toolCall`: terminal states (`completed`/`failed`/`cancelled`) are `"finished"`, others `"opened"`.
+/// - `message`/`thinking`: empty text is the DEL-12 opening shell (`"opened"`), non-empty is `"finished"`.
+/// - Any other body (e.g. session note): `"finished"`.
+fn item_lifecycle_kind(item: &Value) -> &'static str {
+    let inner = &item["body"]["body"];
+    match inner["kind"].as_str() {
+        Some("toolCall") => match inner["call"]["state"]["kind"].as_str() {
+            Some("completed" | "failed" | "cancelled") => "finished",
+            _ => "opened",
+        },
+        Some("message" | "thinking")
+            if inner["text"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .is_empty() =>
+        {
+            "opened"
+        }
+        _ => "finished",
+    }
+}
+
+/// The id, lifecycle kind (`"opened"` or `"finished"`), and item body of a follow `item` event.
+fn item_frame(message: &Value) -> Option<(String, &'static str, Value)> {
     let frame = &message["params"]["frame"];
     let item = &frame["record"]["payload"]["item"];
     (frame["kind"] == "event" && frame["record"]["payload"]["kind"] == "item").then(|| {
         (
             item["id"].as_str().unwrap_or_default().to_owned(),
+            item_lifecycle_kind(item),
             item.clone(),
         )
     })
@@ -88,7 +113,7 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
             .await
             .expect("earlier frame read")
             .expect("the follow stays open");
-        if let Some((id, item)) = item_frame(&message) {
+        if let Some((id, _, item)) = item_frame(&message) {
             if !earlier.contains(&id) {
                 earlier.push(id);
             }
@@ -107,7 +132,7 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
     .await;
     // Read the live follow stream through the turn's final finished reply ("after") before
     // querying page/search, so Turn 2's async durable commits have landed in SQLite.
-    let mut followed: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut followed: BTreeMap<String, Vec<(&'static str, Value)>> = BTreeMap::new();
     let mut told: BTreeMap<String, String> = BTreeMap::new();
     let mut saw_final_reply = false;
     while !saw_final_reply {
@@ -116,13 +141,13 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
             .await
             .expect("frame read")
             .expect("the follow stays open");
-        if let Some((id, item)) = item_frame(&message) {
+        if let Some((id, lifecycle, item)) = item_frame(&message) {
             if item["body"]["body"]["kind"] == "message"
                 && item["body"]["body"]["text"]["text"] == "after"
             {
                 saw_final_reply = true;
             }
-            followed.entry(id).or_default().push(item);
+            followed.entry(id).or_default().push((lifecycle, item));
         }
         let frame = &message["params"]["frame"];
         if frame["kind"] == "textAddition" {
@@ -193,21 +218,28 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
     for (id, item) in &turn_items {
         let parsed = uuid::Uuid::parse_str(id).expect("the Router's item id is a UUID");
         assert_eq!(parsed.get_version_num(), 7, "item ids are UUIDv7");
-        let bodies = followed
+        let frames = followed
             .get(*id)
             .unwrap_or_else(|| panic!("follower missed saved item {id}: {followed:?}"));
+        let lifecycle_kinds: Vec<&str> = frames.iter().map(|(kind, _)| *kind).collect();
+        assert!(
+            matches!(
+                lifecycle_kinds.as_slice(),
+                ["finished"] | ["opened", "finished"]
+            ),
+            "every followed item must be strictly [\"finished\"] or [\"opened\", \"finished\"] \
+             (never duplicate terminal or opening frames): id={id} kinds={lifecycle_kinds:?} frames={frames:?}"
+        );
         assert_eq!(
-            bodies.last(),
+            frames.last().map(|(_, body)| body),
             Some(*item),
-            "the follower's final body matches the page: {bodies:?} {item}"
+            "the follower's final body matches the page: {frames:?} {item}"
         );
         assert!(
-            bodies.len() <= 2,
-            "an item is opened at most once and finished once: {bodies:?}"
-        );
-        assert!(
-            bodies.iter().all(|body| body["order"] == item["order"]),
-            "the follower and the page place the item alike: {bodies:?} {item}"
+            frames
+                .iter()
+                .all(|(_, body)| body["order"] == item["order"]),
+            "the follower and the page place the item alike: {frames:?} {item}"
         );
     }
     assert!(
@@ -225,18 +257,28 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
         "a streamed message reached the follower opened before it finished: {followed:?}"
     );
     for id in opened_messages {
-        let bodies = &followed[id];
+        let frames = &followed[id];
         assert_eq!(
-            message_text(&bodies[0]),
+            message_text(&frames[0].1),
             Value::from(""),
-            "the opening saves no streamed text: {bodies:?}"
+            "the opening saves no streamed text: {frames:?}"
         );
         assert_eq!(
             told.get(id).map(|text| Value::from(text.as_str())),
-            Some(message_text(&bodies[1])),
+            Some(message_text(&frames[1].1)),
             "the live text rebuilds exactly the finished body"
         );
     }
+    let turn_before_id = turn_items
+        .iter()
+        .find_map(|(id, item)| {
+            (item["body"]["body"]["kind"] == "message"
+                && item["body"]["body"]["text"]["text"] == "before")
+                .then_some(id.as_str())
+        })
+        .unwrap_or_else(|| {
+            panic!("Turn 2's \"before\" message missing from turn_items: {turn_items:?}")
+        });
     let hit_ids: Vec<&str> = search["body"]["hits"]
         .as_array()
         .expect("search hits")
@@ -244,8 +286,8 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
         .filter_map(|hit| hit["hit"]["itemId"].as_str())
         .collect();
     assert!(
-        !hit_ids.is_empty() && hit_ids.iter().all(|id| paged.contains_key(*id)),
-        "the reply is found under the id the page holds: {search}"
+        hit_ids.contains(&turn_before_id) && hit_ids.iter().all(|id| paged.contains_key(*id)),
+        "search must find Turn 2's \"before\" message ({turn_before_id}) under its page id: {search}"
     );
     stack.stop().await;
 }

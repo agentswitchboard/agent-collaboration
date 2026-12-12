@@ -11,7 +11,7 @@ use switchboard_session_payloads::{
 };
 
 use super::super::{baseline, fixture, log_key, publisher, stamp, started};
-use super::{completed, drafted, named, reply, saved_item_events};
+use super::{completed, drafted, named, reply};
 use crate::{DurablePublicationOutcome, owner_inbox::HubPublicationFact};
 
 /// A fresh session's first item, saved before the session had a log, takes the log's first
@@ -68,48 +68,121 @@ async fn a_sessions_first_item_takes_the_logs_first_place_and_a_baseline_shows_i
 
 #[tokio::test]
 async fn items_after_a_restart_take_places_after_every_place_the_log_already_holds() {
-    let fixture = fixture(8).await;
-    let earlier = Item {
-        id: "earlier".parse().expect("item id"),
-        turn: None,
-        order: ItemOrder::from(7),
-        first_seen_at_ms: FirstSeenAtMs::try_from(0_u64).expect("time"),
-        body: ItemBody::User {
-            body: UserBody::Message {
-                text: BoundedText::whole("from the last run"),
-                sender: String::new(),
-                display_alias: None,
-                body_ref: None,
-            },
-        },
+    use std::{num::NonZeroUsize, sync::Arc};
+
+    use router_clock::{ManualClock, RuntimeClock};
+    use switchboard_session_store::ProviderOperationStore;
+    use tokio_util::sync::CancellationToken;
+
+    use crate::{
+        DurablePublisher, ProviderSessionEventHub, RecordingBudget, RegistrationLookup,
+        SessionLogWriter, durable_publication::session_log_input,
     };
-    fixture
-        .writer
-        .commit_events(
-            log_key(),
-            Some(SessionLogSessionInput {
-                session_key: log_key(),
-                agent_kind: None,
-                agent_session_id: None,
-            }),
-            vec![
-                fixture
-                    .writer
-                    .new_event(SessionLogEventPayload::ItemFinished { item: earlier }),
-            ],
-        )
+
+    let root = tempfile::tempdir().expect("temporary store");
+    let log_path = root
+        .path()
+        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    let session: message_board::SessionRef = serde_json::from_value(serde_json::json!({
+        "endpoint": {"serviceId": "019f0000-0000-7000-8000-00000000b001", "endpointId": "claude-local"},
+        "sessionId": "019f0000-0000-7000-8000-00000000b002",
+    }))
+    .expect("session");
+    let session_input = session_log_input(&session);
+    let session_key = session_input.session_key.clone();
+    let clock: Arc<dyn RuntimeClock> = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+
+    // First run: save an item at place 7, then cleanly stop and drop the writer.
+    {
+        let (first_writer, first_task) =
+            SessionLogWriter::open(&log_path, Arc::clone(&clock), RecordingBudget::default())
+                .await
+                .expect("first session log");
+        first_writer
+            .run_startup_recovery()
+            .await
+            .expect("first startup repair");
+        let first_stop = CancellationToken::new();
+        let first_handle = tokio::spawn(first_task.run(first_stop.clone()));
+        let earlier = Item {
+            id: "earlier".parse().expect("item id"),
+            turn: None,
+            order: ItemOrder::from(7),
+            first_seen_at_ms: FirstSeenAtMs::try_from(0_u64).expect("time"),
+            body: ItemBody::User {
+                body: UserBody::Message {
+                    text: BoundedText::whole("from the last run"),
+                    sender: String::new(),
+                    display_alias: None,
+                    body_ref: None,
+                },
+            },
+        };
+        first_writer
+            .commit_events(
+                session_key.clone(),
+                Some(SessionLogSessionInput {
+                    session_key: session_key.clone(),
+                    agent_kind: None,
+                    agent_session_id: None,
+                }),
+                vec![
+                    first_writer.new_event(SessionLogEventPayload::ItemFinished { item: earlier }),
+                ],
+            )
+            .await
+            .expect("an item saved by an earlier run");
+        first_stop.cancel();
+        first_handle.await.expect("first writer stopped");
+        drop(first_writer);
+    }
+
+    // Second run: reopen a brand-new SessionLogWriter over the same SQLite root with a fresh hub.
+    let (reopened_writer, reopened_task) =
+        SessionLogWriter::open(&log_path, Arc::clone(&clock), RecordingBudget::default())
+            .await
+            .expect("reopened session log");
+    reopened_writer
+        .run_startup_recovery()
         .await
-        .expect("an item saved by an earlier run");
-    // This run's hub has never seen the session: its view starts empty.
-    let publisher = publisher(&fixture);
+        .expect("reopened startup repair");
+    let stop = CancellationToken::new();
+    let _stop = stop.clone().drop_guard();
+    tokio::spawn(reopened_task.run(stop.child_token()));
+
+    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+        .await
+        .expect("operations store");
+    let hub = Arc::new(ProviderSessionEventHub::new(
+        Arc::new(tokio::sync::Mutex::new(store)),
+        clock,
+    ));
+    let incarnation: uuid::Uuid = "019f0000-0000-7000-8000-00000000b003"
+        .parse()
+        .expect("incarnation");
+    let (inbox, inbox_task) =
+        hub.owner_inbox(session.clone(), NonZeroUsize::new(8).expect("capacity"));
+    inbox
+        .install_incarnation(None, incarnation)
+        .expect("install owner");
+    tokio::spawn(inbox_task.expect("inbox worker").run(stop.clone()));
+
+    let publisher = DurablePublisher::new(
+        inbox,
+        Some(Arc::clone(&reopened_writer)),
+        session_input,
+        RegistrationLookup::new(Arc::downgrade(&hub), session.clone()),
+    );
+    let stamp_at = |sequence| crate::owner_inbox::HubPublicationStamp {
+        incarnation,
+        sequence,
+    };
     let note = named(ItemFamily::AgentMessage, "after-restart");
-    publisher
-        .publish_rebase(stamp(&fixture, 1), baseline())
-        .await;
+    publisher.publish_rebase(stamp_at(1), baseline()).await;
 
     let outcome = publisher
         .publish_commit(
-            stamp(&fixture, 2),
+            stamp_at(2),
             vec![
                 started("turn-1"),
                 drafted(&note, reply("new")),
@@ -118,12 +191,29 @@ async fn items_after_a_restart_take_places_after_every_place_the_log_already_hol
             0,
         )
         .await;
-    let shown = fixture
-        .hub
-        .typed_items_snapshot(fixture.session.clone())
+    let shown = hub
+        .typed_items_snapshot(session.clone())
         .await
         .expect("typed items");
-    let saved = saved_item_events(&fixture).await;
+    let head = reopened_writer
+        .head(&session_key)
+        .await
+        .expect("head")
+        .expect("reopened history head");
+    let saved: Vec<(&'static str, String, u64)> = reopened_writer
+        .events_after(&head.history_id, 0, 100)
+        .await
+        .expect("reopened events")
+        .into_iter()
+        .filter_map(|event| match event.record.payload {
+            SessionLogEventPayload::ItemOpened { item } => Some(("opened", item)),
+            SessionLogEventPayload::ItemFinished { item } => Some(("finished", item)),
+            SessionLogEventPayload::ItemCorrected { item } => Some(("corrected", item)),
+            SessionLogEventPayload::ItemInterrupted { item } => Some(("interrupted", item)),
+            _ => None,
+        })
+        .map(|(kind, item)| (kind, item.id.as_str().to_owned(), item.order.get()))
+        .collect();
 
     assert_eq!(outcome, DurablePublicationOutcome::Applied);
     let [new_item] = shown.items.as_slice() else {
@@ -131,16 +221,19 @@ async fn items_after_a_restart_take_places_after_every_place_the_log_already_hol
     };
     assert!(
         new_item.order.get() > 7,
-        "the new item sorts after the saved one: {}",
+        "the new item sorts after the saved one across writer reopen: {}",
         new_item.order.get()
     );
     assert_eq!(
-        saved.last(),
-        Some(&(
-            "finished",
-            new_item.id.as_str().to_owned(),
-            new_item.order.get()
-        ))
+        saved,
+        vec![
+            ("finished", "earlier".to_owned(), 7),
+            (
+                "finished",
+                new_item.id.as_str().to_owned(),
+                new_item.order.get()
+            ),
+        ]
     );
 }
 
