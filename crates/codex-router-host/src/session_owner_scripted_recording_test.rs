@@ -227,7 +227,13 @@ async fn v25_store_faults_a_behind_log_refuses_new_turns_before_the_harness_and_
             .clock
             .advance(switchboard_session_events::BUSY_RECOVERY_PROBE_INTERVAL)
             .expect("advance the injected clock");
-        for _ in 0..50 {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        // Synchronize with sqlx's worker thread (an in-flight `force_group` or
+        // `probe_busy_store` holding `writer.store`) via a read-only head query; writes nothing.
+        let _ = log.head(&session_key).await.expect("read-only head sync");
+        for _ in 0..20 {
             tokio::task::yield_now().await;
         }
         recovered = log.recording_health(&session_key);
