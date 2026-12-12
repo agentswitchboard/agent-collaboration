@@ -146,11 +146,73 @@ async fn items_after_a_restart_take_places_after_every_place_the_log_already_hol
 
 #[tokio::test]
 async fn wait_for_settings_observes_a_setting_batch_queued_behind_an_item_save() {
-    use session_event_model::{SessionEvent, SessionSettings};
-    use std::time::Duration;
+    use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
-    let fixture = fixture(8).await;
-    let publisher = publisher(&fixture);
+    use collaboration_contracts::SessionEventHub as _;
+    use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+    use session_event_model::{SessionEvent, SessionSettings};
+    use switchboard_session_store::ProviderOperationStore;
+    use tokio_util::sync::CancellationToken;
+
+    use crate::{
+        DurablePublisher, ProviderSessionEventHub, RecordingBudget, RegistrationLookup,
+        SessionLogWriter, durable_publication::session_log_input,
+    };
+
+    let root = tempfile::tempdir().expect("temporary store");
+    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+        .await
+        .expect("operations store");
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let runtime_clock: Arc<dyn RuntimeClock> = clock.clone();
+    let hub = Arc::new(ProviderSessionEventHub::new(
+        Arc::new(tokio::sync::Mutex::new(store)),
+        Arc::clone(&runtime_clock),
+    ));
+    let (writer, writer_task) = SessionLogWriter::open(
+        &root
+            .path()
+            .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+        runtime_clock,
+        RecordingBudget::default(),
+    )
+    .await
+    .expect("session log");
+    writer.run_startup_recovery().await.expect("startup repair");
+    let stop = CancellationToken::new();
+    let _stop = stop.clone().drop_guard();
+    tokio::spawn(writer_task.run(stop.child_token()));
+
+    let session: message_board::SessionRef = serde_json::from_value(serde_json::json!({
+        "endpoint": {"serviceId": "019f0000-0000-7000-8000-00000000a001", "endpointId": "claude-local"},
+        "sessionId": "019f0000-0000-7000-8000-00000000a002",
+    }))
+    .expect("session");
+    let incarnation: uuid::Uuid = "019f0000-0000-7000-8000-00000000a003"
+        .parse()
+        .expect("incarnation");
+    let (inbox, task) = hub.owner_inbox(session.clone(), NonZeroUsize::new(8).expect("capacity"));
+    inbox
+        .install_incarnation(None, incarnation)
+        .expect("install owner");
+    tokio::spawn(task.expect("inbox worker").run(stop.clone()));
+    let publisher = DurablePublisher::new(
+        inbox,
+        Some(writer),
+        session_log_input(&session),
+        RegistrationLookup::new(Arc::downgrade(&hub), session.clone()),
+    );
+    let stamp_at = |sequence| crate::owner_inbox::HubPublicationStamp {
+        incarnation,
+        sequence,
+    };
+    let latest_settings = |snapshot: &[collaboration_contracts::HubEvent]| {
+        snapshot.iter().rev().find_map(|event| match &event.event {
+            SessionEvent::SettingsChanged { settings } => Some(settings.clone()),
+            _ => None,
+        })
+    };
+
     let old_settings = SessionSettings {
         model: Some("old".to_owned()),
         ..SessionSettings::default()
@@ -160,47 +222,128 @@ async fn wait_for_settings_observes_a_setting_batch_queued_behind_an_item_save()
         ..SessionSettings::default()
     };
     let mut initial = baseline();
-    initial.settings = Some(old_settings);
-    publisher.publish_rebase(stamp(&fixture, 1), initial).await;
+    initial.settings = Some(old_settings.clone());
+    publisher.publish_rebase(stamp_at(1), initial).await;
 
-    let note = named(ItemFamily::SessionNote, "commands");
+    // 1. While old_settings is active, wait_for_settings must stay pending until the injected
+    //    clock passes its deadline, and then return false.
+    let wait = Duration::from_secs(10);
+    let mut timed_out = tokio::spawn({
+        let hub = Arc::clone(&hub);
+        let session = session.clone();
+        let expected = new_settings.clone();
+        async move { hub.wait_for_settings(&session, &expected, wait).await }
+    });
+    tokio::select! {
+        result = &mut timed_out => {
+            panic!("wait_for_settings must not resolve before deadline while old_settings is active: {result:?}");
+        }
+        () = clock.not_due_check_now(ClockInstant::ZERO.after(wait)) => {}
+    }
+    clock
+        .advance(Duration::from_secs(5))
+        .expect("advance half deadline");
+    tokio::task::yield_now().await;
+    assert!(
+        !timed_out.is_finished(),
+        "wait_for_settings stays pending before its deadline"
+    );
+    clock
+        .advance(Duration::from_secs(5))
+        .expect("advance past deadline");
+    assert!(
+        !timed_out.await.expect("timeout task"),
+        "wait_for_settings returns false when the deadline elapses before new_settings applies"
+    );
+
+    // 2. Spawned ahead of an item save and a queued settings batch, wait_for_settings stays
+    //    pending through the item save and resolves true only once new_settings is in the hub.
+    let mut waiter = tokio::spawn({
+        let hub = Arc::clone(&hub);
+        let session = session.clone();
+        let expected = new_settings.clone();
+        async move { hub.wait_for_settings(&session, &expected, wait).await }
+    });
+    tokio::select! {
+        result = &mut waiter => {
+            panic!("wait_for_settings must not resolve before new_settings is published: {result:?}");
+        }
+        () = clock.not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(20))) => {}
+    }
+
+    let first_note = named(ItemFamily::SessionNote, "commands-1");
+    let first_outcome = publisher
+        .publish_commit(
+            stamp_at(2),
+            vec![
+                drafted(
+                    &first_note,
+                    session_event_model::DraftItemBody::Session(SessionBody::Notice {
+                        text: "review-1".to_owned(),
+                    }),
+                ),
+                HubPublicationFact::Item(TypedItemFact::Completed {
+                    correlation: first_note,
+                }),
+            ],
+            0,
+        )
+        .await;
+    assert_eq!(first_outcome, DurablePublicationOutcome::Applied);
+    tokio::task::yield_now().await;
+    assert!(
+        !waiter.is_finished(),
+        "an unrelated item save must not satisfy wait_for_settings"
+    );
+
+    let second_note = named(ItemFamily::SessionNote, "commands-2");
     let save_note = publisher.publish_commit(
-        stamp(&fixture, 2),
+        stamp_at(3),
         vec![
             drafted(
-                &note,
+                &second_note,
                 session_event_model::DraftItemBody::Session(SessionBody::Notice {
-                    text: "review".to_owned(),
+                    text: "review-2".to_owned(),
                 }),
             ),
-            HubPublicationFact::Item(TypedItemFact::Completed { correlation: note }),
+            HubPublicationFact::Item(TypedItemFact::Completed {
+                correlation: second_note,
+            }),
         ],
         0,
     );
     let publish_settings = publisher.publish_commit(
-        stamp(&fixture, 3),
+        stamp_at(4),
         vec![HubPublicationFact::Event(SessionEvent::SettingsChanged {
             settings: new_settings.clone(),
         })],
         0,
     );
-    let waited =
-        fixture
-            .hub
-            .wait_for_settings(&fixture.session, &new_settings, Duration::from_secs(10));
-    let (note_outcome, settings_outcome, applied) =
-        tokio::join!(save_note, publish_settings, waited);
+    let save_task = tokio::spawn(save_note);
+    let settings_task = tokio::spawn(publish_settings);
 
-    assert_eq!(note_outcome, DurablePublicationOutcome::Applied);
-    assert_eq!(settings_outcome, DurablePublicationOutcome::Applied);
     assert!(
-        applied,
-        "wait_for_settings observes the queued setting change"
+        waiter.await.expect("waiter task"),
+        "wait_for_settings resolves true once the queued setting change applies"
     );
+    let attachment = hub.attach(session.clone()).await.expect("hub attachment");
+    assert_eq!(
+        latest_settings(&attachment.snapshot),
+        Some(new_settings.clone()),
+        "the hub snapshot already holds new_settings at the moment wait_for_settings resolves"
+    );
+    assert_eq!(
+        save_task.await.expect("save task"),
+        DurablePublicationOutcome::Applied
+    );
+    assert_eq!(
+        settings_task.await.expect("settings task"),
+        DurablePublicationOutcome::Applied
+    );
+
+    // 3. Already-applied settings return true immediately (even with a zero wait).
     assert!(
-        fixture
-            .hub
-            .wait_for_settings(&fixture.session, &new_settings, Duration::from_secs(10))
+        hub.wait_for_settings(&session, &new_settings, Duration::ZERO)
             .await,
         "already-applied settings return immediately"
     );
