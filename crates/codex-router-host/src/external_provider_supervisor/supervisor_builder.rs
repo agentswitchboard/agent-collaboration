@@ -101,6 +101,7 @@ impl ExternalProviderSupervisor {
             .open(target.clone(), binding.session_setup.work_roots())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn owner_door(
         &self,
         endpoint: &EndpointRef,
