@@ -268,7 +268,7 @@ impl DurablePublisher {
                         session,
                         registration: Arc::clone(&registration),
                     };
-                    match stage_queue.drive_until_answered(rx, &driver_ctx).await {
+                    match stage_queue.drive_until_answered(rx, driver_ctx).await {
                         Some(StagedCommitOutcome::Ready { facts, durable }) => (facts, durable),
                         Some(StagedCommitOutcome::LogRefused(refusal)) => {
                             tracing::warn!(
@@ -354,7 +354,7 @@ impl DurablePublisher {
                         session,
                         registration: Arc::clone(&registration),
                     };
-                    match stage_queue.drive_until_answered(rx, &driver_ctx).await {
+                    match stage_queue.drive_until_answered(rx, driver_ctx).await {
                         Some(result) => result,
                         None => Err(crate::owner_inbox::StagingRefused),
                     }

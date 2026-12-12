@@ -122,6 +122,15 @@ impl SessionHistory {
         &mut self,
         replace_history: bool,
     ) -> Result<(), HubPublicationRefusal> {
+        self.reset_owner_history_with_turn(replace_history, None, false)
+    }
+
+    fn reset_owner_history_with_turn(
+        &mut self,
+        replace_history: bool,
+        active_turn_id: Option<&str>,
+        turn_running: bool,
+    ) -> Result<(), HubPublicationRefusal> {
         let replay_epoch = self
             .replay_epoch
             .checked_add(1)
@@ -137,7 +146,8 @@ impl SessionHistory {
         self.turn_running = false;
         self.state = SessionState::Unloaded;
         self.settings = None;
-        self.typed.reset(replay_epoch, replace_history);
+        self.typed
+            .reset_with_turn(replay_epoch, replace_history, active_turn_id, turn_running);
         if replace_history {
             self.events.clear();
             self.items.clear();
@@ -155,7 +165,11 @@ impl SessionHistory {
         if !replace_history && self.next_sequence.checked_add(3).is_none() {
             return Err(HubPublicationRefusal::Projection);
         }
-        self.reset_owner_history(replace_history)?;
+        self.reset_owner_history_with_turn(
+            replace_history,
+            baseline.active_turn_id.as_deref(),
+            baseline.turn_running,
+        )?;
         self.turn_running = baseline.turn_running;
         if let Some(capabilities) = baseline.capabilities {
             self.commit_owner_event(SessionEvent::CapabilitiesChanged { capabilities })?;

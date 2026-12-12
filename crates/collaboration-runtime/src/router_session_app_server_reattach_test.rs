@@ -258,6 +258,7 @@ async fn concrete_hub_epoch_resync_reattaches_same_tui_socket()
             baseline: Box::new(HubPublicationBaseline {
                 state: session_event_model::SessionState::Idle,
                 turn_running: false,
+                active_turn_id: None,
                 capabilities: None,
                 settings: None,
                 skills: session_event_model::SkillView::Unknown,

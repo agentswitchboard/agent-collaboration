@@ -14,13 +14,13 @@ use message_board::SessionRef;
 use switchboard_session_log::{SessionLogEventContext, SessionLogEventPayload, SessionLogKey};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use super::super::typed_items::{ItemLogPlan, ItemLogStep, ItemLogUndo, LiveTextStep};
+use super::super::typed_items::{ItemLogPlan, ItemLogStep, ItemLogUndo};
 use super::super::{ProviderSessionEventHub, SessionHistory};
 use super::{
     HubHistoryAvailability, HubPublicationBaseline, HubPublicationFact, HubSessionInbox,
     StagedItemChange, StagedItemChanges, session_log_facts::lasting_log_fact,
 };
-use crate::SessionLogWriter;
+use crate::{SessionLogWriter, session_log_writer::LiveTextStep};
 
 /// One owner batch staged against the typed view and planned against `log_record`.
 /// Retaining `steps` lets a coalesced run re-plan against the reverted `log_record` without
@@ -29,7 +29,7 @@ pub(crate) struct PlannedCommit {
     pub(crate) facts: Vec<HubPublicationFact>,
     pub(crate) steps: Vec<ItemLogStep>,
     pub(crate) events: Vec<(SessionLogEventPayload, SessionLogEventContext)>,
-    pub(crate) live: Vec<LiveTextStep>,
+    pub(crate) live: Vec<(usize, LiveTextStep)>,
     pub(crate) undo: ItemLogUndo,
 }
 
@@ -178,7 +178,11 @@ impl ProviderSessionEventHub {
         let replace_items =
             inbox.displaces_projection() || baseline.history == HubHistoryAvailability::Unavailable;
         history.typed.begin_staging();
-        history.typed.reset_allocator(replace_items);
+        history.typed.reset_allocator(
+            replace_items,
+            baseline.active_turn_id.as_deref(),
+            baseline.turn_running,
+        );
         history.typed.end_staging();
         Ok(())
     }
@@ -233,7 +237,7 @@ fn stage_facts(
                 staged_facts.push(HubPublicationFact::ReplayedEvent(event));
             }
             HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable => {
-                history.typed.reset_allocator(true);
+                history.typed.reset_allocator(true, None, false);
                 staged_facts.push(fact);
             }
             HubPublicationFact::PreviousTurnEnded { .. }

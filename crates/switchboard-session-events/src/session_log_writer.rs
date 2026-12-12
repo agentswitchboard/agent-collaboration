@@ -26,7 +26,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
-use crate::owner_inbox::LiveTextStep;
 use crate::recording_health::{
     BUSY_RECOVERY_PROBE_INTERVAL, HealthState, NewTurnAdmission, RecordingBehindReason,
     RecordingBudget, RecordingHealth,
@@ -218,6 +217,7 @@ mod pending_save_work;
 pub(crate) use pending_save_work::PendingSaveWork;
 #[path = "session_log_live.rs"]
 mod session_log_live;
+pub(crate) use session_log_live::LiveTextStep;
 pub use session_log_live::{
     LivePartKind, LiveTextAddition, LiveTextRefusal, OpenPartText, SessionLiveChange,
     SessionLiveCut,

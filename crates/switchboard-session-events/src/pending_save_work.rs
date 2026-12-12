@@ -9,11 +9,9 @@ use switchboard_session_log::{
     NewSessionLogEvent, SessionLogKey, SessionLogSessionInput, SessionRegistrationBinding,
 };
 
-use crate::owner_inbox::LiveTextStep;
-
 use super::{
-    EventsReceipt, SessionLogCommitFailure, SessionLogWriter, coalesced_events_request,
-    events_not_queued,
+    EventsReceipt, LiveTextStep, SessionLogCommitFailure, SessionLogWriter,
+    coalesced_events_request, events_not_queued,
 };
 
 /// One save's work, counted as its session's unanswered work since it was reserved. The count
@@ -35,7 +33,16 @@ impl SessionLogWriter {
         self: &Arc<Self>,
         session: SessionLogKey,
     ) -> PendingSaveWork {
-        let queued_at = self.clock.monotonic_now();
+        self.reserve_pending_work_at(session, self.clock.monotonic_now())
+    }
+
+    /// Counts a save for `session` as unanswered work anchored at `queued_at` (preserves original
+    /// publication age across coalesced `LogRefused` replay for R48).
+    pub(crate) fn reserve_pending_work_at(
+        self: &Arc<Self>,
+        session: SessionLogKey,
+        queued_at: ClockInstant,
+    ) -> PendingSaveWork {
         self.health_state().work_queued(&session, queued_at);
         PendingSaveWork {
             writer: Arc::clone(self),
@@ -47,6 +54,10 @@ impl SessionLogWriter {
 }
 
 impl PendingSaveWork {
+    /// When this save's work was first reserved on the writer's clock.
+    pub(crate) const fn queued_at(&self) -> ClockInstant {
+        self.queued_at
+    }
     /// Submits one coalesced `WriterRequest::Events` carrying every reservation in `reservations`
     /// atomically (all for the same session), so `record_health` / `queue_counted` uncount every
     /// timestamp together with zero `is_idle()` race (R48), and `publish_saved` delivers

@@ -1,63 +1,32 @@
 //! Single-flight coalesced staging and save queue for one session owner (DEL-12, B1–B5, R47/R48).
 //!
-//! At most one SQLite save is ever in flight per session (`B1`), while back-to-back normal
-//! commits coalesce into one combined `WriterRequest::Events` commit (`Rebase`, `ReplayBoundary`,
-//! and `HistoryUnavailable` run alone). On coalesced `LogRefused`, SQLite rolls back atomically,
-//! `log_record` reverts in reverse order, and already-staged commits replay individually.
+//! At most one SQLite save is ever in flight per session (`B1`), driven by a detached Tokio task
+//! spawned on demand so cancelling a caller future never aborts an in-flight save, rollback, or
+//! surviving coalesced sibling (`S1`). Back-to-back normal commits coalesce into one combined
+//! `WriterRequest::Events` commit (`Rebase`, `ReplayBoundary`, and `HistoryUnavailable` run
+//! alone).
 
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, PoisonError},
 };
 
-use switchboard_session_log::{
-    NewSessionLogEvent, SessionLogEventId, SessionLogEventPayload, SessionLogEventRefusal,
-    SessionLogSessionInput, SessionRegistrationBinding, StoredSessionLogEvent,
-};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::oneshot;
 
-use super::{
-    BatchNotSaved, LastingSave, may_save, publish_context::FULL_INBOX_WAIT, stored_events,
-};
+use super::publish_context::FULL_INBOX_WAIT;
 use crate::{
-    ProviderSessionEventHub, RegistrationLookup, SessionLogWriter,
-    owner_inbox::{
-        HubPublicationBaseline, HubPublicationFact, HubSessionInbox, PlannedCommit, StagingRefused,
-        tell_live_text,
-    },
-    registration_lookup::RegistrationForSave,
+    owner_inbox::{HubPublicationBaseline, HubPublicationFact, HubSessionInbox, StagingRefused},
     session_log_writer::PendingSaveWork,
 };
 
+#[path = "durable_publication_commit_run.rs"]
+mod commit_run;
+
+use commit_run::{QueuedCommit, drive_commit_run};
+pub(super) use commit_run::{StageDriverContext, StagedCommitOutcome};
+
 /// Upper bound on how many consecutive normal commits coalesce into one SQLite save.
 const MAX_COALESCED_COMMITS: usize = 64;
-
-type EventRecord = (SessionLogEventId, String, SessionLogEventPayload);
-
-/// Result of staging (and saving, when needed) one commit through [`StageQueue`].
-pub(super) enum StagedCommitOutcome {
-    Ready {
-        facts: Vec<HubPublicationFact>,
-        durable: Option<Vec<StoredSessionLogEvent>>,
-    },
-    LogRefused(SessionLogEventRefusal),
-    Unsaved(String),
-    Refused,
-}
-
-/// Shared handles each leader turn needs to stage and commit against the session log.
-pub(super) struct StageDriverContext {
-    pub(super) writer: Arc<SessionLogWriter>,
-    pub(super) session: SessionLogSessionInput,
-    pub(super) registration: Arc<RegistrationLookup>,
-}
-
-struct QueuedCommit {
-    seq: u64,
-    facts: Vec<HubPublicationFact>,
-    reserved: Option<PendingSaveWork>,
-    reply: oneshot::Sender<StagedCommitOutcome>,
-}
 
 struct QueuedRebase {
     seq: u64,
@@ -94,15 +63,14 @@ struct StageQueueState {
     waiting: VecDeque<QueuedStage>,
 }
 
-/// Per-session FIFO single-flight queue with cancellation-safe leader election.
+/// Per-session FIFO single-flight queue driven by an on-demand detached Tokio task (`S1`).
 #[derive(Default)]
 pub(super) struct StageQueue {
     state: Mutex<StageQueueState>,
-    notify: Notify,
 }
 
 /// Removes a still-waiting entry (and immediately drops its `PendingSaveWork`) if the caller's
-/// future is dropped before a leader pops it from `waiting` (R48).
+/// future is dropped before the detached driver pops it from `waiting` (R48).
 pub(super) struct StageTicket<T> {
     queue: Arc<StageQueue>,
     seq: u64,
@@ -124,15 +92,40 @@ impl<T> Drop for StageTicket<T> {
     }
 }
 
-/// Releases `active` and wakes the next waiting caller even if the active driver is cancelled.
+/// Releases `active` (and spawns a successor if work remains) if the detached driver panics.
 struct ActiveDriverGuard {
     queue: Arc<StageQueue>,
+    ctx: StageDriverContext,
+    defused: bool,
+}
+
+impl ActiveDriverGuard {
+    fn defuse(mut self) {
+        self.defused = true;
+    }
 }
 
 impl Drop for ActiveDriverGuard {
     fn drop(&mut self) {
-        self.queue.lock_state().active = false;
-        self.queue.notify.notify_one();
+        if self.defused {
+            return;
+        }
+        let handle = tokio::runtime::Handle::try_current().ok();
+        let respawn = {
+            let mut state = self.queue.lock_state();
+            if state.waiting.is_empty() || handle.is_none() {
+                state.active = false;
+                false
+            } else {
+                true
+            }
+        };
+        if respawn && let Some(handle) = handle {
+            handle.spawn(run_queue_until_empty(
+                Arc::clone(&self.queue),
+                self.ctx.clone(),
+            ));
+        }
     }
 }
 
@@ -192,74 +185,74 @@ impl StageQueue {
         })
     }
 
-    /// Drives the queue as leader when idle, or waits until `ticket` is answered or leadership opens.
+    /// Ensures a detached driver is running for queued work and awaits `ticket`'s answer.
     pub(super) async fn drive_until_answered<T>(
         self: &Arc<Self>,
         mut ticket: StageTicket<T>,
-        ctx: &StageDriverContext,
+        ctx: StageDriverContext,
     ) -> Option<T> {
-        loop {
-            if let Ok(outcome) = ticket.rx.try_recv() {
-                return Some(outcome);
+        self.ensure_driver_started(ctx);
+        (&mut ticket.rx).await.ok()
+    }
+
+    fn ensure_driver_started(self: &Arc<Self>, ctx: StageDriverContext) {
+        let should_spawn = {
+            let mut state = self.lock_state();
+            if state.active || state.waiting.is_empty() {
+                false
+            } else {
+                state.active = true;
+                true
             }
-            // Register interest before checking `state.active` so a concurrent guard drop
-            // between releasing `state` and awaiting `notified` can never lose a wakeup.
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            let became_leader = {
-                let mut state = self.lock_state();
-                let idle = !state.active;
-                if idle {
-                    state.active = true;
-                }
-                idle
-            };
-            if became_leader {
-                let guard = ActiveDriverGuard {
-                    queue: Arc::clone(self),
-                };
-                drive_one_turn(self, ctx).await;
-                drop(guard);
-                continue;
-            }
-            tokio::select! {
-                biased;
-                outcome = &mut ticket.rx => return outcome.ok(),
-                () = notified => {}
-            }
+        };
+        if should_spawn {
+            tokio::spawn(run_queue_until_empty(Arc::clone(self), ctx));
         }
     }
 
-    fn pop_next_turn(&self) -> Option<DriverTurn> {
-        let mut state = self.lock_state();
-        while state.waiting.front().is_some_and(QueuedStage::is_closed) {
-            let _dropped = state.waiting.pop_front();
-        }
-        match state.waiting.pop_front()? {
-            QueuedStage::Rebase(rebase) => Some(DriverTurn::Rebase(rebase)),
-            QueuedStage::Commit(first_commit) => {
-                let boundary = is_boundary_commit(&first_commit.facts);
-                let mut commits = vec![first_commit];
-                if !boundary {
-                    while commits.len() < MAX_COALESCED_COMMITS {
-                        while state.waiting.front().is_some_and(QueuedStage::is_closed) {
-                            let _dropped = state.waiting.pop_front();
-                        }
-                        if !matches!(
-                            state.waiting.front(),
-                            Some(QueuedStage::Commit(next)) if !is_boundary_commit(&next.facts)
-                        ) {
-                            break;
-                        }
-                        if let Some(QueuedStage::Commit(next)) = state.waiting.pop_front() {
-                            commits.push(next);
+    fn pop_next_turn_or_deactivate(&self) -> Option<DriverTurn> {
+        let mut closed = Vec::new();
+        let turn = {
+            let mut state = self.lock_state();
+            while state.waiting.front().is_some_and(QueuedStage::is_closed) {
+                if let Some(entry) = state.waiting.pop_front() {
+                    closed.push(entry);
+                }
+            }
+            match state.waiting.pop_front() {
+                None => {
+                    state.active = false;
+                    None
+                }
+                Some(QueuedStage::Rebase(rebase)) => Some(DriverTurn::Rebase(rebase)),
+                Some(QueuedStage::Commit(first_commit)) => {
+                    let boundary = is_boundary_commit(&first_commit.facts);
+                    let mut commits = vec![first_commit];
+                    if !boundary {
+                        while commits.len() < MAX_COALESCED_COMMITS {
+                            while state.waiting.front().is_some_and(QueuedStage::is_closed) {
+                                if let Some(entry) = state.waiting.pop_front() {
+                                    closed.push(entry);
+                                }
+                            }
+                            if !matches!(
+                                state.waiting.front(),
+                                Some(QueuedStage::Commit(next)) if !is_boundary_commit(&next.facts)
+                            ) {
+                                break;
+                            }
+                            if let Some(QueuedStage::Commit(next)) = state.waiting.pop_front() {
+                                commits.push(next);
+                            }
                         }
                     }
+                    Some(DriverTurn::Commits(commits))
                 }
-                Some(DriverTurn::Commits(commits))
             }
-        }
+        };
+        // Drop closed entries outside `state` lock so `PendingSaveWork::drop` never nests locks.
+        drop(closed);
+        turn
     }
 
     fn push_front_commits(&self, commits: Vec<QueuedCommit>) {
@@ -288,312 +281,36 @@ fn is_boundary_commit(facts: &[HubPublicationFact]) -> bool {
     })
 }
 
-async fn drive_one_turn(queue: &StageQueue, ctx: &StageDriverContext) {
-    let Some(turn) = queue.pop_next_turn() else {
-        return;
+async fn run_queue_until_empty(queue: Arc<StageQueue>, ctx: StageDriverContext) {
+    let guard = ActiveDriverGuard {
+        queue: Arc::clone(&queue),
+        ctx: ctx.clone(),
+        defused: false,
     };
-    match turn {
-        DriverTurn::Rebase(rebase) => {
-            let outcome = match ctx.registration.hub() {
-                Some(hub) => {
-                    hub.stage_owner_rebase(
-                        ctx.registration.session(),
-                        &rebase.inbox,
-                        &rebase.baseline,
-                        &ctx.writer,
-                        FULL_INBOX_WAIT,
-                    )
-                    .await
-                }
-                None => Ok(()),
-            };
-            let _ = rebase.reply.send(outcome);
-        }
-        DriverTurn::Commits(commits) => drive_commit_run(queue, ctx, commits).await,
-    }
-}
-
-async fn resolve_registration(
-    registration: &RegistrationLookup,
-) -> Option<SessionRegistrationBinding> {
-    match registration.for_save_now() {
-        RegistrationForSave::Ready(binding) => binding,
-        RegistrationForSave::NeedsLookup => registration.resolve_for_save().await,
-    }
-}
-
-struct StagedEntry {
-    reply: oneshot::Sender<StagedCommitOutcome>,
-    planned: PlannedCommit,
-    event_count: usize,
-}
-
-async fn drive_commit_run(
-    queue: &StageQueue,
-    ctx: &StageDriverContext,
-    commits: Vec<QueuedCommit>,
-) {
-    // Resolve any uncached Central registration ONCE before taking `SessionHistory` (B4).
-    let binding = if commits.iter().any(|commit| may_save(&commit.facts)) {
-        resolve_registration(&ctx.registration).await
-    } else {
-        None
-    };
-
-    let hub = ctx.registration.hub();
-    let mut history_lock = match &hub {
-        Some(hub) => match hub
-            .lock_staging_history(
-                ctx.registration.session(),
-                &ctx.writer,
-                &ctx.session.session_key,
-                FULL_INBOX_WAIT,
-            )
-            .await
-        {
-            Ok(lock) => Some(lock),
-            Err(StagingRefused) => {
-                for commit in commits {
-                    drop(commit.reserved);
-                    let _caller_gone = commit.reply.send(StagedCommitOutcome::Refused);
-                }
-                return;
-            }
-        },
-        None => None,
-    };
-
-    let mut staged = Vec::with_capacity(commits.len());
-    let mut reservations = Vec::with_capacity(commits.len());
-    let mut all_events = Vec::new();
-    let mut all_records: Vec<EventRecord> = Vec::new();
-    let mut refused_tail: Option<oneshot::Sender<StagedCommitOutcome>> = None;
-
-    let mut iter = commits.into_iter();
-    while let Some(commit) = iter.next() {
-        let planned = match &mut history_lock {
-            Some(lock) => match lock.stage_and_plan(commit.facts) {
-                Ok(planned) => planned,
-                Err(StagingRefused) => {
-                    drop(commit.reserved);
-                    refused_tail = Some(commit.reply);
-                    let remaining: Vec<QueuedCommit> = iter.collect();
-                    queue.push_front_commits(remaining);
-                    break;
-                }
-            },
-            None => PlannedCommit::unstaged(commit.facts),
+    loop {
+        let Some(turn) = queue.pop_next_turn_or_deactivate() else {
+            guard.defuse();
+            return;
         };
-        if let Some(reserved) = commit.reserved {
-            reservations.push(reserved);
-        }
-        let event_count = planned.events.len();
-        append_events_and_records(
-            &ctx.writer,
-            planned.events.iter().cloned(),
-            &mut all_events,
-            &mut all_records,
-        );
-        staged.push(StagedEntry {
-            reply: commit.reply,
-            planned,
-            event_count,
-        });
-    }
-
-    // Pure streaming run: no durable save needed, release history and tell live text now (B2).
-    if all_events.is_empty() {
-        drop(history_lock);
-        drop(reservations);
-        for entry in staged {
-            if !entry.planned.live.is_empty() {
-                tell_live_text(&ctx.writer, &ctx.session.session_key, entry.planned.live);
-            }
-            let _ = entry.reply.send(StagedCommitOutcome::Ready {
-                facts: entry.planned.facts,
-                durable: None,
-            });
-        }
-        if let Some(reply) = refused_tail {
-            let _caller_gone = reply.send(StagedCommitOutcome::Refused);
-        }
-        return;
-    }
-
-    // Submit the coalesced save while `SessionHistory` is held (B4), carrying live text at each
-    // causal event-count boundary so `publish_saved` delivers it atomically on commit (B2, M20).
-    if reservations.is_empty() {
-        reservations.push(
-            ctx.writer
-                .reserve_pending_work(ctx.session.session_key.clone()),
-        );
-    }
-    let mut live_at_event_count = Vec::new();
-    let mut cumulative_events = 0;
-    for entry in &mut staged {
-        cumulative_events += entry.event_count;
-        if !entry.planned.live.is_empty() {
-            live_at_event_count.push((cumulative_events, std::mem::take(&mut entry.planned.live)));
-        }
-    }
-    let save = submit_save(ctx, reservations, binding, all_events, live_at_event_count);
-    drop(history_lock);
-
-    match save.committed(&ctx.registration).await {
-        Ok(committed) => {
-            let mut stored = stored_events(&committed, all_records).into_iter();
-            for entry in staged {
-                let durable = (entry.event_count > 0)
-                    .then(|| stored.by_ref().take(entry.event_count).collect());
-                let _ = entry.reply.send(StagedCommitOutcome::Ready {
-                    facts: entry.planned.facts,
-                    durable,
-                });
-            }
-        }
-        Err(BatchNotSaved::Unsaved(reason)) => {
-            let (undos, replies): (Vec<_>, Vec<_>) = staged
-                .into_iter()
-                .map(|e| (e.planned.undo, e.reply))
-                .unzip();
-            if let Some(hub) = &hub {
-                hub.revert_staged_logs(ctx.registration.session(), undos)
-                    .await;
-            }
-            for reply in replies {
-                let _ = reply.send(StagedCommitOutcome::Unsaved(reason.clone()));
-            }
-        }
-        Err(BatchNotSaved::LogRefused(refusal)) => {
-            let undos = staged
-                .iter_mut()
-                .map(|e| std::mem::take(&mut e.planned.undo))
-                .collect();
-            if let Some(hub) = &hub {
-                hub.revert_staged_logs(ctx.registration.session(), undos)
-                    .await;
-            }
-            if staged.len() == 1 {
-                let _ = staged
-                    .remove(0)
-                    .reply
-                    .send(StagedCommitOutcome::LogRefused(refusal));
-            } else {
-                replay_individually(hub.as_ref(), ctx, staged).await;
-            }
-        }
-    }
-
-    if let Some(reply) = refused_tail {
-        let _ = reply.send(StagedCommitOutcome::Refused);
-    }
-}
-
-fn submit_save(
-    ctx: &StageDriverContext,
-    reservations: Vec<PendingSaveWork>,
-    binding: Option<SessionRegistrationBinding>,
-    events: Vec<NewSessionLogEvent>,
-    live_at_event_count: Vec<(usize, Vec<crate::owner_inbox::LiveTextStep>)>,
-) -> LastingSave {
-    let carries_registration = binding.is_some();
-    LastingSave {
-        receipt: PendingSaveWork::submit_coalesced_events_with_registration(
-            reservations,
-            Some(ctx.session.clone()),
-            binding,
-            events,
-            live_at_event_count,
-        ),
-        carries_registration,
-    }
-}
-
-fn append_events_and_records(
-    writer: &SessionLogWriter,
-    planned: impl IntoIterator<
-        Item = (
-            SessionLogEventPayload,
-            switchboard_session_log::SessionLogEventContext,
-        ),
-    >,
-    events: &mut Vec<NewSessionLogEvent>,
-    records: &mut Vec<EventRecord>,
-) {
-    for (payload, context) in planned {
-        let event = NewSessionLogEvent {
-            context,
-            ..writer.new_event(payload)
-        };
-        records.push((
-            event.event_id.clone(),
-            event.request_id.clone(),
-            event.payload.clone(),
-        ));
-        events.push(event);
-    }
-}
-
-async fn replay_individually(
-    hub: Option<&Arc<ProviderSessionEventHub>>,
-    ctx: &StageDriverContext,
-    entries: Vec<StagedEntry>,
-) {
-    for entry in entries {
-        let binding = resolve_registration(&ctx.registration).await;
-        let (mut lock, plan_events, plan_live, plan_undo) = match hub {
-            Some(hub) => {
-                let Some(mut lock) = hub.lock_replan_history(ctx.registration.session()).await
-                else {
-                    let _ = entry.reply.send(StagedCommitOutcome::Refused);
-                    continue;
+        match turn {
+            DriverTurn::Rebase(rebase) => {
+                let outcome = match ctx.registration.hub() {
+                    Some(hub) => {
+                        hub.stage_owner_rebase(
+                            ctx.registration.session(),
+                            &rebase.inbox,
+                            &rebase.baseline,
+                            &ctx.writer,
+                            FULL_INBOX_WAIT,
+                        )
+                        .await
+                    }
+                    None => Ok(()),
                 };
-                let plan = lock.replan_staged(entry.planned.steps);
-                (Some(lock), plan.events, plan.live, plan.undo)
+                let _ = rebase.reply.send(outcome);
             }
-            None => (None, entry.planned.events, Vec::new(), entry.planned.undo),
-        };
-        if plan_events.is_empty() {
-            drop(lock);
-            if !plan_live.is_empty() {
-                tell_live_text(&ctx.writer, &ctx.session.session_key, plan_live);
-            }
-            let _ = entry.reply.send(StagedCommitOutcome::Ready {
-                facts: entry.planned.facts,
-                durable: None,
-            });
-            continue;
-        }
-        let mut events = Vec::with_capacity(plan_events.len());
-        let mut records = Vec::with_capacity(plan_events.len());
-        append_events_and_records(&ctx.writer, plan_events, &mut events, &mut records);
-        let live_at_event_count = if plan_live.is_empty() {
-            Vec::new()
-        } else {
-            vec![(events.len(), plan_live)]
-        };
-        let reserved = ctx
-            .writer
-            .reserve_pending_work(ctx.session.session_key.clone());
-        let save = submit_save(ctx, vec![reserved], binding, events, live_at_event_count);
-        drop(lock.take());
-        match save.committed(&ctx.registration).await {
-            Ok(committed) => {
-                let _ = entry.reply.send(StagedCommitOutcome::Ready {
-                    facts: entry.planned.facts,
-                    durable: Some(stored_events(&committed, records)),
-                });
-            }
-            Err(error) => {
-                if let Some(hub) = hub {
-                    hub.revert_staged_logs(ctx.registration.session(), vec![plan_undo])
-                        .await;
-                }
-                let outcome = match error {
-                    BatchNotSaved::LogRefused(refusal) => StagedCommitOutcome::LogRefused(refusal),
-                    BatchNotSaved::Unsaved(reason) => StagedCommitOutcome::Unsaved(reason),
-                };
-                let _ = entry.reply.send(outcome);
+            DriverTurn::Commits(commits) => {
+                drive_commit_run(&ctx, commits, |rem| queue.push_front_commits(rem)).await;
             }
         }
     }

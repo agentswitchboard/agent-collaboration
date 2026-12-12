@@ -124,6 +124,7 @@ fn baseline() -> HubPublicationBaseline {
     HubPublicationBaseline {
         state: SessionState::Idle,
         turn_running: false,
+        active_turn_id: None,
         capabilities: None,
         settings: None,
         skills: SkillView::Unknown,
@@ -529,3 +530,6 @@ mod adoption;
 
 #[path = "durable_publication_coalescing_test.rs"]
 mod coalescing;
+
+#[path = "durable_publication_closure_test.rs"]
+mod closure;

@@ -13,7 +13,6 @@ mod item_staging;
 mod owner_facts;
 #[path = "session_log_facts.rs"]
 mod session_log_facts;
-pub(crate) use super::typed_items::LiveTextStep;
 pub use super::typed_items::{StagedItemChange, StagedItemChanges};
 pub(crate) use item_staging::{PlannedCommit, StagingRefused, tell_live_text};
 pub use owner_facts::SETTINGS_SYNC_WAIT;
@@ -72,6 +71,9 @@ pub enum HubPublicationFact {
 pub struct HubPublicationBaseline {
     pub state: SessionState,
     pub turn_running: bool,
+    /// Active turn id when `turn_running` is true, so a replacing rebase keeps new drafts
+    /// associated with the running turn (S3).
+    pub active_turn_id: Option<String>,
     pub capabilities: Option<CapabilityReport>,
     pub settings: Option<SessionSettings>,
     pub skills: SkillView,

@@ -25,7 +25,7 @@ use super::{
     TypedItemChange,
     shown::{StagedItemChange, StagedItemOwner},
 };
-use crate::{LivePartKind, LiveTextAddition};
+use crate::{LivePartKind, LiveTextAddition, session_log_writer::LiveTextStep};
 
 /// One step of an owner batch, in the batch's order.
 #[derive(Clone)]
@@ -36,23 +36,12 @@ pub(crate) enum ItemLogStep {
     Change(StagedItemChange),
 }
 
-/// One change to an open part's live text.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum LiveTextStep {
-    Begin {
-        item_id: ItemId,
-        part_id: PartId,
-        kind: LivePartKind,
-        part_revision: u32,
-    },
-    Append(LiveTextAddition),
-}
-
 /// What a batch saves and tells, and how to take back what it recorded if it is not saved.
+/// Each live step carries the exact number of durable events already planned before it (`S2`).
 #[derive(Debug, Default)]
 pub(crate) struct ItemLogPlan {
     pub(crate) events: Vec<(SessionLogEventPayload, SessionLogEventContext)>,
-    pub(crate) live: Vec<LiveTextStep>,
+    pub(crate) live: Vec<(usize, LiveTextStep)>,
     pub(crate) undo: ItemLogUndo,
 }
 
@@ -178,6 +167,13 @@ impl BatchPlanner<'_> {
         self.plan.events.push((payload, context));
     }
 
+    fn record_live(&mut self, steps: Vec<LiveTextStep>) {
+        let at = self.plan.events.len();
+        self.plan
+            .live
+            .extend(steps.into_iter().map(|step| (at, step)));
+    }
+
     fn lasting(&mut self, payload: SessionLogEventPayload) {
         if let SessionLogEventPayload::TurnEnded { turn_id, outcome } = &payload {
             let mut closing: Vec<(u64, ItemId)> = self
@@ -271,7 +267,7 @@ impl BatchPlanner<'_> {
             LoggedState::Open => {
                 let steps = tell_parts(&item, &mut logged.parts);
                 logged.latest = item;
-                self.plan.live.extend(steps);
+                self.record_live(steps);
             }
         }
     }
@@ -285,7 +281,7 @@ impl BatchPlanner<'_> {
             },
             context.clone(),
         );
-        self.plan.live.extend(steps);
+        self.record_live(steps);
         self.record.items.insert(
             item.id.clone(),
             LoggedItem {

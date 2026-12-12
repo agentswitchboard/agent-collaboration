@@ -22,8 +22,6 @@ use switchboard_session_log::{
 use switchboard_session_payloads::{ItemId, PartId};
 use tokio::sync::broadcast;
 
-use crate::owner_inbox::LiveTextStep;
-
 use super::{SessionLogReadError, SessionLogWriter, WriterRequest};
 
 /// How many changes one session's live stream holds for its slowest reader before that reader
@@ -58,6 +56,19 @@ pub struct LiveTextAddition {
     pub part_revision: u32,
     pub from_byte: u32,
     pub text: String,
+}
+
+/// One change to an open part's live text, owned beside the live publisher to avoid a cycle
+/// between `session_log_writer` and `provider_session_event_hub`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum LiveTextStep {
+    Begin {
+        item_id: ItemId,
+        part_id: PartId,
+        kind: LivePartKind,
+        part_revision: u32,
+    },
+    Append(LiveTextAddition),
 }
 
 /// One change on a session's live stream, in the order the writer made it.

@@ -191,12 +191,15 @@ fn a_streamed_message_opens_empty_tells_its_text_live_and_finishes_whole_before_
     assert_eq!(
         opened.live,
         [
-            begin("reply", "text", LivePartKind::Text, 1),
-            append("reply", "text", 1, 0, "Hel"),
+            (2, begin("reply", "text", LivePartKind::Text, 1)),
+            (2, append("reply", "text", 1, 0, "Hel")),
         ]
     );
     assert!(streamed.events.is_empty(), "streaming saves no event");
-    assert_eq!(streamed.live, [append("reply", "text", 1, 3, "lo world")]);
+    assert_eq!(
+        streamed.live,
+        [(0, append("reply", "text", 1, 3, "lo world"))]
+    );
     assert_eq!(
         payloads(&finished),
         [
@@ -235,8 +238,8 @@ fn text_that_no_longer_continues_what_was_told_starts_a_new_revision_from_its_fi
     assert_eq!(
         replaced.live,
         [
-            begin("reply", "text", LivePartKind::Text, 2),
-            append("reply", "text", 2, 0, "…llo, world"),
+            (0, begin("reply", "text", LivePartKind::Text, 2)),
+            (0, append("reply", "text", 2, 0, "…llo, world")),
         ]
     );
 }
@@ -292,11 +295,11 @@ fn a_running_tools_output_streams_as_tool_output_and_its_finish_carries_the_agen
     assert_eq!(
         opened.live,
         [
-            begin("run", "toolOutput", LivePartKind::ToolOutput, 1),
-            append("run", "toolOutput", 1, 0, "a"),
+            (1, begin("run", "toolOutput", LivePartKind::ToolOutput, 1)),
+            (1, append("run", "toolOutput", 1, 0, "a")),
         ]
     );
-    assert_eq!(more.live, [append("run", "toolOutput", 1, 1, "b")]);
+    assert_eq!(more.live, [(0, append("run", "toolOutput", 1, 1, "b"))]);
     assert_eq!(
         payloads(&finished),
         [SessionLogEventPayload::ItemFinished {

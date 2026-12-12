@@ -43,9 +43,7 @@ pub use shown::{StagedItemChange, StagedItemChanges};
 
 #[path = "provider_session_item_log_adapter.rs"]
 mod item_log_adapter;
-pub(crate) use item_log_adapter::{
-    ItemLogPlan, ItemLogStep, ItemLogUndo, LiveTextStep, SessionLogItemRecord,
-};
+pub(crate) use item_log_adapter::{ItemLogPlan, ItemLogStep, ItemLogUndo, SessionLogItemRecord};
 
 /// The typed items of a session in their fixed order, under the history's number.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -247,17 +245,37 @@ impl TypedItemView {
     /// shown items go. Before the owner stages the view, the allocator starts again with them;
     /// after, the allocator was already reset when the batch was staged.
     pub(super) fn reset(&mut self, replay_epoch: u64, replace_items: bool) {
+        self.reset_with_turn(replay_epoch, replace_items, None, false);
+    }
+
+    /// Resets shown items and (when unstaged) the allocator, preserving or restoring the active
+    /// turn across a running-turn projection replacement (S3).
+    pub(super) fn reset_with_turn(
+        &mut self,
+        replay_epoch: u64,
+        replace_items: bool,
+        active_turn_id: Option<&str>,
+        turn_running: bool,
+    ) {
         self.shown.reset(replay_epoch, replace_items);
         if !self.staged_by_owner {
-            self.reset_allocator(replace_items);
+            self.reset_allocator(replace_items, active_turn_id, turn_running);
         }
     }
 
     /// The allocator starts again: with `replace_items` the items, their places and the
-    /// harness handles go; agent-named ids and the place floor stay (R25).
-    pub(super) fn reset_allocator(&mut self, replace_items: bool) {
+    /// harness handles go; agent-named ids and the place floor stay (R25). When `turn_running`
+    /// is true, `active_turn_id` (or the existing turn id if none was named) stays active (S3).
+    pub(super) fn reset_allocator(
+        &mut self,
+        replace_items: bool,
+        active_turn_id: Option<&str>,
+        turn_running: bool,
+    ) {
         self.open_group = None;
-        self.current_turn = None;
+        self.current_turn = active_turn_id
+            .and_then(|id| id.parse().ok())
+            .or_else(|| turn_running.then(|| self.current_turn.clone()).flatten());
         self.router_echoes.clear();
         if replace_items {
             self.items.clear();
