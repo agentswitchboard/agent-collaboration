@@ -261,6 +261,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 },
             });
         }
+        if let PersonFrame::McpPerson {
+            correlation,
+            request,
+        } = request
+        {
+            return self
+                .handle_mcp_person(connection, correlation, request)
+                .await;
+        }
         // A Board post takes its workspace's turn before the central turn, so
         // every Board call chooses its own turns.
         if let PersonFrame::Board { correlation, call } = request {
@@ -291,6 +300,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::CreateSession { .. }
             | PersonFrame::IssueMachineCapabilityTicket { .. }
             | PersonFrame::SubscribeTicketAuthority(_)
+            | PersonFrame::McpPerson { .. }
             | PersonFrame::Board { .. } => PersonLinkReply::ProtocolViolation,
             PersonFrame::CreateWorkspace {
                 correlation,
@@ -431,14 +441,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::PersonSessionApproval { .. }) => {
                 return self
                     .handle_workspace_governance(connection, turn, frame, organization, person)
-                    .await;
-            }
-            PersonFrame::McpPerson {
-                correlation,
-                request,
-            } => {
-                return self
-                    .handle_mcp_person(connection, turn, correlation, request)
                     .await;
             }
             PersonFrame::AuthorizeSessionReattachment {

@@ -148,6 +148,7 @@ async fn signed_caller_reaches_live_membership_and_tool_policy() -> Result {
     assert_eq!(tools["result"], "tools", "{tools}");
     assert_eq!(tools["tools"][0]["exposedName"], "docs__read");
     assert_eq!(tools["tools"][1]["exposedName"], "docs__write");
+    assert_eq!(portal(&f, list(&token)).await?, (200, tools));
     let (status, armed) = portal(&f, evaluate(&token, "docs__read")).await?;
     assert_eq!(status, 200);
     assert_eq!(armed["result"], "armed");
@@ -299,4 +300,126 @@ async fn unconfigured_sign_in_refuses_even_a_signed_caller() -> Result {
     }
     host.close().await;
     Ok(())
+}
+
+#[tokio::test]
+async fn person_socket_redeems_one_grant_and_replays_only_with_standing() {
+    use collaboration_central_core::mcp_control_plane::connect_grant_scenario::{
+        REMOVE_MEMBER, check_connect_grant,
+    };
+    use std::time::Duration;
+    let (f, public, mut socket) = connect_socket().await.unwrap();
+    f.keys
+        .hold_next_fetch()
+        .send_issuer_reply(signed::IssuerReply::Unavailable)
+        .unwrap();
+    let mut keys = signed::published_keys().unwrap();
+    keys["keys"][1]["kid"] = json!("rotated-grant");
+    f.keys
+        .hold_next_fetch()
+        .send_issuer_reply(signed::IssuerReply::Document(keys))
+        .unwrap();
+
+    check_connect_grant(
+        f.clock_time(),
+        |header, payload| signed::sign(header, payload, 8).unwrap(),
+        async |body| {
+            let correlation = signed::fresh_request_id(f.clock_time()).unwrap();
+            let reply =
+                signed::approval_socket::exchange(&mut socket, &correlation, "mcpPerson", A, &body)
+                    .await
+                    .unwrap();
+            serde_json::from_slice(&reply.answer().unwrap()).unwrap()
+        },
+        || f.keys.fetches(),
+        async |sql| f.rows(A, sql, vec![]).await.unwrap(),
+        async |seconds| {
+            f.clock.advance(Duration::from_secs(seconds)).await.unwrap();
+        },
+        async || f.apply(A, REMOVE_MEMBER, vec![]).await.unwrap(),
+    )
+    .await;
+    drop(socket);
+    public.close().await.unwrap();
+    f.close().await.unwrap();
+}
+
+async fn connect_socket() -> Result<(
+    Fixture,
+    super::support::PublicLink,
+    reqwest_websocket::WebSocket,
+)> {
+    use collaboration_central_core::mcp_control_plane::connect_grant_scenario::PRIVATE_CONNECTOR;
+    use std::time::Duration;
+    let f = Fixture::new().await?;
+    f.ready().await?;
+    seed_tools(&f).await?;
+    f.apply(A, PRIVATE_CONNECTOR, vec![]).await?;
+    let public = super::support::PublicLink::start(&f.host).await?;
+    let url = public.person_url(A);
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let owner = signed::Person::owner(A, f.clock_time())?;
+    let bearer = signed::person_link::person_link_bearer(&owner, f.clock_time(), 180, 200)?;
+    let socket = signed::person_link::dial(&client, &url, &bearer).await?;
+    // Move past the upgrade key refresh cooldown before presenting a new kid.
+    f.clock.advance(Duration::from_secs(31)).await?;
+    Ok((f, public, socket))
+}
+
+#[tokio::test]
+async fn grant_key_fetch_precedes_the_turn_and_expiry_is_checked_inside_it() {
+    use std::time::Duration;
+    let (f, public, mut socket) = connect_socket().await.unwrap();
+    let now = f.clock_time();
+    let grant=signed::sign(&json!({"typ":"at+jwt","alg":"EdDSA","kid":"rotated-grant"}),
+        &json!({"iss":signed::ISSUER,"aud":"switchboard-mcp-connect","token_profile":"mcp-connect-grant",
+            "sub":signed::OWNER,"sid":signed::SESSION,"organization_id":A,"workspace_id":SPACE,
+            "jti":OTHER,"iat":now,"exp":now+60}),8).unwrap();
+    let body = json!({"operation":"startAccountConnect","operationId":UNKNOWN_OPERATION,
+        "connectorId":"019f0000-0000-7000-8000-00000000c7a6",
+        "ownership":{"kind":"personalOwnerOnly","ownerPersonId":signed::OWNER},"connectGrantToken":grant});
+    let runtime = f.runtime(A).await.unwrap();
+    let turn = runtime.runtime().take_central_turn().await;
+    let mut fetch = f.keys.hold_next_fetch();
+    let correlation = signed::fresh_request_id(now).unwrap();
+    {
+        let mut request = std::pin::pin!(signed::approval_socket::exchange(
+            &mut socket,
+            &correlation,
+            "mcpPerson",
+            A,
+            &body
+        ));
+        tokio::select! {
+            result=fetch.until_requested()=>result.unwrap(),
+            _=runtime.runtime().until_central_waiting(1)=>panic!("grant took the turn before fetching"),
+            result=&mut request=>panic!("grant answered before fetching {result:?}"),
+        }
+        let mut keys = signed::published_keys().unwrap();
+        keys["keys"][1]["kid"] = json!("rotated-grant");
+        fetch
+            .send_issuer_reply(signed::IssuerReply::Document(keys))
+            .unwrap();
+        tokio::select! {
+            ()=runtime.runtime().until_central_waiting(1)=>(),
+            result=&mut request=>panic!("grant answered outside the turn {result:?}"),
+        }
+        f.clock.advance(Duration::from_secs(60)).await.unwrap();
+        drop(turn);
+        let reply: Value =
+            serde_json::from_slice(&request.await.unwrap().answer().unwrap()).unwrap();
+        assert_eq!(
+            reply,
+            json!({"result":"refused","reason":{"kind":"invalidConnectGrant"}})
+        );
+        assert!(
+            f.rows(A, "SELECT jti FROM mcp_connect_grant_redemptions", vec![])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    drop(socket);
+    public.close().await.unwrap();
+    f.close().await.unwrap();
 }

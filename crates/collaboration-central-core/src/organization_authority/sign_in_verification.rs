@@ -10,6 +10,9 @@ use fleet_runtime_ports::{Ed25519Verification, IssuerKeySource};
 use fleet_signin::machine_token::{
     MachineTokenRefusal, MachineTokenVerifier, VerifiedMachineToken,
 };
+use fleet_signin::mcp_connect_grant_token::{
+    McpConnectGrantRefusal, McpConnectGrantVerifier, VerifiedMcpConnectGrant,
+};
 use fleet_signin::mcp_portal_token::{
     McpPortalTokenRefusal, McpPortalTokenVerifier, VerifiedMcpPortalToken,
 };
@@ -20,7 +23,7 @@ use fleet_signin::person_proof::{PersonClientType, PersonLinkExpectation};
 use futures_util::future::BoxFuture;
 use http::StatusCode;
 use std::sync::Arc;
-use workspace_ids::WorkspaceId;
+use workspace_ids::{PersonId, WorkspaceId};
 
 /// The configured audiences of the web and CLI person bearers.
 #[derive(Clone, Debug)]
@@ -72,6 +75,15 @@ pub trait SignInVerification: fleet_signin::StampVerification + 'static {
         Box::pin(std::future::ready(Err(McpPortalTokenRefusal::Unconfigured)))
     }
 
+    fn verify_mcp_connect_grant<'a>(
+        &'a self,
+        _token: &'a str,
+        _organization: &'a OrganizationId,
+        _person: &'a PersonId,
+    ) -> BoxFuture<'a, Result<VerifiedMcpConnectGrant, McpConnectGrantRefusal>> {
+        Box::pin(std::future::ready(Err(McpConnectGrantRefusal::Unavailable)))
+    }
+
     /// Origin recorded for writes made by the sign-in authority for a person.
     fn sign_in_service(&self) -> Option<message_board::ServiceId>;
 
@@ -81,12 +93,17 @@ pub trait SignInVerification: fleet_signin::StampVerification + 'static {
     }
 }
 
+pub struct McpTokenVerifiers<Ed, Keys> {
+    pub portal: McpPortalTokenVerifier<Ed, Keys>,
+    pub connect: McpConnectGrantVerifier<Ed, Keys>,
+}
+
 /// All token profiles share the configured issuer keys and host crypto.
 pub struct SignInVerifiers<Ed, Es, StatementKeys, PersonKeys> {
     pub statements: FleetOrganizationStatementVerifier<Ed, StatementKeys>,
     pub persons: PersonRequestVerifier<Ed, Es, PersonKeys>,
     pub machines: MachineTokenVerifier<Ed, PersonKeys>,
-    portal: McpPortalTokenVerifier<Ed, PersonKeys>,
+    mcp: McpTokenVerifiers<Ed, PersonKeys>,
     pub sign_in_service: Option<message_board::ServiceId>,
     link_audiences: PersonLinkAudiences,
     #[cfg(feature = "test-support")]
@@ -100,7 +117,7 @@ impl<Ed, Es, StatementKeys, PersonKeys> SignInVerifiers<Ed, Es, StatementKeys, P
         statements: FleetOrganizationStatementVerifier<Ed, StatementKeys>,
         persons: PersonRequestVerifier<Ed, Es, PersonKeys>,
         machines: MachineTokenVerifier<Ed, PersonKeys>,
-        portal: McpPortalTokenVerifier<Ed, PersonKeys>,
+        mcp: McpTokenVerifiers<Ed, PersonKeys>,
         sign_in_service: Option<message_board::ServiceId>,
         issuer_cache: &Arc<fleet_signin::IssuerKeyCache>,
         link_audiences: PersonLinkAudiences,
@@ -111,7 +128,7 @@ impl<Ed, Es, StatementKeys, PersonKeys> SignInVerifiers<Ed, Es, StatementKeys, P
             statements,
             persons,
             machines,
-            portal,
+            mcp,
             sign_in_service,
             link_audiences,
             #[cfg(feature = "test-support")]
@@ -202,7 +219,16 @@ where
         organization: &'a OrganizationId,
         workspace: &'a WorkspaceId,
     ) -> BoxFuture<'a, Result<VerifiedMcpPortalToken, McpPortalTokenRefusal>> {
-        Box::pin(self.portal.verify(token, organization, workspace))
+        Box::pin(self.mcp.portal.verify(token, organization, workspace))
+    }
+
+    fn verify_mcp_connect_grant<'a>(
+        &'a self,
+        token: &'a str,
+        organization: &'a OrganizationId,
+        person: &'a PersonId,
+    ) -> BoxFuture<'a, Result<VerifiedMcpConnectGrant, McpConnectGrantRefusal>> {
+        Box::pin(self.mcp.connect.verify(token, organization, person))
     }
 
     #[cfg(feature = "test-support")]

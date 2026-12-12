@@ -40,7 +40,6 @@ pub(super) fn person_frame_needs_central_turn(frame: &PersonFrame) -> bool {
             request.body,
             PersonSessionApprovalOp::ListMyMachineSessionApprovals { .. }
         ),
-        PersonFrame::McpPerson { request, .. } => request.body.mutates(),
         PersonFrame::Approval { operation, .. } => {
             matches!(operation, ApprovalPersonOperation::Decide(_))
         }
@@ -50,6 +49,7 @@ pub(super) fn person_frame_needs_central_turn(frame: &PersonFrame) -> bool {
         | PersonFrame::CreateSession { .. }
         | PersonFrame::IssueMachineCapabilityTicket { .. }
         | PersonFrame::SubscribeTicketAuthority(_)
+        | PersonFrame::McpPerson { .. }
         | PersonFrame::Board { .. } => false,
     }
 }

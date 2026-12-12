@@ -43,7 +43,8 @@ impl SignInTrustSettings {
     /// minted for one surface can never be accepted on another.
     #[must_use]
     pub fn audiences_are_distinct(&self) -> bool {
-        let audiences: [&str; 6] = [
+        let audiences: [&str; 7] = [
+            fleet_signin::mcp_connect_grant_token::MCP_CONNECT_GRANT_AUDIENCE,
             fleet_signin::mcp_portal_token::MCP_PORTAL_TOKEN_AUDIENCE,
             &self.audience,
             &self.admin_audience,

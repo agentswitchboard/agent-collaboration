@@ -3,7 +3,9 @@
 use crate::sign_in_crypto::{WorkerEd25519, WorkerEs256};
 use collaboration_central_core::{
     SignInTrustSettings,
-    organization_authority::{PersonLinkAudiences, SignInVerification, SignInVerifiers},
+    organization_authority::{
+        McpTokenVerifiers, PersonLinkAudiences, SignInVerification, SignInVerifiers,
+    },
     person_request::{PersonRequestPolicy, PersonRequestRefusal, PersonRequestVerifier},
 };
 use fleet_contracts::FleetOrganizationStatementRefusal;
@@ -13,6 +15,7 @@ use fleet_runtime_ports::{IssuerKeySource, KeyFetchFailure, RawJwks};
 use fleet_signin::{
     IssuerKeyCache, IssuerSignatureVerifier, StampVerification, StoredStampVerificationFailure,
     machine_token::{MachineTokenPolicy, MachineTokenVerifier},
+    mcp_connect_grant_token::McpConnectGrantVerifier,
     mcp_portal_token::{McpPortalTokenRefusal, McpPortalTokenVerifier, VerifiedMcpPortalToken},
     organization_authority::{
         FleetOrganizationStatementTrust, FleetOrganizationStatementVerifier, InvalidStampTrust,
@@ -212,6 +215,8 @@ impl CloudflareSignInTrust {
         );
         let portal =
             McpPortalTokenVerifier::new(signatures(), clock.clone(), self.settings.issuer.clone());
+        let connect =
+            McpConnectGrantVerifier::new(signatures(), clock.clone(), self.settings.issuer.clone());
         let machine_token_verifier = MachineTokenVerifier::new(
             signatures(),
             clock,
@@ -224,7 +229,7 @@ impl CloudflareSignInTrust {
             statement_verifier,
             person_request_verifier,
             machine_token_verifier,
-            portal,
+            McpTokenVerifiers { portal, connect },
             self.settings.service_id.clone(),
             &self.cache,
             PersonLinkAudiences::from_settings(&self.settings),
