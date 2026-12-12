@@ -293,20 +293,64 @@ async fn signature_outage_and_expiry_during_fetch_are_distinct() {
     assert!(verify(&token, Some(NOW + 299), 1).await.is_ok());
 }
 
+fn check_window(issued: i64, duration: i64, age: i64) -> &'static str {
+    let expected = (1..=300).contains(&duration) && (-5..duration).contains(&age);
+    let actual = valid_window(
+        UnixSeconds(issued),
+        UnixSeconds(issued + duration),
+        issued + age,
+    );
+    assert_eq!(
+        actual, expected,
+        "issued={issued} duration={duration} age={age}"
+    );
+    match (duration, age) {
+        (..=0, _) => "nonpositive",
+        (301.., _) => "overlong",
+        (_, ..=-6) => "future",
+        (_, -5) => "skew limit",
+        (d, a) if a >= d => "expired",
+        (d, a) if a == d - 1 => "last second",
+        _ => "inside",
+    }
+}
+
 #[test]
 fn issued_at_and_expiry_define_a_bounded_acceptance_window() {
-    let mut reach = std::collections::BTreeMap::new();
+    use std::collections::BTreeMap;
+
+    const CASES: u64 = 600;
+    const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+    // Absolute endpoint pins are outside both campaign counts.
+    assert!(valid_window(UnixSeconds(0), UnixSeconds(1), 0));
+    assert!(!valid_window(UnixSeconds(0), UnixSeconds(1), 1));
+    let latest_start = UnixSeconds(MAX_SAFE_INTEGER - 300);
+    let latest_end = UnixSeconds(MAX_SAFE_INTEGER);
+    assert!(valid_window(latest_start, latest_end, MAX_SAFE_INTEGER - 1));
+    assert!(!valid_window(latest_start, latest_end, MAX_SAFE_INTEGER));
+
+    let mut free_reach = BTreeMap::<&'static str, u64>::new();
+    let mut boundary_reach = BTreeMap::<&'static str, u64>::new();
     hegel::Hegel::new(|case: hegel::TestCase| {
+        let lifetime = case.draw(gs::integers::<i64>().min_value(-60).max_value(360));
+        let elapsed = case.draw(gs::integers::<i64>().min_value(-60).max_value(320));
+        // Keep iat, exp and now in range without changing either drawn offset.
         let issued = case.draw(
             gs::integers::<i64>()
-                .min_value(1_000)
-                .max_value(9_007_199_254_740_000),
+                .min_value(0.max(-lifetime).max(-elapsed))
+                .max_value(MAX_SAFE_INTEGER - 0.max(lifetime).max(elapsed)),
         );
-        let lifetime = case.draw(gs::integers::<i64>().min_value(-2).max_value(305));
-        let elapsed = case.draw(gs::integers::<i64>().min_value(-10).max_value(320));
+        let bin = check_window(issued, lifetime, elapsed);
+        *free_reach.entry(bin).or_default() += 1;
+
+        let boundary_issued = case.draw(
+            gs::integers::<i64>()
+                .min_value(6)
+                .max_value(MAX_SAFE_INTEGER - 301),
+        );
         let bounded = case.draw(gs::integers::<i64>().min_value(2).max_value(300));
         for (duration, age) in [
-            (lifetime, elapsed),
             (bounded, -5),
             (bounded, -6),
             (bounded, bounded - 1),
@@ -315,27 +359,18 @@ fn issued_at_and_expiry_define_a_bounded_acceptance_window() {
             (301, 0),
             (0, 0),
         ] {
-            let expected = (1..=300).contains(&duration) && (-5..duration).contains(&age);
-            let actual = valid_window(
-                UnixSeconds(issued),
-                UnixSeconds(issued + duration),
-                issued + age,
-            );
-            assert_eq!(actual, expected, "duration={duration} age={age}");
-            let bin = match (duration, age) {
-                (..=0, _) => "nonpositive",
-                (301.., _) => "overlong",
-                (_, ..=-6) => "future",
-                (_, -5) => "skew limit",
-                (d, a) if a >= d => "expired",
-                (d, a) if a == d - 1 => "last second",
-                _ => "inside",
-            };
-            *reach.entry(bin).or_insert(0_u64) += 1;
+            let bin = check_window(boundary_issued, duration, age);
+            *boundary_reach.entry(bin).or_default() += 1;
         }
     })
-    .settings(hegel::Settings::new().test_cases(300))
+    .settings(hegel::Settings::new().test_cases(CASES))
     .run();
-    eprintln!("MCP portal window Hegel reach (test_cases=300) {reach:?}");
-    assert_eq!(reach.len(), 7);
+    eprintln!("MCP portal window Hegel free_reach (test_cases={CASES}) {free_reach:?}");
+    eprintln!("MCP portal window Hegel boundary_reach (test_cases={CASES}) {boundary_reach:?}");
+    for bin in ["nonpositive", "overlong", "future", "expired", "inside"] {
+        assert!(free_reach.contains_key(bin), "free draws missed {bin}");
+    }
+    assert_eq!(boundary_reach.len(), 7);
+    assert_eq!(free_reach.values().sum::<u64>(), CASES);
+    assert!(boundary_reach.values().all(|&count| count == CASES));
 }
