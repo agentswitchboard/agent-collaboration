@@ -239,6 +239,7 @@ fn events_request(session: &SessionLogKey, events: Vec<NewSessionLogEvent>) -> W
         events,
         queued_at: manual_clock().monotonic_now(),
         extra_queued_at: Vec::new(),
+        live_at_event_count: Vec::new(),
         reply: oneshot::channel().0,
     }
 }

@@ -1,12 +1,9 @@
 //! Single-flight coalesced staging and save queue for one session owner (DEL-12, B1–B5, R47/R48).
 //!
 //! At most one SQLite save is ever in flight per session (`B1`), while back-to-back normal
-//! commits waiting behind that save coalesce into one combined `WriterRequest::Events` commit
-//! so fast bursts never stall behind serial fsyncs. Boundary items (`Rebase`, `ReplayBoundary`,
-//! `HistoryUnavailable`) run alone. If a coalesced save hits `LogRefused`, SQLite rolls back the
-//! savepoint atomically, `log_record` reverts in reverse order, and each already-staged commit
-//! replays individually against the confirmed/reverted `log_record` without double-allocating any
-//! item id or place.
+//! commits coalesce into one combined `WriterRequest::Events` commit (`Rebase`, `ReplayBoundary`,
+//! and `HistoryUnavailable` run alone). On coalesced `LogRefused`, SQLite rolls back atomically,
+//! `log_record` reverts in reverse order, and already-staged commits replay individually.
 
 use std::{
     collections::VecDeque,
@@ -316,13 +313,9 @@ async fn drive_one_turn(queue: &StageQueue, ctx: &StageDriverContext) {
     }
 }
 
-async fn resolve_registration_if_needed(
+async fn resolve_registration(
     registration: &RegistrationLookup,
-    needed: bool,
 ) -> Option<SessionRegistrationBinding> {
-    if !needed {
-        return None;
-    }
     match registration.for_save_now() {
         RegistrationForSave::Ready(binding) => binding,
         RegistrationForSave::NeedsLookup => registration.resolve_for_save().await,
@@ -341,8 +334,11 @@ async fn drive_commit_run(
     commits: Vec<QueuedCommit>,
 ) {
     // Resolve any uncached Central registration ONCE before taking `SessionHistory` (B4).
-    let any_may_save = commits.iter().any(|commit| may_save(&commit.facts));
-    let binding = resolve_registration_if_needed(&ctx.registration, any_may_save).await;
+    let binding = if commits.iter().any(|commit| may_save(&commit.facts)) {
+        resolve_registration(&ctx.registration).await
+    } else {
+        None
+    };
 
     let hub = ctx.registration.hub();
     let mut history_lock = match &hub {
@@ -424,23 +420,23 @@ async fn drive_commit_run(
         return;
     }
 
-    // Submit the single coalesced SQLite save WHILE `SessionHistory` is still held (B4).
+    // Submit the coalesced save while `SessionHistory` is held (B4), carrying live text at each
+    // causal event-count boundary so `publish_saved` delivers it atomically on commit (B2, M20).
     if reservations.is_empty() {
         reservations.push(
             ctx.writer
                 .reserve_pending_work(ctx.session.session_key.clone()),
         );
     }
-    let carries_registration = binding.is_some();
-    let save = LastingSave {
-        receipt: PendingSaveWork::submit_coalesced_events_with_registration(
-            reservations,
-            Some(ctx.session.clone()),
-            binding,
-            all_events,
-        ),
-        carries_registration,
-    };
+    let mut live_at_event_count = Vec::new();
+    let mut cumulative_events = 0;
+    for entry in &mut staged {
+        cumulative_events += entry.event_count;
+        if !entry.planned.live.is_empty() {
+            live_at_event_count.push((cumulative_events, std::mem::take(&mut entry.planned.live)));
+        }
+    }
+    let save = submit_save(ctx, reservations, binding, all_events, live_at_event_count);
     drop(history_lock);
 
     match save.committed(&ctx.registration).await {
@@ -449,9 +445,6 @@ async fn drive_commit_run(
             for entry in staged {
                 let durable = (entry.event_count > 0)
                     .then(|| stored.by_ref().take(entry.event_count).collect());
-                if !entry.planned.live.is_empty() {
-                    tell_live_text(&ctx.writer, &ctx.session.session_key, entry.planned.live);
-                }
                 let _ = entry.reply.send(StagedCommitOutcome::Ready {
                     facts: entry.planned.facts,
                     durable,
@@ -461,41 +454,58 @@ async fn drive_commit_run(
         Err(BatchNotSaved::Unsaved(reason)) => {
             let (undos, replies): (Vec<_>, Vec<_>) = staged
                 .into_iter()
-                .map(|entry| (entry.planned.undo, entry.reply))
+                .map(|e| (e.planned.undo, e.reply))
                 .unzip();
             if let Some(hub) = &hub {
                 hub.revert_staged_logs(ctx.registration.session(), undos)
                     .await;
             }
             for reply in replies {
-                let _caller_gone = reply.send(StagedCommitOutcome::Unsaved(reason.clone()));
+                let _ = reply.send(StagedCommitOutcome::Unsaved(reason.clone()));
             }
         }
         Err(BatchNotSaved::LogRefused(refusal)) => {
             let undos = staged
                 .iter_mut()
-                .map(|entry| {
-                    entry.planned.live.clear();
-                    std::mem::take(&mut entry.planned.undo)
-                })
+                .map(|e| std::mem::take(&mut e.planned.undo))
                 .collect();
             if let Some(hub) = &hub {
                 hub.revert_staged_logs(ctx.registration.session(), undos)
                     .await;
             }
             if staged.len() == 1 {
-                let entry = staged.remove(0);
-                let _caller_gone = entry.reply.send(StagedCommitOutcome::LogRefused(refusal));
+                let _ = staged
+                    .remove(0)
+                    .reply
+                    .send(StagedCommitOutcome::LogRefused(refusal));
             } else {
-                // SQLite rolled back the coalesced savepoint atomically: replay each commit one
-                // by one against the confirmed/reverted `log_record` (B1, B2).
                 replay_individually(hub.as_ref(), ctx, staged).await;
             }
         }
     }
 
     if let Some(reply) = refused_tail {
-        let _caller_gone = reply.send(StagedCommitOutcome::Refused);
+        let _ = reply.send(StagedCommitOutcome::Refused);
+    }
+}
+
+fn submit_save(
+    ctx: &StageDriverContext,
+    reservations: Vec<PendingSaveWork>,
+    binding: Option<SessionRegistrationBinding>,
+    events: Vec<NewSessionLogEvent>,
+    live_at_event_count: Vec<(usize, Vec<crate::owner_inbox::LiveTextStep>)>,
+) -> LastingSave {
+    let carries_registration = binding.is_some();
+    LastingSave {
+        receipt: PendingSaveWork::submit_coalesced_events_with_registration(
+            reservations,
+            Some(ctx.session.clone()),
+            binding,
+            events,
+            live_at_event_count,
+        ),
+        carries_registration,
     }
 }
 
@@ -530,7 +540,7 @@ async fn replay_individually(
     entries: Vec<StagedEntry>,
 ) {
     for entry in entries {
-        let binding = resolve_registration_if_needed(&ctx.registration, true).await;
+        let binding = resolve_registration(&ctx.registration).await;
         let (mut lock, plan_events, plan_live, plan_undo) = match hub {
             Some(hub) => {
                 let Some(mut lock) = hub.lock_replan_history(ctx.registration.session()).await
@@ -557,31 +567,24 @@ async fn replay_individually(
         let mut events = Vec::with_capacity(plan_events.len());
         let mut records = Vec::with_capacity(plan_events.len());
         append_events_and_records(&ctx.writer, plan_events, &mut events, &mut records);
+        let live_at_event_count = if plan_live.is_empty() {
+            Vec::new()
+        } else {
+            vec![(events.len(), plan_live)]
+        };
         let reserved = ctx
             .writer
             .reserve_pending_work(ctx.session.session_key.clone());
-        let carries_registration = binding.is_some();
-        let save = LastingSave {
-            receipt: reserved.submit_events_with_registration(
-                Some(ctx.session.clone()),
-                binding,
-                events,
-            ),
-            carries_registration,
-        };
+        let save = submit_save(ctx, vec![reserved], binding, events, live_at_event_count);
         drop(lock.take());
         match save.committed(&ctx.registration).await {
             Ok(committed) => {
-                if !plan_live.is_empty() {
-                    tell_live_text(&ctx.writer, &ctx.session.session_key, plan_live);
-                }
                 let _ = entry.reply.send(StagedCommitOutcome::Ready {
                     facts: entry.planned.facts,
                     durable: Some(stored_events(&committed, records)),
                 });
             }
             Err(error) => {
-                drop(plan_live);
                 if let Some(hub) = hub {
                     hub.revert_staged_logs(ctx.registration.session(), vec![plan_undo])
                         .await;

@@ -13,6 +13,7 @@ mod item_staging;
 mod owner_facts;
 #[path = "session_log_facts.rs"]
 mod session_log_facts;
+pub(crate) use super::typed_items::LiveTextStep;
 pub use super::typed_items::{StagedItemChange, StagedItemChanges};
 pub(crate) use item_staging::{PlannedCommit, StagingRefused, tell_live_text};
 pub use owner_facts::SETTINGS_SYNC_WAIT;

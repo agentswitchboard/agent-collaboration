@@ -26,6 +26,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
+use crate::owner_inbox::LiveTextStep;
 use crate::recording_health::{
     BUSY_RECOVERY_PROBE_INTERVAL, HealthState, NewTurnAdmission, RecordingBehindReason,
     RecordingBudget, RecordingHealth,
@@ -121,6 +122,9 @@ enum WriterRequest {
         queued_at: ClockInstant,
         /// Additional reserved timestamps coalesced into this single save request (R48).
         extra_queued_at: Vec<ClockInstant>,
+        /// Live text steps paired with their causal event-count boundary (`0` before `events[0]`,
+        /// `k` immediately after `events[k - 1]`), delivered inside `publish_saved` ONLY on commit.
+        live_at_event_count: Vec<(usize, Vec<LiveTextStep>)>,
         reply: oneshot::Sender<Result<SessionLogCommitted, SessionLogCommitFailure>>,
     },
     Draft {
@@ -164,10 +168,18 @@ fn events_request(
     events: Vec<NewSessionLogEvent>,
     queued_at: ClockInstant,
 ) -> (WriterRequest, EventsReceipt) {
-    coalesced_events_request(session, ensure, registration, events, queued_at, Vec::new())
+    coalesced_events_request(
+        session,
+        ensure,
+        registration,
+        events,
+        queued_at,
+        Vec::new(),
+        Vec::new(),
+    )
 }
 
-/// A coalesced request carrying `events` and every reserved timestamp in the run.
+/// A coalesced request carrying `events`, every reserved timestamp, and causal live-text steps.
 fn coalesced_events_request(
     session: SessionLogKey,
     ensure: Option<SessionLogSessionInput>,
@@ -175,6 +187,7 @@ fn coalesced_events_request(
     events: Vec<NewSessionLogEvent>,
     queued_at: ClockInstant,
     extra_queued_at: Vec<ClockInstant>,
+    live_at_event_count: Vec<(usize, Vec<LiveTextStep>)>,
 ) -> (WriterRequest, EventsReceipt) {
     let (reply, receiver) = oneshot::channel();
     let request = WriterRequest::Events {
@@ -184,6 +197,7 @@ fn coalesced_events_request(
         events,
         queued_at,
         extra_queued_at,
+        live_at_event_count,
         reply,
     };
     (request, receiver)

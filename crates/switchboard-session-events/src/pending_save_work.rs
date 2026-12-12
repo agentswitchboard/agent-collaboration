@@ -9,9 +9,11 @@ use switchboard_session_log::{
     NewSessionLogEvent, SessionLogKey, SessionLogSessionInput, SessionRegistrationBinding,
 };
 
+use crate::owner_inbox::LiveTextStep;
+
 use super::{
     EventsReceipt, SessionLogCommitFailure, SessionLogWriter, coalesced_events_request,
-    events_not_queued, events_request,
+    events_not_queued,
 };
 
 /// One save's work, counted as its session's unanswered work since it was reserved. The count
@@ -45,38 +47,16 @@ impl SessionLogWriter {
 }
 
 impl PendingSaveWork {
-    /// [`SessionLogWriter::submit_events_with_registration`] for this reserved save: the
-    /// request carries the reservation's count and its age, so it is counted once, from when
-    /// the save was reserved.
-    pub(crate) fn submit_events_with_registration(
-        mut self,
-        ensure: Option<SessionLogSessionInput>,
-        registration: Option<SessionRegistrationBinding>,
-        events: Vec<NewSessionLogEvent>,
-    ) -> Result<EventsReceipt, SessionLogCommitFailure> {
-        let (request, receiver) = events_request(
-            self.session.clone(),
-            ensure,
-            registration,
-            events,
-            self.queued_at,
-        );
-        // Queued, the writer answers the count; refused, the queue uncounts it.
-        self.handed_over = true;
-        self.writer
-            .queue_counted(request)
-            .map_err(events_not_queued)?;
-        Ok(receiver)
-    }
-
     /// Submits one coalesced `WriterRequest::Events` carrying every reservation in `reservations`
     /// atomically (all for the same session), so `record_health` / `queue_counted` uncount every
-    /// timestamp together with zero `is_idle()` race (R48).
+    /// timestamp together with zero `is_idle()` race (R48), and `publish_saved` delivers
+    /// `live_at_event_count` in causal event order only on commit.
     pub(crate) fn submit_coalesced_events_with_registration(
         mut reservations: Vec<Self>,
         ensure: Option<SessionLogSessionInput>,
         registration: Option<SessionRegistrationBinding>,
         events: Vec<NewSessionLogEvent>,
+        live_at_event_count: Vec<(usize, Vec<LiveTextStep>)>,
     ) -> Result<EventsReceipt, SessionLogCommitFailure> {
         let mut primary = reservations.remove(0);
         let mut extra_queued_at = Vec::with_capacity(reservations.len());
@@ -92,6 +72,7 @@ impl PendingSaveWork {
             events,
             primary.queued_at,
             extra_queued_at,
+            live_at_event_count,
         );
         primary
             .writer

@@ -344,3 +344,115 @@ async fn coalesced_b1_refusal_rolls_back_atomically_and_replays_individually() {
     assert!(fx.writer.is_idle(), "writer must be idle after replay");
     fx.stop.cancel();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn coalesced_open_and_finish_delivers_live_text_in_causal_order() {
+    let fx = ProbedFixture::new(70).await;
+    assert_eq!(
+        fx.publisher.publish_rebase(fx.stamp(1), baseline()).await,
+        DurablePublicationOutcome::Applied
+    );
+    assert_eq!(
+        fx.publisher
+            .publish_commit(fx.stamp(2), vec![started("turn-1")], 0)
+            .await,
+        DurablePublicationOutcome::Applied
+    );
+    let mut live = fx
+        .writer
+        .capture_head_and_subscribe(&fx.key)
+        .await
+        .expect("subscribe")
+        .expect("log exists");
+
+    // Hold a barrier batch (`msg-barrier`) at `GroupBegun`, then queue BOTH a drafted reply
+    // (`ItemOpened` + live `"before"`) AND `Completed` (`ItemFinished` + `"before"`) so they
+    // coalesce into ONE SQLite commit.
+    let barrier = named(ItemFamily::AgentMessage, "barrier");
+    let reply_msg = named(ItemFamily::AgentMessage, "coalesced-live-reply");
+    let (entered_rx, release_tx) = fx.arm_group_begun();
+    let batch0 = tokio::spawn(fx.publisher.publish_commit(
+        fx.stamp(3),
+        vec![drafted(&barrier, reply("ok")), completed(&barrier)],
+        0,
+    ));
+    wait_gate_entered(entered_rx).await;
+    let groups_after_barrier = fx.group_begun_count.load(Ordering::SeqCst);
+
+    let open_batch = tokio::spawn(fx.publisher.publish_commit(
+        fx.stamp(4),
+        vec![drafted(&reply_msg, reply("before"))],
+        0,
+    ));
+    let finish_batch = tokio::spawn(fx.publisher.publish_commit(
+        fx.stamp(5),
+        vec![completed(&reply_msg)],
+        0,
+    ));
+    for _ in 0..30 {
+        tokio::task::yield_now().await;
+    }
+
+    release_tx.send(()).expect("release barrier");
+    assert_eq!(
+        batch0.await.expect("join barrier"),
+        DurablePublicationOutcome::Applied
+    );
+    assert_eq!(
+        open_batch.await.expect("join open"),
+        DurablePublicationOutcome::Applied
+    );
+    assert_eq!(
+        finish_batch.await.expect("join finish"),
+        DurablePublicationOutcome::Applied
+    );
+    assert_eq!(
+        fx.group_begun_count.load(Ordering::SeqCst),
+        groups_after_barrier + 1,
+        "open and finish coalesced into one SQLite group commit"
+    );
+
+    let mut events = Vec::new();
+    while let Ok(change) = live.changes.try_recv() {
+        let label = match change {
+            SessionLiveChange::Saved(event) => format!("saved {}", event.record.payload.kind()),
+            SessionLiveChange::PartRevision { part_revision, .. } => {
+                format!("revision {part_revision}")
+            }
+            SessionLiveChange::TextAdded(addition) => {
+                format!("text {} {}", addition.from_byte, addition.text)
+            }
+            SessionLiveChange::PartClosed { .. } => "closed".to_owned(),
+            SessionLiveChange::HistoryReplaced { .. } => "replaced".to_owned(),
+        };
+        events.push(label);
+    }
+    assert_eq!(
+        events,
+        [
+            "saved itemFinished",
+            "saved itemOpened",
+            "revision 1",
+            "text 0 before",
+            "saved itemFinished",
+            "closed",
+        ],
+        "coalesced open+finish must deliver live text strictly between ItemOpened and ItemFinished"
+    );
+    let cut = fx
+        .writer
+        .capture_head_and_subscribe(&fx.key)
+        .await
+        .expect("cut")
+        .expect("log exists");
+    assert!(
+        cut.open_parts.is_empty(),
+        "no leftover open parts after coalesced finish: {:?}",
+        cut.open_parts
+    );
+    assert!(
+        fx.writer.is_idle(),
+        "writer must be idle after coalesced save"
+    );
+    fx.stop.cancel();
+}
