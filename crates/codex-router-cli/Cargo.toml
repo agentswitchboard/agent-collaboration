@@ -27,7 +27,7 @@ keychain-test-support = [
 workspace = true
 
 [dependencies]
-codex-router-antigravity-pool = { path = "../codex-router-antigravity-pool" }
+codex-router-antigravity-pool.workspace = true
 collaboration-client = { path = "../collaboration-client", version = "0.1.14" }
 codex-router-quota-service = { version = "0.1.105", path = "../codex-router-quota-service" }
 agent-router-quota-tui = { version = "0.1.105", path = "../agent-router-quota-tui" }
@@ -87,9 +87,9 @@ uuid.workspace = true
 
 [dev-dependencies]
 central-engine-test-support.workspace = true
-acp-provider-adapters = { path = "../acp-provider-adapters", features = ["test-support"] }
+acp-provider-adapters = { path = "../acp-provider-adapters", version = "0.1.118", features = ["test-support"] }
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
-node-test-fixture = { path = "../node-test-fixture" }
+node-test-fixture = { path = "../node-test-fixture", version = "0.1.105" }
 switchboard-session-store.workspace = true
 
 nix = { workspace = true, features = ["process", "signal"] }

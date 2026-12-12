@@ -260,6 +260,63 @@ include!("registration_phases_cases.rs");
 #[tokio::test]
 #[expect(
     clippy::panic_in_result_fn,
+    reason = "A rejected upsert must preserve the last accepted record on disk."
+)]
+async fn antigravity_session_upserts_preserve_the_original_account_pin() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("provider-operations.sqlite");
+    let account_a = uuid::Uuid::parse_str("019abcde-f001-7a23-8b45-6789abcdef31")?;
+    let account_b = uuid::Uuid::parse_str("019abcde-f001-7a23-8b45-6789abcdef32")?;
+    let mut accepted = record("antigravity-local", "pinned-session")?;
+    accepted.antigravity_account_id = Some(account_a);
+    let mut store = ProviderOperationStore::open(&path).await?;
+    store.record_session(&accepted).await?;
+    store.close().await?;
+
+    let mut store = ProviderOperationStore::open(&path).await?;
+    assert_eq!(
+        store.session_record(&accepted.target).await?.as_ref(),
+        Some(&accepted)
+    );
+    accepted.updated_at_ms += 1;
+    store.record_session(&accepted).await?;
+    assert_eq!(
+        store.session_record(&accepted.target).await?.as_ref(),
+        Some(&accepted)
+    );
+
+    let mut rejected = accepted.clone();
+    rejected.updated_at_ms += 1;
+    rejected.antigravity_account_id = Some(account_b);
+    assert!(matches!(
+        store.record_session(&rejected).await,
+        Err(ProviderOperationStoreError::SessionIdCollision)
+    ));
+    store.close().await?;
+    let mut store = ProviderOperationStore::open(&path).await?;
+    assert_eq!(
+        store.session_record(&accepted.target).await?.as_ref(),
+        Some(&accepted)
+    );
+
+    rejected.antigravity_account_id = None;
+    assert!(matches!(
+        store.record_session(&rejected).await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    store.close().await?;
+    let mut store = ProviderOperationStore::open(&path).await?;
+    assert_eq!(
+        store.session_record(&accepted.target).await?.as_ref(),
+        Some(&accepted)
+    );
+    store.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
     reason = "A collision that changes either row is a test failure."
 )]
 async fn concurrent_launches_with_the_same_agent_id_leave_one_incumbent() -> TestResult {
