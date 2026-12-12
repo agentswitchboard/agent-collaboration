@@ -194,11 +194,27 @@ pub(super) async fn drive_commit_run(
         }
         base_events += entry.event_count;
     }
+    // Hold a driver-owned continuity reservation across the writer-reply -> driver-wakeup handoff
+    // on coalesced runs so `HealthState::unanswered_work` never empties before `LogRefused`
+    // replay reservations exist (R48).
+    let coalesced_hold = (staged.len() > 1)
+        .then(|| {
+            staged
+                .iter()
+                .filter_map(|entry| entry.original_queued_at)
+                .min()
+        })
+        .flatten()
+        .map(|ts| {
+            ctx.writer
+                .reserve_pending_work_at(ctx.session.session_key.clone(), ts)
+        });
     let save = submit_save(ctx, reservations, binding, all_events, live_at_event_count);
     drop(history_lock);
 
     match save.committed(&ctx.registration).await {
         Ok(committed) => {
+            drop(coalesced_hold);
             let mut stored = stored_events(&committed, all_records).into_iter();
             for entry in staged {
                 let durable = (entry.event_count > 0)
@@ -210,6 +226,7 @@ pub(super) async fn drive_commit_run(
             }
         }
         Err(BatchNotSaved::Unsaved(reason)) => {
+            drop(coalesced_hold);
             let (undos, replies): (Vec<_>, Vec<_>) = staged
                 .into_iter()
                 .map(|e| (e.planned.undo, e.reply))
@@ -223,8 +240,8 @@ pub(super) async fn drive_commit_run(
             }
         }
         Err(BatchNotSaved::LogRefused(refusal)) => {
-            // Pre-mint replay reservations with original timestamps before any await so R48
-            // recording-health age continues without an uncounted gap while replay runs.
+            // Mint per-commit replay reservations with original timestamps BEFORE dropping
+            // `coalesced_hold`, keeping continuous R48 age accounting across the handoff.
             let replay_reservations = (staged.len() > 1).then(|| {
                 staged
                     .iter()
@@ -236,6 +253,7 @@ pub(super) async fn drive_commit_run(
                     })
                     .collect::<Vec<_>>()
             });
+            drop(coalesced_hold);
             let undos = staged
                 .iter_mut()
                 .map(|e| std::mem::take(&mut e.planned.undo))

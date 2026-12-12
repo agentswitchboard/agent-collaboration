@@ -57,10 +57,19 @@ struct ClosureFixture {
     group_begun_count: Arc<AtomicUsize>,
     gate: Arc<Mutex<Option<FaultGate>>>,
     stop: CancellationToken,
+    writer_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ClosureFixture {
     async fn new(seed: u64) -> Self {
+        Self::build(seed, false).await
+    }
+
+    async fn with_isolated_writer(seed: u64) -> Self {
+        Self::build(seed, true).await
+    }
+
+    async fn build(seed: u64, isolate_writer: bool) -> Self {
         let root = tempfile::tempdir().expect("tempdir");
         let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
             .await
@@ -95,7 +104,19 @@ impl ClosureFixture {
         );
         writer.run_startup_recovery().await.expect("repair");
         let stop = CancellationToken::new();
-        tokio::spawn(writer_task.run(stop.clone()));
+        let writer_thread = if isolate_writer {
+            let writer_stop = stop.clone();
+            Some(std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("writer runtime");
+                rt.block_on(writer_task.run(writer_stop));
+            }))
+        } else {
+            tokio::spawn(writer_task.run(stop.clone()));
+            None
+        };
         let hub = Arc::new(
             ProviderSessionEventHub::new(Arc::new(tokio::sync::Mutex::new(store)), runtime_clock)
                 .with_session_log(Arc::clone(&writer)),
@@ -125,6 +146,7 @@ impl ClosureFixture {
             group_begun_count,
             gate,
             stop,
+            writer_thread,
         }
     }
 
@@ -193,7 +215,14 @@ impl ClosureFixture {
 
 impl Drop for ClosureFixture {
     fn drop(&mut self) {
+        *self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.stop.cancel();
+        if let Some(handle) = self.writer_thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -458,9 +487,12 @@ async fn new_draft_after_running_projection_replacement_is_interrupted_on_turn_l
     fixture.assert_idle_no_open_parts().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn coalesced_refusal_replay_preserves_original_publication_age_while_blocked() {
-    let fixture = ClosureFixture::new(150).await;
+    // Run the writer on an isolated OS thread while this `current_thread` runtime owns the
+    // detached queue driver: after releasing `release_ab` without yielding, the writer completes
+    // `record_health` and sends the refusal before the detached driver can be polled even once.
+    let fixture = ClosureFixture::with_isolated_writer(150).await;
     fixture.rebase_and_start("turn-1").await;
 
     let (entered_0, release_0) = fixture.arm_group_begun();
@@ -493,36 +525,45 @@ async fn coalesced_refusal_replay_preserves_original_publication_age_while_block
     );
     wait_gate(entered_ab).await;
 
-    // Hold `SessionHistory` now (released before `save.committed().await`), advance clock by 600ms
-    // (past half of `behind_after = 1s`), then let coalesced `[A, B]` fail.
+    // Hold `SessionHistory` (already released before `save.committed().await`) and advance past
+    // `behind_after = 1s` while the coalesced force is in flight (`Stalled`).
     let held_history = fixture
         .hub
         .hold_history_for_test(fixture.session.clone())
         .await;
     fixture
         .clock
-        .advance(Duration::from_millis(600))
+        .advance(Duration::from_millis(1200))
         .expect("advance clock");
-    release_ab.send(()).expect("release coalesced [A, B]");
+    assert_eq!(
+        fixture.writer.admit_new_turn(&fixture.key),
+        NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Stalled),
+        "in-flight coalesced force must report Stalled before release"
+    );
 
-    // Wait until the writer finishes the refused coalesced group and the detached driver parks
-    // on `held_history` after pre-minting replay reservations at `T0`.
-    let _ = fixture.writer.head(&fixture.key).await.expect("head");
+    // Release the writer WITHOUT awaiting/yielding this `current_thread` runtime so the detached
+    // driver cannot wake yet. Once `record_health` clears the coalesced force (`Stalled` ends),
+    // `coalesced_hold` must keep admission `Overdue` with zero transient `Admitted` gap.
+    release_ab.send(()).expect("release coalesced [A, B]");
+    let handoff_admission = loop {
+        let current = fixture.writer.admit_new_turn(&fixture.key);
+        if current != NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Stalled) {
+            break current;
+        }
+        std::thread::yield_now();
+    };
+    assert_eq!(
+        handoff_admission,
+        NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Overdue),
+        "admission must stay Overdue across writer record_health -> driver wakeup handoff"
+    );
+
+    // Yield so the detached driver wakes, mints per-commit replay reservations at `T0`, drops
+    // `coalesced_hold`, and blocks on `held_history`: admission must STILL be `Overdue` (if
+    // replay minted at `now = 1200ms`, age would be 0ms -> Admitted).
     for _ in 0..32 {
         tokio::task::yield_now().await;
     }
-    assert_eq!(
-        fixture.writer.admit_new_turn(&fixture.key),
-        NewTurnAdmission::Admitted,
-        "at T0+600ms the refused force is finished and T0 is not yet overdue"
-    );
-
-    // Advance another 600ms: elapsed since `T0` is 1200ms (> 1s -> Overdue), whereas elapsed since
-    // replay began (at 600ms) is only 600ms (<= 1s).
-    fixture
-        .clock
-        .advance(Duration::from_millis(600))
-        .expect("advance clock");
     assert_eq!(
         fixture.writer.admit_new_turn(&fixture.key),
         NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Overdue),
