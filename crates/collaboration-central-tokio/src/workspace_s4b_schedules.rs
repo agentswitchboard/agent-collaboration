@@ -84,9 +84,13 @@ impl S4bScheduleTransactions for NativeScheduleTransactions {
             let address = MacCallAddress::from(&request);
             let deadline = self.clock.monotonic_now().after(TYPED_LINK_CALL_TIMEOUT);
             let correlation = FreshCorrelationId::mint_at(self.clock.now().unix_millis());
-            let pending =
-                self.registry
-                    .queue_call(&organization, correlation, request, address, deadline)?;
+            let pending = self.registry.queue_schedule_call(
+                &organization,
+                correlation,
+                request,
+                address,
+                deadline,
+            )?;
             match pending.wait(self.clock.as_ref()).await? {
                 TypedCallResult::Answered {
                     reply: MacCallReply::StartScheduleRun(reply),
@@ -163,3 +167,7 @@ impl S4bScheduleTransactions for NativeScheduleTransactions {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "workspace_s4b_schedules_test.rs"]
+mod tests;

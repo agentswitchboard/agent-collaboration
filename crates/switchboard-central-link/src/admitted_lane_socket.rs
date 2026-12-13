@@ -66,6 +66,7 @@ pub(super) struct AdmittedSocketLane<'fence> {
 }
 
 struct PendingOperation {
+    settle_before: Option<ClockInstant>,
     correlations: Vec<CorrelationId>,
     settled: oneshot::Sender<LaneResult>,
 }
@@ -74,6 +75,7 @@ pub(super) enum FrameOffer {
     Queued {
         wire: String,
         send_before: ClockInstant,
+        settle_before: Option<ClockInstant>,
     },
     Declined,
     Reconnect,
@@ -149,7 +151,8 @@ impl<'fence> AdmittedSocketLane<'fence> {
         // Only this socket publishes. Holding the withdrawal permit makes
         // termination lossless even with a full delivery queue.
         self.withdrawal = Some(withdrawal);
-        self.intake.open(admitted.connection.clone());
+        self.intake
+            .open(admitted.connection.clone(), self.write_fence.clock());
         self.admitted.send_replace(Some(admitted.clone()));
         admission.send(LinkLaneEvent::ConnectionAdmitted(admitted));
         true
@@ -386,13 +389,15 @@ impl<'fence> AdmittedSocketLane<'fence> {
 
     pub(super) fn offer(&mut self, request: LaneRequest, now: ClockInstant) -> FrameOffer {
         let LaneRequest {
+            claim,
             connection,
             send_before,
+            settle_before,
             wire,
             expected,
             settled,
         } = request;
-        if settled.is_closed() {
+        if settled.is_closed() || !claim.take() {
             // The submitter stopped waiting while this command sat in the
             // queue. Nothing can observe its answer, so it never reaches the
             // wire and the lane moves on to the next command.
@@ -428,10 +433,15 @@ impl<'fence> AdmittedSocketLane<'fence> {
             return FrameOffer::Declined;
         }
         self.operation = Some(PendingOperation {
+            settle_before,
             correlations,
             settled,
         });
-        FrameOffer::Queued { wire, send_before }
+        FrameOffer::Queued {
+            wire,
+            send_before,
+            settle_before,
+        }
     }
 
     pub(super) fn start_write(&mut self) -> bool {
@@ -450,9 +460,16 @@ impl<'fence> AdmittedSocketLane<'fence> {
     }
 
     pub(super) fn finish_write(&mut self, write_began_at: ClockInstant, flushed_at: ClockInstant) {
-        self.apply(LaneInput::WriteFlushed {
-            deadline: link_frame_answer_deadline(write_began_at, flushed_at),
-        });
+        if let Some(operation) = &self.operation {
+            let mut deadline = link_frame_answer_deadline(write_began_at, flushed_at);
+            if let Some(settle_before) = operation.settle_before {
+                deadline = deadline.min(settle_before);
+            }
+            self.apply(LaneInput::WriteFlushed { deadline });
+            if flushed_at >= deadline {
+                self.expire(flushed_at);
+            }
+        }
     }
 }
 

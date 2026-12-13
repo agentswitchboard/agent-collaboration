@@ -138,6 +138,7 @@ impl ProofFixture {
                     self.mac.system.status(),
                     self.stop.clone(),
                     &self.tasks,
+                    |error| panic!("unexpected snapshot retry failure: {error:?}"),
                     |_| async {},
                 )
                 .await
@@ -532,3 +533,6 @@ async fn registered_wake_proof_defers_same_enrollment_reconnection_during_key_cu
     fixture.ready().await;
     fixture.close().await;
 }
+
+#[path = "startup_scan_retry_test.rs"]
+mod startup_recovery;

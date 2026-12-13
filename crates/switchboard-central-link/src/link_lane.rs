@@ -20,7 +20,8 @@ pub use central_link_client::{
 };
 pub use central_link_protocol::HandledMacCalls;
 use central_link_protocol::{DataFrame, LinkRequestBatch};
-use router_clock::ClockInstant;
+use router_clock::{ClockInstant, RuntimeClock};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 
 pub use crate::mac_call_lane::MacCallHandle;
@@ -109,11 +110,17 @@ pub fn link_lane_channel_with_handled_calls(
 /// command kind waits its turn in that queue; only a full queue reports
 /// `WriterBusy`.
 #[derive(Default)]
-pub(super) struct CommandIntake(Mutex<Option<ConnectionAttempt>>);
+pub(super) struct CommandIntake(Mutex<Option<OpenIntake>>);
+
+struct OpenIntake {
+    connection: ConnectionAttempt,
+    clock: Arc<dyn RuntimeClock>,
+}
 
 impl CommandIntake {
-    pub(super) fn open(&self, connection: ConnectionAttempt) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(connection);
+    pub(super) fn open(&self, connection: ConnectionAttempt, clock: Arc<dyn RuntimeClock>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(OpenIntake { connection, clock });
     }
 
     pub(super) fn close(&self) {
@@ -124,21 +131,40 @@ impl CommandIntake {
         &self,
         sender: &mpsc::Sender<LaneRequest>,
         request: LaneRequest,
-    ) -> Result<(), UntouchedCommand> {
+    ) -> Result<Arc<dyn RuntimeClock>, UntouchedCommand> {
         let intake = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if intake.as_ref() != Some(&request.connection) {
+        let Some(active) = intake
+            .as_ref()
+            .filter(|active| active.connection == request.connection)
+        else {
             return Err(UntouchedCommand::ConnectionUnavailable);
-        }
+        };
         sender.try_send(request).map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => UntouchedCommand::WriterBusy,
             mpsc::error::TrySendError::Closed(_) => UntouchedCommand::ConnectionUnavailable,
-        })
+        })?;
+        Ok(active.clock.clone())
+    }
+}
+
+// Exactly one of queue expiry and socket admission may take the command.
+// No data is published through this flag. The channels carry the payload and result.
+#[derive(Clone, Default)]
+pub(super) struct QueueClaim(Arc<AtomicBool>);
+
+impl QueueClaim {
+    pub(super) fn take(&self) -> bool {
+        !self.0.swap(true, Ordering::Relaxed)
     }
 }
 
 pub(super) struct LaneRequest {
+    pub(super) claim: QueueClaim,
     pub(super) connection: ConnectionAttempt,
+    /// The first byte must leave before this instant, including for scheduled writes.
     pub(super) send_before: ClockInstant,
+    /// Only interactive commands share one budget across queue, flush and answer.
+    pub(super) settle_before: Option<ClockInstant>,
     pub(super) wire: String,
     pub(super) expected: ExpectedReply,
     pub(super) settled: oneshot::Sender<LaneResult>,
@@ -240,6 +266,7 @@ impl LinkLaneHandle {
         &self,
         connection: ConnectionAttempt,
         send_before: ClockInstant,
+        settle_before: Option<ClockInstant>,
         frame: DataFrame,
         expected: ExpectedReply,
     ) -> LaneResult {
@@ -258,18 +285,27 @@ impl LinkLaneHandle {
             Ok(wire) => wire,
             Err(cause) => return LaneResult::Untouched(cause),
         };
-        let (settled, result) = oneshot::channel();
+        let (settled, mut result) = oneshot::channel();
+        let claim = QueueClaim::default();
         let request = LaneRequest {
+            claim: claim.clone(),
             connection,
             send_before,
+            settle_before,
             wire,
             expected,
             settled,
         };
-        if let Err(cause) = self.intake.enqueue(&self.commands, request) {
-            return LaneResult::Untouched(cause);
+        let clock = match self.intake.enqueue(&self.commands, request) {
+            Ok(clock) => clock,
+            Err(cause) => return LaneResult::Untouched(cause),
+        };
+        match router_clock::timeout_at(clock.as_ref(), send_before, &mut result).await {
+            Ok(settlement) => settlement.unwrap_or(LaneResult::SingleLost),
+            Err(_) if claim.take() => LaneResult::Untouched(UntouchedCommand::SendWindowElapsed),
+            // Once claimed, the socket owns first-byte evidence and settlement.
+            Err(_) => result.await.unwrap_or(LaneResult::SingleLost),
         }
-        result.await.unwrap_or(LaneResult::SingleLost)
     }
 }
 
@@ -325,6 +361,7 @@ impl ReadyLinkLane for LinkLaneHandle {
                 .handoff(
                     command.connection,
                     command.send_before,
+                    None,
                     DataFrame::Batch {
                         requests: command.requests,
                     },
@@ -355,8 +392,14 @@ impl ReadyLinkLane for LinkLaneHandle {
                 receipts: command.receipts,
             };
             single_disposition(
-                self.handoff(command.connection, command.send_before, frame, expected)
-                    .await,
+                self.handoff(
+                    command.connection,
+                    command.send_before,
+                    None,
+                    frame,
+                    expected,
+                )
+                .await,
                 |answer| {
                     if let LaneAnswer::ReceiptResults(reply) = answer {
                         Some(reply)
@@ -381,8 +424,14 @@ impl ReadyLinkLane for LinkLaneHandle {
                 session_proof: command.session_proof,
             };
             single_disposition(
-                self.handoff(command.connection, command.send_before, frame, expected)
-                    .await,
+                self.handoff(
+                    command.connection,
+                    command.send_before,
+                    Some(command.send_before),
+                    frame,
+                    expected,
+                )
+                .await,
                 |answer| {
                     if let LaneAnswer::RequestStatus(reply) = answer {
                         Some(reply)
@@ -404,8 +453,14 @@ impl ReadyLinkLane for LinkLaneHandle {
                 request: command.request,
             };
             single_disposition(
-                self.handoff(command.connection, command.send_before, frame, expected)
-                    .await,
+                self.handoff(
+                    command.connection,
+                    command.send_before,
+                    Some(command.send_before),
+                    frame,
+                    expected,
+                )
+                .await,
                 |answer| {
                     if let LaneAnswer::ImmediateRequest(reply) = answer {
                         Some(reply)

@@ -25,7 +25,7 @@ use sqlx_core::{
     encode::Encode, types::Type,
 };
 use std::sync::Arc;
-use workspace_ids::{AutomationId, MachineId};
+use workspace_ids::{AutomationId, CentralSessionId, MachineId};
 
 use crate::s4a_wake_composition::{EngineIds, transaction_now};
 
@@ -287,6 +287,7 @@ pub struct S4bDueApplied {
     pub recorded_run: bool,
     pub start: Option<RunStart>,
     pub dispatched_attachment: Option<DispatchedRunAttachment>,
+    pub missing_live_attachment: Option<CentralSessionId>,
 }
 
 /// A due unit rolled back, charged afterwards to its own subject while its due row still
@@ -311,6 +312,7 @@ impl S4bDueRollback {
                 recorded_run: false,
                 start: None,
                 dispatched_attachment: None,
+                missing_live_attachment: None,
             }),
             Self::Failed(failure) => Err(failure),
         }
@@ -334,12 +336,14 @@ fn applied(
     recorded_run: bool,
     start: Option<RunStart>,
     dispatched_attachment: Option<DispatchedRunAttachment>,
+    missing_live_attachment: Option<CentralSessionId>,
 ) -> S4bDueApplied {
     S4bDueApplied {
         unit,
         recorded_run,
         start,
         dispatched_attachment,
+        missing_live_attachment,
     }
 }
 
@@ -387,7 +391,7 @@ impl S4bDueWork {
             .map_err(failed)?
         {
             CheckedAttempt::Deferred => {
-                return Ok(applied(CheckedDueUnit::Stale, false, None, None));
+                return Ok(applied(CheckedDueUnit::Stale, false, None, None, None));
             }
             CheckedAttempt::Ready(previous) => previous,
             CheckedAttempt::Corrupt(class) => {
@@ -404,6 +408,7 @@ impl S4bDueWork {
                     applied(
                         saved.map_or(CheckedDueUnit::Stale, CheckedDueUnit::Failed),
                         false,
+                        None,
                         None,
                         None,
                     )
@@ -436,11 +441,14 @@ impl S4bDueWork {
             },
         };
         match result {
-            Ok(ScheduleDueResult::Stale) => Ok(applied(CheckedDueUnit::Stale, false, None, None)),
+            Ok(ScheduleDueResult::Stale) => {
+                Ok(applied(CheckedDueUnit::Stale, false, None, None, None))
+            }
             Ok(ScheduleDueResult::Applied {
                 recorded_run,
                 start,
                 dispatched_attachment,
+                missing_live_attachment,
             }) => Ok(applied(
                 CheckedDueUnit::Applied {
                     ready: None,
@@ -449,6 +457,7 @@ impl S4bDueWork {
                 recorded_run,
                 start,
                 dispatched_attachment.map(|attachment| *attachment),
+                missing_live_attachment,
             )),
             // A damaged schedule or run fails only its own subject, after the rollback.
             Err(StoreFailure::Corrupt { reason }) => {

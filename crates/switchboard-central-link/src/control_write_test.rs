@@ -398,7 +398,7 @@ async fn blocked_refusal_preserves_the_pending_command_deadline_and_discards_its
     let mut command = lane.request_status(RequestStatusCommand {
         session_proof: None,
         connection: attempt.clone(),
-        send_before: elapsed_tick(12),
+        send_before: command_sent.after(Duration::from_secs(25)),
         correlation_id: "01890f2e-7b4c-7cc0-98c4-000000000012".parse().unwrap(),
         caller: serde_json::from_str(r#"{"kind":"session","value":{"machineId":"01890f2e-7b4c-7cc0-98c4-000000000002","sessionId":"s"}}"#).unwrap(),
         query: RequestStatusQuery {
@@ -465,4 +465,71 @@ async fn blocked_refusal_preserves_the_pending_command_deadline_and_discards_its
         }))
     );
     expect_discarded_tail(peer, &probe).await;
+}
+
+#[tokio::test]
+async fn expired_queued_command_never_leaves_even_if_driver_has_not_polled() {
+    let fixture = HeartbeatFixture::new();
+    let mut driver = fresh_driver(&fixture, 1);
+    let attempt = start_attempt(&mut driver, 1);
+    let (_settings_sender, mut settings) = watch::channel(test_settings());
+    let (_shutdown_sender, mut shutdown) = watch::channel(false);
+    let mut control = Control {
+        settings: &mut settings,
+        shutdown: &mut shutdown,
+        observed: test_settings(),
+    };
+    let (lane, mut lane_owner) = link_lane_channel();
+    let transport = BufferedFixture::with_clock(fixture.clock.clone(), 1024).await;
+    let probe = SocketProbe::default();
+    let mut peer = WebSocketStream::from_raw_socket(transport.peer, Role::Server, None).await;
+    let mut drive = Box::pin(driver.drive_socket(
+        ProbedSocket {
+            socket: transport.socket,
+            clock: &fixture.clock,
+            boundary: &transport.boundary,
+            probe: &probe,
+        },
+        &attempt,
+        &1,
+        SocketAttemptTiming {
+            started: elapsed_tick(0),
+            writes: &transport.boundary,
+        },
+        &mut control,
+        &mut lane_owner,
+    ));
+    send_welcome(&mut peer, &fixture, 120).await;
+    assert!(drive.as_mut().now_or_never().is_none());
+    assert!(matches!(
+        lane.next_event().now_or_never(),
+        Some(Some(LinkLaneEvent::ConnectionAdmitted(_)))
+    ));
+    complete_registration(&mut peer).await;
+    assert!(drive.as_mut().now_or_never().is_none());
+    expect_capabilities(&mut peer).await;
+    assert!(lane.watch_registered().borrow().is_some());
+    let mut command = lane.request_status(RequestStatusCommand {
+        session_proof: None,
+        connection: attempt.clone(),
+        send_before: elapsed_tick(25),
+        correlation_id: "01890f2e-7b4c-7cc0-98c4-000000000012".parse().unwrap(),
+        caller: serde_json::from_str(r#"{"kind":"session","value":{"machineId":"01890f2e-7b4c-7cc0-98c4-000000000002","sessionId":"s"}}"#).unwrap(),
+        query: RequestStatusQuery {
+            request_id: "01890f2e-7b4c-7cc0-98c4-000000000013".parse().unwrap(),
+            scope: RequestScope::Organization,
+        },
+    });
+    assert!(command.as_mut().now_or_never().is_none());
+
+    fixture.clock.advance(Duration::from_secs(25)).unwrap();
+    assert_eq!(
+        command.as_mut().now_or_never(),
+        Some(LinkLaneDisposition::NotReached {
+            cause: central_link_client::UntouchedCommand::SendWindowElapsed,
+        })
+    );
+    assert!(drive.as_mut().now_or_never().is_none());
+    assert_eq!(read_frame(&mut peer).await, LinkFrame::Ping);
+    assert!(peer.next().now_or_never().is_none());
 }

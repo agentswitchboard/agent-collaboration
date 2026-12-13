@@ -170,6 +170,69 @@ fn no_lane_termination_reports_not_reached_after_a_first_byte(case: TestCase) {
     });
 }
 
+#[tokio::test]
+async fn partial_write_loses_the_answer_at_the_shorter_admission_deadline() {
+    use central_link_client::{ImmediateRequestCommand, LinkLaneDisposition};
+    use router_clock::RuntimeClock;
+
+    let fixture = HeartbeatFixture::new();
+    let mut transport = BufferedFixture::with_clock(fixture.clock.clone(), 1024).await;
+    let mut peer = WebSocketStream::from_raw_socket(transport.peer, Role::Server, None).await;
+    let mut driver = fresh_driver(&fixture, 1);
+    let attempt = start_attempt(&mut driver, 1);
+    let (_settings_sender, mut settings) = watch::channel(test_settings());
+    let (_shutdown_sender, mut shutdown) = watch::channel(false);
+    let mut control = Control {
+        settings: &mut settings,
+        shutdown: &mut shutdown,
+        observed: test_settings(),
+    };
+    let (lane, mut owner) = link_lane_channel();
+    let mut open = pin!(driver.open_socket(
+        &mut transport.socket,
+        &attempt,
+        &1,
+        SocketAttemptTiming {
+            started: elapsed_tick(0),
+            writes: &transport.boundary,
+        },
+        &mut control,
+        &mut owner,
+    ));
+    send_welcome(&mut peer, &fixture, 200).await;
+    assert!(open.as_mut().now_or_never().is_none());
+    complete_registration(&mut peer).await;
+    assert!(open.as_mut().now_or_never().is_none());
+    expect_capabilities(&mut peer).await;
+
+    transport.crossed.store(0, Ordering::Relaxed);
+    transport.remaining.store(1, Ordering::Relaxed);
+    let now = fixture.clock.monotonic_now();
+    let window = Duration::from_secs(2);
+    let send_before = now.after(window);
+    assert!(send_before < link_frame_write_deadline(now));
+    let mut reply = lane.submit_immediate_request(ImmediateRequestCommand {
+        connection: attempt.clone(),
+        send_before,
+        request: Box::new(batch().requests()[0].clone()),
+    });
+    assert!(reply.as_mut().now_or_never().is_none());
+    assert!(open.as_mut().now_or_never().is_none());
+    assert_eq!(transport.crossed.load(Ordering::Relaxed), 1);
+    assert!(transport.boundary.crossed());
+
+    let tick = Duration::from_nanos(1);
+    fixture.clock.advance(window - tick).unwrap();
+    assert!(open.as_mut().now_or_never().is_none());
+    assert!(reply.as_mut().now_or_never().is_none());
+    fixture.clock.advance(tick).unwrap();
+    let closed = open.as_mut().now_or_never();
+    assert_eq!(reply.now_or_never(), Some(LinkLaneDisposition::AnswerLost));
+    assert!(closed.is_some());
+    assert_eq!(transport.crossed.load(Ordering::Relaxed), 1);
+    assert!(transport.boundary.must_discard());
+}
+
 async fn check_termination(
     checkpoint: WriteCheckpoint,
     termination: Termination,

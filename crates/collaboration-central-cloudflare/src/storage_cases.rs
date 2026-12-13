@@ -35,6 +35,18 @@ pub(crate) async fn route(
         };
     let mut request = request;
     let path = request.path();
+    #[cfg(feature = "test-support")]
+    if let Some(org) = path.strip_prefix("/test/raw-schedule-socket/") {
+        // Keep normal machine authentication on the extra test socket.
+        let organization = org.to_owned().try_into().map_err(|_| ());
+        return Ok(Ok(crate::workspace_link_entry::forward(
+            request,
+            env,
+            collaboration_central_core::central_link_gate::CentralLinkRoute::Machine,
+            organization,
+        )
+        .await?));
+    }
     if let Some(scenario) = path.strip_prefix(DRIVER_PREFIX) {
         return Ok(Ok(crate::driver_scenarios::route(scenario, env).await?));
     }

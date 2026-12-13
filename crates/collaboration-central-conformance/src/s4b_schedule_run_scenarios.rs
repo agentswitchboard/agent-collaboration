@@ -519,3 +519,7 @@ pub async fn capacity_refusal_retries_on_next_mark(fixture: &impl ArmedAlarmFixt
     socket.close(CloseCode::Normal, None).await?;
     Ok(())
 }
+
+#[path = "s4b_schedule_socket_scenarios.rs"]
+mod socket_scenarios;
+pub use socket_scenarios::{ambiguous_schedule_sockets_retry, unique_schedule_socket_finishes};

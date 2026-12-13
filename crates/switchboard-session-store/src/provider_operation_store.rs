@@ -63,7 +63,7 @@ pub enum ProviderOperationAdmissionResult {
 
 #[path = "provider_uncertain_operations.rs"]
 mod uncertain_operations;
-pub use uncertain_operations::StoredUncertainOperation;
+pub use uncertain_operations::{StoredUncertainOperation, StoredUncertainOperationsScan};
 
 pub struct ProviderOperationStore {
     pub(crate) connection: SqliteConnection,

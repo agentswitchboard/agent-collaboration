@@ -49,6 +49,16 @@ pub(in crate::workspace_central_object) async fn raw_control(
 ) -> Result<Response> {
     let storage = object.state.storage();
     match request.path().as_str() {
+        #[cfg(feature = "test-support")]
+        path if path.starts_with("/test/raw-schedule-socket/") => {
+            let org = path.trim_start_matches("/test/raw-schedule-socket/");
+            add_schedule_socket(object, &request, org.to_owned().try_into().map_err(error)?).await
+        }
+        #[cfg(feature = "test-support")]
+        "/test/raw-schedule-socket-layout" => {
+            let (machine, count): (workspace_ids::MachineId, usize) = request.json().await?;
+            configure_schedule_sockets(object, &machine, count)
+        }
         "/test/raw-engine-due-migration" => {
             let command = request
                 .json::<engine_due_migration_fixture::MigrationCommand>()
@@ -297,4 +307,95 @@ pub(in crate::workspace_central_object) async fn alarm_with_receipt(
         Err(AlarmFailure::Platform(failure)) => return Err(failure),
     }
     Response::ok("alarm applied")
+}
+
+#[cfg(feature = "test-support")]
+async fn add_schedule_socket(
+    object: &CentralObject,
+    request: &Request,
+    organization: OrganizationId,
+) -> Result<Response> {
+    use crate::workspace_central_object::{
+        has_entry,
+        workspace_socket_attachment::{SOCKET_TAG_PREFIX, SocketAttachment, socket_open},
+    };
+    use crate::workspace_link_entry::{PUBLIC_WS_ENTRY, gate};
+    use collaboration_central_core::central_link_gate::CentralLinkRoute;
+    use fleet_runtime_ports::IdSource;
+
+    object.check_physical_organization(&organization)?;
+    if !has_entry(request, PUBLIC_WS_ENTRY)? {
+        return Response::error("missing public entry", 403);
+    }
+    let Ok(token) = gate(CentralLinkRoute::Machine, request, "")? else {
+        return Response::error("machine upgrade required", 400);
+    };
+    let runtime = object.runtime(organization.clone()).await?;
+    let Ok(Ok(connection)) = runtime.admit_machine_connection(&token).await else {
+        return Response::error("machine refused", 401);
+    };
+    let machine = connection.machine_id().as_str();
+    let open = object
+        .state
+        .get_websockets_with_tag(machine)
+        .iter()
+        .filter(|socket| socket_open(socket))
+        .count();
+    if connection.organization_id() != &organization || !(1..=2).contains(&open) {
+        return Response::error("expected one or two existing test links", 409);
+    }
+    // Unlike a normal reconnect, leave the prior socket open for this fixture.
+    let pair = worker::WebSocketPair::new()?;
+    SocketAttachment::new(connection.attachment()).save(&pair.server)?;
+    let physical = format!("{SOCKET_TAG_PREFIX}{}", object.link_ids.new_id());
+    object
+        .state
+        .accept_websocket_with_tags(&pair.server, &[machine, &physical, "schedule-peer"]);
+    Response::from_websocket(pair.client)
+}
+
+#[cfg(feature = "test-support")]
+fn configure_schedule_sockets(
+    object: &CentralObject,
+    machine: &workspace_ids::MachineId,
+    count: usize,
+) -> Result<Response> {
+    use crate::workspace_central_object::workspace_socket_attachment::{
+        SocketAttachment, socket_open,
+    };
+    use central_link_protocol::{HandledMacCalls, MacCallKind, MacCapabilities};
+
+    let sockets = object.state.get_websockets_with_tag(machine.as_str());
+    if !(2..=3).contains(&count) || sockets.len() != count || !sockets.iter().all(socket_open) {
+        return Response::error("expected all schedule sockets open", 409);
+    }
+    // Use the object's enumeration order. Insertion order is not a socket identity.
+    for socket in sockets.iter().skip(1) {
+        let mut attachment =
+            SocketAttachment::read(socket)?.ok_or_else(|| error("missing socket attachment"))?;
+        attachment
+            .mac_calls
+            .announce(MacCapabilities {
+                handled_calls: HandledMacCalls::try_from(vec![MacCallKind::StartScheduleRun])
+                    .map_err(|_| error("invalid schedule capability"))?,
+            })
+            .map_err(|_| error("duplicate announcement"))?;
+        attachment.save(socket)?;
+    }
+    let mut layout = Vec::new();
+    for socket in object.state.get_websockets_with_tag(machine.as_str()) {
+        let attached =
+            SocketAttachment::read(&socket)?.ok_or_else(|| error("missing attachment"))?;
+        let extra = object
+            .state
+            .get_tags(&socket)
+            .iter()
+            .any(|tag| tag == "schedule-peer");
+        layout.push((
+            extra,
+            socket_open(&socket),
+            attached.mac_calls.handles(MacCallKind::StartScheduleRun),
+        ));
+    }
+    Response::from_json(&layout)
 }

@@ -57,3 +57,75 @@ fn a_proof_owner_that_cannot_answer_keeps_schedule_retryable() {
         ScheduleToolRefusal::TransportUnavailable
     );
 }
+
+#[test]
+fn schedule_deadline_leaves_five_seconds_for_the_client() {
+    let clock = router_clock::ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap());
+    clock.advance(Duration::from_secs(17)).unwrap();
+    let now = clock.monotonic_now();
+    let deadline = schedule_deadline(&clock);
+    assert_eq!(deadline, now.after(Duration::from_secs(25)));
+    assert!(deadline < now.after(Duration::from_secs(30)));
+}
+
+struct StalledProof;
+
+impl LocalSessionProofProvider for StalledProof {
+    fn proof_for<'call>(
+        &'call self,
+        _caller: &'call AdmittedLocalSession,
+    ) -> crate::wake_tool_port::WakeOperationFuture<
+        'call,
+        Option<crate::wake_tool_port::LocalSessionCentralProof>,
+    > {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn schedule_proof_wait_spends_the_same_budget_as_the_link() {
+    use crate::central_work_port::WorkCallContext;
+    use std::task::{Context, Poll, Waker};
+    use switchboard_central_link::link_policy::LinkStatus;
+    use tokio::sync::watch;
+
+    let clock = Arc::new(router_clock::ManualClock::new(
+        "2030-01-01T00:00:00Z".parse().unwrap(),
+    ));
+    let context = WorkCallContext {
+        supervisor: crate::State::Closed,
+        lane: None,
+        stored_ending: None,
+        ended_enrollment: None,
+        enrollment_store: None,
+    };
+    let link = CentralWorkPort::new(
+        watch::channel(context).1,
+        watch::channel(LinkStatus::Connecting).1,
+    );
+    let coordinator = ScheduleCoordinator::new(link, Arc::new(StalledProof), clock.clone());
+    let caller = AdmittedLocalSession::admitted_by_local_session_directory(
+        switchboard_coordination_ports::schedule_tools::SessionRef {
+            machine_id: "019abcde-f001-7a23-8b45-6789abcdef21".parse().unwrap(),
+            session_id: "schedule-caller".parse().unwrap(),
+        },
+    );
+    let mut run = coordinator.run(
+        &caller,
+        ScheduleOperation::RunsList {
+            schedule_id: None,
+            state: None,
+            limit: Default::default(),
+            after_run_id: None,
+        },
+    );
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(run.as_mut().poll(&mut context).is_pending());
+    clock.advance(Duration::from_secs(24)).unwrap();
+    assert!(run.as_mut().poll(&mut context).is_pending());
+    clock.advance(Duration::from_secs(1)).unwrap();
+    assert!(matches!(
+        run.as_mut().poll(&mut context),
+        Poll::Ready(Err(ScheduleToolRefusal::TransportUnavailable))
+    ));
+}

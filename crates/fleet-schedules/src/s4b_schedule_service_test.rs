@@ -531,5 +531,54 @@ async fn a_submillisecond_acceptance_arms_an_executable_timeout() {
     );
 }
 
+#[tokio::test]
+async fn missing_live_attachment_identifies_the_session_and_keeps_dispatch_offline() {
+    const CENTRAL: &str = "019f0000-0000-7000-8000-00000000a101";
+    let mut connection = store().await;
+    let mut tx = Lent(&mut connection);
+    let mut service = ScheduleService::new(&mut tx);
+    let mut ids = SequenceIds(0);
+    let mut context = Context {
+        now: mark(0),
+        ids: &mut ids,
+    };
+    let command = create(
+        &session("target"),
+        "existingSession",
+        json!({"kind":"none"}),
+        1,
+    );
+    let operation = serde_json::from_value(command).unwrap();
+    let reply = service
+        .execute(&owner(), &operation, &mut context, |_, _| {
+            Box::pin(async {
+                Ok(AdmittedScheduleRecipient::Admitted {
+                    central_session_id: Some(CENTRAL.parse().unwrap()),
+                })
+            })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let schedule = created(reply.result);
+    context.now = schedule.next_due_at().unwrap();
+
+    let due = service
+        .fire_schedule(schedule.schedule_id(), context.now, &|_| true, &mut context)
+        .await
+        .unwrap();
+
+    let ScheduleDueResult::Applied {
+        recorded_run: true,
+        start: None,
+        dispatched_attachment: None,
+        missing_live_attachment,
+    } = due
+    else {
+        panic!("a missing attachment must keep the run offline");
+    };
+    assert_eq!(missing_live_attachment, Some(CENTRAL.parse().unwrap()));
+}
+
 #[path = "s4b_schedule_recovery_test.rs"]
 mod recovery;

@@ -112,6 +112,12 @@ impl ExternalProviderSupervisor {
                 status,
                 stopped,
                 &self.inner.operation_tasks,
+                |error| {
+                    tracing::warn!(
+                        error = ?error,
+                        "startup registration snapshot retry failed; keeping reads withheld until next sweep"
+                    );
+                },
                 move |target| {
                     let inner = inner.clone();
                     async move {
@@ -131,7 +137,9 @@ impl ExternalProviderSupervisor {
             )
             .await;
         if started.is_err() {
-            tracing::warn!("Central session registration startup scan was unavailable");
+            tracing::warn!(
+                "Central session registration startup scan failed, retrying on link changes and sweeps"
+            );
         }
     }
 }

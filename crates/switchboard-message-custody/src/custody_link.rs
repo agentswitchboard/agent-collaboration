@@ -21,7 +21,7 @@ use crate::{
     custody_operator::CustodyOperatorEvent,
     custody_status::{
         CustodyRequestStatus, MessageStatusError, PreparedRequestStatus, local_status,
-        message_query, message_status_reply, remote_status, retained_delivery_notice, status_key,
+        message_query, message_status_reply, remote_status, status_key,
     },
     custody_submission::{
         PreparedSubmission, Submission, SubmissionPayload, SubmissionRoute, SubmitRefusal,
@@ -35,14 +35,17 @@ use crate::{
 };
 
 use self::outbox_driver::{
-    AppliedSenderNotice, BatchDispatchError, FlushReport, FlushTransitionError, OutboxDriver,
-    OutboxWork, OutboxWorkError,
+    BatchDispatchError, FlushReport, FlushTransitionError, OutboxDriver, OutboxWork,
+    OutboxWorkError,
 };
 
 #[path = "custody_outbox.rs"]
 pub(crate) mod outbox_driver;
 
-const IMMEDIATE_COMMAND_WINDOW: Duration = Duration::from_secs(30);
+#[path = "custody_sender_notices.rs"]
+mod sender_notices;
+
+const IMMEDIATE_COMMAND_WINDOW: Duration = Duration::from_secs(25);
 
 /// A failure produced while custody uses a ready link or its durable stores.
 #[derive(Debug, thiserror::Error)]
@@ -190,6 +193,7 @@ impl CustodyLink {
         caller: Caller,
         payload: SubmissionPayload,
     ) -> PreparedSubmission {
+        let send_before = self.clock.monotonic_now().after(IMMEDIATE_COMMAND_WINDOW);
         let route = match choose_submission_route(payload) {
             Ok(route) => route,
             Err(refusal) => return PreparedSubmission::Complete(Submission::Refused(refusal)),
@@ -215,9 +219,20 @@ impl CustodyLink {
                         SubmitRefusal::CentralUnavailable,
                     ));
                 };
-                let proof = match self.outbox_driver.work.session_proof(&caller).await {
-                    Ok(proof) => proof,
-                    Err(refusal) => {
+                let proof = match router_clock::timeout_at(
+                    self.clock.as_ref(),
+                    send_before,
+                    self.outbox_driver.work.session_proof(&caller),
+                )
+                .await
+                {
+                    Ok(Ok(proof)) => proof,
+                    Err(_) => {
+                        return PreparedSubmission::Complete(Submission::Refused(
+                            SubmitRefusal::CentralUnavailable,
+                        ));
+                    }
+                    Ok(Err(refusal)) => {
                         return PreparedSubmission::Complete(Submission::Refused(proof_refusal(
                             refusal,
                         )));
@@ -235,7 +250,7 @@ impl CustodyLink {
                 };
                 PreparedSubmission::Immediate(ImmediateRequestCommand {
                     connection: registered.admitted().connection.clone(),
-                    send_before: self.clock.monotonic_now().after(IMMEDIATE_COMMAND_WINDOW),
+                    send_before,
                     request: Box::new(request),
                 })
             }
@@ -261,6 +276,25 @@ impl CustodyLink {
         &mut self,
         caller: Caller,
         query: RequestStatusQuery,
+    ) -> PreparedRequestStatus {
+        let send_before = self.clock.monotonic_now().after(IMMEDIATE_COMMAND_WINDOW);
+        let clock = self.clock.clone();
+        router_clock::timeout_at(
+            clock.as_ref(),
+            send_before,
+            self.prepare_status_before(caller, query, send_before),
+        )
+        .await
+        .unwrap_or(PreparedRequestStatus::Complete(
+            CustodyRequestStatus::StatusUnavailable,
+        ))
+    }
+
+    async fn prepare_status_before(
+        &mut self,
+        caller: Caller,
+        query: RequestStatusQuery,
+        send_before: ClockInstant,
     ) -> PreparedRequestStatus {
         if self
             .outbox_driver
@@ -299,7 +333,7 @@ impl CustodyLink {
             .clone();
         PreparedRequestStatus::Remote(RequestStatusCommand {
             connection: registered.admitted().connection.clone(),
-            send_before: self.clock.monotonic_now().after(IMMEDIATE_COMMAND_WINDOW),
+            send_before,
             correlation_id,
             caller,
             query,
@@ -437,81 +471,6 @@ impl CustodyLink {
         Ok(saved.observation)
     }
 
-    pub(crate) async fn project_sender_notices(&mut self) -> SenderNoticeProjection {
-        let mut projected = SenderNoticeProjection::default();
-        let retained = self.inbox.lock().await.pending_sender_notices().await;
-        let records = match retained {
-            Ok(records) => records,
-            Err(error) => {
-                projected.errors.push(error.into());
-                return projected;
-            }
-        };
-        for record in records {
-            let Some((caller, notice)) = retained_delivery_notice(&record) else {
-                continue;
-            };
-            let applied = match self.apply_sender_notice(&caller, &notice).await {
-                Ok(applied) => applied,
-                Err(
-                    error @ (OutboxStoreError::DeliveryOutcomeMismatch { .. }
-                    | OutboxStoreError::ContradictoryFinalOutcome { .. }),
-                ) => {
-                    projected
-                        .report
-                        .issues
-                        .push(BatchDispatchError::StoreMember {
-                            request: notice.request_id.clone(),
-                            error,
-                        });
-                    false
-                }
-                Err(error) => {
-                    projected.errors.push(OutboxWorkError::Store(error).into());
-                    continue;
-                }
-            };
-            projected.completable.push(record.message_id);
-            if applied {
-                projected
-                    .report
-                    .sender_notices
-                    .push(AppliedSenderNotice { caller, notice });
-            }
-        }
-        projected
-    }
-
-    pub(crate) async fn complete_sender_notices(
-        &mut self,
-        ids: Vec<MessageId>,
-    ) -> Vec<CustodyLinkError> {
-        let mut inbox = self.inbox.lock().await;
-        let mut errors = Vec::new();
-        for id in ids {
-            if let Err(error) = inbox.finish_sender_notice(&id).await {
-                errors.push(error.into());
-            }
-        }
-        errors
-    }
-
-    async fn apply_sender_notice(
-        &mut self,
-        caller: &Caller,
-        notice: &StoredSenderOutcome,
-    ) -> Result<bool, OutboxStoreError> {
-        let now_ms = self.outbox_driver.work.local_now_ms();
-        let store = self.outbox_driver.work.outbox_storage();
-        match store.record_sender_delivery(caller, notice, now_ms).await {
-            Ok(applied) => Ok(applied),
-            Err(error) => match store.sender_outcome(caller, &notice.request_id).await {
-                Ok(Some(stored)) if &stored == notice => Ok(true),
-                _ => Err(error),
-            },
-        }
-    }
-
     pub(crate) async fn prepare_receipt_turn(
         &mut self,
         connection: &ConnectionAttempt,
@@ -628,3 +587,7 @@ impl CustodyLink {
         Ok(self.inbox.lock().await.waiting_for_session(session).await?)
     }
 }
+
+#[cfg(test)]
+#[path = "custody_link_test.rs"]
+mod tests;

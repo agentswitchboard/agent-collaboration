@@ -45,17 +45,24 @@ where
                 self.close(attempt, None);
                 Ok(false)
             }
-            FrameOffer::Queued { wire, send_before } => {
+            FrameOffer::Queued {
+                wire,
+                send_before,
+                settle_before,
+            } => {
                 let Some(authority_until) = self.state.renewal_deadline() else {
                     self.close(attempt, None);
                     return Ok(false);
                 };
                 let clock = self.clock.clone();
                 let write_began_at = clock.monotonic_now();
+                let base_write_until = link_frame_write_deadline(write_began_at);
+                let write_until =
+                    settle_before.map_or(base_write_until, |cap| base_write_until.min(cap));
                 let fence = SendFence {
                     send_before,
                     authority_until,
-                    write_until: link_frame_write_deadline(write_began_at),
+                    write_until,
                 };
                 let stalled =
                     admitted_lane.wait_for_delivery_stall(clock.as_ref(), delivery_stall_at);

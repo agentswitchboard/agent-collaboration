@@ -310,8 +310,10 @@ fn correlated_reply_at_the_authority_boundary_cannot_settle_the_writer() {
     assert!(matches!(
         lane.offer(
             LaneRequest {
+                claim: Default::default(),
                 connection: attempt.clone(),
                 send_before: elapsed_tick(119),
+                settle_before: None,
                 wire: "test".into(),
                 expected: ExpectedReply::RequestStatus(correlation_id.clone()),
                 settled,
@@ -434,7 +436,7 @@ async fn first_byte_to_disposition_stays_within_the_exported_limit_during_a_bloc
     let mut command = lane.request_status(RequestStatusCommand {
         session_proof: None,
         connection: attempt.clone(),
-        send_before: elapsed_tick(12),
+        send_before: elapsed_tick(25),
         correlation_id: "01890f2e-7b4c-7cc0-98c4-000000000012".parse().unwrap(),
         caller: serde_json::from_str(r#"{"kind":"session","value":{"machineId":"01890f2e-7b4c-7cc0-98c4-000000000002","sessionId":"s"}}"#).unwrap(),
         query: RequestStatusQuery {
