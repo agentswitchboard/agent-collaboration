@@ -5,9 +5,7 @@
 #[cfg(feature = "test-support")]
 use super::AlarmPolicy;
 use super::workspace_pending_mac_calls::{PendingMacCalls, WrittenMacCall};
-use super::workspace_socket_attachment::{
-    SocketAttachment, is_current_socket, socket_open, socket_tag,
-};
+use super::workspace_socket_attachment::{SocketAttachment, socket_open, socket_tag};
 use super::workspace_typed_link::matching_attachment;
 use super::{CentralStatements, OrgRuntime, SendFuture, statement_store};
 use central_link_protocol::{
@@ -74,9 +72,36 @@ fn select_schedule_socket<Socket>(
     open: impl Fn(&Socket) -> bool,
     capable: impl Fn(&Socket) -> bool,
 ) -> Option<Socket> {
-    sockets
+    let mut capable_open = sockets
         .into_iter()
-        .find(|socket| open(socket) && capable(socket))
+        .filter(|socket| open(socket) && capable(socket));
+    let first = capable_open.next()?;
+    capable_open.next().is_none().then_some(first)
+}
+
+fn is_unique_capable_socket<Socket>(
+    sockets: impl IntoIterator<Item = Socket>,
+    open: impl Fn(&Socket) -> bool,
+    capable: impl Fn(&Socket) -> bool,
+    same_socket: impl Fn(&Socket) -> bool,
+) -> bool {
+    select_schedule_socket(sockets, open, capable).is_some_and(|current| same_socket(&current))
+}
+
+fn is_current_schedule_socket(
+    state: &worker::State,
+    socket: &worker::WebSocket,
+    machine: &MachineId,
+) -> bool {
+    let Some(physical_tag) = socket_tag(state, socket) else {
+        return false;
+    };
+    is_unique_capable_socket(
+        state.get_websockets_with_tag(machine.as_str()),
+        socket_open,
+        socket_handles_schedule_start,
+        |candidate| socket_tag(state, candidate).is_some_and(|tag| tag == physical_tag),
+    )
 }
 
 impl S4bScheduleTransactions for WorkerScheduleTransactions {
@@ -228,7 +253,7 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
                 .await;
             let write = async {
                 let _turn = runtime.runtime().take_central_turn_for_admission().await;
-                if !is_current_socket(state, &socket, address.machine_id()) {
+                if !is_current_schedule_socket(state, &socket, address.machine_id()) {
                     return Err(unreachable("socket_not_current"));
                 }
                 let attachment = matching_attachment(&socket, &address, &organization)

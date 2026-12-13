@@ -1,18 +1,47 @@
 #![forbid(unsafe_code)]
 
-use super::select_schedule_socket;
+use super::{is_unique_capable_socket, select_schedule_socket};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Socket {
+    Incapable,
+    Closed,
+    First,
+    Second,
+}
 
 #[test]
 fn schedule_socket_selection_checks_capability_on_every_open_socket() {
-    let open_incapable = (true, false);
-    let closed_capable = (false, true);
-    let open_capable = (true, true);
-    let choose = |sockets: &[(bool, bool)]| {
-        select_schedule_socket(sockets.iter().copied(), |s| s.0, |s| s.1)
-    };
+    use Socket::{Closed, First, Incapable, Second};
 
-    assert_eq!(choose(&[open_incapable, open_capable]), Some(open_capable));
-    assert_eq!(choose(&[closed_capable, open_capable]), Some(open_capable));
-    assert_eq!(choose(&[open_incapable]), None);
-    assert_eq!(choose(&[closed_capable]), None);
+    let open = |socket: &Socket| *socket != Closed;
+    let capable = |socket: &Socket| *socket != Incapable;
+    for (sockets, expected) in [
+        (&[Incapable, First][..], Some(First)),
+        (&[First, Incapable], Some(First)),
+        (&[Closed, First], Some(First)),
+        (&[First, Second], None),
+        (&[Second], Some(Second)),
+        (&[Incapable], None),
+        (&[Closed], None),
+        (&[], None),
+    ] {
+        assert_eq!(
+            select_schedule_socket(sockets.iter().copied(), open, capable),
+            expected,
+            "{sockets:?}"
+        );
+        for selected in [Incapable, Closed, First, Second] {
+            assert_eq!(
+                is_unique_capable_socket(
+                    sockets.iter().copied(),
+                    open,
+                    capable,
+                    |current| *current == selected
+                ),
+                expected == Some(selected),
+                "selected {selected:?} in {sockets:?}",
+            );
+        }
+    }
 }

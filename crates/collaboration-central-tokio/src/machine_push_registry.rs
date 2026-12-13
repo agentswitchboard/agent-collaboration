@@ -31,6 +31,14 @@ struct PushSocket {
 #[derive(Clone, Default)]
 pub(crate) struct MachinePushRegistry(Arc<Mutex<HashMap<MachineKey, Vec<PushSocket>>>>);
 
+fn unique_schedule_socket(sockets: &[PushSocket]) -> Option<&PushSocket> {
+    let mut capable = sockets
+        .iter()
+        .filter(|socket| !socket.replaced.is_cancelled() && socket.calls.supports_schedule_start());
+    let first = capable.next()?;
+    capable.next().is_none().then_some(first)
+}
+
 impl MachinePushRegistry {
     pub(crate) fn register(
         &self,
@@ -75,6 +83,32 @@ impl MachinePushRegistry {
             backlog_ready,
             backlog_sessions,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn register_coexisting_for_test(
+        &self,
+        connection: &ValidatedMachineConnection,
+    ) -> MachinePushRegistration {
+        // Use the production constructor in isolation so it cannot retire the other socket.
+        let isolated = Self::default();
+        let mut registration = isolated.register(connection);
+        let socket = isolated
+            .0
+            .lock()
+            .unwrap()
+            .remove(&registration.key)
+            .unwrap()
+            .pop()
+            .unwrap();
+        self.0
+            .lock()
+            .unwrap()
+            .entry(registration.key.clone())
+            .or_default()
+            .push(socket);
+        registration.registry = self.clone();
+        registration
     }
 
     pub(crate) fn select_approval_socket(
@@ -198,10 +232,32 @@ impl MachinePushRegistry {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&(organization.clone(), machine.clone()))
-            .and_then(|sockets| sockets.last())
-            .is_some_and(|socket| {
-                !socket.replaced.is_cancelled() && socket.calls.supports_schedule_start()
+            .and_then(|sockets| unique_schedule_socket(sockets))
+            .is_some()
+    }
+
+    pub(crate) fn queue_schedule_call(
+        &self,
+        organization: &OrganizationId,
+        correlation: FreshCorrelationId,
+        request: MacCall,
+        address: MacCallAddress,
+        deadline: ClockInstant,
+    ) -> Result<PendingMacCall, CallFailure> {
+        let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let machine = address.machine_id();
+        let socket = sockets
+            .get(&(organization.clone(), machine.clone()))
+            .and_then(|sockets| unique_schedule_socket(sockets))
+            .filter(|socket| {
+                socket
+                    .calls
+                    .permits(&address, organization, machine, &socket.enrollment)
             })
+            .ok_or(CallFailure::NeverReached)?;
+        socket
+            .calls
+            .enqueue(correlation, deadline, request, address)
     }
 
     pub(crate) fn target_enrollment_for_create(
