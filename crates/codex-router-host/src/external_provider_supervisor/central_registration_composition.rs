@@ -112,6 +112,12 @@ impl ExternalProviderSupervisor {
                 status,
                 stopped,
                 &self.inner.operation_tasks,
+                |error| {
+                    tracing::warn!(
+                        error = ?error,
+                        "startup registration snapshot retry failed; keeping reads withheld until next sweep"
+                    );
+                },
                 move |target| {
                     let inner = inner.clone();
                     async move {

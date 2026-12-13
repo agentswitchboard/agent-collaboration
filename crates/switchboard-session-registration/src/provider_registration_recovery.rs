@@ -37,6 +37,7 @@ impl ProviderSessionRegistration {
         status: watch::Receiver<MessageSystemObservation>,
         stopped: CancellationToken,
         tasks: &tokio_util::task::TaskTracker,
+        warn_retry_failure: fn(RegistrationFailure),
         close_local: impl Fn(SessionRef) -> Close + Send + Sync + 'static,
     ) -> Result<(), RegistrationFailure>
     where
@@ -52,7 +53,9 @@ impl ProviderSessionRegistration {
         tasks.spawn(async move {
             tokio::select! {
                 () = stopped.cancelled() => {},
-                () = registrar.watch_registrations(snapshot, first_sweep, status, stopped.clone(), close_local) => {},
+                () = registrar.watch_registrations(
+                    snapshot, first_sweep, status, stopped.clone(), warn_retry_failure, close_local,
+                ) => {},
             }
         });
         initial_scan
@@ -90,6 +93,7 @@ impl ProviderSessionRegistration {
         mut next_sweep: router_clock::ClockInstant,
         mut status: watch::Receiver<MessageSystemObservation>,
         stopped: CancellationToken,
+        warn_retry_failure: fn(RegistrationFailure),
         close_local: impl Fn(SessionRef) -> Close,
     ) {
         let mut last_link = None;
@@ -132,7 +136,10 @@ impl ProviderSessionRegistration {
             if matches!(snapshot, StartupSnapshotState::Pending) {
                 match self.load_startup_snapshot().await {
                     Ok(rows) => snapshot = StartupSnapshotState::Loaded(rows),
-                    Err(_) => next_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL),
+                    Err(error) => {
+                        warn_retry_failure(error);
+                        next_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL);
+                    }
                 }
             }
         }

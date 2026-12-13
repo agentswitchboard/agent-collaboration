@@ -14,7 +14,7 @@ use switchboard_session_store::{
 use tokio_util::sync::CancellationToken;
 use workspace_ids::CentralSessionId;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum RegistrationFailure {
     LinkChanged,
     WorkspaceRequired,

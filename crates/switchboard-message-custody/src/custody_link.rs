@@ -587,3 +587,7 @@ impl CustodyLink {
         Ok(self.inbox.lock().await.waiting_for_session(session).await?)
     }
 }
+
+#[cfg(test)]
+#[path = "custody_link_test.rs"]
+mod tests;

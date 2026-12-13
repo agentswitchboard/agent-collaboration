@@ -51,7 +51,7 @@ impl ProofFixture {
     async fn new() -> Self {
         let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
         let central = start_session_link_fixture(clock.clone()).await.unwrap();
-        let parent = tempfile::tempdir().unwrap();
+        let parent = tempfile::tempdir_in("/tmp").unwrap();
         let enrolled = enroll_wake_mac(&central, parent.path(), clock.clone()).await;
         let link = DialAddress::test_loopback(
             &central
@@ -138,6 +138,7 @@ impl ProofFixture {
                     self.mac.system.status(),
                     self.stop.clone(),
                     &self.tasks,
+                    |error| panic!("unexpected snapshot retry failure: {error:?}"),
                     |_| async {},
                 )
                 .await
@@ -533,5 +534,5 @@ async fn registered_wake_proof_defers_same_enrollment_reconnection_during_key_cu
     fixture.close().await;
 }
 
-#[path = "provider_registration_recovery_test.rs"]
+#[path = "startup_scan_retry_test.rs"]
 mod startup_recovery;
