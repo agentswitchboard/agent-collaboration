@@ -66,7 +66,7 @@ pub(super) struct AdmittedSocketLane<'fence> {
 }
 
 struct PendingOperation {
-    settle_before: ClockInstant,
+    settle_before: Option<ClockInstant>,
     correlations: Vec<CorrelationId>,
     settled: oneshot::Sender<LaneResult>,
 }
@@ -75,6 +75,7 @@ pub(super) enum FrameOffer {
     Queued {
         wire: String,
         send_before: ClockInstant,
+        settle_before: Option<ClockInstant>,
     },
     Declined,
     Reconnect,
@@ -391,6 +392,7 @@ impl<'fence> AdmittedSocketLane<'fence> {
             claim,
             connection,
             send_before,
+            settle_before,
             wire,
             expected,
             settled,
@@ -431,11 +433,15 @@ impl<'fence> AdmittedSocketLane<'fence> {
             return FrameOffer::Declined;
         }
         self.operation = Some(PendingOperation {
-            settle_before: send_before,
+            settle_before,
             correlations,
             settled,
         });
-        FrameOffer::Queued { wire, send_before }
+        FrameOffer::Queued {
+            wire,
+            send_before,
+            settle_before,
+        }
     }
 
     pub(super) fn start_write(&mut self) -> bool {
@@ -455,10 +461,14 @@ impl<'fence> AdmittedSocketLane<'fence> {
 
     pub(super) fn finish_write(&mut self, write_began_at: ClockInstant, flushed_at: ClockInstant) {
         if let Some(operation) = &self.operation {
-            let deadline =
-                link_frame_answer_deadline(write_began_at, flushed_at).min(operation.settle_before);
+            let mut deadline = link_frame_answer_deadline(write_began_at, flushed_at);
+            if let Some(settle_before) = operation.settle_before {
+                deadline = deadline.min(settle_before);
+            }
             self.apply(LaneInput::WriteFlushed { deadline });
-            self.expire(flushed_at);
+            if flushed_at >= deadline {
+                self.expire(flushed_at);
+            }
         }
     }
 }

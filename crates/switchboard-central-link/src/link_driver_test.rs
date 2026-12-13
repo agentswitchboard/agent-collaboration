@@ -313,6 +313,7 @@ fn correlated_reply_at_the_authority_boundary_cannot_settle_the_writer() {
                 claim: Default::default(),
                 connection: attempt.clone(),
                 send_before: elapsed_tick(119),
+                settle_before: None,
                 wire: "test".into(),
                 expected: ExpectedReply::RequestStatus(correlation_id.clone()),
                 settled,

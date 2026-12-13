@@ -161,7 +161,10 @@ impl QueueClaim {
 pub(super) struct LaneRequest {
     pub(super) claim: QueueClaim,
     pub(super) connection: ConnectionAttempt,
+    /// The first byte must leave before this instant, including for scheduled writes.
     pub(super) send_before: ClockInstant,
+    /// Only interactive commands share one budget across queue, flush and answer.
+    pub(super) settle_before: Option<ClockInstant>,
     pub(super) wire: String,
     pub(super) expected: ExpectedReply,
     pub(super) settled: oneshot::Sender<LaneResult>,
@@ -263,6 +266,7 @@ impl LinkLaneHandle {
         &self,
         connection: ConnectionAttempt,
         send_before: ClockInstant,
+        settle_before: Option<ClockInstant>,
         frame: DataFrame,
         expected: ExpectedReply,
     ) -> LaneResult {
@@ -287,6 +291,7 @@ impl LinkLaneHandle {
             claim: claim.clone(),
             connection,
             send_before,
+            settle_before,
             wire,
             expected,
             settled,
@@ -298,7 +303,7 @@ impl LinkLaneHandle {
         match router_clock::timeout_at(clock.as_ref(), send_before, &mut result).await {
             Ok(settlement) => settlement.unwrap_or(LaneResult::SingleLost),
             Err(_) if claim.take() => LaneResult::Untouched(UntouchedCommand::SendWindowElapsed),
-            // The socket owns first-byte evidence and the same absolute deadline.
+            // Once claimed, the socket owns first-byte evidence and settlement.
             Err(_) => result.await.unwrap_or(LaneResult::SingleLost),
         }
     }
@@ -356,6 +361,7 @@ impl ReadyLinkLane for LinkLaneHandle {
                 .handoff(
                     command.connection,
                     command.send_before,
+                    None,
                     DataFrame::Batch {
                         requests: command.requests,
                     },
@@ -386,8 +392,14 @@ impl ReadyLinkLane for LinkLaneHandle {
                 receipts: command.receipts,
             };
             single_disposition(
-                self.handoff(command.connection, command.send_before, frame, expected)
-                    .await,
+                self.handoff(
+                    command.connection,
+                    command.send_before,
+                    None,
+                    frame,
+                    expected,
+                )
+                .await,
                 |answer| {
                     if let LaneAnswer::ReceiptResults(reply) = answer {
                         Some(reply)
@@ -412,8 +424,14 @@ impl ReadyLinkLane for LinkLaneHandle {
                 session_proof: command.session_proof,
             };
             single_disposition(
-                self.handoff(command.connection, command.send_before, frame, expected)
-                    .await,
+                self.handoff(
+                    command.connection,
+                    command.send_before,
+                    Some(command.send_before),
+                    frame,
+                    expected,
+                )
+                .await,
                 |answer| {
                     if let LaneAnswer::RequestStatus(reply) = answer {
                         Some(reply)
@@ -435,8 +453,14 @@ impl ReadyLinkLane for LinkLaneHandle {
                 request: command.request,
             };
             single_disposition(
-                self.handoff(command.connection, command.send_before, frame, expected)
-                    .await,
+                self.handoff(
+                    command.connection,
+                    command.send_before,
+                    Some(command.send_before),
+                    frame,
+                    expected,
+                )
+                .await,
                 |answer| {
                     if let LaneAnswer::ImmediateRequest(reply) = answer {
                         Some(reply)
