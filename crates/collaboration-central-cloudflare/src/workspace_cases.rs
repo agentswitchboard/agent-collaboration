@@ -338,6 +338,70 @@ pub(super) async fn control(
     }
     let runtime = object.runtime(organization.clone()).await?;
     match path.as_str() {
+        "/test/legacy-ticket-feed" | "/test/future-ticket-feed" | "/test/full-ticket-feed" => {
+            use super::workspace_socket_attachment::{SocketAttachment, socket_open};
+            for socket in object
+                .state
+                .get_websockets()
+                .into_iter()
+                .filter(socket_open)
+            {
+                if super::workspace_person_socket::is_person_socket(&object.state, &socket)? {
+                    continue;
+                }
+                if let Some(mut record) = SocketAttachment::read(&socket)? {
+                    if path == "/test/full-ticket-feed" {
+                        let Some(first) = record.ticket_feeds.first().cloned() else {
+                            continue;
+                        };
+                        let (calls, mail, run, ids): (
+                            central_link_protocol::SocketMacCallState,
+                            central_link_protocol::SocketDirectMailOffers,
+                            workspace_ids::RouterRunId,
+                            Vec<workspace_ids::TicketAuthoritySyncId>,
+                        ) = request.json().await?;
+                        record.mac_calls = calls;
+                        record.mail_offers = mail;
+                        record.registered_run = Some(run);
+                        record.ticket_feeds = ids
+                            .into_iter()
+                            .map(|sync_id| {
+                                let mut cursor = first.clone();
+                                cursor.sync_id = sync_id;
+                                cursor.cursor = 9_007_199_254_740_991;
+                                cursor.stream_seq = cursor.cursor;
+                                cursor
+                            })
+                            .collect();
+                        let expected = serde_json::to_vec(&record).map_err(error)?;
+                        let outcome = match record.save(&socket) {
+                            Err(reason) => Err(reason.to_string()),
+                            Ok(()) => {
+                                let saved = SocketAttachment::read(&socket)?
+                                    .ok_or_else(|| error("missing attachment"))?;
+                                if serde_json::to_vec(&saved).map_err(error)? == expected {
+                                    Ok(())
+                                } else {
+                                    Err("full attachment changed on read".to_owned())
+                                }
+                            }
+                        };
+                        return Response::from_json(&outcome);
+                    }
+                    if path == "/test/legacy-ticket-feed" {
+                        record.ticket_feed_open = true;
+                        record.ticket_feeds.clear();
+                    } else if let Some(cursor) = record.ticket_feeds.first_mut() {
+                        cursor.cursor = 9_007_199_254_740_991;
+                    } else {
+                        continue;
+                    }
+                    record.save(&socket)?;
+                    return Response::from_json(&true);
+                }
+            }
+            Response::from_json(&false)
+        }
         "/test/s4a-wake-command" => {
             let command: workspace_model::s4a_wake_wire::WakeCommand = request.json().await?;
             Response::from_json(&runtime.execute_s4a_wake_command(command).await)

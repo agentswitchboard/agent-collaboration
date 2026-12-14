@@ -14,11 +14,13 @@ use fleet_signin::revocation_log::{
     AllowanceAuthorityChange, AllowanceAuthorityState, CentralRevocationEvent,
     MembershipAuthorityChange, OrganizationFloorAuthorityState, PersonFloorAuthorityState,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use workspace_ids::{MachineId, PersonId, TicketSigningKeyId, WorkspaceId};
 
 /// Whose tickets one subscriber verifies.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum TicketAuthorityScope {
     /// A Router's machine link: every member person's tickets for this machine.
     Machine { machine: MachineId },

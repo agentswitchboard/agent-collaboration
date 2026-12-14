@@ -4,12 +4,15 @@ use super::{
     CentralObject, OrgRuntime,
     workspace_link_text::write_central_text,
     workspace_pending_mac_calls::PendingMacCalls,
-    workspace_socket_attachment::{SOCKET_TAG_PREFIX, socket_open, socket_tag},
+    workspace_socket_attachment::{
+        SOCKET_TAG_PREFIX, SocketTicketFeedState, socket_open, socket_tag,
+    },
 };
 use central_link_protocol::{
     CentralCall, DataFrame, FrameDirection, LinkFrame, PersonLinkCloseCode, decode_text,
     encode_central_egress,
 };
+use collaboration_central_core::ticket_authority_feed::PersistedTicketFeedCursor;
 use collaboration_central_core::{
     PersonClientType, PersonConnectionState, PersonLinkAdmission, PersonLinkReply, PersonRevision,
     PersonSocketAttachment, PersonSocketRegistration,
@@ -62,6 +65,7 @@ impl CentralObject {
         pair.server.serialize_attachment(&PersonSocketRecord {
             person: attachment.clone(),
             ticket_feed_open: false,
+            ticket_feeds: Vec::new(),
         })?;
         let physical_tag = format!("{SOCKET_TAG_PREFIX}{}", self.link_ids.new_id());
         match runtime
@@ -102,6 +106,9 @@ impl CentralObject {
             return self.close_person_reconnect(&socket);
         };
         let runtime = self.runtime(attachment.organization().clone()).await?;
+        if !socket_open(&socket) {
+            return Ok(());
+        }
         let Some(text) = self.machine_text(&socket, incoming)? else {
             return Ok(());
         };
@@ -110,9 +117,6 @@ impl CentralObject {
                 return self.close_person_reconnect(&socket);
             };
             let stopped = self.pending_mac_calls.socket_ended(tag);
-            if !socket_open(&socket) {
-                return Ok(());
-            }
             match select(
                 stopped,
                 pin!(runtime.handle_person_link_text(attachment, &text)),
@@ -151,7 +155,7 @@ impl CentralObject {
             Ok(PersonLinkReply::Reconnect) => self.close_person_reconnect(socket),
             Ok(PersonLinkReply::OpenTicketAuthority { sync_id, scope }) => {
                 self.ticket_feeds
-                    .open(runtime, socket, || mark_ticket_feed(socket), sync_id, scope)
+                    .open(runtime, socket, sync_id, scope)
                     .await
             }
             Ok(PersonLinkReply::ProtocolViolation) => self.pending_mac_calls.close(
@@ -208,13 +212,15 @@ fn is_person_create_session_call(text: &str) -> bool {
     )
 }
 
-/// What a person socket keeps across hibernation: its admitted facts, and whether a ticket
-/// authority session was opened on it (see `workspace_ticket_feeds`).
+/// The admitted person and the delivery positions of their machine subscriptions.
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PersonSocketRecord {
     person: PersonSocketAttachment,
+    #[serde(default)]
     ticket_feed_open: bool,
+    #[serde(default)]
+    ticket_feeds: Vec<PersistedTicketFeedCursor>,
 }
 
 fn read_record(socket: &WebSocket) -> Option<PersonSocketRecord> {
@@ -229,13 +235,28 @@ fn read_attachment(socket: &WebSocket) -> Option<PersonSocketAttachment> {
     read_record(socket).map(|record| record.person)
 }
 
-fn mark_ticket_feed(socket: &WebSocket) -> Result<()> {
+pub(super) fn save_person_ticket_feeds(
+    socket: &WebSocket,
+    feeds: Vec<PersistedTicketFeedCursor>,
+) -> Result<()> {
     let mut record = read_record(socket)
         .ok_or_else(|| worker::Error::RustError("person attachment missing".to_owned()))?;
-    record.ticket_feed_open = true;
+    record.ticket_feed_open = !feeds.is_empty();
+    record.ticket_feeds = feeds;
     socket.serialize_attachment(&record)
 }
 
-pub(super) fn person_ticket_feed_marked(socket: &WebSocket) -> bool {
-    read_record(socket).is_some_and(|record| record.ticket_feed_open)
+pub(super) fn person_ticket_feed_state(socket: &WebSocket) -> SocketTicketFeedState {
+    let Some(record) = read_record(socket) else {
+        return SocketTicketFeedState::Invalid;
+    };
+    SocketTicketFeedState::for_person(
+        record.person.person(),
+        record.ticket_feed_open,
+        record.ticket_feeds,
+    )
 }
+
+#[cfg(test)]
+#[path = "workspace_person_socket_test.rs"]
+mod tests;

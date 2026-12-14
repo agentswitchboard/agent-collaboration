@@ -389,7 +389,7 @@ impl CentralObject {
         schedule_transactions.install_runtime(&central);
         remote_create_transport.install_runtime(&central);
         self.ticket_feeds.install_runtime(&central);
-        workspace_ticket_feeds::close_marked_after_cold_start(&self.state, &self.pending_mac_calls);
+        self.ticket_feeds.rehydrate_after_cold_start(&central).await;
         match startup {
             ColdAlarmStart::DriveFollows => central.recompute_alarm().await?,
             ColdAlarmStart::RecoverOverdueWakes => Box::pin(central.recover_cold_alarm()).await?,

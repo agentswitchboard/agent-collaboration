@@ -6,7 +6,7 @@
 use super::super::super::{MEMBER, NOW_SECONDS, Person, fresh_request_id};
 use super::super::create_workspace::{create, expect_created};
 use super::super::edge_host::{HeldCentralTurn, install_owner_floors};
-use super::super::machine_management_fixture::{Enrolled, FIRST_MACHINE, enroll, manager, open};
+use super::super::machine_management_fixture::{FIRST_MACHINE, enroll, manager, open};
 use super::super::membership_fixture::{
     add_member_as, add_member_as_operator, install_member_floor,
 };
@@ -39,8 +39,6 @@ pub(super) struct LiveScene {
     pub(super) daemon: FeedSocket,
     pub(super) router_binding: FeedBinding,
     pub(super) daemon_binding: FeedBinding,
-    enrolled: Enrolled,
-    member_person: Person,
 }
 
 impl LiveScene {
@@ -83,8 +81,6 @@ impl LiveScene {
             second,
             machine,
             member,
-            enrolled,
-            member_person,
         })
     }
 
@@ -119,13 +115,6 @@ impl LiveScene {
         let router = ready(self.router.subscribe(&self.machine).await?)?;
         let daemon = ready(self.daemon.subscribe(&self.machine).await?)?;
         Ok((router, daemon))
-    }
-
-    /// New links for the Router and the daemon, as each dials after its old link closed.
-    pub(super) async fn reconnect(&mut self, host: &impl TicketAuthorityHost) -> Result<()> {
-        self.router = router_link(host, FIRST_MACHINE, &self.enrolled).await?;
-        self.daemon = daemon_link(host, &self.member_person).await?;
-        Ok(())
     }
 }
 

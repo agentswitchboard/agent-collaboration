@@ -12,7 +12,8 @@ mod ticket_issuance;
 pub use custody_port::TicketCustodyPort;
 pub use feed_scope::TicketAuthorityScope;
 pub use sync_session::{
-    OpeningTicketAuthoritySession, SessionOpenFailure, TicketAuthoritySyncSession,
+    OpeningTicketAuthoritySession, PersistedTicketFeedCursor, SessionOpenFailure,
+    TicketAuthoritySyncSession,
 };
 
 use central_link_protocol::person_link_rpc::{

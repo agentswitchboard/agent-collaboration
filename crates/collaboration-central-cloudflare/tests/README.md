@@ -206,9 +206,10 @@ causal cases (F3): a role change committed while a session is held at the
 `/test/release-ticket-feed-wakes` lets the wake through; a live stage → grace → retirement
 rotation and an emergency revocation, each woken through `/test/wake-ticket-feeds`, reach
 open feeds; and, on the C2 witness bridge with the KEK document bound as the Worker's
-`TICKET_KEY_WRAP_KEKS` secret, the object evicted under open feeds closes them with 1011 at
-its cold start, before the change that started it commits, and fresh links resync to a
-snapshot holding that change.
+`TICKET_KEY_WRAP_KEKS` secret, the same Router and daemon sockets carry live pushes after
+repeated eviction. A held wake tests replay before the next RPC answer. Legacy markers
+and cursors ahead of the log must close with 1011 before a workspace write. A separate
+case exercises the Worker attachment limit with full mail, Mac call and ticket ledgers.
 
 The front door verifies bearers on the time the fixture holds each object at: the
 last `clock` control it forwarded for the organization, else the launcher clock read

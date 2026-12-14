@@ -1,10 +1,13 @@
 //! Authority and service registration kept with the physical hibernating socket.
 
 use central_link_protocol::{SocketDirectMailOffers, SocketMacCallState};
+use collaboration_central_core::ticket_authority_feed::{
+    PersistedTicketFeedCursor, TicketAuthorityScope,
+};
 use fleet_contracts::MachineConnectionAttachment;
 use serde::{Deserialize, Serialize};
 use worker::{Result, State, WebSocket};
-use workspace_ids::{MachineId, RouterRunId};
+use workspace_ids::{MachineId, PersonId, RouterRunId};
 
 pub(super) const SOCKET_TAG_PREFIX: &str = "typed-link:";
 
@@ -19,10 +22,72 @@ pub(super) struct SocketAttachment {
     pub(super) mac_calls: SocketMacCallState,
     #[serde(default)]
     pub(super) mail_offers: SocketDirectMailOffers,
-    /// A ticket authority session lives in memory beside this socket. Hibernation drops it, so
-    /// the first runtime after a cold start closes a marked socket and the Router resyncs.
+    /// An open marker without cursors requires a new sync.
     #[serde(default)]
     pub(super) ticket_feed_open: bool,
+    #[serde(default)]
+    pub(super) ticket_feeds: Vec<PersistedTicketFeedCursor>,
+}
+
+// A Router resyncs on a new physical link. A daemon can follow several machines.
+pub(super) const MAX_MACHINE_SESSIONS_PER_SOCKET: usize = 1;
+pub(super) const MAX_PERSON_SESSIONS_PER_SOCKET: usize = 16;
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum SocketTicketFeedState {
+    None,
+    LegacyUnpersisted,
+    Persisted(Vec<PersistedTicketFeedCursor>),
+    Invalid,
+}
+
+impl SocketTicketFeedState {
+    fn classify(
+        marked: bool,
+        feeds: Vec<PersistedTicketFeedCursor>,
+        limit: usize,
+        owns: impl Fn(&TicketAuthorityScope) -> bool,
+    ) -> Self {
+        if feeds.is_empty() {
+            return if marked {
+                Self::LegacyUnpersisted
+            } else {
+                Self::None
+            };
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if !marked
+            || feeds.len() > limit
+            || feeds
+                .iter()
+                .any(|feed| !owns(&feed.scope) || !seen.insert(&feed.sync_id))
+        {
+            return Self::Invalid;
+        }
+        Self::Persisted(feeds)
+    }
+
+    pub(super) fn for_machine(record: SocketAttachment) -> Self {
+        Self::classify(
+            record.ticket_feed_open,
+            record.ticket_feeds,
+            MAX_MACHINE_SESSIONS_PER_SOCKET,
+            |scope| matches!(scope, TicketAuthorityScope::Machine { machine } if machine == record.authority.machine_id()),
+        )
+    }
+
+    pub(super) fn for_person(
+        owner: &PersonId,
+        marked: bool,
+        feeds: Vec<PersistedTicketFeedCursor>,
+    ) -> Self {
+        Self::classify(
+            marked,
+            feeds,
+            MAX_PERSON_SESSIONS_PER_SOCKET,
+            |scope| matches!(scope, TicketAuthorityScope::PersonOnMachine { person, .. } if person == owner),
+        )
+    }
 }
 
 impl SocketAttachment {
@@ -33,14 +98,18 @@ impl SocketAttachment {
             mac_calls: SocketMacCallState::default(),
             mail_offers: SocketDirectMailOffers::default(),
             ticket_feed_open: false,
+            ticket_feeds: Vec::new(),
         }
     }
 
-    /// Marks `socket` as carrying a ticket authority session.
-    pub(super) fn mark_ticket_feed(socket: &WebSocket) -> Result<()> {
+    pub(super) fn save_ticket_feeds(
+        socket: &WebSocket,
+        feeds: Vec<PersistedTicketFeedCursor>,
+    ) -> Result<()> {
         let mut attachment = Self::read(socket)?
             .ok_or_else(|| worker::Error::RustError("connection identity missing".to_owned()))?;
-        attachment.ticket_feed_open = true;
+        attachment.ticket_feed_open = !feeds.is_empty();
+        attachment.ticket_feeds = feeds;
         attachment.save(socket)
     }
 
