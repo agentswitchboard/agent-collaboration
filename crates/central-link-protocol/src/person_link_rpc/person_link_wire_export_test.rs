@@ -1,0 +1,526 @@
+//! Compile the web client's Person Link contract against Central's actual wire frames.
+
+use super::closed_wire_test_support::{OPERATION, PERSON, WORKSPACE};
+use super::{
+    CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult, DecidePersonApproval,
+    FetchPersonInbox, ListOrganizationWorkspaces, ListPersonApprovals, ListThreadPosts,
+    ListWorkspaceThreads, LookupOrganizationWorkspace, LookupOrganizationWorkspaceResult,
+    OrganizationWorkspacePage, PersonBoardPostPage, PersonBoardThreadPage, PersonDirectNudgeReply,
+    PersonInboxPage, PersonPostToThreadReply, PersonSessionApprovalOp, PersonSessionApprovalReply,
+    PostToThread, ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult,
+    ReadPersonApproval, RevokeOrganizationMachineEnrollment,
+    RevokeOrganizationMachineEnrollmentResult, SendPersonDirectNudge, WorkspaceJoinRequestOp,
+    WorkspaceJoinRequestReply, WorkspaceMembershipReply, WorkspaceMembershipRequest,
+};
+use crate::{FrameDirection, LinkCallRefusal, PersonLinkCloseCode, TypedCallResult};
+use approval_request_protocol::{ApprovalDecideReply, ApprovalListReply, ApprovalReadReply};
+use fleet_identity_protocol::OrganizationId;
+use serde::Serialize;
+use serde_json::{Value, json};
+use specta::{
+    Type, Types,
+    datatype::{DataType, Fields, Primitive},
+};
+use std::{
+    collections::BTreeSet,
+    fmt::Write as _,
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+// Only the web calls belong in this projection. The shared CentralCall registry
+// also carries machine-only calls. The fixtures below use the real registry.
+#[derive(Serialize)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
+struct PersonLinkBody<Body> {
+    target: OrganizationId,
+    body: Body,
+}
+
+macro_rules! person_link_calls {
+    ($($call:ident => ($request:ident, $reply:ident)),+ $(,)?) => {
+        #[derive(Serialize)]
+        #[serde(tag = "call", content = "envelope", rename_all = "camelCase")]
+        #[cfg_attr(
+            all(feature = "wire-export", not(target_arch = "wasm32")),
+            derive(specta::Type)
+        )]
+        #[expect(dead_code, reason = "export-only projection of CentralCall")]
+        enum PersonLinkRequest {
+            $($call(PersonLinkBody<$request>)),+
+        }
+
+        #[derive(Serialize)]
+        #[serde(tag = "call", content = "envelope", rename_all = "camelCase")]
+        #[cfg_attr(
+            all(feature = "wire-export", not(target_arch = "wasm32")),
+            derive(specta::Type)
+        )]
+        #[expect(dead_code, reason = "export-only projection of CentralCallReply")]
+        enum PersonLinkReply {
+            $($call(PersonLinkBody<Box<$reply>>)),+
+        }
+
+        const RPC_ROOTS: [(&str, &str); 16] = [
+            $((stringify!($request), stringify!($reply))),+
+        ];
+    };
+}
+
+person_link_calls! {
+    ListOrganizationWorkspaces => (ListOrganizationWorkspaces, OrganizationWorkspacePage),
+    CreateOrganizationWorkspace => (CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult),
+    LookupOrganizationWorkspace => (LookupOrganizationWorkspace, LookupOrganizationWorkspaceResult),
+    ReadOrganizationChangeRecords => (ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult),
+    RevokeOrganizationMachineEnrollment => (RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentResult),
+    PersonSessionApproval => (PersonSessionApprovalOp, PersonSessionApprovalReply),
+    ListPersonApprovals => (ListPersonApprovals, ApprovalListReply),
+    ReadPersonApproval => (ReadPersonApproval, ApprovalReadReply),
+    DecidePersonApproval => (DecidePersonApproval, ApprovalDecideReply),
+    WorkspaceMembership => (WorkspaceMembershipRequest, WorkspaceMembershipReply),
+    WorkspaceJoinRequest => (WorkspaceJoinRequestOp, WorkspaceJoinRequestReply),
+    ListWorkspaceThreads => (ListWorkspaceThreads, PersonBoardThreadPage),
+    ListThreadPosts => (ListThreadPosts, PersonBoardPostPage),
+    PostToThread => (PostToThread, PersonPostToThreadReply),
+    FetchPersonInbox => (FetchPersonInbox, PersonInboxPage),
+    SendPersonDirectNudge => (SendPersonDirectNudge, PersonDirectNudgeReply),
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
+#[expect(dead_code, reason = "export-only projection of DataFrame::CallCentral")]
+enum PersonLinkCallEnvelope {
+    CallCentral {
+        correlation_id: String,
+        request: PersonLinkRequest,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
+#[expect(
+    dead_code,
+    reason = "export-only projection of DataFrame::CentralCallReply"
+)]
+enum PersonLinkReplyEnvelope {
+    CentralCallReply {
+        correlation_id: String,
+        result: TypedCallResult<PersonLinkReply>,
+    },
+}
+
+fn exported_typescript() -> String {
+    let mut types = Types::default()
+        .register::<PersonLinkCallEnvelope>()
+        .register::<PersonLinkReplyEnvelope>();
+    // Board posts carry JSON epoch milliseconds. Map only these i64s to number,
+    // leaving all other wide integers subject to Specta's precision check.
+    let number = specta_typescript::Number::<i64>::definition(&mut types);
+    types.iter_mut(|definition| {
+        if definition
+            .module_path
+            .starts_with("approval_request_protocol::")
+            && definition.name == "Description"
+        {
+            definition.name = "ApprovalDescription".into();
+        }
+        let Some(DataType::Struct(record)) = &mut definition.ty else {
+            return;
+        };
+        let Fields::Named(fields) = &mut record.fields else {
+            return;
+        };
+        for (name, field) in &mut fields.fields {
+            match (definition.name.as_ref(), name.as_ref(), &mut field.ty) {
+                ("PersonBoardPost" | "PersonInboxItem", "created_at_ms", Some(ty))
+                    if *ty == DataType::Primitive(Primitive::i64) =>
+                {
+                    *ty = number.clone();
+                }
+                ("PersonBoardThreadSummary", "last_post_at_ms", Some(DataType::Nullable(ty)))
+                    if **ty == DataType::Primitive(Primitive::i64) =>
+                {
+                    **ty = number.clone();
+                }
+                _ => {}
+            }
+        }
+    });
+    let exported = specta_typescript::Typescript::default()
+        .header(concat!(
+            "// Generated by central-link-protocol's Person Link export test.\n",
+            "// Use _Deserialize for requests Central reads, _Serialize for replies Central produces.\n",
+            "// Use the unsuffixed type when both phases agree.\n",
+        ))
+        .export(&types, specta_serde::PhasesFormat)
+        .expect("export Person Link wire types");
+    let mut generated = String::with_capacity(exported.len());
+    for line in exported.lines() {
+        writeln!(generated, "{}", line.trim_end()).unwrap();
+    }
+    writeln!(
+        generated,
+        "\nexport const PERSON_LINK_RECONNECT_CLOSE_CODE = {} as const;",
+        PersonLinkCloseCode::Reconnect.code()
+    )
+    .unwrap();
+    generated
+}
+
+#[test]
+fn central_person_link_types_match_generated_serde_wire() {
+    let artifact = Path::new(env!("CARGO_MANIFEST_DIR")).join("contracts/central-person-link.ts");
+    let generated = exported_typescript();
+    for (request, reply) in RPC_ROOTS {
+        for root in [request, reply] {
+            assert!(
+                generated.contains(&format!("export type {root} =")),
+                "missing {root}"
+            );
+        }
+    }
+    for required in [
+        "export type LinkCallRefusal =",
+        "export type MachineLinkCloseCode =",
+        "export type TypedCallResult<",
+        "export type PersonLinkCallEnvelope =",
+        "export type PersonLinkReplyEnvelope =",
+        "export const PERSON_LINK_RECONNECT_CLOSE_CODE = 4104 as const;",
+    ] {
+        assert!(generated.contains(required), "missing {required}");
+    }
+    for line in generated.lines().map(str::trim) {
+        if !line.starts_with(['/', '*']) {
+            for word in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                assert!(
+                    !(word.starts_with(char::is_lowercase) && word.contains('_'))
+                        && word != "membershipGeneration",
+                    "internal identifier in {line}"
+                );
+            }
+        }
+    }
+    if std::env::var("UPDATE_CENTRAL_PERSON_LINK_TYPES").as_deref() == Ok("1") {
+        fs::write(&artifact, &generated).expect("write Person Link contract");
+    }
+    assert!(
+        fs::read(&artifact).is_ok_and(|current| current == generated.as_bytes()),
+        "Person Link types drifted. Run UPDATE_CENTRAL_PERSON_LINK_TYPES=1 cargo test -p central-link-protocol --features wire-export --lib person_link_wire_export"
+    );
+}
+
+const CORRELATION: &str = "019f0000-0000-7000-8000-00000000d203";
+const ORGANIZATION: &str = "019f0000-0000-7000-8000-00000000d201";
+const MACHINE: &str = "01890f2e-7b4c-7cc0-98c4-0000000000f5";
+const THREAD: &str = "01890f2e-7b4c-7cc0-98c4-0000000000f1";
+const POST: &str = "01890f2e-7b4c-7cc0-98c4-0000000000f2";
+const APPROVAL: &str = "01890f2e-7b4c-7cc0-98c4-0000000000f3";
+
+fn rpc_fixtures() -> [(&'static str, Value, Value); 16] {
+    let workspace = json!({
+        "workspaceId":WORKSPACE, "name":"Design", "description":"Design team", "state":"active"
+    });
+    let post = json!({
+        "workspaceId":WORKSPACE, "threadId":THREAD, "postId":POST, "authorActorId":PERSON,
+        "authorIdentity":{"kind":"person","personId":PERSON}, "body":"Ready", "createdAtMs":1700000000000_i64
+    });
+    let mut board_post = post.clone();
+    board_post["addressees"] = json!([]);
+    let mut inbox_item = post;
+    inbox_item["read"] = json!(false);
+    [
+        (
+            "listOrganizationWorkspaces",
+            json!({"operationId":OPERATION, "after":null, "limit":5}),
+            json!({"workspaces":[{"workspace":workspace, "callerMembership":"activeManager"}], "next":null}),
+        ),
+        (
+            "createOrganizationWorkspace",
+            json!({"operationId":OPERATION, "name":"Design", "description":"Design team"}),
+            json!({"result":"created","workspace":workspace}),
+        ),
+        (
+            "lookupOrganizationWorkspace",
+            json!({"workspaceId":WORKSPACE}),
+            json!({"result":"found", "workspace":workspace}),
+        ),
+        (
+            "readOrganizationChangeRecords",
+            json!({"after":null,"limit":10}),
+            json!({"result":"records", "next":null, "records":[
+                {"kind":"machineAllowanceChanged", "id":POST, "requestId":OPERATION,
+                 "origin":{"kind":"automatic"}, "machineId":MACHINE, "workspaceId":WORKSPACE,
+                 "state":"active", "createdAtMillis":1700000000000_i64},
+                {"kind":"workspaceCreated", "id":THREAD, "requestId":OPERATION,
+                 "origin":{"kind":"person","personId":PERSON,"permissionChecked":"createWorkspace"},
+                 "targetId":WORKSPACE, "createdAtMillis":1700000000001_i64}
+            ]}),
+        ),
+        (
+            "revokeOrganizationMachineEnrollment",
+            json!({"operationId":OPERATION, "enrollmentId":MACHINE}),
+            json!({"result":"refused","reason":{"kind":"secondFactorRequired","withinSeconds":900}}),
+        ),
+        (
+            "personSessionApproval",
+            json!({"operation":"listMyMachineSessionApprovals","workspaceId":null,
+                   "kind":null,"after":null,"limit":2}),
+            json!({"result":"page","approvals":[],"next":null}),
+        ),
+        (
+            "listPersonApprovals",
+            json!({"filter":"waiting","sessionId":PERSON,"cursor":APPROVAL}),
+            json!({"kind":"page","items":[],"next":null}),
+        ),
+        (
+            "readPersonApproval",
+            json!({"requestId":APPROVAL}),
+            json!({"kind":"notVisible"}),
+        ),
+        (
+            "decidePersonApproval",
+            json!({"requestId":APPROVAL,"operationId":OPERATION,"answer":{"kind":"approval","optionId":1}}),
+            json!({"kind":"tooLate"}),
+        ),
+        (
+            "workspaceMembership",
+            json!({"operation":"listMembers","workspaceId":WORKSPACE,"after":null,"limit":3}),
+            json!({"result":"membersPage","members":[],"next":null}),
+        ),
+        (
+            "workspaceJoinRequest",
+            json!({"operation":"listMyJoinRequests","after":null,"limit":3}),
+            json!({"result":"myRequestsPage","requests":[],"next":null}),
+        ),
+        (
+            "listWorkspaceThreads",
+            json!({"operationId":OPERATION,"workspaceId":WORKSPACE,"after":null,"limit":5}),
+            json!({"threads":[{"workspaceId":WORKSPACE,"threadId":THREAD,"title":"Release",
+                "state":"active","postCount":1,"lastPostAtMs":1700000000000_i64,
+                "lastPostPreview":"Ready","seatedActors":[]}],"next":null}),
+        ),
+        (
+            "listThreadPosts",
+            json!({"operationId":OPERATION,"workspaceId":WORKSPACE,"threadId":THREAD,
+                   "order":"descending","cursor":null,"limit":5}),
+            json!({"posts":[board_post],"actors":[],"nextCursor":null}),
+        ),
+        (
+            "postToThread",
+            json!({"operationId":OPERATION,"workspaceId":WORKSPACE,"threadId":THREAD,
+                   "body":"Ready","addressees":[]}),
+            json!({"result":"posted","postId":POST}),
+        ),
+        (
+            "fetchPersonInbox",
+            json!({"operationId":OPERATION,"workspaceId":null,"after":null,"limit":5}),
+            json!({"items":[inbox_item],"next":null}),
+        ),
+        (
+            "sendPersonDirectNudge",
+            json!({"operationId":OPERATION,"workspaceId":WORKSPACE,"targetMachineId":MACHINE,
+                   "targetSessionId":"design-session","body":"Ready"}),
+            json!({"result":"delivered","messageId":POST}),
+        ),
+    ]
+}
+
+fn round_trip(frame: &Value, direction: FrameDirection) -> Value {
+    let decoded = crate::decode_text(&frame.to_string(), direction)
+        .unwrap_or_else(|error| panic!("invalid Person Link fixture {frame}: {error}"));
+    let encoded = crate::encode_text(&decoded, direction).unwrap();
+    let wire: Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(&wire, frame);
+    wire
+}
+
+fn compile_specimens(filename: &str, declarations: &str, assignments: &str) -> Output {
+    let scratch = tempfile::tempdir().expect("allocate TypeScript fixture directory");
+    // The vendored file is an ES module, including the reconnect constant.
+    fs::write(scratch.path().join("package.json"), r#"{"type":"module"}"#).unwrap();
+    fs::write(scratch.path().join("central-person-link.ts"), declarations).unwrap();
+    let compiler_input = scratch.path().join(filename);
+    fs::write(&compiler_input, assignments).unwrap();
+    Command::new("pnpm")
+        .arg("--dir")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification"))
+        .args([
+            "exec",
+            "tsc",
+            "--ignoreConfig",
+            "--strict",
+            "--exactOptionalPropertyTypes",
+            "--noUncheckedIndexedAccess",
+            "--verbatimModuleSyntax",
+            "--noEmit",
+            "--target",
+            "es2024",
+            "--module",
+            "nodenext",
+            "--skipLibCheck",
+            "--pretty",
+            "false",
+        ])
+        .arg(compiler_input)
+        .output()
+        .expect("run verification's TypeScript compiler")
+}
+
+const IMPORT: &str = "import type * as Wire from './central-person-link.js';\n";
+
+#[test]
+fn canonical_person_link_fixtures_typecheck_in_typescript() {
+    let declarations = exported_typescript();
+    let mut assignments = String::from(IMPORT);
+    let mut covered = BTreeSet::new();
+    for (call, request, reply) in rpc_fixtures() {
+        assert!(covered.insert(call), "duplicate fixture for {call}");
+        let request_frame = round_trip(
+            &json!({"kind":"callCentral","correlationId":CORRELATION,
+                    "request":{"call":call,"envelope":{"target":ORGANIZATION,"body":request}}}),
+            FrameDirection::ToCentral,
+        );
+        let reply_frame = round_trip(
+            &json!({"kind":"centralCallReply","correlationId":CORRELATION,
+                    "result":{"kind":"answered","reply":{"call":call,
+                    "envelope":{"target":ORGANIZATION,"body":reply}}}}),
+            FrameDirection::ToRouter,
+        );
+        writeln!(
+            assignments,
+            "({request_frame} satisfies Wire.PersonLinkCallEnvelope_Deserialize);"
+        )
+        .unwrap();
+        writeln!(
+            assignments,
+            "({reply_frame} satisfies Wire.PersonLinkReplyEnvelope_Serialize);"
+        )
+        .unwrap();
+    }
+    // The reader also accepts null where the writer omits an unset value.
+    let unscoped = json!({"filter":"all","cursor":null,"sessionId":null});
+    let request: ListPersonApprovals = serde_json::from_value(unscoped.clone()).unwrap();
+    writeln!(
+        assignments,
+        "({unscoped} satisfies Wire.ListPersonApprovals_Deserialize);"
+    )
+    .unwrap();
+    writeln!(
+        assignments,
+        "({} satisfies Wire.ListPersonApprovals_Serialize);",
+        serde_json::to_string(&request).unwrap()
+    )
+    .unwrap();
+    let refusal = LinkCallRefusal::AuthorityLapsed {
+        cause: crate::MachineLinkCloseCode::Expired,
+    };
+    let refused = round_trip(
+        &json!({"kind":"centralCallReply","correlationId":CORRELATION,
+                "result":{"kind":"refused","reason":refusal}}),
+        FrameDirection::ToRouter,
+    );
+    writeln!(
+        assignments,
+        "({refused} satisfies Wire.PersonLinkReplyEnvelope_Serialize);"
+    )
+    .unwrap();
+    let output = compile_specimens("positive.ts", &declarations, &assignments);
+    assert!(
+        output.status.success(),
+        "canonical Person Link specimens: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn invalid_person_link_fixtures_fail_at_marked_specimens() {
+    let declarations = exported_typescript();
+    let mut assignments = String::from(IMPORT);
+    let mut expected_lines = Vec::new();
+    for (root, value) in [
+        (
+            "LookupOrganizationWorkspace",
+            json!({"workspace_id":WORKSPACE}),
+        ),
+        (
+            "ListPersonApprovals_Deserialize",
+            json!({"filter":"waiting","sessionId":42}),
+        ),
+        (
+            "OrganizationWorkspacePage_Serialize",
+            json!({"workspaces":[],"next":null,"membershipGeneration":1}),
+        ),
+        (
+            "AuditRecord",
+            json!({"kind":"workspaceCreated","id":POST,"origin":{"kind":"automatic"},
+            "requestId":OPERATION,"createdAtMillis":0,"target_id":WORKSPACE}),
+        ),
+        (
+            "LinkCallRefusal",
+            json!({"kind":"authorityLapsed","cause":"unknown"}),
+        ),
+        (
+            "PersonLinkCallEnvelope_Deserialize",
+            json!({"kind":"callCentral","correlationId":CORRELATION,
+            "request":{"call":"lookupOrganizationWorkspace","envelope":{"target":ORGANIZATION,
+            "body":{"requestId":APPROVAL}}}}),
+        ),
+        (
+            "PersonLinkReplyEnvelope_Serialize",
+            json!({"kind":"centralCallReply","correlationId":CORRELATION,
+            "result":{"kind":"answered","reply":{"call":"readPersonApproval","envelope":{
+            "target":ORGANIZATION,"body":{"result":"posted","postId":POST}}}}}),
+        ),
+    ] {
+        assert!(declarations.contains(&format!("export type {root} =")));
+        expected_lines.push(assignments.lines().count() + 1);
+        writeln!(assignments, "({value} satisfies Wire.{root});").unwrap();
+    }
+    let output = compile_specimens("negative.ts", &declarations, &assignments);
+    let diagnostics = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.code().is_some_and(|code| code != 0),
+        "negative fixture compiler exit: {diagnostics}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut actual_lines = Vec::new();
+    for diagnostic in diagnostics
+        .lines()
+        .filter(|line| line.contains(": error TS"))
+    {
+        let (location, _) = diagnostic.split_once("): error TS").unwrap();
+        let (_, location) = location
+            .rsplit_once("negative.ts(")
+            .unwrap_or_else(|| panic!("error outside marked specimens: {diagnostic}"));
+        let (line, _) = location.split_once(',').unwrap();
+        actual_lines.push(line.parse::<usize>().unwrap());
+    }
+    actual_lines.dedup();
+    assert_eq!(
+        actual_lines,
+        expected_lines,
+        "{diagnostics}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

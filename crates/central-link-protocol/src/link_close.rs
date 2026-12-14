@@ -9,6 +9,10 @@
 )]
 #[serde(rename_all = "camelCase")]
 #[repr(u16)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum MachineLinkCloseCode {
     Revoked = 4101,
     Expired = 4102,
@@ -35,6 +39,10 @@ impl MachineLinkCloseCode {
 /// Reconnect with a fresh Sign-in token when person authority ends.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u16)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum PersonLinkCloseCode {
     Reconnect = 4104,
 }

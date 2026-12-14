@@ -10,6 +10,9 @@ mod org_workspace_settings;
 #[cfg(all(test, feature = "wire-export", not(target_arch = "wasm32")))]
 #[path = "person_link_rpc/person_approvals_typescript_test.rs"]
 mod person_approvals_typescript_tests;
+#[cfg(test)]
+#[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
+mod person_link_wire_export_test;
 mod person_session_list;
 pub(crate) mod person_wire_codec;
 mod session_approvals;
@@ -118,6 +121,10 @@ impl Rpc for ListOrganizationWorkspacesRpc {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct ListOrganizationWorkspaces {
     pub operation_id: RequestId,
     pub after: Option<WorkspaceId>,
@@ -214,6 +221,10 @@ impl Rpc for CreateOrganizationWorkspaceRpc {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct CreateOrganizationWorkspace {
     pub operation_id: RequestId,
     pub name: WorkspaceCreateName,
@@ -301,6 +312,10 @@ impl From<WorkspaceCreateDescription> for String {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "result", rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum CreateOrganizationWorkspaceResult {
     Created {
         workspace: OrganizationWorkspace,
@@ -316,6 +331,10 @@ pub enum CreateOrganizationWorkspaceResult {
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
+)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
 )]
 pub enum CreateOrganizationWorkspaceRefusal {
     NotPermitted {},
@@ -336,6 +355,10 @@ impl Rpc for LookupOrganizationWorkspaceRpc {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct LookupOrganizationWorkspace {
     pub workspace_id: WorkspaceId,
 }
@@ -354,6 +377,10 @@ impl<'de> Deserialize<'de> for LookupOrganizationWorkspace {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "result", rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum LookupOrganizationWorkspaceResult {
     Found { workspace: OrganizationWorkspace },
     Absent {},
@@ -362,6 +389,10 @@ pub enum LookupOrganizationWorkspaceResult {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum OrganizationReadRefusal {
     NotPermitted {},
 }
@@ -403,6 +434,10 @@ impl Rpc for ReadPersonApprovalRpc {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct ReadPersonApproval {
     pub request_id: ApprovalRequestId,
 }
@@ -451,6 +486,10 @@ impl Rpc for WorkspaceBotRpc {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct DecidePersonApproval {
     pub request_id: ApprovalRequestId,
     pub operation_id: RequestId,

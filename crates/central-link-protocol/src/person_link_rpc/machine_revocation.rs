@@ -20,6 +20,10 @@ impl Rpc for RevokeOrganizationMachineEnrollmentRpc {
 /// The UUIDv7 operation id is recorded as the revocation's proof request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct RevokeOrganizationMachineEnrollment {
     pub operation_id: RequestId,
     pub enrollment_id: EnrollmentId,
@@ -48,6 +52,10 @@ impl<'de> Deserialize<'de> for RevokeOrganizationMachineEnrollment {
 /// lapsed, expired or was superseded.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "result", rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum RevokeOrganizationMachineEnrollmentResult {
     Revoked {},
     NotFound {},
@@ -63,6 +71,10 @@ pub enum RevokeOrganizationMachineEnrollmentResult {
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
+)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
 )]
 pub enum RevokeOrganizationMachineEnrollmentRefusal {
     NotPermitted {},
