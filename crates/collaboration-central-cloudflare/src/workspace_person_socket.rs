@@ -246,6 +246,15 @@ pub(super) fn save_person_ticket_feeds(
     socket.serialize_attachment(&record)
 }
 
+#[cfg(feature = "test-support")]
+pub(super) fn mark_legacy_person_feed(socket: &WebSocket) -> Result<()> {
+    let mut record = read_record(socket)
+        .ok_or_else(|| worker::Error::RustError("person attachment missing".to_owned()))?;
+    record.ticket_feed_open = true;
+    record.ticket_feeds.clear();
+    socket.serialize_attachment(&record)
+}
+
 pub(super) fn person_ticket_feed_state(socket: &WebSocket) -> SocketTicketFeedState {
     let Some(record) = read_record(socket) else {
         return SocketTicketFeedState::Invalid;

@@ -2,7 +2,8 @@
 
 use central_link_protocol::{SocketDirectMailOffers, SocketMacCallState};
 use collaboration_central_core::ticket_authority_feed::{
-    PersistedTicketFeedCursor, TicketAuthorityScope,
+    MAX_MACHINE_SESSIONS_PER_SOCKET, MAX_PERSON_SESSIONS_PER_SOCKET, PersistedTicketFeedCursor,
+    TicketAuthorityScope,
 };
 use fleet_contracts::MachineConnectionAttachment;
 use serde::{Deserialize, Serialize};
@@ -28,10 +29,6 @@ pub(super) struct SocketAttachment {
     #[serde(default)]
     pub(super) ticket_feeds: Vec<PersistedTicketFeedCursor>,
 }
-
-// A Router resyncs on a new physical link. A daemon can follow several machines.
-pub(super) const MAX_MACHINE_SESSIONS_PER_SOCKET: usize = 1;
-pub(super) const MAX_PERSON_SESSIONS_PER_SOCKET: usize = 16;
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum SocketTicketFeedState {
@@ -148,3 +145,7 @@ pub(super) fn socket_tag(state: &State, socket: &WebSocket) -> Option<String> {
 pub(super) fn socket_open(socket: &WebSocket) -> bool {
     socket.as_ref().ready_state() == web_sys::WebSocket::OPEN
 }
+
+#[cfg(test)]
+#[path = "workspace_socket_attachment_test.rs"]
+mod tests;

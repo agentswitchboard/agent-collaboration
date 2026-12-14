@@ -152,6 +152,12 @@ pub async fn check_workspace_capability_ticket_fences_and_reconnect_sync(
     let mut first_router = router_link(host, FIRST_MACHINE, &first_enrolled).await?;
     let mut second_router = router_link(host, SECOND_MACHINE, &second_enrolled).await?;
     let first_router_sync = ready(first_router.subscribe(&cast.first_machine).await?)?;
+    // Each subscribe mints a fresh sync ID. The original session must still admit
+    // the ticket and receive the live membership fence below.
+    expect_refused(
+        first_router.subscribe(&cast.first_machine).await?,
+        "a second feed for the same machine on one Router link",
+    )?;
     expect_refused(
         first_router.subscribe(&cast.second_machine).await?,
         "a Router subscribing for another machine",

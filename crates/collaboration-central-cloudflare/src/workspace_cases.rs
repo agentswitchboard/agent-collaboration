@@ -338,6 +338,21 @@ pub(super) async fn control(
     }
     let runtime = object.runtime(organization.clone()).await?;
     match path.as_str() {
+        "/test/legacy-person-ticket-feed" => {
+            use super::workspace_person_socket::{is_person_socket, mark_legacy_person_feed};
+            for socket in object
+                .state
+                .get_websockets()
+                .into_iter()
+                .filter(super::workspace_socket_attachment::socket_open)
+            {
+                if is_person_socket(&object.state, &socket)? {
+                    mark_legacy_person_feed(&socket)?;
+                    return Response::from_json(&true);
+                }
+            }
+            Response::from_json(&false)
+        }
         "/test/legacy-ticket-feed" | "/test/future-ticket-feed" | "/test/full-ticket-feed" => {
             use super::workspace_socket_attachment::{SocketAttachment, socket_open};
             for socket in object

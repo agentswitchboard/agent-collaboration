@@ -17,8 +17,7 @@ use super::{
         is_person_socket, person_ticket_feed_state, save_person_ticket_feeds,
     },
     workspace_socket_attachment::{
-        MAX_MACHINE_SESSIONS_PER_SOCKET, MAX_PERSON_SESSIONS_PER_SOCKET, SocketAttachment,
-        SocketTicketFeedState, socket_open, socket_tag,
+        SocketAttachment, SocketTicketFeedState, socket_open, socket_tag,
     },
 };
 use central_link_protocol::ticket_authority_feed::{
@@ -204,11 +203,9 @@ impl WorkerTicketFeeds {
             );
         };
         let open = sessions.get(&tag).map_or(&[][..], Vec::as_slice);
-        let limit = match &scope {
-            TicketAuthorityScope::Machine { .. } => MAX_MACHINE_SESSIONS_PER_SOCKET,
-            TicketAuthorityScope::PersonOnMachine { .. } => MAX_PERSON_SESSIONS_PER_SOCKET,
-        };
-        if open.len() >= limit || open.iter().any(|session| session.sync_id() == &sync_id) {
+        if open.len() >= scope.max_sessions_per_socket()
+            || open.iter().any(|session| session.sync_id() == &sync_id)
+        {
             return write_frames_raw(
                 socket,
                 refused(sync_id, TicketAuthorityRefusal::NotPermitted {}),

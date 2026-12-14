@@ -18,9 +18,6 @@ use fleet_identity_protocol::OrganizationId;
 use tokio::sync::watch;
 use workspace_ids::TicketAuthoritySyncId;
 
-/// Most sessions one socket holds: a daemon reads a handful of machines at once.
-const MAX_SESSIONS_PER_SOCKET: usize = 16;
-
 pub(super) struct SocketTicketFeeds {
     wake: Option<watch::Receiver<u64>>,
     sessions: Vec<TicketAuthoritySyncSession>,
@@ -92,7 +89,7 @@ impl SocketTicketFeeds {
         sync_id: TicketAuthoritySyncId,
         scope: TicketAuthorityScope,
     ) -> Vec<LinkFrame> {
-        if self.sessions.len() >= MAX_SESSIONS_PER_SOCKET
+        if self.sessions.len() >= scope.max_sessions_per_socket()
             || self
                 .sessions
                 .iter()

@@ -18,6 +18,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use workspace_ids::{MachineId, PersonId, TicketSigningKeyId, WorkspaceId};
 
+/// A Router replaces its physical link to resync its one machine feed.
+pub const MAX_MACHINE_SESSIONS_PER_SOCKET: usize = 1;
+/// A daemon can follow several machines on one person link.
+pub const MAX_PERSON_SESSIONS_PER_SOCKET: usize = 16;
+
 /// Whose tickets one subscriber verifies.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -29,6 +34,16 @@ pub enum TicketAuthorityScope {
         person: PersonId,
         machine: MachineId,
     },
+}
+
+impl TicketAuthorityScope {
+    #[must_use]
+    pub const fn max_sessions_per_socket(&self) -> usize {
+        match self {
+            Self::Machine { .. } => MAX_MACHINE_SESSIONS_PER_SOCKET,
+            Self::PersonOnMachine { .. } => MAX_PERSON_SESSIONS_PER_SOCKET,
+        }
+    }
 }
 
 /// One thing a projected change asks the session to send or to read.
