@@ -10,9 +10,12 @@ mod sync_session;
 mod ticket_issuance;
 
 pub use custody_port::TicketCustodyPort;
-pub use feed_scope::TicketAuthorityScope;
+pub use feed_scope::{
+    MAX_MACHINE_SESSIONS_PER_SOCKET, MAX_PERSON_SESSIONS_PER_SOCKET, TicketAuthorityScope,
+};
 pub use sync_session::{
-    OpeningTicketAuthoritySession, SessionOpenFailure, TicketAuthoritySyncSession,
+    OpeningTicketAuthoritySession, PersistedTicketFeedCursor, SessionOpenFailure,
+    TicketAuthoritySyncSession,
 };
 
 use central_link_protocol::person_link_rpc::{

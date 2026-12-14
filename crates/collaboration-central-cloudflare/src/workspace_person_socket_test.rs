@@ -1,0 +1,39 @@
+use super::*;
+use collaboration_central_core::ticket_authority_feed::TicketAuthorityScope;
+
+fn id(index: usize) -> String {
+    format!("019f0000-0000-7000-8000-{index:012x}")
+}
+
+#[test]
+fn ticket_feed_person_attachment_fits_sixteen_subscriptions() {
+    let person: PersonSocketAttachment = serde_json::from_value(serde_json::json!({
+        "connectionId":id(1),"clientType":"cli","personId":id(2),"sessionId":id(3),
+        "organizationId":id(4),"permissions":[], "authorizationSnapshotAtMs":1000,
+        "authorizationSnapshotValidUntilMs":301000,"personRevision":1,
+        "organizationRevision":1,"sessionExpiresAtMs":401000,"secondFactor":null
+    }))
+    .unwrap();
+    assert!(person.is_well_formed());
+    let ticket_feeds = (0..16)
+        .map(|i| PersistedTicketFeedCursor {
+            sync_id: id(i + 100).parse().unwrap(),
+            scope: TicketAuthorityScope::PersonOnMachine {
+                person: person.person().clone(),
+                machine: id(300 + i).parse().unwrap(),
+            },
+            cursor: 9_007_199_254_740_991,
+            stream_seq: 9_007_199_254_740_991,
+        })
+        .collect();
+    let record = PersonSocketRecord {
+        person,
+        ticket_feed_open: true,
+        ticket_feeds,
+    };
+    let bytes = serde_json::to_vec(&record).unwrap();
+    eprintln!("person attachment bytes {}", bytes.len());
+    assert!(bytes.len() < 16 * 1024);
+    let restored: PersonSocketRecord = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(restored.ticket_feeds, record.ticket_feeds);
+}

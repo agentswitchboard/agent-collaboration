@@ -6,18 +6,19 @@
 //! never lost, and a session reads the durable log after its own cursor, so a late or repeated
 //! wake changes nothing.
 //!
-//! Hibernation drops memory and keeps sockets. Each socket that opens a session therefore
-//! carries a mark in its hibernation attachment, written before the session opens, and the
-//! first runtime after a cold start closes every marked socket: its subscriber goes
-//! unavailable and resyncs on a new link. A revocation commits only inside an event that
-//! first builds that runtime, so no marked socket outlives a commit its session did not see.
+//! Hibernation keeps a bounded cursor per session on the socket. Rebuild the scope and
+//! drain pending commits before the first request can dispatch on a restored connection.
 
 use super::{
     CentralObject, OrgRuntime,
     workspace_link_text::write_central_text,
     workspace_pending_mac_calls::PendingMacCalls,
-    workspace_person_socket::{is_person_socket, person_ticket_feed_marked},
-    workspace_socket_attachment::{SocketAttachment, socket_open, socket_tag},
+    workspace_person_socket::{
+        is_person_socket, person_ticket_feed_state, save_person_ticket_feeds,
+    },
+    workspace_socket_attachment::{
+        SocketAttachment, SocketTicketFeedState, socket_open, socket_tag,
+    },
 };
 use central_link_protocol::ticket_authority_feed::{
     SubscribeTicketAuthority, TicketAuthorityFeedFrame, TicketAuthorityRefusal,
@@ -25,7 +26,7 @@ use central_link_protocol::ticket_authority_feed::{
 };
 use central_link_protocol::{DataFrame, LinkFrame, encode_central_egress};
 use collaboration_central_core::ticket_authority_feed::{
-    SessionOpenFailure, TicketAuthorityScope, TicketAuthoritySyncSession,
+    PersistedTicketFeedCursor, SessionOpenFailure, TicketAuthorityScope, TicketAuthoritySyncSession,
 };
 use futures_util::lock::Mutex;
 use std::collections::BTreeMap;
@@ -35,11 +36,19 @@ use worker::send::SendWrapper;
 use worker::{State, WebSocket};
 use workspace_ids::TicketAuthoritySyncId;
 
-/// Most sessions one socket holds: a daemon reads a handful of machines at once.
-const MAX_SESSIONS_PER_SOCKET: usize = 16;
-
 /// The close a subscriber reconnects after; its feed is unavailable until it resyncs.
 const FEED_LOST_CODE: u16 = 1011;
+
+fn read_ticket_feed_state(state: &State, socket: &WebSocket) -> SocketTicketFeedState {
+    match is_person_socket(state, socket) {
+        Ok(true) => person_ticket_feed_state(socket),
+        Ok(false) => match SocketAttachment::read(socket) {
+            Ok(Some(record)) => SocketTicketFeedState::for_machine(record),
+            _ => SocketTicketFeedState::Invalid,
+        },
+        Err(_) => SocketTicketFeedState::Invalid,
+    }
+}
 
 pub(super) struct WorkerTicketFeeds {
     state: Arc<SendWrapper<State>>,
@@ -76,6 +85,58 @@ impl WorkerTicketFeeds {
         self.state.wait_until(async move { feeds.drain().await });
     }
 
+    fn close_feed(&self, socket: &WebSocket, reason: &str) {
+        let _ = self
+            .pending
+            .close(&self.state, socket, FEED_LOST_CODE, Some(reason));
+    }
+
+    fn persist(
+        &self,
+        socket: &WebSocket,
+        cursors: Vec<PersistedTicketFeedCursor>,
+    ) -> worker::Result<()> {
+        if is_person_socket(&self.state, socket)? {
+            save_person_ticket_feeds(socket, cursors)
+        } else {
+            SocketAttachment::save_ticket_feeds(socket, cursors)
+        }
+    }
+
+    pub(super) async fn rehydrate_after_cold_start(&self, runtime: &OrgRuntime) {
+        let mut sessions = self.sessions.lock().await;
+        let mut needs_drain = false;
+        'sockets: for socket in self.state.get_websockets().into_iter().filter(socket_open) {
+            let Some(tag) = socket_tag(&self.state, &socket) else {
+                self.close_feed(&socket, "ticket authority resync");
+                continue;
+            };
+            let cursors = match read_ticket_feed_state(&self.state, &socket) {
+                SocketTicketFeedState::None => continue,
+                SocketTicketFeedState::LegacyUnpersisted | SocketTicketFeedState::Invalid => {
+                    self.close_feed(&socket, "ticket authority resync");
+                    continue;
+                }
+                SocketTicketFeedState::Persisted(cursors) => cursors,
+            };
+            let mut restored = Vec::with_capacity(cursors.len());
+            for cursor in cursors {
+                let Ok(session) = runtime.rehydrate_ticket_authority_session(cursor).await else {
+                    self.close_feed(&socket, "ticket authority resync");
+                    continue 'sockets;
+                };
+                restored.push(session);
+            }
+            sessions.insert(tag, restored);
+            needs_drain = true;
+        }
+        drop(sessions);
+        if needs_drain {
+            self.advance_wanted.store(true, Ordering::SeqCst);
+            self.drain().await;
+        }
+    }
+
     async fn drain(&self) {
         let mut sessions = self.sessions.lock().await;
         while self.advance_wanted.swap(false, Ordering::SeqCst) {
@@ -93,6 +154,10 @@ impl WorkerTicketFeeds {
                     sessions.remove(&tag);
                     continue;
                 };
+                let before: Vec<_> = open
+                    .iter()
+                    .map(TicketAuthoritySyncSession::persisted_cursor)
+                    .collect();
                 let mut frames = Vec::new();
                 let mut readable = true;
                 for session in open.iter_mut() {
@@ -104,38 +169,41 @@ impl WorkerTicketFeeds {
                         }
                     }
                 }
-                if !readable || write_frames(&socket, frames).is_err() {
+                let after: Vec<_> = open
+                    .iter()
+                    .map(TicketAuthoritySyncSession::persisted_cursor)
+                    .collect();
+                if readable && frames.is_empty() && before == after {
+                    continue;
+                }
+                if !readable
+                    || self.persist(&socket, after).is_err()
+                    || write_frames(&socket, frames).is_err()
+                {
                     sessions.remove(&tag);
-                    let _ = self.pending.close(
-                        &self.state,
-                        &socket,
-                        FEED_LOST_CODE,
-                        Some("ticket authority unavailable"),
-                    );
+                    self.close_feed(&socket, "ticket authority unavailable");
                 }
             }
         }
     }
 
-    /// Opens a session on `socket` and writes its frames through `Ready`. `mark` records the
-    /// session in the socket's hibernation attachment before anything is read.
+    /// Persist the candidate set before publishing any part of the new session.
     pub(super) async fn open(
         &self,
         runtime: &OrgRuntime,
         socket: &WebSocket,
-        mark: impl FnOnce() -> worker::Result<()>,
         sync_id: TicketAuthoritySyncId,
         scope: TicketAuthorityScope,
     ) -> worker::Result<()> {
+        let mut sessions = self.sessions.lock().await;
         let Some(tag) = socket_tag(&self.state, socket) else {
             return write_frames_raw(
                 socket,
                 refused(sync_id, TicketAuthorityRefusal::Unavailable {}),
             );
         };
-        let mut sessions = self.sessions.lock().await;
-        let open = sessions.entry(tag).or_default();
-        if open.len() >= MAX_SESSIONS_PER_SOCKET
+        let open = sessions.get(&tag).map_or(&[][..], Vec::as_slice);
+        if open.len() >= scope.max_sessions_per_socket()
             || open.iter().any(|session| session.sync_id() == &sync_id)
         {
             return write_frames_raw(
@@ -143,19 +211,28 @@ impl WorkerTicketFeeds {
                 refused(sync_id, TicketAuthorityRefusal::NotPermitted {}),
             );
         }
-        if mark().is_err() {
-            return write_frames_raw(
-                socket,
-                refused(sync_id, TicketAuthorityRefusal::Unavailable {}),
-            );
-        }
         match runtime
             .open_ticket_authority_session(sync_id.clone(), scope)
             .await
         {
             Ok((session, frames)) => {
-                open.push(session);
-                write_frames(socket, frames)
+                let cursors = open
+                    .iter()
+                    .chain(std::iter::once(&session))
+                    .map(TicketAuthoritySyncSession::persisted_cursor)
+                    .collect();
+                if self.persist(socket, cursors).is_err() {
+                    return write_frames_raw(
+                        socket,
+                        refused(sync_id, TicketAuthorityRefusal::Unavailable {}),
+                    );
+                }
+                sessions.entry(tag.clone()).or_default().push(session);
+                if write_frames(socket, frames).is_err() {
+                    sessions.remove(&tag);
+                    self.close_feed(socket, "ticket authority unavailable");
+                }
+                Ok(())
             }
             Err(SessionOpenFailure::Refused(reason)) => {
                 write_frames_raw(socket, refused(sync_id, reason))
@@ -184,6 +261,9 @@ impl CentralObject {
             return self.close_machine_link(socket, 1008, Some("connection organization mismatch"));
         }
         let runtime = self.runtime(organization).await?;
+        if !socket_open(socket) {
+            return Ok(());
+        }
         if &subscribe.target_machine_id != authority.machine_id() {
             return write_frames_raw(
                 socket,
@@ -194,35 +274,12 @@ impl CentralObject {
             .open(
                 &runtime,
                 socket,
-                || SocketAttachment::mark_ticket_feed(socket),
                 subscribe.sync_id,
                 TicketAuthorityScope::Machine {
                     machine: subscribe.target_machine_id,
                 },
             )
             .await
-    }
-}
-
-/// Closes every socket a previous instance opened a session on; see the module note.
-pub(super) fn close_marked_after_cold_start(state: &State, pending: &PendingMacCalls) {
-    for socket in state.get_websockets().into_iter().filter(socket_open) {
-        let marked = if is_person_socket(state, &socket).unwrap_or(false) {
-            person_ticket_feed_marked(&socket)
-        } else {
-            matches!(
-                SocketAttachment::read(&socket),
-                Ok(Some(attachment)) if attachment.ticket_feed_open
-            )
-        };
-        if marked {
-            let _ = pending.close(
-                state,
-                &socket,
-                FEED_LOST_CODE,
-                Some("ticket authority resync"),
-            );
-        }
     }
 }
 

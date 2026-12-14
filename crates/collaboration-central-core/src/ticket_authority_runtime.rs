@@ -4,8 +4,8 @@
 
 use crate::WorkspaceRuntime;
 use crate::ticket_authority_feed::{
-    DecidedTicket, SessionOpenFailure, TicketAuthorityScope, TicketAuthoritySyncSession,
-    TicketCustodyPort,
+    DecidedTicket, PersistedTicketFeedCursor, SessionOpenFailure, TicketAuthorityScope,
+    TicketAuthoritySyncSession, TicketCustodyPort,
 };
 use central_link_protocol::person_link_rpc::IssueMachineCapabilityTicket;
 use central_link_protocol::ticket_authority_feed::{
@@ -110,6 +110,18 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .reached_central(fleet_runtime::PausePoint::AfterTicketFeedSnapshot)
             .await;
         opening.catch_up(host, organization).await
+    }
+
+    /// Restores a hibernating subscriber without opening a new sync epoch.
+    ///
+    /// # Errors
+    ///
+    /// A corrupt cursor or unreadable store requires a fresh connection.
+    pub async fn rehydrate_ticket_authority_session(
+        &self,
+        persisted: PersistedTicketFeedCursor,
+    ) -> Result<TicketAuthoritySyncSession, StoreFailure> {
+        TicketAuthoritySyncSession::rehydrate(self.execution.statement_host(), persisted).await
     }
 
     /// The pushes for every relevant change committed since the session last advanced.

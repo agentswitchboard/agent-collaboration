@@ -7,11 +7,18 @@ use super::person_link_edges::{WorkerdEdgeHost, WorkerdHold, run_on, with_host};
 use super::support::{Fixture, ORG};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use central_link_protocol::{
+    DataFrame, FrameDirection, LinkFrame, decode_text, encode_text,
+    ticket_authority_feed::SubscribeTicketAuthority,
+};
+use collaboration_central_conformance::signin_fixtures::person_link::{
+    RouterTicketScene, dial, open_router_ticket_scene, read,
+};
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     signin_fixtures::person_link::{
         ColdTicketAuthorityHost, TicketAuthorityHost,
-        check_cold_central_closes_open_feeds_and_a_resync_restores_them,
+        check_cold_central_rehydrates_open_feeds_across_eviction,
         check_ticket_feed_catch_up_carries_a_change_whose_wake_is_held,
         check_ticket_key_rotation_and_emergency_revocation_reach_open_feeds,
         check_workspace_capability_ticket_fences_and_reconnect_sync,
@@ -19,6 +26,8 @@ use collaboration_central_conformance::{
 };
 use collaboration_central_core::ticket_key_custody::STAGE_INTERVAL_MS;
 use collaboration_central_tokio::NativeMlDsa65;
+use futures_util::SinkExt;
+use reqwest_websocket::{Message, WebSocket};
 use runtime_primitives::Clock as _;
 use serde_json::{Value, json};
 
@@ -194,6 +203,16 @@ impl TicketAuthorityHost for WorkerdEdgeHost {
 }
 
 impl ColdTicketAuthorityHost for WorkerdEdgeHost {
+    async fn heartbeat_witness_count(&self) -> Result<usize> {
+        use super::super::workerd_host::c2_controls::WitnessPhase;
+        Ok(self
+            .inner
+            .host
+            .c2_witness(WitnessPhase::Heartbeat)
+            .await?
+            .len())
+    }
+
     async fn evict_central(&self) -> Result<()> {
         self.inner
             .host
@@ -230,11 +249,349 @@ async fn workerd_ticket_authority_key_rotation_and_emergency_revocation() -> Res
     .await
 }
 
-/// The organization's object evicted under open feeds, then started cold by a membership change.
+/// The organization's object evicted under open feeds, then started cold by a same-link RPC.
 #[tokio::test]
-async fn workerd_ticket_authority_cold_object_closes_feeds_and_resync_restores() -> Result<()> {
+async fn workerd_ticket_authority_cold_object_rehydrates_open_feeds() -> Result<()> {
     with_evictable_host(async |host| {
-        check_cold_central_closes_open_feeds_and_a_resync_restores_them(host).await
+        check_cold_central_rehydrates_open_feeds_across_eviction(host).await
+    })
+    .await
+}
+
+async fn open_machine(host: &WorkerdEdgeHost, scene: &RouterTicketScene) -> Result<WebSocket> {
+    let mut socket = dial(
+        &host.public_client,
+        &scene.machine_link_url,
+        &scene.machine_token,
+    )
+    .await?;
+    let Message::Text(text) = read(&mut socket, "Welcome").await? else {
+        return Err("missing machine welcome".into());
+    };
+    if !matches!(
+        decode_text(&text, FrameDirection::ToRouter)?,
+        LinkFrame::Data(DataFrame::Welcome { .. })
+    ) {
+        return Err("wrong machine welcome".into());
+    }
+    Ok(socket)
+}
+
+async fn check_machine_attachment(host: &WorkerdEdgeHost, fault: &str) -> Result<()> {
+    use collaboration_central_conformance::machine_link_boundary::register_mail_session;
+    let scene = open_router_ticket_scene(host).await?;
+    let store = host.inner.runtime().await;
+    let mut socket = open_machine(host, &scene).await?;
+    let address = workspace_ids::SessionRef {
+        machine_id: scene.machine_id.clone(),
+        session_id: "019f0000-0000-7000-8000-000000005400"
+            .to_owned()
+            .try_into()?,
+    };
+    let proof = register_mail_session(
+        &mut socket,
+        &host.inner.org,
+        &address,
+        async |statement| store.read(statement).await,
+        async |batch| store.run_batch(batch).await,
+    )
+    .await?;
+    let sync_id =
+        "019f0000-0000-7000-8000-000000005401".parse::<workspace_ids::TicketAuthoritySyncId>()?;
+    let subscribe = LinkFrame::Data(DataFrame::SubscribeTicketAuthority(
+        SubscribeTicketAuthority {
+            sync_id: sync_id.clone(),
+            target_machine_id: scene.machine_id.clone(),
+        },
+    ));
+    socket
+        .send(Message::Text(encode_text(
+            &subscribe,
+            FrameDirection::ToCentral,
+        )?))
+        .await?;
+    loop {
+        let Message::Text(text) = read(&mut socket, "machine feed").await? else {
+            return Err("link closed before Ready".into());
+        };
+        match decode_text(&text, FrameDirection::ToRouter)? {
+            LinkFrame::Data(DataFrame::RevocationSyncChunk(chunk)) if chunk.sync_id == sync_id => {}
+            LinkFrame::Data(DataFrame::RevocationSyncReady(ready)) if ready.sync_id == sync_id => {
+                break;
+            }
+            _ => return Err("unexpected frame during sync".into()),
+        }
+    }
+    if fault == "full-ticket-feed" {
+        return check_full_attachment(&store).await;
+    }
+    use central_link_protocol::{LinkRequest, ReplyPayload, RequestPayload};
+    use workspace_model::{
+        Caller, WorkspaceAnswer, WorkspaceOperation, WorkspaceRequest, WorkspaceResult,
+    };
+    let name = "Closed socket write";
+    let rows = || central_storage::Statement {
+        sql: "SELECT workspace_id FROM directory_workspaces WHERE name=?",
+        args: vec![central_storage::SqlValue::Text(name.to_owned())],
+    };
+    let create = LinkRequest::new(
+        "019f0000-0000-7000-8000-000000005402".parse()?,
+        Caller::Session(address),
+        RequestPayload::Workspace(WorkspaceRequest {
+            request_id: Some("019f0000-0000-7000-8000-000000005403".parse()?),
+            workspace_id: None,
+            operation: WorkspaceOperation::CreateWorkspace {
+                name: name.to_owned().try_into()?,
+            },
+        }),
+    )?
+    .with_session_proof(proof);
+    let write = encode_text(
+        &LinkFrame::Data(DataFrame::Request {
+            request: Box::new(create),
+        }),
+        FrameDirection::ToCentral,
+    )?;
+    if !store.read(rows()).await?.rows.is_empty() {
+        return Err("workspace already exists before write".into());
+    }
+    host.feed_control(fault).await?;
+    host.evict_central().await?;
+    socket.send(Message::Text(write.clone())).await?;
+    expect_resync_close(&mut socket).await?;
+
+    let mut fresh = open_machine(host, &scene).await?;
+    if !host
+        .inner
+        .runtime()
+        .await
+        .read(rows())
+        .await?
+        .rows
+        .is_empty()
+    {
+        return Err("closed machine link created a workspace".into());
+    }
+    // The same request must create the workspace on a healthy connection.
+    fresh.send(Message::Text(write)).await?;
+    let Message::Text(text) = read(&mut fresh, "positive workspace reply").await? else {
+        return Err("healthy socket did not answer".into());
+    };
+    let LinkFrame::Data(DataFrame::Reply { result, .. }) =
+        decode_text(&text, FrameDirection::ToRouter)?
+    else {
+        return Err("expected a workspace reply".into());
+    };
+    if !matches!(*result, ReplyPayload::Workspace(ref reply) if matches!(reply.result,WorkspaceResult::Done(WorkspaceAnswer::WorkspaceCreated{..})))
+        || store.read(rows()).await?.rows.len() != 1
+    {
+        return Err("positive control did not create exactly one workspace".into());
+    }
+    expect_clean_worker_logs(host)
+}
+
+async fn expect_resync_close(socket: &mut reqwest_websocket::WebSocket) -> Result<()> {
+    match read(socket, "failed feed close").await? {
+        Message::Close { code, reason }
+            if u16::from(code) == 1011 && reason == "ticket authority resync" =>
+        {
+            Ok(())
+        }
+        _ => Err("expected ticket authority resync close 1011".into()),
+    }
+}
+
+fn expect_clean_worker_logs(host: &WorkerdEdgeHost) -> Result<()> {
+    if host
+        .inner
+        .host
+        .captured_logs()
+        .iter()
+        .any(|line| line.contains("send() after close") || line.contains("Uncaught"))
+    {
+        return Err("worker exception during closed-socket dispatch".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn workerd_legacy_feed_closes_before_workspace_write() -> Result<()> {
+    with_evictable_host(async |host| check_machine_attachment(host, "legacy-ticket-feed").await)
+        .await
+}
+
+#[tokio::test]
+async fn workerd_future_feed_closes_before_workspace_write() -> Result<()> {
+    with_evictable_host(async |host| check_machine_attachment(host, "future-ticket-feed").await)
+        .await
+}
+
+async fn check_full_attachment(store: &super::super::workerd_host::RemoteRuntime) -> Result<()> {
+    use central_link_protocol::{
+        AttachmentGeneration, HandledMacCalls, MAX_SOCKET_MAC_CALL_ITEMS, MacCallDeliveryKey,
+        MacCallKind, MacCapabilities, SOCKET_DIRECT_MAIL_LIMIT, SocketDirectMailOffers,
+        SocketMacCallState,
+    };
+    let id = |i: usize| format!("019f0000-0000-7000-8000-{i:012x}");
+    let mut calls = SocketMacCallState::default();
+    let run = id(5).parse::<workspace_ids::RouterRunId>()?;
+    calls.announce(MacCapabilities {
+        handled_calls: HandledMacCalls::try_from(vec![MacCallKind::DeliverEnding])?,
+    })?;
+    for i in 0..MAX_SOCKET_MAC_CALL_ITEMS {
+        calls
+            .begin(MacCallDeliveryKey::Ending(
+                id(200 + i).parse()?,
+                run.clone(),
+            ))
+            .map_err(|_| "call ledger refused")?;
+    }
+    let mut mail = SocketDirectMailOffers::default();
+    for i in 0..SOCKET_DIRECT_MAIL_LIMIT {
+        mail.claim(
+            &id(400 + i).parse()?,
+            "2026-11-23T22:15:00Z".parse()?,
+            Some(AttachmentGeneration::INITIAL),
+        )
+        .map_err(|_| "mail ledger refused")?;
+    }
+    let ids = [id(100)];
+    store
+        .control::<std::result::Result<(), String>>("full-ticket-feed", &(calls, mail, run, ids))
+        .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn workerd_full_ticket_feed_attachment_fits() -> Result<()> {
+    with_evictable_host(async |host| check_machine_attachment(host, "full-ticket-feed").await).await
+}
+
+#[tokio::test]
+async fn workerd_legacy_person_feed_closes_before_workspace_write() -> Result<()> {
+    use central_link_protocol::{
+        CentralLinkRpc, TypedCallResult,
+        person_link_rpc::{
+            CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult,
+            CreateOrganizationWorkspaceRpc,
+        },
+    };
+    use collaboration_central_conformance::signin_fixtures::{
+        NOW_SECONDS, Person, fresh_request_id,
+        person_link::{PersonLinkEdgeHost, install_floors, person_link_bearer},
+    };
+
+    with_evictable_host(async |host| {
+        host.stamp_organization().await?;
+        install_floors(ORG, &async |path, body, _| host.post(path, body).await).await?;
+        let owner = Person::owner(ORG, NOW_SECONDS)?;
+        let connect = async || {
+            dial(
+                &host.public_client,
+                &host.person_url(ORG),
+                &person_link_bearer(&owner, NOW_SECONDS, 100, 140)?,
+            )
+            .await
+        };
+        let mut socket = connect().await?;
+        let name = "Closed person socket write";
+        let rows = || central_storage::Statement {
+            sql: "SELECT workspace_id FROM directory_workspaces WHERE name=?",
+            args: vec![central_storage::SqlValue::Text(name.to_owned())],
+        };
+        let operation = fresh_request_id(NOW_SECONDS)?;
+        let correlation = "019f0000-0000-7000-8000-000000005405"
+            .parse::<central_link_protocol::CorrelationId>()?;
+        let create = LinkFrame::Data(DataFrame::CallCentral {
+            correlation_id: correlation.clone(),
+            request: Box::new(CreateOrganizationWorkspaceRpc::request(
+                fleet_rpc::Envelope {
+                    target: host.inner.org.clone(),
+                    body: CreateOrganizationWorkspace {
+                        operation_id: operation.parse()?,
+                        name: name.to_owned().try_into()?,
+                        description: String::new().try_into()?,
+                    },
+                },
+            )),
+        });
+        let write = encode_text(&create, FrameDirection::ToCentral)?;
+        if !host
+            .inner
+            .runtime()
+            .await
+            .read(rows())
+            .await?
+            .rows
+            .is_empty()
+        {
+            return Err("person workspace exists before write".into());
+        }
+        host.feed_control("legacy-person-ticket-feed").await?;
+        host.evict_central().await?;
+        socket.send(Message::Text(write.clone())).await?;
+        expect_resync_close(&mut socket).await?;
+
+        let mut fresh = connect().await?;
+        let store = host.inner.runtime().await;
+        if !store.read(rows()).await?.rows.is_empty() {
+            return Err("closed person link created a workspace".into());
+        }
+        fresh.send(Message::Text(write)).await?;
+        let Message::Text(text) = read(&mut fresh, "positive person write").await? else {
+            return Err("healthy person socket did not answer".into());
+        };
+        let LinkFrame::Data(DataFrame::CentralCallReply {
+            correlation_id,
+            result,
+        }) = decode_text(&text, FrameDirection::ToRouter)?
+        else {
+            return Err("expected typed create reply".into());
+        };
+        let TypedCallResult::Answered { reply } = *result else {
+            return Err("person create was not answered".into());
+        };
+        let answer =
+            CreateOrganizationWorkspaceRpc::take_reply(reply).ok_or("wrong person reply")?;
+        if correlation_id != correlation
+            || answer.target != host.inner.org
+            || !matches!(answer.body, CreateOrganizationWorkspaceResult::Created {workspace}
+                if workspace.workspace_id.as_str() == operation && workspace.name.as_str() == name)
+            || store.read(rows()).await?.rows
+                != vec![vec![central_storage::SqlValue::Text(operation)]]
+        {
+            return Err(
+                "healthy person link did not create the requested workspace exactly once".into(),
+            );
+        }
+        expect_clean_worker_logs(host)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn workerd_legacy_machine_feed_closes_before_subscribe() -> Result<()> {
+    with_evictable_host(async |host| {
+        let scene = open_router_ticket_scene(host).await?;
+        let mut socket = open_machine(host, &scene).await?;
+        let subscribe = LinkFrame::Data(DataFrame::SubscribeTicketAuthority(
+            SubscribeTicketAuthority {
+                sync_id: "019f0000-0000-7000-8000-000000005406".parse()?,
+                target_machine_id: scene.machine_id,
+            },
+        ));
+        host.feed_control("legacy-ticket-feed").await?;
+        host.evict_central().await?;
+        socket
+            .send(Message::Text(encode_text(
+                &subscribe,
+                FrameDirection::ToCentral,
+            )?))
+            .await?;
+        expect_resync_close(&mut socket).await?;
+        // A subsequent turn on the same object gives the waking handler a chance to finish.
+        host.feed_control("wake-ticket-feeds").await?;
+        expect_clean_worker_logs(host)
     })
     .await
 }

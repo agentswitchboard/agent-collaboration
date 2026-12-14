@@ -28,11 +28,14 @@ use central_link_protocol::ticket_authority_feed::{
 };
 use central_storage::StoreFailure;
 use fleet_runtime_ports::CentralStore;
+use fleet_signin::revocation_log::CentralRevocationEvent;
 use fleet_signin::{
     authorization_floor_store::{read_organization_floor, read_person_floor},
     person_proof::{OrganizationFloorState, PersonFloorState},
     revocation_log::AllowanceAuthorityState,
 };
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use workspace_ids::{PersonId, TicketAuthoritySyncId, WorkspaceId};
 
 use crate::ticket_key_custody::TicketKeyLifecycle;
@@ -48,6 +51,16 @@ impl From<StoreFailure> for SessionOpenFailure {
     fn from(failure: StoreFailure) -> Self {
         Self::Store(failure)
     }
+}
+
+/// A socket owns the delivery position. The unbounded scope index stays in memory.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PersistedTicketFeedCursor {
+    pub sync_id: TicketAuthoritySyncId,
+    pub scope: TicketAuthorityScope,
+    pub cursor: u64,
+    pub stream_seq: u64,
 }
 
 /// An open session: its scope, its cursor into the log, and its last `stream_seq`.
@@ -97,6 +110,100 @@ impl OpeningTicketAuthoritySession {
 }
 
 impl TicketAuthoritySyncSession {
+    #[must_use]
+    pub fn persisted_cursor(&self) -> PersistedTicketFeedCursor {
+        PersistedTicketFeedCursor {
+            sync_id: self.sync_id.clone(),
+            scope: self.tracker.scope().clone(),
+            cursor: self.cursor,
+            stream_seq: self.stream_seq,
+        }
+    }
+
+    /// Rebuilds the scope without consuming any pending log rows. Uncertain introductions
+    /// must expand again on replay. Receivers merge repeated floors monotonically.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a cursor beyond the log or a failed read of the scope or log.
+    pub async fn rehydrate(
+        host: &impl CentralStore,
+        persisted: PersistedTicketFeedCursor,
+    ) -> Result<Self, StoreFailure> {
+        let cut = read_durable_cut(host).await?;
+        if persisted.cursor > cut {
+            return Err(fleet_runtime_ports::workspace_decode_error::corrupt(
+                "ticket_feed_cursor",
+            ));
+        }
+        let pending = if persisted.cursor < cut {
+            read_logged_changes(host, persisted.cursor, cut).await?
+        } else {
+            Vec::new()
+        };
+        let mut tracker = ScopeTracker::new(persisted.scope.clone());
+        match persisted.scope {
+            TicketAuthorityScope::Machine { machine } => {
+                let current: BTreeSet<_> = read_machine_allowances(host, &machine)
+                    .await?
+                    .into_iter()
+                    .map(|row| row.workspace_id)
+                    .collect();
+                let mut deferred_workspaces = BTreeSet::new();
+                let mut deferred_persons = BTreeSet::new();
+                for row in &pending {
+                    match &row.event {
+                        CentralRevocationEvent::AllowanceChanged(change)
+                            if change.machine_id == machine =>
+                        {
+                            deferred_workspaces.insert(&change.workspace_id);
+                        }
+                        CentralRevocationEvent::MembershipChanged(change)
+                            if current.contains(&change.workspace_id) =>
+                        {
+                            deferred_persons.insert(&change.person_id);
+                        }
+                        _ => {}
+                    }
+                }
+                for workspace in current {
+                    if !deferred_workspaces.contains(&workspace) {
+                        tracker.hold_workspace(workspace.clone());
+                    }
+                    for member in read_workspace_authority(host, &workspace).await? {
+                        if !deferred_persons.contains(&member.person_id) {
+                            tracker.hold_person(member.person_id);
+                        }
+                    }
+                }
+            }
+            TicketAuthorityScope::PersonOnMachine { person, .. } => {
+                let deferred: BTreeSet<_> = pending
+                    .iter()
+                    .filter_map(|row| match &row.event {
+                        CentralRevocationEvent::MembershipChanged(change)
+                            if change.person_id == person =>
+                        {
+                            Some(&change.workspace_id)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for member in read_person_authority(host, &person).await? {
+                    if !deferred.contains(&member.workspace_id) {
+                        tracker.hold_workspace(member.workspace_id);
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            sync_id: persisted.sync_id,
+            tracker,
+            cursor: persisted.cursor,
+            stream_seq: persisted.stream_seq,
+        })
+    }
+
     /// Reads the session's snapshot at `snapshot_seq`: the published keys and every floor in
     /// scope. [`OpeningTicketAuthoritySession::catch_up`] finishes the opening.
     ///
@@ -287,11 +394,13 @@ impl TicketAuthoritySyncSession {
             TicketAuthorityScope::Machine { .. } => {
                 let mut steps = Vec::new();
                 for member in read_workspace_authority(host, workspace).await? {
-                    steps.extend(self.tracker.project(
-                        &fleet_signin::revocation_log::CentralRevocationEvent::MembershipChanged(
-                            member,
-                        ),
-                    ));
+                    // A member can predate the allowance. After rehydration the tracker
+                    // may know their ID even though this receiver never got their floor.
+                    self.tracker.hold_person(member.person_id.clone());
+                    steps.push(ScopeStep::ExpandPerson(member.person_id.clone()));
+                    steps.push(ScopeStep::Push(AuthorityDelta::Floor {
+                        floor: membership_floor(&member),
+                    }));
                 }
                 Ok(steps)
             }
@@ -357,3 +466,7 @@ fn published(
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "sync_session_test.rs"]
+mod tests;

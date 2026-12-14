@@ -283,6 +283,9 @@ impl CentralObject {
         #[cfg(feature = "test-support")]
         super::signin_launcher_controls::sample_clock(self, &organization).await?;
         let runtime = self.runtime(organization).await?;
+        if !socket_open(socket) {
+            return Ok(());
+        }
         #[cfg(feature = "test-support")]
         let checkpoint = match &requests {
             IncomingRequests::Capabilities(_) => Some("capabilities".to_owned()),

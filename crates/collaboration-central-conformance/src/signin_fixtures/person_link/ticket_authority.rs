@@ -20,7 +20,7 @@ mod router_scene;
 mod scope_cap;
 
 pub use catch_up_race::check_ticket_feed_catch_up_carries_a_change_whose_wake_is_held;
-pub use cold_resync::check_cold_central_closes_open_feeds_and_a_resync_restores_them;
+pub use cold_resync::check_cold_central_rehydrates_open_feeds_across_eviction;
 pub use key_rotation::check_ticket_key_rotation_and_emergency_revocation_reach_open_feeds;
 pub use router_scene::{RouterTicketScene, open_router_ticket_scene};
 pub use scope_cap::check_ticket_issuance_refuses_a_scope_wider_than_one_ticket;
@@ -103,6 +103,8 @@ pub trait TicketAuthorityHost: PersonLinkEdgeHost {
 pub trait ColdTicketAuthorityHost: TicketAuthorityHost {
     /// Evicts the organization's Central; its sockets hibernate and the next event cold-starts it.
     async fn evict_central(&self) -> Result<()>;
+    /// The external witness observes object starts without waking Central.
+    async fn heartbeat_witness_count(&self) -> Result<usize>;
 }
 
 /// The machines' and people's ids the scenario reads with.
@@ -150,6 +152,12 @@ pub async fn check_workspace_capability_ticket_fences_and_reconnect_sync(
     let mut first_router = router_link(host, FIRST_MACHINE, &first_enrolled).await?;
     let mut second_router = router_link(host, SECOND_MACHINE, &second_enrolled).await?;
     let first_router_sync = ready(first_router.subscribe(&cast.first_machine).await?)?;
+    // Each subscribe mints a fresh sync ID. The original session must still admit
+    // the ticket and receive the live membership fence below.
+    expect_refused(
+        first_router.subscribe(&cast.first_machine).await?,
+        "a second feed for the same machine on one Router link",
+    )?;
     expect_refused(
         first_router.subscribe(&cast.second_machine).await?,
         "a Router subscribing for another machine",

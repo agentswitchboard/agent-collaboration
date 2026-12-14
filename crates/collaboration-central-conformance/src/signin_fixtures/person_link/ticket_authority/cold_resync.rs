@@ -1,23 +1,14 @@
-//! Central evicted from memory under open feeds (`sessions/DEL-23`, plan §3): its sessions live
-//! in memory beside their sockets, and the sockets outlive the eviction. The next event starts
-//! Central cold; before that event commits anything, Central closes every socket a session was
-//! open on, so no subscriber can miss a change its lost session never saw. Here that event is
-//! the Manager → Operator demotion: the Router's and the daemon's links close as unavailable,
-//! their receivers refuse every ticket, and fresh links resync to a snapshot that holds the
-//! demotion.
+//! Keep both original subscribers and their receiver epochs through repeated eviction.
 
 use super::super::membership_fixture::update_member_role;
-use super::feed_expectations::expect_grants;
+use super::feed_expectations::{expect_allowance, expect_grants, expect_membership};
 use super::live_scene::LiveScene;
-use super::{ColdTicketAuthorityHost, admit};
+use super::{ColdTicketAuthorityHost, SECOND_NAME, admit, set_allowance};
 use crate::ConformanceResult as Result;
-use fleet_signin::ticket_authority::{TicketAdmissionRefusal, WorkspaceDenial};
+use fleet_signin::ticket_authority::WorkspaceDenial;
 use workspace_model::workspace_membership::WorkspaceRole;
 
-/// The close a subscriber resyncs after.
-const FEED_LOST: u16 = 1011;
-
-pub async fn check_cold_central_closes_open_feeds_and_a_resync_restores_them(
+pub async fn check_cold_central_rehydrates_open_feeds_across_eviction(
     host: &impl ColdTicketAuthorityHost,
 ) -> Result<()> {
     let mut scene = LiveScene::open(host, WorkspaceRole::WorkspaceManager).await?;
@@ -45,6 +36,13 @@ pub async fn check_cold_central_closes_open_feeds_and_a_resync_restores_them(
     }
 
     host.evict_central().await?;
+    let before = host.heartbeat_witness_count().await?;
+    scene.router.expect_platform_pong().await?;
+    if host.heartbeat_witness_count().await? != before {
+        return Err("the literal heartbeat woke Central".into());
+    }
+    // The daemon waits for an answered RPC on its original connection.
+    let before_change = scene.issue(39).await?;
     update_member_role(
         &mut scene.managing,
         &scene.organization,
@@ -53,64 +51,108 @@ pub async fn check_cold_central_closes_open_feeds_and_a_resync_restores_them(
         40,
     )
     .await?;
-    for (code, label) in [
-        (scene.router.closed().await?, "the Router's link"),
-        (scene.daemon.closed().await?, "the daemon's link"),
-    ] {
-        if code != FEED_LOST {
-            return Err(format!("{label} closed with {code}, expected {FEED_LOST}").into());
-        }
-    }
-    for (feed, binding, label) in [
+    let renewed = scene.issue(41).await?;
+    for (socket, sync, binding, label) in [
         (
-            scene.router.feed(&router_sync)?,
+            &mut scene.router,
+            &router_sync,
             &scene.router_binding,
-            "the Router",
+            "Router",
         ),
         (
-            scene.daemon.feed(&daemon_sync)?,
+            &mut scene.daemon,
+            &daemon_sync,
             &scene.daemon_binding,
-            "the daemon",
+            "daemon",
         ),
     ] {
-        let refused = admit(host, feed, binding, &ticket.token).await;
-        if refused.as_ref().err() != Some(&TicketAdmissionRefusal::AuthorityUnavailable) {
-            return Err(format!("{label} admitted with its link closed: {refused:?}").into());
-        }
-    }
-
-    scene.reconnect(host).await?;
-    let (router_sync, daemon_sync) = scene.subscribe_both().await?;
-    for (feed, binding, label) in [
-        (
-            scene.router.feed(&router_sync)?,
-            &scene.router_binding,
-            "the resynced Router",
-        ),
-        (
-            scene.daemon.feed(&daemon_sync)?,
-            &scene.daemon_binding,
-            "the resynced daemon",
-        ),
-    ] {
+        expect_membership(
+            socket.next_push(sync).await?,
+            &scene.member,
+            &first,
+            2,
+            true,
+            label,
+        )?;
+        let feed = socket.feed(sync)?;
         expect_grants(
-            &admit(host, feed, binding, &ticket.token).await?,
+            &admit(host, feed, binding, &before_change.token).await?,
             &[&second],
             &[(&first, WorkspaceDenial::EpochAdvanced)],
             label,
         )?;
+        expect_grants(
+            &admit(host, feed, binding, &renewed.token).await?,
+            &[&first, &second],
+            &[],
+            label,
+        )?;
     }
-    let renewed = scene.issue(41).await?;
+
+    host.evict_central().await?;
+    set_allowance(
+        &mut scene.managing,
+        &scene.organization,
+        &scene.second,
+        SECOND_NAME,
+        "withdrawn",
+        42,
+    )
+    .await?;
+    for (socket, sync, binding, label) in [
+        (
+            &mut scene.router,
+            &router_sync,
+            &scene.router_binding,
+            "Router",
+        ),
+        (
+            &mut scene.daemon,
+            &daemon_sync,
+            &scene.daemon_binding,
+            "daemon",
+        ),
+    ] {
+        expect_allowance(socket.next_push(sync).await?, &second, 2, false, label)?;
+        expect_grants(
+            &admit(host, socket.feed(sync)?, binding, &renewed.token).await?,
+            &[&first],
+            &[(&second, WorkspaceDenial::AllowanceAdvanced)],
+            label,
+        )?;
+    }
+
+    // No post-commit wake survives this eviction. The daemon must apply the push
+    // before the first RPC answer, without a later write to prod the drain.
+    host.hold_ticket_feed_wakes().await?;
+    set_allowance(
+        &mut scene.managing,
+        &scene.organization,
+        &scene.second,
+        SECOND_NAME,
+        "active",
+        43,
+    )
+    .await?;
+    host.evict_central().await?;
+    let restored = scene.issue(44).await?;
     expect_grants(
         &admit(
             host,
-            scene.router.feed(&router_sync)?,
-            &scene.router_binding,
-            &renewed.token,
+            scene.daemon.feed(&daemon_sync)?,
+            &scene.daemon_binding,
+            &restored.token,
         )
         .await?,
         &[&first, &second],
         &[],
-        "the demoted Operator's renewed ticket",
-    )
+        "daemon at first answer",
+    )?;
+    for (socket, sync, label) in [
+        (&mut scene.router, &router_sync, "Router"),
+        (&mut scene.daemon, &daemon_sync, "daemon"),
+    ] {
+        expect_allowance(socket.next_push(sync).await?, &second, 3, true, label)?;
+    }
+    Ok(())
 }

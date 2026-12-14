@@ -57,6 +57,10 @@ impl FeedSocket {
             .ok_or_else(|| format!("no feed opened as {sync_id}").into())
     }
 
+    pub(super) async fn expect_platform_pong(&mut self) -> Result<()> {
+        super::super::expect_pong(&mut self.socket).await
+    }
+
     /// Reads one frame and routes it: a feed frame to its receiver, anything else to `others`.
     async fn pump(&mut self, expected: &'static str) -> Result<()> {
         if let Some(code) = self.closed {
