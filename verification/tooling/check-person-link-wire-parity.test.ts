@@ -64,6 +64,18 @@ test("three identical digests pass, including the default producer outside the r
   assert.equal(result.consumerSha256, sha256);
   assert.equal(result.provenanceSha256, sha256);
   assert.ok(runChecker(options.consumerDir, 0).includes(sha256));
+  const output = runChecker(options.consumerDir, 0, "--producer-file", options.producerFile);
+  assert.ok(output.includes(sha256));
+});
+
+test("provenance accepts optional spacing, const assertions and semicolons", async (t) => {
+  const { options, provenanceFile, sha256 } = await fixture(t);
+  for (const suffix of ["", ";", " ;", "as const;", " as const", " as const ;"]) {
+    const source = `  export const provenance = { sha256: '${sha256}' }${suffix}\n`;
+    await writeFile(provenanceFile, source);
+    const result = await checkPersonLinkWireParity(options);
+    assert.equal(result.kind, "match", source);
+  }
 });
 
 for (const side of ["producer", "consumer"]) {
@@ -78,7 +90,7 @@ for (const side of ["producer", "consumer"]) {
     assert.equal(result.producerSha256, side === "producer" ? digest(bytes) : sha256);
     assert.equal(result.consumerSha256, side === "consumer" ? digest(bytes) : sha256);
     assert.equal(result.provenanceSha256, sha256);
-    const diagnostic = runChecker(options.consumerDir, 1, "--producer", options.producerFile);
+    const diagnostic = runChecker(options.consumerDir, 1, "--producer-file", options.producerFile);
     assert.match(diagnostic, /mismatch/);
     assert.ok(diagnostic.includes(sha256));
     assert.ok(diagnostic.includes(digest(bytes)));
@@ -94,7 +106,7 @@ test("a stale provenance pin fails even when both files match", async (t) => {
   assert.equal(result.kind, "mismatch");
   assert.equal(result.ok, false);
   assert.equal(result.provenanceSha256, stale);
-  const diagnostic = runChecker(options.consumerDir, 1, "--producer", options.producerFile);
+  const diagnostic = runChecker(options.consumerDir, 1, "--producer-file", options.producerFile);
   assert.ok(diagnostic.includes(stale));
   assert.ok(diagnostic.includes(sha256));
 });
@@ -106,7 +118,7 @@ test("a missing consumer file identifies the path and fails the CLI", async (t) 
   const result = await checkPersonLinkWireParity(options);
   assert.equal(result.ok, false);
   assert.equal(result.kind, "input-error");
-  const diagnostic = runChecker(options.consumerDir, 1, "--producer", options.producerFile);
+  const diagnostic = runChecker(options.consumerDir, 1, "--producer-file", options.producerFile);
   assert.ok(diagnostic.includes(consumerFile));
 });
 

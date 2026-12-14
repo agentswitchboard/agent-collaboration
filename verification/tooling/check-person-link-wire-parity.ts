@@ -31,8 +31,9 @@ const sha256Literal = z.string().regex(/^[0-9a-f]{64}$/);
 // Read the flat string record used by central-sign-in-provenance.ts. Never import
 // code from the checkout being checked or accept a comment as a digest pin.
 function readPin(source: string, path: string): string {
-  const record = /^\s*export\s+const\s+\w+\s*=\s*\{([^{}]*)\}\s*(?:as\s+const)?\s*;?\s*$/u.exec(
-    source,
+  const trimmed = source.trim();
+  const record = /^export\s+const\s+\w+\s*=\s*\{([^{}]*)\}\s*(?:as\s+const\s*)?;?$/u.exec(
+    trimmed,
   )?.[1];
   const invalid = new Error(`${path}: expected one literal sha256 in the exported provenance`);
   if (record === undefined) throw invalid;
@@ -77,13 +78,16 @@ async function main(): Promise<number> {
   try {
     const { values } = parseArgs({
       options: {
-        producer: { type: "string", default: defaultProducer },
+        "producer-file": { type: "string", default: defaultProducer },
         "consumer-dir": { type: "string" },
       },
     });
     const consumerDir = values["consumer-dir"];
     if (!consumerDir) throw new Error("Missing --consumer-dir <path>");
-    const result = await checkPersonLinkWireParity({ producerFile: values.producer, consumerDir });
+    const result = await checkPersonLinkWireParity({
+      producerFile: values["producer-file"],
+      consumerDir,
+    });
     if (result.ok) {
       console.log(`Person Link SHA-256 match: ${result.producerSha256}`);
       return 0;
