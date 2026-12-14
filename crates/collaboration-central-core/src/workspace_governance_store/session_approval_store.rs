@@ -203,8 +203,9 @@ pub(crate) async fn read_session_approval(
     }
 }
 
-/// The owner's pending approvals of one kind in one workspace.
-pub(crate) async fn read_pending_for(
+/// Candidates for a retry. Consumption is recorded in the typed detail,
+/// so an approved row still needs its use and expiry checked by the caller.
+pub(crate) async fn read_open_for(
     host: &impl CentralStore,
     owner: &PersonId,
     workspace: &WorkspaceId,
@@ -213,7 +214,7 @@ pub(crate) async fn read_pending_for(
     read(
         host,
         select_session_approvals!(
-            " AND requester_person_id=? AND kind=? AND workspace_id=? AND state='pending' ORDER BY approval_id"
+            " AND requester_person_id=? AND kind=? AND workspace_id=? AND state IN ('pending','approved') ORDER BY approval_id"
         ),
         vec![text(owner), text(kind.as_stored()), text(workspace)],
     )

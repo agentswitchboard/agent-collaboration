@@ -204,6 +204,12 @@ fn equal_deadlines_get_distinct_monotonic_registration_ids() {
         }]
     );
     assert_eq!(clock.wait_registrations_since(0).len(), 2);
+    assert_eq!(clock.active_waits(), clock.wait_registrations_since(0));
+    drop(first);
+    assert_eq!(clock.active_waits(), repeated);
+    drop(second);
+    assert!(clock.active_waits().is_empty());
+    assert_eq!(clock.wait_checkpoint(), 2);
 }
 
 #[test]
@@ -214,6 +220,7 @@ fn dropping_an_unpolled_wait_never_records_a_first_poll() {
 
     drop(clock.sleep_until(deadline));
 
+    assert!(clock.active_waits().is_empty());
     assert_eq!(
         clock.wait_registrations_since(checkpoint).as_slice(),
         &[WaitRegistration {

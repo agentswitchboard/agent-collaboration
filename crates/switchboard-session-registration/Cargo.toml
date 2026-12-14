@@ -29,6 +29,11 @@ uuid.workspace = true
 workspace-ids.workspace = true
 
 [dev-dependencies]
+central-link-client.workspace = true
+fleet-rpc.workspace = true
+router-clock = { workspace = true, features = ["test-support"] }
+switchboard-central-link = { workspace = true, features = ["call-lane-test-support"] }
+switchboard-message-system = { workspace = true, features = ["call-lane-test-support"] }
 central-engine-test-support.workspace = true
 # The session read directory over real stores (mac-cutover/DEL-15).
 serde_json.workspace = true

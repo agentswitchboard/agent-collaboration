@@ -78,7 +78,7 @@ async fn an_unjoined_org_manager_edits_directory_metadata_only() {
         )
         .await,
         refused(Refusal::SecondFactorRequired {
-            within_seconds: NonZeroU32::new(900).unwrap()
+            within_seconds: NonZeroU32::new(3_600).unwrap()
         })
     );
     for (operation, request, reason) in [

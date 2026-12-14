@@ -2,15 +2,15 @@
 //! enrolled Mac raises approvals for its own owner, reads them back, and uses
 //! an approved full-access approval once. The machine and enrollment come from
 //! the authenticated link; the owner is the enrollment's approving person.
-//! A repeated request for the same chat or target answers the waiting row;
-//! a repeated use is refused, so a replay never allows anything twice.
+//! A retry reuses a waiting request or an approved admission that the Mac
+//! can still use. Registration remains the sole consumer of an admission.
 use super::session_approval_lifecycle::{OwnerStanding, enrolled_machine_owner, owner_standing};
 use crate::workspace_collaboration_store::read_machine_workspace_allowance;
 use crate::workspace_governance_store::join_request_store::{
     GovernanceActor, GovernanceSubject, plan_governance_event,
 };
 use crate::workspace_governance_store::session_approval_store::{
-    SessionApprovalRow, plan_insert, read_pending_for, read_session_approval, stored_kind,
+    SessionApprovalRow, plan_insert, read_open_for, read_session_approval, stored_kind,
 };
 use crate::{ValidatedMachineConnection, WorkspaceRuntime};
 use central_link_protocol::person_link_rpc::{SessionApprovalKind, SessionApprovalSubject};
@@ -194,18 +194,45 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         };
         let host = self.execution.statement_host();
         let mut statements: Vec<GuardedStatement> = Vec::new();
-        let mut waiting = None;
-        for row in read_pending_for(host, owner, &workspace_id, stored_kind(subject.kind())).await?
-        {
+        let mut waiting_pending = None;
+        let mut reusable_approved = None;
+        for row in read_open_for(host, owner, &workspace_id, stored_kind(subject.kind())).await? {
             if row.is_due(now) {
                 if let Some((_, expired)) = self.expire_session_approval(&row, now)? {
                     statements.extend(expired);
                 }
-            } else if Self::raised_by(&row, machine) && row.subject == subject {
-                waiting = Some(row);
+                continue;
+            }
+            if !Self::raised_by(&row, machine)
+                || row.subject != subject
+                || !row.pins_revisions(revisions.0, revisions.1)
+            {
+                continue;
+            }
+            if row.status == SessionApprovalStatus::Pending && waiting_pending.is_none() {
+                waiting_pending = Some(row);
+            } else if row.kind() == SessionApprovalKind::SessionAdmission
+                && matches!(
+                    row.status,
+                    SessionApprovalStatus::Approved { consumed: false }
+                )
+                && now < row.expires_at
+                && row.decided_by.as_ref() == Some(owner)
+                && reusable_approved.is_none()
+            {
+                reusable_approved = Some(row);
             }
         }
-        let row = match waiting {
+        // Finish the scan before answering so every due request expires in this turn.
+        if let Some(row) = reusable_approved {
+            if !statements.is_empty() {
+                self.run_governance_batch(statements).await?;
+            }
+            return Ok(Reply::Status {
+                approval: Box::new(row.record()),
+            });
+        }
+        let row = match waiting_pending {
             Some(row) => row,
             None => {
                 let row = SessionApprovalRow::pending(
@@ -269,7 +296,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             }
             SessionApprovalStatus::Approved { consumed: false } => {}
         }
-        // An approval is usable only inside its one 15-minute window.
+        // An approval is usable only inside its one 24-hour window.
         if now >= row.expires_at {
             return Ok(refused(Refusal::ApprovalExpired {}));
         }

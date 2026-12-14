@@ -27,7 +27,7 @@ pub enum RevokeCallCase {
     /// Revoked, the idle machine link closes with Revoked, a repeat answers
     /// AlreadyEnded and the machine cannot reconnect.
     Revokes,
-    /// A factor exactly at the 900 second window still permits the revocation.
+    /// A factor exactly at the one-hour limit still permits the revocation.
     RevokesAtFactorLimit,
     /// Only `machine:enroll`, the permission that granted the enrollment.
     NoPermission,
@@ -51,8 +51,8 @@ pub async fn check_machine_revoke(
     match case {
         RevokeCallCase::NoPermission => person.permissions = vec!["machine:enroll".to_owned()],
         RevokeCallCase::MissingFactor => person.second_factor_at = None,
-        RevokeCallCase::RevokesAtFactorLimit => person.second_factor_at = Some(NOW_SECONDS - 900),
-        RevokeCallCase::PastFactorLimit => person.second_factor_at = Some(NOW_SECONDS - 901),
+        RevokeCallCase::RevokesAtFactorLimit => person.second_factor_at = Some(NOW_SECONDS - 3_600),
+        RevokeCallCase::PastFactorLimit => person.second_factor_at = Some(NOW_SECONDS - 3_601),
         RevokeCallCase::Revokes
         | RevokeCallCase::UnknownEnrollment
         | RevokeCallCase::OtherOrganization => {}
@@ -93,7 +93,7 @@ pub async fn check_machine_revoke(
                 | RevokeCallCase::RevokesAtFactorLimit
                 | RevokeCallCase::UnknownEnrollment
                 | RevokeCallCase::OtherOrganization => Refusal::SecondFactorRequired {
-                    within_seconds: NonZeroU32::new(900).ok_or("factor window")?,
+                    within_seconds: NonZeroU32::new(3_600).ok_or("factor window")?,
                 },
             };
             expect(

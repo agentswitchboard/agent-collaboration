@@ -175,9 +175,9 @@ pub(super) async fn live_until(
         // when the drive began (its renewal wait included) is still waiting.
         let next = stack
             .clock
-            .wait_registrations_since(0)
+            .active_waits()
             .into_iter()
-            .filter(|wait| !wait.dropped && wait.deadline > now)
+            .filter(|wait| wait.deadline > now)
             .map(|wait| wait.deadline.saturating_duration_since(now))
             .min()
             .map_or(left, |next| next.min(left));

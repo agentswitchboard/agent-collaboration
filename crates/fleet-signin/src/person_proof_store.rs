@@ -1,5 +1,6 @@
 //! Checked reads and reservation for Sign-in person proof markers.
 use crate::authorization_floor_store::{checked_proof_statement, integer};
+use crate::person_proof::SECOND_FACTOR_WINDOW_SECONDS;
 use central_storage::{GuardedStatement, ReadOutcome, SqlValue, Statement, StoreFailure};
 use fleet_runtime_ports::{
     guarded_statements::{exact, text},
@@ -73,6 +74,7 @@ pub fn reserve_proof(
                 .transpose()?
                 .unwrap_or(SqlValue::Null),
             integer(i64::from(request.require_fresh_factor), "person_request.changes_state")?,
+            integer(SECOND_FACTOR_WINDOW_SECONDS * 1000, "person_request.second_factor_window_ms")?,
         ]
     ))
 }

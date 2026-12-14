@@ -1,3 +1,4 @@
+//! Retrying a chat before and after Central consumes its approval.
 //! An approved admission whose registration Central committed while the Mac
 //! never saved the secret (a lost answer, or a failed credential save) is
 //! recovered by running the same admission with the same approval id (owner
@@ -121,5 +122,56 @@ async fn a_lost_approved_registration_recovers_with_the_same_approval_and_admits
         ),
         "{other:?}"
     );
+    stack.close().await;
+}
+
+#[tokio::test]
+async fn retry_without_an_id_registers_the_approved_chat_and_writes_one_private_token() {
+    use central_storage::{SqlValue, Statement};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let stack = TwoMacRemoteCreateStack::start().await;
+    let service = &stack.mac_a.interactive;
+    let input = InteractiveAdmissionInput {
+        session_id: CHAT.to_owned(),
+        workspace_id: stack.workspace_a.as_str().to_owned(),
+        harness: Some("claude".to_owned()),
+        approval_id: None,
+    };
+    let approval_id = raise_admission_approval(service, input.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    stack
+        .central
+        .approve_session_as_owner(&approval_id)
+        .await
+        .unwrap();
+
+    let session = admitted(service.admit(input).await.unwrap()).unwrap();
+
+    assert_eq!(
+        session.disposition,
+        InteractiveAdmissionDisposition::Registered
+    );
+    let metadata = session.token_file.metadata().unwrap();
+    assert!(metadata.is_file() && metadata.len() > 0);
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    let rows = stack
+        .central
+        .host
+        .central(&stack.central.organization_id)
+        .await
+        .unwrap()
+        .runtime()
+        .statement_host()
+        .read(Statement {
+            sql: "SELECT approval_id FROM durable_action_approvals",
+            args: vec![],
+        })
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(rows, vec![vec![SqlValue::Text(approval_id)]]);
     stack.close().await;
 }

@@ -10,6 +10,8 @@ autotests = false
 workspace = true
 
 [features]
+# Bind a fixture lane without an enrolled Mac or its test Keychain.
+call-lane-test-support = []
 test-support = [
     "switchboard-central-link/driver-waits",
     "switchboard-machine-enrollment-store/test-support",

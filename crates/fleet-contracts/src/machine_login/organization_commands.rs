@@ -63,7 +63,7 @@ pub enum EnrollmentRevocationReason {
 }
 
 /// Maximum time since second factor for a machine authorization change.
-pub const PERSON_SECOND_FACTOR_WINDOW_SECONDS: i64 = 900;
+pub const PERSON_SECOND_FACTOR_WINDOW_SECONDS: i64 = 3_600;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

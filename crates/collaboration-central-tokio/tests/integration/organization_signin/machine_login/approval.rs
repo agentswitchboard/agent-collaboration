@@ -330,7 +330,7 @@ async fn first_machine_factor_exemption_and_later_900_second_factor_boundary_are
     assert_eq!(first.0, 200);
     let id = enrollment(&first.1)?;
     assert_eq!(f.post(TOKEN, &token(&id, &id)).await?.0, 200);
-    for factor in [None, Some(f.now() - 901), Some(f.now() + 1)] {
+    for factor in [None, Some(f.now() - 3_601), Some(f.now() + 1)] {
         let mut request = approval(0xc202, INSTALLATION_TWO, "Second", &[WORKSPACE], f.now());
         if let Some(at) = factor {
             request["approverSecondFactorAt"] = json!(at);
@@ -342,7 +342,7 @@ async fn first_machine_factor_exemption_and_later_900_second_factor_boundary_are
             f.post(DEVICE, &request).await?,
             (
                 200,
-                json!({"result":"refused","reason":{"kind":"secondFactorRequired","withinSeconds":900}})
+                json!({"result":"refused","reason":{"kind":"secondFactorRequired","withinSeconds":3600}})
             )
         );
         assert!(
@@ -351,7 +351,7 @@ async fn first_machine_factor_exemption_and_later_900_second_factor_boundary_are
         );
     }
     let mut boundary = approval(0xc203, INSTALLATION_TWO, "Second", &[WORKSPACE], f.now());
-    boundary["approverSecondFactorAt"] = json!(f.now() - 900);
+    boundary["approverSecondFactorAt"] = json!(f.now() - 3_600);
     assert_eq!(
         f.post(DEVICE, &boundary).await?.1.get("result"),
         Some(&json!("approved"))

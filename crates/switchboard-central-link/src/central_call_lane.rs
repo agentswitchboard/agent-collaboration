@@ -24,6 +24,9 @@ use crate::{
 
 pub use crate::central_call_policy::{CallEnding, CallNotReached, CallSettlement};
 
+#[cfg(feature = "call-lane-test-support")]
+mod fixture_calls;
+
 const CALL_CAPACITY: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -209,43 +212,9 @@ impl CentralCallHandle {
     }
 
     #[cfg(feature = "test-support")]
-    pub fn open_registered_for_test(
-        &self,
-        clock: Arc<dyn RuntimeClock>,
-        attempt: ConnectionAttempt,
-        enrollment: WorkLinkEnrollment,
-    ) {
-        self.attach_clock(clock);
-        self.registered(attempt, Some(enrollment));
-    }
-
-    #[cfg(feature = "test-support")]
     #[must_use]
     pub fn in_flight_count_for_test(&self) -> usize {
         self.0.lock().entries.len()
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn take_and_answer_next_for_test(
-        &self,
-        attempt: &ConnectionAttempt,
-        clock: Arc<dyn RuntimeClock>,
-        answer: impl FnOnce(&CentralCall) -> CentralCallReply,
-    ) -> Option<CentralCall> {
-        let now = clock.monotonic_now();
-        let fence = WireWriteFence::new(clock);
-        let mut write = self.begin_write(attempt, now, &fence)?;
-        let correlation = write.correlation().clone();
-        let request = *write.request.take()?;
-        let reply = answer(&request);
-        write.flushed();
-        self.answer(
-            attempt,
-            &correlation,
-            TypedCallResult::Answered { reply },
-            now,
-        );
-        Some(request)
     }
 
     /// Withdraw work admission and wake the driver for that physical socket.
