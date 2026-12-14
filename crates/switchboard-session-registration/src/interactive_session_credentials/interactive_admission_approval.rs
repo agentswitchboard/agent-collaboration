@@ -1,9 +1,7 @@
 //! A new interactive chat is admitted only with its Mac owner's approval
-//! (`initiative/D119`, owner decision P1). Without an approval id the Mac asks
-//! Central for a `session_admission` approval and stores nothing; with one it
-//! registers the chat as `SessionAdmissionApproval`, which Central uses once
-//! inside the registration. There is no operator fallback.
-use central_link_protocol::person_link_rpc::SessionActionApprovalRecord;
+//! (`initiative/D119`, owner decision P1). Central can return an existing
+//! approval on retry. Only registration consumes it and issues a secret.
+use central_link_protocol::person_link_rpc::{JoinRequestState, SessionActionApprovalRecord};
 use central_link_protocol::session_action_approval_rpc::{
     SessionActionApprovalOp, SessionActionApprovalRefusal, SessionActionApprovalReply,
     SessionActionApprovalRpc,
@@ -40,15 +38,19 @@ pub struct PendingInteractiveAdmission {
 #[error("Central refused the session admission approval: {0:?}")]
 pub struct AdmissionApprovalRefused(pub SessionActionApprovalRefusal);
 
+pub(super) enum AdmissionApprovalLookup {
+    Pending(PendingInteractiveAdmission),
+    Approved(SessionApprovalId),
+}
+
 impl InteractiveSessionCredentials {
-    /// Ask Central for the Mac owner's approval to admit this chat. A repeat
-    /// while one waits answers the waiting approval.
+    /// Ask Central whether the chat still needs the owner's decision.
     pub(super) async fn request_admission_approval(
         &self,
         link: &RegisteredWorkLink,
         request: &InteractiveAdmissionRequest,
         agent_session_id: &workspace_ids::SessionId,
-    ) -> Result<PendingInteractiveAdmission, InteractiveAdmissionFailure> {
+    ) -> Result<AdmissionApprovalLookup, InteractiveAdmissionFailure> {
         let operation_id = RequestId::try_from(uuid::Uuid::now_v7().to_string())
             .map_err(|_| InteractiveAdmissionFailure::Store)?;
         let outcome = self
@@ -67,15 +69,26 @@ impl InteractiveSessionCredentials {
             .await;
         match outcome {
             CentralWorkOutcome::Answered(SessionActionApprovalReply::Pending { approval })
-                if admits(&approval, link, request, agent_session_id) =>
+                if admits(&approval, link, request, agent_session_id)
+                    && approval.state == JoinRequestState::Pending
+                    && approval.consumed_at.is_none() =>
             {
-                Ok(PendingInteractiveAdmission {
-                    approval_id: approval.approval_id,
-                    session: request.session.clone(),
-                    workspace_id: approval.workspace_id,
-                    harness: request.harness,
-                    expires_at: approval.expires_at,
-                })
+                Ok(AdmissionApprovalLookup::Pending(
+                    PendingInteractiveAdmission {
+                        approval_id: approval.approval_id,
+                        session: request.session.clone(),
+                        workspace_id: approval.workspace_id,
+                        harness: request.harness,
+                        expires_at: approval.expires_at,
+                    },
+                ))
+            }
+            CentralWorkOutcome::Answered(SessionActionApprovalReply::Status { approval })
+                if admits(&approval, link, request, agent_session_id)
+                    && approval.state == JoinRequestState::Approved
+                    && approval.consumed_at.is_none() =>
+            {
+                Ok(AdmissionApprovalLookup::Approved(approval.approval_id))
             }
             CentralWorkOutcome::Answered(SessionActionApprovalReply::Refused { reason }) => Err(
                 InteractiveAdmissionFailure::ApprovalRefused(AdmissionApprovalRefused(reason)),
@@ -198,7 +211,7 @@ impl InteractiveSessionCredentials {
     }
 }
 
-/// The pending approval Central answered is for exactly this chat on this Mac.
+/// The approval must name the chat on this Mac's current enrollment.
 fn admits(
     approval: &SessionActionApprovalRecord,
     link: &RegisteredWorkLink,
@@ -207,6 +220,7 @@ fn admits(
 ) -> bool {
     use central_link_protocol::person_link_rpc::SessionApprovalSubject;
     approval.machine_id == link.enrollment().machine_id
+        && approval.enrollment_id == link.enrollment().enrollment_id
         && approval.workspace_id == request.workspace_id
         && matches!(
             &approval.subject,

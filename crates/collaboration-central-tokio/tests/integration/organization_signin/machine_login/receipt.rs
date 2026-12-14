@@ -138,7 +138,7 @@ async fn stored_approval_resolves_after_approver_loses_permission() -> Result<()
         f.post(DEVICE, &fresh).await?,
         (
             200,
-            json!({"result":"refused","reason":{"kind":"secondFactorRequired","withinSeconds":900}})
+            json!({"result":"refused","reason":{"kind":"secondFactorRequired","withinSeconds":3600}})
         )
     );
     assert_eq!(snapshot(&f).await?, before_repeats);

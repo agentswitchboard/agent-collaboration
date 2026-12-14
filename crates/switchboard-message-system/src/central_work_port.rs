@@ -141,6 +141,30 @@ pub struct CentralWorkPort {
 }
 
 impl CentralWorkPort {
+    /// Drive the real submission and reply checks with a fixture-owned call lane.
+    #[cfg(feature = "call-lane-test-support")]
+    #[must_use]
+    pub fn for_registered_test_lane(
+        lane: CentralCallHandle,
+        pair: crate::EnrollmentPair,
+        machine_id: workspace_ids::MachineId,
+    ) -> Self {
+        let context = WorkCallContext {
+            supervisor: State::Running {
+                generation: crate::Generation(std::num::NonZeroU64::MIN),
+                pair,
+            },
+            lane: Some(lane),
+            stored_ending: None,
+            ended_enrollment: None,
+            enrollment_store: None,
+        };
+        Self::new(
+            watch::channel(context).1,
+            watch::channel(LinkStatus::Connected { machine_id }).1,
+        )
+    }
+
     /// Read the exact durable enrollment backing the active message unit.
     /// A socket may reconnect independently of its enrollment.
     pub async fn current_local_enrollment(&self) -> Option<WorkLinkEnrollment> {

@@ -15,9 +15,8 @@ use workspace_ids::{
 use workspace_model::Timestamp;
 use workspace_model::workspace_membership::JoinNote;
 
-/// How long a raised session approval waits for its owner: 15 minutes on
-/// Central's clock.
-pub const SESSION_APPROVAL_LIFETIME_SECONDS: i64 = 900;
+/// Central allows 24 hours from the request to decide and use a session approval.
+pub const SESSION_APPROVAL_LIFETIME_SECONDS: i64 = 86_400;
 
 /// The machine link call that carries [`SessionActionApprovalOp`].
 pub struct SessionActionApprovalRpc;
@@ -34,8 +33,10 @@ person_wire_union! {
     tag = "operation";
     /// One session approval call from an enrolled Mac.
     pub enum SessionActionApprovalOp {
-        /// Ask the Mac's owner to admit one directly opened chat. An unexpired
-        /// pending request for the same chat is answered again, not repeated.
+        /// Ask the Mac's owner to admit one directly opened chat. Central
+        /// returns Pending for a new or still waiting request. It returns
+        /// Status for an unexpired, unused approval of the same chat on this
+        /// enrollment when the owner's standing and pinned revisions still hold.
         RequestSessionAdmission {
             operation_id: RequestId,
             workspace_id: WorkspaceId,
@@ -70,9 +71,10 @@ person_wire_union! {
     tag = "result";
     /// Central's answer to one `SessionActionApprovalOp`.
     pub enum SessionActionApprovalReply {
-        /// The approval waits for the Mac's owner.
+        /// A new or existing request awaits the Mac owner's decision.
         Pending { approval: Box<SessionActionApprovalRecord> },
-        /// The approval as it stands now.
+        /// The approval as it stands now, including an approved admission
+        /// returned on retry for the Mac to use in registration.
         Status { approval: Box<SessionActionApprovalRecord> },
         /// This call used the approval; it never works again.
         Consumed {

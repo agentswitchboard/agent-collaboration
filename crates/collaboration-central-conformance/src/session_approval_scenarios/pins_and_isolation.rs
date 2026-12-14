@@ -109,11 +109,30 @@ pub async fn check_session_approval_revision_pins(
 
     // Decide: the owner's person revision moves after the raise.
     let raised = pending(machine(socket, organization, admission("pin-chat-1", 0xa1_01)?).await?)?;
+    let approved_chat = "person-revision-approved";
+    let approved =
+        pending(machine(socket, organization, admission(approved_chat, 0xa1_20)?).await?)?;
+    assert!(matches!(
+        person(&people.owner, true, decide(&approved.approval_id, 0xa1_21)?).await?,
+        PersonSessionApprovalReply::Decided { .. }
+    ));
     deliver_floor(OwnerFloorRevision::Owner(5)).await?;
     assert_eq!(
         person(&people.owner, true, decide(&raised.approval_id, 0xa1_02)?).await?,
         refused_person(PersonSessionApprovalRefusal::NotPermitted {})
     );
+
+    for (chat, old, op) in [
+        ("pin-chat-1", &raised.approval_id, 0xa1_22),
+        (approved_chat, &approved.approval_id, 0xa1_24),
+    ] {
+        let fresh = pending(machine(socket, organization, admission(chat, op)?).await?)?;
+        assert_ne!(&fresh.approval_id, old);
+        assert!(matches!(
+            person(&people.owner, true, decide(&fresh.approval_id, op + 1)?).await?,
+            PersonSessionApprovalReply::Decided { .. }
+        ));
+    }
 
     // Registration: approved at the live revisions, then the organization moves.
     let chat = "pin-chat-2";
@@ -122,7 +141,20 @@ pub async fn check_session_approval_revision_pins(
         person(&people.owner, true, decide(&raised.approval_id, 0xa1_04)?).await?,
         PersonSessionApprovalReply::Decided { .. }
     ));
+    let waiting_chat = "org-revision-pending";
+    let waiting = pending(machine(socket, organization, admission(waiting_chat, 0xa1_26)?).await?)?;
     deliver_floor(OwnerFloorRevision::Organization(4)).await?;
+    for (session, old, op) in [
+        (chat, &raised.approval_id, 0xa1_27),
+        (waiting_chat, &waiting.approval_id, 0xa1_29),
+    ] {
+        let fresh = pending(machine(socket, organization, admission(session, op)?).await?)?;
+        assert_ne!(&fresh.approval_id, old);
+        assert!(matches!(
+            person(&people.owner, true, decide(&fresh.approval_id, op + 1)?).await?,
+            PersonSessionApprovalReply::Decided { .. }
+        ));
+    }
     let registered = call::<RegisterFleetSessionRpc>(
         socket,
         organization,
@@ -195,6 +227,19 @@ async fn check_admission_registration_guards(
     let request = admitted_register(chat, &raised.approval_id)?;
     assert_eq!(register(socket, organization, request).await?, not_usable);
 
+    let replacement = pending(machine(socket, organization, admission(chat, 0xa1_30)?).await?)?;
+    assert_ne!(replacement.approval_id, raised.approval_id);
+    applied(
+        apply(approval_enrollment(
+            &replacement.approval_id,
+            OTHER_ENROLLMENT,
+        ))
+        .await?,
+    )?;
+    let current = pending(machine(socket, organization, admission(chat, 0xa1_31)?).await?)?;
+    assert_ne!(current.approval_id, replacement.approval_id);
+    assert_eq!(current.enrollment_id, raised.enrollment_id);
+
     // Approved for the session workspace, presented for another one.
     let chat = "moved-owner-chat";
     let raised = pending(machine(socket, organization, admission(chat, 0xa1_12)?).await?)?;
@@ -205,6 +250,27 @@ async fn check_admission_registration_guards(
     let mut elsewhere = admitted_register(chat, &raised.approval_id)?;
     elsewhere.workspace_id = Some(OTHER_WORKSPACE.parse()?);
     assert_eq!(register(socket, organization, elsewhere).await?, not_usable);
+
+    // A decision by someone else cannot be reused. Restoring the original
+    // decision leaves two candidates and the usable approval wins.
+    let change_decider = |person: &PersonId| {
+        one_row(
+            "UPDATE durable_action_approvals SET decided_by_person_id=?2 WHERE approval_id=?1",
+            vec![
+                super::text(raised.approval_id.as_str()),
+                super::text(person.as_str()),
+            ],
+        )
+    };
+    applied(apply(change_decider(&people.member)).await?)?;
+    let other = pending(machine(socket, organization, admission(chat, 0xa132)?).await?)?;
+    assert_ne!(other.approval_id, raised.approval_id);
+    applied(apply(change_decider(&people.owner)).await?)?;
+    let retry = machine(socket, organization, admission(chat, 0xa1_33)?).await?;
+    assert!(
+        matches!(retry, SessionActionApprovalReply::Status { approval }
+        if approval.approval_id == raised.approval_id && approval.consumed_at.is_none())
+    );
 
     // The Mac's enrolled owner is now someone other than the approver.
     let enrollment = raised.enrollment_id.as_str();

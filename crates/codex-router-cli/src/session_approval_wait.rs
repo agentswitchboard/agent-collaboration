@@ -3,9 +3,9 @@
 //!
 //! The CLI never decides anything: it reads the approval from the running
 //! Host over `host.sock`, which asks Central, and stops once Central reports
-//! it settled. Central's clock expires a pending approval after 15 minutes;
-//! the wait itself ends at one absolute deadline on the injected clock, a
-//! minute past that, however long each read or pause takes.
+//! it settled. Central keeps pending approvals for 24 hours. The CLI polls
+//! for at most 16 minutes. Retrying `codex-router session admit` later can
+//! reuse the same pending or approved admission while it remains usable.
 
 use std::{path::Path, time::Duration};
 
@@ -25,9 +25,8 @@ pub(crate) const SWITCHBOARD_ORIGIN: &str = "https://auth.getagentswitchboard.co
 /// How long `--wait` lets pass between two reads of the approval.
 pub(crate) const APPROVAL_POLL_INTERVAL: Duration = Duration::from_secs(3);
 
-/// How long one wait may last in all, reads and pauses together: the
-/// approval's 15-minute life on Central's clock with a minute to spare, in
-/// case Central never answers a settled standing.
+/// Bound interactive polling, including reads and pauses, independently
+/// of Central's 24-hour approval lifetime.
 pub(crate) const APPROVAL_WAIT_LIMIT: Duration = Duration::from_secs(16 * 60);
 
 /// The longest one Central exchange through the Host may take.

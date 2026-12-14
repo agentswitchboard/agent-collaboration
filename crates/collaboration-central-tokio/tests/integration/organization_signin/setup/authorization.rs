@@ -98,13 +98,13 @@ async fn create_permission_and_factor_refusals_write_nothing() -> Result {
         "member without create permission changed owning rows"
     );
     let mut stale = signed::Person::owner(A, signed::NOW_SECONDS)?;
-    stale.second_factor_at = Some(signed::NOW_SECONDS - 901);
+    stale.second_factor_at = Some(signed::NOW_SECONDS - 3_601);
     let mut absent = signed::Person::owner(A, signed::NOW_SECONDS)?;
     absent.second_factor_at = None;
     for person in [&stale, &absent] {
         assert_eq!(
             create(&f, person, operation, "Guarded", "").await?,
-            json!({"result":"refused","reason":{"kind":"secondFactorRequired","withinSeconds":900}})
+            json!({"result":"refused","reason":{"kind":"secondFactorRequired","withinSeconds":3600}})
         );
         assert!(all_effects(&f).await? == before);
     }

@@ -7,7 +7,9 @@ publish = false
 autotests = false
 
 [features]
-test-support = []
+test-support = ["call-lane-test-support"]
+# Unit fixtures can drive in-memory calls without enabling the loopback transport.
+call-lane-test-support = []
 # Publishes what the link driver waits for, for journeys on a manual clock; never the
 # loopback test constructor `test-support` gates.
 driver-waits = ["central-link-client/driver-waits"]

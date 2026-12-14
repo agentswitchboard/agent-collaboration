@@ -332,6 +332,10 @@ create_case!(
     AtFactorTime
 );
 create_case!(
+    workerd_person_create_accepts_twenty_minute_factor,
+    AtTwentyMinutes
+);
+create_case!(
     workerd_person_create_rejects_exclusive_factor_end,
     AtFactorLimit
 );

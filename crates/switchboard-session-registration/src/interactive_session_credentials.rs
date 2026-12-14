@@ -32,6 +32,7 @@ mod interactive_admission_approval;
 mod interactive_harness;
 mod interactive_proof;
 
+use interactive_admission_approval::AdmissionApprovalLookup;
 pub use interactive_admission_approval::{AdmissionApprovalRefused, PendingInteractiveAdmission};
 pub use interactive_harness::{InteractiveHarness, UnknownInteractiveHarness};
 
@@ -41,8 +42,7 @@ pub struct InteractiveAdmissionRequest {
     pub session: SessionRef,
     pub workspace_id: WorkspaceId,
     pub harness: InteractiveHarness,
-    /// The Mac owner's approved `session_admission`; without one a new chat
-    /// only raises an approval.
+    /// Without an explicit id, Central finds or raises this chat's approval.
     pub approval_id: Option<SessionApprovalId>,
 }
 
@@ -183,9 +183,8 @@ impl InteractiveSessionCredentials {
         self.proofs_open.store(true, Ordering::Release);
     }
 
-    /// Confirms an already admitted `request.session`, raises the Mac owner's approval for
-    /// a new one, or, given an approved approval id, registers it with Central and keeps
-    /// its sealed secret in `credentials.sqlite`.
+    /// Confirms an admitted chat or registers a new chat once the owner has
+    /// approved it. Only a successful registration stores a sealed secret.
     ///
     /// The caller serializes admissions; [`crate::InteractiveSessionAdmissionService`] holds
     /// one lock across this and the token binding. A credential that already belongs to the
@@ -236,12 +235,17 @@ impl InteractiveSessionCredentials {
                 .delete_session_credential(&existing.central_session_id)
                 .await;
         }
-        // A new chat needs its Mac owner's approval: without one, only ask for it.
-        let Some(approval_id) = request.approval_id.clone() else {
-            return self
+        let approval_id = match request.approval_id.clone() {
+            Some(id) => id,
+            None => match self
                 .request_admission_approval(&link, &request, &agent_session_id)
-                .await
-                .map(InteractiveAdmissionStep::PendingApproval);
+                .await?
+            {
+                AdmissionApprovalLookup::Pending(pending) => {
+                    return Ok(InteractiveAdmissionStep::PendingApproval(pending));
+                }
+                AdmissionApprovalLookup::Approved(id) => id,
+            },
         };
         let sealer = SessionSecretSealer::load(&self.custody)
             .await

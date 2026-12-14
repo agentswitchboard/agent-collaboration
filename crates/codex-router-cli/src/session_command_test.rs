@@ -228,6 +228,12 @@ fn serve_one_exchange(
 
 #[tokio::test]
 async fn admit_sends_the_resolved_chat_over_the_operator_socket_and_prints_json() {
+    for wait in [false, true] {
+        immediate_admission_json(wait).await;
+    }
+}
+
+async fn immediate_admission_json(wait: bool) {
     let root = tempfile::Builder::new()
         .prefix("admit-")
         .tempdir_in("/tmp")
@@ -253,6 +259,7 @@ async fn admit_sends_the_resolved_chat_over_the_operator_socket_and_prints_json(
         SessionAdmitArguments {
             router_root: Some(root.path().to_owned()),
             json: true,
+            wait,
             ..admit(None, None)
         },
         &context,

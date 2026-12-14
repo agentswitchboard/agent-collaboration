@@ -7,6 +7,6 @@ WHERE ?9 < ?10
   AND ?3 <= ?9 + 5000
   AND ?11 > ?9 - 65000
   AND ?11 <= ?9 + 5000
-  AND (?13 = 0 OR (?12 IS NOT NULL AND ?12 * 1000 <= ?9 AND ?9 - ?12 * 1000 <= 900000))
+  AND (?13 = 0 OR (?12 IS NOT NULL AND ?12 * 1000 <= ?9 AND ?9 - ?12 * 1000 <= ?14))
   AND ?3 > (SELECT request_reject_through_ms FROM signin_authorization_floors WHERE id = ?2)
   AND NOT EXISTS (SELECT 1 FROM admin_used_requests WHERE id = ?1)

@@ -21,6 +21,7 @@ use std::{num::NonZeroU32, time::Duration};
 #[derive(Clone, Copy)]
 pub enum CreateCallCase {
     AtFactorTime,
+    AtTwentyMinutes,
     AtFactorLimit,
     PastFactorLimit,
     MissingFactor,
@@ -42,7 +43,10 @@ pub async fn check_workspace_create(
     let mut person = Person::owner(organization, NOW_SECONDS)?;
     person.second_factor_at = match case {
         CreateCallCase::AtFactorTime => Some(NOW_SECONDS),
-        CreateCallCase::AtFactorLimit | CreateCallCase::PastFactorLimit => Some(NOW_SECONDS - 900),
+        CreateCallCase::AtTwentyMinutes => Some(NOW_SECONDS - 1_200),
+        CreateCallCase::AtFactorLimit | CreateCallCase::PastFactorLimit => {
+            Some(NOW_SECONDS - 3_600)
+        }
         CreateCallCase::MissingFactor => None,
         CreateCallCase::FutureFactor => Some(NOW_SECONDS + 1),
         CreateCallCase::NoPermission
@@ -59,7 +63,9 @@ pub async fn check_workspace_create(
     let operation = fresh_request_id(NOW_SECONDS)?;
     let name = "Workspace from the person link";
     match case {
-        CreateCallCase::AtFactorTime | CreateCallCase::AtFactorLimit => {
+        CreateCallCase::AtFactorTime
+        | CreateCallCase::AtTwentyMinutes
+        | CreateCallCase::AtFactorLimit => {
             let socket_reply = create(&mut socket, organization, &operation, name, 1).await?;
             expect_created(&socket_reply, &operation, name)?;
         }
@@ -72,7 +78,7 @@ pub async fn check_workspace_create(
             expect_refusal(
                 create(&mut socket, organization, &operation, name, 1).await?,
                 Refusal::SecondFactorRequired {
-                    within_seconds: NonZeroU32::new(900).ok_or("factor window")?,
+                    within_seconds: NonZeroU32::new(3_600).ok_or("factor window")?,
                 },
             )?;
         }

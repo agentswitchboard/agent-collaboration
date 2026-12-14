@@ -39,7 +39,7 @@ pub(super) async fn check_allow_refusal(
             (
                 FIRST_MACHINE,
                 workspace,
-                json!({"kind":"secondFactorRequired","withinSeconds":900}),
+                json!({"kind":"secondFactorRequired","withinSeconds":3600}),
             )
         }
         MachineManagementCase::RefusedForRevokedMachine => {

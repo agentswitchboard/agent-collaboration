@@ -2,7 +2,7 @@
 use crate::{ClockInstant, RuntimeClock};
 use chrono::{DateTime, Utc};
 use runtime_primitives::{Clock, SyncTime};
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{collections::BTreeSet, future::Future, pin::Pin, time::Duration};
 use tokio::sync::watch;
 
 #[derive(Clone, Copy)]
@@ -11,7 +11,7 @@ struct ClockReading {
     elapsed: ClockInstant,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct SleepCheck {
     deadline: ClockInstant,
     checked_at: ClockInstant,
@@ -30,10 +30,18 @@ pub struct WaitRegistration {
     pub dropped: bool,
 }
 
+#[derive(Default)]
+struct WaitHistory {
+    records: Vec<WaitRegistration>,
+    active: BTreeSet<usize>,
+}
+
 pub struct ManualClock {
     reading: watch::Sender<ClockReading>,
-    checks: watch::Sender<Vec<SleepCheck>>,
-    registrations: watch::Sender<Vec<WaitRegistration>>,
+    // A day of link renewals revisits every live sleep at each clock step.
+    // Keep all observations without scanning the entire history on every poll.
+    checks: watch::Sender<BTreeSet<SleepCheck>>,
+    registrations: watch::Sender<WaitHistory>,
 }
 
 impl ManualClock {
@@ -45,8 +53,8 @@ impl ManualClock {
                 elapsed: ClockInstant::ZERO,
             })
             .0,
-            checks: watch::channel(Vec::new()).0,
-            registrations: watch::channel(Vec::new()).0,
+            checks: watch::channel(BTreeSet::new()).0,
+            registrations: watch::channel(WaitHistory::default()).0,
         }
     }
 
@@ -107,13 +115,26 @@ impl ManualClock {
     /// Returns the registration index for the next constructed wait.
     #[must_use]
     pub fn wait_checkpoint(&self) -> usize {
-        self.registrations.borrow().len()
+        self.registrations.borrow().records.len()
+    }
+
+    /// Outstanding waits in registration order, including unpolled waits.
+    /// Long clock drives need these at every step, even for earlier deadlines.
+    #[must_use]
+    pub fn active_waits(&self) -> Vec<WaitRegistration> {
+        let history = self.registrations.borrow();
+        history
+            .active
+            .iter()
+            .filter_map(|id| history.records.get(*id).copied())
+            .collect()
     }
 
     #[must_use]
     pub fn wait_registrations_since(&self, checkpoint: usize) -> Vec<WaitRegistration> {
         self.registrations
             .borrow()
+            .records
             .iter()
             .skip(checkpoint)
             .copied()
@@ -124,15 +145,16 @@ impl ManualClock {
     pub async fn wait_until_dropped(&self, wait_id: usize) {
         let mut registrations = self.registrations.subscribe();
         let _ = registrations
-            .wait_for(|regs| regs.get(wait_id).is_some_and(|reg| reg.dropped))
+            .wait_for(|regs| regs.records.get(wait_id).is_some_and(|reg| reg.dropped))
             .await;
     }
 
     fn register_wait(&self, deadline: ClockInstant) -> ObserveWaitDrop<'_> {
         let mut id = 0;
         self.registrations.send_modify(|registrations| {
-            id = registrations.len();
-            registrations.push(WaitRegistration {
+            id = registrations.records.len();
+            registrations.active.insert(id);
+            registrations.records.push(WaitRegistration {
                 id,
                 deadline,
                 first_polled_at: None,
@@ -143,14 +165,7 @@ impl ManualClock {
     }
 
     fn record_sleep_check(&self, check: SleepCheck) {
-        self.checks.send_if_modified(|checks| {
-            if checks.contains(&check) {
-                false
-            } else {
-                checks.push(check);
-                true
-            }
-        });
+        self.checks.send_if_modified(|checks| checks.insert(check));
     }
 }
 
@@ -163,7 +178,7 @@ impl ObserveWaitDrop<'_> {
     fn record_first_poll(&self) {
         let now = self.clock.monotonic_now();
         self.clock.registrations.send_modify(|registrations| {
-            if let Some(wait) = registrations.get_mut(self.id) {
+            if let Some(wait) = registrations.records.get_mut(self.id) {
                 wait.first_polled_at = Some(now);
             }
         });
@@ -173,7 +188,8 @@ impl ObserveWaitDrop<'_> {
 impl Drop for ObserveWaitDrop<'_> {
     fn drop(&mut self) {
         self.clock.registrations.send_modify(|registrations| {
-            if let Some(wait) = registrations.get_mut(self.id) {
+            registrations.active.remove(&self.id);
+            if let Some(wait) = registrations.records.get_mut(self.id) {
                 wait.dropped = true;
             }
         });

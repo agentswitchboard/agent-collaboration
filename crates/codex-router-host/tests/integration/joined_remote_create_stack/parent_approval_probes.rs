@@ -76,9 +76,9 @@ pub(super) async fn fired_waits_taken(stack: &TwoMacRemoteCreateStack) {
     let now = stack.clock.monotonic_now();
     let fired: Vec<usize> = stack
         .clock
-        .wait_registrations_since(0)
+        .active_waits()
         .into_iter()
-        .filter(|wait| !wait.dropped && wait.first_polled_at.is_some() && wait.deadline <= now)
+        .filter(|wait| wait.first_polled_at.is_some() && wait.deadline <= now)
         .map(|wait| wait.id)
         .collect();
     for wait in fired {

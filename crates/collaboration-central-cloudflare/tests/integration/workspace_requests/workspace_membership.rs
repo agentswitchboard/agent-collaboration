@@ -137,7 +137,7 @@ async fn the_creator_manages_a_membership_lifecycle_on_one_row_per_person() {
         )
         .await,
         refused(Refusal::SecondFactorRequired {
-            within_seconds: NonZeroU32::new(900).unwrap()
+            within_seconds: NonZeroU32::new(3_600).unwrap()
         })
     );
 
