@@ -22,8 +22,16 @@ impl Rpc for ReadOrganizationChangeRecordsRpc {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct ReadOrganizationChangeRecords {
     #[schemars(with = "Option<String>", extend("format" = "uuid"))]
+    #[cfg_attr(
+        all(feature = "wire-export", not(target_arch = "wasm32")),
+        specta(type = Option<String>)
+    )]
     pub after: Option<Uuid>,
     pub limit: ChangeRecordPageLimit,
 }
@@ -43,6 +51,10 @@ impl<'de> Deserialize<'de> for ReadOrganizationChangeRecords {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "u16", into = "u16")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct ChangeRecordPageLimit(#[schemars(range(min = 1, max = MAXIMUM_CHANGE_RECORD_PAGE))] u16);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -68,11 +80,19 @@ impl From<ChangeRecordPageLimit> for u16 {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "result", rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum ReadOrganizationChangeRecordsResult {
     Records {
         records: Vec<AuditRecord>,
         #[serde(deserialize_with = "Option::deserialize")]
         #[schemars(with = "Option<String>", extend("format" = "uuid"))]
+        #[cfg_attr(
+            all(feature = "wire-export", not(target_arch = "wasm32")),
+            specta(type = Option<String>)
+        )]
         next: Option<Uuid>,
     },
     Refused {
@@ -87,9 +107,17 @@ pub enum ReadOrganizationChangeRecordsResult {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum AuditRecord {
     MachineAllowanceChanged {
         #[schemars(with = "String", extend("format" = "uuid"))]
+        #[cfg_attr(
+            all(feature = "wire-export", not(target_arch = "wasm32")),
+            specta(type = String)
+        )]
         id: Uuid,
         request_id: String,
         origin: AuditChangeOrigin,
@@ -104,8 +132,16 @@ pub enum AuditRecord {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct TargetedAuditRecord {
     #[schemars(with = "String", extend("format" = "uuid"))]
+    #[cfg_attr(
+        all(feature = "wire-export", not(target_arch = "wasm32")),
+        specta(type = String)
+    )]
     pub id: Uuid,
     pub request_id: String,
     pub kind: AuditChangeKind,
@@ -116,6 +152,10 @@ pub struct TargetedAuditRecord {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum AuditChangeKind {
     OrganizationProvisioned,
     StampRenewed,
@@ -132,6 +172,10 @@ pub enum AuditChangeKind {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum AuditChangeOrigin {
     SignInProvisioning {},
     Automatic {},
@@ -143,6 +187,10 @@ pub enum AuditChangeOrigin {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum MachineAllowanceState {
     Active,
     Withdrawn,

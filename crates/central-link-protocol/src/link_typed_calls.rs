@@ -37,6 +37,10 @@ use std::{fmt, marker::PhantomData};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum LinkCallRefusal {
     UnknownCall,
     WrongTarget,
@@ -92,13 +96,25 @@ impl<'de> Deserialize<'de> for LinkCallRefusal {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 #[serde(bound(deserialize = "Reply: Deserialize<'de>"))]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum TypedCallResult<Reply> {
     Answered {
         #[serde(deserialize_with = "named_map")]
+        #[cfg_attr(
+            all(feature = "wire-export", not(target_arch = "wasm32")),
+            specta(type = Reply)
+        )]
         reply: Reply,
     },
     Refused {
         #[serde(deserialize_with = "named_map")]
+        #[cfg_attr(
+            all(feature = "wire-export", not(target_arch = "wasm32")),
+            specta(type = LinkCallRefusal)
+        )]
         reason: LinkCallRefusal,
     },
 }
