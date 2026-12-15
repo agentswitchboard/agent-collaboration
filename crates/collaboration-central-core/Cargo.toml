@@ -16,6 +16,7 @@ conformance = []
 test-support = ["central-link-protocol/test-support", "fleet-runtime-ports/test-support", "fleet-signin/test-support", "fleet-engine/test-support", "fleet-runtime/test-support", "sqlx-core/migrate", "fleet-storage-schema/test-support"]
 
 [dependencies]
+tracing.workspace = true
 fleet-approvals.workspace = true
 fleet-signin.workspace = true
 fleet-machine-login.workspace = true

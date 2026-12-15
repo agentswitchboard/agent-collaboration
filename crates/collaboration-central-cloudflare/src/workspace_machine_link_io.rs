@@ -1,26 +1,31 @@
 //! Physical Workerd socket I/O shared by backlog and live delivery.
 
 use super::workspace_link_text::write_central_text;
+use super::workspace_pending_mac_calls::PendingMacCalls;
 use central_link_protocol::{LinkSizeRefusal, LiveOfferOutcome, ReceiptResult};
 use collaboration_central_core::{PreparedMailOffer, RenewalTermination, project_renewal_refusal};
 use fleet_contracts::MachineConnectionAttachment;
-use fleet_contracts::mail_link::{WELCOME_PAGE_SIZE, WelcomeDeliveryPage, WindowedDelivery};
+use fleet_contracts::mail_link::REMOTE_WORKSPACE_RETRY_ATTEMPTS;
+use std::sync::Arc;
 use std::{
     collections::BTreeSet,
     sync::{Mutex, PoisonError},
 };
 use worker::{Result, WebSocket, WebSocketIncomingMessage};
+use worker::{State, send::SendWrapper};
 use workspace_ids::MessageId;
-use workspace_model::central_mail::MessageBody;
 
 use super::{
     CentralObject, OrgRuntime,
     workspace_socket_attachment::{SocketAttachment, socket_open, socket_tag},
 };
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct WorkerMailOffers {
-    awaiting_welcome: Mutex<BTreeSet<String>>,
+    #[cfg(feature = "test-support")]
+    pub(super) park_pump: Arc<std::sync::atomic::AtomicBool>,
+    awaiting_welcome: Arc<Mutex<BTreeSet<String>>>,
+    active_welcome_pumps: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl WorkerMailOffers {
@@ -36,6 +41,23 @@ impl WorkerMailOffers {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(tag);
+    }
+
+    pub(super) fn begin_pump(&self, tag: String) -> Option<PumpGuard> {
+        #[cfg(feature = "test-support")]
+        if self.park_pump.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let active = self.active_welcome_pumps.clone();
+        let acquired = active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(tag.clone());
+        if acquired {
+            Some(PumpGuard { active, tag })
+        } else {
+            None
+        }
     }
 
     fn can_offer(&self, tag: &str) -> bool {
@@ -91,59 +113,29 @@ impl CentralObject {
 }
 
 impl CentralObject {
-    pub(super) async fn send_welcome_mail(
-        &self,
-        runtime: &OrgRuntime,
-        socket: &WebSocket,
-        direct_only: bool,
-        session_filter: Option<&workspace_ids::CentralSessionId>,
-    ) -> Result<()> {
-        let mut cursor = None;
-        loop {
-            // The page is a read; each offer below claims in its own turn.
-            let page = {
-                let Some(attachment) = SocketAttachment::read(socket)? else {
-                    return self.close_machine_link(
-                        socket,
-                        1008,
-                        Some("connection identity missing"),
-                    );
-                };
-                runtime
-                    .windowed_welcome_page_in_held_turn(
-                        &attachment.authority,
-                        cursor.as_ref(),
-                        session_filter,
-                    )
-                    .await
-            };
-            let rows = match page {
-                Ok(WelcomeDeliveryPage::Ready(rows)) => rows,
-                Ok(WelcomeDeliveryPage::AuthorityLapsed(cause)) => {
-                    return self.close_machine_authority(socket, cause);
-                }
-                Err(failure) => {
-                    worker::console_warn!("central could not read the mail backlog: {failure}");
-                    return self.close_machine_link(socket, 1011, Some("central unavailable"));
-                }
-            };
-            cursor = rows.last().map(WindowedDelivery::cursor);
-            let count = rows.len();
-            for row in rows {
-                if direct_only && !matches!(row.message.body, MessageBody::Direct { .. }) {
-                    continue;
-                }
-                if !self
-                    .offer_windowed_mail(runtime, socket, &row.message.message_id)
-                    .await?
-                {
-                    return Ok(());
-                }
-            }
-            if count < WELCOME_PAGE_SIZE {
-                return Ok(());
-            }
+    pub(super) fn welcome_pump(&self) -> WelcomeMailPump {
+        WelcomeMailPump {
+            state: self.state.clone(),
+            pending_mac_calls: self.pending_mac_calls.clone(),
+            mail_offers: self.mail_offers.clone(),
         }
+    }
+
+    async fn arm_mail_pump(&self, socket: &WebSocket) -> Result<()> {
+        if socket_open(socket)
+            && SocketAttachment::read(socket)?
+                .is_some_and(|a| a.pending_mail_drains.has_active_drains())
+        {
+            let runtime = self
+                .runtime
+                .lock()
+                .await
+                .clone()
+                .ok_or_else(|| worker::Error::RustError("missing mail runtime".into()))?;
+            self.welcome_pump()
+                .ensure_pump_running(&runtime, socket, false)?;
+        }
+        Ok(())
     }
 
     pub(super) async fn flush_ready_mail(&self, runtime: &OrgRuntime) {
@@ -182,10 +174,13 @@ impl CentralObject {
                     continue;
                 }
                 if let Err(error) = self
-                    .send_welcome_mail(runtime, &socket, false, Some(&backlog.central_session_id))
+                    .welcome_pump()
+                    .start_moved(runtime, &socket, &backlog.central_session_id)
                     .await
                 {
                     worker::console_warn!("central backlog refill failed: {error}");
+                    let _ = self.close_machine_link(&socket, 1011, Some("central unavailable"));
+                } else if self.arm_mail_pump(&socket).await.is_err() {
                     let _ = self.close_machine_link(&socket, 1011, Some("central unavailable"));
                 }
             }
@@ -199,11 +194,18 @@ impl CentralObject {
                     continue;
                 }
                 let offered = self
-                    .offer_windowed_mail(runtime, &socket, &message.message_id)
+                    .welcome_pump()
+                    .offer_windowed_mail(
+                        runtime,
+                        &socket,
+                        &message.message_id,
+                        Some(REMOTE_WORKSPACE_RETRY_ATTEMPTS),
+                        None,
+                    )
                     .await;
                 let result = match offered {
-                    Ok(true) => self.resume_deferred_mail(runtime, &socket, false).await,
-                    Ok(false) => continue,
+                    Ok(OfferStep::LinkClosed) => continue,
+                    Ok(_) => self.resume_deferred_mail(runtime, &socket, false).await,
                     Err(error) => Err(error),
                 };
                 if let Err(error) = result {
@@ -268,45 +270,94 @@ impl CentralObject {
                 }
             };
             if outcome.released_any || outcome.scan_deferred {
-                let Some(mut current) = SocketAttachment::read(socket)? else {
-                    return self.close_machine_link(
-                        socket,
-                        1008,
-                        Some("connection identity missing"),
-                    );
-                };
-                current.mail_offers = attachment.mail_offers;
-                current.save(socket)?;
+                super::workspace_socket_attachment::mutate_pending_mail_drains(
+                    socket,
+                    Some(attachment.mail_offers),
+                    |drains| {
+                        if outcome.scan_deferred {
+                            drains.deferred_direct_active = true;
+                            drains.deferred_direct_cursor = None;
+                            drains.deferred_direct_epoch =
+                                drains.deferred_direct_epoch.wrapping_add(1);
+                        }
+                    },
+                )?;
             }
             outcome.scan_deferred
         };
         if needs_scan {
-            self.send_welcome_mail(runtime, socket, true, None).await?;
+            self.welcome_pump().start_deferred(runtime, socket).await?;
+            self.arm_mail_pump(socket).await?;
         }
         Ok(())
     }
+}
+#[derive(PartialEq, Eq)]
+pub(super) enum OfferStep {
+    Continue,
+    DirectDeferred,
+    RemoteWorkspaceUnavailable,
+    LinkClosed,
+}
 
-    async fn offer_windowed_mail(
+pub(super) struct PumpGuard {
+    active: Arc<Mutex<BTreeSet<String>>>,
+    tag: String,
+}
+
+impl Drop for PumpGuard {
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.tag);
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct WelcomeMailPump {
+    pub(super) state: Arc<SendWrapper<State>>,
+    pub(super) pending_mac_calls: PendingMacCalls,
+    pub(super) mail_offers: WorkerMailOffers,
+}
+
+impl WelcomeMailPump {
+    pub(super) fn close_machine_link(
+        &self,
+        socket: &WebSocket,
+        code: u16,
+        reason: Option<&str>,
+    ) -> Result<()> {
+        if let Some(tag) = socket_tag(&self.state, socket) {
+            self.mail_offers.forget(&tag);
+        }
+        self.pending_mac_calls
+            .close(&self.state, socket, code, reason)
+    }
+
+    pub(super) async fn offer_windowed_mail(
         &self,
         runtime: &OrgRuntime,
         socket: &WebSocket,
         message_id: &MessageId,
-    ) -> Result<bool> {
+        budget: Option<u8>,
+        fallback: Option<&fleet_contracts::mail_link::WelcomeRawCursor>,
+    ) -> Result<OfferStep> {
         let Some(tag) = socket_tag(&self.state, socket) else {
-            return Ok(false);
+            return Ok(OfferStep::LinkClosed);
         };
         // A live hint before Welcome is covered by the backlog that follows it.
         if !self.mail_offers.can_offer(&tag) {
-            return Ok(true);
+            return Ok(OfferStep::Continue);
         }
         let _turn = runtime.runtime().take_central_turn_for_admission().await;
         if !socket_open(socket) {
-            return Ok(false);
+            return Ok(OfferStep::LinkClosed);
         }
         let (current, prepared) = loop {
             let Some(mut snapshot) = SocketAttachment::read(socket)? else {
                 self.close_machine_link(socket, 1008, Some("connection identity missing"))?;
-                return Ok(false);
+                return Ok(OfferStep::LinkClosed);
             };
             let prepared = runtime
                 .prepare_mail_offer_in_held_turn(
@@ -316,11 +367,11 @@ impl CentralObject {
                 )
                 .await;
             if !socket_open(socket) {
-                return Ok(false);
+                return Ok(OfferStep::LinkClosed);
             }
             let Some(mut current) = SocketAttachment::read(socket)? else {
                 self.close_machine_link(socket, 1008, Some("connection identity missing"))?;
-                return Ok(false);
+                return Ok(OfferStep::LinkClosed);
             };
             if current.authority != snapshot.authority {
                 continue;
@@ -335,7 +386,7 @@ impl CentralObject {
                 if let Err(error) = current.save(socket) {
                     worker::console_warn!("central could not save the socket mail claims: {error}");
                     self.close_machine_link(socket, 1011, Some("central unavailable"))?;
-                    return Ok(false);
+                    return Ok(OfferStep::LinkClosed);
                 }
                 #[cfg(feature = "test-support")]
                 let fail_send = runtime.take_mail_offer_write_failure();
@@ -351,21 +402,43 @@ impl CentralObject {
                 current.save(socket)?;
                 LiveOfferOutcome::DefinitivelyNotOffered(reason)
             }
+            Ok(PreparedMailOffer::RemoteWorkspaceUnavailable) => {
+                if let Some(attempts) = budget {
+                    super::workspace_socket_attachment::mutate_pending_mail_drains(
+                        socket,
+                        None,
+                        |d| {
+                            d.retries.record_remote_retry(
+                                message_id.clone(),
+                                fallback.cloned(),
+                                attempts,
+                                runtime.runtime().clock().now().unix_millis(),
+                            )
+                        },
+                    )?;
+                }
+                return Ok(OfferStep::RemoteWorkspaceUnavailable);
+            }
             Ok(PreparedMailOffer::AuthorityLapsed(cause)) => {
-                self.close_machine_authority(socket, cause)?;
-                return Ok(false);
+                self.close_machine_link(socket, cause.code(), None)?;
+                return Ok(OfferStep::LinkClosed);
             }
             Err(failure) => {
                 worker::console_warn!("central could not prepare a mail offer: {failure}");
                 self.close_machine_link(socket, 1011, Some("central unavailable"))?;
-                return Ok(false);
+                return Ok(OfferStep::LinkClosed);
             }
         };
         match outcome {
-            LiveOfferOutcome::Offered | LiveOfferOutcome::DefinitivelyNotOffered(_) => Ok(true),
+            LiveOfferOutcome::DefinitivelyNotOffered(
+                central_link_protocol::NotOffered::Deferred,
+            ) => Ok(OfferStep::DirectDeferred),
+            LiveOfferOutcome::Offered | LiveOfferOutcome::DefinitivelyNotOffered(_) => {
+                Ok(OfferStep::Continue)
+            }
             LiveOfferOutcome::Ambiguous => {
                 self.close_machine_link(socket, 1011, Some("mail delivery outcome unknown"))?;
-                Ok(false)
+                Ok(OfferStep::LinkClosed)
             }
         }
     }

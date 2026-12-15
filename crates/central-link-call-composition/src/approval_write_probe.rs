@@ -22,17 +22,21 @@ pub struct ApprovalWriteProbe(Arc<Mutex<ProbeState>>);
 
 #[derive(Debug, Default)]
 struct ProbeState {
-    next: Option<Option<NonZeroUsize>>,
+    next: Option<(Option<NonZeroUsize>, StoreFailure)>,
     trace: Option<Arc<Mutex<WriteTrace>>>,
 }
 
 impl ApprovalWriteProbe {
     pub fn arm(&self, fail_after: Option<NonZeroUsize>) {
+        self.arm_failure(fail_after, StoreFailure::Unavailable);
+    }
+
+    pub fn arm_failure(&self, fail_after: Option<NonZeroUsize>, failure: StoreFailure) {
         let mut state = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.next = Some(fail_after);
+        state.next = Some((fail_after, failure));
         state.trace = None;
     }
 
@@ -41,10 +45,14 @@ impl ApprovalWriteProbe {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let fail_after = state.next.take()?;
+        let (fail_after, failure) = state.next.take()?;
         let trace = Arc::new(Mutex::new(Vec::new()));
         state.trace = Some(trace.clone());
-        Some(ApprovalWriteLoan { fail_after, trace })
+        Some(ApprovalWriteLoan {
+            fail_after,
+            failure,
+            trace,
+        })
     }
 
     pub fn trace(&self) -> Option<WriteTrace> {
@@ -64,6 +72,7 @@ impl ApprovalWriteProbe {
 
 #[derive(Debug)]
 pub struct ApprovalWriteLoan {
+    failure: StoreFailure,
     fail_after: Option<NonZeroUsize>,
     trace: Arc<Mutex<WriteTrace>>,
 }
@@ -82,7 +91,7 @@ impl ApprovalWriteLoan {
             .join(" ");
         trace.push((ordinal, label));
         if self.fail_after.is_some_and(|cut| cut.get() == ordinal) {
-            return Err(StoreFailure::Unavailable);
+            return Err(self.failure.clone());
         }
         Ok(())
     }

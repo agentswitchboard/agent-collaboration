@@ -222,6 +222,21 @@ pub(crate) async fn admit_notice_recipient_held<Host: CentralStore, Stores: Work
     Ok(matches!(decision, WorkspaceDrainNoticeDecision::Fanout))
 }
 
+pub(crate) enum MailAdmissionFailure {
+    Corrupt(central_storage::CorruptReason),
+    RemoteWorkspaceUnavailable,
+    CentralUnavailable(StoreFailure),
+}
+
+impl From<StoreFailure> for MailAdmissionFailure {
+    fn from(error: StoreFailure) -> Self {
+        match error {
+            StoreFailure::Corrupt { reason } => Self::Corrupt(reason),
+            other => Self::CentralUnavailable(other),
+        }
+    }
+}
+
 /// Checkpoint 3 — `mail_delivery_authority` live in-flight delivery admission.
 ///
 /// Re-evaluates live `login_machine_allowances`, live `workspace_collaborations`, live
@@ -234,7 +249,7 @@ pub(crate) async fn admit_mail_delivery_held<Host: CentralStore, Stores: Workspa
     execution: &FleetRuntime<Host, Stores>,
     message: &MessageRecord,
     resolved_sender: Option<&ResolvedSender>,
-) -> Result<bool, StoreFailure> {
+) -> Result<bool, MailAdmissionFailure> {
     let host = execution.statement_host();
     let recipient_ws = store::read_session_home_workspace(host, &message.target).await?;
 
@@ -267,7 +282,7 @@ pub(crate) async fn admit_mail_delivery_held<Host: CentralStore, Stores: Workspa
                             &recipient_workspace_id,
                             &message.target.machine_id,
                         )
-                        .await;
+                        .await.map_err(Into::into);
                     }
                     None => None,
                 }
@@ -328,7 +343,11 @@ pub(crate) async fn admit_mail_delivery_held<Host: CentralStore, Stores: Workspa
                     &item.item,
                     item.thread_id.as_ref(),
                 )
-                .await?
+                .await
+                .map_err(|failure| match failure {
+                    StoreFailure::Corrupt { reason } => MailAdmissionFailure::Corrupt(reason),
+                    _ => MailAdmissionFailure::RemoteWorkspaceUnavailable,
+                })?
                 else {
                     return Ok(false);
                 };

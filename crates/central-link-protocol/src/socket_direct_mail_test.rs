@@ -28,6 +28,8 @@ fn saturation_and_competing_claims_survive_attachment_round_trip() {
     let persisted = serde_json::to_vec(&offers).unwrap();
     let mut reawakened: SocketDirectMailOffers = serde_json::from_slice(&persisted).unwrap();
     assert!(!reawakened.take_deferred());
+    assert!(reawakened.is_claimed(&message(0)));
+    assert!(!reawakened.is_claimed(&waiting));
     assert_eq!(
         reawakened.claim(&message(0), cutoff, gen1),
         Err(NotOffered::AlreadyOffered)

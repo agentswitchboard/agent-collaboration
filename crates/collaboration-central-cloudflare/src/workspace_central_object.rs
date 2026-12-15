@@ -673,6 +673,8 @@ mod workspace_machine_link;
 mod workspace_machine_link_io;
 #[path = "workspace_mcp_portal.rs"]
 mod workspace_mcp_portal;
+#[path = "workspace_welcome_pump.rs"]
+mod workspace_welcome_pump;
 
 #[path = "workspace_pending_mac_calls.rs"]
 mod workspace_pending_mac_calls;

@@ -4,10 +4,7 @@ use crate::{
     ApprovalAlarmPublication, ApprovalTransactionFuture, OrganizationApprovalTransactions,
     approval_authority_end::settlement_store_failure,
     approval_delivery::ApprovalDelivery,
-    approval_dispatch::{
-        ApprovalApplyingClock, ApprovalApplyingIds, ApprovalDispatchFailure, ApprovalStore,
-        report_approval_failure,
-    },
+    approval_dispatch::{ApprovalDispatchFailure, report_approval_failure},
     approval_transaction::commit_approval_with_publication,
     session_applying_adapters::{ApplyingIds, ApplyingSecrets, FillSessionSecret},
 };
@@ -25,10 +22,7 @@ use fleet_actor_identity::{
     OwnerReattachAuthority as ActorOwnerReattachAuthority, SessionCallOutcome, SessionService,
     SessionServiceError,
 };
-use fleet_approvals::{
-    ActorApprovalSessionFacts, ApprovalApplyFailure, ApprovalCommitScope, ApprovalNoticeRecovery,
-    ApprovalStoreTransaction, PendingApprovalEffects,
-};
+use fleet_approvals::{ApprovalApplyFailure, ApprovalStoreTransaction};
 use fleet_identity_protocol::{
     AuthorizeSessionReattachment, AuthorizeSessionReattachmentRefusal,
     AuthorizeSessionReattachmentReply, OrganizationId, ReattachSession, ReattachSessionReply,
@@ -47,7 +41,7 @@ enum PendingReattach {
     AuthorityLapsed(MachineLinkCloseCode),
     Answer {
         reply: Box<CentralCallReply>,
-        effects: PendingApprovalEffects,
+        reattached: bool,
         mail_backlog_ready: Option<MovedSessionBacklog>,
     },
 }
@@ -147,15 +141,15 @@ where
             Ok(request) => request,
             Err(reason) => return Ok(TypedCallResult::Refused { reason }.into()),
         };
-    let machine = machine.clone();
+    let connection = machine.clone();
     let clock = delivery.application.clock.clone();
     let ids = delivery.application.ids.clone();
     let result = commit_approval_with_publication(
         delivery.application.transactions.clone(),
         organization,
         ApprovalAlarmPublication::WithCommit,
-        move |loan, scope| {
-            apply_session_reattach(loan, scope, machine, request, clock, ids, fill_secret)
+        move |loan, _scope| {
+            apply_session_reattach(loan, connection, request, clock, ids, fill_secret)
         },
     )
     .await;
@@ -178,37 +172,35 @@ where
         }
         .into()),
         Ok((
-            proof,
+            _,
             crate::CommittedApprovalApply {
                 output:
                     PendingReattach::Answer {
                         reply,
-                        effects,
+                        reattached,
                         mail_backlog_ready,
                     },
                 publication_failure,
             },
-        )) => {
-            let offers = effects
-                .release(&proof)
-                .map_err(|_| StoreFailure::AnswerLost)?;
-            Ok(CentralCallWork {
-                result: match publication_failure {
-                    None => Ok(TypedCallResult::Answered { reply: *reply }),
-                    Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),
-                },
-                committed_delivery: delivery.after_reply(offers, None),
-                completion: None,
-                mail_backlog_ready,
-            })
-        }
+        )) => Ok(CentralCallWork {
+            result: match publication_failure {
+                None => Ok(TypedCallResult::Answered { reply: *reply }),
+                Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),
+            },
+            committed_delivery: None,
+            completion: reattached.then(|| {
+                delivery
+                    .clone()
+                    .recover_notices_after_announcement(machine.clone())
+            }),
+            mail_backlog_ready,
+        }),
         Err(failure) => report_approval_failure(ApprovalDispatchFailure::Transaction(failure)),
     }
 }
 
 fn apply_session_reattach<'loan, Transaction, Db>(
     loan: &'loan mut Transaction,
-    scope: ApprovalCommitScope,
     machine: ValidatedMachineConnection,
     request: TargetCheckedCentralCall<ReattachSessionRpc>,
     clock: Arc<dyn Clock>,
@@ -256,36 +248,7 @@ where
         let checked = ReattachSessionRpc::check_reply(correlation, applied.reply)
             .map_err(|_| corrupt("actor_machine_sessions.reattach_reply"))?;
         let wire_reply = ReattachSessionRpc::into_wire(checked);
-        let applying_clock = ApprovalApplyingClock(
-            crate::approval_applying_time::observe_applying_time(loan, sampled).await?,
-        );
-        let mut row_ids = ApprovalApplyingIds(ids.as_ref());
         let reattached = matches!(wire_reply, ReattachSessionReply::Reattached { .. });
-        let effects = {
-            let mut store = ApprovalStore::new(
-                &scope,
-                loan,
-                &ActorApprovalSessionFacts,
-                &applying_clock,
-                &mut row_ids,
-            );
-            if reattached {
-                let mut cursor = None;
-                loop {
-                    match store
-                        .recover_machine_notices(&machine, cursor.as_ref())
-                        .await?
-                    {
-                        ApprovalNoticeRecovery::NoneOwed
-                        | ApprovalNoticeRecovery::Page { next: None } => break,
-                        ApprovalNoticeRecovery::Page { next: Some(next) } => {
-                            cursor = Some(next);
-                        }
-                    }
-                }
-            }
-            store.finish_effects()
-        };
         let mail_backlog_ready = match &wire_reply {
             ReattachSessionReply::Reattached {
                 central_session_id, ..
@@ -301,7 +264,7 @@ where
                 target: organization,
                 body: wire_reply,
             })),
-            effects,
+            reattached,
             mail_backlog_ready,
         })
     })

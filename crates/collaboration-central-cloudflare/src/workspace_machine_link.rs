@@ -155,8 +155,9 @@ impl CentralObject {
             fleet_runtime::PausePoint::AfterMachineLinkWelcome,
         )
         .await;
-        self.send_welcome_mail(&runtime, &pair.server, false, None)
-            .await?;
+        let pump = self.welcome_pump();
+        pump.start_initial(&runtime, &pair.server).await?;
+        pump.ensure_pump_running(&runtime, &pair.server, false)?;
         Response::from_websocket(pair.client)
     }
 
@@ -199,9 +200,15 @@ impl CentralObject {
         };
         let requests = match frame {
             LinkFrame::Data(DataFrame::SubscribeTicketAuthority(subscribe)) => {
-                return self
-                    .subscribe_machine_ticket_authority(&socket, subscribe)
-                    .await;
+                self.subscribe_machine_ticket_authority(&socket, subscribe)
+                    .await?;
+                if socket_open(&socket)
+                    && let Some(runtime) = self.runtime.lock().await.clone()
+                {
+                    self.welcome_pump()
+                        .ensure_pump_running(&runtime, &socket, true)?;
+                }
+                return Ok(());
             }
             LinkFrame::Data(DataFrame::MacCapabilities(announcement)) => {
                 IncomingRequests::Capabilities(announcement)
@@ -310,6 +317,10 @@ impl CentralObject {
             Ok(()) => self.resume_deferred_mail(&runtime, socket, false).await,
             Err(error) => Err(error),
         };
+        if result.is_ok() {
+            self.welcome_pump()
+                .ensure_pump_running(&runtime, socket, true)?;
+        }
         #[cfg(feature = "test-support")]
         if let Some(key) = checkpoint {
             runtime

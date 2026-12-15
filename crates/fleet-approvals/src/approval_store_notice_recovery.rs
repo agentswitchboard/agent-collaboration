@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 
 use approval_request_protocol::{ApprovalRequestId, CentralTime};
 use central_engine_model::InstanceKey;
-use central_storage::SafeInteger;
+use central_storage::{SafeInteger, StoreFailure};
 #[cfg(test)]
 use fleet_engine::owner_sql::CheckedStorage;
 use fleet_engine::{checked_engine_statement, checked_subject_projection};
@@ -29,7 +29,7 @@ checked_subject_projection!(NoticeRow {
 #[cfg(test)]
 type CheckedNoticeRow = NoticeRow<CheckedStorage>;
 
-pub struct ApprovalNoticeCursor(ApprovalDestinationRowId);
+pub struct ApprovalNoticeCursor(String);
 
 pub enum ApprovalNoticeRecovery {
     NoneOwed,
@@ -88,7 +88,7 @@ where
             organization = organization.as_str().to_owned(),
             machine = machine.machine_id().as_str().to_owned(),
             enrollment = machine.enrollment_id().as_str().to_owned(),
-            cursor = after.map(|cursor| cursor.0.as_str().to_owned()),
+            cursor = after.map(|cursor| cursor.0.clone()),
             limit = SafeInteger::new(NOTICE_PAGE_SIZE)
                 .map_err(|_| corrupt("approval_request_destinations.notice_page"))?,
         );
@@ -100,38 +100,27 @@ where
         let mut expired = BTreeSet::new();
         for cells in &rows.rows {
             let notice = NoticeRow::read_named(&rows, cells)?;
-            let destination =
-                ApprovalDestinationRowId::parse(notice.approval_destination_id.stored_text()?)?;
-            let row_id = ApprovalRequestRowId::parse(notice.approval_row_id.stored_text()?)?;
-            let record = read_approval_by_row_id(self.transaction, &row_id)
-                .await?
-                .ok_or_else(|| corrupt("approval_request_destinations.notice_request"))?;
-            let member = record
-                .session_destinations
-                .iter()
-                .find(|member| member.row_id == destination)
-                .filter(|member| {
-                    &member.session.enrollment.machine_id == machine.machine_id()
-                        && &member.session.enrollment.enrollment_id == machine.enrollment_id()
-                })
-                .ok_or_else(|| corrupt("approval_request_destinations.notice_scope"))?;
-            if let ApprovalState::Waiting { saved } = record.state
-                && member.first_read_at.is_none()
+            let raw_id = notice.approval_destination_id.stored_text()?;
+            let inspected =
+                inspect_notice_recovery_row(self.transaction, machine, at, &notice).await;
+            match fold_notice_recovery_step(&mut cursor, raw_id, RecoveryStep::Inspect(inspected))?
             {
-                let deadline = saved.window.deadline();
-                if at < deadline {
-                    self.notice_offers.push(CommittedApprovalNotice::new(
-                        organization.clone(),
-                        member.session.clone(),
-                        saved.key.request_id,
-                    ));
-                } else if expired.insert(row_id.clone()) {
-                    let _ = self
+                NoticeRowAction::Offer(offer) => self.notice_offers.push(offer),
+                NoticeRowAction::ExpireDeadline { row_id, deadline }
+                    if expired.insert(row_id.clone()) =>
+                {
+                    // Once a deadline write begins even corrupt state must abort this page.
+                    let result = self
                         .apply_approval_deadline(&InstanceKey(row_id.as_str().to_owned()), deadline)
-                        .await?;
+                        .await;
+                    fold_notice_recovery_step(
+                        &mut cursor,
+                        raw_id,
+                        RecoveryStep::Applied(result.map(|_| ())),
+                    )?;
                 }
+                NoticeRowAction::Skip | NoticeRowAction::ExpireDeadline { .. } => {}
             }
-            cursor = Some(ApprovalNoticeCursor(destination));
         }
         let page_size = usize::try_from(NOTICE_PAGE_SIZE)
             .map_err(|_| corrupt("approval_request_destinations.notice_page"))?;
@@ -143,3 +132,78 @@ where
         Ok(ApprovalNoticeRecovery::Page { next })
     }
 }
+
+enum NoticeRowAction {
+    Offer(CommittedApprovalNotice),
+    ExpireDeadline {
+        row_id: ApprovalRequestRowId,
+        deadline: CentralTime,
+    },
+    Skip,
+}
+
+enum RecoveryStep {
+    Inspect(Result<NoticeRowAction, ApprovalApplyFailure>),
+    Applied(Result<(), ApprovalApplyFailure>),
+}
+
+fn fold_notice_recovery_step(
+    cursor: &mut Option<ApprovalNoticeCursor>,
+    raw_id: &str,
+    step: RecoveryStep,
+) -> Result<NoticeRowAction, ApprovalApplyFailure> {
+    let inspected = match step {
+        RecoveryStep::Applied(result) => return result.map(|()| NoticeRowAction::Skip),
+        RecoveryStep::Inspect(result) => result,
+    };
+    *cursor = Some(ApprovalNoticeCursor(raw_id.to_owned()));
+    match inspected {
+        Err(ApprovalApplyFailure::Store(StoreFailure::Corrupt { reason })) => {
+            tracing::warn!(approval_destination_id = %raw_id, ?reason, "skipping corrupt approval notice row during recovery");
+            Ok(NoticeRowAction::Skip)
+        }
+        other => other,
+    }
+}
+
+async fn inspect_notice_recovery_row(
+    transaction: &mut impl ApprovalStoreTransaction,
+    machine: &ValidatedMachineConnection,
+    at: CentralTime,
+    notice: &NoticeRow,
+) -> Result<NoticeRowAction, ApprovalApplyFailure> {
+    let destination =
+        ApprovalDestinationRowId::parse(notice.approval_destination_id.stored_text()?)?;
+    let row_id = ApprovalRequestRowId::parse(notice.approval_row_id.stored_text()?)?;
+    let record = read_approval_by_row_id(transaction, &row_id)
+        .await?
+        .ok_or_else(|| corrupt("approval_request_destinations.notice_request"))?;
+    let member = record
+        .session_destinations
+        .iter()
+        .find(|member| member.row_id == destination)
+        .filter(|member| {
+            &member.session.enrollment.machine_id == machine.machine_id()
+                && &member.session.enrollment.enrollment_id == machine.enrollment_id()
+        })
+        .ok_or_else(|| corrupt("approval_request_destinations.notice_scope"))?;
+    let ApprovalState::Waiting { saved } = record.state else {
+        return Ok(NoticeRowAction::Skip);
+    };
+    if member.first_read_at.is_some() {
+        return Ok(NoticeRowAction::Skip);
+    }
+    let deadline = saved.window.deadline();
+    if at >= deadline {
+        return Ok(NoticeRowAction::ExpireDeadline { row_id, deadline });
+    }
+    Ok(NoticeRowAction::Offer(CommittedApprovalNotice::new(
+        machine.organization_id().clone(),
+        member.session.clone(),
+        saved.key.request_id,
+    )))
+}
+
+#[cfg(test)]
+#[path = "approval_store_notice_recovery_test.rs"]
+mod tests;

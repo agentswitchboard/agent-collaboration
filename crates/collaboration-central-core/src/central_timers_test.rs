@@ -299,6 +299,6 @@ impl DirectMessageStore for OutsideWakeDispatch {
         ) -> Result<Option<FailureRecord>, CheckedDueFailure>
     );
     forbidden_call!(settle_and_read_status(OwnedDirectStatus) -> Result<AppliedDirectStatus, DirectWriteFailure>);
-    forbidden_call!(read_offer_page(OfferPageLookup) -> Result<Vec<fleet_contracts::mail_link::WindowedDelivery>, DirectReadFailure>);
+    forbidden_call!(read_offer_page(OfferPageLookup) -> Result<fleet_mail::OfferPageRead, DirectReadFailure>);
     forbidden_call!(read_offer(DirectOfferLookup) -> Result<Option<DirectOffer>, DirectReadFailure>);
 }

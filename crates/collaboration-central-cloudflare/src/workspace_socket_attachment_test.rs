@@ -115,9 +115,52 @@ fn ticket_feed_machine_attachment_fits_full_ledgers() {
     }
     record.ticket_feed_open = true;
     record.ticket_feeds = machine_cursors(1);
+    use fleet_contracts::mail_link::{
+        MAX_PERSISTED_MOVED_BACKLOG_CURSORS, MAX_REMOTE_WORKSPACE_RETRY_ITEMS,
+        REMOTE_WORKSPACE_RETRY_ATTEMPTS,
+    };
+    let cursor = |index| {
+        Some(WelcomeRawCursor {
+            created_at: "2026-11-23T22:15:00.123Z".into(),
+            message_id: id(index),
+        })
+    };
+    record.pending_mail_drains = SocketPendingMailDrains {
+        initial_welcome: cursor(500),
+        deferred_direct_active: true,
+        deferred_direct_epoch: 9_007_199_254_740_991,
+        deferred_direct_cursor: cursor(501),
+        moved_backlogs: (0..MAX_PERSISTED_MOVED_BACKLOG_CURSORS)
+            .map(|i| {
+                (
+                    id(600 + i).parse().unwrap(),
+                    cursor(700 + i),
+                    9_007_199_254_740_991,
+                )
+            })
+            .collect(),
+        retries: RemoteRetries {
+            next_retry_at_ms: Some(9_007_199_254_740_991),
+            remote_retry_items: (0..MAX_REMOTE_WORKSPACE_RETRY_ITEMS)
+                .map(|i| {
+                    (
+                        id(800 + i).parse().unwrap(),
+                        REMOTE_WORKSPACE_RETRY_ATTEMPTS,
+                    )
+                })
+                .collect(),
+            remote_retry_overflow: Some((cursor(900), REMOTE_WORKSPACE_RETRY_ATTEMPTS)),
+        },
+    };
+    // JSON length is a proxy for the Workerd structured clone stored on the socket.
     let bytes = serde_json::to_vec(&record).unwrap();
-    eprintln!("machine attachment bytes {}", bytes.len());
+    eprintln!(
+        "machine attachment bytes {} headroom {}",
+        bytes.len(),
+        16384_i64 - i64::try_from(bytes.len()).unwrap()
+    );
     assert!(bytes.len() < 16 * 1024);
     let restored: SocketAttachment = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(restored.pending_mail_drains, record.pending_mail_drains);
     assert_eq!(restored.ticket_feeds, record.ticket_feeds);
 }

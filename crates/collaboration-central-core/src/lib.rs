@@ -105,6 +105,7 @@ mod central_timers;
 mod direct_send_requests;
 mod mail_delivery_authority;
 pub mod mcp_control_plane;
+pub mod welcome_scan_policy;
 pub use mail_delivery_authority::{MailRefillOutcome, PreparedMailOffer};
 mod notice_mailbox;
 mod s4a_wake_composition;
