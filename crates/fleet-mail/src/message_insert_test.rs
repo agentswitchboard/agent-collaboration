@@ -27,6 +27,48 @@ fn the_system_mail_insert_fits_its_owning_central_schema() -> Result<(), Box<dyn
     Ok(())
 }
 
+#[test]
+fn general_mail_writers_reject_even_a_well_formed_sourced_notice() {
+    let now = "2030-01-01T00:00:00Z".parse().unwrap();
+    let source = mail::NoticeSource {
+        change_id: "019f0000-0000-7000-8000-000000000035".parse().unwrap(),
+        workspace_id: "019f0000-0000-7000-8000-000000000036".parse().unwrap(),
+        thread_id: Some("019f0000-0000-7000-8000-000000000037".parse().unwrap()),
+        recipient_actor: "019f0000-0000-7000-8000-000000000038".parse().unwrap(),
+    };
+    let item = mail::NoticeItem {
+        workspace_id: source.workspace_id.clone(),
+        change_id: source.change_id.clone(),
+        thread_id: source.thread_id.clone(),
+        position: 1_u64.try_into().unwrap(),
+        item: workspace_model::ItemRef::Thread(source.thread_id.clone().unwrap()),
+        actor: "019f0000-0000-7000-8000-000000000039".parse().unwrap(),
+        event: workspace_model::ChangeEvent::Resolved,
+    };
+    let target_session = source.recipient_actor.as_str().parse().unwrap();
+    let message = mail::MessageRecord {
+        message_id: "019f0000-0000-7000-8000-000000000031".parse().unwrap(),
+        sender: mail::MessageSender::Central,
+        target: SessionRef {
+            machine_id: "019f0000-0000-7000-8000-000000000032".parse().unwrap(),
+            session_id: "recipient".to_owned().try_into().unwrap(),
+        },
+        body: mail::MessageBody::Notice { items: vec![item] },
+        state: mail::MessageState::Queued,
+        source: Some(source),
+        created_at: now,
+        updated_at: now,
+    };
+    for refusal in [
+        insert_message(&message).unwrap_err(),
+        insert_message_for_session(&message, Some(&target_session)).unwrap_err(),
+        plan_queued_system_message(&message).unwrap_err(),
+        plan_queued_system_message_for_session(&message, Some(&target_session)).unwrap_err(),
+    ] {
+        assert_eq!(refusal, corrupt("mail_messages.message_kind"));
+    }
+}
+
 /// Fleet-wakes admits a wake due at 2262-04-10T23:45Z at the latest. Fired on
 /// time, its mail and expiry plan cleanly; a wake due at the end of a later
 /// seven-day window would have no supported deadline.

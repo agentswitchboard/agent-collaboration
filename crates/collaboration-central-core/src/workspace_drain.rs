@@ -13,6 +13,9 @@ use fleet_runtime_ports::{
 };
 use fleet_workspace_access::workspace_row_codec::WorkspaceRows;
 use workspace_model::{ChangePosition, Timestamp, WorkspaceId};
+
+pub(crate) const DRAIN_PAGE_LIMIT: usize = 250;
+
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DrainResult {
@@ -145,7 +148,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     workspace,
                     Statement {
                         sql: include_str!("workspace_sql/drain.sql"),
-                        args: vec![position_value(through)?],
+                        args: vec![position_value(through)?, limit_value(DRAIN_PAGE_LIMIT)?],
                     },
                 )
                 .await
@@ -160,10 +163,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     }
                 })?,
         )?;
-        if rows.high_water < through {
-            return Err(corrupt("mail_workspace_drains.drained_through_position").into());
-        }
         let now = self.execution.now()?;
+        let page_max = rows.changes.iter().map(|change| change.position).max();
+        let (next_through, next_due) =
+            plan_drain_cursor_advance(through, rows.high_water, page_max, now)?;
         let _central = self.execution.take_central_turn().await;
 
         let fleet_notices::WorkspaceNoticePlan {
@@ -179,12 +182,21 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         )
         .await?;
         let result = DrainResult {
-            through: rows.high_water,
+            through: next_through,
             window_items_added,
             skipped_recipients,
             ..DrainResult::default()
         };
-        statements.push(exact("UPDATE mail_workspace_drains SET drained_through_position=?,drain_due_at=NULL,updated_at=? WHERE workspace_id=? AND drained_through_position=?",vec![position_value(rows.high_water)?,text(format_utc_millis(now)),text(workspace),position_value(through)?]));
+        statements.push(exact(
+            "UPDATE mail_workspace_drains SET drained_through_position=?,drain_due_at=?,updated_at=? WHERE workspace_id=? AND drained_through_position=?",
+            vec![
+                position_value(next_through)?,
+                next_due.map_or(SqlValue::Null, |due| text(format_utc_millis(due))),
+                text(format_utc_millis(now)),
+                text(workspace),
+                position_value(through)?,
+            ],
+        ));
         #[cfg(feature = "test-support")]
         self.execution
             .pause_points()
@@ -281,3 +293,32 @@ fn position_value(position: ChangePosition) -> Result<SqlValue, StoreFailure> {
         value.try_into().map_err(|_| corrupt("position"))?,
     ))
 }
+
+fn limit_value(limit: usize) -> Result<SqlValue, StoreFailure> {
+    let value = i64::try_from(limit).map_err(|_| corrupt("drain limit"))?;
+    Ok(SqlValue::Integer(
+        value.try_into().map_err(|_| corrupt("drain limit"))?,
+    ))
+}
+
+fn plan_drain_cursor_advance(
+    through: ChangePosition,
+    high_water: ChangePosition,
+    page_max: Option<ChangePosition>,
+    now: Timestamp,
+) -> Result<(ChangePosition, Option<Timestamp>), StoreFailure> {
+    if high_water < through {
+        return Err(corrupt("mail_workspace_drains.drained_through_position"));
+    }
+    match page_max {
+        None if high_water == through => Ok((through, None)),
+        Some(last) if last > through && last <= high_water => {
+            Ok((last, (last < high_water).then_some(now)))
+        }
+        None | Some(_) => Err(corrupt("workspace_changes.position")),
+    }
+}
+
+#[cfg(test)]
+#[path = "workspace_drain_test.rs"]
+mod tests;
