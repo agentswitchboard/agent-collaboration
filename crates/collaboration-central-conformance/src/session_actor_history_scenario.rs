@@ -251,7 +251,7 @@ fn actor_ids() -> Statement {
     }
 }
 
-fn created(
+pub(crate) fn created(
     reply: workspace_model::WorkspaceReply,
 ) -> Result<(workspace_model::ItemRef, workspace_model::ChangePosition)> {
     let workspace_model::WorkspaceResult::Done(workspace_model::WorkspaceAnswer::Created {
