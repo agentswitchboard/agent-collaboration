@@ -209,7 +209,7 @@ pub async fn check_confirmation_boundary(
     assert_binding_state(&read, &recipient_proof, "confirmed").await
 }
 
-async fn assert_binding_state(
+pub(crate) async fn assert_binding_state(
     read: &impl AsyncFn(Statement) -> std::result::Result<ReadOutcome, StoreFailure>,
     proof: &SessionRequestProof,
     expected: &str,

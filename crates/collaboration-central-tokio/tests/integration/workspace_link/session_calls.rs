@@ -108,6 +108,28 @@ async fn tokio_confirms_session_proof_only_at_admission() -> Result<()> {
 }
 
 #[tokio::test]
+async fn tokio_contains_missing_creator_on_one_machine_link() -> Result<()> {
+    let fixture = start_session_link_fixture(signed_clock()?).await?;
+    let observed = async {
+        let mut socket = connect(&fixture).await?;
+        let owner = fixture.host.central(&fixture.organization_id).await?;
+        let runtime = owner.runtime();
+        collaboration_central_conformance::workspace_enrichment_scenario::check_missing_creator(
+            &mut socket,
+            &fixture.organization_id,
+            INSTALLATION.parse()?,
+            async |statement| runtime.statement_host().read(statement).await,
+            async |workspace, statement| runtime.inspect_workspace(workspace, statement).await,
+            async |workspace, batch| runtime.batch_workspace(workspace, batch).await,
+        )
+        .await
+    }
+    .await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
 async fn tokio_preserves_canonical_actor_history_after_end() -> Result<()> {
     let fixture = start_session_link_fixture(signed_clock()?).await?;
     let observed = async {

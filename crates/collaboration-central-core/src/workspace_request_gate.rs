@@ -333,17 +333,28 @@ async fn enrich<Host: CentralStore, Stores: WorkspaceStores>(
         .await
     {
         Ok(actors) => actors,
-        Err(StoreFailure::Unavailable | StoreFailure::AnswerLost) => {
-            return Ok(reply(if durable_answer {
-                m::WorkspaceResult::OutcomeUnknown
-            } else {
-                m::WorkspaceResult::CentralUnavailable
-            }));
-        }
-        Err(error) => return Err(error.into()),
+        Err(error) => return enrichment_failure_result(error, durable_answer).map(reply),
     };
     Ok(m::WorkspaceReply { result, actors })
 }
+
+fn enrichment_failure_result(
+    error: StoreFailure,
+    durable_answer: bool,
+) -> Result<m::WorkspaceResult, ApplyingRequestFailure> {
+    match error {
+        StoreFailure::Unavailable | StoreFailure::AnswerLost | StoreFailure::Corrupt { .. } => {
+            // A committed or replayed answer survives a failed actor lookup.
+            Ok(if durable_answer {
+                m::WorkspaceResult::OutcomeUnknown
+            } else {
+                m::WorkspaceResult::CentralUnavailable
+            })
+        }
+        StoreFailure::AlarmUnpublishable { .. } => Err(error.into()),
+    }
+}
+
 fn unchanged_item(operation: &m::WorkspaceOperation) -> Result<m::ItemRef, StoreFailure> {
     use m::WorkspaceOperation as Op;
     match operation {
@@ -407,3 +418,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
     }
 }
+
+#[cfg(test)]
+#[path = "workspace_request_gate_test.rs"]
+mod tests;

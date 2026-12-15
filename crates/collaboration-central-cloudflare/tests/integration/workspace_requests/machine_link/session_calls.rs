@@ -98,6 +98,28 @@ async fn workerd_confirms_session_proof_only_at_admission() -> Result<()> {
 }
 
 #[tokio::test]
+async fn workerd_contains_missing_creator_on_one_machine_link() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = async {
+        let mut link = ConnectedLink::open(&fixture).await?;
+        let store = fixture.runtime();
+        collaboration_central_conformance::workspace_enrichment_scenario::check_missing_creator(
+            &mut link.socket,
+            &fixture.organization,
+            MACHINE_ID.parse()?,
+            async |statement| store.read(statement).await,
+            async |workspace, statement| store.inspect_workspace(workspace, statement).await,
+            async |workspace, batch| store.workspace_batch(workspace, batch).await,
+        )
+        .await?;
+        link.close().await
+    }
+    .await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
 async fn workerd_preserves_canonical_actor_history_after_end() -> Result<()> {
     let fixture = Fixture::with_production_dispatcher().await?;
     let observed = async {
