@@ -32,6 +32,10 @@ enum SignInStoreStart<'keks> {
     FreshEvictable {
         ticket_keks: &'keks str,
     },
+    ColdPersistent {
+        ticket_keks: &'keks str,
+        directory: &'keks std::path::Path,
+    },
     BeforeAllowanceAudit,
     BeforeWorkspaceMembers,
 }
@@ -52,6 +56,19 @@ impl Fixture {
         Self::open_signin_store(
             fixture::ISSUER,
             SignInStoreStart::FreshEvictable { ticket_keks },
+        )
+        .await
+        .0
+    }
+    /// Leave the first organization request to the test. The C2 bridge supplies
+    /// the injected clock without an eager /test/clock request.
+    pub(super) async fn cold_persistent(directory: &std::path::Path, ticket_keks: &str) -> Self {
+        Self::open_signin_store(
+            fixture::ISSUER,
+            SignInStoreStart::ColdPersistent {
+                directory,
+                ticket_keks,
+            },
         )
         .await
         .0
@@ -84,8 +101,11 @@ impl Fixture {
             "CENTRAL_PUBLIC_ORIGIN":fixture::PUBLIC_ORIGIN,
             "CENTRAL_SIGN_IN_SERVICE_ID":"019f0000-0000-7000-8000-00000000d290"
         });
-        if let (SignInStoreStart::FreshEvictable { ticket_keks }, Some(bindings)) =
-            (start, bindings.as_object_mut())
+        if let (
+            SignInStoreStart::FreshEvictable { ticket_keks }
+            | SignInStoreStart::ColdPersistent { ticket_keks, .. },
+            Some(bindings),
+        ) = (start, bindings.as_object_mut())
         {
             bindings.insert("TICKET_KEY_WRAP_KEKS".to_owned(), json!(ticket_keks));
         }
@@ -102,6 +122,14 @@ impl Fixture {
             .unwrap(),
         );
         let host = match start {
+            SignInStoreStart::ColdPersistent { directory, .. } => {
+                WorkerdHost::open_persistent_c2(
+                    clock.clone(),
+                    &plan,
+                    directory.canonicalize().unwrap(),
+                )
+                .await
+            }
             SignInStoreStart::FreshEvictable { .. } => {
                 WorkerdHost::open_c2(clock.clone(), &plan).await
             }
@@ -114,7 +142,9 @@ impl Fixture {
         .unwrap();
         let org = ORG.to_owned().try_into().unwrap();
         let seed = match start {
-            SignInStoreStart::Fresh | SignInStoreStart::FreshEvictable { .. } => None,
+            SignInStoreStart::Fresh
+            | SignInStoreStart::FreshEvictable { .. }
+            | SignInStoreStart::ColdPersistent { .. } => None,
             SignInStoreStart::BeforeAllowanceAudit => Some(("seedBeforeAllowanceAudit", 7)),
             SignInStoreStart::BeforeWorkspaceMembers => Some(("seedBeforeWorkspaceMembers", 27)),
         };
@@ -130,7 +160,9 @@ impl Fixture {
             assert_eq!(seeded.rows.len(), versions);
             ledger = Some(seeded);
         }
-        host.central(&org).await;
+        if !matches!(start, SignInStoreStart::ColdPersistent { .. }) {
+            host.central(&org).await;
+        }
         let fixture = Self {
             host,
             keys,

@@ -25,9 +25,12 @@ pub(super) async fn control(
                 crate::store_wire::OwnedAlarmUpdate::Unchanged
                 | crate::store_wire::OwnedAlarmUpdate::SetFromQuery(_) => AlarmPolicy::Ignore,
             };
-            Response::from_json(
-                &statement_store::run_batch(&object.connection, batch, policy).await,
-            )
+            let result = statement_store::run_batch(&object.connection, batch, policy).await;
+            // Arbitrary fixture SQL can replace the stamp ID outside provisioning.
+            if matches!(result, Ok(central_storage::BatchOutcome::Applied { .. })) {
+                object.stamped_organization.lock().await.invalidate();
+            }
+            Response::from_json(&result)
         }
         "/test/engine-due-schedules" | "/test/engine-due-system-expiries" => {
             let horizon_ms = request.json::<i64>().await?;

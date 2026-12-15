@@ -136,7 +136,9 @@ pub(crate) async fn route(
         headers.set(KEK_LEDGER_TARGET_HEADER, KEK_LEDGER_GLOBAL_NAME)?;
         headers.set("content-type", "application/json")?;
         let target_path = match op {
-            "set-clock" | "seed-reservation-count" | "migrations" => format!("/test/{op}"),
+            "set-clock" | "set-unavailable" | "seed-reservation-count" | "migrations" => {
+                format!("/test/{op}")
+            }
             other => format!("/{other}"),
         };
         let mut init = RequestInit::new();
@@ -262,12 +264,16 @@ pub(crate) async fn handle_central(
     organization: OrganizationId,
     mut request: Request,
 ) -> Result<Response> {
+    // Even hold-tx must finish floor synchronization before it can park the transaction gate.
+    let store = match central.synced_custody_store().await {
+        Ok(store) => store,
+        Err(_) => return Response::error("kek floor sync unavailable", 503),
+    };
     let path = request.path();
     let Some(op) = path.strip_prefix(CENTRAL_TICKET_CUSTODY_PREFIX) else {
         return Response::error("unknown central ticket custody route", 404);
     };
     let state = central.ticket_custody_state();
-    let store = central.custody_store();
     let ledger = WorkerKekLedger::new(central.env_ref().clone());
     let clock = central.clock_ref();
     let ids = central.link_ids_ref();
@@ -519,12 +525,13 @@ pub(crate) async fn handle_central(
         }
         other => {
             let request =
-                match v5_cases::handle_v5_op(central, &organization, other, request).await? {
+                match v5_cases::handle_v5_op(central, &store, &organization, other, request).await?
+                {
                     Ok(response) => return Ok(response),
                     Err(request) => request,
                 };
             if let Some(response) =
-                v7_cases::handle_v7_op(central, &organization, other, request).await?
+                v7_cases::handle_v7_op(central, &store, &organization, other, request).await?
             {
                 return Ok(response);
             }
