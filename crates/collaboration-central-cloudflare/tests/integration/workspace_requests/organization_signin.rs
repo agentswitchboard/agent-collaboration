@@ -1,6 +1,7 @@
 //! Actual private Worker binding, WebCrypto, guarded SQL and owning readback.
 mod alarm_recovery;
 mod causal_races;
+mod cold_object;
 mod expiry_holds;
 mod floors;
 mod issuer_order;

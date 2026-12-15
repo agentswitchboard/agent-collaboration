@@ -427,6 +427,22 @@ async fn expired_after_cold_reset_and_foreign_stored_stamps_refuse_without_rewri
         let digest = f.post(DIGEST, &json!({"organizationId":ORG})).await;
         if foreign {
             assert_eq!(digest, (503, serde_json::Value::Null));
+            // The digest service independently checks the stamp. A non-sign-in
+            // fetch must also be rejected at the object boundary after the batch.
+            let response = super::super::workerd_host::workerd_control_http_client()
+                .post(format!(
+                    "{}/test-support/workspace/{ORG}/alarm",
+                    f.host.public_origin()
+                ))
+                .json(&())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 403);
+            assert_eq!(
+                response.text().await.unwrap(),
+                "central organization mismatch"
+            );
         } else {
             assert_eq!(
                 digest,

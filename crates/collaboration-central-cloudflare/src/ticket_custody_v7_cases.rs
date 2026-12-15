@@ -2,7 +2,7 @@
 //! `KekLedgerObject` + `WorkerMlDsa65` + `WorkerSeedKeyWrap` in `workerd`.
 //! Compiled ONLY with `feature = "test-support"`.
 
-use crate::kek_ledger_object::WorkerKekLedger;
+use crate::kek_ledger_object::{DoStatementStore, WorkerKekLedger};
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerMlDsa65SigningKey, WorkerSeedKeyWrap};
 use crate::ticket_custody_cases::{PauseGate, load_effective_kek_doc};
 use crate::workspace_central_object::CentralObject;
@@ -109,12 +109,12 @@ fn parse_uuid_bytes(raw: &str) -> std::result::Result<[u8; 16], TicketKeyCustody
 /// `Ok(Some(response))` if matched or `Ok(None)` if unknown.
 pub(crate) async fn handle_v7_op(
     central: &CentralObject,
+    store: &DoStatementStore<'_>,
     organization: &OrganizationId,
     op: &str,
     mut request: Request,
 ) -> Result<Option<Response>> {
     let state = central.ticket_custody_state();
-    let store = central.custody_store();
     let ledger = WorkerKekLedger::new(central.env_ref().clone());
     let clock = central.clock_ref();
     let ids = central.link_ids_ref();
@@ -166,7 +166,7 @@ pub(crate) async fn handle_v7_op(
                 }
             };
             let res = stage_ticket_signing_key_with_fault(
-                &store,
+                store,
                 &ledger,
                 &WorkerMlDsa65,
                 &WorkerSeedKeyWrap,
@@ -188,7 +188,7 @@ pub(crate) async fn handle_v7_op(
         "activate-key" => {
             let body: KeyOpBody = request.json().await?;
             let res = activate_ticket_signing_key_with_fault(
-                &store,
+                store,
                 organization,
                 &body.kid,
                 clock,
@@ -200,13 +200,13 @@ pub(crate) async fn handle_v7_op(
         }
         "grace-key" => {
             let body: KeyOpBody = request.json().await?;
-            let res = grace_ticket_signing_key(&store, organization, &body.kid, clock, ids).await;
+            let res = grace_ticket_signing_key(store, organization, &body.kid, clock, ids).await;
             Response::from_json(&res)?
         }
         "retire-key" => {
             let body: KeyOpBody = request.json().await?;
             let res = retire_ticket_signing_key_with_fault(
-                &store,
+                store,
                 Some(cache),
                 organization,
                 &body.kid,
@@ -220,7 +220,7 @@ pub(crate) async fn handle_v7_op(
         "revoke-key" => {
             let body: KeyOpBody = request.json().await?;
             let res = revoke_ticket_signing_key_with_fault(
-                &store,
+                store,
                 Some(cache),
                 organization,
                 &body.kid,
@@ -232,7 +232,7 @@ pub(crate) async fn handle_v7_op(
             Response::from_json(&res)?
         }
         "list-revocation-log" => {
-            let res = list_revocation_log(&store).await;
+            let res = list_revocation_log(store).await;
             Response::from_json(&res)?
         }
         "read-watermark" => {
@@ -314,7 +314,7 @@ pub(crate) async fn handle_v7_op(
             let h1 = state.reserve_pause.take_future();
             let h2 = state.sign_release_pause.take_future();
             let res = issue_workspace_capability_ticket_with_hooks(
-                &store,
+                store,
                 Some(cache),
                 &WorkerMlDsa65,
                 &WorkerSeedKeyWrap,
@@ -352,7 +352,7 @@ pub(crate) async fn handle_v7_op(
             };
             let hook = state.snapshot_pause.take_future();
             let res = read_validated_key_set_snapshot_with_hook(
-                &store,
+                store,
                 Some(cache),
                 &WorkerMlDsa65,
                 &WorkerSeedKeyWrap,

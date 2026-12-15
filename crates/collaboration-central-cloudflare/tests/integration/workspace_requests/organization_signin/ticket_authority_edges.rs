@@ -36,7 +36,7 @@ const KEK_ID: &str = "0195c1e0-0000-7000-8000-000000000001";
 const AFTER_TICKET_FEED_SNAPSHOT: &str = "afterTicketFeedSnapshot";
 
 /// The scenario's KEK document: one write KEK.
-fn ticket_keks() -> String {
+pub(super) fn ticket_keks() -> String {
     format!(
         r#"[{{"kek_id":"{KEK_ID}","generation":1,"key_b64url":"{}","role":"write"}}]"#,
         URL_SAFE_NO_PAD.encode([0x33u8; 32]),
@@ -53,7 +53,7 @@ async fn with_evictable_host(
 
 impl WorkerdEdgeHost {
     /// One custody route on the organization's object (`org`) or the KEK ledger (`ledger`).
-    async fn custody(&self, scope: &str, op: &str, body: &Value) -> Result<Value> {
+    pub(super) async fn custody(&self, scope: &str, op: &str, body: &Value) -> Result<Value> {
         let target = match scope {
             "org" => format!("org/{ORG}"),
             _ => "ledger".to_owned(),
@@ -259,12 +259,15 @@ async fn workerd_ticket_authority_cold_object_rehydrates_open_feeds() -> Result<
 }
 
 async fn open_machine(host: &WorkerdEdgeHost, scene: &RouterTicketScene) -> Result<WebSocket> {
-    let mut socket = dial(
-        &host.public_client,
-        &scene.machine_link_url,
-        &scene.machine_token,
-    )
-    .await?;
+    dial_machine(host, &scene.machine_link_url, &scene.machine_token).await
+}
+
+pub(super) async fn dial_machine(
+    host: &WorkerdEdgeHost,
+    url: &str,
+    token: &str,
+) -> Result<WebSocket> {
+    let mut socket = dial(&host.public_client, url, token).await?;
     let Message::Text(text) = read(&mut socket, "Welcome").await? else {
         return Err("missing machine welcome".into());
     };

@@ -5,7 +5,7 @@
 //! custody write takes, and the `TICKET_KEY_WRAP_KEKS` secret. Without that secret every call
 //! fails as `KekUnavailable`, so no ticket is issued and no feed opens.
 
-use crate::kek_ledger_object::{DoStatementStore, load_kek_document_from_env};
+use crate::kek_ledger_object::{OrgKekFloorSyncGate, load_kek_document_from_env};
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerMlDsa65SigningKey, WorkerSeedKeyWrap};
 use crate::worker_clock::WorkspaceClock;
 use collaboration_central_core::ticket_authority_feed::TicketCustodyPort;
@@ -17,7 +17,6 @@ use collaboration_central_core::ticket_key_envelope::{EnvelopeCustodyError, KekD
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime::ClockIds;
 use futures_util::future::BoxFuture;
-use futures_util::lock::Mutex;
 use sqlx_durable_object::DoConnection;
 use std::sync::Arc;
 use worker::Env;
@@ -48,7 +47,7 @@ impl KekSource {
 /// One organization's custody over its Durable Object store.
 pub(crate) struct WorkerTicketCustody {
     connection: SendWrapper<DoConnection>,
-    custody_gate: Arc<Mutex<()>>,
+    floor_sync: Arc<OrgKekFloorSyncGate>,
     keks: KekSource,
     cache: TicketKeyOwnerCache<WorkerMlDsa65SigningKey>,
     organization: OrganizationId,
@@ -59,7 +58,7 @@ pub(crate) struct WorkerTicketCustody {
 impl WorkerTicketCustody {
     pub(crate) fn new(
         connection: DoConnection,
-        custody_gate: Arc<Mutex<()>>,
+        floor_sync: Arc<OrgKekFloorSyncGate>,
         keks: KekSource,
         organization: OrganizationId,
         clock: WorkspaceClock,
@@ -67,7 +66,7 @@ impl WorkerTicketCustody {
     ) -> Self {
         Self {
             connection: SendWrapper::new(connection),
-            custody_gate,
+            floor_sync,
             keks,
             cache: TicketKeyOwnerCache::new(),
             organization,
@@ -84,7 +83,7 @@ impl TicketCustodyPort for WorkerTicketCustody {
     ) -> BoxFuture<'_, Result<IssuedTicket, TicketKeyCustodyError>> {
         Box::pin(SendFuture::new(async move {
             let keks = self.keks.document()?;
-            let store = DoStatementStore::with_gate(&self.connection, &self.custody_gate);
+            let store = self.floor_sync.synced_store(&self.connection).await?;
             issue_workspace_capability_ticket(
                 &store,
                 Some(&self.cache),
@@ -105,7 +104,7 @@ impl TicketCustodyPort for WorkerTicketCustody {
     ) -> BoxFuture<'_, Result<ValidatedKeySetSnapshot, TicketKeyCustodyError>> {
         Box::pin(SendFuture::new(async move {
             let keks = self.keks.document()?;
-            let store = DoStatementStore::with_gate(&self.connection, &self.custody_gate);
+            let store = self.floor_sync.synced_store(&self.connection).await?;
             read_validated_key_set_snapshot(
                 &store,
                 Some(&self.cache),
