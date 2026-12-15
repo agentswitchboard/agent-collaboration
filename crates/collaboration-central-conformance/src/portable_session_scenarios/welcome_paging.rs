@@ -208,6 +208,21 @@ async fn renew(fixture: &impl WelcomeFixture, socket: &mut WebSocket) -> Result<
     crate::approval_link_scenarios::renew(socket, fixture.refresh_machine(&machine).await?).await
 }
 
+pub(super) async fn wait_for_admissions(
+    fixture: &impl WelcomeFixture,
+    socket: &mut WebSocket,
+    minimum: usize,
+) -> Result<()> {
+    for _ in 0..64 {
+        if fixture.admissions().await? >= minimum {
+            break;
+        }
+        tokio::task::yield_now().await;
+        assert_no_pending_frames(socket).await?;
+    }
+    Ok(())
+}
+
 async fn exercise_retry_gate(fixture: &impl WelcomeFixture, socket: &mut WebSocket) -> Result<()> {
     let before = fixture.admissions().await?;
     for _ in 0..5 {
@@ -279,12 +294,7 @@ pub async fn retry_notices(
             renew(fixture, &mut socket).await?;
         }
         let minimum = usize::try_from(count)? * (pass + 1);
-        for _ in 0..4096 {
-            if fixture.admissions().await? >= minimum {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+        wait_for_admissions(fixture, &mut socket, minimum).await?;
         assert_eq!(
             fixture.admissions().await?,
             minimum,

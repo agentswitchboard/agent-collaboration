@@ -163,12 +163,7 @@ pub async fn live_admission(fixture: &impl WelcomeFixture, remote: bool) -> Resu
     )
     .await?;
     if remote {
-        for _ in 0..1024 {
-            if fixture.admissions().await? > 0 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+        super::wait_for_admissions(fixture, &mut socket, 1).await?;
         assert_eq!(fixture.admissions().await?, 1);
         super::exercise_retry_gate(fixture, &mut socket).await?;
     }
