@@ -31,10 +31,17 @@ impl Rpc for ListOrganizationMachinesRpc {
 /// and an omitted filter lists every machine.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct ListOrganizationMachines {
     pub operation_id: RequestId,
+    #[serde(default)]
     pub after: Option<MachineId>,
+    #[serde(default)]
     pub limit: PersonMachinePageLimit,
+    #[serde(default)]
     pub state_filter: OrganizationMachineStateFilter,
 }
 
@@ -68,6 +75,10 @@ impl<'de> Deserialize<'de> for ListOrganizationMachines {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "u16", into = "u16")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct PersonMachinePageLimit(#[schemars(range(min = 1, max = PERSON_MACHINE_PAGE_LIMIT))] u16);
 
 impl Default for PersonMachinePageLimit {
@@ -99,6 +110,10 @@ impl From<PersonMachinePageLimit> for u16 {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum OrganizationMachineStateFilter {
     Active,
     Revoked,
@@ -108,9 +123,17 @@ pub enum OrganizationMachineStateFilter {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct OrganizationMachinePage {
     pub machines: Vec<OrganizationMachine>,
     #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(
+        all(feature = "wire-export", not(target_arch = "wasm32")),
+        specta(type = Option<MachineId>)
+    )]
     pub next: Option<MachineId>,
 }
 
@@ -189,6 +212,10 @@ fn encoded_len(value: &impl Serialize) -> Result<usize, MachinePageBudgetError> 
 /// One machine that has completed at least one enrollment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct OrganizationMachine {
     pub machine_id: MachineId,
     pub enrollment_id: EnrollmentId,
@@ -204,6 +231,10 @@ pub struct OrganizationMachine {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum OrganizationMachineState {
     Active,
     Revoked,
@@ -217,12 +248,20 @@ pub enum OrganizationMachineState {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum OrganizationMachinePresence {
     Connected {
         connected_since_millis: UnixMillis,
     },
     Offline {
         #[serde(deserialize_with = "Option::deserialize")]
+        #[cfg_attr(
+            all(feature = "wire-export", not(target_arch = "wasm32")),
+            specta(type = Option<UnixMillis>)
+        )]
         last_seen_at_millis: Option<UnixMillis>,
     },
     Unknown {},
@@ -230,6 +269,10 @@ pub enum OrganizationMachinePresence {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct OrganizationMachineWorkspaceAllowance {
     pub workspace_id: WorkspaceId,
     /// Omitted when the workspace has no directory row to name it.
@@ -253,6 +296,10 @@ impl Rpc for SetMachineWorkspaceAllowanceRpc {
 /// result without writing again.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct SetMachineWorkspaceAllowance {
     pub operation_id: RequestId,
     pub machine_id: MachineId,
@@ -287,6 +334,10 @@ impl<'de> Deserialize<'de> for SetMachineWorkspaceAllowance {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "result", rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum SetMachineWorkspaceAllowanceResult {
     /// `workspaceId`, `state` and `updatedAtMillis` are the operation's
     /// receipt: a repeat of the same operation id answers them unchanged,
@@ -307,6 +358,10 @@ pub enum SetMachineWorkspaceAllowanceResult {
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
+)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
 )]
 pub enum SetMachineWorkspaceAllowanceRefusal {
     NotPermitted {},
