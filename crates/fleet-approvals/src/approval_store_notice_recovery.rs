@@ -14,7 +14,9 @@ use fleet_runtime_ports::workspace_decode_error::corrupt;
 use super::{ApprovalApplyFailure, ApprovalApplyingStore};
 use crate::{
     ApprovalSession, ApprovalSessionFacts, ApprovalState, CommittedApprovalNotice,
-    approval_store_reads::{read_approval_by_row_id, read_parent_approval_request},
+    approval_store_reads::{
+        ApprovalReadRecord, read_approval_by_row_id, read_parent_approval_request,
+    },
     approval_store_scope::{ApprovalDestinationRowId, ApprovalRequestRowId},
     approval_store_transaction::ApprovalStoreTransaction,
 };
@@ -142,8 +144,14 @@ enum NoticeRowAction {
     Skip,
 }
 
+enum NoticeRowInspection {
+    Action(NoticeRowAction),
+    ScopeViolation(StoreFailure),
+    RowFailure(ApprovalApplyFailure),
+}
+
 enum RecoveryStep {
-    Inspect(Result<NoticeRowAction, ApprovalApplyFailure>),
+    Inspect(NoticeRowInspection),
     Applied(Result<(), ApprovalApplyFailure>),
 }
 
@@ -158,12 +166,36 @@ fn fold_notice_recovery_step(
     };
     *cursor = Some(ApprovalNoticeCursor(raw_id.to_owned()));
     match inspected {
-        Err(ApprovalApplyFailure::Store(StoreFailure::Corrupt { reason })) => {
+        NoticeRowInspection::Action(action) => Ok(action),
+        NoticeRowInspection::ScopeViolation(failure) => Err(failure.into()),
+        NoticeRowInspection::RowFailure(ApprovalApplyFailure::Store(StoreFailure::Corrupt {
+            reason,
+        })) => {
             tracing::warn!(approval_destination_id = %raw_id, ?reason, "skipping corrupt approval notice row during recovery");
             Ok(NoticeRowAction::Skip)
         }
-        other => other,
+        NoticeRowInspection::RowFailure(other) => Err(other),
     }
+}
+
+async fn read_notice_request(
+    transaction: &mut impl ApprovalStoreTransaction,
+    notice: &NoticeRow,
+) -> Result<
+    (
+        ApprovalDestinationRowId,
+        ApprovalRequestRowId,
+        ApprovalReadRecord,
+    ),
+    StoreFailure,
+> {
+    let destination =
+        ApprovalDestinationRowId::parse(notice.approval_destination_id.stored_text()?)?;
+    let row_id = ApprovalRequestRowId::parse(notice.approval_row_id.stored_text()?)?;
+    let record = read_approval_by_row_id(transaction, &row_id)
+        .await?
+        .ok_or_else(|| corrupt("approval_request_destinations.notice_request"))?;
+    Ok((destination, row_id, record))
 }
 
 async fn inspect_notice_recovery_row(
@@ -171,14 +203,12 @@ async fn inspect_notice_recovery_row(
     machine: &ValidatedMachineConnection,
     at: CentralTime,
     notice: &NoticeRow,
-) -> Result<NoticeRowAction, ApprovalApplyFailure> {
-    let destination =
-        ApprovalDestinationRowId::parse(notice.approval_destination_id.stored_text()?)?;
-    let row_id = ApprovalRequestRowId::parse(notice.approval_row_id.stored_text()?)?;
-    let record = read_approval_by_row_id(transaction, &row_id)
-        .await?
-        .ok_or_else(|| corrupt("approval_request_destinations.notice_request"))?;
-    let member = record
+) -> NoticeRowInspection {
+    let (destination, row_id, record) = match read_notice_request(transaction, notice).await {
+        Ok(row) => row,
+        Err(failure) => return NoticeRowInspection::RowFailure(failure.into()),
+    };
+    let Some(member) = record
         .session_destinations
         .iter()
         .find(|member| member.row_id == destination)
@@ -186,18 +216,22 @@ async fn inspect_notice_recovery_row(
             &member.session.enrollment.machine_id == machine.machine_id()
                 && &member.session.enrollment.enrollment_id == machine.enrollment_id()
         })
-        .ok_or_else(|| corrupt("approval_request_destinations.notice_scope"))?;
+    else {
+        return NoticeRowInspection::ScopeViolation(corrupt(
+            "approval_request_destinations.notice_scope",
+        ));
+    };
     let ApprovalState::Waiting { saved } = record.state else {
-        return Ok(NoticeRowAction::Skip);
+        return NoticeRowInspection::Action(NoticeRowAction::Skip);
     };
     if member.first_read_at.is_some() {
-        return Ok(NoticeRowAction::Skip);
+        return NoticeRowInspection::Action(NoticeRowAction::Skip);
     }
     let deadline = saved.window.deadline();
     if at >= deadline {
-        return Ok(NoticeRowAction::ExpireDeadline { row_id, deadline });
+        return NoticeRowInspection::Action(NoticeRowAction::ExpireDeadline { row_id, deadline });
     }
-    Ok(NoticeRowAction::Offer(CommittedApprovalNotice::new(
+    NoticeRowInspection::Action(NoticeRowAction::Offer(CommittedApprovalNotice::new(
         machine.organization_id().clone(),
         member.session.clone(),
         saved.key.request_id,
