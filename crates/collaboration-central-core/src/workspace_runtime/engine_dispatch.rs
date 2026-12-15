@@ -4,7 +4,7 @@ use crate::WorkspaceRuntime;
 use crate::s4a_wake_composition::{S4aDueKind, s4a_delivery_subject, s4a_wake_subject};
 use crate::s4b_schedule_composition::{S4bDueKind, s4b_run_subject, s4b_schedule_subject};
 use central_engine_model::{
-    DueEntry, DueRow, EngineTime, InstanceKey, MachineKind, RetirementThreshold,
+    DueEntry, DueListKind, DueRow, EngineTime, InstanceKey, MachineKind, RetirementThreshold,
 };
 use fleet_contracts::{AlarmResult, EngineSubject, LegacyUnitOutcome, ObservedControl};
 use fleet_engine::{
@@ -57,6 +57,49 @@ impl DueKind {
     }
 }
 
+fn automation_subject(key: InstanceKey) -> EngineSubject {
+    EngineSubject {
+        kind: DueKind::Automation.kind(),
+        key,
+    }
+}
+
+fn direct_message_subject(key: InstanceKey) -> EngineSubject {
+    EngineSubject {
+        kind: DueKind::DirectMessage.kind(),
+        key,
+    }
+}
+
+fn system_message_expiry_subject(key: InstanceKey) -> EngineSubject {
+    EngineSubject {
+        kind: DueKind::SystemMessageExpiry.kind(),
+        key,
+    }
+}
+
+fn approval_request_expiry_subject(key: InstanceKey) -> EngineSubject {
+    EngineSubject {
+        kind: DueKind::ApprovalRequestExpiry.kind(),
+        key,
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn probe_subject(key: InstanceKey) -> EngineSubject {
+    EngineSubject {
+        kind: DueKind::Probe.kind(),
+        key,
+    }
+}
+
+fn concurrent_rows(attempt_subject: fn(InstanceKey) -> EngineSubject) -> TimedRowOrder {
+    TimedRowOrder::Concurrent(OrderedRowControl {
+        attempt_subject,
+        retirement_threshold: RetirementThreshold::DEFAULT,
+    })
+}
+
 pub struct CoreTimedRows;
 impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S>>
     for CoreTimedRows
@@ -104,11 +147,8 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             } else {
                 DueCutoff::LookAheadHorizon
             },
-            // Windows share the central turn they fire under; in one batch they
-            // fire one after another instead of skipping each other, each under
-            // its own `notice_window` record, an unreadable one included. S4a
-            // wakes and deliveries likewise each fail alone, so a row whose due
-            // entry cannot be read is charged to its own subject, never its source.
+            // Rows that share a turn must run in sequence. Both orders use
+            // the row's own attempt record when its due time is unreadable.
             row_order: match kind {
                 DueKind::NoticeWindow => TimedRowOrder::OneAtATime(OrderedRowControl {
                     attempt_subject: fleet_notices::notice_window_subject,
@@ -138,13 +178,13 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                     attempt_subject: mcp_operation_subject,
                     retirement_threshold: RetirementThreshold::DEFAULT,
                 }),
-                DueKind::Wake
-                | DueKind::Automation
-                | DueKind::DirectMessage
-                | DueKind::SystemMessageExpiry
-                | DueKind::ApprovalRequestExpiry => TimedRowOrder::Concurrent,
+                DueKind::Wake => concurrent_rows(WorkspaceRuntime::<H, S>::wake_attempt_subject),
+                DueKind::Automation => concurrent_rows(automation_subject),
+                DueKind::DirectMessage => concurrent_rows(direct_message_subject),
+                DueKind::SystemMessageExpiry => concurrent_rows(system_message_expiry_subject),
+                DueKind::ApprovalRequestExpiry => concurrent_rows(approval_request_expiry_subject),
                 #[cfg(feature = "test-support")]
-                DueKind::Probe => TimedRowOrder::Concurrent,
+                DueKind::Probe => concurrent_rows(probe_subject),
             },
         }
     }
@@ -156,9 +196,8 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
         limit: usize,
     ) -> Result<Vec<DueEntry>, DueDiscoveryError> {
         let store = runtime.execution.statement_host();
-        // Notice windows and S4a rows each fail alone, so their lists keep
-        // unreadable rows; every other kind's rows share its source record.
-        let rows = match kind {
+        // Keep unreadable entries intact so dispatch can isolate each named subject.
+        let list = match kind {
             DueKind::NoticeWindow => {
                 return fleet_notices::due_notice_windows(store, cutoff, limit).await;
             }
@@ -166,86 +205,28 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                 let cutoff = approval_due_cutoff(store, runtime.execution.organization(), cutoff)
                     .await
                     .map_err(DueDiscoveryError::ReadFailed)?;
-                fleet_engine::read_due_rows(
-                    store,
-                    central_engine_model::DueListKind::ApprovalExpiries,
-                    cutoff,
-                    limit,
-                )
-                .await
-            }
-            DueKind::Wake => fleet_wakes::due_wakes(store, cutoff, limit).await,
-            DueKind::Automation => fleet_schedules::due_schedules(store, cutoff, limit).await,
-            DueKind::DirectMessage => fleet_mail::due_direct_messages(store, cutoff, limit).await,
-            DueKind::SystemMessageExpiry => {
-                fleet_mail::due_system_message_expiries(store, cutoff, limit).await
-            }
-            DueKind::S4bSchedule => {
                 return fleet_engine::read_due_entries(
                     store,
-                    central_engine_model::DueListKind::S4bSchedules,
+                    DueListKind::ApprovalExpiries,
                     cutoff,
                     limit,
                 )
                 .await;
             }
-            DueKind::S4bScheduleRun => {
-                return fleet_engine::read_due_entries(
-                    store,
-                    central_engine_model::DueListKind::S4bScheduleRuns,
-                    cutoff,
-                    limit,
-                )
-                .await;
-            }
-            DueKind::S4aWake => {
-                return fleet_engine::read_due_entries(
-                    store,
-                    central_engine_model::DueListKind::S4aWakes,
-                    cutoff,
-                    limit,
-                )
-                .await;
-            }
-            DueKind::S4aWakeDelivery => {
-                return fleet_engine::read_due_entries(
-                    store,
-                    central_engine_model::DueListKind::S4aWakeDeliveries,
-                    cutoff,
-                    limit,
-                )
-                .await;
-            }
-            DueKind::McpToolApproval => {
-                return fleet_engine::read_due_entries(
-                    store,
-                    central_engine_model::DueListKind::McpToolApprovals,
-                    cutoff,
-                    limit,
-                )
-                .await;
-            }
-            DueKind::McpOperation => {
-                return fleet_engine::read_due_entries(
-                    store,
-                    central_engine_model::DueListKind::McpOperations,
-                    cutoff,
-                    limit,
-                )
-                .await;
-            }
+            DueKind::Wake => DueListKind::Wakes,
+            DueKind::Automation => DueListKind::Schedules,
+            DueKind::DirectMessage => DueListKind::DirectMessages,
+            DueKind::SystemMessageExpiry => DueListKind::SystemExpiries,
+            DueKind::S4bSchedule => DueListKind::S4bSchedules,
+            DueKind::S4bScheduleRun => DueListKind::S4bScheduleRuns,
+            DueKind::S4aWake => DueListKind::S4aWakes,
+            DueKind::S4aWakeDelivery => DueListKind::S4aWakeDeliveries,
+            DueKind::McpToolApproval => DueListKind::McpToolApprovals,
+            DueKind::McpOperation => DueListKind::McpOperations,
             #[cfg(feature = "test-support")]
-            DueKind::Probe => {
-                fleet_engine::read_due_rows(
-                    store,
-                    central_engine_model::DueListKind::Probes,
-                    cutoff,
-                    limit,
-                )
-                .await
-            }
-        }?;
-        Ok(rows.into_iter().map(DueEntry::Due).collect())
+            DueKind::Probe => DueListKind::Probes,
+        };
+        fleet_engine::read_due_entries(store, list, cutoff, limit).await
     }
 
     async fn dispatch_timed_due_row(
@@ -283,10 +264,7 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                     .await
             }
             DueKind::DirectMessage => {
-                let subject = fleet_contracts::EngineSubject {
-                    kind: central_engine_model::MachineKind("direct_message"),
-                    key: row.key,
-                };
+                let subject = direct_message_subject(row.key);
                 let (Ok(message_id), Some(occurrence), Ok(now)) = (
                     subject.key.0.parse(),
                     EngineTime::from_timestamp_millis(row.occurrence_ms),
@@ -312,10 +290,7 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                 let Some(dispatcher) = &runtime.link_call_dispatcher else {
                     return TimedRowOutcome::CentralStoreFailed;
                 };
-                let subject = fleet_contracts::EngineSubject {
-                    kind: kind.kind(),
-                    key: row.key.clone(),
-                };
+                let subject = approval_request_expiry_subject(row.key.clone());
                 let organization = runtime.execution.organization().clone();
                 engine
                     .run_checked_due_machine_instance(
