@@ -59,6 +59,13 @@ pub(in crate::workspace_central_object) async fn raw_control(
             let (machine, count): (workspace_ids::MachineId, usize) = request.json().await?;
             configure_schedule_sockets(object, &machine, count)
         }
+        "/test/raw-cold-cache-counters" => {
+            use std::sync::atomic::Ordering;
+            Response::from_json(&serde_json::json!({
+                "migrateRuns": object.controls.migrate_runs.load(Ordering::SeqCst),
+                "orgIdentityReads": object.controls.org_identity_reads.load(Ordering::SeqCst),
+            }))
+        }
         "/test/raw-engine-due-migration" => {
             let command = request
                 .json::<engine_due_migration_fixture::MigrationCommand>()
@@ -75,9 +82,10 @@ pub(in crate::workspace_central_object) async fn raw_control(
                     .await?;
                 return Response::error("object did not reset", 500);
             }
-            Response::from_json(
-                &engine_due_migration_fixture::run(&object.connection, command).await,
-            )
+            let result = engine_due_migration_fixture::run(&object.connection, command).await;
+            object.migrated.lock().await.invalidate();
+            object.stamped_organization.lock().await.invalidate();
+            Response::from_json(&result)
         }
         "/test/raw-active-workspace-roles" => {
             let (organization, person): (OrganizationId, workspace_ids::PersonId) =
@@ -218,6 +226,7 @@ pub(in crate::workspace_central_object) async fn raw_control(
             let result =
                 statement_store::run_batch(&object.connection, batch.into(), AlarmPolicy::Ignore)
                     .await;
+            object.stamped_organization.lock().await.invalidate();
             Response::from_json(&result)
         }
         "/test/raw-arm-alarm" | "/test/raw-arm-cold-alarm" => {
