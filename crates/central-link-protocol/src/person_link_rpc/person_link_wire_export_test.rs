@@ -1,16 +1,20 @@
 //! Compile the web client's Person Link contract against Central's actual wire frames.
 
+mod machine_wire_fixtures;
+
 use super::closed_wire_test_support::{OPERATION, PERSON, WORKSPACE};
 use super::{
     CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult, DecidePersonApproval,
-    FetchPersonInbox, ListOrganizationWorkspaces, ListPersonApprovals, ListThreadPosts,
-    ListWorkspaceThreads, LookupOrganizationWorkspace, LookupOrganizationWorkspaceResult,
-    OrganizationWorkspacePage, PersonBoardPostPage, PersonBoardThreadPage, PersonDirectNudgeReply,
-    PersonInboxPage, PersonPostToThreadReply, PersonSessionApprovalOp, PersonSessionApprovalReply,
-    PostToThread, ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult,
-    ReadPersonApproval, RevokeOrganizationMachineEnrollment,
-    RevokeOrganizationMachineEnrollmentResult, SendPersonDirectNudge, WorkspaceJoinRequestOp,
-    WorkspaceJoinRequestReply, WorkspaceMembershipReply, WorkspaceMembershipRequest,
+    FetchPersonInbox, ListOrganizationMachines, ListOrganizationWorkspaces, ListPersonApprovals,
+    ListThreadPosts, ListWorkspaceThreads, LookupOrganizationWorkspace,
+    LookupOrganizationWorkspaceResult, OrganizationMachinePage, OrganizationWorkspacePage,
+    PersonBoardPostPage, PersonBoardThreadPage, PersonDirectNudgeReply, PersonInboxPage,
+    PersonPostToThreadReply, PersonSessionApprovalOp, PersonSessionApprovalReply, PostToThread,
+    ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult, ReadPersonApproval,
+    RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentResult,
+    SendPersonDirectNudge, SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
+    WorkspaceJoinRequestOp, WorkspaceJoinRequestReply, WorkspaceMembershipReply,
+    WorkspaceMembershipRequest,
 };
 use crate::{FrameDirection, LinkCallRefusal, PersonLinkCloseCode, TypedCallResult};
 use approval_request_protocol::{ApprovalDecideReply, ApprovalListReply, ApprovalReadReply};
@@ -65,7 +69,7 @@ macro_rules! person_link_calls {
             $($call(PersonLinkBody<Box<$reply>>)),+
         }
 
-        const RPC_ROOTS: [(&str, &str); 16] = [
+        const RPC_ROOTS: [(&str, &str); 18] = [
             $((stringify!($request), stringify!($reply))),+
         ];
     };
@@ -76,6 +80,8 @@ person_link_calls! {
     CreateOrganizationWorkspace => (CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult),
     LookupOrganizationWorkspace => (LookupOrganizationWorkspace, LookupOrganizationWorkspaceResult),
     ReadOrganizationChangeRecords => (ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult),
+    ListOrganizationMachines => (ListOrganizationMachines, OrganizationMachinePage),
+    SetMachineWorkspaceAllowance => (SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult),
     RevokeOrganizationMachineEnrollment => (RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentResult),
     PersonSessionApproval => (PersonSessionApprovalOp, PersonSessionApprovalReply),
     ListPersonApprovals => (ListPersonApprovals, ApprovalListReply),
@@ -133,8 +139,8 @@ fn exported_typescript() -> String {
     let mut types = Types::default()
         .register::<PersonLinkCallEnvelope>()
         .register::<PersonLinkReplyEnvelope>();
-    // Board posts carry JSON epoch milliseconds. Map only these i64s to number,
-    // leaving all other wide integers subject to Specta's precision check.
+    // The web client reads board timestamps and enrollment generations as JSON
+    // numbers. Leave other wide integers subject to Specta's precision check.
     let number = specta_typescript::Number::<i64>::definition(&mut types);
     types.iter_mut(|definition| {
         if definition
@@ -152,6 +158,9 @@ fn exported_typescript() -> String {
         };
         for (name, field) in &mut fields.fields {
             match (definition.name.as_ref(), name.as_ref(), &mut field.ty) {
+                ("OrganizationMachine", "enrollment_generation", Some(ty)) => {
+                    *ty = number.clone();
+                }
                 ("PersonBoardPost" | "PersonInboxItem", "created_at_ms", Some(ty))
                 | (
                     "BoardThreadCursor" | "PersonBoardThreadSummary",
@@ -239,7 +248,7 @@ const THREAD: &str = "01890f2e-7b4c-7cc0-98c4-0000000000f1";
 const POST: &str = "01890f2e-7b4c-7cc0-98c4-0000000000f2";
 const APPROVAL: &str = "01890f2e-7b4c-7cc0-98c4-0000000000f3";
 
-fn rpc_fixtures() -> [(&'static str, Value, Value); 16] {
+fn rpc_fixtures() -> [(&'static str, Value, Value); RPC_ROOTS.len()] {
     let workspace = json!({
         "workspaceId":WORKSPACE, "name":"Design", "description":"Design team", "state":"active"
     });
@@ -279,6 +288,8 @@ fn rpc_fixtures() -> [(&'static str, Value, Value); 16] {
                  "targetId":WORKSPACE, "createdAtMillis":1700000000001_i64}
             ]}),
         ),
+        machine_wire_fixtures::list_machines(),
+        machine_wire_fixtures::withdraw_allowance(),
         (
             "revokeOrganizationMachineEnrollment",
             json!({"operationId":OPERATION, "enrollmentId":MACHINE}),
@@ -423,6 +434,7 @@ fn canonical_person_link_fixtures_typecheck_in_typescript() {
         )
         .unwrap();
     }
+    machine_wire_fixtures::append_machine_variants(&mut assignments);
     // The reader also accepts null where the writer omits an unset value.
     let unscoped = json!({"filter":"all","cursor":null,"sessionId":null});
     let request: ListPersonApprovals = serde_json::from_value(unscoped.clone()).unwrap();
@@ -465,6 +477,29 @@ fn invalid_person_link_fixtures_fail_at_marked_specimens() {
     let mut assignments = String::from(IMPORT);
     let mut expected_lines = Vec::new();
     for (root, value) in [
+        ("OrganizationMachinePresence", json!({"kind":"offline"})),
+        ("OrganizationMachinePresence", json!({"kind":"idle"})),
+        ("OrganizationMachinePage", json!({"machines":[]})),
+        (
+            "ListOrganizationMachines_Serialize",
+            json!({"operationId":OPERATION,"limit":100,"stateFilter":"all"}),
+        ),
+        (
+            "ListOrganizationMachines_Serialize",
+            json!({"operationId":OPERATION,"after":null,"stateFilter":"all"}),
+        ),
+        (
+            "ListOrganizationMachines_Serialize",
+            json!({"operationId":OPERATION,"after":null,"limit":100}),
+        ),
+        (
+            "SetMachineWorkspaceAllowance",
+            json!({"operationId":OPERATION,"machineId":MACHINE,"workspaceId":WORKSPACE,"state":"revoked"}),
+        ),
+        (
+            "SetMachineWorkspaceAllowance",
+            json!({"operationId":OPERATION,"machineId":MACHINE,"workspaceId":WORKSPACE,"state":"active","extra":true}),
+        ),
         (
             "PersonBoardIdentity",
             json!({"kind":"unknown","personId":PERSON}),
