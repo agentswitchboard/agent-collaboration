@@ -383,3 +383,7 @@ pub(super) async fn open_fixture(
 #[cfg(test)]
 #[path = "workerd_c2_controls_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "allowed_web_origins_test.rs"]
+mod allowed_web_origins_tests;

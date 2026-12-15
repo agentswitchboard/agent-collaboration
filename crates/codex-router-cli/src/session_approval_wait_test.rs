@@ -22,7 +22,7 @@ fn pending() -> codex_router_host::SessionApprovalSummary {
 fn the_approval_link_opens_the_owners_switchboard_page_for_that_id() {
     assert_eq!(
         approval_link(APPROVAL),
-        format!("https://auth.getagentswitchboard.com/approvals/{APPROVAL}")
+        format!("https://app.getagentswitchboard.com/approvals/{APPROVAL}")
     );
 }
 

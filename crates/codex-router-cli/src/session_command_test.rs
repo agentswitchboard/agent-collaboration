@@ -461,7 +461,7 @@ async fn a_pending_admission_prints_the_approval_and_the_next_command() {
     // D118, D122: the owner's clickable Switchboard link for this approval.
     assert!(
         printed.contains(&format!(
-            "  approve in Switchboard: https://auth.getagentswitchboard.com/approvals/{APPROVAL}\n"
+            "  approve in Switchboard: https://app.getagentswitchboard.com/approvals/{APPROVAL}\n"
         )),
         "{printed}"
     );

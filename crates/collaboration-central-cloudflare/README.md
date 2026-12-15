@@ -62,18 +62,21 @@ node verification/tooling/check-central-worker-bundle.ts production --bundle-dir
 Trust settings belong to the public Worker and its central object: `CENTRAL_SIGN_IN_ISSUER`,
 `CENTRAL_SIGN_IN_AUDIENCE`, `CENTRAL_ADMIN_AUDIENCE`, `CENTRAL_MACHINE_AUDIENCE`,
 `CENTRAL_WEB_LINK_AUDIENCE` and `CENTRAL_CLI_LINK_AUDIENCE` for the person bearers of
-`/ws/web` and `/ws/cli`, `CENTRAL_ALLOWED_WEB_ORIGIN` (the Sign-in web app's canonical
-origin, the only `Origin` `/ws/web` admits; it never falls back to
-`CENTRAL_PUBLIC_ORIGIN`), `CENTRAL_PUBLIC_ORIGIN`, and `CENTRAL_SIGN_IN_SERVICE_ID` for
+`/ws/web` and `/ws/cli`, `CENTRAL_ALLOWED_WEB_ORIGIN` (1 to 4 unique comma-separated
+canonical origins, without whitespace, such as `https://auth.example.invalid,https://app.example.invalid`;
+`/ws/web` admits exactly one listed `Origin`, with no fallback to `CENTRAL_PUBLIC_ORIGIN`),
+`CENTRAL_PUBLIC_ORIGIN`, and `CENTRAL_SIGN_IN_SERVICE_ID` for
 person admin calls. Once any is set all are required; the five audiences must be
 pairwise distinct. The retired `CENTRAL_PERSON_LINK_AUDIENCE` is refused as invalid
-configuration, so every link answers 503.
+configuration, so every link answers 503. Empty entries, wildcards, paths, trailing
+slashes, duplicates and more than four origins also fail closed with 503 before any
+Durable Object call. This list never changes `CENTRAL_SIGN_IN_ISSUER` or its JWKS source.
 
 The public Worker is the front door of `GET /v1/organizations/{organization}/ws/web`,
 `/ws/cli` and `/link` (`/person-link` is gone and answers 404). Before it addresses any
 Durable Object it refuses, with an empty body: a query string (400); a non-upgrade
 (405, or 426 on `/link`); missing or unusable trust (503); a wrong `Origin` (403: `/ws/web`
-requires exactly the allowed web origin, `/ws/cli` and `/link` refuse any); and a bearer
+requires exactly one listed web origin, `/ws/cli` and `/link` refuse any); and a bearer
 that is absent, carried the wrong way (`Sec-WebSocket-Protocol: switchboard.v1,
 bearer.<jwt>` on the person routes, `Authorization: Bearer` on `/link`), forged, expired,
 for another audience or for another organization (401). It verifies against an

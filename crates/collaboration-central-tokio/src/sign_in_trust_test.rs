@@ -300,10 +300,25 @@ async fn native_keys_refuse_a_redirect_and_an_oversized_document() -> TestResult
 )]
 #[tokio::test]
 async fn a_host_with_invalid_link_trust_never_opens() -> TestResult {
-    let changes: [fn(&mut SignInTrustSettings); 3] = [
+    let changes: [fn(&mut SignInTrustSettings); 9] = [
         |settings| settings.cli_link_audience = settings.machine_audience.clone(),
         |settings| settings.web_link_audience = settings.audience.clone(),
         |settings| settings.allowed_web_origin = "null".into(),
+        |settings| settings.allowed_web_origin = "https://*.example.invalid".into(),
+        |settings| settings.allowed_web_origin = "https://app.example.invalid/foo".into(),
+        |settings| settings.allowed_web_origin = "https://app.example.invalid,".into(),
+        |settings| {
+            settings.allowed_web_origin =
+                "https://auth.example.invalid, https://app.example.invalid".into()
+        },
+        |settings| {
+            settings.allowed_web_origin =
+                "https://app.example.invalid,https://app.example.invalid".into()
+        },
+        |settings| {
+            settings.allowed_web_origin =
+                "https://a.test,https://b.test,https://c.test,https://d.test,https://e.test".into()
+        },
     ];
     for change in changes {
         let root = tempfile::tempdir()?;
@@ -319,4 +334,79 @@ async fn a_host_with_invalid_link_trust_never_opens() -> TestResult {
         );
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn a_host_accepts_one_through_four_canonical_web_origins() {
+    let origins = [
+        "https://auth.example.invalid",
+        "https://app.example.invalid",
+        "https://third.example.invalid",
+        "https://fourth.example.invalid",
+    ];
+    for count in 1..=4 {
+        let root = tempfile::tempdir().unwrap();
+        let mut configured = settings("http://127.0.0.1:1/jwks".into());
+        configured.allowed_web_origin = origins[..count].join(",");
+        let expected = configured.allowed_web_origin.clone();
+        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+
+        let host = crate::TokioWorkspaceHost::open_with_signin(root.path(), clock, configured)
+            .await
+            .unwrap();
+
+        assert_eq!(host.allowed_web_origin(), Some(expected.as_str()));
+        host.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_listed_app_origin_never_becomes_a_trusted_jwt_issuer() {
+    use collaboration_central_conformance::signin_fixtures as signed;
+    use collaboration_central_core::central_link_gate::CentralLinkRoute;
+
+    // Arrange: real JWKS and signatures with the same key for both issuers.
+    let keys = PublishedKeys::start().await.unwrap();
+    let mut configured = settings(keys.url.clone());
+    configured.web_link_audience = signed::WEB_LINK_AUDIENCE.to_owned();
+    let app_origin = "https://app.example.invalid";
+    configured.allowed_web_origin = format!("{},{app_origin}", configured.issuer);
+    let trust = NativeSignInTrust::new(configured).unwrap();
+    let clock =
+        Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(NOW_SECONDS * 1000)).unwrap());
+    let organization = OrganizationId::try_from(ORGANIZATION.to_owned()).unwrap();
+    let verifier = trust
+        .for_link_upgrade(organization.clone(), Arc::new(SignInTestClock(clock)))
+        .unwrap();
+    let person = signed::Person::owner(ORGANIZATION, NOW_SECONDS).unwrap();
+    let token = signed::person_link::person_link_bearer(&person, NOW_SECONDS, 100, 140).unwrap();
+    let mut claims: serde_json::Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(token.split('.').nth(1).unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    claims["iss"] = json!(app_origin);
+    let wrong_issuer = signed::sign(
+        &json!({"typ":"at+jwt","alg":"EdDSA","kid":"stamp-a"}),
+        &claims,
+        7,
+    )
+    .unwrap();
+
+    // Act / Assert: admitting app's Origin does not admit app-issued tokens.
+    assert!(
+        verifier
+            .verify_public_link(CentralLinkRoute::Web, &token, &organization)
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        verifier
+            .verify_public_link(CentralLinkRoute::Web, &wrong_issuer, &organization)
+            .await,
+        Err(axum::http::StatusCode::UNAUTHORIZED),
+    );
+    assert_eq!(keys.fetches.load(Ordering::SeqCst), 1);
+    keys.shutdown().await.unwrap();
 }

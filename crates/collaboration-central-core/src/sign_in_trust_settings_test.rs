@@ -99,3 +99,34 @@ fn the_allowed_web_origin_is_canonical_and_never_central_itself_by_default() {
         assert!(!settings.link_trust_is_valid(), "{origin}");
     }
 }
+
+#[test]
+fn link_trust_accepts_only_bounded_unique_canonical_origin_lists() {
+    let origins = [
+        "https://auth.example.invalid",
+        "https://app.example.invalid",
+        "https://third.example.invalid",
+        "https://fourth.example.invalid",
+        "https://fifth.example.invalid",
+    ];
+    let mut settings = link_settings();
+    for count in 1..=4 {
+        settings.allowed_web_origin = origins[..count].join(",");
+        assert!(settings.link_trust_is_valid());
+        assert_eq!(settings.issuer, "https://signin.example.invalid");
+        assert_eq!(
+            settings.jwks_url,
+            "https://signin.example.invalid/api/auth/jwks"
+        );
+    }
+    for invalid in [
+        origins.join(","),
+        format!("{},{}", origins[0], origins[0]),
+        format!("{},", origins[0]),
+        format!("{}, {}", origins[0], origins[1]),
+        format!("{},https://*.example.invalid", origins[0]),
+    ] {
+        settings.allowed_web_origin = invalid;
+        assert!(!settings.link_trust_is_valid());
+    }
+}

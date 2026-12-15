@@ -139,7 +139,7 @@ async fn a_request_prints_the_owners_link_and_the_id_to_pass() {
     let printed = String::from_utf8(stdout).unwrap();
     assert!(
         printed.contains(&format!(
-            "  approve in Switchboard: https://auth.getagentswitchboard.com/approvals/{APPROVAL}\n"
+            "  approve in Switchboard: https://app.getagentswitchboard.com/approvals/{APPROVAL}\n"
         )),
         "{printed}"
     );

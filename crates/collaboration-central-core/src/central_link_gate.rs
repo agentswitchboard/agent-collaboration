@@ -13,10 +13,13 @@ use fleet_signin::person_proof::PersonClientType;
 pub const LINK_SUBPROTOCOL: &str = "switchboard.v1";
 const BEARER_SUBPROTOCOL_PREFIX: &str = "bearer.";
 
+/// The deployment admits at most four exact browser origins on `/ws/web`.
+pub const MAX_ALLOWED_WEB_ORIGINS: usize = 4;
+
 /// One of Central's WebSocket routes under `/v1/organizations/{organization}`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CentralLinkRoute {
-    /// `/ws/web`: Sign-in's web app, from exactly the allowed browser origin.
+    /// `/ws/web`: a web app, from exactly one of the configured browser origins.
     Web,
     /// `/ws/cli`: the owner's command line, with no `Origin` at all.
     Cli,
@@ -110,10 +113,8 @@ pub fn check_link_upgrade<'a>(
         return Err(LinkGateRefusal::NotUpgrade);
     }
     let origin_admitted = match route {
-        CentralLinkRoute::Web => {
-            is_canonical_web_origin(allowed_web_origin)
-                && matches!(request.origin, [origin] if *origin == allowed_web_origin)
-        }
+        CentralLinkRoute::Web => parse_allowed_web_origins(allowed_web_origin)
+            .is_some_and(|allowed| matches!(request.origin, [origin] if allowed.contains(origin))),
         CentralLinkRoute::Cli | CentralLinkRoute::Machine => request.origin.is_empty(),
     };
     if !origin_admitted {
@@ -130,6 +131,23 @@ pub fn check_link_upgrade<'a>(
             machine_bearer(request.authorization).ok_or(LinkGateRefusal::Credential)
         }
     }
+}
+
+/// Parse 1..=4 unique comma-separated canonical origins without trimming or
+/// normalizing: a malformed entry invalidates the entire deployment list.
+#[must_use]
+pub fn parse_allowed_web_origins(value: &str) -> Option<Vec<&str>> {
+    let mut origins = Vec::new();
+    for origin in value.split(',') {
+        if origins.len() == MAX_ALLOWED_WEB_ORIGINS
+            || !is_canonical_web_origin(origin)
+            || origins.contains(&origin)
+        {
+            return None;
+        }
+        origins.push(origin);
+    }
+    Some(origins)
 }
 
 /// The bearer from every `Sec-WebSocket-Protocol` value: exactly the two
@@ -158,6 +176,9 @@ pub fn parse_link_subprotocols<'a>(values: &[&'a str]) -> Option<&'a str> {
 /// an uppercase host, a default port, user information and `null` are refused.
 #[must_use]
 pub fn is_canonical_web_origin(value: &str) -> bool {
+    if value.contains('*') {
+        return false;
+    }
     let Ok(url) = url::Url::parse(value) else {
         return false;
     };
