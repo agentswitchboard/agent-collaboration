@@ -64,4 +64,6 @@ mod test_fixtures;
 #[cfg(test)]
 mod test_store;
 #[cfg(test)]
+pub(crate) use test_store::SqliteCentral;
+#[cfg(test)]
 mod tool_calls_test;

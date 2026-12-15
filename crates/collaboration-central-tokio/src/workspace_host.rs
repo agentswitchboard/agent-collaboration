@@ -172,10 +172,20 @@ pub struct TokioWorkspaceHost {
     pub(crate) ticket_feed_wakes: TicketFeedWakes,
     #[cfg(feature = "test-support")]
     fixture_link_calls: bool,
+    #[cfg(feature = "test-support")]
+    pre_open_engine_read_faults:
+        std::sync::Mutex<BTreeMap<OrganizationId, fleet_runtime::EngineReadFault>>,
 }
 impl TokioWorkspaceHost {
     pub async fn open(root: &Path, clock: Arc<dyn RuntimeClock>) -> Result<Self, StoreFailure> {
-        Self::open_configured(root, clock, None).await
+        Self::open_configured(
+            root,
+            clock,
+            None,
+            #[cfg(feature = "test-support")]
+            BTreeMap::new(),
+        )
+        .await
     }
 
     /// Sign-in trust is supplied before reopening any on-disk organization.
@@ -186,18 +196,47 @@ impl TokioWorkspaceHost {
         clock: Arc<dyn RuntimeClock>,
         settings: SignInTrustSettings,
     ) -> Result<Self, StoreFailure> {
-        if !settings.link_trust_is_valid() {
-            return Err(StoreFailure::Unavailable);
-        }
-        let trust = NativeSignInTrust::new(settings).map_err(|_| StoreFailure::Unavailable)?;
-        Self::open_configured(root, clock, Some(Arc::new(trust))).await
+        Self::open_configured(
+            root,
+            clock,
+            Some(settings),
+            #[cfg(feature = "test-support")]
+            BTreeMap::new(),
+        )
+        .await
+    }
+
+    /// Arm one discovery fault per organization before eager recovery opens its store.
+    #[cfg(feature = "test-support")]
+    pub async fn open_with_signin_and_pre_open_read_faults(
+        root: &Path,
+        clock: Arc<dyn RuntimeClock>,
+        sign_in: SignInTrustSettings,
+        pre_open_read_faults: BTreeMap<OrganizationId, fleet_runtime::EngineReadFault>,
+    ) -> Result<Self, StoreFailure> {
+        Self::open_configured(root, clock, Some(sign_in), pre_open_read_faults).await
     }
 
     async fn open_configured(
         root: &Path,
         clock: Arc<dyn RuntimeClock>,
-        sign_in: Option<Arc<NativeSignInTrust>>,
+        settings: Option<SignInTrustSettings>,
+        #[cfg(feature = "test-support")] pre_open_read_faults: BTreeMap<
+            OrganizationId,
+            fleet_runtime::EngineReadFault,
+        >,
     ) -> Result<Self, StoreFailure> {
+        let sign_in = match settings {
+            Some(settings) => {
+                if !settings.link_trust_is_valid() {
+                    return Err(StoreFailure::Unavailable);
+                }
+                let trust =
+                    NativeSignInTrust::new(settings).map_err(|_| StoreFailure::Unavailable)?;
+                Some(Arc::new(trust))
+            }
+            None => None,
+        };
         tokio::fs::create_dir_all(root.join("central"))
             .await
             .map_err(|_| StoreFailure::Unavailable)?;
@@ -227,6 +266,8 @@ impl TokioWorkspaceHost {
             ticket_feed_wakes: TicketFeedWakes::default(),
             #[cfg(feature = "test-support")]
             fixture_link_calls: false,
+            #[cfg(feature = "test-support")]
+            pre_open_engine_read_faults: std::sync::Mutex::new(pre_open_read_faults),
         };
         let mut entries = tokio::fs::read_dir(root.join("central"))
             .await
@@ -282,6 +323,15 @@ impl TokioWorkspaceHost {
                 fleet_runtime::engine_alarm_decider(due_batches.clone()),
             ),
         );
+        #[cfg(feature = "test-support")]
+        if let Some(fault) = self
+            .pre_open_engine_read_faults
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(organization)
+        {
+            storage.inject_engine_read_fault(fault);
+        }
         let central = WorkspaceRuntime::new(
             FleetRuntime::open(
                 organization.clone(),

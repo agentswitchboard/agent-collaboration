@@ -4,9 +4,9 @@
 //! a row whose subject cannot be read is passed over without blocking the rest.
 use super::due_batch_execution::{OrderedRowControl, TimedDueDispatch, TimedRowOutcome};
 use super::engine_host_binding::{EngineHost, FleetEngine};
-use central_engine_model::{DueEntry, EngineTime, InstanceKey, MachineKind};
+use central_engine_model::{DueEntry, EngineTime, InstanceKey, MachineKind, RetirementThreshold};
 use central_storage::{CorruptReason, StoreFailure};
-use fleet_contracts::{AlarmResult, LegacyUnitOutcome};
+use fleet_contracts::{AlarmResult, EngineSubject, LegacyUnitOutcome};
 
 impl<Host: EngineHost> FleetEngine<'_, Host> {
     /// Returns the work done and whether Central's store failed.
@@ -48,18 +48,30 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         (work, false)
     }
 
-    /// Charges an unreadable row to its own record, when that record's gate lets
-    /// it run: a retired record or one waiting for its next try is left alone.
-    /// Returns whether Central's store failed.
     async fn fail_unreadable_row(
         &self,
         control: OrderedRowControl,
         key: InstanceKey,
         reason: CorruptReason,
     ) -> bool {
-        let subject = (control.attempt_subject)(key);
+        self.fail_unreadable_subject(
+            &(control.attempt_subject)(key),
+            control.retirement_threshold,
+            reason,
+        )
+        .await
+    }
+
+    /// Charge only this subject when its gate allows another attempt.
+    /// Returns whether Central's store failed.
+    pub async fn fail_unreadable_subject(
+        &self,
+        subject: &EngineSubject,
+        threshold: RetirementThreshold,
+        reason: CorruptReason,
+    ) -> bool {
         let (_, central_down) = self
-            .run_attempt_controlled_unit(&subject, control.retirement_threshold, async |_| {
+            .run_attempt_controlled_unit(subject, threshold, async |_| {
                 Err(LegacyUnitOutcome::from(StoreFailure::Corrupt { reason }))
             })
             .await;
