@@ -1,12 +1,13 @@
-use super::due_batch_execution::WholeUnitOutcome;
+use super::due_batch_execution::{DueDiscoveryError, SourceDiscovery, WholeUnitOutcome};
 use super::engine_host_binding::{EngineHost, FleetEngine};
+use super::machine_store_adapter::classify_corrupt_subject_row;
 use super::{
     attempt_statements::plan_observed_attempt_delete,
     attempt_store::read_guarded_attempt,
     transition_batch_writes::{BatchApplyFailure, classify_batch_application},
 };
 use central_engine_model::{AttemptState, RetirementThreshold};
-use central_storage::{AlarmUpdate, StatementBatch, StoreFailure};
+use central_storage::{AlarmPublicationFailure, AlarmUpdate, StatementBatch, StoreFailure};
 use fleet_contracts::{
     AlarmResult, ControlGate, EngineSubject, FailureOutcome, LegacyUnitOutcome, ObservedControl,
 };
@@ -75,6 +76,76 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                 ),
                 None => (empty, false),
             },
+        }
+    }
+
+    /// Poll discovery only after the source gate admits it. A successful read
+    /// clears only the failure observed at that gate.
+    pub async fn run_source_controlled_discovery<T, F>(
+        &self,
+        subject: &EngineSubject,
+        discover: F,
+    ) -> SourceDiscovery<T>
+    where
+        F: Future<Output = Result<T, DueDiscoveryError>>,
+    {
+        let observed = match self
+            .check_attempt_control_gate(subject, RetirementThreshold::DEFAULT)
+            .await
+        {
+            ControlGate::Run(observed) => observed,
+            ControlGate::Skip | ControlGate::Uncertain => return SourceDiscovery::Skipped,
+            ControlGate::CentralDown(failure) => {
+                self.observe_engine_store_down(subject, failure.clone());
+                return SourceDiscovery::StoreDown(failure);
+            }
+        };
+        match discover.await {
+            Ok(value) => match self
+                .clear_observed_attempt_control(subject, &observed)
+                .await
+            {
+                Ok(())
+                | Err(BatchApplyFailure::Superseded | BatchApplyFailure::StorageAnswerLost) => {
+                    SourceDiscovery::Discovered(value)
+                }
+                Err(BatchApplyFailure::StorageFailed(failure)) => {
+                    SourceDiscovery::StoreDown(failure)
+                }
+                Err(BatchApplyFailure::Rejected(_)) => {
+                    SourceDiscovery::StoreDown(StoreFailure::Unavailable)
+                }
+            },
+            Err(DueDiscoveryError::InvalidBounds(_)) => {
+                SourceDiscovery::StoreDown(StoreFailure::AlarmUnpublishable {
+                    reason: AlarmPublicationFailure::NowOutOfRange,
+                })
+            }
+            Err(DueDiscoveryError::ReadFailed(StoreFailure::AnswerLost)) => {
+                SourceDiscovery::Skipped
+            }
+            Err(DueDiscoveryError::ReadFailed(StoreFailure::Corrupt { reason })) => {
+                match self
+                    .record_control_attempt_failure_for_workspaces(
+                        subject,
+                        classify_corrupt_subject_row(reason),
+                        RetirementThreshold::DEFAULT,
+                        &[],
+                    )
+                    .await
+                {
+                    FailureOutcome::StoreDown(failure) => SourceDiscovery::StoreDown(failure),
+                    FailureOutcome::Recorded(_)
+                    | FailureOutcome::Superseded
+                    | FailureOutcome::Uncertain => SourceDiscovery::Skipped,
+                }
+            }
+            Err(DueDiscoveryError::ReadFailed(
+                failure @ (StoreFailure::Unavailable | StoreFailure::AlarmUnpublishable { .. }),
+            )) => {
+                self.observe_engine_store_down(subject, failure.clone());
+                SourceDiscovery::StoreDown(failure)
+            }
         }
     }
 

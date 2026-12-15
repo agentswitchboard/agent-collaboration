@@ -587,6 +587,14 @@ async fn workerd_durable_floor_wins_after_clock_rollback() -> Result<()> {
 }
 
 #[tokio::test]
+async fn workerd_unreadable_approval_due_entry_charges_only_its_own_attempt() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let result = collaboration_central_conformance::approval_authority_scenarios::unreadable_approval_due_entry_charges_only_its_own_attempt(&fixture).await;
+    fixture.close().await?;
+    result
+}
+
+#[tokio::test]
 async fn workerd_corrupt_approval_charges_only_its_own_attempt() -> Result<()> {
     let fixture = Fixture::with_production_dispatcher().await?;
     let result = collaboration_central_conformance::approval_authority_scenarios::corrupt_approval_charges_only_its_own_attempt(&fixture).await;
