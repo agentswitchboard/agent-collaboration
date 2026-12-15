@@ -22,6 +22,7 @@ import {
   signinAlarmSchema,
   scratchDirectory,
   stockCounters,
+  workspaceDrainSchema,
   type DueViewQueryResult,
 } from "./workerd-due-view-fixture.ts";
 import {
@@ -31,9 +32,15 @@ import {
 
 test("the shipped Workerd alarm fits 330 reads and loses the bound without the expiry index", async (context): Promise<void> => {
   const fixtures = seedHistory(10_000, 50, 50);
-  await prepareDueViewStore("indexed", [...oldSchema, dueSchema, signinAlarmSchema, ...fixtures]);
+  await prepareDueViewStore("indexed", [
+    ...oldSchema,
+    dueSchema,
+    signinAlarmSchema,
+    workspaceDrainSchema,
+    ...fixtures,
+  ]);
   const actual = await runDueViewQuery("indexed", nextAlarm);
-  assert.deepEqual(alarmTimePair(actual.rows, true), [300_000, 300_000]);
+  assert.deepEqual(alarmTimePair(actual.rows, true), [300_000, null]);
   assert.equal(actual.rowsWritten, 0);
   assert.ok(actual.rowsRead <= 330, JSON.stringify(actual));
 
@@ -61,6 +68,7 @@ test("the shipped Workerd alarm fits 330 reads and loses the bound without the e
     ...oldSchema,
     noExpiry,
     signinAlarmSchema,
+    workspaceDrainSchema,
     ...fixtures,
   ]);
   const lostExpiry = await runDueViewQuery("lost-expiry", nextAlarm);
@@ -72,7 +80,13 @@ test("the shipped Workerd alarm fits 330 reads and loses the bound without the e
   );
 
   const noWake = replaceRequiredSql(dueSchema, "INDEXED BY wakes_due", "NOT INDEXED");
-  await prepareDueViewStore("lost-wake", [...oldSchema, noWake, signinAlarmSchema, ...fixtures]);
+  await prepareDueViewStore("lost-wake", [
+    ...oldSchema,
+    noWake,
+    signinAlarmSchema,
+    workspaceDrainSchema,
+    ...fixtures,
+  ]);
   const lostWake = await runDueViewQuery("lost-wake", nextAlarm);
   assert.deepEqual(lostWake.rows, actual.rows);
   assert.ok(lostWake.rowsRead > 330, JSON.stringify(lostWake));
@@ -179,6 +193,9 @@ function populatedDueHistory(): { readonly name: string; readonly seed: readonly
   ];
 }
 
+const workspaceDrainMinimum =
+  "SELECT MIN(due_at_ms) AS due_at_ms FROM workspace_drain_due_rows WHERE contributes_to_alarm = 1";
+
 test("a populated masked job and fixed active history agree on both backends", async (context): Promise<void> => {
   const historyReads: number[] = [];
   const selections: unknown[][] = [];
@@ -197,8 +214,8 @@ test("a populated masked job and fixed active history agree on both backends", a
       assert.deepEqual(alarmTimePair(old.rows, false), expected);
       const expectedAlarm = {
         "all-finished": [null, null],
-        "held-jobs": [180_000, 840_000],
-      }[name] ?? [300_000, 300_000];
+        "held-jobs": [180_000, null],
+      }[name] ?? [300_000, null];
       assert.deepEqual(expected, expectedAlarm);
       const mainLists = name.startsWith("sparse-") ? await dueLists(name, native, false) : null;
       const mainMs = timeStock(previous);
@@ -218,9 +235,11 @@ test("a populated masked job and fixed active history agree on both backends", a
       const migrationStarted = performance.now();
       await runDueViewQuery(name, signinAlarmSchema, { setup: true });
       await runDueViewQuery(name, noticeWindowSchema, { setup: true });
+      await runDueViewQuery(name, workspaceDrainSchema, { setup: true });
       native.exec(dueSchema);
       native.exec(signinAlarmSchema);
       native.exec(noticeWindowSchema);
+      native.exec(workspaceDrainSchema);
       const stockMigrationMs = performance.now() - migrationStarted;
       const actual = await runDueViewQuery(name, nextAlarm);
       const notices =
@@ -233,6 +252,14 @@ test("a populated masked job and fixed active history agree on both backends", a
       if (notices !== null) {
         assert.deepEqual(notices.rows, [{ due_at_ms: name === "held-jobs" ? 720_000 : 300_000 }]);
         assert.equal(notices.rowsWritten, 0);
+      }
+      const drains =
+        name === "open-windows" || name === "held-jobs"
+          ? await runDueViewQuery(name, workspaceDrainMinimum)
+          : null;
+      if (drains !== null) {
+        assert.deepEqual(drains.rows, [{ due_at_ms: name === "held-jobs" ? 840_000 : 300_000 }]);
+        assert.equal(drains.rowsWritten, 0);
       }
       const current = native.prepare(nextAlarm);
       assert.deepEqual(alarmTimePair(actual.rows, true), expected);
@@ -249,6 +276,7 @@ test("a populated masked job and fixed active history agree on both backends", a
           stockMsFor1000: [mainMs, timeStock(current)],
           stockCounters: [mainStock, stockCounters(database, nextAlarm)],
           noticeRows: notices?.rowsRead,
+          drainRows: drains?.rowsRead,
           indexBuilds,
           stockMigrationMs,
         }),
@@ -263,7 +291,7 @@ test("a populated masked job and fixed active history agree on both backends", a
       native.close();
     }
   }
-  // Measured with per-window notice subjects (0019) over 50 open windows.
+  // Measured with per-window notice subjects (0019) and per-workspace drain subjects (0035) over 50 open windows and 50 active drains.
   assert.deepEqual(historyReads, [317, 317]);
   assert.deepEqual(selections[0], selections[1]);
 });
@@ -318,12 +346,13 @@ test("the final Central schema keeps delivered direct marks within 330 sparse re
       dueSchema,
       signinAlarmSchema,
       ddl,
+      workspaceDrainSchema,
       ...fixtures,
       ...sparseDirectReceiptHistory,
     ]);
     const alarm = await runDueViewQuery(name, nextAlarm);
 
-    assert.deepEqual(alarmTimePair(alarm.rows, true), [300_000, 300_000]);
+    assert.deepEqual(alarmTimePair(alarm.rows, true), [300_000, null]);
     assert.equal(alarm.rowsWritten, 0);
     assert.equal(alarm.rowsRead <= 330, limit, JSON.stringify(alarm));
     context.diagnostic(JSON.stringify({ name, rowsRead: alarm.rowsRead }));
@@ -346,6 +375,7 @@ test("the Workerd alarm stays within 330 reads with machine allowance rows", asy
     signinAlarmSchema,
     receipts,
     allowances,
+    workspaceDrainSchema,
     ...seedHistory(10_000, 50, 50, "machine-allowances"),
     ...sparseDirectReceiptHistory,
     "INSERT INTO login_machine_allowances SELECT workspace_id, (SELECT machine_id FROM login_machines LIMIT 1), workspace_id, 'active', 'fixture', 'automatic', created_at, updated_at FROM directory_workspaces ORDER BY workspace_id LIMIT 1000",
@@ -356,7 +386,7 @@ test("the Workerd alarm stays within 330 reads with machine allowance rows", asy
   );
   assert.deepEqual(stored.rows, [{ allowances: 1000 }]);
   const alarm = await runDueViewQuery(object, nextAlarm);
-  assert.deepEqual(alarmTimePair(alarm.rows, true), [300_000, 300_000]);
+  assert.deepEqual(alarmTimePair(alarm.rows, true), [300_000, null]);
   assert.equal(alarm.rowsWritten, 0);
   assert.ok(alarm.rowsRead <= 330, JSON.stringify(alarm));
   context.diagnostic(JSON.stringify({ allowanceRows: 1000, alarmRowsRead: alarm.rowsRead }));
