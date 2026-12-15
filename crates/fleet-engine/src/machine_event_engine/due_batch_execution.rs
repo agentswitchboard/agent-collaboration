@@ -2,40 +2,41 @@ use super::checked_attempts::{CheckedDueFailure, CheckedDueUnit};
 use super::{
     engine_host_binding::{EngineHost, FleetEngine},
     machine_event_execution::MachineEventOutcome,
-    machine_store_adapter::classify_corrupt_subject_row,
-    transition_batch_writes::BatchApplyFailure,
 };
 use central_engine_model::{
     DueBatchPolicy, DueEntry, DueListKind, DueRow, EngineTime, InstanceKey, MachineKind,
     RetirementThreshold,
 };
 use central_storage::{
-    AlarmPublication, AlarmPublicationFailure, AlarmUpdate, BatchOutcome, EngineAlarmPlan,
-    StatementBatch, StoreFailure,
+    AlarmPublication, AlarmUpdate, BatchOutcome, EngineAlarmPlan, StatementBatch, StoreFailure,
 };
-use fleet_contracts::{
-    AlarmNotPublished, AlarmResult, ControlGate, EngineSubject, EventCompletion, FailureOutcome,
-};
+use fleet_contracts::{AlarmNotPublished, AlarmResult, EngineSubject, EventCompletion};
 use fleet_runtime_ports::{CentralStore, workspace_decode_error::corrupt};
 use futures_util::{StreamExt, stream};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "due_batch_execution_test.rs"]
+mod tests;
 
 pub enum DueCutoff {
     BatchStart,
     LookAheadHorizon,
 }
 /// How one kind's due rows run within a batch.
+#[derive(Clone, Copy)]
 pub enum TimedRowOrder {
-    /// Each row is its own unit, run alongside every other unit. An unreadable
-    /// row fails the kind's whole list under its source record.
-    Concurrent,
+    /// Each named row runs as its own unit. An unreadable row fails its own
+    /// attempt. A row without a readable subject is skipped.
+    Concurrent(OrderedRowControl),
     /// The kind's rows run one after another as a single unit, each under its
     /// own attempt record, so rows that share a turn never skip each other. An
     /// unreadable row fails its own record and the rest still run.
     OneAtATime(OrderedRowControl),
 }
-/// The attempt record each row of an in-order kind runs under.
+/// The attempt record each row of a timed kind runs under.
 #[derive(Clone, Copy)]
 pub struct OrderedRowControl {
     pub attempt_subject: fn(InstanceKey) -> EngineSubject,
@@ -87,14 +88,27 @@ enum DueBatchUnit<TimedKind, WholeKind> {
     TimedMachineRow(
         TimedKind,
         #[cfg_attr(
-            not(feature = "test-support"),
+            not(any(feature = "test-support", test)),
             expect(
                 dead_code,
-                reason = "the source kind labels only the test-support visit receipt"
+                reason = "only tests and visit receipts inspect the source kind"
             )
         )]
         MachineKind,
         DueRow,
+    ),
+    UnreadableTimedRow(
+        #[cfg_attr(
+            not(any(feature = "test-support", test)),
+            expect(
+                dead_code,
+                reason = "only tests and visit receipts inspect the source kind"
+            )
+        )]
+        MachineKind,
+        OrderedRowControl,
+        InstanceKey,
+        central_storage::CorruptReason,
     ),
     /// Each row's start is recorded when that row runs.
     TimedMachineRowsInOrder(TimedKind, MachineKind, OrderedRowControl, Vec<DueEntry>),
@@ -105,6 +119,7 @@ impl<TimedKind, WholeKind> DueBatchUnit<TimedKind, WholeKind> {
     fn build_due_unit_start_receipt(&self, now: EngineTime) -> Option<fleet_runtime::DueUnitStart> {
         let (kind, key) = match self {
             Self::TimedMachineRow(_, kind, row) => (kind.0, row.key.0.clone()),
+            Self::UnreadableTimedRow(kind, _, key, _) => (kind.0, key.0.clone()),
             Self::TimedMachineRowsInOrder(..) => return None,
             Self::Whole(_, unit) => (
                 unit.attempt_subject.kind.0,
@@ -116,6 +131,36 @@ impl<TimedKind, WholeKind> DueBatchUnit<TimedKind, WholeKind> {
             machine_kind: kind.to_owned(),
             subject_key: key,
         })
+    }
+}
+
+fn timed_source_units<TimedKind: Copy, WholeKind>(
+    kind: TimedKind,
+    machine_kind: MachineKind,
+    row_order: TimedRowOrder,
+    entries: Vec<DueEntry>,
+) -> Vec<DueBatchUnit<TimedKind, WholeKind>> {
+    match row_order {
+        TimedRowOrder::Concurrent(control) => entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                DueEntry::Due(row) => Some(DueBatchUnit::TimedMachineRow(kind, machine_kind, row)),
+                DueEntry::Unreadable { key, reason } => Some(DueBatchUnit::UnreadableTimedRow(
+                    machine_kind,
+                    control,
+                    key,
+                    reason,
+                )),
+                DueEntry::UnreadableSubject { .. } => None,
+            })
+            .collect(),
+        TimedRowOrder::OneAtATime(_) if entries.is_empty() => Vec::new(),
+        TimedRowOrder::OneAtATime(control) => vec![DueBatchUnit::TimedMachineRowsInOrder(
+            kind,
+            machine_kind,
+            control,
+            entries,
+        )],
     }
 }
 
@@ -244,76 +289,6 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         }
     }
 
-    /// Poll discovery only after the source gate admits it. A successful read
-    /// clears only the failure observed at that gate.
-    pub async fn run_source_controlled_discovery<T, F>(
-        &self,
-        subject: &EngineSubject,
-        discover: F,
-    ) -> SourceDiscovery<T>
-    where
-        F: Future<Output = Result<T, DueDiscoveryError>>,
-    {
-        let observed = match self
-            .check_attempt_control_gate(subject, RetirementThreshold::DEFAULT)
-            .await
-        {
-            ControlGate::Run(observed) => observed,
-            ControlGate::Skip | ControlGate::Uncertain => return SourceDiscovery::Skipped,
-            ControlGate::CentralDown(failure) => {
-                self.observe_engine_store_down(subject, failure.clone());
-                return SourceDiscovery::StoreDown(failure);
-            }
-        };
-        match discover.await {
-            Ok(value) => match self
-                .clear_observed_attempt_control(subject, &observed)
-                .await
-            {
-                Ok(())
-                | Err(BatchApplyFailure::Superseded | BatchApplyFailure::StorageAnswerLost) => {
-                    SourceDiscovery::Discovered(value)
-                }
-                Err(BatchApplyFailure::StorageFailed(failure)) => {
-                    SourceDiscovery::StoreDown(failure)
-                }
-                Err(BatchApplyFailure::Rejected(_)) => {
-                    SourceDiscovery::StoreDown(StoreFailure::Unavailable)
-                }
-            },
-            Err(DueDiscoveryError::InvalidBounds(_)) => {
-                SourceDiscovery::StoreDown(StoreFailure::AlarmUnpublishable {
-                    reason: AlarmPublicationFailure::NowOutOfRange,
-                })
-            }
-            Err(DueDiscoveryError::ReadFailed(StoreFailure::AnswerLost)) => {
-                SourceDiscovery::Skipped
-            }
-            Err(DueDiscoveryError::ReadFailed(StoreFailure::Corrupt { reason })) => {
-                match self
-                    .record_control_attempt_failure_for_workspaces(
-                        subject,
-                        classify_corrupt_subject_row(reason),
-                        RetirementThreshold::DEFAULT,
-                        &[],
-                    )
-                    .await
-                {
-                    FailureOutcome::StoreDown(failure) => SourceDiscovery::StoreDown(failure),
-                    FailureOutcome::Recorded(_)
-                    | FailureOutcome::Superseded
-                    | FailureOutcome::Uncertain => SourceDiscovery::Skipped,
-                }
-            }
-            Err(DueDiscoveryError::ReadFailed(
-                failure @ (StoreFailure::Unavailable | StoreFailure::AlarmUnpublishable { .. }),
-            )) => {
-                self.observe_engine_store_down(subject, failure.clone());
-                SourceDiscovery::StoreDown(failure)
-            }
-        }
-    }
-
     async fn run_due_batch(&self, now: EngineTime) -> AlarmResult {
         let policy = DueBatchPolicy::DEFAULT;
         let Some(horizon) = now
@@ -340,27 +315,17 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                     .await?;
                 let has_more = entries.len() > policy.per_kind_cap;
                 entries.truncate(policy.per_kind_cap);
-                // Concurrent rows share the source record. Validate the whole list
-                // before clearing that record. Ordered rows fail individually.
-                let kind_units = match timed_source_schedule.row_order {
-                    TimedRowOrder::Concurrent => central_engine_model::readable_due_rows(entries)
-                        .map_err(|reason| {
-                            DueDiscoveryError::ReadFailed(StoreFailure::Corrupt { reason })
-                        })?
-                        .into_iter()
-                        .map(|row| DueBatchUnit::TimedMachineRow(kind, machine_kind, row))
-                        .collect(),
-                    TimedRowOrder::OneAtATime(_) if entries.is_empty() => Vec::new(),
-                    TimedRowOrder::OneAtATime(control) => {
-                        vec![DueBatchUnit::TimedMachineRowsInOrder(
-                            kind,
-                            machine_kind,
-                            control,
-                            entries,
-                        )]
-                    }
-                };
-                Ok((has_more, kind_units))
+                // Both orders charge unreadable rows to their subjects during
+                // dispatch. Only discovery failures belong to the source.
+                Ok((
+                    has_more,
+                    timed_source_units(
+                        kind,
+                        machine_kind,
+                        timed_source_schedule.row_order,
+                        entries,
+                    ),
+                ))
             };
             match self
                 .run_source_controlled_discovery(&subject, discover)
@@ -435,6 +400,15 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                     TimedRowOutcome::CentralStoreFailed => (AlarmResult::default(), true),
                 }
             }
+            DueBatchUnit::UnreadableTimedRow(_, control, key, reason) => (
+                AlarmResult::default(),
+                self.fail_unreadable_subject(
+                    &(control.attempt_subject)(key),
+                    control.retirement_threshold,
+                    reason,
+                )
+                .await,
+            ),
             DueBatchUnit::TimedMachineRowsInOrder(kind, machine_kind, control, entries) => {
                 self.dispatch_rows_in_order(kind, machine_kind, control, entries, now)
                     .await

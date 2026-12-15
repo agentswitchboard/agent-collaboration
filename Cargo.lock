@@ -2943,6 +2943,7 @@ dependencies = [
  "fleet-runtime-ports",
  "fleet-storage-schema",
  "futures-util",
+ "hegeltest",
  "schemars 1.2.2",
  "serde",
  "serde_json",

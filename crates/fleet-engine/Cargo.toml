@@ -32,6 +32,7 @@ uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 fleet-storage-schema.workspace = true
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 sqlx = { workspace = true, features = ["sqlite", "migrate", "macros"] }
 tokio.workspace = true
 
