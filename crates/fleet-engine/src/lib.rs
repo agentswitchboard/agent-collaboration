@@ -27,9 +27,9 @@ pub use machine_event_engine::checked_attempts::{
     observe_checked_attempt, record_checked_attempt,
 };
 pub use machine_event_engine::due_batch_execution::{
-    DueCutoff, DueDiscoveryError, OrderedRowControl, TimedDueDispatch, TimedRowOrder,
-    TimedRowOutcome, TimedSourceSchedule, WholeDueUnitControl, WholeUnitOutcome, read_due_entries,
-    read_due_rows,
+    DueCutoff, DueDiscoveryError, OrderedRowControl, SourceDiscovery, TimedDueDispatch,
+    TimedRowOrder, TimedRowOutcome, TimedSourceSchedule, WholeDueUnitControl, WholeUnitOutcome,
+    read_due_entries, read_due_rows, timed_source_attempt_subject,
 };
 pub use machine_event_engine::engine_host_binding::{EngineHost, FleetEngine};
 pub use machine_event_engine::machine_event_execution::MachineEventOutcome;

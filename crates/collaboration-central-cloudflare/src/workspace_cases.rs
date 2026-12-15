@@ -336,6 +336,11 @@ pub(super) async fn control(
         object.clock.hold(request.json::<i64>().await?);
         return Response::from_json(&true);
     }
+    if path == "/test/engine-read-fault" {
+        let fault = request.json().await?;
+        object.controls.faults.arm_read(fault);
+        return Response::from_json(&true);
+    }
     let runtime = object.runtime(organization.clone()).await?;
     match path.as_str() {
         "/test/legacy-person-ticket-feed" => {
@@ -729,11 +734,6 @@ pub(super) async fn control(
         "/test/engine-commit-fault" => {
             let fault = request.json().await?;
             object.controls.faults.arm_commit(fault);
-            Response::from_json(&true)
-        }
-        "/test/engine-read-fault" => {
-            let fault = request.json().await?;
-            object.controls.faults.arm_read(fault);
             Response::from_json(&true)
         }
         "/test/machine-restore-failure" => {

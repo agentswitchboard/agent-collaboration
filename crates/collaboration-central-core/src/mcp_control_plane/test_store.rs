@@ -27,7 +27,7 @@ struct HeldBatch {
     release: oneshot::Sender<()>,
 }
 
-pub(super) struct SqliteCentral {
+pub(crate) struct SqliteCentral {
     connection: Mutex<SqliteConnection>,
     /// Cut 1: the next batch fails before its commit (nothing persists).
     fail_before_commit: AtomicBool,
@@ -71,6 +71,10 @@ impl SqliteCentral {
             .run(&mut connection)
             .await
             .unwrap();
+        Self::from_connection(connection)
+    }
+
+    pub(crate) fn from_connection(connection: SqliteConnection) -> Self {
         Self {
             connection: Mutex::new(connection),
             fail_before_commit: AtomicBool::new(false),

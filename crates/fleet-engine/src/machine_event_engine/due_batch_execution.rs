@@ -10,7 +10,8 @@ use central_engine_model::{
     RetirementThreshold,
 };
 use central_storage::{
-    AlarmPublication, AlarmUpdate, BatchOutcome, EngineAlarmPlan, StatementBatch, StoreFailure,
+    AlarmPublication, AlarmPublicationFailure, AlarmUpdate, BatchOutcome, EngineAlarmPlan,
+    StatementBatch, StoreFailure,
 };
 use fleet_contracts::{
     AlarmNotPublished, AlarmResult, ControlGate, EngineSubject, EventCompletion, FailureOutcome,
@@ -118,7 +119,14 @@ impl<TimedKind, WholeKind> DueBatchUnit<TimedKind, WholeKind> {
     }
 }
 
-fn timed_source_attempt_subject(kind: MachineKind) -> EngineSubject {
+/// A due-work source can be held independently of its individual rows.
+pub enum SourceDiscovery<T> {
+    Discovered(T),
+    Skipped,
+    StoreDown(StoreFailure),
+}
+
+pub fn timed_source_attempt_subject(kind: MachineKind) -> EngineSubject {
     EngineSubject {
         kind: MachineKind("engine_source"),
         key: InstanceKey(kind.0.into()),
@@ -236,6 +244,76 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         }
     }
 
+    /// Poll discovery only after the source gate admits it. A successful read
+    /// clears only the failure observed at that gate.
+    pub async fn run_source_controlled_discovery<T, F>(
+        &self,
+        subject: &EngineSubject,
+        discover: F,
+    ) -> SourceDiscovery<T>
+    where
+        F: Future<Output = Result<T, DueDiscoveryError>>,
+    {
+        let observed = match self
+            .check_attempt_control_gate(subject, RetirementThreshold::DEFAULT)
+            .await
+        {
+            ControlGate::Run(observed) => observed,
+            ControlGate::Skip | ControlGate::Uncertain => return SourceDiscovery::Skipped,
+            ControlGate::CentralDown(failure) => {
+                self.observe_engine_store_down(subject, failure.clone());
+                return SourceDiscovery::StoreDown(failure);
+            }
+        };
+        match discover.await {
+            Ok(value) => match self
+                .clear_observed_attempt_control(subject, &observed)
+                .await
+            {
+                Ok(())
+                | Err(BatchApplyFailure::Superseded | BatchApplyFailure::StorageAnswerLost) => {
+                    SourceDiscovery::Discovered(value)
+                }
+                Err(BatchApplyFailure::StorageFailed(failure)) => {
+                    SourceDiscovery::StoreDown(failure)
+                }
+                Err(BatchApplyFailure::Rejected(_)) => {
+                    SourceDiscovery::StoreDown(StoreFailure::Unavailable)
+                }
+            },
+            Err(DueDiscoveryError::InvalidBounds(_)) => {
+                SourceDiscovery::StoreDown(StoreFailure::AlarmUnpublishable {
+                    reason: AlarmPublicationFailure::NowOutOfRange,
+                })
+            }
+            Err(DueDiscoveryError::ReadFailed(StoreFailure::AnswerLost)) => {
+                SourceDiscovery::Skipped
+            }
+            Err(DueDiscoveryError::ReadFailed(StoreFailure::Corrupt { reason })) => {
+                match self
+                    .record_control_attempt_failure_for_workspaces(
+                        subject,
+                        classify_corrupt_subject_row(reason),
+                        RetirementThreshold::DEFAULT,
+                        &[],
+                    )
+                    .await
+                {
+                    FailureOutcome::StoreDown(failure) => SourceDiscovery::StoreDown(failure),
+                    FailureOutcome::Recorded(_)
+                    | FailureOutcome::Superseded
+                    | FailureOutcome::Uncertain => SourceDiscovery::Skipped,
+                }
+            }
+            Err(DueDiscoveryError::ReadFailed(
+                failure @ (StoreFailure::Unavailable | StoreFailure::AlarmUnpublishable { .. }),
+            )) => {
+                self.observe_engine_store_down(subject, failure.clone());
+                SourceDiscovery::StoreDown(failure)
+            }
+        }
+    }
+
     async fn run_due_batch(&self, now: EngineTime) -> AlarmResult {
         let policy = DueBatchPolicy::DEFAULT;
         let Some(horizon) = now
@@ -251,103 +329,49 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         for &kind in timed_due_dispatch.ordered_timed_source_kinds() {
             let timed_source_schedule = timed_due_dispatch.timed_source_schedule(kind);
             let subject = timed_source_attempt_subject(timed_source_schedule.machine_kind);
-            let observed = match self
-                .check_attempt_control_gate(&subject, RetirementThreshold::DEFAULT)
-                .await
-            {
-                ControlGate::Run(observed) => observed,
-                ControlGate::Skip | ControlGate::Uncertain => continue,
-                ControlGate::CentralDown(failure) => {
-                    self.observe_engine_store_down(&subject, failure);
-                    central_down = true;
-                    break;
-                }
-            };
             let cutoff = match timed_source_schedule.due_cutoff_policy {
                 DueCutoff::BatchStart => now,
                 DueCutoff::LookAheadHorizon => horizon,
             };
-            let discovered = timed_due_dispatch
-                .discover_due_entries(self.0, kind, cutoff, policy.per_kind_cap + 1)
-                .await
-                .map(|mut entries| {
-                    more_timed_rows_due |= entries.len() > policy.per_kind_cap;
-                    entries.truncate(policy.per_kind_cap);
-                    entries
-                });
             let machine_kind = timed_source_schedule.machine_kind;
-            // Rows that run concurrently share the source record: one unreadable
-            // row fails the kind's list. Rows run in order each fail alone.
-            let discovered =
-                match (discovered, timed_source_schedule.row_order) {
-                    (Ok(entries), TimedRowOrder::Concurrent) => {
-                        central_engine_model::readable_due_rows(entries)
-                            .map(|rows| {
-                                units.extend(rows.into_iter().map(|row| {
-                                    DueBatchUnit::TimedMachineRow(kind, machine_kind, row)
-                                }));
-                            })
-                            .map_err(|reason| {
-                                DueDiscoveryError::ReadFailed(StoreFailure::Corrupt { reason })
-                            })
-                    }
-                    (Ok(entries), TimedRowOrder::OneAtATime(control)) => {
-                        if !entries.is_empty() {
-                            units.push(DueBatchUnit::TimedMachineRowsInOrder(
-                                kind,
-                                machine_kind,
-                                control,
-                                entries,
-                            ));
-                        }
-                        Ok(())
-                    }
-                    (Err(failure), TimedRowOrder::Concurrent | TimedRowOrder::OneAtATime(_)) => {
-                        Err(failure)
+            let discover = async {
+                let mut entries = timed_due_dispatch
+                    .discover_due_entries(self.0, kind, cutoff, policy.per_kind_cap + 1)
+                    .await?;
+                let has_more = entries.len() > policy.per_kind_cap;
+                entries.truncate(policy.per_kind_cap);
+                // Concurrent rows share the source record. Validate the whole list
+                // before clearing that record. Ordered rows fail individually.
+                let kind_units = match timed_source_schedule.row_order {
+                    TimedRowOrder::Concurrent => central_engine_model::readable_due_rows(entries)
+                        .map_err(|reason| {
+                            DueDiscoveryError::ReadFailed(StoreFailure::Corrupt { reason })
+                        })?
+                        .into_iter()
+                        .map(|row| DueBatchUnit::TimedMachineRow(kind, machine_kind, row))
+                        .collect(),
+                    TimedRowOrder::OneAtATime(_) if entries.is_empty() => Vec::new(),
+                    TimedRowOrder::OneAtATime(control) => {
+                        vec![DueBatchUnit::TimedMachineRowsInOrder(
+                            kind,
+                            machine_kind,
+                            control,
+                            entries,
+                        )]
                     }
                 };
-            match discovered {
-                Ok(()) => {
-                    match self
-                        .clear_observed_attempt_control(&subject, &observed)
-                        .await
-                    {
-                        Ok(())
-                        | Err(
-                            BatchApplyFailure::Superseded | BatchApplyFailure::StorageAnswerLost,
-                        ) => {}
-                        Err(
-                            BatchApplyFailure::StorageFailed(_) | BatchApplyFailure::Rejected(_),
-                        ) => {
-                            central_down = true;
-                            break;
-                        }
-                    }
+                Ok((has_more, kind_units))
+            };
+            match self
+                .run_source_controlled_discovery(&subject, discover)
+                .await
+            {
+                SourceDiscovery::Discovered((has_more, kind_units)) => {
+                    more_timed_rows_due |= has_more;
+                    units.extend(kind_units);
                 }
-                Err(DueDiscoveryError::InvalidBounds(_)) => {
-                    central_down = true;
-                    break;
-                }
-                Err(DueDiscoveryError::ReadFailed(StoreFailure::AnswerLost)) => {}
-                Err(DueDiscoveryError::ReadFailed(StoreFailure::Corrupt { reason })) => {
-                    if matches!(
-                        self.record_control_attempt_failure_for_workspaces(
-                            &subject,
-                            classify_corrupt_subject_row(reason),
-                            RetirementThreshold::DEFAULT,
-                            &[]
-                        )
-                        .await,
-                        FailureOutcome::StoreDown(_)
-                    ) {
-                        central_down = true;
-                        break;
-                    }
-                }
-                Err(DueDiscoveryError::ReadFailed(
-                    failure @ (StoreFailure::Unavailable | StoreFailure::AlarmUnpublishable { .. }),
-                )) => {
-                    self.observe_engine_store_down(&subject, failure);
+                SourceDiscovery::Skipped => continue,
+                SourceDiscovery::StoreDown(_) => {
                     central_down = true;
                     break;
                 }

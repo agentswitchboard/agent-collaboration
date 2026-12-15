@@ -451,6 +451,17 @@ impl Fixture {
         .await
         .unwrap();
     }
+    pub async fn reopen_with_pre_open_read_fault(&mut self, fault: fleet_runtime::EngineReadFault) {
+        self.host.close().await;
+        self.host = TokioWorkspaceHost::open_with_signin_and_pre_open_read_faults(
+            self.root.path(),
+            self.clock.clone(),
+            settings(&self.keys.url),
+            std::collections::BTreeMap::from([(organization(), fault)]),
+        )
+        .await
+        .unwrap();
+    }
     pub async fn workspace_batch(&self, sql: &'static str, args: Vec<SqlValue>) {
         self.workspace_execute(sql, args, RowExpectation::Exactly(1))
             .await;

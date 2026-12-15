@@ -1,11 +1,20 @@
 //! Organization gating and startup re-publication; the engine owns due work.
 use crate::WorkspaceRuntime;
-use central_engine_model::{DueBatchPolicy, DueRow, EngineTime, InstanceKey};
-use central_storage::{AlarmPublicationFailure, EngineAlarmPlan, StoreFailure};
-use fleet_engine::{DueDiscoveryError, FleetEngine};
+use central_engine_model::{
+    DueBatchPolicy, DueEntry, DueListKind, DueRow, EngineTime, InstanceKey, Machine,
+    RetirementThreshold,
+};
+use central_storage::{EngineAlarmPlan, StoreFailure};
+use fleet_contracts::EngineSubject;
+use fleet_engine::{FleetEngine, SourceDiscovery, read_due_entries, timed_source_attempt_subject};
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_wakes::{WakeStore, WakeTimer};
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "central_timers_test.rs"]
+mod tests;
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(crate) async fn alarm_organization_is_provisioned(&self) -> Result<bool, StoreFailure> {
@@ -68,14 +77,24 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             return self.publish_alarm_plan(EngineAlarmPlan::Clear).await;
         }
         let now = self.execution.now()?;
-        let rows = self
-            .overdue_wake_rows(now, DueBatchPolicy::DEFAULT.per_kind_cap)
-            .await?;
         let engine = FleetEngine::new(self);
-        for row in rows {
-            if self.dispatch_overdue_wake(&engine, now, row).await {
-                break;
+        let source = timed_source_attempt_subject(WakeTimer::KIND);
+        let discover = read_due_entries(
+            self.execution.statement_host(),
+            DueListKind::Wakes,
+            now,
+            DueBatchPolicy::DEFAULT.per_kind_cap,
+        );
+        match engine
+            .run_source_controlled_discovery(&source, discover)
+            .await
+        {
+            SourceDiscovery::Discovered(entries) => {
+                self.dispatch_overdue_wake_entries(&engine, now, entries)
+                    .await;
             }
+            SourceDiscovery::Skipped => {}
+            SourceDiscovery::StoreDown(failure) => return Err(failure),
         }
         self.publish_alarm_plan(EngineAlarmPlan::Recompute).await
     }
@@ -87,29 +106,49 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         row: DueRow,
     ) -> bool {
         #[cfg(feature = "test-support")]
-        self.execution
-            .due_batches()
-            .record_unit_start(fleet_runtime::DueUnitStart {
-                batch_start_unix_millis: _started_at.timestamp_millis(),
-                machine_kind: "wake_timer".to_owned(),
-                subject_key: row.key.0.clone(),
-            });
+        self.record_wake_start(_started_at, &row.key);
         self.dispatch_due_wake(engine, row).await.1
     }
 
-    async fn overdue_wake_rows(
+    async fn dispatch_overdue_wake_entries(
         &self,
-        cutoff: EngineTime,
-        limit: usize,
-    ) -> Result<Vec<DueRow>, StoreFailure> {
-        fleet_wakes::due_wakes(self.execution.statement_host(), cutoff, limit)
-            .await
-            .map_err(|error| match error {
-                DueDiscoveryError::ReadFailed(failure) => failure,
-                DueDiscoveryError::InvalidBounds(_) => StoreFailure::AlarmUnpublishable {
-                    reason: AlarmPublicationFailure::NowOutOfRange,
-                },
-            })
+        engine: &FleetEngine<'_, Self>,
+        now: EngineTime,
+        entries: Vec<DueEntry>,
+    ) {
+        for entry in entries {
+            let central_down = match entry {
+                DueEntry::Due(row) => self.dispatch_overdue_wake(engine, now, row).await,
+                DueEntry::Unreadable { key, reason } => {
+                    #[cfg(feature = "test-support")]
+                    self.record_wake_start(now, &key);
+                    let subject = EngineSubject {
+                        kind: WakeTimer::KIND,
+                        key,
+                    };
+                    engine
+                        .fail_unreadable_subject(&subject, RetirementThreshold::DEFAULT, reason)
+                        .await
+                }
+                // Without a key there is no wake to charge. Holding the source
+                // would also suppress every healthy wake in this organization.
+                DueEntry::UnreadableSubject { .. } => continue,
+            };
+            if central_down {
+                break;
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    fn record_wake_start(&self, started_at: EngineTime, key: &InstanceKey) {
+        self.execution
+            .due_batches()
+            .record_unit_start(fleet_runtime::DueUnitStart {
+                batch_start_unix_millis: started_at.timestamp_millis(),
+                machine_kind: WakeTimer::KIND.0.to_owned(),
+                subject_key: key.0.clone(),
+            });
     }
 
     pub async fn recompute_alarm(&self) -> Result<(), StoreFailure> {
