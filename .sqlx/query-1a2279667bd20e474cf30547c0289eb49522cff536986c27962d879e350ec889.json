@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM mail_notice_items\nWHERE message_id = ?1 AND workspace_id = ?2 AND thread_id = ?3\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "1a2279667bd20e474cf30547c0289eb49522cff536986c27962d879e350ec889"
+}

@@ -365,7 +365,7 @@ where
         .execute(transaction.executor())
         .await?;
         require_one_affected_row::<T>(expired)?;
-        retire_system_expiry(transaction, message, now).await?;
+        retire_system_projections(transaction, message, kind, now).await?;
         return Ok(AppliedReceipt {
             outcome: ApplyReceipt::Stop(ReceiptResult::AlreadySettled),
             settled_wake: settled_wake(SettledWakeOutcome::Expired),
@@ -400,7 +400,7 @@ where
         }
     };
     require_one_affected_row::<T>(written)?;
-    retire_system_expiry(transaction, message, now).await?;
+    retire_system_projections(transaction, message, kind, now).await?;
     // System writers continue to rely on the post-event completion for publication.
     Ok(applied(match (seen_at, incoming) {
         (Some(completed_at), _) => settled_wake(SettledWakeOutcome::Seen { completed_at }),
@@ -456,9 +456,10 @@ where
     })
 }
 
-async fn retire_system_expiry<T: CentralTransaction>(
+async fn retire_system_projections<T: CentralTransaction>(
     transaction: &mut T,
     message: &MessageId,
+    kind: SystemReceiptKind,
     now: Timestamp,
 ) -> Result<(), DirectApplyFailure>
 where
@@ -467,6 +468,18 @@ where
     String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
+    if matches!(kind, SystemReceiptKind::Notice) {
+        const DELETE_ITEMS: &str = include_str!("queries/delete_notice_items_for_message.sql");
+        #[cfg(test)]
+        let _ = sqlx::query_file!(
+            "src/queries/delete_notice_items_for_message.sql",
+            message.as_str()
+        );
+        query::<T::Database>(DELETE_ITEMS)
+            .bind(message.to_string())
+            .execute(transaction.executor())
+            .await?;
+    }
     apply_due_table_change(
         transaction,
         &DueTableChange::RemoveItem(DueItemKey {

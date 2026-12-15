@@ -246,6 +246,107 @@ pub async fn corrupt_approval_charges_only_its_own_attempt(
     Ok(())
 }
 
+pub async fn unreadable_approval_due_entry_charges_only_its_own_attempt(
+    fixture: &impl ApprovalLinkFixture,
+) -> Result<()> {
+    let (target, mut socket, corrupt) = registered_waiting_request(fixture).await?;
+    let healthy = provider_ask(&target.router_run, corrupt.requesting_session(), 1)?;
+    let receipt =
+        require_receipt(raise(&mut socket, &target.organization_id, healthy.clone()).await?)?;
+    let ids = fixture
+        .read(Statement {
+            sql: "SELECT approval_row_id FROM approval_lifecycle_requests
+              WHERE request_id IN (?1, ?2) ORDER BY request_id = ?1 DESC",
+            args: vec![
+                text(corrupt.request_id().as_str()),
+                text(healthy.request_id().as_str()),
+            ],
+        })
+        .await?;
+    let [bad, good] = ids.rows.as_slice() else {
+        return Err("expected two waiting approvals".into());
+    };
+    let ([SqlValue::Text(corrupt_id)], [SqlValue::Text(healthy_id)]) =
+        (bad.as_slice(), good.as_slice())
+    else {
+        return Err("missing approval row id".into());
+    };
+    fixture
+        .fixture_write(Statement {
+            sql: "UPDATE engine_due_entries SET occurrence_ms = 9223372036855
+              WHERE work_kind = 'approval_request' AND entry_role = 'item' AND subject_key = ?",
+            args: vec![text(corrupt_id)],
+        })
+        .await?;
+    socket.close(CloseCode::Normal, None).await?;
+
+    let deadline = receipt.window.deadline().timestamp();
+    let mark = deadline + (-deadline).rem_euclid(300);
+    let retry = chrono::DateTime::from_timestamp(mark + 300, 0).ok_or("invalid retry mark")?;
+    fixture
+        .advance(u64::try_from(mark - fixture.now_seconds())?)
+        .await?;
+    fixture.observe_due_alarm().await?;
+    assert_eq!(
+        read_request(fixture, &healthy).await?,
+        [text("ended"), text("owed")]
+    );
+    assert_eq!(
+        read_request(fixture, &corrupt).await?,
+        [text("waiting"), SqlValue::Null]
+    );
+
+    let attempts = Statement {
+        sql: "SELECT a.subject_key, a.state, a.failure_count, a.next_try_at, a.last_failure,
+                     d.effective_due_ms
+              FROM engine_work_attempts a JOIN engine_due_entries d
+                ON d.work_kind=a.machine_kind AND d.entry_role='item' AND d.subject_key=a.subject_key
+              WHERE a.machine_kind='approval_request' AND a.subject_key IN (?, ?)",
+        args: vec![text(corrupt_id), text(healthy_id)],
+    };
+    let source = Statement {
+        sql: "SELECT COUNT(*) FROM engine_work_attempts
+              WHERE machine_kind='engine_source' AND subject_key='approval_request'",
+        args: vec![],
+    };
+    let integer = |n: i64| SafeInteger::try_from(n).map(SqlValue::Integer);
+    assert_eq!(
+        fixture.read(source.clone()).await?.rows,
+        [vec![integer(0)?]]
+    );
+    assert_eq!(
+        fixture.read(attempts.clone()).await?.rows,
+        [vec![
+            text(corrupt_id),
+            text("failing"),
+            integer(1)?,
+            text(&retry.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            text("corrupt_row"),
+            integer(retry.timestamp_millis())?,
+        ]]
+    );
+
+    fixture.advance(300).await?;
+    fixture.observe_due_alarm().await?;
+    assert_eq!(fixture.read(source).await?.rows, [vec![integer(0)?]]);
+    assert_eq!(
+        fixture.read(attempts).await?.rows,
+        [vec![
+            text(corrupt_id),
+            text("retired"),
+            integer(2)?,
+            SqlValue::Null,
+            text("corrupt_row"),
+            SqlValue::Null,
+        ]]
+    );
+    assert_eq!(
+        read_request(fixture, &corrupt).await?,
+        [text("waiting"), SqlValue::Null]
+    );
+    Ok(())
+}
+
 use crate::approval_link_scenarios::answer_ending;
 use crate::approval_provider_scenarios::{ProviderAsk, create_bound, provider_raise};
 use approval_request_protocol::{DeliverEndingReply, RegisterRunRequest};

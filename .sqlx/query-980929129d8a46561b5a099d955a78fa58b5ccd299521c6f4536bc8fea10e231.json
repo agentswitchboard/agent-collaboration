@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO mail_notice_items (\n    notice_item_id, message_id, recipient_actor, workspace_id, thread_id, change_id, created_at, updated_at\n)\nSELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8\nWHERE EXISTS (\n    SELECT 1 FROM mail_messages\n    WHERE message_id = ?2 AND message_kind = 'notice' AND state = 'queued'\n)\nON CONFLICT(message_id, workspace_id, change_id) DO NOTHING\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "980929129d8a46561b5a099d955a78fa58b5ccd299521c6f4536bc8fea10e231"
+}

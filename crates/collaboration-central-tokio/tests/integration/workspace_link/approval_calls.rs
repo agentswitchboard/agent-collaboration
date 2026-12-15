@@ -403,6 +403,20 @@ async fn tokio_durable_floor_wins_after_clock_rollback() -> Result<()> {
 }
 
 #[tokio::test]
+async fn tokio_unreadable_approval_due_entry_charges_only_its_own_attempt() -> Result<()> {
+    let fixture = NativeApprovalFixture {
+        link: start_session_link_fixture(signed_clock()?).await?,
+        before_alarm: Cell::new(0),
+        delivery_answer: RefCell::default(),
+        before_write: RefCell::default(),
+        notice_recovery: RefCell::default(),
+    };
+    let result = collaboration_central_conformance::approval_authority_scenarios::unreadable_approval_due_entry_charges_only_its_own_attempt(&fixture).await;
+    fixture.link.close().await?;
+    result
+}
+
+#[tokio::test]
 async fn tokio_corrupt_approval_charges_only_its_own_attempt() -> Result<()> {
     let fixture = NativeApprovalFixture {
         link: start_session_link_fixture(signed_clock()?).await?,

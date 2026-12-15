@@ -4,7 +4,7 @@ use central_storage::{
     StatementBatch, StoreFailure,
 };
 
-async fn execute(f: &Fixture, sql: &'static str, args: Vec<SqlValue>) {
+pub(super) async fn execute(f: &Fixture, sql: &'static str, args: Vec<SqlValue>) {
     let runtime = f.host.central(&f.caller.organization_id).await;
     let result = runtime
         .statement_host()
@@ -282,12 +282,10 @@ async fn corrupt_existing_notice_body_stops_drain_before_cursor_or_new_effects()
         let runtime = runtime.clone();
         let caller = fresh_auth(&f.host, &f.caller);
         let workspace = f.workspace.clone();
-        let operation = post(
-            &thread,
-            vec![m::Addressee::Actor {
-                actor_identity_id: recipient.clone(),
-            }],
-        );
+        let operation = m::WorkspaceOperation::ResolveThread {
+            thread_id: thread.clone(),
+            closing_post: None,
+        };
         async move {
             runtime
                 .request(

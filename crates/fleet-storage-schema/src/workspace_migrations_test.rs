@@ -1,7 +1,7 @@
 use super::{central_migrator, kek_ledger_migrator};
 
 /// A non-test-support build returns `migrations/central` unchanged, so that
-/// directory must hold exactly 0001–0033. test-support appends only the probe
+/// directory must hold exactly 0001–0034. test-support appends only the probe
 /// fixture after it, so no probe migration can ship.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
@@ -14,7 +14,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        (1..=33).collect::<Vec<_>>(),
+        (1..=34).collect::<Vec<_>>(),
         "{production:?}"
     );
     assert_eq!(production[0].1, "workspace requests");
@@ -61,6 +61,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
     assert_eq!(production[30].1, "ticket signing keys and key lifecycle");
     assert_eq!(production[31].1, "workspace auth epoch and revocation log");
     assert_eq!(production[32].1, "mcp control plane");
+    assert_eq!(production[33].1, "mail notice items");
     assert!(
         production
             .iter()
@@ -78,7 +79,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(34, "engine probe fixture".to_owned())])
+            .chain([(35, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]
@@ -327,4 +328,69 @@ async fn board_pages_and_standing_batches_use_indexed_lookups() {
             );
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn cancellation_and_drain_seek_indexed_rows() {
+    async fn plan(db: &mut SqliteConnection, query: &'static str) -> Vec<String> {
+        let details = sqlx::query(query)
+            .fetch_all(db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get("detail"))
+            .collect::<Vec<String>>();
+        eprintln!("{details:?}");
+        details
+    }
+    let mut central = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    central_migrator().run(&mut central).await.unwrap();
+    for query in [
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../fleet-mail/src/queries/read_queued_notices_by_threads.sql")
+        ),
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!(
+                "../../fleet-mail/src/queries/read_queued_notices_by_threads_and_recipients.sql"
+            )
+        ),
+    ] {
+        let details = plan(&mut central, query).await;
+        for seek in [
+            "SEARCH i USING COVERING INDEX mail_notice_items_by_thread",
+            "SEARCH m USING INDEX sqlite_autoindex_mail_messages_1",
+        ] {
+            assert!(
+                details.iter().any(|line| line.starts_with(seek)),
+                "{details:?}"
+            );
+        }
+        assert!(
+            !details
+                .iter()
+                .any(|line| line.starts_with("SCAN m ") || line == "SCAN m")
+        );
+    }
+
+    let mut workspace = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    super::workspace_migrator()
+        .run(&mut workspace)
+        .await
+        .unwrap();
+    let details = plan(
+        &mut workspace,
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../collaboration-central-core/src/workspace_sql/drain.sql")
+        ),
+    )
+    .await;
+    assert!(
+        details.iter().any(|line| line
+            .starts_with("SEARCH workspace_changes USING INDEX changes_position (position>?)")),
+        "{details:?}"
+    );
 }

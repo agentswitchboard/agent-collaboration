@@ -17,6 +17,13 @@ use fleet_wakes::{WakeStore, WakeTimer};
 mod tests;
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
+    pub(crate) fn wake_attempt_subject(key: InstanceKey) -> EngineSubject {
+        EngineSubject {
+            kind: WakeTimer::KIND,
+            key,
+        }
+    }
+
     pub(crate) async fn alarm_organization_is_provisioned(&self) -> Result<bool, StoreFailure> {
         match crate::prepare_central_alarm(
             self.execution.statement_host(),
@@ -122,10 +129,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 DueEntry::Unreadable { key, reason } => {
                     #[cfg(feature = "test-support")]
                     self.record_wake_start(now, &key);
-                    let subject = EngineSubject {
-                        kind: WakeTimer::KIND,
-                        key,
-                    };
+                    let subject = Self::wake_attempt_subject(key);
                     engine
                         .fail_unreadable_subject(&subject, RetirementThreshold::DEFAULT, reason)
                         .await
