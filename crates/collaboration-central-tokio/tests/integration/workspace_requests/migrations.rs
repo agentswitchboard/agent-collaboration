@@ -27,7 +27,7 @@ async fn business_migration_upgrade_failure_rolls_back_both_real_owners_and_all_
                 .join("workspace-stores")
                 .join(format!("{}.sqlite", f.workspace)),
             workspace_migrations::workspace_migrator as fn() -> sqlx::migrate::Migrator,
-            1,
+            workspace_migrations::workspace_migrator().iter().count(),
         ),
     ];
     for (path, migrator, expected_count) in cases {

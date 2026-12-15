@@ -8,6 +8,7 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, query_as::query_as, types::Type,
 };
+use std::collections::BTreeMap;
 use workspace_ids::MachineId;
 
 use crate::{
@@ -60,6 +61,64 @@ where
     .await
     .map_err(lent_read_failure)?;
     stored.map_or(Ok(SessionEnrollmentStatus::Unavailable), |row| row.decode())
+}
+
+pub async fn read_session_enrollments_batch<Transaction: CentralTransaction>(
+    tx: &mut Transaction,
+    pairs: &[(MachineId, EnrollmentId)],
+) -> Result<BTreeMap<(MachineId, EnrollmentId), SessionEnrollmentStatus>, StoreFailure>
+where
+    <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
+    String: Type<Transaction::Database>
+        + for<'q> Encode<'q, Transaction::Database>
+        + for<'r> Decode<'r, Transaction::Database>,
+    Option<String>: Type<Transaction::Database> + for<'r> Decode<'r, Transaction::Database>,
+    i64: Type<Transaction::Database> + for<'r> Decode<'r, Transaction::Database>,
+    Option<i64>: Type<Transaction::Database> + for<'r> Decode<'r, Transaction::Database>,
+    for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
+{
+    if pairs.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let requested = serde_json::to_string(pairs).map_err(|_| corrupt("enrollment pairs"))?;
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    let _ = sqlx::query_file_as!(
+        StoredSessionEnrollmentRow,
+        "src/queries/read_session_enrollments_batch.sql",
+        requested
+    );
+    let rows = query_as::<_, StoredSessionEnrollmentRow>(include_str!(
+        "queries/read_session_enrollments_batch.sql"
+    ))
+    .bind(requested)
+    .fetch_all(tx.executor())
+    .await
+    .map_err(lent_read_failure)?;
+    let mut results = BTreeMap::new();
+    for row in rows {
+        let machine = row
+            .machine_id
+            .as_deref()
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(|| corrupt("login_machines.machine_id"))?;
+        let enrollment = row
+            .approval_id
+            .clone()
+            .and_then(|id| EnrollmentId::try_from(id).ok())
+            .ok_or_else(|| corrupt("login_machine_approvals.approval_id"))?;
+        if results
+            .insert((machine, enrollment), row.decode()?)
+            .is_some()
+        {
+            return Err(corrupt("login_machine_approvals.approval_id"));
+        }
+    }
+    for pair in pairs {
+        results
+            .entry(pair.clone())
+            .or_insert(SessionEnrollmentStatus::Unavailable);
+    }
+    Ok(results)
 }
 
 #[derive(sqlx::FromRow)]

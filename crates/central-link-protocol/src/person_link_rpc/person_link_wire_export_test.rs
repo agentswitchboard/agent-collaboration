@@ -153,8 +153,11 @@ fn exported_typescript() -> String {
         for (name, field) in &mut fields.fields {
             match (definition.name.as_ref(), name.as_ref(), &mut field.ty) {
                 ("PersonBoardPost" | "PersonInboxItem", "created_at_ms", Some(ty))
-                    if *ty == DataType::Primitive(Primitive::i64) =>
-                {
+                | (
+                    "BoardThreadCursor" | "PersonBoardThreadSummary",
+                    "last_activity_at_ms",
+                    Some(ty),
+                ) if *ty == DataType::Primitive(Primitive::i64) => {
                     *ty = number.clone();
                 }
                 ("PersonBoardThreadSummary", "last_post_at_ms", Some(DataType::Nullable(ty)))
@@ -314,10 +317,13 @@ fn rpc_fixtures() -> [(&'static str, Value, Value); 16] {
         ),
         (
             "listWorkspaceThreads",
-            json!({"operationId":OPERATION,"workspaceId":WORKSPACE,"after":null,"limit":5}),
+            json!({"operationId":OPERATION,"workspaceId":WORKSPACE,"after":{"threadId":THREAD,"lastActivityAtMs":1700000000001_i64},"limit":5}),
             json!({"threads":[{"workspaceId":WORKSPACE,"threadId":THREAD,"title":"Release",
                 "state":"active","postCount":1,"lastPostAtMs":1700000000000_i64,
-                "lastPostPreview":"Ready","seatedActors":[]}],"next":null}),
+                "lastActivityAtMs":1700000000000_i64,"lastPostPreview":"Ready","seatedActors":[{
+                 "actorId":POST,"identity":{"kind":"unknown"},"displayName":"Unknown actor",
+                 "machineId":null,"sessionId":null,"sessionLiveness":"offline"
+                }]}],"next":{"threadId":THREAD,"lastActivityAtMs":1700000000000_i64}}),
         ),
         (
             "listThreadPosts",
@@ -459,6 +465,24 @@ fn invalid_person_link_fixtures_fail_at_marked_specimens() {
     let mut assignments = String::from(IMPORT);
     let mut expected_lines = Vec::new();
     for (root, value) in [
+        (
+            "PersonBoardIdentity",
+            json!({"kind":"unknown","personId":PERSON}),
+        ),
+        ("BoardThreadCursor", json!({"threadId":THREAD})),
+        (
+            "ListWorkspaceThreads_Deserialize",
+            json!({"operationId":OPERATION,"workspaceId":WORKSPACE,"after":THREAD,"limit":5}),
+        ),
+        (
+            "PersonBoardThreadSummary_Serialize",
+            json!({"workspaceId":WORKSPACE,"threadId":THREAD,"title":"Release",
+            "state":"active","postCount":0,"lastPostAtMs":null,"lastPostPreview":null,"seatedActors":[]}),
+        ),
+        (
+            "PersonBoardThreadPage_Serialize",
+            json!({"threads":[],"next":THREAD}),
+        ),
         (
             "LookupOrganizationWorkspace",
             json!({"workspace_id":WORKSPACE}),

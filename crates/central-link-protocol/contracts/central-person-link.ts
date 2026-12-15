@@ -77,6 +77,12 @@ export type AuditRecord = { kind: "machineAllowanceChanged"; id: string; request
 /**  The order a thread's posts are paged in; omitted is `ascending`. */
 export type BoardPostOrder = "ascending" | "descending";
 
+/**  Both keys of the last returned thread, ordered by descending activity and thread ID. */
+export type BoardThreadCursor = {
+	lastActivityAtMs: number,
+	threadId: ThreadId,
+};
+
 /**
  *  The caller's own standing in one listed workspace, resolved from their
  *  active role (`initiative/D123`) or their live request to join
@@ -275,22 +281,22 @@ export type ListThreadPosts_Serialize = {
 	limit: PersonBoardPageLimit,
 };
 
-/**  The workspace's threads in `threadId` order, after `after`. */
+/**  Workspace threads ordered by most recent activity first. */
 export type ListWorkspaceThreads = ListWorkspaceThreads_Serialize | ListWorkspaceThreads_Deserialize;
 
-/**  The workspace's threads in `threadId` order, after `after`. */
+/**  Workspace threads ordered by most recent activity first. */
 export type ListWorkspaceThreads_Deserialize = {
 	operationId: RequestId,
 	workspaceId: WorkspaceId,
-	after?: ThreadId | null,
+	after?: BoardThreadCursor | null,
 	limit: PersonBoardPageLimit,
 };
 
-/**  The workspace's threads in `threadId` order, after `after`. */
+/**  Workspace threads ordered by most recent activity first. */
 export type ListWorkspaceThreads_Serialize = {
 	operationId: RequestId,
 	workspaceId: WorkspaceId,
-	after: ThreadId | null,
+	after: BoardThreadCursor | null,
 	limit: PersonBoardPageLimit,
 };
 
@@ -461,11 +467,8 @@ export type OrganizationWorkspacePage_Serialize = {
 
 export type OrganizationWorkspaceState = "active" | "archiving" | "archived";
 
-/**
- *  Who an actor is: an agent session at its address, or a signed-in person.
- *  The same shape as the workspace `Identity`.
- */
-export type PersonBoardIdentity = { kind: "agentSession"; session: SessionRef } | { kind: "person"; personId: PersonId };
+/**  Historical actors without a canonical identity are display-only. */
+export type PersonBoardIdentity = { kind: "agentSession"; session: SessionRef } | { kind: "person"; personId: PersonId } | { kind: "unknown" };
 
 /**  How many threads, posts or inbox items one page may hold: 1 to 100. */
 export type PersonBoardPageLimit = number;
@@ -508,13 +511,13 @@ export type PersonBoardThreadPage = PersonBoardThreadPage_Serialize | PersonBoar
 /**  `next` names the last thread of the page when more follow. */
 export type PersonBoardThreadPage_Deserialize = {
 	threads: PersonBoardThreadSummary_Deserialize[],
-	next: ThreadId | null,
+	next: BoardThreadCursor | null,
 };
 
 /**  `next` names the last thread of the page when more follow. */
 export type PersonBoardThreadPage_Serialize = {
 	threads: PersonBoardThreadSummary_Serialize[],
-	next: ThreadId | null,
+	next: BoardThreadCursor | null,
 };
 
 /**  A thread still taking posts is `active`; a resolved thread is `archived`. */
@@ -528,6 +531,7 @@ export type PersonBoardThreadSummary_Deserialize = {
 	title: ResourceName,
 	state: PersonBoardThreadState,
 	postCount: number,
+	lastActivityAtMs: number,
 	lastPostAtMs: number | null,
 	lastPostPreview: string | null,
 	seatedActors: PersonSeatedActor_Deserialize[],
@@ -539,6 +543,7 @@ export type PersonBoardThreadSummary_Serialize = {
 	title: ResourceName,
 	state: PersonBoardThreadState,
 	postCount: number,
+	lastActivityAtMs: number,
 	lastPostAtMs: number | null,
 	lastPostPreview: string | null,
 	seatedActors: PersonSeatedActor_Serialize[],

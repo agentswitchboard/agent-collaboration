@@ -57,11 +57,11 @@ impl From<PersonBoardPageLimit> for u16 {
 
 person_wire_union! {
     tag = "kind";
-    /// Who an actor is: an agent session at its address, or a signed-in person.
-    /// The same shape as the workspace `Identity`.
+    /// Historical actors without a canonical identity are display-only.
     pub enum PersonBoardIdentity {
         AgentSession { session: SessionRef },
         Person { person_id: PersonId },
+        Unknown {},
     }
 }
 
@@ -124,11 +124,19 @@ impl Rpc for ListWorkspaceThreadsRpc {
 }
 
 person_wire_record! {
-    /// The workspace's threads in `threadId` order, after `after`.
+    /// Both keys of the last returned thread, ordered by descending activity and thread ID.
+    pub struct BoardThreadCursor {
+        pub last_activity_at_ms: i64,
+        pub thread_id: ThreadId,
+    }
+}
+
+person_wire_record! {
+    /// Workspace threads ordered by most recent activity first.
     pub struct ListWorkspaceThreads {
         pub operation_id: RequestId,
         pub workspace_id: WorkspaceId,
-        pub after: Option<ThreadId>,
+        pub after: Option<BoardThreadCursor>,
         pub limit: PersonBoardPageLimit,
     }
 }
@@ -140,6 +148,7 @@ person_wire_record! {
         pub title: ResourceName,
         pub state: PersonBoardThreadState,
         pub post_count: u32,
+        pub last_activity_at_ms: i64,
         pub last_post_at_ms: Option<i64> => "Option::deserialize",
         pub last_post_preview: Option<String> => "Option::deserialize",
         pub seated_actors: Vec<PersonSeatedActor>,
@@ -150,7 +159,7 @@ person_wire_record! {
     /// `next` names the last thread of the page when more follow.
     pub struct PersonBoardThreadPage {
         pub threads: Vec<PersonBoardThreadSummary>,
-        pub next: Option<ThreadId> => "Option::deserialize",
+        pub next: Option<BoardThreadCursor> => "Option::deserialize",
     }
 }
 

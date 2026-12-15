@@ -39,8 +39,9 @@ pub use typed_link_application::FixtureApprovalDecision;
 pub use typed_link_application::{
     AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork, CentralLinkDispatcher,
     CommittedEnrollmentEnd, LinkCallCompletion, MovedSessionBacklog, OwnerCreateAuthority,
-    OwnerReattachAuthority, PersonCreateSessionOutcome, PersonCreatedSession, TypedCallCarrier,
-    approval_holder_call_binds_socket, is_approval_holder_call,
+    OwnerReattachAuthority, PersonCreateSessionOutcome, PersonCreatedSession,
+    SessionStandingsFuture, TypedCallCarrier, approval_holder_call_binds_socket,
+    is_approval_holder_call,
 };
 pub use typed_link_dispatch::{
     DispatchedCentralCall, MacCallResult, TYPED_LINK_CALL_TIMEOUT, TargetCheckedCentralCall,

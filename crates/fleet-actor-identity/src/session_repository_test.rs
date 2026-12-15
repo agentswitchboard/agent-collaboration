@@ -186,3 +186,180 @@ async fn a_confirmed_or_ended_secret_is_never_rotated() {
     );
     assert_eq!(binding, "confirmed");
 }
+
+impl fleet_lent_transaction::OrganizationTransaction for Lent<'_> {
+    fn organization_id(&self) -> &fleet_identity_protocol::OrganizationId {
+        static ORG: std::sync::LazyLock<fleet_identity_protocol::OrganizationId> =
+            std::sync::LazyLock::new(|| {
+                "019ac1b0-0000-7000-8000-000000000007"
+                    .to_owned()
+                    .try_into()
+                    .unwrap()
+            });
+        &ORG
+    }
+}
+
+fn fixture_id(number: u32) -> String {
+    format!("019ac1b0-0000-7000-8000-{number:012x}")
+}
+
+async fn standing_fixture() -> (SqliteConnection, Vec<RegisteredSession>) {
+    let mut db = migrated().await;
+    let mut sessions = Vec::new();
+    let mut ids = TestIds(1000);
+    for index in 0..5 {
+        let mut record = session(1, SecretBindingState::Confirmed);
+        record.launch.session_id = fixture_id(10 + index).parse().unwrap();
+        record.launch.agent_session_id = format!("agent-{index}").parse().unwrap();
+        record.launch.machine_id = fixture_id(20 + index).parse().unwrap();
+        record.launch.enrollment_id = fixture_id(30 + index).try_into().unwrap();
+        record.attachment = crate::SessionAttachment::initial_from_launch(&record.launch);
+        let machine = record.attachment.machine_id.as_str();
+        let enrollment = record.attachment.enrollment_id.as_str();
+        sqlx::query("INSERT INTO login_machines(machine_id,label,state,enrollment_generation,created_at,updated_at) VALUES (?1,'Machine','enrolled',1,?2,?2)")
+            .bind(machine).bind(AT).execute(&mut db).await.unwrap();
+        if index != 4 {
+            sqlx::query("INSERT INTO login_machine_approvals(approval_id,request_id,machine_id,label,allowed_workspaces,state,approved_by_person_id,permission_checked,base_generation,code_expires_at,machine_client_id,last_grant_at,created_at,updated_at) VALUES (?1,?2,?3,'Machine','[]','enrolled',?4,'machine:enroll',0,?5,?1,?5,?5,?5)")
+                .bind(enrollment).bind(fixture_id(40+index)).bind(machine).bind(fixture_id(50)).bind(AT).execute(&mut db).await.unwrap();
+        }
+        if index == 0 {
+            sqlx::query("INSERT INTO login_machine_allowances(allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at) VALUES (?1,?2,?3,'active',?4,'person',?5,?5)")
+                .bind(fixture_id(60)).bind(machine).bind(WORKSPACE).bind(fixture_id(61)).bind(AT).execute(&mut db).await.unwrap();
+        }
+        if index == 1 {
+            sqlx::query("UPDATE login_machine_approvals SET state='ended',end_reason='owner',ended_at=?1,last_grant_at=NULL WHERE approval_id=?2")
+                .bind(AT).bind(enrollment).execute(&mut db).await.unwrap();
+        }
+        let mut tx = Lent(&mut db);
+        let mut repository = SessionRepository { tx: &mut tx };
+        let mut initial = record.clone();
+        initial.binding = SecretBindingState::Unconfirmed;
+        let initial = SessionState::Active(initial);
+        repository
+            .persist(&SessionState::Missing, &initial, when(), &mut ids)
+            .await
+            .unwrap();
+        if index == 3 {
+            repository
+                .persist(
+                    &initial,
+                    &SessionState::Ended {
+                        session: record.clone(),
+                        at: when(),
+                        cause: fleet_identity_protocol::EndedSessionCause::EndedForGood {},
+                    },
+                    when(),
+                    &mut ids,
+                )
+                .await
+                .unwrap();
+        }
+        sessions.push(record);
+    }
+    (db, sessions)
+}
+
+#[test]
+fn generated_batches_match_address_reads_on_the_same_snapshot() {
+    use fleet_identity_protocol::SessionRecipientStanding as Standing;
+    use hegel::generators as gs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (db, sessions) = runtime.block_on(standing_fixture());
+    let db = tokio::sync::Mutex::new(db);
+    let hits: [AtomicUsize; 6] = std::array::from_fn(|_| AtomicUsize::new(0));
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        let selected = case.draw(gs::vecs(gs::integers::<usize>().max_value(3)).max_size(12));
+        runtime.block_on(async {
+            let mut db = db.lock().await;
+            let mut transaction = db.begin().await.unwrap();
+            let mut loan = Lent(&mut transaction);
+            let mut service = crate::SessionService::in_transaction(&mut loan);
+            let mut ids = selected
+                .iter()
+                .map(|&i| sessions[i].launch.session_id.clone())
+                .collect::<Vec<_>>();
+            let empty = service.recipient_standings_by_ids(&[]).await.unwrap();
+            assert!(empty.is_empty());
+            ids.push(fixture_id(90).parse().unwrap());
+            let records = service.recipient_standings_by_ids(&ids).await.unwrap();
+            let unique = selected
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(records.len(), unique.len());
+            for i in &unique {
+                let session = &sessions[*i];
+                let session_id = session.launch.session_id.clone();
+                let address = session.attachment.address();
+                let single = service.recipient_standing(&address).await.unwrap();
+                let expected = match i {
+                    0 => Standing::Live {
+                        session_id: session_id.clone(),
+                    },
+                    1 => Standing::Detached {
+                        session_id: session_id.clone(),
+                    },
+                    2 => Standing::WorkspaceNotAllowed,
+                    3 => Standing::Ended,
+                    _ => panic!("no expected standing for fixture {i}"),
+                };
+                assert_eq!(single, expected);
+                assert_eq!(records[&session_id].standing, expected);
+                assert_eq!(records[&session_id].address, address);
+                hits[*i].fetch_add(1, Ordering::Relaxed);
+            }
+            if unique.len() < selected.len() {
+                hits[4].fetch_add(1, Ordering::Relaxed);
+            }
+            if unique.is_empty() {
+                hits[5].fetch_add(1, Ordering::Relaxed);
+            }
+            transaction.rollback().await.unwrap();
+        });
+    })
+    .settings(hegel::Settings::new().test_cases(100))
+    .run();
+    eprintln!("batch reach live/detached/denied/ended/duplicate/absent-only: {hits:?}");
+    assert!(hits.into_iter().all(|count| count.into_inner() > 0));
+}
+
+#[tokio::test]
+async fn batch_rejects_missing_enrollment_and_follows_a_moved_session() {
+    let (mut db, sessions) = standing_fixture().await;
+    let mut tx = Lent(&mut db);
+    let mut service = crate::SessionService::in_transaction(&mut tx);
+    let id = sessions[2].launch.session_id.clone();
+    let bad = service
+        .recipient_standings_by_ids(&[id.clone(), sessions[4].launch.session_id.clone()])
+        .await;
+    assert!(matches!(bad, Err(StoreFailure::Corrupt { .. })), "{bad:?}");
+
+    let mut moved = sessions[2].clone();
+    moved.attachment = sessions[0].attachment.clone();
+    moved.attachment.agent_session_id = "moved".parse().unwrap();
+    moved.attachment.generation = moved.attachment.generation.next().unwrap();
+    moved.binding = SecretBindingState::Unconfirmed;
+    SessionRepository { tx: &mut tx }
+        .persist(
+            &SessionState::Active(sessions[2].clone()),
+            &SessionState::Active(moved.clone()),
+            when(),
+            &mut TestIds(2000),
+        )
+        .await
+        .unwrap();
+    let records = crate::SessionService::in_transaction(&mut tx)
+        .recipient_standings_by_ids(&[id.clone(), sessions[0].launch.session_id.clone()])
+        .await
+        .unwrap();
+    assert_eq!(records[&id].address, moved.attachment.address());
+    assert_eq!(
+        records[&id].standing,
+        fleet_identity_protocol::SessionRecipientStanding::Live { session_id: id }
+    );
+}

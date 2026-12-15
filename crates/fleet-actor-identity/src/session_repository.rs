@@ -11,6 +11,7 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, query::query, query_as::query_as, types::Type,
 };
+use std::collections::BTreeMap;
 use workspace_ids::{CentralSessionId, MachineId, SessionId};
 
 use crate::session_row::{StoredSessionRow, end_name, program_name};
@@ -143,6 +144,38 @@ where
             .fetch_optional(self.tx.executor())
             .await,
         )
+    }
+
+    pub(crate) async fn by_central_ids(
+        &mut self,
+        ids: &[CentralSessionId],
+    ) -> Result<BTreeMap<CentralSessionId, SessionState>, StoreFailure> {
+        let mut states = BTreeMap::new();
+        if ids.is_empty() {
+            return Ok(states);
+        }
+        let requested = serde_json::to_string(ids).map_err(|_| corrupt("central session ids"))?;
+        let rows = read_one!(
+            StoredSessionRow,
+            "src/queries/sessions_by_ids.sql",
+            requested
+        )
+        .fetch_all(self.tx.executor())
+        .await
+        .map_err(store_error)?;
+        for row in rows {
+            let state = row.decode()?;
+            let id = state
+                .session()
+                .ok_or_else(|| corrupt("actor_machine_sessions.central_session_id"))?
+                .launch
+                .session_id
+                .clone();
+            if states.insert(id, state).is_some() {
+                return Err(corrupt("actor_machine_sessions.central_session_id"));
+            }
+        }
+        Ok(states)
     }
 
     pub(crate) async fn for_approval_chain(

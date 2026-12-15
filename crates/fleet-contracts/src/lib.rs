@@ -29,7 +29,7 @@ pub use central_link_protocol::session_lifecycle_rpc::{
 pub use central_observation::CentralObservation;
 pub use client_id::ClientId;
 pub use event_completion::{AlarmNotPublished, AlarmResult, EventCompletion, EventCompletionHook};
-pub use fleet_identity_protocol::{AttachmentGeneration, EnrollmentId};
+pub use fleet_identity_protocol::{AttachmentGeneration, EnrollmentId, SessionTitle};
 pub use issuer_refusals::{IssuerKeysUnavailable, IssuerSignatureRefusal};
 pub use machine_connection::{
     EnrollmentInvalidation, LiveMachineConnection, MachineConnectionAttachment,

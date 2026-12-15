@@ -21,6 +21,13 @@ pub enum SessionProofRefusal {
     WorkspaceNotAllowed,
 }
 
+/// Address and standing of one Central session in the same organization transaction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionStandingRecord {
+    pub address: SessionRef,
+    pub standing: SessionRecipientStanding,
+}
+
 /// The effective standing of a registered address for a new addressed effect.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SessionRecipientStanding {

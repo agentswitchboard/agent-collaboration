@@ -4,10 +4,10 @@
 use central_link_protocol::{
     CentralCall, CentralCallReply, CentralLinkRpc, LinkCallRefusal, TypedCallResult,
     person_link_rpc::{
-        BoardPostOrder, FetchPersonInbox, FetchPersonInboxRpc, ListThreadPosts, ListThreadPostsRpc,
-        ListWorkspaceThreads, ListWorkspaceThreadsRpc, PersonBoardPostPage, PersonBoardThreadPage,
-        PersonDirectNudgeReply, PersonInboxPage, PersonPostToThreadReply, PostToThread,
-        PostToThreadRpc, SendPersonDirectNudge, SendPersonDirectNudgeRpc,
+        BoardPostOrder, BoardThreadCursor, FetchPersonInbox, FetchPersonInboxRpc, ListThreadPosts,
+        ListThreadPostsRpc, ListWorkspaceThreads, ListWorkspaceThreadsRpc, PersonBoardPostPage,
+        PersonBoardThreadPage, PersonDirectNudgeReply, PersonInboxPage, PersonPostToThreadReply,
+        PostToThread, PostToThreadRpc, SendPersonDirectNudge, SendPersonDirectNudgeRpc,
     },
 };
 use central_storage::{SqlValue, Statement};
@@ -60,7 +60,7 @@ pub fn is_link_not_permitted(result: &TypedCallResult<CentralCallReply>) -> bool
 pub fn list_threads_call(
     organization: &OrganizationId,
     workspace: &WorkspaceId,
-    after: Option<ThreadId>,
+    after: Option<BoardThreadCursor>,
     limit: u16,
     key: u32,
 ) -> Result<CentralCall> {
@@ -160,7 +160,18 @@ pub async fn list_threads(
     workspace: &WorkspaceId,
     key: u32,
 ) -> Result<PersonBoardThreadPage> {
-    let call = list_threads_call(organization, workspace, None, 100, key)?;
+    thread_page(socket, organization, workspace, None, 100, key).await
+}
+
+pub async fn thread_page(
+    socket: &mut WebSocket,
+    organization: &OrganizationId,
+    workspace: &WorkspaceId,
+    after: Option<BoardThreadCursor>,
+    limit: u16,
+    key: u32,
+) -> Result<PersonBoardThreadPage> {
+    let call = list_threads_call(organization, workspace, after, limit, key)?;
     answered::<ListWorkspaceThreadsRpc>(board_call(socket, call, key).await?, organization)
 }
 

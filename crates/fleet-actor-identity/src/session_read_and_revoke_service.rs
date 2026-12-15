@@ -1,11 +1,16 @@
 //! Organization-scoped session lookup, paged listing, and owner revocation.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use central_engine_model::{Context, EngineTime, supported_time};
 use central_storage::StoreFailure;
-use fleet_identity_protocol::{EnrollmentId, OrganizationId, SessionRecipientStanding};
+use fleet_identity_protocol::{
+    EnrollmentId, OrganizationId, SessionRecipientStanding, SessionStandingRecord,
+};
 use fleet_lent_transaction::OrganizationTransaction;
-use fleet_machine_login::{SessionEnrollmentStatus, read_session_enrollment};
+use fleet_machine_login::{
+    SessionEnrollmentStatus, SessionWorkspaceStanding, read_session_enrollment,
+    read_session_enrollments_batch, read_session_workspace_standings_batch,
+};
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
@@ -114,19 +119,79 @@ where
             .by_address(&address.machine_id, &address.session_id)
             .await?;
         let enrollment_ended_at = self.enrollment_end_of(&stored).await?;
-        Ok(match stored.read_at(enrollment_ended_at) {
-            SessionState::Missing => SessionRecipientStanding::Missing,
-            SessionState::Detached { session, .. } => SessionRecipientStanding::Detached {
-                session_id: session.launch.session_id,
-            },
-            SessionState::Ended { .. } => SessionRecipientStanding::Ended,
-            SessionState::Active(session) if self.may_use_workspace(&session).await? => {
-                SessionRecipientStanding::Live {
-                    session_id: session.launch.session_id,
-                }
+        let effective = stored.read_at(enrollment_ended_at);
+        let allowed = match &effective {
+            SessionState::Active(session) => self.may_use_workspace(session).await?,
+            _ => false,
+        };
+        Ok(recipient_standing_for_state(effective, allowed))
+    }
+
+    /// Resolve the current attachment and effective standing together. Missing IDs have no record.
+    pub async fn recipient_standings_by_ids(
+        &mut self,
+        ids: &[CentralSessionId],
+    ) -> Result<BTreeMap<CentralSessionId, SessionStandingRecord>, StoreFailure> {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let states = self.repository.by_central_ids(ids).await?;
+        let enrollment_keys = states
+            .values()
+            .filter_map(enrollment_key)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let enrollments =
+            read_session_enrollments_batch(self.repository.tx, &enrollment_keys).await?;
+        let mut effective = BTreeMap::new();
+        let mut workspace_keys = BTreeSet::new();
+        for (id, state) in states {
+            let end = enrollment_key(&state)
+                .map(|pair| {
+                    enrollment_end(
+                        enrollments
+                            .get(&pair)
+                            .copied()
+                            .unwrap_or(SessionEnrollmentStatus::Unavailable),
+                    )
+                })
+                .transpose()?
+                .flatten();
+            let state = state.read_at(end);
+            if let SessionState::Active(session) = &state {
+                workspace_keys.insert((
+                    session.attachment.machine_id.clone(),
+                    session.launch.workspace_id.clone(),
+                ));
             }
-            SessionState::Active(_) => SessionRecipientStanding::WorkspaceNotAllowed,
-        })
+            effective.insert(id, state);
+        }
+        let pairs = workspace_keys.into_iter().collect::<Vec<_>>();
+        let workspaces = read_session_workspace_standings_batch(self.repository.tx, &pairs).await?;
+        effective
+            .into_iter()
+            .map(|(id, state)| {
+                let session = state
+                    .session()
+                    .ok_or_else(|| corrupt("actor_machine_sessions.central_session_id"))?;
+                let address = session.attachment.address();
+                let allowed = if let SessionState::Active(_) = state {
+                    let pair = (
+                        address.machine_id.clone(),
+                        session.launch.workspace_id.clone(),
+                    );
+                    *workspaces
+                        .get(&pair)
+                        .ok_or_else(|| corrupt("session workspace standing"))?
+                        == SessionWorkspaceStanding::Allowed
+                } else {
+                    false
+                };
+                let standing = recipient_standing_for_state(state, allowed);
+                Ok((id, SessionStandingRecord { address, standing }))
+            })
+            .collect()
     }
 
     /// List registered sessions newest first with cursor pagination (R8, R14).
@@ -299,12 +364,42 @@ where
         machine_id: &MachineId,
         enrollment_id: &EnrollmentId,
     ) -> Result<Option<EngineTime>, StoreFailure> {
-        match read_session_enrollment(self.repository.tx, machine_id, enrollment_id).await? {
-            SessionEnrollmentStatus::Current => Ok(None),
-            SessionEnrollmentStatus::Ended { at_millis } => ended_at(at_millis).map(Some),
-            SessionEnrollmentStatus::Unavailable => {
-                Err(corrupt("actor_machine_sessions.enrollment_id"))
-            }
+        enrollment_end(
+            read_session_enrollment(self.repository.tx, machine_id, enrollment_id).await?,
+        )
+    }
+}
+
+fn enrollment_key(state: &SessionState) -> Option<(MachineId, EnrollmentId)> {
+    match state {
+        SessionState::Active(session) | SessionState::Detached { session, .. } => Some((
+            session.attachment.machine_id.clone(),
+            session.attachment.enrollment_id.clone(),
+        )),
+        SessionState::Missing | SessionState::Ended { .. } => None,
+    }
+}
+
+fn enrollment_end(status: SessionEnrollmentStatus) -> Result<Option<EngineTime>, StoreFailure> {
+    match status {
+        SessionEnrollmentStatus::Current => Ok(None),
+        SessionEnrollmentStatus::Ended { at_millis } => ended_at(at_millis).map(Some),
+        SessionEnrollmentStatus::Unavailable => {
+            Err(corrupt("actor_machine_sessions.enrollment_id"))
         }
+    }
+}
+
+fn recipient_standing_for_state(state: SessionState, allowed: bool) -> SessionRecipientStanding {
+    match state {
+        SessionState::Missing => SessionRecipientStanding::Missing,
+        SessionState::Detached { session, .. } => SessionRecipientStanding::Detached {
+            session_id: session.launch.session_id,
+        },
+        SessionState::Ended { .. } => SessionRecipientStanding::Ended,
+        SessionState::Active(session) if allowed => SessionRecipientStanding::Live {
+            session_id: session.launch.session_id,
+        },
+        SessionState::Active(_) => SessionRecipientStanding::WorkspaceNotAllowed,
     }
 }

@@ -4,7 +4,7 @@ use super::fit_page;
 use central_link_protocol::{
     CorrelationId, LINK_MAX_EGRESS_TEXT_BYTES,
     person_link_rpc::{
-        ListWorkspaceThreadsRpc, PersonBoardThreadPage, PersonBoardThreadState,
+        BoardThreadCursor, ListWorkspaceThreadsRpc, PersonBoardThreadPage, PersonBoardThreadState,
         PersonBoardThreadSummary,
     },
 };
@@ -28,6 +28,7 @@ fn summary(serial: u64, preview_bytes: usize) -> PersonBoardThreadSummary {
         title: parse("T"),
         state: PersonBoardThreadState::Active,
         post_count: 1,
+        last_activity_at_ms: 7,
         last_post_at_ms: Some(0),
         last_post_preview: Some("a".repeat(preview_bytes)),
         seated_actors: Vec::new(),
@@ -49,7 +50,12 @@ fn fit(
         more_fetched,
         |threads, more| PersonBoardThreadPage {
             next: more
-                .then(|| threads.last().map(|thread| thread.thread_id.clone()))
+                .then(|| {
+                    threads.last().map(|thread| BoardThreadCursor {
+                        thread_id: thread.thread_id.clone(),
+                        last_activity_at_ms: thread.last_activity_at_ms,
+                    })
+                })
                 .flatten(),
             threads,
         },
@@ -91,7 +97,13 @@ fn a_page_over_the_frame_limit_keeps_the_longest_prefix_and_continues_after_it()
         kept_ids(&page),
         vec![thread_id(1), thread_id(2), thread_id(3)]
     );
-    assert_eq!(page.next, Some(thread_id(3)));
+    assert_eq!(
+        page.next,
+        Some(BoardThreadCursor {
+            thread_id: thread_id(3),
+            last_activity_at_ms: 7
+        })
+    );
 }
 
 #[test]
@@ -104,7 +116,13 @@ fn a_first_item_inside_the_real_limit_but_past_the_extras_reserve_is_still_sent(
 
     // Assert
     assert_eq!(kept_ids(&page), vec![thread_id(1)]);
-    assert_eq!(page.next, Some(thread_id(1)));
+    assert_eq!(
+        page.next,
+        Some(BoardThreadCursor {
+            thread_id: thread_id(1),
+            last_activity_at_ms: 7
+        })
+    );
 }
 
 #[test]

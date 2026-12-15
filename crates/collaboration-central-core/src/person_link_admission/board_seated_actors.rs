@@ -10,14 +10,12 @@ use crate::WorkspaceRuntime;
 use central_link_protocol::person_link_rpc::{
     PersonBoardIdentity, PersonSeatedActor, PersonSessionLiveness,
 };
-use central_storage::{SqlValue, Statement, StoreFailure};
+use central_storage::StoreFailure;
 use fleet_identity_protocol::SessionRecipientStanding;
-use fleet_runtime_ports::{
-    CentralStore, WorkspaceStores, stored_values::string, workspace_decode_error::corrupt,
-};
+use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
+use fleet_workspace_access::DisplayActorRecord;
 use std::collections::{BTreeMap, BTreeSet};
 use workspace_ids::ActorIdentityId;
-use workspace_model::Identity;
 
 /// The liveness a seated session shows for its recipient standing.
 pub(crate) fn session_liveness(
@@ -46,84 +44,80 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let views: BTreeMap<ActorIdentityId, Identity> = self
-            .access()
-            .actor_views(&ids)
-            .await?
-            .into_iter()
-            .map(|view| (view.actor_identity_id, view.identity))
-            .collect();
-        let titles = self.session_titles(&ids).await?;
-        let dispatcher = self
-            .link_call_dispatcher
-            .as_deref()
-            .ok_or(StoreFailure::Unavailable)?;
-        let mut actors = Vec::with_capacity(ids.len());
-        for id in ids {
-            let identity = views
-                .get(&id)
-                .cloned()
-                .ok_or_else(|| corrupt("missing actor identity"))?;
-            let actor = match identity {
-                Identity::AgentSession { session } => {
-                    let standing = dispatcher
-                        .session_recipient_standing(self.execution.organization(), &session)
-                        .await?;
-                    PersonSeatedActor {
-                        display_name: titles
-                            .get(&id)
-                            .cloned()
-                            .unwrap_or_else(|| session.session_id.as_str().to_owned()),
-                        machine_id: Some(session.machine_id.clone()),
-                        session_id: Some(session.session_id.clone()),
-                        session_liveness: session_liveness(&standing)?,
-                        identity: PersonBoardIdentity::AgentSession { session },
-                        actor_id: id,
-                    }
-                }
-                Identity::Person { person_id } => PersonSeatedActor {
-                    display_name: person_id.as_str().to_owned(),
-                    machine_id: None,
-                    session_id: None,
-                    session_liveness: PersonSessionLiveness::Offline,
-                    identity: PersonBoardIdentity::Person { person_id },
-                    actor_id: id,
-                },
-            };
-            actors.push(actor);
-        }
-        Ok(actors)
+        let records = self.access().display_actor_records(&ids).await?;
+        describe_seats(ids, records, async |sessions| {
+            self.actor_standings(sessions.iter()).await
+        })
+        .await
     }
+}
 
-    /// The titles the Router gave the named sessions; an untitled session and
-    /// an actor that is not a session have none.
-    async fn session_titles(
-        &self,
-        ids: &[ActorIdentityId],
-    ) -> Result<BTreeMap<ActorIdentityId, String>, StoreFailure> {
-        let ids = serde_json::to_string(ids).map_err(|_| corrupt("actor ids"))?;
-        let rows = self
-            .execution
-            .statement_host()
-            .read(Statement {
-                sql: "SELECT central_session_id, title FROM actor_machine_sessions \
-                      WHERE central_session_id IN (SELECT value FROM json_each(?1)) \
-                      AND title IS NOT NULL",
-                args: vec![SqlValue::Text(ids)],
-            })
-            .await?;
-        rows.rows
-            .iter()
-            .map(|row| {
-                Ok((
-                    string(&rows, row, "central_session_id")?
-                        .parse()
-                        .map_err(|_| corrupt("actor_machine_sessions.central_session_id"))?,
-                    string(&rows, row, "title")?.to_owned(),
-                ))
-            })
-            .collect()
-    }
+async fn describe_seats(
+    ids: Vec<ActorIdentityId>,
+    mut records: BTreeMap<ActorIdentityId, DisplayActorRecord>,
+    read_standings: impl AsyncFnOnce(
+        Vec<ActorIdentityId>,
+    ) -> Result<
+        BTreeMap<ActorIdentityId, fleet_identity_protocol::SessionStandingRecord>,
+        StoreFailure,
+    >,
+) -> Result<Vec<PersonSeatedActor>, StoreFailure> {
+    let sessions = records
+        .iter()
+        .filter(|(_, record)| matches!(record, DisplayActorRecord::AgentSession { .. }))
+        .map(|(id, _)| id.clone())
+        .collect::<Vec<_>>();
+    let mut standings = if sessions.is_empty() {
+        BTreeMap::new()
+    } else {
+        read_standings(sessions).await?
+    };
+    ids.into_iter()
+        .map(|id| {
+            let record = records
+                .remove(&id)
+                .ok_or_else(|| corrupt("missing actor identity"))?;
+            seated_actor(id, record, &mut standings)
+        })
+        .collect()
+}
+
+fn seated_actor(
+    id: ActorIdentityId,
+    record: DisplayActorRecord,
+    standings: &mut BTreeMap<ActorIdentityId, fleet_identity_protocol::SessionStandingRecord>,
+) -> Result<PersonSeatedActor, StoreFailure> {
+    let (identity, display_name) = match record {
+        DisplayActorRecord::Unknown => {
+            (PersonBoardIdentity::Unknown {}, "Unknown actor".to_owned())
+        }
+        DisplayActorRecord::Person { person_id } => {
+            let name = person_id.as_str().to_owned();
+            (PersonBoardIdentity::Person { person_id }, name)
+        }
+        DisplayActorRecord::AgentSession { title, .. } => {
+            let snapshot = standings
+                .remove(&id)
+                .ok_or_else(|| corrupt("actor identity lost its bound session"))?;
+            let session = snapshot.address;
+            return Ok(PersonSeatedActor {
+                display_name: title.unwrap_or_else(|| session.session_id.as_str().to_owned()),
+                machine_id: Some(session.machine_id.clone()),
+                session_id: Some(session.session_id.clone()),
+                session_liveness: session_liveness(&snapshot.standing)?,
+                identity: PersonBoardIdentity::AgentSession { session },
+                actor_id: id,
+            });
+        }
+    };
+    Ok(PersonSeatedActor {
+        actor_id: id,
+        identity,
+        display_name,
+        machine_id: None,
+        session_id: None,
+        session_liveness: PersonSessionLiveness::Offline,
+    })
 }
 
 #[cfg(test)]

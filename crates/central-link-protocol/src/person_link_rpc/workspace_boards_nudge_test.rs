@@ -54,15 +54,41 @@ fn parse_session() -> workspace_ids::SessionRef {
 }
 
 #[test]
+fn board_unknown_identity_carries_no_address() {
+    let wire = json!({"kind": "unknown"});
+    let identity: PersonBoardIdentity = serde_json::from_value(wire.clone()).unwrap();
+    assert_closed_round_trip(&identity, &wire);
+    assert_refused::<PersonBoardIdentity>(&json!({"kind": "unknown", "personId": PERSON}));
+    assert_refused::<PersonBoardIdentity>(&json!({"kind": "unknown", "session": parse_session()}));
+}
+
+#[test]
+fn board_cursor_requires_both_activity_and_thread() {
+    for after in [
+        json!(THREAD),
+        json!({"threadId": THREAD}),
+        json!({"lastActivityAtMs": 7}),
+    ] {
+        assert_refused::<ListWorkspaceThreads>(&json!({
+            "operationId": OPERATION, "workspaceId": WORKSPACE, "limit": 1, "after": after
+        }));
+        assert_refused::<PersonBoardThreadPage>(&json!({"threads": [], "next": after}));
+    }
+}
+
+#[test]
 fn board_requests_have_closed_camel_case_wires() {
     assert_closed_round_trip(
         &ListWorkspaceThreads {
             operation_id: parse(OPERATION),
             workspace_id: parse(WORKSPACE),
-            after: Some(parse(THREAD)),
+            after: Some(super::BoardThreadCursor {
+                last_activity_at_ms: 7,
+                thread_id: parse(THREAD),
+            }),
             limit: limit(20),
         },
-        &json!({"operationId": OPERATION, "workspaceId": WORKSPACE, "after": THREAD, "limit": 20}),
+        &json!({"operationId": OPERATION, "workspaceId": WORKSPACE, "after": {"lastActivityAtMs":7,"threadId":THREAD}, "limit": 20}),
     );
     assert_closed_round_trip(
         &ListThreadPosts {
@@ -148,6 +174,7 @@ fn board_replies_have_closed_camel_case_wires() {
                 title: parse("Release"),
                 state: PersonBoardThreadState::Archived,
                 post_count: 3,
+                last_activity_at_ms: 1_765_000_000_000,
                 last_post_at_ms: Some(1_765_000_000_000),
                 last_post_preview: Some("Done".to_owned()),
                 seated_actors: vec![actor.clone()],
@@ -156,7 +183,7 @@ fn board_replies_have_closed_camel_case_wires() {
         },
         &json!({"threads": [{
             "workspaceId": WORKSPACE, "threadId": THREAD, "title": "Release", "state": "archived",
-            "postCount": 3, "lastPostAtMs": 1_765_000_000_000_i64, "lastPostPreview": "Done",
+            "postCount": 3, "lastActivityAtMs": 1_765_000_000_000_i64, "lastPostAtMs": 1_765_000_000_000_i64, "lastPostPreview": "Done",
             "seatedActors": [&actor_wire],
         }], "next": null}),
     );
@@ -349,17 +376,18 @@ fn the_five_calls_are_registered_central_calls() {
 
 /// Any inbox page built from arbitrary ids, bodies and read flags writes a
 /// closed wire that reads back to itself. The campaign must reach an empty
-/// page, both author kinds, and both read flags.
+/// page, all three author kinds, and both read flags.
 #[test]
 fn generated_inbox_pages_round_trip() {
     use hegel::generators as gs;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let reach: [(&str, AtomicUsize); 5] = [
+    let reach: [(&str, AtomicUsize); 6] = [
         ("empty page", AtomicUsize::new(0)),
         ("person author", AtomicUsize::new(0)),
         ("agent session author", AtomicUsize::new(0)),
         ("read item", AtomicUsize::new(0)),
         ("unread item", AtomicUsize::new(0)),
+        ("unknown author", AtomicUsize::new(0)),
     ];
     let bump = |cell: usize| reach[cell].1.fetch_add(1, Ordering::Relaxed);
     hegel::Hegel::new(|case: hegel::TestCase| {
@@ -375,6 +403,8 @@ fn generated_inbox_pages_round_trip() {
                 post_id: parse(&id(&case, 3)),
                 author_actor_id: parse(&id(&case, 4)),
                 author_identity: if case.draw(gs::booleans()) {
+                    PersonBoardIdentity::Unknown {}
+                } else if case.draw(gs::booleans()) {
                     PersonBoardIdentity::Person {
                         person_id: parse(&id(&case, 5)),
                     }
@@ -412,6 +442,7 @@ fn generated_inbox_pages_round_trip() {
             bump(match item.author_identity {
                 PersonBoardIdentity::Person { .. } => 1,
                 PersonBoardIdentity::AgentSession { .. } => 2,
+                PersonBoardIdentity::Unknown {} => 5,
             });
             bump(if item.read { 3 } else { 4 });
         }
@@ -426,4 +457,32 @@ fn generated_inbox_pages_round_trip() {
     for (label, count) in counts {
         assert!(count > 0, "the round-trip campaign never reached: {label}");
     }
+}
+
+#[test]
+fn generated_activity_cursor_preserves_both_ordering_keys() {
+    use hegel::generators as gs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let checked = AtomicUsize::new(0);
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        let suffix = case.draw(gs::integers::<u64>().max_value(0xffff_ffff_ffff));
+        let thread = format!("01890f2e-7b4c-7cc0-98c4-{suffix:012x}");
+        let millis = case.draw(gs::integers::<i64>());
+        let cursor = super::BoardThreadCursor {
+            last_activity_at_ms: millis,
+            thread_id: parse(&thread),
+        };
+        assert_closed_round_trip(
+            &cursor,
+            &json!({"lastActivityAtMs":millis,"threadId":thread}),
+        );
+        assert_refused::<super::BoardThreadCursor>(
+            &json!({"lastActivityAtMs":millis.to_string(),"threadId":thread}),
+        );
+        checked.fetch_add(1, Ordering::Relaxed);
+    })
+    .settings(hegel::Settings::new().test_cases(1000))
+    .run();
+    eprintln!("generated board cursors: {checked:?}");
+    assert!(checked.into_inner() > 0);
 }

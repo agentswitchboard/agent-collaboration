@@ -71,13 +71,13 @@ pub use session_approvals::{
     SessionFullAccessTarget,
 };
 pub use workspace_boards_nudge::{
-    BoardPostOrder, FetchPersonInbox, FetchPersonInboxRpc, InvalidPersonBoardPageLimit,
-    ListThreadPosts, ListThreadPostsRpc, ListWorkspaceThreads, ListWorkspaceThreadsRpc,
-    PERSON_BOARD_PAGE_LIMIT, PersonBoardIdentity, PersonBoardPageLimit, PersonBoardPost,
-    PersonBoardPostPage, PersonBoardRefusalReason, PersonBoardThreadPage, PersonBoardThreadState,
-    PersonBoardThreadSummary, PersonDirectNudgeRefusalReason, PersonDirectNudgeReply,
-    PersonInboxItem, PersonInboxPage, PersonPostToThreadReply, PersonSeatedActor,
-    PersonSessionLiveness, PostToThread, PostToThreadRpc, SendPersonDirectNudge,
+    BoardPostOrder, BoardThreadCursor, FetchPersonInbox, FetchPersonInboxRpc,
+    InvalidPersonBoardPageLimit, ListThreadPosts, ListThreadPostsRpc, ListWorkspaceThreads,
+    ListWorkspaceThreadsRpc, PERSON_BOARD_PAGE_LIMIT, PersonBoardIdentity, PersonBoardPageLimit,
+    PersonBoardPost, PersonBoardPostPage, PersonBoardRefusalReason, PersonBoardThreadPage,
+    PersonBoardThreadState, PersonBoardThreadSummary, PersonDirectNudgeRefusalReason,
+    PersonDirectNudgeReply, PersonInboxItem, PersonInboxPage, PersonPostToThreadReply,
+    PersonSeatedActor, PersonSessionLiveness, PostToThread, PostToThreadRpc, SendPersonDirectNudge,
     SendPersonDirectNudgeRpc,
 };
 pub use workspace_directory_list::{

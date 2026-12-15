@@ -38,7 +38,7 @@ pub fn change_thread(
         let item = ItemRef::Thread(thread_id.clone());
         let mut statements = vec![
             exact(
-                "INSERT INTO workspace_threads (thread_id,area_id,title,creator,state,created_at,updated_at) VALUES (?,?,?,?,'open',?,?)",
+                "INSERT INTO workspace_threads (thread_id,area_id,title,creator,state,created_at,updated_at,last_activity_at_ms,post_count,last_post_at,last_post_preview) VALUES (?,?,?,?,'open',?,?,?,0,NULL,NULL)",
                 vec![
                     text(thread_id),
                     text(area_id),
@@ -46,6 +46,7 @@ pub fn change_thread(
                     text(&context.actor),
                     now(),
                     now(),
+                    activity_millis(context)?,
                 ],
             ),
             exact(
@@ -260,25 +261,11 @@ pub fn change_thread(
         } => {
             require_participant(current, thread_id)?;
             require_held_addressees(addressees, &reads)?;
-            let encoded = encode_json(addressees).map_err(|error| RefusalReason::InvalidInput {
-                field: error.field.to_owned(),
-            })?;
             (
                 ItemRef::Post(post_id.clone()),
                 "posted",
                 None,
-                vec![exact(
-                    "INSERT INTO workspace_posts (post_id,thread_id,author,body,addressees,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
-                    vec![
-                        text(post_id),
-                        text(thread_id),
-                        text(&context.actor),
-                        text(body.as_str()),
-                        text(encoded),
-                        now(),
-                        now(),
-                    ],
-                )],
+                post_and_activity(context, thread_id, post_id, body, addressees)?,
             )
         }
     };
@@ -343,10 +330,13 @@ fn post_statements(
     thread_id: &ThreadId,
     post: &ThreadPostDraft,
 ) -> Result<Vec<GuardedStatement>, RefusalReason> {
-    let encoded = encode_json(&post.addressees).map_err(|error| RefusalReason::InvalidInput {
-        field: error.field.to_owned(),
-    })?;
-    let now = || text(context.now.to_rfc3339());
+    let mut statements = post_and_activity(
+        context,
+        thread_id,
+        &post.post_id,
+        &post.body,
+        &post.addressees,
+    )?;
     let mut change = change_row(
         context,
         &post.change_id,
@@ -356,22 +346,62 @@ fn post_statements(
     if let Some(thread) = change.statement.args.get_mut(4) {
         *thread = text(thread_id);
     }
+    statements.push(change);
+    Ok(statements)
+}
+
+fn activity_millis(context: &WriteContext) -> Result<central_storage::SqlValue, RefusalReason> {
+    central_storage::SafeInteger::new(context.now.timestamp_millis())
+        .map(central_storage::SqlValue::Integer)
+        .map_err(|_| RefusalReason::InvalidInput {
+            field: "lastActivityAtMs".to_owned(),
+        })
+}
+
+const LAST_POST_PREVIEW_CHARS: usize = 280;
+
+fn post_and_activity(
+    context: &WriteContext,
+    thread_id: &ThreadId,
+    post_id: &workspace_model::PostId,
+    body: &workspace_model::PostText,
+    addressees: &[Addressee],
+) -> Result<Vec<GuardedStatement>, RefusalReason> {
+    let encoded = encode_json(&addressees).map_err(|error| RefusalReason::InvalidInput {
+        field: error.field.to_owned(),
+    })?;
+    let now = || text(context.now.to_rfc3339());
+    let preview: String = body
+        .as_str()
+        .chars()
+        .take(LAST_POST_PREVIEW_CHARS)
+        .collect();
     Ok(vec![
         exact(
             "INSERT INTO workspace_posts (post_id,thread_id,author,body,addressees,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
             vec![
-                text(&post.post_id),
+                text(post_id),
                 text(thread_id),
                 text(&context.actor),
-                text(post.body.as_str()),
+                text(body.as_str()),
                 text(encoded),
                 now(),
                 now(),
             ],
         ),
-        change,
+        exact(
+            "UPDATE workspace_threads SET post_count = post_count + 1, last_activity_at_ms = MAX(last_activity_at_ms, ?), last_post_at = ?, last_post_preview = ?, updated_at = ? WHERE thread_id = ?",
+            vec![
+                activity_millis(context)?,
+                now(),
+                text(preview),
+                now(),
+                text(thread_id),
+            ],
+        ),
     ])
 }
+
 const fn member_role_name(role: MemberRole) -> &'static str {
     match role {
         MemberRole::Participant => "participant",

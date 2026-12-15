@@ -134,16 +134,16 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     .into_iter()
                     .collect(),
                 };
-                let page = self
-                    .read_person_inbox_page(
-                        connection.person(),
-                        workspaces,
-                        request.body.after,
-                        request.body.limit.get(),
-                        &correlation,
-                        &request.target,
-                    )
-                    .await;
+                let page = super::board_inbox::read_person_inbox_page(
+                    &self.execution,
+                    connection.person(),
+                    workspaces,
+                    request.body.after,
+                    request.body.limit.get(),
+                    &correlation,
+                    &request.target,
+                )
+                .await;
                 organization_read_reply::<FetchPersonInboxRpc>(correlation, request.target, page)
             }
             PersonBoardCall::SendPersonDirectNudge(request) => {

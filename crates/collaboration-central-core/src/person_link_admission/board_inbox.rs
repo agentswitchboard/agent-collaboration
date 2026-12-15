@@ -6,19 +6,20 @@
 //! inbox.
 use super::board_reads::{integer, optional_text, parsed, stored_millis, text};
 use super::board_reply_budget::fit_page;
-use crate::WorkspaceRuntime;
+use central_link_protocol::person_link_rpc::PersonBoardIdentity;
 use central_link_protocol::{
     CorrelationId,
     person_link_rpc::{FetchPersonInboxRpc, PersonInboxItem, PersonInboxPage},
 };
 use central_storage::{ReadOutcome, SqlValue, Statement, StoreFailure};
 use fleet_identity_protocol::OrganizationId;
+use fleet_runtime::FleetRuntime;
 use fleet_runtime_ports::{
     CentralStore, WorkspaceStores,
     stored_values::{column, string},
     workspace_decode_error::corrupt,
 };
-use std::collections::BTreeMap;
+use fleet_workspace_access::DisplayActorRecord;
 use workspace_ids::{ActorIdentityId, PostId, ThreadId, WorkspaceId};
 use workspace_model::{Identity, PostText};
 
@@ -101,85 +102,93 @@ fn merge_newest_first<T>(
     (merged, more)
 }
 
-impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
-    /// `workspaces` are those the caller may view, already decided.
-    pub(super) async fn read_person_inbox_page(
-        &self,
-        person: &workspace_ids::PersonId,
-        workspaces: Vec<WorkspaceId>,
-        after: Option<PostId>,
-        limit: u16,
-        correlation: &CorrelationId,
-        target: &OrganizationId,
-    ) -> Result<PersonInboxPage, StoreFailure> {
-        let Some(actor) = self
-            .access()
-            .read_existing_identity_actor(&Identity::Person {
-                person_id: person.clone(),
-            })
-            .await?
-        else {
-            return Ok(PersonInboxPage {
-                items: Vec::new(),
-                next: None,
-            });
-        };
-        let mut walks = Vec::with_capacity(workspaces.len());
-        for workspace in &workspaces {
-            let rows = self
-                .execution
-                .read_workspace(
-                    workspace,
-                    Statement {
-                        sql: INBOX_SQL,
-                        args: vec![
-                            text(&actor),
-                            optional_text(after.as_ref()),
-                            integer(i64::from(limit) + 1)?,
-                        ],
-                    },
-                )
-                .await?;
-            walks.push(
-                rows.rows
-                    .iter()
-                    .map(|row| decode_inbox_post(workspace, &rows, row))
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
-        }
-        let (posts, more) = merge_newest_first(walks, |post| &post.post_id, usize::from(limit));
-        let identities: BTreeMap<ActorIdentityId, _> = self
-            .person_board_actors(posts.iter().map(|post| post.author.clone()))
-            .await?
-            .into_iter()
-            .map(|actor| (actor.actor_id, actor.identity))
-            .collect();
-        let items = posts
-            .into_iter()
-            .map(|post| {
-                Ok(PersonInboxItem {
-                    author_identity: identities
-                        .get(&post.author)
-                        .cloned()
-                        .ok_or_else(|| corrupt("workspace_posts.author"))?,
-                    workspace_id: post.workspace_id,
-                    thread_id: post.thread_id,
-                    post_id: post.post_id,
-                    author_actor_id: post.author,
-                    body: post.body,
-                    created_at_ms: post.created_at_ms,
-                    read: post.read,
-                })
-            })
-            .collect::<Result<Vec<_>, StoreFailure>>()?;
-        fit_page::<FetchPersonInboxRpc, _>(correlation, target, items, more, |items, more| {
-            PersonInboxPage {
-                next: more
-                    .then(|| items.last().map(|item| item.post_id.clone()))
-                    .flatten(),
-                items,
-            }
+/// Only the admitted workspaces and the read store are needed. Inbox authors have no liveness.
+pub(super) async fn read_person_inbox_page<Host: CentralStore, Stores: WorkspaceStores>(
+    execution: &FleetRuntime<Host, Stores>,
+    person: &workspace_ids::PersonId,
+    workspaces: Vec<WorkspaceId>,
+    after: Option<PostId>,
+    limit: u16,
+    correlation: &CorrelationId,
+    target: &OrganizationId,
+) -> Result<PersonInboxPage, StoreFailure> {
+    let access = fleet_workspace_access::WorkspaceAccess::new(execution);
+    let Some(actor) = access
+        .read_existing_identity_actor(&Identity::Person {
+            person_id: person.clone(),
         })
+        .await?
+    else {
+        return Ok(PersonInboxPage {
+            items: Vec::new(),
+            next: None,
+        });
+    };
+    let mut walks = Vec::with_capacity(workspaces.len());
+    for workspace in &workspaces {
+        let rows = execution
+            .read_workspace(
+                workspace,
+                Statement {
+                    sql: INBOX_SQL,
+                    args: vec![
+                        text(&actor),
+                        optional_text(after.as_ref()),
+                        integer(i64::from(limit) + 1)?,
+                    ],
+                },
+            )
+            .await?;
+        walks.push(
+            rows.rows
+                .iter()
+                .map(|row| decode_inbox_post(workspace, &rows, row))
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+    }
+    let (posts, more) = merge_newest_first(walks, |post| &post.post_id, usize::from(limit));
+    let author_ids = posts
+        .iter()
+        .map(|post| post.author.clone())
+        .collect::<Vec<_>>();
+    let identities = access.display_actor_records(&author_ids).await?;
+    let items = posts
+        .into_iter()
+        .map(|post| {
+            Ok(PersonInboxItem {
+                author_identity: identities
+                    .get(&post.author)
+                    .map(inbox_identity)
+                    .ok_or_else(|| corrupt("workspace_posts.author"))?,
+                workspace_id: post.workspace_id,
+                thread_id: post.thread_id,
+                post_id: post.post_id,
+                author_actor_id: post.author,
+                body: post.body,
+                created_at_ms: post.created_at_ms,
+                read: post.read,
+            })
+        })
+        .collect::<Result<Vec<_>, StoreFailure>>()?;
+    fit_page::<FetchPersonInboxRpc, _>(correlation, target, items, more, |items, more| {
+        PersonInboxPage {
+            next: more
+                .then(|| items.last().map(|item| item.post_id.clone()))
+                .flatten(),
+            items,
+        }
+    })
+}
+
+fn inbox_identity(record: &DisplayActorRecord) -> PersonBoardIdentity {
+    match record {
+        DisplayActorRecord::AgentSession { session, .. } => PersonBoardIdentity::AgentSession {
+            session: session.clone(),
+        },
+        DisplayActorRecord::Person { person_id } => PersonBoardIdentity::Person {
+            person_id: person_id.clone(),
+        },
+        DisplayActorRecord::Unknown => PersonBoardIdentity::Unknown {},
     }
 }
 
