@@ -631,7 +631,7 @@ async fn a_compiled_request_full_access_approval_is_consumed_once_by_the_served_
         .to_owned();
     assert!(
         printed.contains(&format!(
-            "https://auth.getagentswitchboard.com/approvals/{approval_id}"
+            "https://app.getagentswitchboard.com/approvals/{approval_id}"
         )),
         "{printed}"
     );

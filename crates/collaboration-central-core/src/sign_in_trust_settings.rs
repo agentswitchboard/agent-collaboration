@@ -16,8 +16,8 @@ pub struct SignInTrustSettings {
     pub web_link_audience: String,
     /// Audience of the person bearer for the owner CLI's `/ws/cli` socket.
     pub cli_link_audience: String,
-    /// The one browser origin `/ws/web` accepts: Sign-in's web app, never
-    /// central's own `public_origin`. Must be a canonical origin.
+    /// 1..=4 unique comma-separated canonical browser origins for `/ws/web`,
+    /// without whitespace. Independent of the issuer and `public_origin`.
     pub allowed_web_origin: String,
     /// Byte-exact audience of machine access tokens for this deployment.
     pub machine_audience: String,
@@ -65,7 +65,8 @@ impl SignInTrustSettings {
     pub fn link_trust_is_valid(&self) -> bool {
         self.machine_audience_is_valid()
             && self.audiences_are_distinct()
-            && crate::central_link_gate::is_canonical_web_origin(&self.allowed_web_origin)
+            && crate::central_link_gate::parse_allowed_web_origins(&self.allowed_web_origin)
+                .is_some()
     }
 
     /// Validate D08's original address bytes; never rewrite the configured audience.

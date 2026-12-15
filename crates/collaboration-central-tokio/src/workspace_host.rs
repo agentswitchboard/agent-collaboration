@@ -179,8 +179,8 @@ impl TokioWorkspaceHost {
     }
 
     /// Sign-in trust is supplied before reopening any on-disk organization.
-    /// A deployment whose audiences collide or whose web origin is not
-    /// canonical is refused here, before it can serve any link.
+    /// A deployment whose audiences collide or whose web origins are not
+    /// 1..=4 unique comma-separated canonical origins is refused before serving links.
     pub async fn open_with_signin(
         root: &Path,
         clock: Arc<dyn RuntimeClock>,
@@ -447,7 +447,8 @@ impl TokioWorkspaceHost {
         self.clock.now()
     }
 
-    /// The one browser origin `/ws/web` admits, present only with sign-in trust.
+    /// The validated list of 1..=4 comma-separated canonical browser origins,
+    /// present only with sign-in trust.
     pub(crate) fn allowed_web_origin(&self) -> Option<&str> {
         self.sign_in
             .as_ref()

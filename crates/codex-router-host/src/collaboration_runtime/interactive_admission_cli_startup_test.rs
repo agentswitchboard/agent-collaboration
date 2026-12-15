@@ -256,7 +256,7 @@ async fn the_compiled_request_full_access_raises_and_consumes_through_host_sock(
         .to_owned();
     assert!(
         printed.contains(&format!(
-            "approve in Switchboard: https://auth.getagentswitchboard.com/approvals/{approval_id}"
+            "approve in Switchboard: https://app.getagentswitchboard.com/approvals/{approval_id}"
         )),
         "{printed}"
     );

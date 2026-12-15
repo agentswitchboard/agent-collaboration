@@ -34,7 +34,8 @@ const SIGN_IN_KEYS_REQUEST: &str = "https://sign-in-keys.invalid/api/auth/jwks";
 /// The retired single person audience. Its presence is refused as invalid
 /// configuration: the two client routes each name their own audience.
 const RETIRED_PERSON_LINK_AUDIENCE: &str = "CENTRAL_PERSON_LINK_AUDIENCE";
-/// The one browser origin `/ws/web` admits, read on its own by the front door.
+/// 1..=4 unique comma-separated canonical origins for `/ws/web`, without whitespace.
+/// The front door reads this independently of the pinned sign-in issuer.
 pub(crate) const ALLOWED_WEB_ORIGIN_VARIABLE: &str = "CENTRAL_ALLOWED_WEB_ORIGIN";
 
 pub(crate) enum CloudflareSignInTrustLoad {
