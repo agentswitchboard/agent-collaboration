@@ -18,9 +18,9 @@ use router_clock::RuntimeClock;
 use crate::host_command::operator_client::{OperatorClientError, send_operator_request_streaming};
 use crate::session_command_contract::SessionCommandError;
 
-/// Where the Mac owner opens and decides approvals: Switchboard's sign-in
-/// origin (D118).
-pub(crate) const SWITCHBOARD_ORIGIN: &str = "https://auth.getagentswitchboard.com";
+/// Where the Mac owner opens and decides approvals: Switchboard's app
+/// origin (D156 / R13).
+pub(crate) const SWITCHBOARD_ORIGIN: &str = "https://app.getagentswitchboard.com";
 
 /// How long `--wait` lets pass between two reads of the approval.
 pub(crate) const APPROVAL_POLL_INTERVAL: Duration = Duration::from_secs(3);

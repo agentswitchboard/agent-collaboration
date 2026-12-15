@@ -196,6 +196,7 @@ fn canonical_origins_are_exactly_the_serialized_ones() {
         assert!(is_canonical_web_origin(accepted), "{accepted}");
     }
     for refused in [
+        "https://*.example.invalid",
         "null",
         "",
         "https://sign-in.example.invalid/",
@@ -210,6 +211,195 @@ fn canonical_origins_are_exactly_the_serialized_ones() {
     ] {
         assert!(!is_canonical_web_origin(refused), "{refused}");
     }
+}
+
+#[test]
+fn the_web_route_admits_each_listed_origin_and_narrows_immediately() {
+    let origins = [
+        "https://auth.example.invalid",
+        "https://app.example.invalid",
+        "https://third.example.invalid",
+        "https://fourth.example.invalid",
+    ];
+    let carried = ["switchboard.v1, bearer.a.b.c"];
+    for count in 1..=4 {
+        let configured = origins[..count].join(",");
+        assert_eq!(
+            parse_allowed_web_origins(&configured),
+            Some(origins[..count].to_vec())
+        );
+        for origin in &origins[..count] {
+            assert_eq!(
+                check_link_upgrade(
+                    CentralLinkRoute::Web,
+                    &request(&[origin], &[], &carried),
+                    &configured,
+                ),
+                Ok("a.b.c"),
+                "{configured}: {origin}"
+            );
+        }
+        for ambiguous in [
+            &[][..],
+            &[origins[0], origins[0]][..],
+            &[origins[0], origins[1]][..],
+        ] {
+            assert_eq!(
+                check_link_upgrade(
+                    CentralLinkRoute::Web,
+                    &request(ambiguous, &[], &carried),
+                    &configured
+                ),
+                Err(LinkGateRefusal::Origin)
+            );
+        }
+    }
+    let narrowed = origins[1];
+    for refused in [
+        origins[0],
+        "https://app.example.invalid.evil.test",
+        "https://evil-app.example.invalid",
+        "https://app.example.invali",
+    ] {
+        assert_eq!(
+            check_link_upgrade(
+                CentralLinkRoute::Web,
+                &request(&[refused], &[], &carried),
+                narrowed,
+            ),
+            Err(LinkGateRefusal::Origin)
+        );
+    }
+    for route in [CentralLinkRoute::Cli, CentralLinkRoute::Machine] {
+        for origin in &origins {
+            assert_eq!(
+                check_link_upgrade(
+                    route,
+                    &request(&[origin], &["Bearer a.b.c"], &carried),
+                    &origins.join(","),
+                ),
+                Err(LinkGateRefusal::Origin)
+            );
+        }
+    }
+}
+
+#[test]
+fn malformed_origin_lists_admit_nobody_even_when_an_entry_matches() {
+    let origin = "https://app.example.invalid";
+    for configured in [
+        String::new(),
+        format!(",{origin}"),
+        format!("{origin},"),
+        format!("{origin},,https://auth.example.invalid"),
+        format!("{origin}, https://auth.example.invalid"),
+        format!("{origin} ,https://auth.example.invalid"),
+        format!(" {origin}"),
+        format!("{origin},https://*.example.invalid"),
+        format!("{origin},https://auth.example.invalid/foo"),
+        format!("{origin},https://auth.example.invalid/"),
+        format!("{origin},https://AUTH.example.invalid"),
+        format!("{origin},https://auth.example.invalid:443"),
+        format!("{origin},http://auth.example.invalid"),
+        format!("{origin},http://localhost:80"),
+        format!("{origin},https://user@auth.example.invalid"),
+        format!("{origin},https://auth.example.invalid?x=1"),
+        format!("{origin},https://auth.example.invalid#fragment"),
+        format!("{origin},null"),
+        format!("{origin},{origin}"),
+        format!("{origin},https://a.test,https://b.test,https://c.test,https://d.test"),
+    ] {
+        assert_eq!(parse_allowed_web_origins(&configured), None, "{configured}");
+        assert_eq!(
+            check_link_upgrade(
+                CentralLinkRoute::Web,
+                &request(&[origin], &[], &["switchboard.v1, bearer.a.b.c"]),
+                &configured,
+            ),
+            Err(LinkGateRefusal::Origin),
+            "{configured}"
+        );
+    }
+}
+
+/// R14: generated canonical sets admit exactly their members. Every draw also
+/// exercises duplicate, over-cap, malformed-entry and substring refusals.
+#[hegel::test(test_cases = 1000, show_statistics = true)]
+fn generated_origin_sets_admit_only_exact_members(case: hegel::TestCase) {
+    let count = usize::from(case.draw(gs::integers::<u8>().min_value(1).max_value(4)));
+    let suffix = case.draw(gs::integers::<u32>());
+    // Indexes make uniqueness structural; host labels vary independently of parsing.
+    let origins: Vec<String> = (0..5)
+        .map(|index| format!("https://site-{index}-{suffix}.example.invalid"))
+        .collect();
+    let members: Vec<&str> = origins[..count].iter().map(String::as_str).collect();
+    let configured = members.join(",");
+    let carried = ["switchboard.v1, bearer.a.b.c"];
+    assert_eq!(
+        parse_allowed_web_origins(&configured),
+        Some(members.clone())
+    );
+    for member in &members {
+        assert_eq!(
+            check_link_upgrade(
+                CentralLinkRoute::Web,
+                &request(&[member], &[], &carried),
+                &configured
+            ),
+            Ok("a.b.c")
+        );
+        for spoof in [
+            format!("{member}.evil.test"),
+            member.replacen("https://", "https://evil-", 1),
+            member.strip_suffix('d').unwrap().to_owned(),
+        ] {
+            assert_eq!(
+                check_link_upgrade(
+                    CentralLinkRoute::Web,
+                    &request(&[&spoof], &[], &carried),
+                    &configured
+                ),
+                Err(LinkGateRefusal::Origin)
+            );
+        }
+    }
+    case.event(format!(
+        "admitted {count} exact members and refused substring spoofs"
+    ));
+    for (kind, invalid) in [
+        ("duplicate", format!("{configured},{}", members[0])),
+        ("over-cap", origins.join(",")),
+        ("empty", format!("{configured},")),
+        (
+            "whitespace",
+            format!("{configured}, https://other-{suffix}.test"),
+        ),
+        (
+            "wildcard",
+            format!("{configured},https://*.example.invalid"),
+        ),
+        ("path", format!("{configured}/path")),
+    ] {
+        assert_eq!(parse_allowed_web_origins(&invalid), None);
+        assert_eq!(
+            check_link_upgrade(
+                CentralLinkRoute::Web,
+                &request(&[members[0]], &[], &carried),
+                &invalid
+            ),
+            Err(LinkGateRefusal::Origin)
+        );
+        case.event(format!("refused {kind} list"));
+    }
+    assert_eq!(
+        check_link_upgrade(
+            CentralLinkRoute::Web,
+            &request(&[&origins[4]], &[], &carried),
+            &configured
+        ),
+        Err(LinkGateRefusal::Origin)
+    );
+    case.event("refused unlisted origin");
 }
 
 #[test]

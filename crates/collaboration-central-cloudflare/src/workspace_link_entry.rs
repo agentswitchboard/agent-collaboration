@@ -96,7 +96,8 @@ pub(crate) fn gate(
     .map_err(|refusal: LinkGateRefusal| refusal.status(route)))
 }
 
-/// The configured web origin, or empty (which admits nobody) when absent.
+/// The configured list of 1..=4 comma-separated canonical web origins,
+/// or empty (which admits nobody) when absent. The shared gate validates it.
 pub(crate) fn allowed_web_origin(env: &Env) -> String {
     env.var(ALLOWED_WEB_ORIGIN_VARIABLE)
         .map(|value| value.to_string())
