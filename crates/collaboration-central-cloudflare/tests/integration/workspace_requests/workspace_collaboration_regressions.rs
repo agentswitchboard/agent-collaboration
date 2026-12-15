@@ -2,8 +2,8 @@
 //! - Finding 1: CP1 & CP3 fail closed on mixed registration (`(Some, None)` and `(None, Some)`).
 //! - Finding 2: CP3 welcome pagination >250 rows with a blocked row in raw page 1 never strands row 251+.
 //! - Finding 3: CP2 & CP3 never let an invited `thread_id` upgrade `WorkLogEntry` or `Project` items.
-//! - Finding 4: Malformed `active` collaboration rows (missing acceptance metadata) and unknown `state`
-//!   strings fail with `StoreFailure::Corrupt` across CP1, CP3, and `ListSharedThreads` discovery.
+//! - Finding 4: CP1 and `ListSharedThreads` report corrupt collaboration rows.
+//!   CP3 excludes affected messages from welcome and direct offers.
 use super::support::*;
 use super::workspace_collaboration::person_caller;
 use super::workspace_collaboration_checkpoints::CrossWorkspacePair;
@@ -186,7 +186,7 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
     let [SqlValue::Text(restored_central_session_id)] = row.as_slice() else {
         panic!("expected the sender's immutable id");
     };
-    // A committed message loses its canonical sender subtype. Neither offer path may use it.
+    // R0-7 isolates the missing sender so both offer paths skip the row and the link stays open.
     assert!(matches!(
         runtime
             .statement_host()
@@ -209,13 +209,13 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
     ));
     assert!(matches!(
         runtime.windowed_welcome_ids(&pair.caller_b.token).await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(Some(ids)) if ids.is_empty()
     ));
     assert!(matches!(
         runtime
             .prepare_windowed_delivery_status(&pair.caller_b.token, &message_id)
             .await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(ref status) if status == "ineligible"
     ));
 
     // CP3 direction 2: restore sender, unregister recipient `(Some(sender_ws), None)` -> BLOCKED.
@@ -670,8 +670,8 @@ pub(super) async fn verify_cp3_welcome_page_over_250_with_blocked_rows() {
     pair.close().await;
 }
 
-/// Finding 4 (Workerd): Malformed `active` collaboration rows (missing acceptance metadata) AND
-/// unknown `state` strings fail with `StoreFailure::Corrupt` across CP1, CP3, and `ListSharedThreads`.
+/// Finding 4 (Workerd): Missing acceptance metadata and unknown states block delivery
+/// and surface as corruption on send and shared-thread discovery.
 pub(super) async fn verify_corrupt_collaboration_rows_rejected_by_checkpoints_and_discovery() {
     let pair = CrossWorkspacePair::setup(7900).await;
     let org = pair.fixture.caller.organization_id.clone();
@@ -733,13 +733,13 @@ pub(super) async fn verify_corrupt_collaboration_rows_rejected_by_checkpoints_an
     assert_eq!(pair.mail_count_for_b("direct").await, 1);
     assert!(matches!(
         runtime.windowed_welcome_ids(&pair.caller_b.token).await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(Some(ids)) if ids.is_empty()
     ));
     assert!(matches!(
         runtime
             .prepare_windowed_delivery_status(&pair.caller_b.token, &direct_id)
             .await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(ref status) if status == "ineligible"
     ));
     for ws in [&pair.ws_b, &pair.ws_a] {
         assert!(matches!(
@@ -801,13 +801,13 @@ pub(super) async fn verify_corrupt_collaboration_rows_rejected_by_checkpoints_an
     ));
     assert!(matches!(
         runtime.windowed_welcome_ids(&pair.caller_b.token).await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(Some(ids)) if ids.is_empty()
     ));
     assert!(matches!(
         runtime
             .prepare_windowed_delivery_status(&pair.caller_b.token, &direct_id)
             .await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(ref status) if status == "ineligible"
     ));
     for ws in [&pair.ws_b, &pair.ws_a] {
         assert!(matches!(
