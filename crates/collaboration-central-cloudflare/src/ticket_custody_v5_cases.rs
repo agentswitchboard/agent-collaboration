@@ -2,7 +2,7 @@
 //! `CentralObject` + `KekLedgerObject` + `WorkerMlDsa65` + `WorkerSeedKeyWrap`
 //! inside local `workerd`. Compiled ONLY with `feature = "test-support"`.
 
-use crate::kek_ledger_object::WorkerKekLedger;
+use crate::kek_ledger_object::{DoStatementStore, WorkerKekLedger};
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerSeedKeyWrap};
 use crate::statement_store;
 use crate::store_wire::OwnedStatement;
@@ -511,11 +511,11 @@ async fn run_logical_dump(central: &CentralObject) -> Result<LogicalDumpResponse
 /// Handles Step 10 V5 operations on `/test/ticket-custody/<op>`.
 pub(crate) async fn handle_v5_op(
     central: &CentralObject,
+    store: &DoStatementStore<'_>,
     organization: &OrganizationId,
     op: &str,
     mut request: Request,
 ) -> Result<std::result::Result<Response, Request>> {
-    let store = central.custody_store();
     let ledger = WorkerKekLedger::new(central.env_ref().clone());
     let clock = central.clock_ref();
     let ids = central.link_ids_ref();
@@ -544,7 +544,7 @@ pub(crate) async fn handle_v5_op(
             let seed =
                 MlDsa65Seed::from_secret_bytes(Zeroizing::new(vectors::ML_DSA_65_FIXED_SEED));
             let res = stage_ticket_signing_key_with_seed(
-                &store,
+                store,
                 &ledger,
                 &WorkerMlDsa65,
                 &WorkerSeedKeyWrap,

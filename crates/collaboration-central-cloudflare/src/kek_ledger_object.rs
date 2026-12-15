@@ -38,18 +38,78 @@ pub(crate) struct DoStatementStore<'a> {
 }
 
 impl<'a> DoStatementStore<'a> {
-    pub(crate) const fn new(connection: &'a DoConnection) -> Self {
+    const fn new(connection: &'a DoConnection) -> Self {
         Self {
             connection,
             tx_gate: None,
         }
     }
 
-    pub(crate) const fn with_gate(connection: &'a DoConnection, tx_gate: &'a Mutex<()>) -> Self {
+    const fn with_gate(connection: &'a DoConnection, tx_gate: &'a Mutex<()>) -> Self {
         Self {
             connection,
             tx_gate: Some(tx_gate),
         }
+    }
+}
+
+/// One successful floor sync covers all custody paths on this org object,
+/// including the runtime's separately opened connection (Track 1 v5 §4.6).
+pub(crate) struct OrgKekFloorSyncGate {
+    synced: Mutex<bool>,
+    custody_tx_gate: Arc<Mutex<()>>,
+    env: Arc<SendWrapper<Env>>,
+    clock: WorkspaceClock,
+    link_ids: Arc<ClockIds<WorkspaceClock>>,
+}
+
+impl OrgKekFloorSyncGate {
+    pub(crate) fn new(
+        custody_tx_gate: Arc<Mutex<()>>,
+        env: Arc<SendWrapper<Env>>,
+        clock: WorkspaceClock,
+        link_ids: Arc<ClockIds<WorkspaceClock>>,
+    ) -> Self {
+        Self {
+            synced: Mutex::new(false),
+            custody_tx_gate,
+            env,
+            clock,
+            link_ids,
+        }
+    }
+
+    pub(crate) async fn ensure_synced(
+        &self,
+        connection: &DoConnection,
+    ) -> std::result::Result<(), StoreFailure> {
+        // Take this lock before the batch's transaction gate, never inside a transaction.
+        let mut synced = self.synced.lock().await;
+        if !*synced {
+            let store = DoStatementStore::with_gate(connection, &self.custody_tx_gate);
+            let ledger = WorkerKekLedger::new((**self.env).clone());
+            collaboration_central_core::org_kek_fence::sync_org_floor_from_ledger(
+                &store,
+                &ledger,
+                &self.clock,
+                &*self.link_ids,
+            )
+            .await
+            .map_err(|_| StoreFailure::Unavailable)?;
+            *synced = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn synced_store<'a>(
+        &'a self,
+        connection: &'a DoConnection,
+    ) -> std::result::Result<DoStatementStore<'a>, StoreFailure> {
+        self.ensure_synced(connection).await?;
+        Ok(DoStatementStore::with_gate(
+            connection,
+            &self.custody_tx_gate,
+        ))
     }
 }
 
@@ -204,6 +264,8 @@ pub struct KekLedgerObject {
     env: Env,
     connection: OnceCell<DoConnection>,
     migrated: Cell<bool>,
+    #[cfg(feature = "test-support")]
+    unavailable: Cell<bool>,
     clock: WorkspaceClock,
     ids: ClockIds<WorkspaceClock>,
 }
@@ -259,6 +321,8 @@ impl DurableObject for KekLedgerObject {
             env,
             connection: OnceCell::new(),
             migrated: Cell::new(false),
+            #[cfg(feature = "test-support")]
+            unavailable: Cell::new(false),
             clock,
             ids,
         }
@@ -276,6 +340,16 @@ impl DurableObject for KekLedgerObject {
             let body: SetClockRequest = request.json().await?;
             self.clock.hold(body.unix_millis);
             return Response::from_json(&true);
+        }
+
+        #[cfg(feature = "test-support")]
+        if path == "/test/set-unavailable" {
+            self.unavailable.set(request.json::<bool>().await?);
+            return Response::from_json(&true);
+        }
+        #[cfg(feature = "test-support")]
+        if self.unavailable.get() {
+            return Response::error("kek ledger test unavailable", 503);
         }
 
         let connection = match self.open_store().await {

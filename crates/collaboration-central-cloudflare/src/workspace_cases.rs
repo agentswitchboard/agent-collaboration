@@ -19,6 +19,8 @@ mod workspace_turn_cases;
 
 #[derive(Default)]
 pub(crate) struct Controls {
+    pub(super) migrate_runs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) org_identity_reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(super) fail_approval_after_write: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) approval_write_probe: central_link_call_composition::ApprovalWriteProbe,
     pub(super) fail_registered_session_reply: std::sync::Arc<std::sync::atomic::AtomicBool>,

@@ -447,11 +447,10 @@ impl CentralObject {
         self.migrate()
             .await
             .map_err(|_| CallFailure::NeverReached)?;
-        use collaboration_central_core::{CentralOrganizationIdentity, read_central_organization};
-        let identity = read_central_organization(self.statement_host().as_ref())
+        if !self
+            .ensure_central_organization_matches(&organization)
             .await
-            .map_err(|_| CallFailure::NeverReached)?;
-        if matches!(identity, CentralOrganizationIdentity::Stamped { organization_id } if organization_id != organization)
+            .map_err(|_| CallFailure::NeverReached)?
         {
             return Err(CallFailure::NeverReached);
         }
