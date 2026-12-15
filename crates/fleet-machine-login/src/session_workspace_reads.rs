@@ -9,6 +9,7 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, query_as::query_as, types::Type,
 };
+use std::collections::BTreeMap;
 use workspace_ids::{MachineId, WorkspaceId};
 
 use crate::enrollment_reads::lent_read_failure;
@@ -118,6 +119,67 @@ where
     }
 }
 
+pub async fn read_session_workspace_standings_batch<Transaction: CentralTransaction>(
+    tx: &mut Transaction,
+    pairs: &[(MachineId, WorkspaceId)],
+) -> Result<BTreeMap<(MachineId, WorkspaceId), SessionWorkspaceStanding>, StoreFailure>
+where
+    <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
+    String: Type<Transaction::Database> + for<'q> Encode<'q, Transaction::Database>,
+    Option<String>: Type<Transaction::Database> + for<'r> Decode<'r, Transaction::Database>,
+    for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
+{
+    if pairs.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let requested = serde_json::to_string(pairs).map_err(|_| corrupt("workspace pairs"))?;
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    let _ = sqlx::query_file_as!(
+        StoredWorkspaceStandingPair,
+        "src/queries/read_session_workspace_standings_batch.sql",
+        requested
+    );
+    let rows = query_as::<_, StoredWorkspaceStandingPair>(include_str!(
+        "queries/read_session_workspace_standings_batch.sql"
+    ))
+    .bind(requested)
+    .fetch_all(tx.executor())
+    .await
+    .map_err(lent_read_failure)?;
+    let mut results = BTreeMap::new();
+    for row in rows {
+        let machine = row
+            .machine_id
+            .as_deref()
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(|| corrupt("login_machines.machine_id"))?;
+        let workspace = row
+            .workspace_id
+            .as_deref()
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(|| corrupt("directory_workspaces.workspace_id"))?;
+        let standing = StoredSessionWorkspaceRow {
+            workspace_state: row.workspace_state,
+            allowance_state: row.allowance_state,
+        }
+        .decode()?;
+        if results.insert((machine, workspace), standing).is_some() {
+            return Err(corrupt("login_machine_allowances.machine_workspace"));
+        }
+    }
+    Ok(results)
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredWorkspaceStandingPair {
+    #[sqlx(rename = "machine_id?: String")]
+    machine_id: Option<String>,
+    #[sqlx(rename = "workspace_id?: String")]
+    workspace_id: Option<String>,
+    workspace_state: Option<String>,
+    allowance_state: Option<String>,
+}
+
 #[derive(sqlx::FromRow)]
 struct StoredAllowanceGenerationRow {
     state: String,
@@ -150,3 +212,8 @@ impl StoredSessionWorkspaceRow {
         })
     }
 }
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "session_workspace_reads_test.rs"]
+mod tests;

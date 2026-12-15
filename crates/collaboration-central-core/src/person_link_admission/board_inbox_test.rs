@@ -239,3 +239,145 @@ async fn thread_and_inbox_read_marks_cover_the_posts_they_reach() {
         .collect();
     assert_eq!(read, expected);
 }
+
+use central_storage::{
+    BatchOutcome, Statement, StatementBatch, StoreCall, StoreFailure, StoreReply,
+};
+use fleet_runtime_ports::{CentralStore, Clock, SyncTime, WorkspaceStores};
+use std::sync::Arc;
+
+#[derive(Clone)]
+struct InboxStore {
+    posts: ReadOutcome,
+    reads: Arc<AtomicUsize>,
+}
+
+impl Clock for InboxStore {
+    fn now(&self) -> SyncTime {
+        panic!("the page must not sample time")
+    }
+}
+
+impl WorkspaceStores for InboxStore {
+    async fn call_workspace(
+        &self,
+        workspace: &WorkspaceId,
+        call: StoreCall,
+    ) -> Result<StoreReply, StoreFailure> {
+        assert_eq!(workspace.as_str(), WORKSPACE);
+        let StoreCall::Read(statement) = call else {
+            panic!("unexpected write")
+        };
+        assert_eq!(statement.sql, INBOX_SQL);
+        Ok(StoreReply::Read(self.posts.clone()))
+    }
+}
+
+impl CentralStore for InboxStore {
+    async fn read(&self, statement: Statement) -> Result<ReadOutcome, StoreFailure> {
+        let text = |value: &str| SqlValue::Text(value.to_owned());
+        Ok(match self.reads.fetch_add(1, Ordering::Relaxed) {
+            0 => {
+                assert!(statement.sql.contains("FROM actor_persons"));
+                ReadOutcome {
+                    columns: vec!["actor_id".into(), "actor_kind".into()],
+                    rows: vec![vec![text(READER), text("person")]],
+                }
+            }
+            1 => {
+                assert!(statement.sql.contains("JOIN actor_identities"));
+                ReadOutcome {
+                    columns: [
+                        "actor_id",
+                        "actor_kind",
+                        "machine_id",
+                        "agent_session_id",
+                        "session_title",
+                        "person_id",
+                    ]
+                    .map(str::to_owned)
+                    .to_vec(),
+                    rows: vec![vec![
+                        text(AUTHOR),
+                        text("session"),
+                        text(WORKSPACE),
+                        text("writer"),
+                        SqlValue::Null,
+                        SqlValue::Null,
+                    ]],
+                }
+            }
+            _ => panic!("extra Central read"),
+        })
+    }
+    async fn run_batch(&self, _: StatementBatch) -> Result<BatchOutcome, StoreFailure> {
+        panic!("no writes")
+    }
+    async fn read_timed_due_entries(
+        &self,
+        _: fleet_runtime_ports::DueListQuery,
+    ) -> Result<Vec<fleet_runtime_ports::DueEntry>, StoreFailure> {
+        panic!("no timers")
+    }
+    async fn engine_alarm_inputs(&self) -> Result<central_storage::EngineAlarmTimes, StoreFailure> {
+        panic!("no alarms")
+    }
+    async fn published_alarm(
+        &self,
+    ) -> Result<Option<fleet_runtime_ports::EngineTime>, StoreFailure> {
+        panic!("no alarms")
+    }
+}
+
+#[tokio::test]
+async fn inbox_describes_live_and_missing_authors_without_a_standing_dispatcher() {
+    use central_link_protocol::person_link_rpc::PersonBoardIdentity;
+    let mut db = addressed_board().await;
+    sqlx::query("UPDATE workspace_posts SET author=? WHERE post_id=?")
+        .bind(OTHER_READER)
+        .bind(inbox_post(5))
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let store = InboxStore {
+        posts: read_inbox(&mut db).await,
+        reads: Arc::default(),
+    };
+    let org = WORKSPACE.to_owned().try_into().unwrap();
+    let runtime = fleet_runtime::FleetRuntime::open(
+        org,
+        Arc::new(store.clone()),
+        store.clone(),
+        Arc::new(store.clone()),
+        Arc::new(fleet_runtime::ClockIds::new(store.clone())),
+        Arc::default(),
+        Arc::new(|_| {}),
+    );
+    let page = super::read_person_inbox_page(
+        &runtime,
+        &READER.parse().unwrap(),
+        vec![WORKSPACE.parse().unwrap()],
+        None,
+        10,
+        &serde_json::from_value(serde_json::json!(READER)).unwrap(),
+        runtime.organization(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.reads.load(Ordering::Relaxed), 2);
+    assert_eq!(page.items.len(), 5);
+    assert_eq!(page.items[0].author_actor_id.as_str(), OTHER_READER);
+    assert_eq!(
+        page.items[0].author_identity,
+        PersonBoardIdentity::Unknown {}
+    );
+    assert_eq!(
+        page.items[1].author_identity,
+        PersonBoardIdentity::AgentSession {
+            session: workspace_ids::SessionRef {
+                machine_id: WORKSPACE.parse().unwrap(),
+                session_id: "writer".parse().unwrap()
+            }
+        }
+    );
+}

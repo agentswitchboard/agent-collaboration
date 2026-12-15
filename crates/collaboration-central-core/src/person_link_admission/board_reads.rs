@@ -7,9 +7,9 @@ use crate::WorkspaceRuntime;
 use central_link_protocol::{
     CorrelationId,
     person_link_rpc::{
-        BoardPostOrder, ListThreadPosts, ListThreadPostsRpc, ListWorkspaceThreads,
-        ListWorkspaceThreadsRpc, PersonBoardPost, PersonBoardPostPage, PersonBoardThreadPage,
-        PersonBoardThreadState, PersonBoardThreadSummary, PersonSeatedActor,
+        BoardPostOrder, BoardThreadCursor, ListThreadPosts, ListThreadPostsRpc,
+        ListWorkspaceThreads, ListWorkspaceThreadsRpc, PersonBoardPost, PersonBoardPostPage,
+        PersonBoardThreadPage, PersonBoardThreadState, PersonBoardThreadSummary, PersonSeatedActor,
     },
 };
 use central_storage::{ReadOutcome, SafeInteger, SqlValue, Statement, StoreFailure};
@@ -23,23 +23,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use workspace_ids::{ActorIdentityId, PostId, ThreadId};
 use workspace_model::{Addressee, PostText, ResourceName};
 
-/// The characters of a thread's last post its summary shows.
-const LAST_POST_PREVIEW_CHARS: i64 = 280;
-
-const LIST_THREADS_SQL: &str = "\
-SELECT t.thread_id, t.title, t.state, \
-  (SELECT COUNT(*) FROM workspace_posts p WHERE p.thread_id = t.thread_id) AS post_count, \
-  (SELECT p.created_at FROM workspace_posts p WHERE p.thread_id = t.thread_id \
-     ORDER BY p.post_id DESC LIMIT 1) AS last_post_at, \
-  (SELECT substr(p.body, 1, ?3) FROM workspace_posts p WHERE p.thread_id = t.thread_id \
-     ORDER BY p.post_id DESC LIMIT 1) AS last_post_preview, \
-  (SELECT json_group_array(m.actor_identity_id) FROM (SELECT actor_identity_id \
-     FROM workspace_thread_members WHERE thread_id = t.thread_id AND left_at IS NULL \
-     ORDER BY thread_member_id) m) AS seated \
-FROM workspace_threads t \
-WHERE ?1 IS NULL OR t.thread_id > ?1 \
-ORDER BY t.thread_id \
-LIMIT ?2";
+const LIST_THREADS_FIRST_PAGE_SQL: &str = include_str!("list_threads_first_page.sql");
+const LIST_THREADS_AFTER_CURSOR_SQL: &str = include_str!("list_threads_after_cursor.sql");
 
 const THREAD_EXISTS_SQL: &str = "SELECT thread_id FROM workspace_threads WHERE thread_id = ?1";
 
@@ -99,6 +84,7 @@ struct StoredThread {
     title: ResourceName,
     state: PersonBoardThreadState,
     post_count: u32,
+    last_activity_at_ms: i64,
     last_post_at_ms: Option<i64>,
     last_post_preview: Option<String>,
     seated: Vec<ActorIdentityId>,
@@ -112,11 +98,25 @@ fn decode_thread(rows: &ReadOutcome, row: &[SqlValue]) -> Result<StoredThread, S
     };
     let post_count = match column(rows, row, "post_count")? {
         SqlValue::Integer(count) => {
-            u32::try_from(count.get()).map_err(|_| corrupt("workspace_posts.count"))?
+            u32::try_from(count.get()).map_err(|_| corrupt("workspace_threads.post_count"))?
         }
-        _ => return Err(corrupt("workspace_posts.count")),
+        _ => return Err(corrupt("workspace_threads.post_count")),
     };
+    let last_activity_at_ms = match column(rows, row, "last_activity_at_ms")? {
+        SqlValue::Integer(value) => value.get(),
+        _ => return Err(corrupt("workspace_threads.last_activity_at_ms")),
+    };
+    let last_post_at_ms = optional_string(rows, row, "last_post_at")?
+        .map(|at| stored_millis(at, "workspace_threads.last_post_at"))
+        .transpose()?;
+    let last_post_preview = optional_string(rows, row, "last_post_preview")?.map(str::to_owned);
+    if last_post_at_ms.is_some() != (post_count > 0)
+        || last_post_preview.is_some() != (post_count > 0)
+    {
+        return Err(corrupt("workspace_threads.post_count"));
+    }
     Ok(StoredThread {
+        last_activity_at_ms,
         thread_id: parsed(rows, row, "thread_id", "workspace_threads.thread_id")?,
         title: string(rows, row, "title")?
             .to_owned()
@@ -124,10 +124,8 @@ fn decode_thread(rows: &ReadOutcome, row: &[SqlValue]) -> Result<StoredThread, S
             .map_err(|_| corrupt("workspace_threads.title"))?,
         state,
         post_count,
-        last_post_at_ms: optional_string(rows, row, "last_post_at")?
-            .map(|at| stored_millis(at, "workspace_posts.created_at"))
-            .transpose()?,
-        last_post_preview: optional_string(rows, row, "last_post_preview")?.map(str::to_owned),
+        last_post_at_ms,
+        last_post_preview,
         seated: json(
             string(rows, row, "seated")?,
             "workspace_thread_members.actor_identity_id",
@@ -187,19 +185,24 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         target: &OrganizationId,
     ) -> Result<PersonBoardThreadPage, StoreFailure> {
         let limit = request.limit.get();
+        let fetch = integer(i64::from(limit) + 1)?;
+        let statement = match request.after {
+            None => Statement {
+                sql: LIST_THREADS_FIRST_PAGE_SQL,
+                args: vec![fetch],
+            },
+            Some(cursor) => Statement {
+                sql: LIST_THREADS_AFTER_CURSOR_SQL,
+                args: vec![
+                    integer(cursor.last_activity_at_ms)?,
+                    text(cursor.thread_id),
+                    fetch,
+                ],
+            },
+        };
         let rows = self
             .execution
-            .read_workspace(
-                &request.workspace_id,
-                Statement {
-                    sql: LIST_THREADS_SQL,
-                    args: vec![
-                        optional_text(request.after.as_ref()),
-                        integer(i64::from(limit) + 1)?,
-                        integer(LAST_POST_PREVIEW_CHARS)?,
-                    ],
-                },
-            )
+            .read_workspace(&request.workspace_id, statement)
             .await?;
         let mut threads = rows
             .rows
@@ -227,6 +230,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     title: thread.title,
                     state: thread.state,
                     post_count: thread.post_count,
+                    last_activity_at_ms: thread.last_activity_at_ms,
                     last_post_at_ms: thread.last_post_at_ms,
                     last_post_preview: thread.last_post_preview,
                 })
@@ -239,7 +243,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             more,
             |threads, more| PersonBoardThreadPage {
                 next: more
-                    .then(|| threads.last().map(|thread| thread.thread_id.clone()))
+                    .then(|| {
+                        threads.last().map(|thread| BoardThreadCursor {
+                            thread_id: thread.thread_id.clone(),
+                            last_activity_at_ms: thread.last_activity_at_ms,
+                        })
+                    })
                     .flatten(),
                 threads,
             },

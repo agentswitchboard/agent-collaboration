@@ -54,6 +54,9 @@ use crate::{
     ConformanceResult as Result, approval_link_scenarios::heartbeat, signin_fixtures::Person,
 };
 
+#[path = "person_board_history.rs"]
+mod person_board_history;
+
 const FIFTEEN_MINUTES: i64 = 15 * 60;
 
 pub async fn run_person_boards_and_nudge(fixture: &mut impl PortableSessionFixture) -> Result<()> {
@@ -92,7 +95,7 @@ pub async fn run_person_boards_and_nudge(fixture: &mut impl PortableSessionFixtu
         &mut sock_a,
         &ws,
         &agent,
-        area,
+        area.clone(),
         "Release",
         "opening",
         0xb_0014,
@@ -139,6 +142,22 @@ pub async fn run_person_boards_and_nudge(fixture: &mut impl PortableSessionFixtu
     {
         return Err(format!("unexpected thread summary {summary:?}").into());
     }
+
+    fixture.advance(1).await?;
+    let portable =
+        register_ordinary(&mut sock_a, &org, &ws, &machine_a, "moving-agent", 0xb_0200).await?;
+    let later = create_thread(
+        &mut sock_a,
+        &ws,
+        &portable,
+        area,
+        "Later",
+        "second thread",
+        0xb_0201,
+    )
+    .await?;
+    fixture.advance(1).await?;
+    let activity = utc(fixture.now_seconds())?.timestamp_millis();
 
     // 3. The member posts without joining first.
     let posted = post(
@@ -231,6 +250,19 @@ pub async fn run_person_boards_and_nudge(fixture: &mut impl PortableSessionFixtu
     }) {
         return Err(format!("the posting member was not seated: {seated:?}").into());
     }
+
+    let moved = super::reattach_and_bind(
+        fixture,
+        &mut owner_sock,
+        &mut sock_b,
+        &portable,
+        &machine_b,
+        "moved-agent",
+        0xb_0202,
+    )
+    .await?;
+    person_board_history::check_activity_pages(&mut member_sock, scope, activity, &later, &moved)
+        .await?;
 
     // 4. Posts addressed to the member reach their inbox.
     let first = address_member(
@@ -351,6 +383,17 @@ pub async fn run_person_boards_and_nudge(fixture: &mut impl PortableSessionFixtu
         return Err(format!("a reused nudge operation id was answered {conflicting:?}").into());
     }
     first_write_is_a_nudge(fixture, &mut owner_sock, &mut sock_a, &org, &ws, &agent).await?;
+    person_board_history::check_history(
+        fixture,
+        &mut owner_sock,
+        &mut member_sock,
+        ThreadScope {
+            thread: &later,
+            ..scope
+        },
+        &member_actor,
+    )
+    .await?;
     let nobody = SessionRef {
         machine_id: machine_a.machine_id.clone(),
         session_id: "nobody-here".parse()?,

@@ -1,0 +1,52 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH requested(machine, workspace) AS (\n    SELECT DISTINCT CAST(json_extract(value, '$[0]') AS TEXT), CAST(json_extract(value, '$[1]') AS TEXT)\n    FROM json_each(?1)\n)\nSELECT r.machine AS \"machine_id?: String\", r.workspace AS \"workspace_id?: String\",\n       w.state AS workspace_state, a.state AS allowance_state\nFROM requested r\nLEFT JOIN directory_workspaces w ON w.workspace_id = r.workspace\nLEFT JOIN login_machine_allowances a ON a.machine_id = r.machine AND a.workspace_id = r.workspace\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "machine_id?: String",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "workspace_id?: String",
+        "ordinal": 1,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "workspace_state",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "directory_workspaces",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "allowance_state",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machine_allowances",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "ea59f4887a1e80a4e165097fe9b564a6855b415a37a1387b739e65f5eb09294c"
+}

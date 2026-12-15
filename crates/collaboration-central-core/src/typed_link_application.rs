@@ -181,6 +181,21 @@ impl PersonCreatedSession {
     }
 }
 
+pub type SessionStandingsFuture<'call> = Pin<
+    Box<
+        dyn Future<
+                Output = Result<
+                    std::collections::BTreeMap<
+                        workspace_ids::CentralSessionId,
+                        fleet_identity_protocol::SessionStandingRecord,
+                    >,
+                    StoreFailure,
+                >,
+            > + Send
+            + 'call,
+    >,
+>;
+
 /// Dispatches a registered call using the machine identity verified on this connection.
 pub trait CentralLinkDispatcher: Send + Sync {
     fn plan_verified_person_actor<'call>(
@@ -189,6 +204,12 @@ pub trait CentralLinkDispatcher: Send + Sync {
         person: &'call workspace_ids::PersonId,
         now: central_engine_model::EngineTime,
     ) -> crate::PersonActorPlanFuture<'call>;
+
+    fn session_recipient_standings_by_ids<'call>(
+        &'call self,
+        organization: &'call fleet_identity_protocol::OrganizationId,
+        ids: &'call [workspace_ids::CentralSessionId],
+    ) -> SessionStandingsFuture<'call>;
 
     fn session_recipient_standing<'call>(
         &'call self,

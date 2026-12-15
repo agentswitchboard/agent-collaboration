@@ -93,3 +93,238 @@ fn kek_ledger_migrator_has_its_independent_schema_history() {
         .collect::<Vec<_>>();
     assert_eq!(ledger, vec![(1, "kek ledger".to_owned())]);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+use sqlx::{Connection, Row, SqliteConnection};
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn workspace_activity_on_empty_and_populated_workspaces() {
+    let migrations = super::workspace_migrator();
+    assert_eq!(
+        migrations.iter().map(|m| m.version).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    migrations.run(&mut db).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(last_activity_at_ms) FROM workspace_threads")
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    sqlx::migrate::Migrator::with_migrations(migrations.iter().take(1).cloned().collect())
+        .run(&mut db)
+        .await
+        .unwrap();
+    let area = "019f0000-0000-7000-8000-000000000001";
+    let author = "019f0000-0000-7000-8000-000000000002";
+    let empty = "019f0000-0000-7000-8000-000000000003";
+    let active = "019f0000-0000-7000-8000-000000000004";
+    let created = "2026-01-01T00:00:00.123Z";
+    let latest = "2026-01-01T00:00:01.234Z";
+    sqlx::query("INSERT INTO workspace_areas VALUES (?1,'Board','','open',?2,?2)")
+        .bind(area)
+        .bind(created)
+        .execute(&mut db)
+        .await
+        .unwrap();
+    for thread in [empty, active] {
+        sqlx::query("INSERT INTO workspace_threads VALUES (?1,?2,'Release',?3,'open',?4,?4)")
+            .bind(thread)
+            .bind(area)
+            .bind(author)
+            .bind(created)
+            .execute(&mut db)
+            .await
+            .unwrap();
+    }
+    let preview = "界".repeat(280);
+    for (id, at, body) in [
+        (
+            "019f0000-0000-7000-8000-000000000006",
+            latest,
+            format!("{preview}!"),
+        ),
+        (
+            "019f0000-0000-7000-8000-000000000005",
+            created,
+            "first".to_owned(),
+        ),
+    ] {
+        sqlx::query("INSERT INTO workspace_posts VALUES (?1,?2,?3,?4,'[]',?5,?5)")
+            .bind(id)
+            .bind(active)
+            .bind(author)
+            .bind(body)
+            .bind(at)
+            .execute(&mut db)
+            .await
+            .unwrap();
+    }
+    migrations.run(&mut db).await.unwrap();
+    let rows = sqlx::query_as::<_, (String, i64, i64, Option<String>, Option<String>)>(
+        "SELECT thread_id, post_count, last_activity_at_ms, last_post_at, last_post_preview \
+         FROM workspace_threads ORDER BY last_activity_at_ms DESC, thread_id DESC",
+    )
+    .fetch_all(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (
+                active.to_owned(),
+                2,
+                1767225601234,
+                Some(latest.to_owned()),
+                Some(preview)
+            ),
+            (empty.to_owned(), 0, 1767225600123, None, None),
+        ]
+    );
+    // Equal timestamps must advance by descending thread ID, including a zero-post thread.
+    sqlx::query("UPDATE workspace_threads SET last_activity_at_ms=?1 WHERE thread_id=?2")
+        .bind(1_767_225_601_234_i64)
+        .bind(empty)
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let first = sqlx::query(include_str!(
+        "../../collaboration-central-core/src/person_link_admission/list_threads_first_page.sql"
+    ))
+    .bind(1_i64)
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(first.get::<String, _>("thread_id"), active);
+    let next = sqlx::query(include_str!(
+        "../../collaboration-central-core/src/person_link_admission/list_threads_after_cursor.sql"
+    ))
+    .bind(first.get::<i64, _>("last_activity_at_ms"))
+    .bind(active)
+    .bind(2_i64)
+    .fetch_all(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].get::<String, _>("thread_id"), empty);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM workspace_posts")
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        2
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn board_pages_and_standing_batches_use_indexed_lookups() {
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    super::workspace_migrator().run(&mut db).await.unwrap();
+    for (query, seek) in [
+        (
+            concat!(
+                "EXPLAIN QUERY PLAN ",
+                include_str!(
+                    "../../collaboration-central-core/src/person_link_admission/list_threads_first_page.sql"
+                )
+            ),
+            "SCAN t USING INDEX threads_by_activity",
+        ),
+        (
+            concat!(
+                "EXPLAIN QUERY PLAN ",
+                include_str!(
+                    "../../collaboration-central-core/src/person_link_admission/list_threads_after_cursor.sql"
+                )
+            ),
+            "SEARCH t USING INDEX threads_by_activity",
+        ),
+    ] {
+        let rows = sqlx::query(query).fetch_all(&mut db).await.unwrap();
+        let details = rows
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>();
+        eprintln!("{details:?}");
+        assert!(
+            details.iter().any(|line| line.contains(seek)),
+            "{details:?}"
+        );
+        assert!(
+            !details
+                .iter()
+                .any(|line| line.contains("workspace_posts") || line.starts_with("SCAN p "))
+        );
+        // Seat ordering is local to the correlated subquery. The thread walk must not sort.
+        assert!(!rows.iter().any(|row| {
+            row.get::<i64, _>("parent") == 0
+                && row
+                    .get::<String, _>("detail")
+                    .contains("TEMP B-TREE FOR ORDER BY")
+        }));
+    }
+
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    central_migrator().run(&mut db).await.unwrap();
+    for (query, required) in [
+        (
+            concat!(
+                "EXPLAIN QUERY PLAN ",
+                include_str!("../../fleet-workspace-access/src/display_actor_records.sql")
+            ),
+            &["a", "s", "p"][..],
+        ),
+        (
+            concat!(
+                "EXPLAIN QUERY PLAN ",
+                include_str!("../../fleet-actor-identity/src/queries/sessions_by_ids.sql")
+            ),
+            &["s", "d"][..],
+        ),
+        (
+            concat!(
+                "EXPLAIN QUERY PLAN ",
+                include_str!(
+                    "../../fleet-machine-login/src/queries/read_session_enrollments_batch.sql"
+                )
+            ),
+            &["a", "m"][..],
+        ),
+        (
+            concat!(
+                "EXPLAIN QUERY PLAN ",
+                include_str!(
+                    "../../fleet-machine-login/src/queries/read_session_workspace_standings_batch.sql"
+                )
+            ),
+            &["w", "a"][..],
+        ),
+    ] {
+        let rows = sqlx::query(query)
+            .bind("[]")
+            .fetch_all(&mut db)
+            .await
+            .unwrap();
+        let details = rows
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>();
+        eprintln!("{details:?}");
+        for alias in required {
+            assert!(
+                details
+                    .iter()
+                    .any(|line| line.starts_with(&format!("SEARCH {alias} USING "))
+                        && line.contains("INDEX")
+                        && line.contains("=?")),
+                "{alias}: {details:?}"
+            );
+        }
+    }
+}

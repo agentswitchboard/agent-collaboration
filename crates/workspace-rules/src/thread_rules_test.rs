@@ -100,6 +100,7 @@ fn r5_observer_participant_and_left_member_posting() {
             .sql
             .starts_with("INSERT INTO workspace_posts")
     );
+    assert_activity(&plan, "message");
     member.state = MembershipState::Left { at: context.now };
     assert!(matches!(
         change_thread(
@@ -283,6 +284,59 @@ fn r32_self_join_promotes_only_the_callers_observer_and_preserves_notifications(
     );
 }
 
+fn assert_activity(plan: &crate::RulePlan, expected_preview: &str) {
+    use central_storage::{RowExpectation, SafeInteger, SqlValue};
+    let updates = plan
+        .batch
+        .statements
+        .iter()
+        .filter(|row| {
+            row.statement
+                .sql
+                .starts_with("UPDATE workspace_threads SET post_count")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(updates.len(), 1);
+    let update = updates[0];
+    assert_eq!(update.expect, RowExpectation::Exactly(1));
+    let at = SqlValue::Text(context().now.to_rfc3339());
+    assert_eq!(
+        update.statement.args,
+        vec![
+            SqlValue::Integer(SafeInteger::new(context().now.timestamp_millis()).unwrap()),
+            at.clone(),
+            SqlValue::Text(expected_preview.to_owned()),
+            at,
+            SqlValue::Text(thread().thread_id.to_string())
+        ]
+    );
+}
+
+#[test]
+fn thread_post_preview_truncates_after_the_280th_unicode_scalar() {
+    let context = context();
+    let thread = thread();
+    let participant = member(id(2), MemberRole::Participant);
+    let expected = format!("{}🦁", "界".repeat(279));
+    let command = ThreadCommand::ThreadPost {
+        thread_id: id(8),
+        post_id: id(30),
+        body: format!("{expected}after").try_into().unwrap(),
+        addressees: vec![],
+    };
+    let plan = change_thread(
+        &context,
+        &command,
+        ThreadReads {
+            thread: Some(&thread),
+            caller_member: Some(&participant),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_activity(&plan, &expected);
+}
+
 fn sql_of(plan: &crate::RulePlan) -> Vec<&'static str> {
     plan.batch
         .statements
@@ -324,11 +378,13 @@ fn creating_a_thread_writes_the_thread_membership_and_first_post_as_one_batch() 
             "workspace_thread_members",
             "workspace_changes",
             "workspace_posts",
+            "workspace_threads",
             "workspace_changes"
         ]
     );
+    assert_activity(&plan, "First");
     let statements = &plan.batch.statements;
-    let post_change = &statements[4].statement.args;
+    let post_change = &statements[5].statement.args;
     assert_eq!(
         post_change[1],
         central_storage::SqlValue::Text("posted".to_owned())
@@ -399,6 +455,7 @@ fn a_closing_post_is_written_before_the_thread_resolves_in_the_same_batch() {
         },
     )
     .unwrap();
+    assert_activity(&plan, "First");
     let mut observer = member(id(2), MemberRole::Observer);
     let as_observer = change_thread(
         &context,
@@ -426,13 +483,14 @@ fn a_closing_post_is_written_before_the_thread_resolves_in_the_same_batch() {
         sql_of(&plan),
         vec![
             "workspace_posts",
+            "workspace_threads",
             "workspace_changes",
             "workspace_threads",
             "workspace_changes"
         ]
     );
     assert_eq!(
-        plan.batch.statements[3].statement.args[1],
+        plan.batch.statements[4].statement.args[1],
         central_storage::SqlValue::Text("resolved".to_owned())
     );
     assert!(matches!(

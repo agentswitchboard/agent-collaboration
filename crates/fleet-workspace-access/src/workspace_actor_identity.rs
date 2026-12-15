@@ -3,11 +3,63 @@ use central_storage::{GuardedStatement, ReadOutcome, SqlValue, Statement, StoreF
 use fleet_runtime_ports::stored_values::{format_utc_millis, string};
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
-use workspace_ids::SessionRef;
+use std::collections::{BTreeMap, BTreeSet};
+use workspace_ids::{PersonId, SessionRef};
 use workspace_model::{
     ActorIdentity, ActorIdentityId, ActorRef, ActorView, Identity, RefusalReason, Timestamp,
     central_mail::NoticeCadence,
 };
+
+/// A historical reference can be displayed even when it cannot name a caller or recipient.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DisplayActorRecord {
+    AgentSession {
+        session: SessionRef,
+        title: Option<String>,
+    },
+    Person {
+        person_id: PersonId,
+    },
+    Unknown,
+}
+
+fn display_records(
+    ids: &[ActorIdentityId],
+    rows: ReadOutcome,
+) -> Result<BTreeMap<ActorIdentityId, DisplayActorRecord>, StoreFailure> {
+    let mut records = BTreeMap::new();
+    for row in &rows.rows {
+        let actor = decode_actor(&rows, row)?;
+        let record = match actor.identity {
+            Identity::AgentSession { session } => {
+                let title = match fleet_runtime_ports::stored_values::column(
+                    &rows,
+                    row,
+                    "session_title",
+                )? {
+                    SqlValue::Null => None,
+                    SqlValue::Text(title) => Some(
+                        fleet_contracts::SessionTitle::try_from(title.clone())
+                            .map_err(|_| corrupt("actor_machine_sessions.title"))?
+                            .into(),
+                    ),
+                    _ => return Err(corrupt("actor_machine_sessions.title")),
+                };
+                DisplayActorRecord::AgentSession { session, title }
+            }
+            Identity::Person { person_id } => DisplayActorRecord::Person { person_id },
+        };
+        if records.insert(actor.actor_identity_id, record).is_some() {
+            return Err(corrupt("actor_identities.actor_id"));
+        }
+    }
+    for id in ids {
+        records
+            .entry(id.clone())
+            .or_insert(DisplayActorRecord::Unknown);
+    }
+    Ok(records)
+}
 
 fn text(value: impl ToString) -> SqlValue {
     SqlValue::Text(value.to_string())
@@ -98,6 +150,25 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceAccess<'_, Host, Stor
         }
     }
 
+    pub async fn display_actor_records(
+        &self,
+        ids: &[ActorIdentityId],
+    ) -> Result<BTreeMap<ActorIdentityId, DisplayActorRecord>, StoreFailure> {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let requested = serde_json::to_string(ids).map_err(|_| corrupt("actor ids"))?;
+        let rows = self
+            .execution
+            .statement_host()
+            .read(Statement {
+                sql: include_str!("display_actor_records.sql"),
+                args: vec![text(requested)],
+            })
+            .await?;
+        display_records(ids, rows)
+    }
+
     pub async fn actor_views(
         &self,
         ids: &[ActorIdentityId],
@@ -111,10 +182,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceAccess<'_, Host, Stor
             .iter()
             .map(|row| decode_actor(&rows, row).map(ActorView::from))
             .collect::<Result<Vec<_>, _>>()?;
-        if ids
+        let present: BTreeSet<_> = actors
             .iter()
-            .any(|id| !actors.iter().any(|actor| actor.actor_identity_id == *id))
-        {
+            .map(|actor| &actor.actor_identity_id)
+            .collect();
+        if ids.iter().any(|id| !present.contains(id)) {
             return Err(corrupt("missing actor identity"));
         }
         Ok(actors)
@@ -220,3 +292,8 @@ pub fn plan_notice_cadence(
         vec![text(cadence_text), text(updated_at), text(actor)],
     ))
 }
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "workspace_actor_identity_test.rs"]
+mod tests;

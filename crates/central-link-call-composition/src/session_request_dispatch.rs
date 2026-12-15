@@ -25,7 +25,7 @@ where
     Db::Arguments: IntoArguments<Db>,
     String: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     Option<String>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
-    Option<i64>: Type<Db> + for<'row> Decode<'row, Db>,
+    Option<i64>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     i64: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     for<'row> &'row str: ColumnIndex<Db::Row>,
 {
@@ -57,6 +57,106 @@ where
                 .map_err(session_admission_store_failure)?;
             let (actor, statements) = committed.output;
             Ok(collaboration_central_core::ActorIdentityPlan { actor, statements })
+        })
+    }
+
+    pub(super) async fn dispatch_registration(
+        &self,
+        machine: &ValidatedMachineConnection,
+        request: fleet_rpc::Envelope<OrganizationId, fleet_identity_protocol::RegisterFleetSession>,
+    ) -> Result<collaboration_central_core::CentralCallWork, StoreFailure> {
+        use super::{SessionApplySuccess, session_reply};
+        use crate::session_applying_adapters::ApplyingSecrets;
+        use central_engine_model::Context;
+        use central_link_protocol::{
+            TypedCallResult, session_lifecycle_rpc::RegisterFleetSessionRpc,
+        };
+        use collaboration_central_core::{
+            CentralCallWork, dispatch_fallible_correlated_central_call,
+        };
+        use std::sync::Arc;
+        let grants = Arc::clone(&self.pending_create_grants);
+        let staged_commit: Arc<std::sync::Mutex<Option<fleet_actor_identity::PendingGrantCommit>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let commit_writer = Arc::clone(&staged_commit);
+        let result = self
+            .apply::<RegisterFleetSessionRpc>(
+                machine,
+                request,
+                move |request, loan, machine, inputs, time| {
+                    Box::pin(async move {
+                        dispatch_fallible_correlated_central_call(request, |body| async {
+                            let mut ids = ApplyingIds(inputs.ids.as_ref());
+                            let mut context = Context {
+                                now: time,
+                                ids: &mut ids,
+                            };
+                            let mut service = SessionService::in_transaction(loan);
+                            let staged = service
+                                .register_with_grants_staged(
+                                    &machine,
+                                    body,
+                                    &mut context,
+                                    &mut ApplyingSecrets(inputs.fill_secret),
+                                    grants.as_ref(),
+                                )
+                                .await;
+                            let (outcome, commit) = match staged {
+                                Ok(pair) => pair,
+                                Err(error) => return session_reply(Err(error)),
+                            };
+                            if let Some(commit) = commit {
+                                *commit_writer
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                    Some(commit);
+                            }
+                            session_reply(Ok(outcome))
+                        })
+                        .await
+                        .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
+                    })
+                },
+            )
+            .await;
+        if let Ok(TypedCallResult::Answered { .. }) = &result
+            && let Some(commit) = staged_commit
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+        {
+            commit.record_committed();
+        }
+        result.map(CentralCallWork::from)
+    }
+
+    pub(super) fn read_recipient_standings_by_ids<'call>(
+        &'call self,
+        organization: &'call OrganizationId,
+        ids: &'call [workspace_ids::CentralSessionId],
+    ) -> collaboration_central_core::SessionStandingsFuture<'call> {
+        Box::pin(async move {
+            if ids.is_empty() {
+                return Ok(std::collections::BTreeMap::new());
+            }
+            let ids = ids.to_vec();
+            let committed = self
+                .approvals
+                .transactions
+                .apply_approval(
+                    organization.clone(),
+                    crate::ApprovalAlarmPublication::AtDueBatchEnd,
+                    move |loan| {
+                        Box::pin(async move {
+                            Ok(SessionService::in_transaction(loan)
+                                .recipient_standings_by_ids(&ids)
+                                .await?)
+                        })
+                    },
+                )
+                .await
+                .map_err(session_admission_store_failure)?;
+            Ok(committed.output)
         })
     }
 

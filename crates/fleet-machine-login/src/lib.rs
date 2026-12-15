@@ -21,9 +21,11 @@ pub use organization_machine_reads::{
 };
 
 mod session_enrollment_reads;
-pub use session_enrollment_reads::{SessionEnrollmentStatus, read_session_enrollment};
+pub use session_enrollment_reads::{
+    SessionEnrollmentStatus, read_session_enrollment, read_session_enrollments_batch,
+};
 mod session_workspace_reads;
 pub use session_workspace_reads::{
     AllowanceGeneration, SessionWorkspaceStanding, read_active_allowance_generation,
-    read_session_workspace_standing,
+    read_session_workspace_standing, read_session_workspace_standings_batch,
 };
