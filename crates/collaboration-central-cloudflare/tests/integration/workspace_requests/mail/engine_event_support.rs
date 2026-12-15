@@ -3,7 +3,7 @@
 //! the wake, notice-window and drain fixtures those checks need.
 use super::super::{Statement, support::*};
 use super::engine_probe_support::*;
-use central_storage::{AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue};
+use central_storage::SqlValue;
 use workspace_model as m;
 use workspace_model::central_mail::{
     CentralMailAnswer, CentralMailOperation, CentralMailRequest, CentralMailResult,
@@ -165,28 +165,7 @@ pub(super) fn stamp(time: Time) -> SqlValue {
 
 /// Presets the fixture workspace's drain backstop, as a held write would leave it.
 pub(super) async fn preset_drain(fixture: &Fixture, runtime: &Runtime, due: Time) {
-    assert!(matches!(
-        runtime
-            .statement_host()
-            .run_batch(central_storage::StatementBatch {
-                statements: vec![GuardedStatement {
-                    statement: Statement {
-                        sql: "INSERT INTO mail_workspace_drains(workspace_id,drained_through_position,drain_due_at,created_at,updated_at) VALUES (?,0,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET drain_due_at=excluded.drain_due_at",
-                        args: vec![
-                            text(&fixture.workspace),
-                            stamp(due),
-                            stamp(due),
-                            stamp(due)
-                        ],
-                    },
-                    expect: RowExpectation::Exactly(1),
-                }],
-                alarm: AlarmUpdate::Unchanged,
-            })
-            .await
-            .unwrap(),
-        BatchOutcome::Applied { .. }
-    ));
+    super::super::engine_v2_support::seed_workspace_drain(runtime, &fixture.workspace, due).await;
 }
 pub(super) async fn drain_due(fixture: &Fixture, runtime: &Runtime) -> SqlValue {
     runtime

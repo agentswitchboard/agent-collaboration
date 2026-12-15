@@ -59,19 +59,19 @@ impl<H: CentralStore, S: WorkspaceStores> EngineHost for WorkspaceRuntime<H, S> 
         finish_registered_discard(discard).await
     }
     fn ordered_whole_units(&self) -> &'static [WholeKind] {
-        &[WholeKind::Drains]
+        &[]
     }
     fn whole_unit(&self, kind: WholeKind) -> WholeDueUnitControl {
-        kind.description()
+        match kind {}
     }
     async fn run_whole_unit(
         &self,
         kind: WholeKind,
-        now: EngineTime,
-        subject: &EngineSubject,
-        observed: &ObservedControl,
+        _now: EngineTime,
+        _subject: &EngineSubject,
+        _observed: &ObservedControl,
     ) -> Result<WholeUnitOutcome, LegacyUnitOutcome> {
-        self.execute_whole_unit(kind, now, subject, observed).await
+        match kind {}
     }
     #[cfg(feature = "test-support")]
     fn engine_test_pause_points(&self) -> &fleet_runtime::PausePoints {

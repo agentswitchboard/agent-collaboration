@@ -47,7 +47,7 @@ pub mod owner_sql;
 
 mod due_table_contract;
 pub use due_table_contract::{
-    DueEntryKey, DueItemKey, DueKind, DueLane, DueMillis, DueOwnerTiming, DueTableChange,
+    DueEntryKey, DueItemKey, DueKind, DueMillis, DueOwnerTiming, DueTableChange,
 };
 
 mod due_table_planner;

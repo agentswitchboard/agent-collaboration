@@ -266,7 +266,7 @@ pub(super) async fn exercise_late_drain(f: &Fixture) {
         ),
         "{response:?}"
     );
-    let record = r.statement_host().read(Statement { sql: "SELECT state,last_failure FROM engine_work_attempts WHERE machine_kind='legacy_workspace_drains' AND subject_key='all'", args: vec![] }).await.unwrap();
+    let record = r.statement_host().read(Statement { sql: "SELECT state,last_failure FROM engine_work_attempts WHERE machine_kind='workspace_drain' AND subject_key=?", args: vec![text(&f.workspace)] }).await.unwrap();
     assert_eq!(
         record.rows,
         vec![vec![text("failing"), text("statement_rejected")]]
@@ -303,7 +303,12 @@ pub(super) async fn exercise_late_drain(f: &Fixture) {
             .unwrap(),
         central_storage::BatchOutcome::Applied { .. }
     ));
-    r.drain_workspace(&f.workspace).await.unwrap();
+    // Retry through the gate so the successful attempt clears its observed record.
+    let retry = chrono::DateTime::from_timestamp((now(f).timestamp().div_euclid(300) + 1) * 300, 0)
+        .unwrap();
+    drop(r);
+    dispatch_to(f, retry).await;
+    let r = f.host.central(&f.caller.organization_id).await;
     let due = chrono::DateTime::from_timestamp((now(f).timestamp().div_euclid(900) + 1) * 900, 0)
         .unwrap();
     assert_eq!(
@@ -312,16 +317,14 @@ pub(super) async fn exercise_late_drain(f: &Fixture) {
             due.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
         )]]
     );
-    // Embedded: the rejected drain retries at the next mark through its record,
-    // which succeeds now and clears the record; the window then fires at its slot.
-    let retry = chrono::DateTime::from_timestamp((now(f).timestamp().div_euclid(300) + 1) * 300, 0)
+    let record = r
+        .statement_host()
+        .read(Statement {
+            sql: "SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='workspace_drain'",
+            args: vec![],
+        })
+        .await
         .unwrap();
-    drop(r);
-    if retry < due {
-        dispatch_to(f, retry).await;
-    }
-    let r = f.host.central(&f.caller.organization_id).await;
-    let record = r.statement_host().read(Statement { sql: "SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='legacy_workspace_drains'", args: vec![] }).await.unwrap();
     assert_eq!(
         record.rows,
         vec![vec![central_storage::SqlValue::Integer(

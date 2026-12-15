@@ -158,3 +158,41 @@ pub(super) async fn set_automation_at(
     };
     automation_id.to_string()
 }
+
+pub(crate) async fn seed_workspace_drain(
+    runtime: &Runtime,
+    workspace: &workspace_ids::WorkspaceId,
+    due: Time,
+) {
+    let owner = GuardedStatement {
+        statement: Statement {
+            sql: "INSERT INTO mail_workspace_drains(workspace_id,drained_through_position,drain_due_at,created_at,updated_at) VALUES (?,0,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET drain_due_at=excluded.drain_due_at",
+            args: vec![text(workspace), stamp(due), stamp(due), stamp(due)],
+        },
+        expect: RowExpectation::Exactly(1),
+    };
+    let item = super::mail::engine_event_support::fixture_due_item(
+        fleet_engine::DueKind::WorkspaceDrain,
+        workspace.to_string(),
+        due,
+        due,
+    );
+    let result = runtime
+        .statement_host()
+        .run_batch(StatementBatch {
+            statements: vec![owner, item],
+            alarm: AlarmUpdate::Unchanged,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(result, BatchOutcome::Applied { .. }), "{result:?}");
+}
+
+pub(super) async fn assert_drain_parity(f: &Fixture) {
+    let differences: Vec<String> = runtime(f)
+        .await
+        .control("compare-due-table", &())
+        .await
+        .unwrap();
+    assert!(differences.is_empty(), "{differences:?}");
+}

@@ -19,13 +19,6 @@ struct StoredAlarmInputs {
 struct StoredIndexedAlarmInputs {
     #[sqlx(rename = "on_grid_due?: i64")]
     on_grid_due: Option<i64>,
-    #[sqlx(rename = "workspace_drain_due?: i64")]
-    workspace_drain_due: Option<i64>,
-}
-
-struct IndexedAlarmSnapshot {
-    times: EngineAlarmTimes,
-    legacy_by_kind: [(DueKind, Option<i64>); 1],
 }
 
 macro_rules! indexed_alarm_query {
@@ -66,21 +59,6 @@ fn grid_tags() -> Result<String, StoreFailure> {
 pub async fn read_alarm_inputs<CentralTransactionLender: CentralTransaction>(
     transaction: &mut CentralTransactionLender,
 ) -> Result<EngineAlarmTimes, StoreFailure>
-where
-    <CentralTransactionLender::Database as Database>::Arguments:
-        IntoArguments<CentralTransactionLender::Database>,
-    String: Type<CentralTransactionLender::Database>
-        + for<'q> Encode<'q, CentralTransactionLender::Database>,
-    i64: Type<CentralTransactionLender::Database>
-        + for<'row> Decode<'row, CentralTransactionLender::Database>,
-    for<'row> &'row str: ColumnIndex<<CentralTransactionLender::Database as Database>::Row>,
-{
-    Ok(read_alarm_snapshot(transaction).await?.times)
-}
-
-async fn read_alarm_snapshot<CentralTransactionLender: CentralTransaction>(
-    transaction: &mut CentralTransactionLender,
-) -> Result<IndexedAlarmSnapshot, StoreFailure>
 where
     <CentralTransactionLender::Database as Database>::Arguments:
         IntoArguments<CentralTransactionLender::Database>,
@@ -137,20 +115,12 @@ where
             on_grid_due
         }
     };
-    let legacy_by_kind = [(
-        DueKind::LegacyWorkspaceDrains,
-        validate_optional_alarm_millis(row.workspace_drain_due, "workspace drain alarm input")?,
-    )];
-    let times = EngineAlarmTimes {
+    Ok(EngineAlarmTimes {
         earliest_on_grid_due_unix_millis: validate_optional_alarm_millis(
             on_grid_due,
             "engine alarm input",
         )?,
-        earliest_legacy_due_unix_millis: legacy_by_kind.iter().filter_map(|(_, due)| *due).min(),
-    };
-    Ok(IndexedAlarmSnapshot {
-        times,
-        legacy_by_kind,
+        earliest_legacy_due_unix_millis: None,
     })
 }
 
@@ -233,6 +203,7 @@ macro_rules! declare_timed_due_lists {
 
 declare_timed_due_lists! {
     $;
+    WorkspaceDrains, workspace_drain_list, "../collaboration-central-core/src/queries/read_due_workspace_drains.sql";
     Wakes, wake_list, "../fleet-wakes/src/queries/read_due_wakes.sql";
     Schedules, schedule_list, "../fleet-schedules/src/queries/read_due_schedules.sql";
     DirectMessages, direct_message_list, "../fleet-mail/src/queries/read_due_direct_messages.sql";
@@ -262,10 +233,11 @@ macro_rules! projected_due_query {
     };
 }
 
-macro_rules! unpublishable_notice_due_query {
-    ($emit:ident, $horizon:expr, $cap:expr) => {
+macro_rules! unpublishable_subject_due_query {
+    ($emit:ident, $kind:expr, $horizon:expr, $cap:expr) => {
         $emit!(
-            "src/queries/read_unpublishable_notice_due_items.sql",
+            "src/queries/read_unpublishable_subject_due_items.sql",
+            $kind,
             $horizon,
             $cap
         )
@@ -312,6 +284,7 @@ where
     for<'row> &'row str: ColumnIndex<<CentralTransactionLender::Database as Database>::Row>,
 {
     let kind = match query.kind() {
+        DueListKind::WorkspaceDrains => DueKind::WorkspaceDrain,
         DueListKind::Wakes => DueKind::WakeTimer,
         DueListKind::Schedules => DueKind::AutomationTimer,
         DueListKind::DirectMessages => DueKind::DirectMessage,
@@ -415,13 +388,16 @@ where
         ))?,
         None => decode_due_entries!(select_timed_due_list!(build_timed_due_query, query))?,
     };
-    // Notice windows each run under their own attempt record, so one whose stored
+    // Notice windows and workspace drains each run under their own attempt record, so one whose stored
     // time no alarm can carry is still read, after every readable one and only in
     // what the bounded seek left of the cap. No other kind ever reads such a row.
     let remaining = cap.saturating_sub(i64::try_from(entries.len()).unwrap_or(i64::MAX));
-    if projection == Some(DueKind::NoticeWindow) && remaining > 0 {
-        entries.extend(decode_due_entries!(unpublishable_notice_due_query!(
+    if let Some(kind @ (DueKind::NoticeWindow | DueKind::WorkspaceDrain)) = projection
+        && remaining > 0
+    {
+        entries.extend(decode_due_entries!(unpublishable_subject_due_query!(
             build_timed_due_query,
+            kind.tag().to_owned(),
             horizon,
             remaining
         ))?);

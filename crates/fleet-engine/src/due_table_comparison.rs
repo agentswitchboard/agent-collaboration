@@ -1,6 +1,6 @@
 //! Diagnostic comparisons run on a caller's consistent view of one live store.
-use super::{StoredAlarmInputs, map_central_query_failure, read_alarm_snapshot, read_due_list};
-use crate::{DueKind, DueLane, DueMillis, read_timed_due_rows};
+use super::{StoredAlarmInputs, map_central_query_failure, read_alarm_inputs, read_due_list};
+use crate::{DueKind, DueMillis, read_timed_due_rows};
 use central_engine_model::{
     AlarmDecision, AlarmInputs, DueBatchPolicy, DueListKind, DueRow, EngineTime, InstanceKey,
     due_list_query, next_alarm, supported_time,
@@ -25,7 +25,6 @@ pub enum InvalidDueEntry {
     EntryId,
     Kind,
     Role,
-    LegacyItem,
     SubjectKey,
     TimingShape,
     TimingRange,
@@ -80,11 +79,6 @@ pub enum DueTableDifference {
         key: String,
         stored_time: String,
     },
-    WrongLegacyContribution {
-        kind: DueKind,
-        reference: Option<i64>,
-        projected: Option<i64>,
-    },
     WrongAlarmInputs {
         reference: EngineAlarmTimes,
         projected: EngineAlarmTimes,
@@ -93,12 +87,6 @@ pub enum DueTableDifference {
         reference: AlarmDecision,
         projected: AlarmDecision,
     },
-}
-
-#[derive(Default, sqlx::FromRow)]
-struct ReferenceLegacyInputs {
-    #[sqlx(rename = "workspace_drain_due?: i64")]
-    workspace_drain_due: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -180,10 +168,6 @@ macro_rules! comparison_queries {
                 ReferenceS4aAlarmInput,
                 "src/queries/read_s4a_alarm_input.sql"
             ),
-            $emit!(
-                ReferenceLegacyInputs,
-                "src/queries/compare_legacy_alarm_inputs.sql"
-            ),
             $emit!(StoredSource, "src/queries/compare_due_sources.sql"),
             $emit!(LegacyTime, "src/queries/compare_legacy_times.sql"),
             $emit!(StoredProjection, "src/queries/read_due_projection.sql"),
@@ -222,9 +206,6 @@ impl StoredProjection {
         }
         match self.role.as_str() {
             "item" => {
-                if kind.lane() != DueLane::OnGrid {
-                    return Err(Invalid::LegacyItem);
-                }
                 if !uuid_v7(&self.key) {
                     return Err(Invalid::SubjectKey);
                 }
@@ -335,10 +316,7 @@ fn compare_sources(
 ) {
     for row in rows {
         let kind = match (row.kind.as_str(), row.key.as_str()) {
-            ("engine_source", key) => {
-                DueKind::from_tag(key).filter(|kind| kind.lane() == DueLane::OnGrid)
-            }
-            (kind, "all") => DueKind::from_tag(kind).filter(|kind| kind.lane() == DueLane::Legacy),
+            ("engine_source", key) => DueKind::from_tag(key),
             _ => None,
         };
         let Some(kind) = kind else { continue };
@@ -394,7 +372,7 @@ where
                 .map_err(|error| map_central_query_failure(error, $context))?
         };
     }
-    let (alarm, approval_alarm, s4a_alarm, legacy_alarm, sources, legacy_times, projection, owners) =
+    let (alarm, approval_alarm, s4a_alarm, sources, legacy_times, projection, owners) =
         comparison_queries!(query_as);
     let mut differences = Vec::new();
     let projection = Projection::decode(
@@ -417,6 +395,7 @@ where
             DueListKind::ApprovalExpiries,
         ),
         (DueKind::NoticeWindow, DueListKind::NoticeWindows),
+        (DueKind::WorkspaceDrain, DueListKind::WorkspaceDrains),
         (DueKind::S4aWake, DueListKind::S4aWakes),
         (DueKind::S4aWakeDelivery, DueListKind::S4aWakeDeliveries),
         (DueKind::S4bSchedule, DueListKind::S4bSchedules),
@@ -476,28 +455,8 @@ where
             .min(),
         earliest_legacy_due_unix_millis: alarm.legacy_due,
     };
-    let legacy_alarm = legacy_alarm
-        .fetch_optional(transaction.executor())
-        .await
-        .map_err(|error| map_central_query_failure(error, "reference legacy alarm inputs"))?
-        .unwrap_or_default();
-    let projected_snapshot = read_alarm_snapshot(transaction).await;
-    match projected_snapshot {
-        Ok(snapshot) => {
-            for ((kind, projected), reference) in snapshot
-                .legacy_by_kind
-                .into_iter()
-                .zip([legacy_alarm.workspace_drain_due])
-            {
-                if reference != projected {
-                    differences.push(DueTableDifference::WrongLegacyContribution {
-                        kind,
-                        reference,
-                        projected,
-                    });
-                }
-            }
-            let projected = snapshot.times;
+    match read_alarm_inputs(transaction).await {
+        Ok(projected) => {
             if projected != reference {
                 differences.push(DueTableDifference::WrongAlarmInputs {
                     reference,

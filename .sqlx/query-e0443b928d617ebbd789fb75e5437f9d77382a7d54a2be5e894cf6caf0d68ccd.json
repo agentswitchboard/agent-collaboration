@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT\n    'notice_window' AS \"kind!: String\",\n    window_id AS \"key!: String\",\n    due_at AS \"stored_time!: String\"\nFROM mail_notification_windows\nUNION ALL\nSELECT 'legacy_workspace_drains', workspace_id, drain_due_at\nFROM mail_workspace_drains\nWHERE drain_due_at IS NOT NULL\n",
+  "query": "SELECT\n    'notice_window' AS \"kind!: String\",\n    window_id AS \"key!: String\",\n    due_at AS \"stored_time!: String\"\nFROM mail_notification_windows\nUNION ALL\nSELECT 'workspace_drain', workspace_id, drain_due_at\nFROM mail_workspace_drains\nWHERE drain_due_at IS NOT NULL\n",
   "describe": {
     "columns": [
       {
@@ -41,5 +41,5 @@
       true
     ]
   },
-  "hash": "0f69533a7d0e1e36e586ab4f3c1ea1cb149841b8ff8c0b3e248c748ffe772b8d"
+  "hash": "e0443b928d617ebbd789fb75e5437f9d77382a7d54a2be5e894cf6caf0d68ccd"
 }

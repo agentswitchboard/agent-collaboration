@@ -19,7 +19,7 @@ use collaboration_central_conformance::{
         lost_reply_recovery::run_committed_move_lost_reply_recovery,
         owner_membership_fencing::run_owner_membership_fencing,
         parent_approval_move::run_parent_approval_three_route_move,
-        person_boards_and_nudge::run_person_boards_and_nudge,
+        person_boards_and_nudge::{BoardDrainFixture, run_person_boards_and_nudge},
         person_create_fencing::run_person_create_session_fencing,
         person_session_list::run_person_session_list_parity_and_revocation,
         post_issuance_standing::run_post_issuance_standing_changes,
@@ -80,6 +80,34 @@ impl TokioPortableFixture {
     async fn close(self) -> Result<()> {
         self.holds.borrow_mut().clear();
         self.link.close().await
+    }
+}
+
+impl BoardDrainFixture for TokioPortableFixture {
+    async fn hold_board_drain(&self) -> Result<()> {
+        let owner = self.link.host.central(&self.link.organization_id).await?;
+        let held = owner
+            .runtime()
+            .pause_points()
+            .hold(&self.workspace_id()?, PausePoint::BeforeDrainCommit);
+        self.holds.borrow_mut().insert("boardDrain", held);
+        Ok(())
+    }
+
+    async fn check_and_release_board_drain(&self) -> Result<()> {
+        self.until_held_central("boardDrain").await?;
+        let owner = self.link.host.central(&self.link.organization_id).await?;
+        let free = owner
+            .runtime()
+            .workspace_turns()
+            .try_take(&self.workspace_id()?)
+            .is_some();
+        self.release_central("boardDrain").await?;
+        assert!(
+            !free,
+            "another drain acquired the posting workspace before commit"
+        );
+        Ok(())
     }
 }
 

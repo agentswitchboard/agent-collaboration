@@ -3898,20 +3898,20 @@
           "expectedFailureSignal": "a due item publication accepts a write that changed no row or several"
         },
         {
-          "site": "item is on the grid lane",
-          "file": "crates/fleet-engine/src/due_table_planner.rs",
-          "find": "    if key.kind.lane() != DueLane::OnGrid || key.subject.0.is_empty() {",
-          "replace": "    if false || key.subject.0.is_empty() {",
+          "site": "workspace drains are grid items",
+          "file": "crates/fleet-engine/src/due_table_contract.rs",
+          "find": "        Self::WorkspaceDrain,\n    ];",
+          "replace": "        Self::McpOperation,\n    ];",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "guard_witness_due_table::a_due_item_on_the_legacy_lane_is_corrupt",
-          "expectedFailureSignal": "a due item on the legacy lane was planned"
+          "testSelector": "guard_witness_due_table::workspace_drains_require_a_subject_and_use_the_grid",
+          "expectedFailureSignal": "workspace drain is missing from the engine grid"
         },
         {
           "site": "item names a subject",
           "file": "crates/fleet-engine/src/due_table_planner.rs",
-          "find": "    if key.kind.lane() != DueLane::OnGrid || key.subject.0.is_empty() {",
-          "replace": "    if key.kind.lane() != DueLane::OnGrid || false {",
+          "find": "    if key.subject.0.is_empty() {",
+          "replace": "    if false {",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_due_table::a_due_item_without_a_subject_is_corrupt",

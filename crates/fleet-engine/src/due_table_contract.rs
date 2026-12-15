@@ -22,11 +22,11 @@ pub enum DueKind {
     McpToolApproval,
     /// An armed MCP operation's +60s armed deadline.
     McpOperation,
-    LegacyWorkspaceDrains,
+    WorkspaceDrain,
 }
 
 impl DueKind {
-    pub const GRID: [Self; 12] = [
+    pub const GRID: [Self; 13] = [
         Self::WakeTimer,
         Self::AutomationTimer,
         Self::SystemMessageExpiry,
@@ -39,6 +39,7 @@ impl DueKind {
         Self::S4bScheduleRun,
         Self::McpToolApproval,
         Self::McpOperation,
+        Self::WorkspaceDrain,
     ];
 
     pub const fn tag(self) -> &'static str {
@@ -55,7 +56,7 @@ impl DueKind {
             Self::S4bScheduleRun => "s4b_schedule_run",
             Self::McpToolApproval => "mcp_tool_approval",
             Self::McpOperation => "mcp_operation",
-            Self::LegacyWorkspaceDrains => "legacy_workspace_drains",
+            Self::WorkspaceDrain => "workspace_drain",
         }
     }
 
@@ -73,35 +74,10 @@ impl DueKind {
             "s4b_schedule_run" => Some(Self::S4bScheduleRun),
             "mcp_tool_approval" => Some(Self::McpToolApproval),
             "mcp_operation" => Some(Self::McpOperation),
-            "legacy_workspace_drains" => Some(Self::LegacyWorkspaceDrains),
+            "workspace_drain" => Some(Self::WorkspaceDrain),
             _ => None,
         }
     }
-
-    pub const fn lane(self) -> DueLane {
-        match self {
-            Self::WakeTimer
-            | Self::AutomationTimer
-            | Self::SystemMessageExpiry
-            | Self::ApprovalRequestExpiry
-            | Self::DirectMessage
-            | Self::NoticeWindow
-            | Self::S4aWake
-            | Self::S4aWakeDelivery
-            | Self::S4bSchedule
-            | Self::S4bScheduleRun
-            | Self::McpToolApproval
-            | Self::McpOperation => DueLane::OnGrid,
-            Self::LegacyWorkspaceDrains => DueLane::Legacy,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DueLane {
-    OnGrid,
-    Legacy,
 }
 
 /// The same textual key the dispatcher passes to the owner, scoped by due kind.

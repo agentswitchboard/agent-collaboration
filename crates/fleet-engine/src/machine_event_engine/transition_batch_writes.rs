@@ -3,7 +3,7 @@ use super::{
     event_source_policy::ReceiptStatements,
     machine_store_adapter::{MachineStoreAdapter, VersionedSubjectState},
 };
-use crate::{DueItemKey, DueKind, DueLane, DueOwnerTiming, DueTableChange, plan_due_table_change};
+use crate::{DueItemKey, DueKind, DueOwnerTiming, DueTableChange, plan_due_table_change};
 use central_engine_model::{EngineTime, InstanceKey, ItemFailureClass, Machine};
 use central_storage::{AlarmUpdate, BatchOutcome, ConstraintKind, StatementBatch, StoreFailure};
 use fleet_runtime_ports::CentralStore;
@@ -127,9 +127,7 @@ impl<StoreBackend: CentralStore> TransitionBatchWriter
             }
             let subject = adapter.failure_attempt_subject(key);
             receipt.push(plan_attempt_delete(&subject));
-            if let Some(kind) =
-                DueKind::from_tag(subject.kind.0).filter(|kind| kind.lane() == DueLane::OnGrid)
-            {
+            if let Some(kind) = DueKind::from_tag(subject.kind.0) {
                 let key = DueItemKey {
                     kind,
                     subject: subject.key,

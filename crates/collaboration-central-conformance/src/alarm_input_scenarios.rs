@@ -4,7 +4,7 @@ pub struct AlarmInputScenario {
     pub name: &'static str,
     pub writes: &'static [(&'static str, u64)],
     pub expected: [Option<i64>; 2],
-    /// These raw statements bypass the planner and can only affect legacy and fixture reads.
+    /// The indexed alarm sees only explicit projections and fixture contributors.
     pub expected_without_projection: [Option<i64>; 2],
 }
 
@@ -98,13 +98,28 @@ pub const ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
         expected_without_projection: [None, None],
     },
     AlarmInputScenario {
-        name: "pending workspace drain legacy minimum",
+        name: "workspace drain grid subject",
         writes: &[(
             "INSERT INTO mail_workspace_drains SELECT workspace_id,0,'1970-01-01T00:10:00.000Z','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z' FROM directory_workspaces LIMIT 1",
             1,
         )],
-        expected: [Some(300000), Some(600000)],
-        expected_without_projection: [None, Some(600000)],
+        expected: [Some(300000), None],
+        expected_without_projection: [None, None],
+    },
+    AlarmInputScenario {
+        name: "projected workspace drain drives the indexed alarm",
+        writes: &[
+            (
+                "UPDATE mail_workspace_drains SET drain_due_at='1970-01-01T00:04:00.000Z'",
+                1,
+            ),
+            (
+                "INSERT INTO engine_due_entries SELECT '01890f2e-7b4c-7cc0-98c4-000000000018','workspace_drain','item',workspace_id,240000,240000,240000,created_at,updated_at FROM mail_workspace_drains",
+                1,
+            ),
+        ],
+        expected: [Some(240000), None],
+        expected_without_projection: [Some(240000), None],
     },
     AlarmInputScenario {
         name: "fixture-only alarm table",
@@ -112,8 +127,8 @@ pub const ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
             "INSERT INTO engine_alarm_only_items VALUES ('01890f2e-7b4c-7cc0-98c4-000000000008','1970-01-01T00:03:00.000Z','waiting','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')",
             1,
         )],
-        expected: [Some(180000), Some(600000)],
-        expected_without_projection: [Some(180000), Some(600000)],
+        expected: [Some(180000), None],
+        expected_without_projection: [Some(180000), None],
     },
     AlarmInputScenario {
         name: "fixture probe table",
@@ -127,14 +142,14 @@ pub const ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
                 1,
             ),
         ],
-        expected: [Some(120000), Some(600000)],
-        expected_without_projection: [Some(120000), Some(600000)],
+        expected: [Some(120000), None],
+        expected_without_projection: [Some(120000), None],
     },
     AlarmInputScenario {
         name: "malformed times still return zero",
         writes: &[("UPDATE engine_probe_items SET due_at='damaged'", 1)],
-        expected: [Some(0), Some(600000)],
-        expected_without_projection: [Some(0), Some(600000)],
+        expected: [Some(0), None],
+        expected_without_projection: [Some(0), None],
     },
     AlarmInputScenario {
         name: "stamp guard suppresses both minima",

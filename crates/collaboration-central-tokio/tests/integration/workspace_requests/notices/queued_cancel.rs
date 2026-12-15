@@ -595,31 +595,7 @@ async fn large_workspace_backlog_drains_in_bounded_pages_without_skipping_change
         .pause_points()
         .hold_engine(PausePoint::BeforeDriveGuard, "driver");
     let drains = runtime.runtime().legacy_unit_invocations().drains;
-    let base = runtime
-        .runtime()
-        .inspect_workspace(
-            &f.workspace,
-            Statement {
-                sql: "SELECT COALESCE(MAX(position), 0) FROM workspace_changes",
-                args: vec![],
-            },
-        )
-        .await
-        .unwrap();
-    let base_pos = stored_position(&base.rows[0][0]);
-    assert_eq!(
-        store.read(drain_state(&f)).await.unwrap().rows,
-        [[base.rows[0][0].clone(), SqlValue::Null]]
-    );
-    f.workspace_execute(
-        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 260)
-         INSERT INTO workspace_changes(change_id,position,item_kind,item_id,change_kind,actor,created_at,updated_at)
-         SELECT printf('019f0000-0000-7000-8000-%012x', n), ?1+n, 'area',
-                printf('019f0000-0000-7000-8001-%012x', n), 'created', actor, created_at, updated_at
-         FROM seq CROSS JOIN workspace_changes WHERE position=?1",
-        vec![base.rows[0][0].clone()],
-        central_storage::RowExpectation::Exactly(260),
-    ).await;
+    let base_pos = seed_drain_backlog(&f).await;
     for (offset, pending) in [(250, true), (260, false)] {
         let page = runtime.drain_workspace(&f.workspace).await.unwrap();
         assert_eq!(page.through.get(), base_pos + offset);
@@ -633,5 +609,84 @@ async fn large_workspace_backlog_drains_in_bounded_pages_without_skipping_change
         assert_eq!(runtime.runtime().legacy_unit_invocations().drains, drains);
     }
     drop(_alarm_driver);
+    f.host.close().await;
+}
+
+async fn seed_drain_backlog(f: &Fixture) -> u64 {
+    let runtime = super::super::engine_v2_support::runtime(f).await;
+    let store = runtime.runtime().statement_host();
+    let base = runtime
+        .runtime()
+        .inspect_workspace(
+            &f.workspace,
+            Statement {
+                sql: "SELECT COALESCE(MAX(position), 0) FROM workspace_changes",
+                args: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    let base_pos = stored_position(&base.rows[0][0]);
+    assert_eq!(
+        store.read(drain_state(f)).await.unwrap().rows,
+        [[base.rows[0][0].clone(), SqlValue::Null]]
+    );
+    f.workspace_execute(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 260)
+         INSERT INTO workspace_changes(change_id,position,item_kind,item_id,change_kind,actor,created_at,updated_at)
+         SELECT printf('019f0000-0000-7000-8000-%012x', n), ?1+n, 'area',
+                printf('019f0000-0000-7000-8001-%012x', n), 'created', actor, created_at, updated_at
+         FROM seq CROSS JOIN workspace_changes WHERE position=?1",
+        vec![base.rows[0][0].clone()],
+        central_storage::RowExpectation::Exactly(260),
+    ).await;
+
+    base_pos
+}
+
+#[tokio::test]
+async fn another_write_preserves_the_page_continuation_until_its_drain() {
+    use super::super::engine_v2_support::{assert_drain_parity, integer, rows, runtime, stamp};
+    let f = Fixture::new().await;
+    f.area(8520).await;
+    let runtime = runtime(&f).await;
+    let _park = runtime
+        .runtime()
+        .pause_points()
+        .hold_engine(PausePoint::BeforeDriveGuard, "driver");
+    let base = seed_drain_backlog(&f).await;
+    let now = f.clock.utc_now();
+    let first = runtime.drain_workspace(&f.workspace).await.unwrap();
+    assert_eq!(first.through.get(), base + 250);
+    assert_drain_parity(&f).await;
+    let mut held = runtime
+        .runtime()
+        .pause_points()
+        .hold(&f.workspace, PausePoint::AfterStoreApplied);
+    let observed = async {
+        held.until_held().await;
+        let times = rows(&runtime,
+            "SELECT drain_due_at,base_due_ms,effective_due_ms FROM mail_workspace_drains JOIN engine_due_entries ON subject_key=workspace_id WHERE work_kind='workspace_drain' AND entry_role='item' AND workspace_id=?",
+            vec![text(&f.workspace)]).await;
+        assert_eq!(
+            times,
+            [[
+                stamp(now),
+                integer(now.timestamp_millis()),
+                integer(now.timestamp_millis())
+            ]]
+        );
+        held.release();
+    };
+    tokio::join!(f.area(8521), observed);
+    let cursor = runtime
+        .runtime()
+        .statement_host()
+        .read(drain_state(&f))
+        .await
+        .unwrap();
+    assert_eq!(stored_position(&cursor.rows[0][0]), base + 261);
+    assert_eq!(cursor.rows[0][1], SqlValue::Null);
+    assert_drain_parity(&f).await;
     f.host.close().await;
 }
