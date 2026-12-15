@@ -349,3 +349,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         })
     }
 }
+
+#[cfg(test)]
+#[path = "board_reads_test.rs"]
+mod tests;

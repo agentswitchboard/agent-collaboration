@@ -356,7 +356,7 @@ where
                 }
                 .into()),
                 CentralCall::RegisterFleetSession(request) => {
-                    self.dispatch_registration(machine,request).await
+                    self.dispatch_registration(machine, request).await
                 }
                 CentralCall::CreateSession(request) => {
                     self.dispatch_machine_create_session(machine, request).await
