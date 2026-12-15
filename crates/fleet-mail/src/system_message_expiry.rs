@@ -1,9 +1,15 @@
-//! A queued notice or delivery outcome reaches its delivery deadline here.
+//! A queued notice, wake or delivery outcome reaches its delivery deadline here.
 use central_engine_model::{
     Context, EngineTime, EventTag, Machine, MachineKind, RefusalTag, StateTag, Transition,
     TransitionError, TransitionResult,
 };
-use std::convert::Infallible;
+
+/// Expiry retires projections for every kind. Only notices have indexed items,
+/// so the same delete affects zero rows for wakes and delivery outcomes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Effect {
+    RetireMessageProjections,
+}
 
 pub struct SystemMessageExpiry;
 
@@ -47,7 +53,7 @@ impl Machine for SystemMessageExpiry {
     const KIND: MachineKind = MachineKind("system_message_expiry");
     type State = State;
     type Event = ExpireAt;
-    type Effect = Infallible;
+    type Effect = Effect;
     type Error = ExpiryRefusal;
 
     fn transition(
@@ -57,7 +63,7 @@ impl Machine for SystemMessageExpiry {
     ) -> TransitionResult<Self> {
         match state {
             State::Queued { deadline } if *deadline == event.0 && *deadline <= context.now => {
-                Ok((State::Cancelled, vec![]))
+                Ok((State::Cancelled, vec![Effect::RetireMessageProjections]))
             }
             State::Queued { .. } | State::Cancelled => Err(TransitionError::Stale),
         }

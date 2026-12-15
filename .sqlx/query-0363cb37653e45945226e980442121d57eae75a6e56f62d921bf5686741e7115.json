@@ -1,0 +1,182 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT m.message_id, m.sender, m.target_machine_id, m.target_session,\n       m.message_kind, m.body, m.state, m.failure_reason,\n       m.source_change_id, m.recipient_actor, m.source_workspace_id,\n       m.source_thread_id, m.created_at, m.updated_at\nFROM mail_messages m\nWHERE m.message_id IN (\n    SELECT DISTINCT i.message_id\n    FROM mail_notice_items i\n    WHERE i.workspace_id = ?1\n      AND i.thread_id IS NOT NULL\n      AND i.thread_id IN (SELECT value FROM json_each(?2))\n      AND i.recipient_actor IN (SELECT value FROM json_each(?3))\n)\n  AND m.message_kind = 'notice'\n  AND m.state = 'queued'\nORDER BY m.message_id\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "message_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "message_id"
+          }
+        }
+      },
+      {
+        "name": "sender",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "sender"
+          }
+        }
+      },
+      {
+        "name": "target_machine_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "target_machine_id"
+          }
+        }
+      },
+      {
+        "name": "target_session",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "target_session"
+          }
+        }
+      },
+      {
+        "name": "message_kind",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "message_kind"
+          }
+        }
+      },
+      {
+        "name": "body",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "failure_reason",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "failure_reason"
+          }
+        }
+      },
+      {
+        "name": "source_change_id",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "source_change_id"
+          }
+        }
+      },
+      {
+        "name": "recipient_actor",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "recipient_actor"
+          }
+        }
+      },
+      {
+        "name": "source_workspace_id",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "source_workspace_id"
+          }
+        }
+      },
+      {
+        "name": "source_thread_id",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "source_thread_id"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "0363cb37653e45945226e980442121d57eae75a6e56f62d921bf5686741e7115"
+}

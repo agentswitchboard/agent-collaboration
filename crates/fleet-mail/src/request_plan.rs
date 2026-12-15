@@ -1,35 +1,16 @@
 //! Plan sourced notices for their applying batches.
-use crate::message_insert::plan_queued_system_message;
+use crate::message_insert::plan_queued_notice_message;
 use central_storage::{GuardedStatement, StoreFailure};
 use fleet_contracts::MailDeliveryReady;
 
-use workspace_ids::{MessageId, SessionRef};
+use fleet_runtime_ports::workspace_decode_error::corrupt;
+use workspace_ids::SessionRef;
 use workspace_model::{
     Timestamp,
     central_mail::{
         MessageBody, MessageRecord, MessageSender, MessageState, NoticeItem, NoticeSource,
     },
 };
-
-fn prepare_message_record(
-    sender: MessageSender,
-    target: SessionRef,
-    body: MessageBody,
-    source: Option<NoticeSource>,
-    now: Timestamp,
-    mint: impl FnOnce() -> Result<MessageId, StoreFailure>,
-) -> Result<MessageRecord, StoreFailure> {
-    Ok(MessageRecord {
-        message_id: mint()?,
-        sender,
-        target,
-        body,
-        state: MessageState::Queued,
-        source,
-        created_at: now,
-        updated_at: now,
-    })
-}
 
 /// Plan a sourced notice and a readiness hint for the same record.
 ///
@@ -41,17 +22,19 @@ pub fn plan_sourced_notice(
     items: Vec<NoticeItem>,
     source: NoticeSource,
     now: Timestamp,
-    mint: impl FnOnce() -> Result<MessageId, StoreFailure>,
+    mut mint_id: impl FnMut() -> Result<String, StoreFailure>,
 ) -> Result<(Vec<GuardedStatement>, MailDeliveryReady), StoreFailure> {
-    let message = prepare_message_record(
-        MessageSender::Central,
+    let message = MessageRecord {
+        message_id: mint_id()?.parse().map_err(|_| corrupt("minted id"))?,
+        sender: MessageSender::Central,
         target,
-        MessageBody::Notice { items },
-        Some(source),
-        now,
-        mint,
-    )?;
-    let statements = plan_queued_system_message(&message)?;
+        body: MessageBody::Notice { items },
+        state: MessageState::Queued,
+        source: Some(source),
+        created_at: now,
+        updated_at: now,
+    };
+    let statements = plan_queued_notice_message(&message, &mut mint_id)?;
     Ok((statements, (&message).into()))
 }
 

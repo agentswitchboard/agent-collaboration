@@ -1,7 +1,10 @@
 //! The canonical mailbox insert and its stored delivery terms.
 use central_engine_model::InstanceKey;
-use central_storage::{GuardedStatement, SqlValue, StoreFailure};
-use fleet_engine::{DueItemKey, DueKind, DueOwnerTiming, DueTableChange, plan_due_table_change};
+use central_storage::{GuardedStatement, RowExpectation, SqlValue, StoreFailure};
+use fleet_engine::{
+    DueItemKey, DueKind, DueOwnerTiming, DueTableChange, checked_engine_statement,
+    plan_due_table_change,
+};
 use fleet_runtime_ports::{
     guarded_statements::any, stored_values::format_utc_millis, workspace_decode_error::corrupt,
 };
@@ -36,18 +39,60 @@ fn system_mail_delivery_window(
 
 /// Queues a Central system message with its 24-hour expiry in the caller's
 /// batch, so the message and the Engine's due entry for it commit together.
-/// Board notices derive their `target_central_session_id` from `source.recipient_actor`.
 pub fn plan_queued_system_message(
     message: &mail::MessageRecord,
 ) -> Result<Vec<GuardedStatement>, StoreFailure> {
-    let notice_target = message.source.as_ref().and_then(|source| {
-        source
-            .recipient_actor
-            .as_str()
-            .parse::<CentralSessionId>()
-            .ok()
-    });
-    plan_queued_system_message_for_session(message, notice_target.as_ref())
+    plan_queued_system_message_for_session(message, source_target(message).as_ref())
+}
+
+fn source_target(message: &mail::MessageRecord) -> Option<CentralSessionId> {
+    message
+        .source
+        .as_ref()?
+        .recipient_actor
+        .as_str()
+        .parse()
+        .ok()
+}
+
+pub(crate) fn plan_queued_notice_message(
+    message: &mail::MessageRecord,
+    mint_item_id: &mut impl FnMut() -> Result<String, StoreFailure>,
+) -> Result<Vec<GuardedStatement>, StoreFailure> {
+    let (mail::MessageBody::Notice { items }, Some(source)) = (&message.body, &message.source)
+    else {
+        return Err(corrupt("mail_messages.source_change_id"));
+    };
+    if message.state != mail::MessageState::Queued {
+        return Err(corrupt("mail_messages.state"));
+    }
+    let first = items.first().ok_or_else(|| corrupt("mail_messages.body"))?;
+    if first.workspace_id != source.workspace_id
+        || first.change_id != source.change_id
+        || first.thread_id != source.thread_id
+    {
+        return Err(corrupt("mail_messages.source_change_id"));
+    }
+    let mut statements = plan_system_mail_with_expiry(message, source_target(message).as_ref())?;
+    for item in items {
+        statements.push(GuardedStatement {
+            statement: checked_engine_statement!(
+                query_file,
+                [],
+                "src/queries/insert_mail_notice_item.sql",
+                notice_item_id = mint_item_id()?,
+                message_id = message.message_id.to_string(),
+                recipient = source.recipient_actor.to_string(),
+                workspace = item.workspace_id.to_string(),
+                thread = item.thread_id.as_ref().map(ToString::to_string),
+                change = item.change_id.to_string(),
+                created = format_utc_millis(message.created_at),
+                updated = format_utc_millis(message.updated_at),
+            ),
+            expect: RowExpectation::Any,
+        });
+    }
+    Ok(statements)
 }
 
 /// Queues a Central system message explicitly keyed to a stable Central session
@@ -56,7 +101,15 @@ pub fn plan_queued_system_message_for_session(
     message: &mail::MessageRecord,
     target_session: Option<&CentralSessionId>,
 ) -> Result<Vec<GuardedStatement>, StoreFailure> {
-    let mut statements = vec![insert_message_for_session(message, target_session)?];
+    reject_unindexed_notice(message)?;
+    plan_system_mail_with_expiry(message, target_session)
+}
+
+fn plan_system_mail_with_expiry(
+    message: &mail::MessageRecord,
+    target_session: Option<&CentralSessionId>,
+) -> Result<Vec<GuardedStatement>, StoreFailure> {
+    let mut statements = vec![insert_system_mail_row(message, target_session)?];
     if let Some(deadline) = system_mail_deadline(message)? {
         let key = DueItemKey {
             kind: DueKind::SystemMessageExpiry,
@@ -109,19 +162,27 @@ macro_rules! system_mail_insert {
     }};
 }
 
-/// Central-authored notices, outcomes, wakes and automation messages.
+// Only plan_sourced_notice can queue a notice with all its item projections.
+fn reject_unindexed_notice(message: &mail::MessageRecord) -> Result<(), StoreFailure> {
+    if matches!(message.body, mail::MessageBody::Notice { .. }) {
+        return Err(corrupt("mail_messages.message_kind"));
+    }
+    Ok(())
+}
+
 pub fn insert_message(message: &mail::MessageRecord) -> Result<GuardedStatement, StoreFailure> {
-    let notice_target = message.source.as_ref().and_then(|source| {
-        source
-            .recipient_actor
-            .as_str()
-            .parse::<CentralSessionId>()
-            .ok()
-    });
-    insert_message_for_session(message, notice_target.as_ref())
+    insert_message_for_session(message, source_target(message).as_ref())
 }
 
 pub fn insert_message_for_session(
+    message: &mail::MessageRecord,
+    target_session: Option<&CentralSessionId>,
+) -> Result<GuardedStatement, StoreFailure> {
+    reject_unindexed_notice(message)?;
+    insert_system_mail_row(message, target_session)
+}
+
+fn insert_system_mail_row(
     message: &mail::MessageRecord,
     target_session: Option<&CentralSessionId>,
 ) -> Result<GuardedStatement, StoreFailure> {

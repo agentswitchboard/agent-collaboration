@@ -1,5 +1,6 @@
 use super::*;
 use central_storage::{RowExpectation, SqlValue};
+use workspace_ids::MessageId;
 use workspace_model::{ChangeEvent, ItemRef};
 
 fn sourced_notice_input() -> (SessionRef, NoticeSource, Timestamp) {
@@ -37,11 +38,13 @@ fn sourced_notice_plans_the_exact_insert_and_matching_readiness() {
         machine_id: target.machine_id.clone(),
         message_id: message_id.clone(),
     };
+    let item_id = "01890f2e-7b4c-7cc0-98c4-000000000008";
+    let mut ids = [message_id.to_string(), item_id.to_owned()].into_iter();
     let (statements, hint) =
-        plan_sourced_notice(target, vec![item], source, now, || Ok(message_id)).unwrap();
+        plan_sourced_notice(target, vec![item], source, now, || Ok(ids.next().unwrap())).unwrap();
 
-    let [insert, projection] = statements.as_slice() else {
-        panic!("expected the owner insert and due projection")
+    let [insert, projection, indexed_item] = statements.as_slice() else {
+        panic!("expected the owner insert with expiry and notice item")
     };
     assert_eq!(projection.expect, RowExpectation::Any);
     assert_eq!(hint, expected_hint);
@@ -57,6 +60,25 @@ fn sourced_notice_plans_the_exact_insert_and_matching_readiness() {
         )
     );
     use SqlValue::{Null, Text};
+    assert_eq!(indexed_item.expect, RowExpectation::Any);
+    assert_eq!(
+        indexed_item.statement.sql,
+        include_str!("queries/insert_mail_notice_item.sql")
+    );
+    assert_eq!(
+        indexed_item.statement.args,
+        [
+            item_id,
+            message_id.as_str(),
+            "01890f2e-7b4c-7cc0-98c4-000000000004",
+            "01890f2e-7b4c-7cc0-98c4-000000000005",
+            "01890f2e-7b4c-7cc0-98c4-000000000006",
+            "01890f2e-7b4c-7cc0-98c4-000000000003",
+            "2026-11-20T06:00:00.123Z",
+            "2026-11-20T06:00:00.123Z",
+        ]
+        .map(|value| Text(value.to_owned()))
+    );
     assert_eq!(
         insert.statement.args,
         vec![

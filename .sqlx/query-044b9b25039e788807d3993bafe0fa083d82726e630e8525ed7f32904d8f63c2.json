@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM mail_notice_items\nWHERE message_id = ?1\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "044b9b25039e788807d3993bafe0fa083d82726e630e8525ed7f32904d8f63c2"
+}

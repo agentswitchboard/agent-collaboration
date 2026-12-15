@@ -1,4 +1,4 @@
-WITH pending AS (SELECT * FROM workspace_changes WHERE position > ?1), selected_threads AS (SELECT DISTINCT thread_id FROM pending WHERE thread_id IS NOT NULL)
+WITH pending AS (SELECT * FROM workspace_changes WHERE position > ?1 ORDER BY position ASC LIMIT ?2), selected_threads AS (SELECT DISTINCT thread_id FROM pending WHERE thread_id IS NOT NULL)
 SELECT * FROM (
 SELECT 'change' AS row_kind,json_object('changeId',c.change_id,'position',c.position,'item',json_object('kind',c.item_kind,'id',c.item_id),'actor',c.actor,'changeKind',c.change_kind,'threadId',c.thread_id,'projectId',c.project_id,'subjectActor',c.subject_actor,'role',c.role,'createdAt',c.created_at) AS payload FROM pending c
 UNION ALL

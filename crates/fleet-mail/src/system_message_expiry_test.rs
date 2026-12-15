@@ -1,7 +1,7 @@
 use super::*;
 
 #[hegel::test(test_cases = 200)]
-fn expiry_is_terminal_and_has_no_sender_effect(case: hegel::TestCase) {
+fn expiry_is_terminal_and_retires_message_projections(case: hegel::TestCase) {
     use hegel::generators as gs;
     let deadline = EngineTime::from_timestamp_millis(
         case.draw(gs::integers::<i64>().min_value(0).max_value(288)) * 300_000,
@@ -30,7 +30,7 @@ fn expiry_is_terminal_and_has_no_sender_effect(case: hegel::TestCase) {
     );
     let (cancelled, effects) = step(&queued, ExpireAt(deadline), deadline).unwrap();
     assert_eq!(cancelled, State::Cancelled);
-    assert!(effects.is_empty());
+    assert_eq!(effects, vec![Effect::RetireMessageProjections]);
     assert!(cancelled.is_terminal());
     assert_eq!(SystemMessageExpiry::next_due(&cancelled), None);
     assert_eq!(

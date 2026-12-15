@@ -1,7 +1,7 @@
 //! Persistence and guarded settlement for system-message expiry.
 use crate::{
     message_deadline::{EXPIRED_24_HOURS, system_message_deadline},
-    system_message_expiry::{State, SystemMessageExpiry},
+    system_message_expiry::{Effect, State, SystemMessageExpiry},
 };
 use central_engine_model::{EngineTime, FailureRecord, InstanceKey, StateTag};
 use central_storage::{GuardedStatement, RowExpectation, SqlValue, Statement, StoreFailure};
@@ -15,7 +15,6 @@ use fleet_engine::{
 use fleet_runtime_ports::CentralStore as _;
 use fleet_runtime_ports::stored_values::format_utc_millis;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
-use std::convert::Infallible;
 
 checked_subject_projection!(StoredSystemExpiry {
     message_id: Option<String> => MessageId,
@@ -125,10 +124,14 @@ impl<R: EngineHost> MachineStoreAdapter<SystemMessageExpiry> for SystemMessageEx
 
     fn plan_machine_effect_writes(
         &self,
-        _key: &InstanceKey,
-        effect: &Infallible,
+        key: &InstanceKey,
+        effect: &Effect,
     ) -> Result<Vec<GuardedStatement>, StoreFailure> {
-        match *effect {}
+        match effect {
+            Effect::RetireMessageProjections => Ok(vec![
+                crate::queued_notices::delete_notice_items_for_message(&key.0),
+            ]),
+        }
     }
 
     fn attempt_failure_writer(&self) -> SubjectAttemptWriter<Self::Version> {

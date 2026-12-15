@@ -143,6 +143,176 @@ async fn leaving_cancels_the_fired_collated_notice_and_retains_direct_message() 
 }
 
 #[tokio::test]
+async fn indexed_cancellation_isolates_unrelated_corrupt_notice_and_cleans_side_table() {
+    use fleet_contracts::mail_link::MailReceiptSettlement;
+    use workspace_model::central_mail::ReceiptKind;
+    let f = Fixture::new().await;
+    let area = f.area(8520).await;
+    let a = f.thread(8521, area.clone()).await;
+    let b = f.thread(8522, area.clone()).await;
+    let c = f.thread(8523, area).await;
+    let (observer, recipient) = joined_observer(&f, &a).await;
+    let mut address = session(&f.caller);
+    address.session_id = "second-notice-observer".parse().unwrap();
+    let (other, unrelated) = f.bind_fixture_session(address, &f.workspace).await;
+    for (request, caller, thread) in [(8524, &observer, &b), (8525, &other, &c)] {
+        let joined = call(
+            &f.host,
+            caller,
+            Some(f.workspace.clone()),
+            request,
+            m::WorkspaceOperation::JoinThread {
+                thread_id: thread.clone(),
+                role: m::MemberRole::Observer,
+            },
+        )
+        .await;
+        assert!(matches!(
+            joined.result,
+            m::WorkspaceResult::Done(m::WorkspaceAnswer::Updated { .. })
+        ));
+    }
+    for (request, thread) in [(8526, &a), (8527, &b), (8528, &c)] {
+        created(f.call(request, post(thread, vec![])).await);
+    }
+    let runtime = f.host.central(f.caller.organization_id()).await.unwrap();
+    let store = runtime.runtime().statement_host();
+    f.advance(Duration::from_secs(900)).await;
+    runtime.after_event().await.unwrap();
+    let notices = store.read(Statement {
+        sql: "SELECT recipient_actor,message_id,source_thread_id,delivery_window_ends_at FROM mail_messages WHERE message_kind='notice' AND state='queued'",
+        args: vec![],
+    }).await.unwrap();
+    assert_eq!(notices.rows.len(), 3);
+    let collated = notices
+        .rows
+        .iter()
+        .find(|row| row[0] == text(&recipient))
+        .unwrap();
+    assert_eq!(collated[2], text(&a));
+    let damaged = notices
+        .rows
+        .iter()
+        .find(|row| row[0] == text(&unrelated))
+        .unwrap();
+    assert_eq!(damaged[2], text(&c));
+    let author = notices
+        .rows
+        .iter()
+        .find(|row| row[0] != text(&recipient) && row[0] != text(&unrelated))
+        .unwrap();
+    let indexed = async |message: &SqlValue| {
+        store.read(Statement {
+            sql: "SELECT thread_id FROM mail_notice_items WHERE message_id=? ORDER BY change_id",
+            args: vec![message.clone()],
+        }).await.unwrap().rows
+    };
+    let state = async |message: &SqlValue| {
+        store
+            .read(Statement {
+                sql: "SELECT state FROM mail_messages WHERE message_id=?",
+                args: vec![message.clone()],
+            })
+            .await
+            .unwrap()
+            .rows
+    };
+    let original = indexed(&collated[1]).await;
+    assert_eq!(original.len(), 2);
+    assert!(original.contains(&vec![text(&a)]) && original.contains(&vec![text(&b)]));
+    assert_eq!(indexed(&damaged[1]).await, [[text(&c)]]);
+    assert!(!indexed(&author[1]).await.is_empty());
+    corruption::execute(
+        &f,
+        "UPDATE mail_messages SET body='not-json' WHERE message_id=?",
+        vec![damaged[1].clone()],
+    )
+    .await;
+    assert_eq!(
+        store
+            .read(Statement {
+                sql: "SELECT body FROM mail_messages WHERE message_id=?",
+                args: vec![damaged[1].clone()],
+            })
+            .await
+            .unwrap()
+            .rows,
+        [[text("not-json")]]
+    );
+    let observer = f.fresh_caller(&observer).await;
+    for (request, thread) in [(8529, &b), (8530, &a)] {
+        let left = call(
+            &f.host,
+            &observer,
+            Some(f.workspace.clone()),
+            request,
+            m::WorkspaceOperation::LeaveThread {
+                thread_id: thread.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            left.result,
+            m::WorkspaceResult::Done(m::WorkspaceAnswer::Updated { .. })
+        ));
+        if thread == &b {
+            assert_eq!(state(&collated[1]).await, [[text("queued")]]);
+            assert_eq!(indexed(&collated[1]).await, [[text(&a)]]);
+            let body = store
+                .read(Statement {
+                    sql: "SELECT body FROM mail_messages WHERE message_id=?",
+                    args: vec![collated[1].clone()],
+                })
+                .await
+                .unwrap();
+            let SqlValue::Text(json) = &body.rows[0][0] else {
+                panic!("missing body")
+            };
+            let MessageBody::Notice { items } = serde_json::from_str(json).unwrap() else {
+                panic!("notice")
+            };
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].thread_id.as_ref(), Some(&a));
+        } else {
+            assert_eq!(state(&collated[1]).await, [[text("cancelled")]]);
+            assert!(indexed(&collated[1]).await.is_empty());
+        }
+        assert_eq!(indexed(&damaged[1]).await, [[text(&c)]]);
+    }
+
+    let SqlValue::Text(delivered) = &author[1] else {
+        panic!("notice id")
+    };
+    let delivered: workspace_ids::MessageId = delivered.parse().unwrap();
+    let caller = f.fresh_caller(&f.caller).await;
+    let settlement = runtime
+        .apply_delivery_receipt(
+            &caller.connection().attachment(),
+            &delivered,
+            ReceiptKind::Delivered {
+                arrived_at: f.clock.utc_now(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(settlement, MailReceiptSettlement::Applied);
+    assert_eq!(state(&author[1]).await, [[text("delivered")]]);
+    assert!(indexed(&author[1]).await.is_empty());
+
+    let SqlValue::Text(deadline) = &damaged[3] else {
+        panic!("missing expiry")
+    };
+    let expiry: m::Timestamp = deadline.parse().unwrap();
+    assert_eq!(state(&damaged[1]).await, [[text("queued")]]);
+    assert_eq!(indexed(&damaged[1]).await, [[text(&c)]]);
+    f.set_utc(expiry).await;
+    runtime.after_event().await.unwrap();
+    assert_eq!(state(&damaged[1]).await, [[text("cancelled")]]);
+    assert!(indexed(&damaged[1]).await.is_empty());
+    f.host.close().await;
+}
+
+#[tokio::test]
 async fn leave_removes_only_the_cancelled_notice_projection_and_rehomes_the_partial_notice() {
     use central_storage::{
         AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, StatementBatch,
@@ -178,6 +348,7 @@ async fn leave_removes_only_the_cancelled_notice_projection_and_rehomes_the_part
     let last = item(7465, &last_thread);
     let mut statements = Vec::new();
     let now = fixture.clock.utc_now();
+    let mut next_item = 7470;
     for (message, actor, items) in [
         (&cancelled, &recipient, vec![item(7460, &left_thread)]),
         (
@@ -194,9 +365,13 @@ async fn leave_removes_only_the_cancelled_notice_projection_and_rehomes_the_part
             workspace_id: first.workspace_id.clone(),
             thread_id: first.thread_id.clone(),
         };
+        let mut message_id = Some(message.to_string());
         let (insert, _) =
             fleet_mail::plan_sourced_notice(session(&observer), items, source, now, || {
-                Ok(message.clone())
+                Ok(message_id.take().unwrap_or_else(|| {
+                    next_item += 1;
+                    id::<m::MessageId>(next_item).to_string()
+                }))
             })
             .unwrap();
         statements.extend(insert);
@@ -297,7 +472,11 @@ async fn leave_removes_only_the_cancelled_notice_projection_and_rehomes_the_part
     )
     .await
     .unwrap();
-    assert_eq!(plan.len(), 3, "two ordered edits and one projection delete");
+    assert_eq!(
+        plan.len(),
+        5,
+        "two edits, two item deletions and one expiry removal"
+    );
     let mut rejected = plan.clone();
     rejected.push(GuardedStatement {
         statement: Statement {
@@ -348,4 +527,111 @@ fn row_text(value: &SqlValue) -> &str {
         panic!("expected stored text, got {value:?}");
     };
     text
+}
+
+fn drain_state(f: &Fixture) -> Statement {
+    Statement {
+        sql: "SELECT drained_through_position, drain_due_at FROM mail_workspace_drains WHERE workspace_id=?",
+        args: vec![text(&f.workspace)],
+    }
+}
+
+fn stored_position(value: &SqlValue) -> u64 {
+    let SqlValue::Integer(position) = value else {
+        panic!("expected position, got {value:?}")
+    };
+    position.get().try_into().unwrap()
+}
+
+#[tokio::test]
+async fn post_drain_skips_queued_notice_scan_and_ignores_unrelated_corrupt_notice() {
+    let f = Fixture::new().await;
+    let area = f.area(8500).await;
+    let thread = f.thread(8501, area).await;
+    let (_, recipient) = joined_observer(&f, &thread).await;
+    created(f.call(8502, post(&thread, vec![])).await);
+    let runtime = f.host.central(f.caller.organization_id()).await.unwrap();
+    let store = runtime.runtime().statement_host();
+    f.advance(Duration::from_secs(900)).await;
+    runtime.after_event().await.unwrap();
+    corruption::execute(&f, "UPDATE mail_messages SET body='not-json' WHERE recipient_actor=? AND state='queued' AND message_kind='notice'", vec![text(&recipient)]).await;
+    let damaged = || Statement {
+        sql: "SELECT body FROM mail_messages WHERE recipient_actor=? AND state='queued' AND message_kind='notice'",
+        args: vec![text(&recipient)],
+    };
+    assert_eq!(
+        store.read(damaged()).await.unwrap().rows,
+        [[text("not-json")]]
+    );
+    let before = store.read(drain_state(&f)).await.unwrap();
+    let reply = f.call(8503, post(&thread, vec![])).await;
+    let m::WorkspaceResult::Done(m::WorkspaceAnswer::Created { position, .. }) = reply.result
+    else {
+        panic!("post refused")
+    };
+    assert!(position.get() > stored_position(&before.rows[0][0]));
+    let after = store.read(drain_state(&f)).await.unwrap();
+    assert_eq!(stored_position(&after.rows[0][0]), position.get());
+    assert_eq!(after.rows[0][1], SqlValue::Null);
+    assert_eq!(
+        runtime.drain_workspace(&f.workspace).await.unwrap().through,
+        position
+    );
+    assert_eq!(
+        store.read(damaged()).await.unwrap().rows,
+        [[text("not-json")]]
+    );
+    f.host.close().await;
+}
+
+#[tokio::test]
+async fn large_workspace_backlog_drains_in_bounded_pages_without_skipping_changes() {
+    let f = Fixture::new().await;
+    f.area(8510).await;
+    let runtime = f.host.central(f.caller.organization_id()).await.unwrap();
+    let store = runtime.runtime().statement_host();
+    let _alarm_driver = runtime
+        .runtime()
+        .pause_points()
+        .hold_engine(PausePoint::BeforeDriveGuard, "driver");
+    let drains = runtime.runtime().legacy_unit_invocations().drains;
+    let base = runtime
+        .runtime()
+        .inspect_workspace(
+            &f.workspace,
+            Statement {
+                sql: "SELECT COALESCE(MAX(position), 0) FROM workspace_changes",
+                args: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    let base_pos = stored_position(&base.rows[0][0]);
+    assert_eq!(
+        store.read(drain_state(&f)).await.unwrap().rows,
+        [[base.rows[0][0].clone(), SqlValue::Null]]
+    );
+    f.workspace_execute(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 260)
+         INSERT INTO workspace_changes(change_id,position,item_kind,item_id,change_kind,actor,created_at,updated_at)
+         SELECT printf('019f0000-0000-7000-8000-%012x', n), ?1+n, 'area',
+                printf('019f0000-0000-7000-8001-%012x', n), 'created', actor, created_at, updated_at
+         FROM seq CROSS JOIN workspace_changes WHERE position=?1",
+        vec![base.rows[0][0].clone()],
+        central_storage::RowExpectation::Exactly(260),
+    ).await;
+    for (offset, pending) in [(250, true), (260, false)] {
+        let page = runtime.drain_workspace(&f.workspace).await.unwrap();
+        assert_eq!(page.through.get(), base_pos + offset);
+        let cursor = store.read(drain_state(&f)).await.unwrap();
+        assert_eq!(stored_position(&cursor.rows[0][0]), base_pos + offset);
+        if pending {
+            assert!(matches!(&cursor.rows[0][1], SqlValue::Text(_)));
+        } else {
+            assert_eq!(cursor.rows[0][1], SqlValue::Null);
+        }
+        assert_eq!(runtime.runtime().legacy_unit_invocations().drains, drains);
+    }
+    drop(_alarm_driver);
+    f.host.close().await;
 }
