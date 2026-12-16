@@ -502,7 +502,7 @@ impl JoinedApprovalStack {
                 .await
                 .unwrap();
             if items.len() >= expected {
-                found = Some(items);
+                found = Some(items.iter().map(RequestSummary::from).collect());
                 break;
             }
             tokio::task::yield_now().await;

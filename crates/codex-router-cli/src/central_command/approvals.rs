@@ -77,7 +77,7 @@ pub(super) async fn run(
                     writeln!(stdout, "No approval requests.")?;
                 }
                 for item in &items {
-                    write_summary(stdout, item)?;
+                    write_summary(stdout, &RequestSummary::from(item))?;
                 }
             }
             ApprovalExit::Success

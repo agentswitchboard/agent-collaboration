@@ -183,6 +183,8 @@ export type PersonSessionApprovalOp = PersonSessionApprovalOp_Serialize | Person
 export type PersonSessionApprovalOp_Deserialize =
 /**  The caller's machines' approvals, in `approvalId` order. */
 { operation: "listMyMachineSessionApprovals"; workspaceId: WorkspaceId | null; kind: SessionApprovalKind | null; after: SessionApprovalCursor | null; limit: PersonWorkspacePageLimit } |
+/**  Read one approval on a machine the caller owns. */
+{ operation: "readSessionApproval"; approvalId: SessionApprovalId } |
 /**  Approve or decline a pending approval (2FA within 900 s). */
 { operation: "decideSessionApproval"; operationId: RequestId; approvalId: SessionApprovalId; decision: JoinRequestDecision } |
 /**  Withdraw a pending approval on one of the caller's machines. */
@@ -192,6 +194,8 @@ export type PersonSessionApprovalOp_Deserialize =
 export type PersonSessionApprovalOp_Serialize =
 /**  The caller's machines' approvals, in `approvalId` order. */
 { operation: "listMyMachineSessionApprovals"; workspaceId: WorkspaceId | null; kind: SessionApprovalKind | null; after: SessionApprovalCursor | null; limit: PersonWorkspacePageLimit } |
+/**  Read one approval on a machine the caller owns. */
+{ operation: "readSessionApproval"; approvalId: SessionApprovalId } |
 /**  Approve or decline a pending approval (2FA within 900 s). */
 { operation: "decideSessionApproval"; operationId: RequestId; approvalId: SessionApprovalId; decision: JoinRequestDecision } |
 /**  Withdraw a pending approval on one of the caller's machines. */
@@ -217,13 +221,13 @@ export type PersonSessionApprovalReply = PersonSessionApprovalReply_Serialize | 
  *  The answer to one `PersonSessionApprovalOp`. A retry within 24 hours
  *  answers with the original receipt.
  */
-export type PersonSessionApprovalReply_Deserialize = { result: "page"; approvals: SessionActionApprovalRecord_Deserialize[]; next: SessionApprovalCursor | null } | { result: "decided"; approval: SessionActionApprovalRecord_Deserialize } | { result: "withdrawn"; approvalId: SessionApprovalId } | { result: "refused"; reason: PersonSessionApprovalRefusal };
+export type PersonSessionApprovalReply_Deserialize = { result: "page"; approvals: SessionActionApprovalRecord_Deserialize[]; next: SessionApprovalCursor | null } | { result: "approval"; approval: SessionActionApprovalRecord_Deserialize } | { result: "decided"; approval: SessionActionApprovalRecord_Deserialize } | { result: "withdrawn"; approvalId: SessionApprovalId } | { result: "refused"; reason: PersonSessionApprovalRefusal };
 
 /**
  *  The answer to one `PersonSessionApprovalOp`. A retry within 24 hours
  *  answers with the original receipt.
  */
-export type PersonSessionApprovalReply_Serialize = { result: "page"; approvals: SessionActionApprovalRecord_Serialize[]; next: SessionApprovalCursor | null } | { result: "decided"; approval: SessionActionApprovalRecord_Serialize } | { result: "withdrawn"; approvalId: SessionApprovalId } | { result: "refused"; reason: PersonSessionApprovalRefusal };
+export type PersonSessionApprovalReply_Serialize = { result: "page"; approvals: SessionActionApprovalRecord_Serialize[]; next: SessionApprovalCursor | null } | { result: "approval"; approval: SessionActionApprovalRecord_Serialize } | { result: "decided"; approval: SessionActionApprovalRecord_Serialize } | { result: "withdrawn"; approvalId: SessionApprovalId } | { result: "refused"; reason: PersonSessionApprovalRefusal };
 
 export type PersonWorkspacePageLimit = number;
 
@@ -241,6 +245,7 @@ export type SessionActionApprovalRecord = SessionActionApprovalRecord_Serialize 
 export type SessionActionApprovalRecord_Deserialize = {
 	approvalId: SessionApprovalId,
 	workspaceId: WorkspaceId,
+	workspaceName: ResourceName,
 	machineId: MachineId,
 	enrollmentId: EnrollmentId,
 	/**  The Mac's enrolled owner, who alone may decide it. */
@@ -261,6 +266,7 @@ export type SessionActionApprovalRecord_Deserialize = {
 export type SessionActionApprovalRecord_Serialize = {
 	approvalId: SessionApprovalId,
 	workspaceId: WorkspaceId,
+	workspaceName: ResourceName,
 	machineId: MachineId,
 	enrollmentId: EnrollmentId,
 	/**  The Mac's enrolled owner, who alone may decide it. */

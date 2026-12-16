@@ -15,6 +15,13 @@ pub(super) struct ApprovalCall {
 }
 
 impl ApprovalCall {
+    pub(super) fn limit(mut self, limit: u16) -> Self {
+        if let Value::Object(fields) = &mut self.body {
+            fields.insert("limit".to_owned(), json!(limit));
+        }
+        self
+    }
+
     pub(super) async fn send(
         &self,
         host: &impl PersonApprovalHarness,

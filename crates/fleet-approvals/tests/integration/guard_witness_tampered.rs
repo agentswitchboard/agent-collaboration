@@ -134,6 +134,7 @@ async fn a_people_list_on_another_organizations_transaction_is_empty() {
     let (fixture, holder, _, _, _) = waiting_approval("Listed elsewhere").await;
     let attachment = person_attachment(&fixture, &holder).await;
     let command = ApprovalPersonOperation::List(ApprovalListRequest {
+        limit: Default::default(),
         organization: holder.organization_id.clone(),
         filter: ApprovalListFilter::All,
         cursor: None,

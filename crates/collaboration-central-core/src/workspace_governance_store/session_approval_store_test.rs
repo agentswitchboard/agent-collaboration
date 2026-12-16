@@ -40,6 +40,7 @@ fn decode(
         ("approval_id", text(APPROVAL)),
         ("kind", text("session_admission")),
         ("workspace_id", text(WORKSPACE)),
+        ("workspace_name", text("alpha")),
         ("requester_person_id", text(OWNER)),
         ("requester_org_revision", integer(3)?),
         ("requester_person_revision", integer(7)?),
@@ -78,6 +79,7 @@ fn approved() -> Vec<(&'static str, SqlValue)> {
 #[test]
 fn both_kinds_decode_with_their_subject_and_status() {
     let pending = decode(&[]).unwrap();
+    assert_eq!(pending.record().workspace_name.as_str(), "alpha");
     assert_eq!(pending.status, SessionApprovalStatus::Pending);
     assert_eq!(pending.kind(), SessionApprovalKind::SessionAdmission);
     assert!(matches!(
@@ -122,6 +124,10 @@ fn damaged_or_foreign_rows_fail_as_corrupt() {
         text(&admission_detail(r#""2026-12-07T10:05:00Z""#)),
     ));
     for overrides in [
+        vec![("workspace_name", SqlValue::Null)],
+        vec![("workspace_name", SqlValue::Blob(vec![]))],
+        vec![("workspace_name", text(" alpha "))],
+        vec![("workspace_name", text(""))],
         vec![("kind", text("workspace_join"))],
         vec![("kind", text("session_join"))],
         // 0033 lets an mcp_tool_call row carry no requester; a session
@@ -157,4 +163,102 @@ fn a_pending_approval_is_due_from_its_expiry_instant() {
     assert!(row.is_due(expires));
     let approved = decode(&approved()).unwrap();
     assert!(!approved.is_due(expires));
+}
+
+async fn approval_store() -> crate::mcp_control_plane::SqliteCentral {
+    use central_engine_test_support::sqlite::{database, key};
+    let mut db = database(&fleet_storage_schema::workspace_migrations::central_migrator()).await;
+    for (index, name) in [(0, "alpha"), (1, "beta")] {
+        sqlx::query("INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?,?,'active',?,?)")
+            .bind(key(20+index)).bind(name).bind(CREATED).bind(CREATED).execute(&mut db).await.unwrap();
+        for offset in 0..4 {
+            sqlx::query("INSERT INTO durable_action_approvals
+                (approval_id,kind,workspace_id,requester_person_id,requester_org_revision,requester_person_revision,state,expires_at,detail_json,created_at,updated_at)
+                VALUES (?,'session_admission',?,?,3,7,'pending',?,?,?,?)")
+                .bind(key(100+index*4+offset)).bind(key(20+index)).bind(key(30+offset))
+                .bind(EXPIRES).bind(admission_detail("null")).bind(CREATED).bind(CREATED)
+                .execute(&mut db).await.unwrap();
+        }
+    }
+    crate::mcp_control_plane::SqliteCentral::from_connection(db)
+}
+
+#[tokio::test]
+async fn every_reader_joins_the_directory_name_for_its_own_workspace() {
+    use super::{
+        DurableActionKind, read_open_for, read_owner_page, read_owner_pending,
+        read_session_approval,
+    };
+    use central_engine_test_support::sqlite::key;
+    let host = approval_store().await;
+    let owner = key(30).parse().unwrap();
+    let mut expected = Vec::new();
+    for (index, name) in [(0, "alpha"), (1, "beta")] {
+        let id = key(100 + index * 4).parse().unwrap();
+        let workspace = key(20 + index).parse().unwrap();
+        let row = read_session_approval(&host, &id).await.unwrap().unwrap();
+        assert_eq!(row.record().workspace_name.as_str(), name);
+        assert_eq!(row.workspace_id, workspace);
+        let open = read_open_for(
+            &host,
+            &owner,
+            &workspace,
+            DurableActionKind::SessionAdmission,
+        )
+        .await
+        .unwrap();
+        assert_eq!(open, std::slice::from_ref(&row));
+        expected.push(row);
+    }
+    assert_eq!(read_owner_pending(&host, &owner).await.unwrap(), expected);
+    assert_eq!(
+        read_owner_page(&host, &owner, None, None, None, 10)
+            .await
+            .unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn a_session_point_read_only_reveals_the_requested_owners_record() {
+    use central_engine_test_support::{reach::ReachTracker, sqlite::key};
+    use hegel::generators as gs;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let host = runtime.block_on(approval_store());
+    let mut reach = ReachTracker::new(&["alpha", "beta", "foreign", "missing"]);
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        let workspace = case.draw(gs::integers::<u32>().max_value(1));
+        let owner = case.draw(gs::integers::<u32>().max_value(3));
+        let caller = case.draw(gs::integers::<u32>().max_value(3));
+        let missing = case.draw(gs::booleans());
+        let id = key(if missing {
+            108
+        } else {
+            100 + workspace * 4 + owner
+        })
+        .parse()
+        .unwrap();
+        let person = key(30 + caller).parse().unwrap();
+        let row = runtime
+            .block_on(super::read_for_owner(&host, &id, &person))
+            .unwrap();
+        if missing || owner != caller {
+            assert!(row.is_none());
+            reach.mark(if missing { "missing" } else { "foreign" });
+        } else {
+            let row = row.unwrap();
+            assert_eq!(row.owner, person);
+            assert_eq!(row.id, id);
+            assert_eq!(row.workspace_id.as_str(), key(20 + workspace));
+            let name = if workspace == 0 { "alpha" } else { "beta" };
+            assert_eq!(row.workspace_name.as_str(), name);
+            reach.mark(name);
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(300).seed(Some(167)))
+    .run();
+    eprintln!("point read {reach:?}");
+    reach.assert_all_reached();
 }

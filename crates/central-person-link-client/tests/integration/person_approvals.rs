@@ -8,8 +8,8 @@ use std::{
 
 use approval_request_protocol::{
     Answer, ApprovalDecideReply, ApprovalListFilter, ApprovalListReply, ApprovalReadReply,
-    ApprovalRequestId, ApprovalSummaryState, DecidedBy, DeliverEndingReply, Ending, GiverDecision,
-    OfferedOptionId, ProviderAnswer, Raise,
+    ApprovalRequestId, DecidedBy, DeliverEndingReply, Ending, GiverDecision, OfferedOptionId,
+    ProviderAnswer, Raise,
 };
 use central_link_protocol::{
     CentralCall, DataFrame, LinkFrame, MacCallKind, PersonLinkCloseCode,
@@ -141,29 +141,48 @@ async fn lists_every_waiting_page_in_order_and_rejects_a_repeated_cursor() {
         .await
         .unwrap();
     assert_eq!(next, None);
-    assert!(
-        items
-            .iter()
-            .all(|item| matches!(item.state, ApprovalSummaryState::Waiting {}))
-    );
+    assert!(items.iter().all(|item| item.is_waiting()));
     assert_eq!(
         items
             .into_iter()
-            .map(|item| item.request_id)
+            .map(|item| item.request_id().clone())
             .collect::<Vec<_>>(),
         ids
     );
     {
         let evidence = fixture.signin.relay.evidence.lock().unwrap();
-        let [_, first, second] = evidence.approval_calls.as_slice() else {
-            panic!("expected decide and exactly two waiting-list calls");
+        let [_, first, second, third] = evidence.approval_calls.as_slice() else {
+            panic!("expected decide and exactly three waiting-list calls");
         };
-        assert_eq!((first.socket, second.socket), (1, 1));
+        assert_eq!((first.socket, second.socket, third.socket), (1, 1, 1));
         assert!(
             matches!(&first.request, CentralCall::ListPersonApprovals(call) if call.body.cursor.is_none())
         );
         assert!(
-            matches!(&second.request, CentralCall::ListPersonApprovals(call) if call.body.cursor.as_ref() == ids.get(99))
+            matches!(&second.request, CentralCall::ListPersonApprovals(call) if call.body.cursor.as_ref() == ids.get(49))
+        );
+        assert!(
+            matches!(&third.request, CentralCall::ListPersonApprovals(call) if call.body.cursor.as_ref() == ids.get(99))
+        );
+    }
+
+    for size in [1_u16, 10, 100] {
+        let ApprovalListReply::Page { items, next } = client
+            .list_approvals_page(
+                ApprovalListFilter::Waiting,
+                None,
+                None,
+                size.try_into().unwrap(),
+            )
+            .await
+            .unwrap();
+        let count = usize::from(size);
+        assert_eq!(items.len(), count);
+        assert_eq!(next.as_ref(), ids.get(count - 1));
+        assert!(
+            items
+                .iter()
+                .all(|item| item.provider_approval_offer().is_some())
         );
     }
 
@@ -176,8 +195,7 @@ async fn lists_every_waiting_page_in_order_and_rejects_a_repeated_cursor() {
     assert!(
         items
             .iter()
-            .any(|item| &item.request_id == ended.request_id()
-                && matches!(item.state, ApprovalSummaryState::Ended { .. }))
+            .any(|item| item.request_id() == ended.request_id() && !item.is_waiting())
     );
 
     fixture

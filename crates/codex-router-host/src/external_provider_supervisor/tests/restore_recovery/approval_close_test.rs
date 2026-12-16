@@ -371,7 +371,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
             .await
             .expect("list");
         if let Some(first) = items.first() {
-            wait_id = Some(first.request_id.clone());
+            wait_id = Some(first.request_id().clone());
             break;
         }
         tokio::task::yield_now().await;

@@ -148,6 +148,11 @@ pub async fn exchange(
         }
         other => return Err(format!("unexpected person approval frame: {other:?}").into()),
     };
+    assert!(
+        wire.len() <= central_link_protocol::LINK_MAX_EGRESS_TEXT_BYTES,
+        "approval frame exceeded the egress limit: {} bytes",
+        wire.len()
+    );
     // Read the outer tag and the raw outcome separately. Internally tagged Serde
     // enums buffer the content and require a second read to preserve raw JSON.
     let fields: Value = serde_json::from_str(&wire)?;

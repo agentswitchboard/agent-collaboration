@@ -90,13 +90,13 @@ async fn interleaved_pages(
         rest_expected.len() == 5,
         &json!({"expected":"105 joined rows"}),
     )?;
-    let (first, cursor) = page(list("waiting", None).send(host, owner).await?)?;
+    let (first, cursor) = page(list("waiting", None).limit(100).send(host, owner).await?)?;
     require(
         first == first_expected && cursor.as_ref() == first_expected.last(),
         &json!({"expected":"the first 100 joined rows","items":first,"next":cursor}),
     )?;
     let cursor = cursor.ok_or("expected a cursor after the first page")?;
-    let second = list("waiting", Some(&cursor));
+    let second = list("waiting", Some(&cursor)).limit(100);
     let (rest, after) = page(second.send(host, owner).await?)?;
     require(
         rest == rest_expected && after.is_none(),
@@ -448,6 +448,7 @@ async fn every_page(
     let (mut pages, mut sessions, mut cursor) = (Vec::new(), Vec::new(), None::<String>);
     loop {
         let reply = list_for_session(filter, cursor.as_deref(), session)
+            .limit(100)
             .call(socket)
             .await?;
         let body: Value = serde_json::from_slice(&reply.answer()?)?;

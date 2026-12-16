@@ -75,6 +75,55 @@ pub(super) async fn check_distinct_requests(
         let other = pending(machine(socket, organization, request).await?)?;
         assert_ne!(other.approval_id, waiting.approval_id);
         assert_eq!(other.workspace_id.as_str(), workspace);
+        if workspace == OTHER_WORKSPACE {
+            let name = format!("Fixture workspace {OTHER_WORKSPACE}");
+            assert_eq!(other.workspace_name.as_str(), name);
+            let status = machine(
+                socket,
+                organization,
+                SessionActionApprovalOp::CheckSessionActionApproval {
+                    approval_id: other.approval_id.clone(),
+                },
+            )
+            .await?;
+            assert_eq!(
+                status,
+                SessionActionApprovalReply::Status {
+                    approval: Box::new(other.clone())
+                }
+            );
+            let listed = person(
+                owner,
+                true,
+                PersonSessionApprovalOp::ListMyMachineSessionApprovals {
+                    workspace_id: None,
+                    kind: None,
+                    after: None,
+                    limit: 10.try_into()?,
+                },
+            )
+            .await?;
+            let PersonSessionApprovalReply::Page { approvals, .. } = listed else {
+                return Err("expected page".into());
+            };
+            assert!(approvals.contains(&other) && approvals.contains(waiting));
+            let decision = person(owner, true, super::decide(&other.approval_id, 0xd1_27)?).await?;
+            let PersonSessionApprovalReply::Decided { approval } = decision else {
+                return Err("expected decision".into());
+            };
+            assert_eq!(approval.workspace_name.as_str(), name);
+            assert_eq!(
+                person(
+                    owner,
+                    false,
+                    PersonSessionApprovalOp::ReadSessionApproval {
+                        approval_id: other.approval_id
+                    }
+                )
+                .await?,
+                PersonSessionApprovalReply::Approval { approval }
+            );
+        }
     }
     let withdraw = PersonSessionApprovalOp::WithdrawSessionApproval {
         operation_id: request_id(0xd1_25)?,
@@ -86,6 +135,23 @@ pub(super) async fn check_distinct_requests(
             approval_id: waiting.approval_id.clone(),
         }
     );
+    let reply = person(
+        owner,
+        false,
+        PersonSessionApprovalOp::ReadSessionApproval {
+            approval_id: waiting.approval_id.clone(),
+        },
+    )
+    .await?;
+    let PersonSessionApprovalReply::Approval { approval } = reply else {
+        return Err("expected withdrawn record".into());
+    };
+    assert_eq!(approval.state, JoinRequestState::Withdrawn);
+    assert_eq!(
+        approval.workspace_name.as_str(),
+        "Fixture session workspace"
+    );
+    assert_eq!(approval.approval_id, waiting.approval_id);
     let next = pending(machine(socket, organization, admission(chat, 0xd1_26)?).await?)?;
     assert_ne!(next.approval_id, waiting.approval_id);
     Ok(())

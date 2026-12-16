@@ -22,13 +22,34 @@ fn person_approval_listing_session_filter_is_optional_and_strict() {
     assert_eq!(scoped.session_id, Some(SESSION.parse().unwrap()));
     assert_eq!(
         serde_json::to_value(&scoped).unwrap(),
-        json!({"filter":"all","sessionId":SESSION})
+        json!({"filter":"all","sessionId":SESSION,"limit":50})
     );
     let unscoped = decode(json!({"filter":"all"})).unwrap();
     assert_eq!(
         serde_json::to_value(&unscoped).unwrap(),
-        json!({"filter":"all"})
+        json!({"filter":"all","limit":50})
     );
+
+    for limit in [
+        json!(0),
+        json!(101),
+        json!(-1),
+        json!(1.5),
+        json!(65536),
+        json!(null),
+    ] {
+        let body = json!({"filter":"all","limit":limit});
+        assert!(decode(body.clone()).is_err(), "{limit}");
+        let frame = json!({"kind":"callCentral","correlationId":CORRELATION,
+            "request":{"call":"listPersonApprovals","envelope":{"target":ORGANIZATION, "body":body}}});
+        assert!(
+            matches!(
+                decode_text(&frame.to_string(), FrameDirection::ToCentral),
+                Err(ProtocolError::Json(_))
+            ),
+            "{limit}"
+        );
+    }
 
     // A malformed session id and the snake_case spelling are refused.
     for body in [
@@ -312,4 +333,38 @@ fn workspace_bot_codec_round_trips_and_rejects_positional_body() {
         matches!(retired_reply, Err(ProtocolError::Json(_))),
         "retired switchboardBot reply discriminant must refuse decode without an alias, got {retired_reply:?}"
     );
+}
+
+#[test]
+fn approval_page_limit_accepts_exactly_one_through_one_hundred() {
+    use super::{InvalidPersonApprovalPageLimit, PersonApprovalPageLimit};
+    use hegel::generators as gs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let accepted = AtomicUsize::new(0);
+    let refused = AtomicUsize::new(0);
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        for value in [
+            case.draw(gs::integers::<u16>()),
+            case.draw(gs::integers::<u16>().max_value(101)),
+        ] {
+            let decoded = serde_json::from_value::<PersonApprovalPageLimit>(json!(value));
+            let result = PersonApprovalPageLimit::try_from(value);
+            if (1..=100).contains(&value) {
+                let limit = result.unwrap();
+                assert_eq!(decoded.unwrap(), limit);
+                assert_eq!(u16::from(limit), value);
+                assert_eq!(serde_json::to_value(limit).unwrap(), json!(value));
+                accepted.fetch_add(1, Ordering::Relaxed);
+            } else {
+                assert_eq!(result, Err(InvalidPersonApprovalPageLimit));
+                assert!(decoded.is_err());
+                refused.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(2000).seed(Some(167)))
+    .run();
+    let counts = (accepted.into_inner(), refused.into_inner());
+    eprintln!("limits accepted/refused {counts:?}");
+    assert!(counts.0 > 0 && counts.1 > 0);
 }

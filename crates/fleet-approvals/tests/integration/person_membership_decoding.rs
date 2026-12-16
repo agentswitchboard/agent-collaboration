@@ -46,6 +46,7 @@ async fn a_damaged_membership_fails_the_person_scope_instead_of_authorizing() {
         ));
         let attachment = person_attachment(&fixture, &holder).await;
         let command = ApprovalPersonOperation::List(ApprovalListRequest {
+            limit: Default::default(),
             organization: holder.organization_id.clone(),
             filter: ApprovalListFilter::All,
             cursor: None,

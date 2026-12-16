@@ -9,9 +9,8 @@ use super::replies::{committed_write_reply, organization_read_reply};
 use crate::governance_list_turn::ListTurn;
 use crate::{GovernanceCaller, WorkspaceRuntime};
 use central_link_protocol::person_link_rpc::{
-    PersonSessionApprovalOp, PersonSessionApprovalRpc, UpdateOrgWorkspaceSettingsRpc,
-    WorkspaceJoinRequestOp, WorkspaceJoinRequestRpc, WorkspaceMembershipRequest,
-    WorkspaceMembershipRpc,
+    PersonSessionApprovalRpc, UpdateOrgWorkspaceSettingsRpc, WorkspaceJoinRequestOp,
+    WorkspaceJoinRequestRpc, WorkspaceMembershipRequest, WorkspaceMembershipRpc,
 };
 use central_person_link::{PersonFrame, PersonSocketAttachment};
 use central_storage::StoreFailure;
@@ -103,10 +102,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 correlation,
                 request,
             } => {
-                let is_read = matches!(
-                    request.body,
-                    PersonSessionApprovalOp::ListMyMachineSessionApprovals { .. }
-                );
+                let is_read = request.body.is_read();
                 let answer = self
                     .execute_person_session_approval_held(&caller, request.body, now, list_turn)
                     .await

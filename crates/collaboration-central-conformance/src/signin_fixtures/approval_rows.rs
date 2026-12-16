@@ -197,10 +197,22 @@ async fn seed_placed(
     initial: InitialApproval,
     workspace: FixtureWorkspace,
 ) -> ConformanceResult<String> {
+    let raise = class.raise_in(&id(serial), workspace)?;
+    seed_raise(host, organization, serial, raise, initial, workspace).await
+}
+
+pub(super) async fn seed_raise(
+    host: &impl PersonApprovalHarness,
+    organization: &str,
+    serial: u32,
+    raise: Raise,
+    initial: InitialApproval,
+    workspace: FixtureWorkspace,
+) -> ConformanceResult<String> {
     let request_id = id(serial);
+    assert_eq!(raise.request_id().as_str(), request_id);
     let row_id = id(1000 + serial);
     let destination_id = id(2000 + serial);
-    let raise = class.raise_in(&request_id, workspace)?;
     let raised = match initial {
         InitialApproval::WaitingAt(at) => at,
         InitialApproval::CancelledAt(at) => at - chrono::Duration::seconds(5),

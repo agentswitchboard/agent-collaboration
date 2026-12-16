@@ -6,11 +6,11 @@
 use super::replay::{Retained, digest};
 use super::session_approval_lifecycle::{OwnerStanding, owner_standing};
 use crate::WorkspaceRuntime;
-use crate::governance_list_turn::ListTurn;
+use crate::governance_list_turn::{ExpiryPass, ListTurn};
 use crate::workspace_governance_store::caller::{GovernanceCaller, second_factor_window};
 use crate::workspace_governance_store::join_request_store::GovernanceActor;
 use crate::workspace_governance_store::session_approval_store::{
-    SessionApprovalRow, read_owner_page, read_session_approval,
+    SessionApprovalRow, read_for_owner, read_owner_page, read_session_approval,
 };
 use central_link_protocol::person_link_rpc::{
     JoinRequestDecision, PersonSessionApprovalOp as Op, PersonSessionApprovalRefusal as Refusal,
@@ -20,7 +20,7 @@ use central_storage::{GuardedStatement, StoreFailure};
 use fleet_contracts::WorkspaceDirectory;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
 use fleet_workspace_directory::CentralWorkspaceDirectory;
-use workspace_ids::RequestId;
+use workspace_ids::{RequestId, SessionApprovalId};
 use workspace_model::{Timestamp, WorkspaceState};
 use workspace_rules::session_approval_machine::{SessionApprovalDecision, SessionApprovalEvent};
 
@@ -40,6 +40,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         list_turn: ListTurn,
     ) -> Result<Reply, StoreFailure> {
         match op {
+            Op::ReadSessionApproval { approval_id } => {
+                self.read_owned_session_approval(caller, &approval_id, now, list_turn)
+                    .await
+            }
             Op::ListMyMachineSessionApprovals {
                 workspace_id,
                 kind,
@@ -121,6 +125,41 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .await
             }
         }
+    }
+
+    async fn read_owned_session_approval(
+        &self,
+        caller: &GovernanceCaller,
+        id: &SessionApprovalId,
+        now: Timestamp,
+        list_turn: ListTurn,
+    ) -> Result<Reply, StoreFailure> {
+        let host = self.execution.statement_host();
+        let answer = |row: &SessionApprovalRow| Reply::Approval {
+            approval: Box::new(row.record()),
+        };
+        let Some(row) = read_for_owner(host, id, caller.person()).await? else {
+            return Ok(refused(Refusal::ApprovalNotFound {}));
+        };
+        if !row.is_due(now) {
+            return Ok(answer(&row));
+        }
+        let ExpiryPass::Expire(_expiry_turn) = self.expiry_pass(list_turn, true).await else {
+            return Ok(answer(&row));
+        };
+        // A decision or withdrawal may have won while this read waited for the turn.
+        let Some(current) = read_for_owner(host, id, caller.person()).await? else {
+            return Ok(refused(Refusal::ApprovalNotFound {}));
+        };
+        if current.is_due(now)
+            && let Some((expired, statements)) = self.expire_session_approval(&current, now)?
+        {
+            #[cfg(feature = "test-support")]
+            self.reached_governance_expiry_commit().await;
+            self.run_governance_batch(statements).await?;
+            return Ok(answer(&expired));
+        }
+        Ok(answer(&current))
     }
 
     /// Why `caller` may not decide `row`: the dual gate, then the second factor.

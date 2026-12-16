@@ -4205,9 +4205,19 @@
       "removals": [
         {
           "site": "People list reports a next cursor only past a page",
+          "file": "crates/approval-request-protocol/src/person_approval_replies.rs",
+          "find": "        let has_more = budget_truncated || more_fetched;",
+          "replace": "        let has_more = budget_truncated || more_fetched || true;",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_person::a_people_page_rolls_back_every_timeout_together",
+          "expectedFailureSignal": "a People page with room to spare reported a next cursor"
+        },
+        {
+          "site": "People list fetches one row beyond its count limit",
           "file": "crates/fleet-approvals/src/approval_store_person_commands.rs",
-          "find": "        let next = if records.len() > page_size {",
-          "replace": "        let next = if true {",
+          "find": "        let more_fetched = records.len() > page_size;",
+          "replace": "        let more_fetched = true || records.len() > page_size;",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_atomicity_person::a_people_page_rolls_back_every_timeout_together",
@@ -4226,7 +4236,7 @@
         {
           "site": "waiting filter",
           "file": "crates/fleet-approvals/src/approval_store_person_commands.rs",
-          "find": "                ApprovalListFilter::Waiting => {\n                    matches!(summary.state, ApprovalSummaryState::Waiting {})\n                }",
+          "find": "                ApprovalListFilter::Waiting => view.is_waiting(),",
           "replace": "                ApprovalListFilter::Waiting => true,",
           "package": "collaboration-central-tokio",
           "testTarget": "integration",

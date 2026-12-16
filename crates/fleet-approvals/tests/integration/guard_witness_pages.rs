@@ -69,6 +69,7 @@ async fn list_with_fault(
 ) -> Result<(), ApprovalApplyFailure> {
     let attachment = person_attachment(fixture, holder).await;
     let command = ApprovalPersonOperation::List(ApprovalListRequest {
+        limit: Default::default(),
         organization: holder.organization_id.clone(),
         filter: ApprovalListFilter::All,
         cursor: None,
@@ -144,6 +145,7 @@ async fn a_waiting_people_page_selects_only_waiting_requests() {
     }
     let attachment = person_attachment(&fixture, &holder).await;
     let command = ApprovalPersonOperation::List(ApprovalListRequest {
+        limit: Default::default(),
         organization: holder.organization_id.clone(),
         filter: ApprovalListFilter::Waiting,
         cursor: None,

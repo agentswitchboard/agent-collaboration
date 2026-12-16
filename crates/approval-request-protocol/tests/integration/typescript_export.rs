@@ -24,6 +24,7 @@ fn generate_approval_typescript() -> Result<String, specta_typescript::Error> {
         .register::<approval_request_protocol::EndingView>()
         .register::<approval_request_protocol::RequestState>()
         .register::<approval_request_protocol::RequestView>()
+        .register::<approval_request_protocol::ApprovalListReply>()
         .register::<approval_request_protocol::ApprovalSessionCall<
             String,
             approval_request_protocol::ListApprovalsForSessionRequest,

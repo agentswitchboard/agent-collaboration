@@ -9,6 +9,7 @@ use crate::ConformanceResult;
 pub use super::{approval_harness::PersonApprovalHarness, approval_rows::AnswerClass};
 
 mod base_decision_replay;
+mod bounded_pages;
 mod expanded_coverage;
 mod holder_delivery;
 mod membership_cases;
@@ -32,6 +33,8 @@ const SEEDED_SESSION: &str = FixtureWorkspace::Approver.holder();
 
 pub enum Case {
     ListPage,
+    BoundedPages,
+    ByteBudget,
     ListDeadlinePrecedence,
     ReadRequest,
     ReadDeadlinePrecedence,
@@ -74,27 +77,25 @@ pub async fn check(host: &impl PersonApprovalHarness, case: Case) -> Conformance
     let operation = id(100);
     let answer = AnswerClass::Once.answer();
     match case {
+        Case::BoundedPages => bounded_pages::limits(host, &owner).await?,
+        Case::ByteBudget => bounded_pages::byte_budget(host, &owner).await?,
         Case::ListPage => {
             let first = seed(host, 10, AnswerClass::Once, InitialApproval::Waiting).await?;
             let latest = seed(host, 20, AnswerClass::Question, InitialApproval::Waiting).await?;
             seed(host, 30, AnswerClass::Once, InitialApproval::Hidden).await?;
             let list = list("all", None);
             let page = list.send(host, &owner).await?;
-            let summary = |request: &str, kind: &str| -> ConformanceResult<Value> {
-                Ok(json!({"requestId":request, "sessionId":SEEDED_SESSION,
-                    "kind":kind,"state":{"kind":"waiting"},
-                    "raisedAt": time(-10)?, "deadline":time(3590)?}))
-            };
+            let waiting = bounded_pages::waiting;
             expect(
                 page,
                 json!({"kind":"page","items":[
-                summary(&latest,"providerQuestion")?,summary(&first,"providerApproval")?
+                waiting(&latest, AnswerClass::Question)?,waiting(&first, AnswerClass::Once)?
             ],"next":null}),
             )?;
             let earlier = self::list("all", Some(&latest)).send(host, &owner).await?;
             expect(
                 earlier,
-                json!({"kind":"page","items":[summary(&first,"providerApproval")?],"next":null}),
+                json!({"kind":"page","items":[waiting(&first, AnswerClass::Once)?],"next":null}),
             )?;
             assert_count(host, "SELECT COUNT(*) FROM actor_persons", 0).await?;
             assert_no_proof_rows(host).await?;
@@ -105,11 +106,24 @@ pub async fn check(host: &impl PersonApprovalHarness, case: Case) -> Conformance
             let page = list("waiting", None).send(host, &owner).await?;
             expect(page, json!({"kind":"page","items":[],"next":null}))?;
             let all = list("all", None).send(host, &owner).await?;
+            let read = read(&expired).send(host, &owner).await?.answer()?;
+            let read: Value = serde_json::from_slice(&read)?;
+            let expired_view = read.get("view").ok_or("missing expired view")?;
+            assert_eq!(
+                expired_view.get("window").ok_or("missing window")?,
+                &json!({"raisedAt":time(-3600)?,"deadline":time(0)?})
+            );
+            assert_eq!(
+                expired_view.pointer("/state/kind").ok_or("missing state")?,
+                "ended"
+            );
+            assert_eq!(
+                expired_view.pointer("/state/ending"),
+                Some(&json!({"kind":"standing","ending":{"kind":"timedOut"}}))
+            );
             expect(
                 all,
-                json!({"kind":"page","items":[{"requestId":expired,"sessionId":SEEDED_SESSION,
-                "kind":"providerApproval","state":{"kind":"ended","ending":"timedOut"},
-                "raisedAt":time(-3600)?,"deadline":time(0)?}],"next":null}),
+                json!({"kind":"page","items":[expired_view],"next":null}),
             )?;
         }
         Case::ReadRequest => {

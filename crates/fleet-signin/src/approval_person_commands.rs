@@ -32,15 +32,47 @@ macro_rules! named_record {
     };
 }
 
-named_record! {
-    struct ApprovalListRequest [rename_all = "camelCase", deny_unknown_fields] {
-        pub organization: OrganizationId,
-        pub filter: ApprovalListFilter,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub cursor: Option<ApprovalRequestId>,
-        /// Lists only requests raised by this provider session.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub session_id: Option<CentralSessionId>,
+pub use central_link_protocol::person_link_rpc::{
+    APPROVAL_PAGE_BODY_BUDGET_BYTES, DEFAULT_PERSON_APPROVAL_PAGE_LIMIT,
+    MAX_PERSON_APPROVAL_PAGE_LIMIT, PersonApprovalPageLimit,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovalListRequest {
+    pub organization: OrganizationId,
+    pub filter: ApprovalListFilter,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<ApprovalRequestId>,
+    /// Lists only requests raised by this provider session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<CentralSessionId>,
+    #[serde(default)]
+    pub limit: PersonApprovalPageLimit,
+}
+
+impl<'de> Deserialize<'de> for ApprovalListRequest {
+    fn deserialize<Input: Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Fields {
+            organization: OrganizationId,
+            filter: ApprovalListFilter,
+            #[serde(default)]
+            cursor: Option<ApprovalRequestId>,
+            #[serde(default)]
+            session_id: Option<CentralSessionId>,
+            #[serde(default)]
+            limit: PersonApprovalPageLimit,
+        }
+        let fields: Fields = decode_named_map(input)?;
+        Ok(Self {
+            organization: fields.organization,
+            filter: fields.filter,
+            cursor: fields.cursor,
+            session_id: fields.session_id,
+            limit: fields.limit,
+        })
     }
 }
 

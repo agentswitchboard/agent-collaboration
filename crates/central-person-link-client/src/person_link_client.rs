@@ -9,8 +9,8 @@ use central_link_protocol::{
     person_link_rpc::{
         CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult, DecidePersonApproval,
         ListOrganizationWorkspaces, ListPersonApprovals, OrganizationWorkspaceListEntry,
-        PERSON_WORKSPACE_PAGE_LIMIT, PersonWorkspacePageLimit, ReadPersonApproval,
-        WorkspaceCreateDescription, WorkspaceCreateName,
+        PERSON_WORKSPACE_PAGE_LIMIT, PersonApprovalPageLimit, PersonWorkspacePageLimit,
+        ReadPersonApproval, WorkspaceCreateDescription, WorkspaceCreateName,
     },
 };
 use fleet_rpc::Envelope;
@@ -72,6 +72,11 @@ pub struct PersonLinkClient {
     store: Arc<dyn FleetCredentialStore>,
     clock: Arc<dyn RuntimeClock>,
     http: Client,
+    connection: tokio::sync::Mutex<PersonConnection>,
+}
+
+#[derive(Default)]
+struct PersonConnection {
     state: Option<ConnectionState>,
     socket: Option<PersonSocket>,
 }
@@ -118,8 +123,7 @@ impl PersonLinkClient {
             store,
             clock,
             http,
-            state: None,
-            socket: None,
+            connection: tokio::sync::Mutex::default(),
         })
     }
 
@@ -127,8 +131,7 @@ impl PersonLinkClient {
         &mut self,
         show_address: impl FnOnce(&url::Url) -> io::Result<()>,
     ) -> Result<(), FleetLoginError> {
-        self.state = None;
-        self.socket = None;
+        *self.connection.get_mut() = PersonConnection::default();
         fleet_login::login(
             &self.http,
             &self.target,
@@ -205,6 +208,29 @@ impl PersonLinkClient {
         self.list_session_approvals(filter, None).await
     }
 
+    /// A short or empty page may still have a continuation after expiry.
+    pub async fn list_approvals_page(
+        &self,
+        filter: ApprovalListFilter,
+        cursor: Option<ApprovalRequestId>,
+        session_id: Option<CentralSessionId>,
+        limit: PersonApprovalPageLimit,
+    ) -> Result<ApprovalListReply, PersonLinkError> {
+        let reply = self
+            .call(PersonCall::ListApprovals(ListPersonApprovals {
+                filter,
+                cursor,
+                session_id,
+                limit,
+            }))
+            .await
+            .map_err(CallFailure::read_error)?;
+        let PersonReply::Approvals(page) = reply else {
+            return Err(PersonLinkError::Protocol);
+        };
+        Ok(page)
+    }
+
     /// Every page of the person's approvals, only those `session_id` raised when given.
     pub async fn list_session_approvals(
         &mut self,
@@ -214,17 +240,14 @@ impl PersonLinkClient {
         let mut cursor = None;
         let mut approvals = Vec::new();
         loop {
-            let reply = self
-                .call(PersonCall::ListApprovals(ListPersonApprovals {
+            let ApprovalListReply::Page { items, next } = self
+                .list_approvals_page(
                     filter,
-                    cursor: cursor.clone(),
-                    session_id: session_id.clone(),
-                }))
-                .await
-                .map_err(CallFailure::read_error)?;
-            let PersonReply::Approvals(ApprovalListReply::Page { items, next }) = reply else {
-                return Err(PersonLinkError::Protocol);
-            };
+                    cursor.clone(),
+                    session_id.clone(),
+                    PersonApprovalPageLimit::default(),
+                )
+                .await?;
             approvals.extend(items);
             match next {
                 Some(next) if cursor.as_ref().is_none_or(|previous| &next < previous) => {
@@ -294,7 +317,7 @@ impl PersonLinkClient {
         }
     }
 
-    async fn call(&mut self, body: PersonCall) -> Result<PersonReply, CallFailure> {
+    async fn call(&self, body: PersonCall) -> Result<PersonReply, CallFailure> {
         self.call_with_progress(body)
             .await
             .map(|answered| answered.reply)
@@ -302,13 +325,17 @@ impl PersonLinkClient {
 
     /// The reply together with how many times the call was written: a reply
     /// to a replay answers only that replay, not the attempt before it.
-    async fn call_with_progress(&mut self, body: PersonCall) -> Result<Answered, CallFailure> {
+    async fn call_with_progress(&self, body: PersonCall) -> Result<Answered, CallFailure> {
         let deadline = self.clock.monotonic_now().after(CALL_BUDGET);
         let call = Envelope {
             target: self.target.organization().clone(),
             body,
         };
-        let (mut state, mut effect) = match &self.state {
+        // Shared page reads still own the connection exclusively for one exchange.
+        let mut connection = timeout_at(self.clock.as_ref(), deadline, self.connection.lock())
+            .await
+            .map_err(|_| CallFailure::BeforeWrite(PersonLinkError::Deadline))?;
+        let (mut state, mut effect) = match &connection.state {
             None => ConnectionMachine::begin(call),
             Some(state) => step(
                 state,
@@ -319,8 +346,8 @@ impl PersonLinkClient {
             )?,
         };
         // The in-flight future owns the socket so cancellation also drops the pending call.
-        self.state = None;
-        let mut socket = self.socket.take();
+        connection.state = None;
+        let mut socket = connection.socket.take();
         let mut write_progress = WriteProgress::Unwritten;
         let mut write_error = None;
         loop {
@@ -355,9 +382,9 @@ impl PersonLinkClient {
                 }
                 ConnectionEffect::Finish(answer) => {
                     if matches!(state, ConnectionState::Connected(None)) {
-                        self.socket = socket;
+                        connection.socket = socket;
                     }
-                    self.state = Some(state);
+                    connection.state = Some(state);
                     return answer
                         .map(|reply| Answered {
                             reply,

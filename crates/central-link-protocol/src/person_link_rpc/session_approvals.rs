@@ -14,10 +14,10 @@ use std::num::NonZeroU32;
 use workspace_ids::{
     CentralSessionId, MachineId, PersonId, RequestId, SessionApprovalId, SessionId, WorkspaceId,
 };
-use workspace_model::Timestamp;
 use workspace_model::workspace_membership::{
     JoinNote, JoinRequestOutcomeError, JoinRequestResolution, JoinRequestState,
 };
+use workspace_model::{ResourceName, Timestamp};
 
 pub use super::workspace_join_requests::JoinRequestDecision;
 
@@ -132,6 +132,7 @@ person_wire_record! {
     pub struct SessionActionApprovalRecord {
         pub approval_id: SessionApprovalId,
         pub workspace_id: WorkspaceId,
+        pub workspace_name: ResourceName,
         pub machine_id: MachineId,
         pub enrollment_id: EnrollmentId,
         /// The Mac's enrolled owner, who alone may decide it.
@@ -210,6 +211,8 @@ person_wire_union! {
             after: Option<SessionApprovalCursor> => "Option::deserialize",
             limit: PersonWorkspacePageLimit,
         },
+        /// Read one approval on a machine the caller owns.
+        ReadSessionApproval { approval_id: SessionApprovalId },
         /// Approve or decline a pending approval (2FA within 900 s).
         DecideSessionApproval {
             operation_id: RequestId,
@@ -224,6 +227,16 @@ person_wire_union! {
     }
 }
 
+impl PersonSessionApprovalOp {
+    #[must_use]
+    pub const fn is_read(&self) -> bool {
+        match self {
+            Self::ListMyMachineSessionApprovals { .. } | Self::ReadSessionApproval { .. } => true,
+            Self::DecideSessionApproval { .. } | Self::WithdrawSessionApproval { .. } => false,
+        }
+    }
+}
+
 person_wire_union! {
     tag = "result";
     /// The answer to one `PersonSessionApprovalOp`. A retry within 24 hours
@@ -233,6 +246,7 @@ person_wire_union! {
             approvals: Vec<SessionActionApprovalRecord>,
             next: Option<SessionApprovalCursor> => "Option::deserialize",
         },
+        Approval { approval: Box<SessionActionApprovalRecord> },
         Decided { approval: Box<SessionActionApprovalRecord> },
         Withdrawn { approval_id: SessionApprovalId },
         Refused { reason: PersonSessionApprovalRefusal },

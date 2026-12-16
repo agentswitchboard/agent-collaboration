@@ -55,8 +55,8 @@ fn connected_client(
     // The Person Link client needs the TLS provider every process entry installs first.
     switchboard_outbound_tls::install_post_quantum_tls_provider().unwrap();
     let mut client = PersonLinkClient::new(target, FixtureCredential::new(), clock).unwrap();
-    client.state = Some(ConnectionState::Connected(None));
-    client.socket = Some(PersonSocket::FailedWrite {
+    client.connection.get_mut().state = Some(ConnectionState::Connected(None));
+    client.connection.get_mut().socket = Some(PersonSocket::FailedWrite {
         on_write: Box::new(on_write),
         replies: VecDeque::new(),
     });

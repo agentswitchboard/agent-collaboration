@@ -77,6 +77,7 @@ pub async fn apply_person_command<Transaction: ApprovalPersonStoreTransaction>(
                     request.filter,
                     request.cursor.as_ref(),
                     request.session_id.as_ref(),
+                    request.limit,
                 )
                 .await?;
             (

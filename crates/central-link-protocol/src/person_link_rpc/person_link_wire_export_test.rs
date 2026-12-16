@@ -303,7 +303,7 @@ fn rpc_fixtures() -> [(&'static str, Value, Value); RPC_ROOTS.len()] {
         ),
         (
             "listPersonApprovals",
-            json!({"filter":"waiting","sessionId":PERSON,"cursor":APPROVAL}),
+            json!({"filter":"waiting","sessionId":PERSON,"cursor":APPROVAL,"limit":50}),
             json!({"kind":"page","items":[],"next":null}),
         ),
         (
@@ -438,6 +438,8 @@ fn canonical_person_link_fixtures_typecheck_in_typescript() {
     // The reader also accepts null where the writer omits an unset value.
     let unscoped = json!({"filter":"all","cursor":null,"sessionId":null});
     let request: ListPersonApprovals = serde_json::from_value(unscoped.clone()).unwrap();
+    assert_eq!(request.limit, super::PersonApprovalPageLimit::default());
+    assert_eq!(u16::from(request.limit), 50);
     writeln!(
         assignments,
         "({unscoped} satisfies Wire.ListPersonApprovals_Deserialize);"

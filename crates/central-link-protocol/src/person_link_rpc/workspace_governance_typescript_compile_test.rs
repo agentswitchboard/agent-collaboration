@@ -188,6 +188,7 @@ fn admission_record() -> SessionActionApprovalRecord {
     SessionActionApprovalRecord {
         approval_id: parse(APPROVAL),
         workspace_id: parse(WORKSPACE),
+        workspace_name: "Design".to_owned().try_into().unwrap(),
         machine_id: parse(MACHINE),
         enrollment_id: parse(ENROLLMENT),
         owner_person_id: parse(PERSON),
@@ -231,6 +232,18 @@ fn full_access_record() -> SessionActionApprovalRecord {
 /// The Mac owner's session approval calls and records (D119, P1).
 fn session_approval_specimens() -> Vec<(&'static str, Value)> {
     vec![
+        (
+            "PersonSessionApprovalOp",
+            wire(&PersonSessionApprovalOp::ReadSessionApproval {
+                approval_id: parse(APPROVAL),
+            }),
+        ),
+        (
+            "PersonSessionApprovalReply",
+            wire(&PersonSessionApprovalReply::Approval {
+                approval: Box::new(admission_record()),
+            }),
+        ),
         ("SessionActionApprovalRecord", wire(&admission_record())),
         ("SessionActionApprovalRecord", wire(&full_access_record())),
         (

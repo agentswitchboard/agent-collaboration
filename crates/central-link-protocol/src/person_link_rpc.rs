@@ -397,6 +397,48 @@ pub enum OrganizationReadRefusal {
     NotPermitted {},
 }
 
+pub const DEFAULT_PERSON_APPROVAL_PAGE_LIMIT: u16 = 50;
+pub const MAX_PERSON_APPROVAL_PAGE_LIMIT: u16 = 100;
+/// Leave room for the enclosing link frame and RPC envelope.
+pub const APPROVAL_PAGE_BODY_BUDGET_BYTES: usize = crate::LINK_MAX_EGRESS_TEXT_BYTES - 4 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(try_from = "u16", into = "u16")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
+pub struct PersonApprovalPageLimit(
+    #[schemars(range(min = 1, max = MAX_PERSON_APPROVAL_PAGE_LIMIT))] u16,
+);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("approval page limit is outside 1..=100")]
+pub struct InvalidPersonApprovalPageLimit;
+
+impl TryFrom<u16> for PersonApprovalPageLimit {
+    type Error = InvalidPersonApprovalPageLimit;
+
+    fn try_from(limit: u16) -> Result<Self, Self::Error> {
+        (1..=MAX_PERSON_APPROVAL_PAGE_LIMIT)
+            .contains(&limit)
+            .then_some(Self(limit))
+            .ok_or(InvalidPersonApprovalPageLimit)
+    }
+}
+
+impl From<PersonApprovalPageLimit> for u16 {
+    fn from(limit: PersonApprovalPageLimit) -> Self {
+        limit.0
+    }
+}
+
+impl Default for PersonApprovalPageLimit {
+    fn default() -> Self {
+        Self(DEFAULT_PERSON_APPROVAL_PAGE_LIMIT)
+    }
+}
+
 pub struct ListPersonApprovalsRpc;
 
 impl IndependentReplyRpc for ListPersonApprovalsRpc {}
@@ -420,6 +462,8 @@ pub struct ListPersonApprovals {
     /// Lists only requests raised by this provider session; absent lists every session's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<CentralSessionId>,
+    #[serde(default)]
+    pub limit: PersonApprovalPageLimit,
 }
 
 pub struct ReadPersonApprovalRpc;
@@ -505,16 +549,15 @@ impl<'de> Deserialize<'de> for ListPersonApprovals {
             filter: approval_request_protocol::ApprovalListFilter,
             cursor: Option<ApprovalRequestId>,
             session_id: Option<CentralSessionId>,
+            #[serde(default)]
+            limit: PersonApprovalPageLimit,
         }
-        let Fields {
-            filter,
-            cursor,
-            session_id,
-        } = approval_request_protocol::decode_named_map(input)?;
+        let fields: Fields = approval_request_protocol::decode_named_map(input)?;
         Ok(Self {
-            filter,
-            cursor,
-            session_id,
+            filter: fields.filter,
+            cursor: fields.cursor,
+            session_id: fields.session_id,
+            limit: fields.limit,
         })
     }
 }
