@@ -344,7 +344,7 @@ impl CollaborationRuntime {
             super::application_composition::CollaborationApplicationInputs {
                 identity,
                 endpoint_directory: endpoint_directory.clone(),
-                native_backend,
+                native_backend: native_backend.clone(),
                 codex_recorder: codex_recorder.clone(),
                 provider_conversations,
                 provider_store: provider_store.clone(),
@@ -400,10 +400,13 @@ impl CollaborationRuntime {
             )?;
         #[cfg(feature = "runtime-test-support")]
         let provider_test_hub = provider_session_hub.as_ref().map(std::sync::Arc::downgrade);
-        let schedule_executor = super::message_startup::provider_schedule_executor(
+        let schedule_executor = super::message_startup::schedule_executor(
             external_provider_supervisor.as_ref(),
             provider_delivery_route.as_ref(),
             provider_session_hub.as_ref(),
+            native_backend,
+            unmaterialized_threads.clone(),
+            worker_clock.clone(),
         );
         let command_hub = provider_session_hub.clone();
         drop(provider_session_hub);

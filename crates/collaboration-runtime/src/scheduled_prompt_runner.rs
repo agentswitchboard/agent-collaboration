@@ -69,11 +69,36 @@ pub trait ScheduledSessionBackend: Send + Sync {
     ) -> BoxFuture<'call, ScheduledSubmission>;
 }
 
-pub trait ScheduledPromptOutcomes: Send + Sync {
-    /// Marks the point of no return immediately before handing the prompt to the independent owner task.
-    fn mark_submission_started(&self) {}
+pub use crate::scheduled_prompt_outcomes::ScheduledPromptOutcomes;
+use crate::scheduled_prompt_outcomes::{
+    ScheduledPromptTier, ScheduledPromptTierOutcome, report_unowned,
+};
 
-    fn report(&self, outcome: ScheduleRunOutcome) -> BoxFuture<'_, ()>;
+enum ResolveError {
+    NotOwned,
+    Refused(StartFailureReason),
+}
+
+impl ScheduledPromptTier for ScheduledPromptRunner {
+    fn try_execute<'a>(
+        &'a self,
+        session_id: &'a str,
+        instruction: &'a str,
+        reporter: &'a dyn ScheduledPromptOutcomes,
+    ) -> BoxFuture<'a, ScheduledPromptTierOutcome> {
+        Box::pin(async move {
+            match self.resolve(session_id).await {
+                Err(ResolveError::NotOwned) => return ScheduledPromptTierOutcome::NotOwned,
+                Err(ResolveError::Refused(reason)) => {
+                    reporter
+                        .report(ScheduleRunOutcome::StartFailed { reason })
+                        .await
+                }
+                Ok(target) => self.run_owned(target, instruction, reporter).await,
+            }
+            ScheduledPromptTierOutcome::Handled
+        })
+    }
 }
 
 pub struct ScheduledPromptRunner {
@@ -101,7 +126,20 @@ impl ScheduledPromptRunner {
         instruction: &str,
         reporter: &dyn ScheduledPromptOutcomes,
     ) {
-        let (target, prompt, mut events) = match self.prepare(session_id, instruction).await {
+        if self.try_execute(session_id, instruction, reporter).await
+            == ScheduledPromptTierOutcome::NotOwned
+        {
+            report_unowned(reporter).await;
+        }
+    }
+
+    async fn run_owned(
+        &self,
+        target: SessionRef,
+        instruction: &str,
+        reporter: &dyn ScheduledPromptOutcomes,
+    ) {
+        let (target, prompt, mut events) = match self.prepare(target, instruction).await {
             Ok(prepared) => prepared,
             Err(reason) => {
                 reporter
@@ -170,9 +208,8 @@ impl ScheduledPromptRunner {
         }
     }
 
-    async fn resolve(&self, session_id: &str) -> Result<SessionRef, StartFailureReason> {
-        let id = SessionId::try_from(session_id.to_owned())
-            .map_err(|_| StartFailureReason::SessionGone)?;
+    async fn resolve(&self, session_id: &str) -> Result<SessionRef, ResolveError> {
+        let id = SessionId::try_from(session_id.to_owned()).map_err(|_| ResolveError::NotOwned)?;
         let mut found = None;
         for candidate in self.backend.candidates(&id) {
             let live = self.backend.snapshot(&candidate).is_some_and(|snapshot| {
@@ -183,21 +220,20 @@ impl ScheduledPromptRunner {
                     .backend
                     .recorded(&candidate)
                     .await
-                    .map_err(|_| StartFailureReason::SessionBusy)?)
+                    .map_err(|_| ResolveError::Refused(StartFailureReason::SessionBusy))?)
                 && found.replace(candidate).is_some()
             {
-                return Err(StartFailureReason::SessionGone);
+                return Err(ResolveError::Refused(StartFailureReason::SessionGone));
             }
         }
-        found.ok_or(StartFailureReason::SessionGone)
+        found.ok_or(ResolveError::NotOwned)
     }
 
     async fn prepare(
         &self,
-        session_id: &str,
+        target: SessionRef,
         instruction: &str,
     ) -> Result<(SessionRef, ScheduledPrompt, TurnObservation<'_>), StartFailureReason> {
-        let target = self.resolve(session_id).await?;
         match self.backend.load(&target).await {
             ScheduledLoad::Ready => {}
             ScheduledLoad::Missing

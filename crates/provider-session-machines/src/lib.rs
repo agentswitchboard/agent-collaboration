@@ -8,6 +8,7 @@ pub mod cache_warm_machine;
 pub mod cache_warm_policy;
 pub mod harness_lifecycle;
 pub mod monotonic_instant;
+pub mod native_scheduled_prompt;
 pub mod operation_scope;
 mod provider_model_reasoning;
 mod provider_setting_choice;

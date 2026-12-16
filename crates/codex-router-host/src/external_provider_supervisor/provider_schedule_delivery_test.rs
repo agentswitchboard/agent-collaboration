@@ -2,11 +2,138 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use super::*;
-use collaboration_contracts::{HubEvent, SessionEventAttachment};
-use collaboration_protocol::ProviderIdentity;
+use collaboration_contracts::{
+    HubEvent, HubFuture, HubSessionSummary, SessionEventAttachment, SessionEventHubError,
+    SkillViewAttachment,
+};
 use collaboration_runtime::turn_observation::TurnObservation;
-use session_event_model::{InputId, TurnOutcome};
-use session_event_model::{SessionEvent, SessionState};
+use session_event_model::{InputId, SessionEvent, SessionState, TurnOutcome};
+
+use crate::provider_test_support::{AcpFixtureScript, bind_scripted_provider};
+use collaboration_protocol::{
+    ProviderCapability, ProviderCapabilityEvidence, ProviderCapabilityName,
+    ProviderCapabilityStatus, ProviderIdentity, ProviderRequestedPolicy, RouterAccess,
+};
+use collaboration_runtime::{
+    NativeControlBackend, NativeScheduledPromptRunner, ScheduledPromptTierOutcome,
+    UnmaterializedThreadHolder,
+};
+use router_clock::{ManualClock, RuntimeClock};
+use serde_json::json;
+use switchboard_coordination_ports::schedule_tools::StartFailureReason as Reason;
+use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+
+async fn stored_session(
+    prompt: &str,
+) -> (
+    tempfile::TempDir,
+    Arc<ManualClock>,
+    SessionRef,
+    Arc<ExternalProviderSupervisor>,
+    Arc<dyn SessionEventHub>,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
+    let mut identity = ExternalProviderSupervisor::schedule_fixture_binding();
+    identity.capabilities = vec![ProviderCapability {
+        name: ProviderCapabilityName::Load,
+        status: ProviderCapabilityStatus::Supported,
+        evidence: ProviderCapabilityEvidence::Advertised,
+    }]
+    .try_into()
+    .unwrap();
+    let target = SessionRef {
+        endpoint: identity.endpoint.clone(),
+        session_id: "stored-schedule-session".to_owned().try_into().unwrap(),
+    };
+    let mut store = ProviderOperationStore::open(&root.path().join("provider.sqlite"))
+        .await
+        .unwrap();
+    store
+        .record_session(&ProviderSessionRecord {
+            antigravity_account_id: None,
+            target: target.clone(),
+            working_directory: root.path().display().to_string().try_into().unwrap(),
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+            created_by: target.clone().into(),
+            approver: target.clone().into(),
+            updated_at_ms: clock.utc_now().timestamp_millis(),
+            resume: Default::default(),
+        })
+        .await
+        .unwrap();
+
+    let script = AcpFixtureScript::new()
+        .expect_request("init", "initialize", json!({"protocolVersion":1}))
+        .respond(
+            "init",
+            json!({
+                "protocolVersion":1,
+                "agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true}},
+            }),
+        )
+        .expect_request(
+            "load",
+            "session/load",
+            json!({"sessionId":"stored-schedule-session"}),
+        )
+        .respond("load", json!({}))
+        .expect_terminal_request(
+            "prompt",
+            "session/prompt",
+            json!({
+                "sessionId":"stored-schedule-session",
+                "prompt":[{"type":"text","text":prompt}],
+            }),
+        )
+        .respond("prompt", json!({"stopReason":"end_turn"}));
+    let (supervisor, hub) = bind_scripted_provider(
+        identity,
+        script.launch(),
+        Arc::new(tokio::sync::Mutex::new(store)),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        clock.clone(),
+    )
+    .await
+    .unwrap();
+    let supervisor = Arc::new(supervisor);
+    (root, clock, target, supervisor, hub)
+}
+
+fn start(
+    due_at: chrono::DateTime<chrono::Utc>,
+    run: &str,
+    session: &str,
+    instruction: &str,
+) -> StartScheduleRun {
+    StartScheduleRun {
+        run_id: run.to_owned().try_into().unwrap(),
+        schedule_id: "019f0000-0000-7000-8000-000000000602".parse().unwrap(),
+        attempt: switchboard_coordination_ports::schedule_tools::StartAttempt::AT_MARK,
+        due_at,
+        machine_id: "019f0000-0000-7000-8000-000000000603".parse().unwrap(),
+        session_id: session.parse().unwrap(),
+        frozen_instruction: instruction.to_owned().try_into().unwrap(),
+        open_if_unloaded: Default::default(),
+        run_timeout_seconds: Default::default(),
+        reply_budget_ms: None,
+    }
+}
+
+struct UnexpectedFallback;
+
+impl ScheduledPromptTier for UnexpectedFallback {
+    fn try_execute<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a dyn ScheduledPromptOutcomes,
+    ) -> BoxFuture<'a, ScheduledPromptTierOutcome> {
+        panic!("a managed error must never dispatch to a second provider")
+    }
+}
 
 struct NoLivePeer;
 
@@ -46,105 +173,28 @@ impl ScheduleRunReporter for RecordedOutcomes {
 
 #[tokio::test]
 async fn an_unloaded_record_is_loaded_before_the_frozen_prompt_and_reports_its_completion() {
-    use crate::provider_test_support::{AcpFixtureScript, bind_scripted_provider};
-    use collaboration_protocol::{
-        ProviderCapability, ProviderCapabilityEvidence, ProviderCapabilityName,
-        ProviderCapabilityStatus, ProviderRequestedPolicy, RouterAccess,
-    };
-    use router_clock::{ManualClock, RuntimeClock};
-    use serde_json::json;
-    use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
-
-    let root = tempfile::tempdir().unwrap();
-    let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
-    let mut identity = ExternalProviderSupervisor::schedule_fixture_binding();
-    identity.capabilities = vec![ProviderCapability {
-        name: ProviderCapabilityName::Load,
-        status: ProviderCapabilityStatus::Supported,
-        evidence: ProviderCapabilityEvidence::Advertised,
-    }]
-    .try_into()
-    .unwrap();
-    let target = SessionRef {
-        endpoint: identity.endpoint.clone(),
-        session_id: "stored-schedule-session".to_owned().try_into().unwrap(),
-    };
-    let mut store = ProviderOperationStore::open(&root.path().join("provider.sqlite"))
-        .await
-        .unwrap();
-    store
-        .record_session(&ProviderSessionRecord {
-            antigravity_account_id: None,
-            target: target.clone(),
-            working_directory: root.path().display().to_string().try_into().unwrap(),
-            requested_policy: ProviderRequestedPolicy {
-                access: RouterAccess::WriteRestricted,
-            },
-            created_by: target.clone().into(),
-            approver: target.clone().into(),
-            updated_at_ms: clock.utc_now().timestamp_millis(),
-            resume: Default::default(),
-        })
-        .await
-        .unwrap();
-
-    let script = AcpFixtureScript::new()
-        .expect_request("init", "initialize", json!({"protocolVersion":1}))
-        .respond(
-            "init",
-            json!({
-                "protocolVersion":1,
-                "agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true}},
-            }),
-        )
-        .expect_request(
-            "load",
-            "session/load",
-            json!({"sessionId":"stored-schedule-session"}),
-        )
-        .respond("load", json!({}))
-        .expect_terminal_request(
-            "prompt",
-            "session/prompt",
-            json!({
-                "sessionId":"stored-schedule-session",
-                "prompt":[{"type":"text","text":"frozen scheduled text"}],
-            }),
-        )
-        .respond("prompt", json!({"stopReason":"end_turn"}));
-    let (supervisor, hub) = bind_scripted_provider(
-        identity,
-        script.launch(),
-        Arc::new(tokio::sync::Mutex::new(store)),
-        Arc::new(acp_provider_adapters::StandardAcpBehavior),
-        clock.clone(),
-    )
-    .await
-    .unwrap();
-    let supervisor = Arc::new(supervisor);
+    let (_root, clock, target, supervisor, hub) = stored_session("frozen scheduled text").await;
     assert_eq!(
         supervisor.owner_session_activity(&target),
         crate::ProviderSessionActivity::NotLoaded
     );
-    let executor = schedule_execution_port(supervisor.clone(), Arc::new(NoLivePeer), hub);
+    let executor = schedule_execution_port(
+        Some(managed_schedule_runner(
+            supervisor.clone(),
+            Arc::new(NoLivePeer),
+            hub,
+        )),
+        UnexpectedFallback,
+    );
     let outcomes = RecordedOutcomes::default();
     executor
         .execute(
-            StartScheduleRun {
-                run_id: "019f0000-0000-7000-8000-000000000601"
-                    .to_owned()
-                    .try_into()
-                    .unwrap(),
-                schedule_id: "019f0000-0000-7000-8000-000000000602".parse().unwrap(),
-                attempt: switchboard_coordination_ports::schedule_tools::StartAttempt::AT_MARK,
-                due_at: clock.utc_now(),
-                machine_id: "019f0000-0000-7000-8000-000000000603".parse().unwrap(),
-                session_id: "stored-schedule-session".parse().unwrap(),
-                frozen_instruction: "frozen scheduled text".to_owned().try_into().unwrap(),
-                open_if_unloaded: Default::default(),
-                run_timeout_seconds: Default::default(),
-                reply_budget_ms: None,
-            },
+            start(
+                clock.utc_now(),
+                "019f0000-0000-7000-8000-000000000601",
+                "stored-schedule-session",
+                "frozen scheduled text",
+            ),
             &outcomes,
         )
         .await;
@@ -166,14 +216,6 @@ async fn an_unloaded_record_is_loaded_before_the_frozen_prompt_and_reports_its_c
 
 #[tokio::test]
 async fn cancellation_during_pre_handoff_submit_wait_never_marks_submission_started() {
-    use crate::provider_test_support::{AcpFixtureScript, bind_scripted_provider};
-    use collaboration_protocol::{
-        ProviderCapability, ProviderCapabilityEvidence, ProviderCapabilityName,
-        ProviderCapabilityStatus, ProviderRequestedPolicy, RouterAccess,
-    };
-    use router_clock::{ManualClock, RuntimeClock};
-    use serde_json::json;
-    use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
     use tokio::sync::Notify;
 
     struct NotifyAfterAttachHub {
@@ -187,7 +229,7 @@ async fn cancellation_during_pre_handoff_submit_wait_never_marks_submission_star
         fn attach(
             &self,
             session: message_board::SessionRef,
-        ) -> collaboration_contracts::HubFuture<'_, SessionEventAttachment> {
+        ) -> HubFuture<'_, SessionEventAttachment> {
             Box::pin(async move {
                 let attachment = self.inner.attach(session).await;
                 if self
@@ -205,96 +247,23 @@ async fn cancellation_during_pre_handoff_submit_wait_never_marks_submission_star
             &self,
             session: message_board::SessionRef,
             path: std::path::PathBuf,
-        ) -> collaboration_contracts::HubFuture<'_, collaboration_contracts::SkillViewAttachment>
-        {
+        ) -> HubFuture<'_, SkillViewAttachment> {
             self.inner.skill_view(session, path)
         }
 
-        fn state(
-            &self,
-            session: message_board::SessionRef,
-        ) -> collaboration_contracts::HubFuture<'_, SessionState> {
+        fn state(&self, session: message_board::SessionRef) -> HubFuture<'_, SessionState> {
             self.inner.state(session)
         }
 
         fn sessions(
             &self,
             endpoint: message_board::SessionEndpointRef,
-        ) -> collaboration_contracts::HubFuture<'_, Vec<collaboration_contracts::HubSessionSummary>>
-        {
+        ) -> HubFuture<'_, Vec<HubSessionSummary>> {
             self.inner.sessions(endpoint)
         }
     }
 
-    let root = tempfile::tempdir().unwrap();
-    let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
-    let mut identity = ExternalProviderSupervisor::schedule_fixture_binding();
-    identity.capabilities = vec![ProviderCapability {
-        name: ProviderCapabilityName::Load,
-        status: ProviderCapabilityStatus::Supported,
-        evidence: ProviderCapabilityEvidence::Advertised,
-    }]
-    .try_into()
-    .unwrap();
-    let target = SessionRef {
-        endpoint: identity.endpoint.clone(),
-        session_id: "stored-schedule-session".to_owned().try_into().unwrap(),
-    };
-    let mut store = ProviderOperationStore::open(&root.path().join("provider.sqlite"))
-        .await
-        .unwrap();
-    store
-        .record_session(&ProviderSessionRecord {
-            antigravity_account_id: None,
-            target: target.clone(),
-            working_directory: root.path().display().to_string().try_into().unwrap(),
-            requested_policy: ProviderRequestedPolicy {
-                access: RouterAccess::WriteRestricted,
-            },
-            created_by: target.clone().into(),
-            approver: target.clone().into(),
-            updated_at_ms: clock.utc_now().timestamp_millis(),
-            resume: Default::default(),
-        })
-        .await
-        .unwrap();
-
-    // Only one session/prompt is expected: the cancelled pre-handoff run must
-    // never reach the provider, while the uncontended follow-up run must succeed.
-    let script = AcpFixtureScript::new()
-        .expect_request("init", "initialize", json!({"protocolVersion":1}))
-        .respond(
-            "init",
-            json!({
-                "protocolVersion":1,
-                "agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true}},
-            }),
-        )
-        .expect_request(
-            "load",
-            "session/load",
-            json!({"sessionId":"stored-schedule-session"}),
-        )
-        .respond("load", json!({}))
-        .expect_terminal_request(
-            "prompt",
-            "session/prompt",
-            json!({
-                "sessionId":"stored-schedule-session",
-                "prompt":[{"type":"text","text":"second uncontended prompt"}],
-            }),
-        )
-        .respond("prompt", json!({"stopReason":"end_turn"}));
-    let (supervisor, hub) = bind_scripted_provider(
-        identity,
-        script.launch(),
-        Arc::new(tokio::sync::Mutex::new(store)),
-        Arc::new(acp_provider_adapters::StandardAcpBehavior),
-        clock.clone(),
-    )
-    .await
-    .unwrap();
-    let supervisor = Arc::new(supervisor);
+    let (_root, clock, target, supervisor, hub) = stored_session("second uncontended prompt").await;
     let loaded = ensure_provider_session_loaded(
         &supervisor,
         supervisor.schedule_store(),
@@ -316,7 +285,14 @@ async fn cancellation_during_pre_handoff_submit_wait_never_marks_submission_star
         release_attach: Arc::clone(&release_attach),
         pause_once: std::sync::atomic::AtomicBool::new(true),
     });
-    let executor = schedule_execution_port(supervisor.clone(), Arc::new(NoLivePeer), wrapped_hub);
+    let executor = schedule_execution_port(
+        Some(managed_schedule_runner(
+            supervisor.clone(),
+            Arc::new(NoLivePeer),
+            wrapped_hub,
+        )),
+        UnexpectedFallback,
+    );
 
     let cancelled_outcomes = Arc::new(RecordedOutcomes::default());
     let task = tokio::spawn({
@@ -326,25 +302,12 @@ async fn cancellation_during_pre_handoff_submit_wait_never_marks_submission_star
         async move {
             executor
                 .execute(
-                    StartScheduleRun {
-                        run_id: "019f0000-0000-7000-8000-000000000611"
-                            .to_owned()
-                            .try_into()
-                            .unwrap(),
-                        schedule_id: "019f0000-0000-7000-8000-000000000602".parse().unwrap(),
-                        attempt:
-                            switchboard_coordination_ports::schedule_tools::StartAttempt::AT_MARK,
+                    start(
                         due_at,
-                        machine_id: "019f0000-0000-7000-8000-000000000603".parse().unwrap(),
-                        session_id: "stored-schedule-session".parse().unwrap(),
-                        frozen_instruction: "cancelled before handoff"
-                            .to_owned()
-                            .try_into()
-                            .unwrap(),
-                        open_if_unloaded: Default::default(),
-                        run_timeout_seconds: Default::default(),
-                        reply_budget_ms: None,
-                    },
+                        "019f0000-0000-7000-8000-000000000611",
+                        "stored-schedule-session",
+                        "cancelled before handoff",
+                    ),
                     outcomes.as_ref(),
                 )
                 .await;
@@ -373,21 +336,12 @@ async fn cancellation_during_pre_handoff_submit_wait_never_marks_submission_star
     let uncontended_outcomes = RecordedOutcomes::default();
     executor
         .execute(
-            StartScheduleRun {
-                run_id: "019f0000-0000-7000-8000-000000000612"
-                    .to_owned()
-                    .try_into()
-                    .unwrap(),
-                schedule_id: "019f0000-0000-7000-8000-000000000602".parse().unwrap(),
-                attempt: switchboard_coordination_ports::schedule_tools::StartAttempt::AT_MARK,
-                due_at: clock.utc_now(),
-                machine_id: "019f0000-0000-7000-8000-000000000603".parse().unwrap(),
-                session_id: "stored-schedule-session".parse().unwrap(),
-                frozen_instruction: "second uncontended prompt".to_owned().try_into().unwrap(),
-                open_if_unloaded: Default::default(),
-                run_timeout_seconds: Default::default(),
-                reply_budget_ms: None,
-            },
+            start(
+                clock.utc_now(),
+                "019f0000-0000-7000-8000-000000000612",
+                "stored-schedule-session",
+                "second uncontended prompt",
+            ),
             &uncontended_outcomes,
         )
         .await;
@@ -410,16 +364,13 @@ async fn cancellation_during_pre_handoff_submit_wait_never_marks_submission_star
 struct ReplayHub(std::sync::Mutex<Option<SessionEventAttachment>>);
 
 impl SessionEventHub for ReplayHub {
-    fn attach(
-        &self,
-        _: message_board::SessionRef,
-    ) -> collaboration_contracts::HubFuture<'_, SessionEventAttachment> {
+    fn attach(&self, _: message_board::SessionRef) -> HubFuture<'_, SessionEventAttachment> {
         let attachment = self
             .0
             .lock()
             .unwrap()
             .take()
-            .ok_or(collaboration_contracts::SessionEventHubError::Unavailable);
+            .ok_or(SessionEventHubError::Unavailable);
         Box::pin(std::future::ready(attachment))
     }
 
@@ -427,29 +378,19 @@ impl SessionEventHub for ReplayHub {
         &self,
         _: message_board::SessionRef,
         _: std::path::PathBuf,
-    ) -> collaboration_contracts::HubFuture<'_, collaboration_contracts::SkillViewAttachment> {
-        Box::pin(std::future::ready(Err(
-            collaboration_contracts::SessionEventHubError::Unavailable,
-        )))
+    ) -> HubFuture<'_, SkillViewAttachment> {
+        Box::pin(std::future::ready(Err(SessionEventHubError::Unavailable)))
     }
 
-    fn state(
-        &self,
-        _: message_board::SessionRef,
-    ) -> collaboration_contracts::HubFuture<'_, SessionState> {
-        Box::pin(std::future::ready(Err(
-            collaboration_contracts::SessionEventHubError::Unavailable,
-        )))
+    fn state(&self, _: message_board::SessionRef) -> HubFuture<'_, SessionState> {
+        Box::pin(std::future::ready(Err(SessionEventHubError::Unavailable)))
     }
 
     fn sessions(
         &self,
         _: message_board::SessionEndpointRef,
-    ) -> collaboration_contracts::HubFuture<'_, Vec<collaboration_contracts::HubSessionSummary>>
-    {
-        Box::pin(std::future::ready(Err(
-            collaboration_contracts::SessionEventHubError::Unavailable,
-        )))
+    ) -> HubFuture<'_, Vec<HubSessionSummary>> {
+        Box::pin(std::future::ready(Err(SessionEventHubError::Unavailable)))
     }
 }
 
@@ -513,4 +454,137 @@ async fn a_lagged_subscriber_replays_the_exact_start_and_end_in_order() {
         events.ended("scheduled").await,
         Some(TurnOutcome::Ended { .. })
     ));
+}
+
+#[derive(Clone, Copy)]
+enum Ownership {
+    Absent,
+    Busy,
+    Gone,
+    Ambiguous,
+    ReadFailure,
+}
+
+struct CandidateStore(Ownership);
+
+impl ScheduledSessionBackend for CandidateStore {
+    fn candidates(&self, id: &SessionId) -> Vec<SessionRef> {
+        let candidate = |name: &str| {
+            let mut endpoint = ExternalProviderSupervisor::schedule_fixture_binding().endpoint;
+            endpoint.endpoint_id = name.to_owned().try_into().unwrap();
+            SessionRef {
+                endpoint,
+                session_id: id.clone(),
+            }
+        };
+        let mut targets = vec![candidate("claude-local")];
+        if matches!(self.0, Ownership::Ambiguous) {
+            targets.push(candidate("cursor-local"));
+        }
+        targets
+    }
+    fn snapshot(&self, _: &SessionRef) -> Option<SessionSnapshot> {
+        None
+    }
+    fn recorded<'a>(
+        &'a self,
+        _: &'a SessionRef,
+    ) -> BoxFuture<'a, Result<bool, ScheduledSessionReadFailed>> {
+        Box::pin(std::future::ready(match self.0 {
+            Ownership::ReadFailure => Err(ScheduledSessionReadFailed),
+            Ownership::Absent => Ok(false),
+            Ownership::Busy | Ownership::Gone | Ownership::Ambiguous => Ok(true),
+        }))
+    }
+    fn load<'a>(&'a self, _: &'a SessionRef) -> BoxFuture<'a, ScheduledLoad> {
+        Box::pin(std::future::ready(match self.0 {
+            Ownership::Busy => ScheduledLoad::Busy,
+            Ownership::Gone => ScheduledLoad::SessionNotFound,
+            Ownership::Absent | Ownership::ReadFailure | Ownership::Ambiguous => {
+                panic!("no unique owner")
+            }
+        }))
+    }
+    fn submit<'a>(
+        &'a self,
+        _: &'a SessionRef,
+        _: ScheduledPrompt,
+        _: &'a (dyn Fn() + Send + Sync),
+    ) -> BoxFuture<'a, ScheduledSubmission> {
+        panic!("no ready target")
+    }
+}
+
+fn managed(owner: Ownership, clock: Arc<ManualClock>) -> ScheduledPromptRunner {
+    ScheduledPromptRunner::new(
+        Arc::new(CandidateStore(owner)),
+        Arc::new(ReplayHub(std::sync::Mutex::new(None))),
+        clock,
+    )
+}
+
+const THREAD: &str = "01960000-0000-7000-8000-000000000001";
+
+async fn assert_refusal(
+    port: Arc<dyn ScheduleRunExecutionPort>,
+    clock: &ManualClock,
+    reason: Reason,
+) {
+    let outcomes = RecordedOutcomes::default();
+    port.execute(
+        start(
+            clock.utc_now(),
+            "01960000-0000-7000-8000-000000000002",
+            THREAD,
+            "frozen",
+        ),
+        &outcomes,
+    )
+    .await;
+    assert!(!outcomes.submission_started());
+    assert_eq!(
+        *outcomes.outcomes.lock().unwrap(),
+        [ScheduleRunOutcome::StartFailed { reason }]
+    );
+}
+
+#[tokio::test]
+async fn managed_refusals_are_final_even_for_native_shaped_ids() {
+    let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
+    for (owner, reason) in [
+        (Ownership::Busy, Reason::SessionBusy),
+        (Ownership::Gone, Reason::SessionGone),
+        (Ownership::Ambiguous, Reason::SessionGone),
+        (Ownership::ReadFailure, Reason::SessionBusy),
+    ] {
+        let port = schedule_execution_port(Some(managed(owner, clock.clone())), UnexpectedFallback);
+        assert_refusal(port, &clock, reason).await;
+    }
+}
+
+#[tokio::test]
+async fn absent_managed_owner_or_supervisor_reaches_native_admission() {
+    let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
+    let backend = NativeControlBackend {
+        endpoint: serde_json::from_value(
+            json!({"serviceId":"01960000-0000-7000-8000-000000000003","endpointId":"codex-local"}),
+        )
+        .unwrap(),
+        gate: Default::default(),
+        codex_home: Default::default(),
+    };
+    // Only native admission can produce Busy here. Exhausted tiers would report Gone.
+    for owner in [None, Some(managed(Ownership::Absent, clock.clone()))] {
+        let native = NativeScheduledPromptRunner::new(
+            backend.clone(),
+            Arc::new(UnmaterializedThreadHolder::new()),
+            clock.clone(),
+        );
+        assert_refusal(
+            schedule_execution_port(owner, native),
+            &clock,
+            Reason::SessionBusy,
+        )
+        .await;
+    }
 }

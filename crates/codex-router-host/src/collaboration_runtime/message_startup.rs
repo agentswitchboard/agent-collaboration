@@ -1,5 +1,9 @@
 use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc};
 
+use super::session_read_composition::{
+    SessionReadHostFacts, SessionReadInputs, compose_session_read,
+};
+use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use collaboration_service::collaboration_application::message_operations::{
     MessageCallerAdmission, MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission,
 };
@@ -28,6 +32,7 @@ use switchboard_message_system::{MessageFront, MessageRoots, MessageSystem, Mess
 use switchboard_message_system::{
     schedule_run_port::ScheduleRunExecutionPort, schedule_tool_port::ScheduleCoordinator,
 };
+use switchboard_session_registration::InteractiveSessionAdmissionService;
 
 pub(super) struct HostMessageInventory {
     pub(super) codex_home: PathBuf,
@@ -37,7 +42,7 @@ pub(super) struct HostMessageInventory {
     pub(super) machine_label: collaboration_protocol::MachineLabel,
     pub(super) provider_store:
         Option<Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
-    pub(super) schedule_executor: Option<Arc<dyn ScheduleRunExecutionPort>>,
+    pub(super) schedule_executor: Arc<dyn ScheduleRunExecutionPort>,
     pub(super) provider_supervisor: Option<Arc<crate::ExternalProviderSupervisor>>,
     pub(super) provider_cache_warms: Vec<Arc<crate::provider_cache_warm::ProviderCacheWarm>>,
     pub(super) claude_code_sessions: Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
@@ -58,6 +63,7 @@ pub(super) struct HostMessageInventory {
 }
 
 /// The services `start_message_services` composes for the collaboration application.
+#[derive(Default)]
 pub(super) struct HostMessageServices {
     pub(super) system: Option<MessageSystem>,
     pub(super) messages: MessageOperations,
@@ -66,24 +72,29 @@ pub(super) struct HostMessageServices {
     pub(super) schedules: ScheduleOperations,
     pub(super) keep_warm: KeepWarmOperations,
     pub(super) approvals: ApprovalOperations,
-    pub(super) interactive_admission:
-        Option<Arc<switchboard_session_registration::InteractiveSessionAdmissionService>>,
+    pub(super) interactive_admission: Option<Arc<InteractiveSessionAdmissionService>>,
     /// The session read tools, when this Mac is enrolled at Host start (`mac-cutover/DEL-15`).
     pub(super) session_read: Option<collaboration_mcp::SessionReadServing>,
     /// The command owner beside them, when managed providers run (`session-stream/DEL-15`).
     pub(super) session_commands: Option<super::session_command_composition::SessionCommandRuntime>,
 }
 
-pub(super) fn provider_schedule_executor(
+pub(super) fn schedule_executor(
     supervisor: Option<&Arc<crate::ExternalProviderSupervisor>>,
     route: Option<&Arc<crate::ProviderAcpDeliveryRoute>>,
     hub: Option<&Arc<switchboard_session_events::ProviderSessionEventHub>>,
-) -> Option<Arc<dyn ScheduleRunExecutionPort>> {
-    Some(crate::provider_schedule_delivery::schedule_execution_port(
-        supervisor?.clone(),
-        route?.ownership_check(),
-        hub?.clone(),
-    ))
+    backend: collaboration_runtime::NativeControlBackend,
+    holder: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
+    clock: Arc<dyn RuntimeClock>,
+) -> Arc<dyn ScheduleRunExecutionPort> {
+    use crate::provider_schedule_delivery::{managed_schedule_runner, schedule_execution_port};
+    let managed = supervisor.zip(route).zip(hub).map(|((owner, route), hub)| {
+        managed_schedule_runner(owner.clone(), route.ownership_check(), hub.clone())
+    });
+    schedule_execution_port(
+        managed,
+        collaboration_runtime::NativeScheduledPromptRunner::new(backend, holder, clock),
+    )
 }
 
 pub(super) async fn start_message_services(
@@ -96,18 +107,7 @@ pub(super) async fn start_message_services(
         ClaudeTerminalSessionInventory, CodexSessionInventory, ManagedProviderSessionInventory,
     };
     let Some(startup) = startup else {
-        return Ok(HostMessageServices {
-            system: None,
-            messages: MessageOperations::default(),
-            link_tools: LinkToolOperations::default(),
-            wakes: WakeOperations::default(),
-            schedules: ScheduleOperations::default(),
-            keep_warm: KeepWarmOperations::default(),
-            approvals: ApprovalOperations::default(),
-            interactive_admission: None,
-            session_read: None,
-            session_commands: None,
-        });
+        return Ok(HostMessageServices::default());
     };
     let antigravity_directory = inventories
         .antigravity_conversations_directory
@@ -173,10 +173,8 @@ pub(super) async fn start_message_services(
         clock.clone(),
     ));
     let mut events = MessageSystemEvents::new(events, ticket_authority.clone())
-        .with_request_session_proofs(proof_provider.clone());
-    if let Some(executor) = inventories.schedule_executor {
-        events = events.with_schedule_run_executor(executor);
-    }
+        .with_request_session_proofs(proof_provider.clone())
+        .with_schedule_run_executor(inventories.schedule_executor);
     if let Some(approvals) = &composed_approvals {
         events = events.with_approval_link(approvals.link_bridge.clone());
     }
@@ -224,42 +222,31 @@ pub(super) async fn start_message_services(
         .map_err(io::Error::other)?,
     ));
     let _notice_store_installed = notice_credentials.set(Arc::clone(&credentials_store));
-    let command_providers = match (
-        &inventories.provider_supervisor,
-        &inventories.provider_hub,
-        &inventories.provider_delivery,
-        &provider_store_for_warm,
-    ) {
-        (Some(supervisor), Some(hub), Some(delivery), Some(store)) => {
-            Some(super::session_command_composition::CommandProviders {
-                supervisor: Arc::clone(supervisor),
-                hub: Arc::clone(hub),
-                delivery: Arc::clone(delivery),
-                store: Arc::clone(store),
-            })
-        }
-        _ => None,
+    let command_providers = inventories.provider_hub.and_then(|hub| {
+        Some(super::session_command_composition::CommandProviders {
+            supervisor: inventories.provider_supervisor.clone()?,
+            hub,
+            delivery: inventories.provider_delivery?,
+            store: provider_store_for_warm.clone()?,
+        })
+    });
+    let (session_read, session_commands) = match compose_session_read(SessionReadInputs {
+        facts: session_read_facts,
+        ticket_authority,
+        session_log: Arc::clone(&inventories.session_log),
+        provider_store: provider_store_for_warm.clone(),
+        credentials: Arc::clone(&credentials_store),
+        supervisor: inventories.provider_supervisor.clone(),
+        owner_human_id: inventories.owner_human_id.clone(),
+        clock: clock.clone(),
+        command_providers,
+        shutdown: inventories.shutdown.clone(),
+    })
+    .await
+    {
+        Some(serving) => (Some(serving.read), serving.commands),
+        None => (None, None),
     };
-    let (session_read, session_commands) =
-        match super::session_read_composition::compose_session_read(
-            super::session_read_composition::SessionReadInputs {
-                facts: session_read_facts,
-                ticket_authority,
-                session_log: Arc::clone(&inventories.session_log),
-                provider_store: provider_store_for_warm.clone(),
-                credentials: Arc::clone(&credentials_store),
-                supervisor: inventories.provider_supervisor.clone(),
-                owner_human_id: inventories.owner_human_id.clone(),
-                clock: clock.clone(),
-                command_providers,
-                shutdown: inventories.shutdown.clone(),
-            },
-        )
-        .await
-        {
-            Some(serving) => (Some(serving.read), serving.commands),
-            None => (None, None),
-        };
     let _installed = interactive_sessions.set(
         switchboard_session_registration::InteractiveSessionCredentials::new(
             system.central_calls(),
@@ -269,17 +256,15 @@ pub(super) async fn start_message_services(
             clock.clone(),
         ),
     );
-    let interactive_admission = Arc::new(
-        switchboard_session_registration::InteractiveSessionAdmissionService::new(
-            interactive_sessions,
-            Arc::new(crate::HostInteractiveSessionBearers::new(
-                inventories.mcp_tokens,
-                router_root.clone(),
-            )),
-            service_id,
-            tokio_util::sync::CancellationToken::new(),
-        ),
-    );
+    let interactive_admission = Arc::new(InteractiveSessionAdmissionService::new(
+        interactive_sessions,
+        Arc::new(crate::HostInteractiveSessionBearers::new(
+            inventories.mcp_tokens,
+            router_root.clone(),
+        )),
+        service_id,
+        tokio_util::sync::CancellationToken::new(),
+    ));
     log_bearer_reload(interactive_admission.reload_bearers().await);
     if let Some(supervisor) = &inventories.provider_supervisor {
         supervisor.require_central_start_authority(
@@ -301,27 +286,15 @@ pub(super) async fn start_message_services(
     }
     let front = system.front();
     let admission = v0_message_admission(front.clone(), directory, clock.clone());
-    let wake = WakeCoordinator::new(
-        system.central_calls(),
-        proof_provider.clone(),
-        clock.clone(),
-    );
-    let schedule = ScheduleCoordinator::new(
-        system.central_calls(),
-        proof_provider.clone(),
-        clock.clone(),
-    );
-    let approval = ApprovalCoordinator::new(
-        system.central_calls(),
-        proof_provider.clone(),
-        clock.clone(),
-    );
-    let warm_hooks: Vec<std::sync::Weak<crate::provider_cache_warm::ProviderCacheWarm>> =
-        inventories
-            .provider_cache_warms
-            .iter()
-            .map(Arc::downgrade)
-            .collect();
+    let calls = system.central_calls();
+    let wake = WakeCoordinator::new(calls.clone(), proof_provider.clone(), clock.clone());
+    let schedule = ScheduleCoordinator::new(calls.clone(), proof_provider.clone(), clock.clone());
+    let approval = ApprovalCoordinator::new(calls.clone(), proof_provider.clone(), clock.clone());
+    let warm_hooks: Vec<_> = inventories
+        .provider_cache_warms
+        .iter()
+        .map(Arc::downgrade)
+        .collect();
     // Every runtime shares one ledger (see `compose_provider_cache_warms`), so a
     // session's self-toggle names the model its owner confirmed.
     let toggle_models = inventories
@@ -329,7 +302,7 @@ pub(super) async fn start_message_services(
         .first()
         .map(|warm| warm.model_ledger())
         .unwrap_or_default();
-    let keep_warm = KeepWarmCoordinator::new(system.central_calls(), proof_provider, clock.clone())
+    let keep_warm = KeepWarmCoordinator::new(calls, proof_provider, clock.clone())
         .with_change_hook(Arc::new(move |notice| {
             for weak in &warm_hooks {
                 if let Some(warm) = weak.upgrade() {
@@ -407,10 +380,9 @@ pub(super) fn log_bearer_reload(
 pub(crate) struct HostMessageStartup {
     router_root: std::path::PathBuf,
     secrets_root: std::path::PathBuf,
-    session_read_facts: Option<super::session_read_composition::SessionReadHostFacts>,
+    session_read_facts: Option<SessionReadHostFacts>,
     #[cfg(any(test, all(debug_assertions, feature = "runtime-test-support")))]
-    session_custody_fixture:
-        Option<codex_router_secret_store::data_key_custody::KeychainDataKeyCustody>,
+    session_custody_fixture: Option<KeychainDataKeyCustody>,
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     fixture: Option<HostMessageSystemFixture>,
 }
@@ -428,10 +400,7 @@ impl HostMessageStartup {
         }
     }
     /// The Host-start facts the session read tools are served with.
-    pub(crate) fn with_session_read_facts(
-        mut self,
-        facts: super::session_read_composition::SessionReadHostFacts,
-    ) -> Self {
+    pub(crate) fn with_session_read_facts(mut self, facts: SessionReadHostFacts) -> Self {
         self.session_read_facts = Some(facts);
         self
     }
@@ -440,22 +409,18 @@ impl HostMessageStartup {
         &self.router_root
     }
 
-    pub(super) fn session_key_custody(
-        &self,
-    ) -> codex_router_secret_store::data_key_custody::KeychainDataKeyCustody {
+    pub(super) fn session_key_custody(&self) -> KeychainDataKeyCustody {
         #[cfg(any(test, all(debug_assertions, feature = "runtime-test-support")))]
         if let Some(custody) = &self.session_custody_fixture {
             return custody.clone();
         }
-        codex_router_secret_store::data_key_custody::KeychainDataKeyCustody::production(
-            self.secrets_root.clone(),
-        )
+        KeychainDataKeyCustody::production(self.secrets_root.clone())
     }
 
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     pub(crate) fn with_session_key_custody_fixture(
         mut self,
-        custody: codex_router_secret_store::data_key_custody::KeychainDataKeyCustody,
+        custody: KeychainDataKeyCustody,
     ) -> Self {
         self.session_custody_fixture = Some(custody);
         self
