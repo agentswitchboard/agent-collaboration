@@ -78,6 +78,24 @@ async fn a_move_waiting_on_one_organization_runs_before_another_organization_dri
     let b = fixture.host.central(other.organization_id()).await.unwrap();
     let due = fixture.clock.utc_now() + chrono::Duration::minutes(5);
     arm(&a, 13410, due).await;
+    // A stale due entry also goes through the controlled drain before clearing.
+    let item = crate::storage_support::fixture_due_item(
+        fleet_engine::DueKind::WorkspaceDrain,
+        fixture.workspace.to_string(),
+        due,
+        due,
+    );
+    assert!(matches!(
+        b.runtime()
+            .statement_host()
+            .run_batch(central_storage::StatementBatch {
+                statements: vec![item],
+                alarm: central_storage::AlarmUpdate::Unchanged,
+            })
+            .await
+            .unwrap(),
+        central_storage::BatchOutcome::Applied { .. }
+    ));
     arm(&b, 13420, due).await;
     let a_completed = a.runtime().alarm_completion_count();
     // A's driver wakes but stops before its drive guard: runnable from the old
@@ -89,7 +107,7 @@ async fn a_move_waiting_on_one_organization_runs_before_another_organization_dri
     let mut b_held = b
         .runtime()
         .pause_points()
-        .hold_engine(PausePoint::BeforeControlClear, "legacy_workspace_drains");
+        .hold_engine(PausePoint::BeforeControlClear, "workspace_drain");
     fixture
         .advance((due - fixture.clock.utc_now()).to_std().unwrap())
         .await;

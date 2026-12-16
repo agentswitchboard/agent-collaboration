@@ -145,6 +145,12 @@ async fn two_simultaneous_requests_run_exactly_one_due_batch() {
     let start = now(&fixture);
     due_batch_at(&fixture, &runtime, at(start, 4, 0, 0)).await;
     let before = runtime.legacy_unit_invocations().await;
+    super::super::engine_v2_support::seed_workspace_drain(
+        &runtime,
+        &fixture.workspace,
+        at(start, 4, 31, 0),
+    )
+    .await;
     set_now(&fixture, at(start, 4, 31, 0));
 
     let (first, second) =
@@ -156,7 +162,7 @@ async fn two_simultaneous_requests_run_exactly_one_due_batch() {
     assert_eq!(
         (after.windows - before.windows, after.drains - before.drains),
         (0, 1),
-        "exactly one due batch ran its whole drain unit; no window was due"
+        "exactly one due batch ran the due workspace; no window was due"
     );
     fixture.host.close().await;
 }

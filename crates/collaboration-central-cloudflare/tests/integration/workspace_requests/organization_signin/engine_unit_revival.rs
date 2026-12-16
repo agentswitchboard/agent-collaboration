@@ -1,5 +1,5 @@
 //! V2 for the workspace drain unit and engine_source on the workerd host,
-//! through the real admin route: a whole unit fails, recovers by itself,
+//! through the real admin route: a workspace fails, recovers by itself,
 //! restarts its 60-day period, retires at 60 days, stays stopped, and comes back
 //! only by EngineRetry. One notice window's own cycle is in `engine_window_revival`.
 use super::super::engine_evidence::{
@@ -11,7 +11,7 @@ use fleet_runtime::EngineReadFault;
 use serde_json::json;
 use workspace_model as m;
 
-const DRAINS: &str = "legacy_workspace_drains";
+const DRAINS: &str = "workspace_drain";
 
 pub(super) fn days(count: i64) -> chrono::Duration {
     chrono::Duration::days(count)
@@ -26,7 +26,7 @@ pub(super) async fn automation_messages(engine: &EngineOrg, automation: &str) ->
         .await
 }
 async fn unit_record(engine: &EngineOrg, kind: &str) -> Vec<Vec<SqlValue>> {
-    engine.record(kind, "all").await
+    engine.record(kind, &engine.workspace.to_string()).await
 }
 pub(super) fn failing(count: i64, next: Time) -> Vec<Vec<SqlValue>> {
     vec![vec![
@@ -54,8 +54,8 @@ async fn assert_source_retry_projection(engine: &EngineOrg, kind: &str, retry: T
 async fn undrained_post(engine: &EngineOrg, thread: &m::ThreadId) {
     let now = engine.now();
     let seed = engine.fresh();
-    engine.raw("INSERT INTO engine_work_attempts VALUES (?,'legacy_workspace_drains','all','failing',1,?,'statement_rejected',NULL,?,?,NULL,?,?)",
-        vec![text(&seed), stamp(now + minutes(60)), stamp(now), stamp(now), stamp(now), stamp(now)]).await;
+    engine.raw("INSERT INTO engine_work_attempts VALUES (?,'workspace_drain',?,'failing',1,?,'statement_rejected',NULL,?,?,NULL,?,?)",
+        vec![text(&seed), text(&engine.workspace), stamp(now + minutes(60)), stamp(now), stamp(now), stamp(now), stamp(now)]).await;
     engine.post(thread).await;
     engine
         .raw(
@@ -63,6 +63,7 @@ async fn undrained_post(engine: &EngineOrg, thread: &m::ThreadId) {
             vec![text(&seed)],
         )
         .await;
+    engine.raw("UPDATE engine_due_entries SET effective_due_ms=base_due_ms WHERE work_kind='workspace_drain' AND entry_role='item' AND subject_key=?", vec![text(&engine.workspace)]).await;
 }
 async fn drain_row(engine: &EngineOrg) -> Vec<SqlValue> {
     engine
@@ -136,7 +137,10 @@ async fn the_drain_unit_recovers_restarts_its_period_retires_at_60_days_and_retu
         unit_record(&engine, DRAINS).await,
         corrupt_drain(1, due + minutes(5))
     );
-    assert_source_retry_projection(&engine, DRAINS, due + minutes(5)).await;
+    assert_eq!(engine.rows(
+        "SELECT effective_due_ms FROM engine_due_entries WHERE work_kind=? AND entry_role='item' AND subject_key=?",
+        vec![text(DRAINS), text(&engine.workspace)],
+    ).await, [[integer((due + minutes(5)).timestamp_millis())]]);
     assert_eq!(
         window_items(&engine, &thread).await,
         items_before,
@@ -193,7 +197,9 @@ async fn the_drain_unit_recovers_restarts_its_period_retires_at_60_days_and_retu
         unit_record(&engine, DRAINS).await[0][..3],
         [text("retired"), integer(3), SqlValue::Null]
     );
-    let attempt = engine.attempt_id(DRAINS, "all").await;
+    let attempt = engine
+        .attempt_id(DRAINS, &engine.workspace.to_string())
+        .await;
     assert_eq!(
         engine.discard(&attempt).await,
         refused("discardUnsupported")

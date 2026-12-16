@@ -67,8 +67,8 @@ async fn committed_write_and_replay_succeed_even_when_its_drain_is_corrupt() {
     let record = r
         .runtime().statement_host()
         .read(Statement {
-            sql: "SELECT state,failure_count,next_try_at FROM engine_work_attempts WHERE machine_kind='legacy_workspace_drains' AND subject_key='all'",
-            args: vec![],
+            sql: "SELECT state,failure_count,next_try_at FROM engine_work_attempts WHERE machine_kind='workspace_drain' AND subject_key=?",
+            args: vec![text(&f.workspace)],
         })
         .await
         .unwrap();

@@ -1,4 +1,5 @@
-WITH owner_rows(kind, subject_key, owner_time, uses_occurrence) AS (
+-- Workerd allows at most five terms per compound SELECT.
+WITH timer_rows(kind, subject_key, owner_time, uses_occurrence) AS (
     SELECT 'wake_timer', wake_id, due_at, state = 'active'
     FROM wake_due_candidates
     UNION ALL
@@ -16,6 +17,12 @@ WITH owner_rows(kind, subject_key, owner_time, uses_occurrence) AS (
     UNION ALL
     SELECT 'notice_window', window_id, due_at, 1
     FROM mail_notification_windows
+),
+owner_rows(kind, subject_key, owner_time, uses_occurrence) AS (
+    SELECT kind, subject_key, owner_time, uses_occurrence FROM timer_rows
+    UNION ALL
+    SELECT 'workspace_drain', workspace_id, drain_due_at, 1
+    FROM mail_workspace_drains WHERE drain_due_at IS NOT NULL
     UNION ALL
     SELECT 's4a_wake', wake_id,
         CASE WHEN state = 'active' AND next_due_at IS NOT NULL AND next_due_at < expires_at

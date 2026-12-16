@@ -25,36 +25,41 @@ async fn the_due_list_is_one_bounded_seek_on_the_due_index_with_no_sort() {
     let engine = EngineOrg::new().await;
 
     // Act: the shipped statement's plan on the migrated schema.
-    let plan = engine
-        .rows(
-            concat!(
-                "EXPLAIN QUERY PLAN ",
-                include_str!("../../../../fleet-engine/src/queries/read_projected_due_items.sql")
-            ),
-            vec![text("wake_timer"), integer(0), integer(251)],
-        )
-        .await;
+    for kind in ["wake_timer", "workspace_drain"] {
+        let plan = engine
+            .rows(
+                concat!(
+                    "EXPLAIN QUERY PLAN ",
+                    include_str!(
+                        "../../../../fleet-engine/src/queries/read_projected_due_items.sql"
+                    )
+                ),
+                vec![text(kind), integer(0), integer(251)],
+            )
+            .await;
 
-    // Assert: both due-time bounds sit on engine_due_entries_seek, and nothing sorts.
-    let details: Vec<String> = plan
-        .iter()
-        .filter_map(|row| match row.last() {
-            Some(SqlValue::Text(detail)) => Some(detail.clone()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        details.iter().any(|detail| {
-            detail.starts_with("SEARCH engine_due_entries USING INDEX engine_due_entries_seek")
-                && detail.contains("work_kind=? AND entry_role=?")
-                && detail.contains("effective_due_ms<?")
-        }),
-        "{details:?}"
-    );
-    assert!(
-        details.iter().all(|detail| !detail.contains("TEMP B-TREE")),
-        "{details:?}"
-    );
+        // Assert: both due-time bounds sit on engine_due_entries_seek, and nothing sorts.
+        let details: Vec<String> = plan
+            .iter()
+            .filter_map(|row| match row.last() {
+                Some(SqlValue::Text(detail)) => Some(detail.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            details.iter().any(|detail| {
+                detail.starts_with("SEARCH engine_due_entries USING INDEX engine_due_entries_seek")
+                    && detail.contains("work_kind=? AND entry_role=?")
+                    && detail.contains("effective_due_ms<?")
+            }),
+            "{details:?}"
+        );
+        assert!(
+            details.iter().all(|detail| !detail.contains("TEMP B-TREE")),
+            "{details:?}"
+        );
+        eprintln!("{kind} plan {details:?}");
+    }
     engine.close().await;
 }
 
@@ -161,7 +166,7 @@ async fn leave_source_rows_without_records(engine: &EngineOrg) {
     source_control_row(
         engine,
         "019f0000-0000-7000-8000-0000000000c2",
-        "legacy_workspace_drains",
+        "workspace_drain",
         -PAST_PUBLISHABLE,
     )
     .await;
@@ -265,7 +270,7 @@ async fn a_live_source_time_no_alarm_can_carry_falls_back_to_its_next_try() {
 }
 
 const UNPUBLISHABLE_NOTICES: &str =
-    include_str!("../../../../fleet-engine/src/queries/read_unpublishable_notice_due_items.sql");
+    include_str!("../../../../fleet-engine/src/queries/read_unpublishable_subject_due_items.sql");
 
 #[tokio::test]
 async fn the_notice_fallback_seeks_above_every_publishable_time_with_no_sort() {
@@ -279,10 +284,10 @@ async fn the_notice_fallback_seeks_above_every_publishable_time_with_no_sort() {
             concat!(
                 "EXPLAIN QUERY PLAN ",
                 include_str!(
-                    "../../../../fleet-engine/src/queries/read_unpublishable_notice_due_items.sql"
+                    "../../../../fleet-engine/src/queries/read_unpublishable_subject_due_items.sql"
                 )
             ),
-            vec![integer(now), integer(251)],
+            vec![text(WINDOW), integer(now), integer(251)],
         )
         .await;
 
@@ -329,7 +334,12 @@ async fn the_notice_fallback_reads_no_healthy_future_window() {
             ],
         )
         .await;
-    let read = |cap: i64| engine.rows(UNPUBLISHABLE_NOTICES, vec![integer(now), integer(cap)]);
+    let read = |cap: i64| {
+        engine.rows(
+            UNPUBLISHABLE_NOTICES,
+            vec![text(WINDOW), integer(now), integer(cap)],
+        )
+    };
 
     // Act and assert: on the healthy backlog alone nothing is read.
     assert!(read(251).await.is_empty());

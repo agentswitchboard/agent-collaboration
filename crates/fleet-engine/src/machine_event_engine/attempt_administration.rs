@@ -467,12 +467,8 @@ impl<'host, Host: EngineHost> FleetEngine<'host, Host> {
         let change = if tag == "engine_source" {
             crate::DueKind::from_tag(&key.0).map(crate::DueEntryKey::SourceControl)
         } else {
-            crate::DueKind::from_tag(&tag).map(|kind| match kind.lane() {
-                crate::DueLane::OnGrid => {
-                    crate::DueEntryKey::Item(crate::DueItemKey { kind, subject: key })
-                }
-                crate::DueLane::Legacy => crate::DueEntryKey::SourceControl(kind),
-            })
+            crate::DueKind::from_tag(&tag)
+                .map(|kind| crate::DueEntryKey::Item(crate::DueItemKey { kind, subject: key }))
         };
         if let Some(key) = change {
             statements.extend(crate::plan_due_table_change(

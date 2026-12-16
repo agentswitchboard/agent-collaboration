@@ -4,12 +4,12 @@
 use super::super::engine_evidence::{
     assert_fixture_attempt_ids_are_uuid_v7, witness_fixture_attempt_ids,
 };
-use super::super::engine_v2_support::{next_mark, raw, rows, runtime, stamp, whole_record};
+use super::super::engine_v2_support::{next_mark, raw, rows, runtime, whole_record};
 use super::*;
 use collaboration_central_core::engine_probe::InstanceKey;
 use fleet_runtime::{EngineCommitFault, EngineCommitFaultKind};
 
-const DRAINS: &str = "legacy_workspace_drains";
+const DRAINS: &str = "workspace_drain";
 
 #[tokio::test]
 async fn an_older_drain_success_never_clears_a_newer_request_drain_failure() {
@@ -43,19 +43,21 @@ async fn an_older_drain_success_never_clears_a_newer_request_drain_failure() {
     )
     .await;
     let at = next_mark(f.clock.utc_now());
-    raw(
+    super::super::engine_v2_support::seed_workspace_drain(
         &runtime,
-        "INSERT INTO mail_workspace_drains(workspace_id,drained_through_position,drain_due_at,created_at,updated_at) VALUES (?,0,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET drain_due_at=excluded.drain_due_at",
-        vec![
-            text(&f.workspace),
-            stamp(at - chrono::Duration::seconds(1)),
-            stamp(at),
-            stamp(at),
-        ],
+        &f.workspace,
+        at - chrono::Duration::seconds(1),
     )
     .await;
     assert!(
-        whole_record(&runtime, DRAINS, "all").await.is_empty(),
+        whole_record(&runtime, DRAINS, late.as_str())
+            .await
+            .is_empty()
+    );
+    assert!(
+        whole_record(&runtime, DRAINS, f.workspace.as_str())
+            .await
+            .is_empty(),
         "the due drain's gate sees no record"
     );
 
@@ -78,19 +80,19 @@ async fn an_older_drain_success_never_clears_a_newer_request_drain_failure() {
     });
     held.until_held().await;
 
-    // A write in the late workspace commits; its own immediate drain fails and
-    // records the shared unit's failure.
+    // A write in the same workspace commits; its own immediate drain fails and
+    // records the workspace's failure.
     runtime
         .runtime()
         .statement_host()
         .inject_engine_commit_fault(EngineCommitFault {
-            key: InstanceKey(late.to_string()),
+            key: InstanceKey(f.workspace.to_string()),
             kind: EngineCommitFaultKind::DatabaseCode(19),
         });
     let write = call(
         &f.host,
         &f.caller,
-        Some(late.clone()),
+        Some(f.workspace.clone()),
         9902,
         m::WorkspaceOperation::CreateArea {
             name: name("Late write"),
@@ -102,14 +104,14 @@ async fn an_older_drain_success_never_clears_a_newer_request_drain_failure() {
         matches!(write.result, m::WorkspaceResult::Done(_)),
         "{write:?}"
     );
-    let newer = whole_record(&runtime, DRAINS, "all").await;
+    let newer = whole_record(&runtime, DRAINS, f.workspace.as_str()).await;
     assert_eq!(newer.len(), 1, "the request drain failure is recorded");
     assert_eq!(newer[0][3], text("failing"));
 
     held.release();
     batch.await.unwrap().unwrap();
     assert_eq!(
-        whole_record(&runtime, DRAINS, "all").await,
+        whole_record(&runtime, DRAINS, f.workspace.as_str()).await,
         newer,
         "the newer record, its next try and its history survive the older success"
     );
@@ -118,13 +120,19 @@ async fn an_older_drain_success_never_clears_a_newer_request_drain_failure() {
             rows(
                 &runtime,
                 "SELECT drain_due_at FROM mail_workspace_drains WHERE workspace_id=?",
-                vec![text(&late)],
+                vec![text(&f.workspace)],
             )
             .await[0][0],
             SqlValue::Text(_)
         ),
-        "the late workspace is still undrained"
+        "the same workspace is still undrained"
     );
+    assert!(
+        whole_record(&runtime, DRAINS, late.as_str())
+            .await
+            .is_empty()
+    );
+    super::super::engine_v2_support::assert_drain_parity(&f).await;
     assert_fixture_attempt_ids_are_uuid_v7(
         &f,
         "an_older_drain_success_never_clears_a_newer_request_drain_failure",

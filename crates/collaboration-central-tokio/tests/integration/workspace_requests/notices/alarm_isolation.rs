@@ -228,6 +228,7 @@ async fn corrupt_drain_moves_retry_into_future_without_blocking_due_wake() {
         .await
         .unwrap();
     assert_eq!(drains.rows.len(), 1);
+    super::super::engine_v2_support::seed_workspace_drain(&runtime, &fixture.workspace, due).await;
     execute(
         &fixture,
         "UPDATE mail_workspace_drains SET drain_due_at='not-a-timestamp' WHERE workspace_id=?",
@@ -257,7 +258,7 @@ async fn corrupt_drain_moves_retry_into_future_without_blocking_due_wake() {
             runtime.after_event().await.unwrap();
         }
         let record = runtime.runtime().statement_host().read(Statement {
-            sql: "SELECT state,failure_count,next_try_at FROM engine_work_attempts WHERE machine_kind='legacy_workspace_drains' AND subject_key='all'", args: vec![],
+            sql: "SELECT state,failure_count,next_try_at FROM engine_work_attempts WHERE machine_kind='workspace_drain' AND subject_key=?", args: vec![text(&fixture.workspace)],
         }).await.unwrap();
         assert_eq!(
             record.rows,
@@ -283,7 +284,7 @@ async fn corrupt_drain_moves_retry_into_future_without_blocking_due_wake() {
     fixture.set_utc(due + chrono::Duration::minutes(15)).await;
     runtime.after_event().await.unwrap();
     let rows = runtime.runtime().statement_host().read(Statement {
-        sql: "SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='legacy_workspace_drains' AND subject_key='all'", args: vec![],
+        sql: "SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='workspace_drain' AND subject_key=?", args: vec![text(&fixture.workspace)],
     }).await.unwrap();
     assert_eq!(
         rows.rows,
@@ -293,7 +294,7 @@ async fn corrupt_drain_moves_retry_into_future_without_blocking_due_wake() {
 }
 
 #[tokio::test]
-async fn request_drains_obey_the_unit_gate_and_one_workspace_success_keeps_its_record() {
+async fn request_drains_obey_the_unit_gate_and_success_clears_its_observed_record() {
     let fixture = Fixture::new().await;
     let area = fixture.area(8310).await;
     let thread = fixture.thread(8311, area).await;
@@ -306,8 +307,8 @@ async fn request_drains_obey_the_unit_gate_and_one_workspace_success_keeps_its_r
     let stamp = |at: m::Timestamp| text(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     let attempt_id: m::RequestId = id(8312);
     execute(&fixture,
-        "INSERT INTO engine_work_attempts VALUES (?,'legacy_workspace_drains','all','failing',1,?,'statement_rejected',NULL,?,?,NULL,?,?)",
-        vec![text(&attempt_id),stamp(now+chrono::Duration::minutes(5)),stamp(now),stamp(now),stamp(now),stamp(now)]).await;
+        "INSERT INTO engine_work_attempts VALUES (?,'workspace_drain',?,'failing',1,?,'statement_rejected',NULL,?,?,NULL,?,?)",
+        vec![text(&attempt_id),text(&fixture.workspace),stamp(now+chrono::Duration::minutes(5)),stamp(now),stamp(now),stamp(now),stamp(now)]).await;
     let before = runtime
         .runtime()
         .statement_host()
@@ -366,17 +367,11 @@ async fn request_drains_obey_the_unit_gate_and_one_workspace_success_keeps_its_r
         "a reached retry permits the immediate drain"
     );
     let record = runtime.runtime().statement_host().read(Statement {
-        sql: "SELECT attempt_id,state,failure_count,last_failure FROM engine_work_attempts WHERE machine_kind='legacy_workspace_drains' AND subject_key='all'", args: vec![],
+        sql: "SELECT attempt_id,state,failure_count,last_failure FROM engine_work_attempts WHERE machine_kind='workspace_drain' AND subject_key=?", args: vec![text(&fixture.workspace)],
     }).await.unwrap();
-    assert_eq!(
-        record.rows,
-        vec![vec![
-            text(&attempt_id),
-            text("failing"),
-            SqlValue::Integer(1.try_into().unwrap()),
-            text("statement_rejected")
-        ]],
-        "one workspace cannot clear the whole unit's record"
+    assert!(
+        record.rows.is_empty(),
+        "the successful workspace clears its observed failure"
     );
     fixture.host.close().await;
 }

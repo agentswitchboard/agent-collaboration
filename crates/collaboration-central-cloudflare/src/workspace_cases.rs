@@ -760,6 +760,43 @@ pub(super) async fn control(
                 &collaboration_central_core::fixture_engine_admin(runtime.as_ref(), control).await,
             )
         }
+        #[cfg(feature = "test-support")]
+        "/test/compare-due-table" => {
+            use fleet_runtime_ports::Clock as _;
+            let now = chrono::DateTime::from_timestamp_millis(object.clock.now().unix_millis())
+                .ok_or_else(|| error("invalid comparison time"))?;
+            let differences = object
+                .connection
+                .transaction(move |transaction| async move {
+                    let mut loan =
+                        statement_store::WorkerExecutorLender::from_storage_executor(&transaction);
+                    let policy = central_engine_model::DueBatchPolicy::DEFAULT;
+                    let compared = fleet_engine::compare_due_table(
+                        &mut loan,
+                        now,
+                        policy.per_kind_cap,
+                        central_engine_model::AlarmInputs {
+                            now,
+                            last_batch_start: None,
+                            leftovers_beyond_cap: false,
+                            earliest_on_grid_due: None,
+                            earliest_legacy_due: None,
+                        },
+                        &policy,
+                    )
+                    .await
+                    .map_err(|failure| sqlx_core::Error::Protocol(format!("{failure:?}")))?;
+                    Ok::<_, sqlx_core::Error>(
+                        compared
+                            .into_iter()
+                            .map(|diff| format!("{diff:?}"))
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .await
+                .map_err(error)?;
+            Response::from_json(&differences)
+        }
         "/test/engine-alarm-inputs" => {
             use fleet_runtime_ports::CentralStore as _;
 

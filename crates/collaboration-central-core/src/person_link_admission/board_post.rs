@@ -110,9 +110,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .post_to_thread_held(connection.person(), request.body, floor_guards, now)
             .await;
         drop(central_turn);
-        drop(workspace_turn);
+        // Preserve workspace_turn -> central_turn when the drain takes the central turn again.
         let committed = matches!(answer, Ok(PersonPostToThreadReply::Posted { .. }));
-        let _ = self.after_event().await;
         let answer = match answer {
             Ok(reply) if committed => match self.drain_after_request(&workspace).await {
                 Ok(()) => Ok(reply),
@@ -124,6 +123,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             },
             answer => answer,
         };
+        drop(workspace_turn);
+        let _ = self.after_event().await;
         committed_write_reply::<PostToThreadRpc>(correlation, request.target, answer)
     }
 

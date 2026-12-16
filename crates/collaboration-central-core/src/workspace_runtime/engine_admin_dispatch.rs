@@ -10,8 +10,7 @@ use fleet_timer_policy::FinishEvent;
 use fleet_wakes::wake_finish_store;
 
 /// Every kind health lists, zeros included. `engine_source` rows are the due-list
-/// control subjects; each notice window is its own subject, and workspace drains
-/// remain one whole unit.
+/// control subjects; each notice window and workspace drain is its own subject.
 const ENGINE_KINDS: &[(&str, EngineKindName)] = &[
     ("wake_timer", EngineKindName::WakeTimer),
     ("automation_timer", EngineKindName::AutomationTimer),
@@ -20,10 +19,7 @@ const ENGINE_KINDS: &[(&str, EngineKindName)] = &[
     ("notice_window", EngineKindName::NoticeWindow),
     ("s4b_schedule", EngineKindName::S4bSchedule),
     ("s4b_schedule_run", EngineKindName::S4bScheduleRun),
-    (
-        "legacy_workspace_drains",
-        EngineKindName::LegacyWorkspaceDrains,
-    ),
+    ("workspace_drain", EngineKindName::WorkspaceDrain),
     ("engine_source", EngineKindName::EngineSource),
 ];
 /// Test machines' records exist only in test-support stores and are hidden from production administration.
@@ -68,7 +64,7 @@ pub(crate) async fn finish_registered_discard<H: CentralStore, S: WorkspaceStore
         }
         EngineKindName::DirectMessage
         | EngineKindName::SystemMessageExpiry
-        | EngineKindName::LegacyWorkspaceDrains
+        | EngineKindName::WorkspaceDrain
         | EngineKindName::S4bSchedule
         | EngineKindName::S4bScheduleRun
         | EngineKindName::EngineSource => {

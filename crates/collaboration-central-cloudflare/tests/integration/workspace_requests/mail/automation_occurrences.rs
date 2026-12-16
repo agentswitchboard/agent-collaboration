@@ -18,9 +18,9 @@ use workspace_model::central_mail::{
 fn at(start: Time, minutes: i64, seconds: i64) -> Time {
     start + chrono::Duration::minutes(minutes) + chrono::Duration::seconds(seconds)
 }
-/// A real due batch at `time` through the alarm callback: the recorded unit
-/// starts prove the claim started a batch rather than the spacing skipping it.
+/// A due workspace supplies a start receipt even when no automation should run.
 async fn due_batch_at(fixture: &Fixture, runtime: &Runtime, time: Time) -> AlarmResult {
+    seed_workspace_drain(runtime, &fixture.workspace, time).await;
     set_now(fixture, time);
     let result = runtime.after_event().await.unwrap();
     assert!(
@@ -28,7 +28,11 @@ async fn due_batch_at(fixture: &Fixture, runtime: &Runtime, time: Time) -> Alarm
             .due_unit_starts()
             .await
             .iter()
-            .any(|unit| unit.batch_start_unix_millis == time.timestamp_millis()),
+            .any(
+                |unit| unit.batch_start_unix_millis == time.timestamp_millis()
+                    && unit.machine_kind == "workspace_drain"
+                    && unit.subject_key == fixture.workspace.as_str()
+            ),
         "a real due batch started at {time}"
     );
     result

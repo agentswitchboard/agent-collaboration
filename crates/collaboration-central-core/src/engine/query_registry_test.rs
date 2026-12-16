@@ -3,6 +3,11 @@ use central_engine_test_support::sqlite::{attempt, database, key, wake};
 use sqlx::Row;
 use sqlx::SqliteConnection;
 
+#[test]
+fn workspace_drains_describe_the_owner_due_list() {
+    let _ = fleet_engine::check_timed_due_list!(WorkspaceDrains);
+}
+
 async fn alarm(connection: &mut SqliteConnection) -> (Option<i64>, Option<i64>) {
     let row = sqlx::query(ALARM_INPUTS)
         .fetch_one(connection)

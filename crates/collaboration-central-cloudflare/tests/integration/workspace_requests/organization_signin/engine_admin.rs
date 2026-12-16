@@ -82,7 +82,7 @@ async fn health_lists_every_kind_and_the_retired_list_pages_in_attempt_order() {
             "notice_window",
             "s4b_schedule",
             "s4b_schedule_run",
-            "legacy_workspace_drains",
+            "workspace_drain",
             "engine_source"
         ],
         "every registered kind, zeros included"
@@ -102,7 +102,7 @@ async fn health_lists_every_kind_and_the_retired_list_pages_in_attempt_order() {
     for kind in [
         "automation_timer",
         "notice_window",
-        "legacy_workspace_drains",
+        "workspace_drain",
         "engine_source",
     ] {
         assert_eq!(

@@ -22,5 +22,10 @@ fn indexed_queries_describe_the_shipped_rows() {
         0_i64,
         1_i64
     );
-    let _ = unpublishable_notice_due_query!(check_due, 0_i64, 1_i64);
+    let _ = unpublishable_subject_due_query!(
+        check_due,
+        crate::DueKind::WorkspaceDrain.tag().to_owned(),
+        0_i64,
+        1_i64
+    );
 }

@@ -78,6 +78,7 @@ pub enum DueListKind {
     McpToolApprovals,
     /// Armed MCP operations whose armed deadline is due.
     McpOperations,
+    WorkspaceDrains,
     #[cfg(feature = "test-support")]
     Probes,
 }
@@ -97,6 +98,7 @@ impl DueListKind {
             Self::S4bScheduleRuns => "s4b_schedule_run",
             Self::McpToolApprovals => "mcp_tool_approval",
             Self::McpOperations => "mcp_operation",
+            Self::WorkspaceDrains => "workspace_drain",
             #[cfg(feature = "test-support")]
             Self::Probes => "engine_probe",
         }

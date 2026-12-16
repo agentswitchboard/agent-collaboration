@@ -2,12 +2,17 @@
 use crate::{
     WorkspaceRuntime, central_statement_values::applied, engine::query_registry::alarm_update,
 };
+use central_engine_model::{InstanceKey, MachineKind, RetirementThreshold};
 use central_storage::{GuardedStatement, SqlValue, Statement, StatementBatch, StoreFailure};
-use fleet_contracts::LegacyUnitOutcome;
+use fleet_contracts::{AlarmResult, EngineSubject, LegacyUnitOutcome};
+use fleet_engine::{
+    DueItemKey, DueKind, DueOwnerTiming, DueTableChange, FleetEngine, WholeUnitOutcome,
+    plan_due_table_change,
+};
 use fleet_runtime_ports::stored_values::format_utc_millis;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_runtime_ports::{
-    guarded_statements::{exact, text},
+    guarded_statements::{any, exact, text},
     stored_values::{column, string},
     workspace_decode_error::corrupt,
 };
@@ -15,6 +20,46 @@ use fleet_workspace_access::workspace_row_codec::WorkspaceRows;
 use workspace_model::{ChangePosition, Timestamp, WorkspaceId};
 
 pub(crate) const DRAIN_PAGE_LIMIT: usize = 250;
+pub const WORKSPACE_DRAIN_KIND: MachineKind =
+    MachineKind(central_engine_model::DueListKind::WorkspaceDrains.machine_kind());
+
+pub(crate) fn drain_due_key(workspace: &WorkspaceId) -> DueItemKey {
+    DueItemKey {
+        kind: DueKind::WorkspaceDrain,
+        subject: InstanceKey(workspace.to_string()),
+    }
+}
+
+fn plan_workspace_drain_preset(
+    workspace: &WorkspaceId,
+    now: Timestamp,
+    confirmation: Option<GuardedStatement>,
+) -> Result<StatementBatch, StoreFailure> {
+    let due = now
+        .checked_add_signed(chrono::Duration::seconds(5))
+        .filter(|due| central_engine_model::supported_time(*due))
+        .ok_or_else(|| corrupt("drain_due_at"))?;
+    let drain = any(
+        "INSERT INTO mail_workspace_drains(workspace_id,drained_through_position,drain_due_at,created_at,updated_at) VALUES (?,0,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET drain_due_at=excluded.drain_due_at,updated_at=excluded.updated_at WHERE mail_workspace_drains.drain_due_at IS NULL",
+        vec![
+            text(workspace),
+            text(format_utc_millis(due)),
+            text(format_utc_millis(now)),
+            text(format_utc_millis(now)),
+        ],
+    );
+
+    // PublishInsertedItem reads changes() from the immediately preceding upsert.
+    let mut statements: Vec<_> = confirmation.into_iter().chain([drain]).collect();
+    statements.extend(plan_due_table_change(
+        &DueTableChange::PublishInsertedItem(DueOwnerTiming::at(drain_due_key(workspace), due)?),
+        now,
+    )?);
+    Ok(StatementBatch {
+        statements,
+        alarm: alarm_update(),
+    })
+}
 
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -25,6 +70,13 @@ pub struct DrainResult {
     pub skipped_recipients: usize,
 }
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
+    pub(crate) fn workspace_drain_subject(key: InstanceKey) -> EngineSubject {
+        EngineSubject {
+            kind: WORKSPACE_DRAIN_KIND,
+            key,
+        }
+    }
+
     /// The caller holds central admission through this deadline and the workspace batch.
     pub(crate) async fn preset_workspace_drain_held(
         &self,
@@ -32,29 +84,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         now: Timestamp,
         confirmation: Option<GuardedStatement>,
     ) -> Result<(), StoreFailure> {
-        let due = now
-            .checked_add_signed(chrono::Duration::seconds(5))
-            .filter(|due| central_engine_model::supported_time(*due))
-            .ok_or_else(|| corrupt("drain_due_at"))?;
-        let drain = exact(
-            "INSERT INTO mail_workspace_drains(workspace_id,drained_through_position,drain_due_at,created_at,updated_at) VALUES (?,0,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET drain_due_at=COALESCE(mail_workspace_drains.drain_due_at,excluded.drain_due_at),updated_at=excluded.updated_at",
-            vec![
-                text(workspace),
-                text(format_utc_millis(due)),
-                text(format_utc_millis(now)),
-                text(format_utc_millis(now)),
-            ],
-        );
-        applied(
-            self.execution
-                .statement_host()
-                .run_batch(StatementBatch {
-                    statements: confirmation.into_iter().chain([drain]).collect(),
-                    alarm: alarm_update(),
-                })
-                .await?,
-        )
+        let batch = plan_workspace_drain_preset(workspace, now, confirmation)?;
+        applied(self.execution.statement_host().run_batch(batch).await?)
     }
+
     pub async fn drain_workspace(
         &self,
         workspace: &WorkspaceId,
@@ -68,80 +101,49 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         workspace: &WorkspaceId,
     ) -> Result<DrainResult, LegacyUnitOutcome> {
-        self.commit_workspace_drain(workspace).await
+        let cursor = self.read_drain_cursor(workspace).await?;
+        let Some(row) = cursor.rows.first() else {
+            return Ok(DrainResult::default());
+        };
+        self.commit_workspace_drain(workspace, drain_position(&cursor, row)?)
+            .await
     }
 
-    /// A request owns one workspace's immediate drain, not the whole unit's
-    /// success. Its durable answer survives a failed notice delivery.
+    /// A committed reply survives a failed notice delivery.
     pub(crate) async fn drain_after_request(
         &self,
         workspace: &WorkspaceId,
     ) -> Result<(), StoreFailure> {
-        use central_engine_model::{InstanceKey, MachineKind, RetirementThreshold};
-        use fleet_contracts::{ControlGate, EngineSubject, FailureOutcome};
-        use fleet_engine::FleetEngine;
-        let subject = EngineSubject {
-            kind: MachineKind("legacy_workspace_drains"),
-            key: InstanceKey("all".into()),
-        };
-        match FleetEngine::new(self)
-            .check_attempt_control_gate(&subject, RetirementThreshold::NOTICE_UNITS)
-            .await
-        {
-            ControlGate::Run(_) => {}
-            ControlGate::Skip | ControlGate::Uncertain => return Ok(()),
-            ControlGate::CentralDown(failure) => {
-                FleetEngine::new(self).observe_engine_store_down(&subject, failure);
-                return Ok(());
-            }
-        }
-        #[cfg(feature = "test-support")]
-        self.execution
-            .count_legacy_invocation(|count| count.request_drains += 1);
-        match self.drain_workspace_held(workspace).await {
-            Ok(_) => Ok(()),
-            Err(LegacyUnitOutcome::CentralDown(failure)) => {
-                FleetEngine::new(self).observe_engine_store_down(&subject, failure);
-                Ok(())
-            }
-            Err(outcome) => {
-                let outcome = outcome.in_workspace(workspace);
-                if let Some(class) = outcome.failure_class()
-                    && let FailureOutcome::StoreDown(failure) = FleetEngine::new(self)
-                        .record_control_attempt_failure_for_workspaces(
-                            &subject,
-                            class,
-                            RetirementThreshold::NOTICE_UNITS,
-                            outcome.affected_workspaces(),
-                        )
-                        .await
-                {
-                    FleetEngine::new(self).observe_engine_store_down(&subject, failure);
-                }
-                Ok(())
-            }
-        }
+        let subject = Self::workspace_drain_subject(InstanceKey(workspace.to_string()));
+        FleetEngine::new(self)
+            .run_attempt_controlled_unit(&subject, RetirementThreshold::NOTICE_UNITS, async |_| {
+                #[cfg(feature = "test-support")]
+                self.execution
+                    .count_legacy_invocation(|count| count.request_drains += 1);
+                self.drain_workspace_held(workspace)
+                    .await
+                    .map_err(|error| error.in_workspace(workspace))?;
+                Ok(WholeUnitOutcome::Completed(AlarmResult::default()))
+            })
+            .await;
+        Ok(())
     }
+
+    async fn read_drain_cursor(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<central_storage::ReadOutcome, StoreFailure> {
+        self.execution.statement_host().read(Statement {
+            sql: "SELECT drained_through_position, drain_due_at FROM mail_workspace_drains WHERE workspace_id=?",
+            args: vec![text(workspace)],
+        }).await
+    }
+
     async fn commit_workspace_drain(
         &self,
         workspace: &WorkspaceId,
+        through: ChangePosition,
     ) -> Result<DrainResult, LegacyUnitOutcome> {
-        let cursor = self.execution.statement_host()
-            .read(Statement {
-                sql: "SELECT drained_through_position FROM mail_workspace_drains WHERE workspace_id=?",
-                args: vec![text(workspace)],
-            })
-            .await?;
-        let Some(row) = cursor.rows.first() else {
-            return Ok(DrainResult::default());
-        };
-        let through: ChangePosition = match column(&cursor, row, "drained_through_position")? {
-            SqlValue::Integer(value) => u64::try_from(value.get())
-                .ok()
-                .and_then(|value| ChangePosition::try_from(value).ok())
-                .ok_or_else(|| corrupt("mail_workspace_drains.drained_through_position"))?,
-            _ => return Err(corrupt("mail_workspace_drains.drained_through_position").into()),
-        };
         let rows = WorkspaceRows::decode(
             self.execution
                 .read_workspace(
@@ -197,6 +199,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 position_value(through)?,
             ],
         ));
+        let key = drain_due_key(workspace);
+        let change = match next_due {
+            Some(due) => DueTableChange::PublishItem(DueOwnerTiming::at(key, due)?),
+            None => DueTableChange::RemoveItem(key),
+        };
+        // Only the gate can clear the attempt it observed before this commit.
+        statements.extend(plan_due_table_change(&change, now)?);
         #[cfg(feature = "test-support")]
         self.execution
             .pause_points()
@@ -224,64 +233,62 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
         Ok(result)
     }
-    pub(crate) async fn drain_due_workspaces(
+    /// The caller holds the workspace turn, so a stale entry cannot race a new preset.
+    pub(crate) async fn drain_one_due_workspace(
         &self,
-        now: Timestamp,
-    ) -> Result<usize, LegacyUnitOutcome> {
-        let rows=self.execution.statement_host().read(Statement{sql:"SELECT workspace_id,drain_due_at FROM mail_workspace_drains WHERE drain_due_at IS NOT NULL",args:vec![]}).await?;
-        let mut workspaces = vec![];
-        for row in &rows.rows {
-            let workspace: WorkspaceId = parse(
-                string(&rows, row, "workspace_id")?,
-                "mail_workspace_drains.workspace_id",
-            )?;
-            let due: Timestamp = parse_time(
-                string(&rows, row, "drain_due_at")?,
+        workspace: &WorkspaceId,
+    ) -> Result<bool, LegacyUnitOutcome> {
+        let cursor = self.read_drain_cursor(workspace).await?;
+        if let Some(row) = cursor.rows.first()
+            && !matches!(column(&cursor, row, "drain_due_at")?, SqlValue::Null)
+        {
+            // The projection includes retry timing. Still reject a damaged owner deadline.
+            parse_time(
+                string(&cursor, row, "drain_due_at")?,
                 "mail_workspace_drains.drain_due_at",
             )?;
-            if due <= now {
-                workspaces.push(workspace);
-            }
+            self.commit_workspace_drain(workspace, drain_position(&cursor, row)?)
+                .await?;
+            return Ok(true);
         }
-        let mut count = 0;
-        let mut outcome = LegacyUnitOutcome::Done;
-        for workspace in workspaces {
-            // P5 change 6: a workspace whose turn another request holds is skipped
-            // for this batch, not a failure; its drain_due_at stays, and the holder's
-            // own drain or a later batch drains it.
-            let Some(_turn) = self.execution.workspace_turns().try_take(&workspace) else {
-                continue;
-            };
-            match self.commit_workspace_drain(&workspace).await {
-                Ok(_) => count += 1,
-                Err(error) => {
-                    outcome = outcome.combine(error.in_workspace(&workspace));
-                    if matches!(outcome, LegacyUnitOutcome::CentralDown(_)) {
-                        break;
-                    }
-                }
-            }
-        }
-        // The unit succeeds when every workspace is Done, Superseded or Uncertain
-        // (P5); committed workspaces stay counted.
-        match outcome {
-            LegacyUnitOutcome::Done
-            | LegacyUnitOutcome::Superseded
-            | LegacyUnitOutcome::Uncertain => Ok(count),
-            failure @ (LegacyUnitOutcome::RemoteUnavailable { .. }
-            | LegacyUnitOutcome::Corrupt { .. }
-            | LegacyUnitOutcome::Rejected { .. }
-            | LegacyUnitOutcome::ConstraintViolated { .. }
-            | LegacyUnitOutcome::CentralDown(_)) => Err(failure),
-        }
+
+        let _central = self.execution.take_central_turn().await;
+        let key = drain_due_key(workspace);
+        let mut statements = plan_due_table_change(
+            &DueTableChange::RemoveItem(key.clone()),
+            self.execution.now()?,
+        )?;
+        statements.push(fleet_engine::plan_due_item_attempt_clear(&key));
+        LegacyUnitOutcome::batch(
+            self.execution
+                .statement_host()
+                .run_batch(StatementBatch {
+                    statements,
+                    alarm: alarm_update(),
+                })
+                .await,
+        )?;
+        Ok(false)
     }
 }
 
-fn parse<T: std::str::FromStr>(value: &str, field: &str) -> Result<T, StoreFailure> {
-    value.parse().map_err(|_| corrupt(field))
+fn drain_position(
+    cursor: &central_storage::ReadOutcome,
+    row: &[SqlValue],
+) -> Result<ChangePosition, StoreFailure> {
+    let through: ChangePosition = match column(cursor, row, "drained_through_position")? {
+        SqlValue::Integer(value) => u64::try_from(value.get())
+            .ok()
+            .and_then(|value| ChangePosition::try_from(value).ok())
+            .ok_or_else(|| corrupt("mail_workspace_drains.drained_through_position"))?,
+        _ => return Err(corrupt("mail_workspace_drains.drained_through_position")),
+    };
+
+    Ok(through)
 }
+
 fn parse_time(value: &str, field: &str) -> Result<Timestamp, StoreFailure> {
-    let time: Timestamp = parse(value, field)?;
+    let time: Timestamp = value.parse().map_err(|_| corrupt(field))?;
     if !central_engine_model::supported_time(time) {
         return Err(corrupt(field));
     }

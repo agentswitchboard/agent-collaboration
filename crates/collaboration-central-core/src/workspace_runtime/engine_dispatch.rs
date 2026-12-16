@@ -1,4 +1,4 @@
-//! Core's concrete timed jobs and whole-unit execution.
+//! Core's timed jobs, ordered by source and isolated by subject.
 use super::mcp_dispatch::{McpDueKind, mcp_operation_subject, mcp_tool_approval_subject};
 use crate::WorkspaceRuntime;
 use crate::s4a_wake_composition::{S4aDueKind, s4a_delivery_subject, s4a_wake_subject};
@@ -6,10 +6,10 @@ use crate::s4b_schedule_composition::{S4bDueKind, s4b_run_subject, s4b_schedule_
 use central_engine_model::{
     DueEntry, DueListKind, DueRow, EngineTime, InstanceKey, MachineKind, RetirementThreshold,
 };
-use fleet_contracts::{AlarmResult, EngineSubject, LegacyUnitOutcome, ObservedControl};
+use fleet_contracts::{AlarmResult, EngineSubject, LegacyUnitOutcome};
 use fleet_engine::{
     DueCutoff, DueDiscoveryError, FleetEngine, OrderedRowControl, TimedDueDispatch, TimedRowOrder,
-    TimedRowOutcome, TimedSourceSchedule, WholeDueUnitControl, WholeUnitOutcome,
+    TimedRowOutcome, TimedSourceSchedule, WholeUnitOutcome,
 };
 use fleet_mail::{
     DirectMark, ExpireAt, SystemMessageExpiry, SystemMessageExpiryStore, insert_message,
@@ -31,6 +31,7 @@ pub enum DueKind {
     S4bScheduleRun,
     McpToolApproval,
     McpOperation,
+    WorkspaceDrain,
     #[cfg(feature = "test-support")]
     Probe,
 }
@@ -44,6 +45,7 @@ impl DueKind {
             Self::SystemMessageExpiry => {
                 <SystemMessageExpiry as central_engine_model::Machine>::KIND
             }
+            Self::WorkspaceDrain => MachineKind(DueListKind::WorkspaceDrains.machine_kind()),
             Self::NoticeWindow => fleet_notices::NOTICE_WINDOW_KIND,
             Self::S4aWake => S4aDueKind::Wake.machine_kind(),
             Self::S4aWakeDelivery => S4aDueKind::Delivery.machine_kind(),
@@ -123,6 +125,7 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             // before that batch's armed deadlines settle.
             DueKind::McpToolApproval,
             DueKind::McpOperation,
+            DueKind::WorkspaceDrain,
             #[cfg(feature = "test-support")]
             DueKind::Probe,
         ]
@@ -142,6 +145,7 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                     | DueKind::S4bScheduleRun
                     | DueKind::McpToolApproval
                     | DueKind::McpOperation
+                    | DueKind::WorkspaceDrain
             ) {
                 DueCutoff::BatchStart
             } else {
@@ -150,6 +154,10 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             // Rows that share a turn must run in sequence. Both orders use
             // the row's own attempt record when its due time is unreadable.
             row_order: match kind {
+                DueKind::WorkspaceDrain => TimedRowOrder::OneAtATime(OrderedRowControl {
+                    attempt_subject: WorkspaceRuntime::<H, S>::workspace_drain_subject,
+                    retirement_threshold: RetirementThreshold::NOTICE_UNITS,
+                }),
                 DueKind::NoticeWindow => TimedRowOrder::OneAtATime(OrderedRowControl {
                     attempt_subject: fleet_notices::notice_window_subject,
                     retirement_threshold: fleet_notices::NOTICE_WINDOW_RETIREMENT,
@@ -213,6 +221,7 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                 )
                 .await;
             }
+            DueKind::WorkspaceDrain => DueListKind::WorkspaceDrains,
             DueKind::Wake => DueListKind::Wakes,
             DueKind::Automation => DueListKind::Schedules,
             DueKind::DirectMessage => DueListKind::DirectMessages,
@@ -248,6 +257,9 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                         |occurrence| crate::engine_probe::ProbeEvent::Due { occurrence },
                     )
                     .await
+            }
+            DueKind::WorkspaceDrain => {
+                return runtime.dispatch_due_workspace_drain(engine, row).await;
             }
             DueKind::Wake => runtime.dispatch_due_wake(engine, row).await,
             DueKind::NoticeWindow => {
@@ -367,7 +379,8 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             | DueKind::S4aWakeDelivery
             | DueKind::S4bScheduleRun
             | DueKind::McpToolApproval
-            | DueKind::McpOperation => {}
+            | DueKind::McpOperation
+            | DueKind::WorkspaceDrain => {}
             #[cfg(feature = "test-support")]
             DueKind::Probe => {}
         }
@@ -381,41 +394,47 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
 }
 
 #[derive(Clone, Copy)]
-pub enum WholeKind {
-    Drains,
-}
-impl WholeKind {
-    pub(crate) fn description(self) -> WholeDueUnitControl {
-        match self {
-            Self::Drains => WholeDueUnitControl {
-                attempt_subject: EngineSubject {
-                    kind: MachineKind("legacy_workspace_drains"),
-                    key: InstanceKey("all".into()),
-                },
-                retirement_threshold: RetirementThreshold::NOTICE_UNITS,
-            },
-        }
-    }
-}
+pub enum WholeKind {}
 
 impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
-    pub(crate) async fn execute_whole_unit(
+    async fn dispatch_due_workspace_drain(
         &self,
-        kind: WholeKind,
-        now: EngineTime,
-        _subject: &EngineSubject,
-        _observed: &ObservedControl,
-    ) -> Result<WholeUnitOutcome, LegacyUnitOutcome> {
-        let mut work = AlarmResult::default();
-        match kind {
-            WholeKind::Drains => {
+        engine: &FleetEngine<'_, Self>,
+        row: DueRow,
+    ) -> TimedRowOutcome {
+        let subject = Self::workspace_drain_subject(row.key);
+        let (work, down) = engine
+            .run_attempt_controlled_unit(&subject, RetirementThreshold::NOTICE_UNITS, async |_| {
+                let workspace = subject
+                    .key
+                    .0
+                    .parse::<workspace_model::WorkspaceId>()
+                    .map_err(|_| {
+                        fleet_runtime_ports::workspace_decode_error::corrupt(
+                            "mail_workspace_drains.workspace_id",
+                        )
+                    })?;
+                let Some(_turn) = self.execution.workspace_turns().try_take(&workspace) else {
+                    return Ok(WholeUnitOutcome::Skipped);
+                };
                 #[cfg(feature = "test-support")]
                 self.execution
                     .count_legacy_invocation(|count| count.drains += 1);
-                work.workspaces_drained = self.drain_due_workspaces(now).await?;
-            }
+                let ran = self
+                    .drain_one_due_workspace(&workspace)
+                    .await
+                    .map_err(|error| error.in_workspace(&workspace))?;
+                Ok(WholeUnitOutcome::Completed(AlarmResult {
+                    workspaces_drained: usize::from(ran),
+                    ..AlarmResult::default()
+                }))
+            })
+            .await;
+        if down {
+            TimedRowOutcome::CentralStoreFailed
+        } else {
+            TimedRowOutcome::Handled(work)
         }
-        Ok(WholeUnitOutcome::Completed(work))
     }
 
     /// One due window under its own `notice_window` attempt record (O2): its

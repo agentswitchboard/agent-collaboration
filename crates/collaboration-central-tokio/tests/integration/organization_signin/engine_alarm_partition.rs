@@ -13,7 +13,7 @@ use central_storage::SqlValue;
 
 /// The smallest due time the alarm policy can publish, minus one.
 const BELOW_PUBLISHABLE: i64 = -9_223_372_036_855;
-const DRAINS: &str = "legacy_workspace_drains";
+const DRAINS: &str = "workspace_drain";
 
 /// Records a failing attempt for `kind` and `subject`, next tried at `next_try_at`.
 async fn failing_record(
@@ -76,8 +76,8 @@ async fn a_live_source_whose_control_row_holds_no_time_still_wakes_at_its_next_t
     failing_record(
         &engine,
         "019f0000-0000-7000-8000-0000000000d2",
+        "engine_source",
         DRAINS,
-        "all",
         stamp(drain_try),
     )
     .await;
