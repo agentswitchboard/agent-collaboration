@@ -74,11 +74,7 @@ impl CentralStatements {
 
 impl DirectMessageStore for CentralStatements {
     worker_read!(read_retained_send, DirectSendLookup, RetainedDirectSendRead);
-    worker_read!(
-        read_offer_page,
-        OfferPageLookup,
-        Vec<fleet_contracts::mail_link::WindowedDelivery>
-    );
+    worker_read!(read_offer_page, OfferPageLookup, fleet_mail::OfferPageRead);
     worker_read!(read_offer, DirectOfferLookup, Option<DirectOffer>);
     worker_write!(
         direct_store_writes,

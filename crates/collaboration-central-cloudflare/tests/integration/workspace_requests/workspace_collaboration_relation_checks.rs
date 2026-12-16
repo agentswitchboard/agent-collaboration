@@ -108,13 +108,13 @@ pub(super) async fn verify_mismatched_invitation_collaboration_id_rejected_by_cp
 
     assert!(matches!(
         runtime.windowed_welcome_ids(&pair.caller_b.token).await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(Some(ids)) if ids.is_empty()
     ));
     assert!(matches!(
         runtime
             .prepare_windowed_delivery_status(&pair.caller_b.token, &notice_id)
             .await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(ref status) if status == "ineligible"
     ));
 
     pair.post_shared_thread_for_b(9184, "Workerd post blocked by mismatched collab_id")

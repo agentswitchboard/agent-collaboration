@@ -5,9 +5,11 @@ use collaboration_central_core::ticket_authority_feed::{
     MAX_MACHINE_SESSIONS_PER_SOCKET, MAX_PERSON_SESSIONS_PER_SOCKET, PersistedTicketFeedCursor,
     TicketAuthorityScope,
 };
-use fleet_contracts::MachineConnectionAttachment;
+use collaboration_central_core::welcome_scan_policy::RemoteRetries;
+use fleet_contracts::{MachineConnectionAttachment, mail_link::WelcomeRawCursor};
 use serde::{Deserialize, Serialize};
 use worker::{Result, State, WebSocket};
+use workspace_ids::CentralSessionId;
 use workspace_ids::{MachineId, PersonId, RouterRunId};
 
 pub(super) const SOCKET_TAG_PREFIX: &str = "typed-link:";
@@ -23,11 +25,98 @@ pub(super) struct SocketAttachment {
     pub(super) mac_calls: SocketMacCallState,
     #[serde(default)]
     pub(super) mail_offers: SocketDirectMailOffers,
+    #[serde(
+        rename = "p",
+        default,
+        skip_serializing_if = "SocketPendingMailDrains::is_empty"
+    )]
+    pub(super) pending_mail_drains: SocketPendingMailDrains,
     /// An open marker without cursors requires a new sync.
     #[serde(default)]
     pub(super) ticket_feed_open: bool,
     #[serde(default)]
     pub(super) ticket_feeds: Vec<PersistedTicketFeedCursor>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SocketPendingMailDrains {
+    #[serde(rename = "w", default, skip_serializing_if = "Option::is_none")]
+    pub(super) initial_welcome: Option<WelcomeRawCursor>,
+    #[serde(rename = "a", default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) deferred_direct_active: bool,
+    #[serde(rename = "e", default, skip_serializing_if = "is_zero_u64")]
+    pub(super) deferred_direct_epoch: u64,
+    #[serde(rename = "c", default, skip_serializing_if = "Option::is_none")]
+    pub(super) deferred_direct_cursor: Option<WelcomeRawCursor>,
+    #[serde(rename = "m", default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) moved_backlogs: Vec<(CentralSessionId, Option<WelcomeRawCursor>, u64)>,
+    #[serde(rename = "r", default, skip_serializing_if = "RemoteRetries::is_empty")]
+    pub(super) retries: RemoteRetries,
+}
+
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Serde calls skip_serializing_if with a field reference"
+    )
+)]
+fn is_zero_u64(epoch: &u64) -> bool {
+    *epoch == 0
+}
+
+impl SocketPendingMailDrains {
+    fn is_empty(&self) -> bool {
+        !self.has_active_drains()
+            && self.deferred_direct_cursor.is_none()
+            && self.deferred_direct_epoch == 0
+            && self.retries.is_empty()
+    }
+
+    pub(super) fn enqueue_moved_backlog(
+        &mut self,
+        session: &CentralSessionId,
+        next: &mut Option<WelcomeRawCursor>,
+    ) -> bool {
+        use fleet_contracts::mail_link::MAX_PERSISTED_MOVED_BACKLOG_CURSORS;
+        if next.is_none() {
+            self.moved_backlogs.retain(|(key, _, _)| key != session);
+        } else if let Some((_, cursor, epoch)) = self
+            .moved_backlogs
+            .iter_mut()
+            .find(|(key, _, _)| key == session)
+        {
+            *cursor = next.take();
+            *epoch = epoch.wrapping_add(1);
+        } else if self.moved_backlogs.len() < MAX_PERSISTED_MOVED_BACKLOG_CURSORS {
+            self.moved_backlogs.push((session.clone(), next.take(), 0));
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn has_active_drains(&self) -> bool {
+        self.initial_welcome.is_some()
+            || self.deferred_direct_active
+            || !self.moved_backlogs.is_empty()
+    }
+}
+
+pub(super) fn mutate_pending_mail_drains<T>(
+    socket: &WebSocket,
+    offers: Option<SocketDirectMailOffers>,
+    update: impl FnOnce(&mut SocketPendingMailDrains) -> T,
+) -> Result<T> {
+    let mut current = SocketAttachment::read(socket)?
+        .ok_or_else(|| worker::Error::RustError("connection identity missing".into()))?;
+    if let Some(offers) = offers {
+        current.mail_offers = offers;
+    }
+    let output = update(&mut current.pending_mail_drains);
+    current.save(socket)?;
+    Ok(output)
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -94,6 +183,7 @@ impl SocketAttachment {
             registered_run: None,
             mac_calls: SocketMacCallState::default(),
             mail_offers: SocketDirectMailOffers::default(),
+            pending_mail_drains: Default::default(),
             ticket_feed_open: false,
             ticket_feeds: Vec::new(),
         }

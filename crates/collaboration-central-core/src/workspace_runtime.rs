@@ -55,6 +55,9 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     #[cfg(feature = "test-support")]
     idle_renewal_send_failure: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
+    pub(crate) mail_admission_failure:
+        std::sync::Mutex<crate::mail_delivery_authority::AdmissionFault>,
+    #[cfg(feature = "test-support")]
     pub(crate) mail_offer_read_failure: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
     mail_offer_write_failure: std::sync::atomic::AtomicBool,
@@ -94,6 +97,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             machine_restore_failure: Default::default(),
             #[cfg(feature = "test-support")]
             idle_renewal_send_failure: Default::default(),
+            #[cfg(feature = "test-support")]
+            mail_admission_failure: Default::default(),
             #[cfg(feature = "test-support")]
             mail_offer_read_failure: Default::default(),
             #[cfg(feature = "test-support")]

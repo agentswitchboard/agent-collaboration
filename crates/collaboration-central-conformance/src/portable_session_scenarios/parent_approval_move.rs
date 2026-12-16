@@ -675,3 +675,7 @@ pub async fn run_parent_approval_three_route_move(
     assert_eq!(reopened_state_2, text("ended"));
     Ok(())
 }
+
+#[path = "paged_parent_approvals.rs"]
+mod paged_parent_approvals;
+pub use paged_parent_approvals::run_paged_parent_approvals;

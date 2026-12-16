@@ -3,8 +3,11 @@
 mod corrupt_attempt;
 #[path = "approval_dispatch_holder_offer.rs"]
 mod holder_offer;
+#[path = "notice_deadline_rollback.rs"]
+mod notice_deadline_rollback;
 #[path = "approval_dispatch_snapshot.rs"]
 mod stored_snapshot;
+pub use notice_deadline_rollback::verify_notice_deadline_rollback;
 use std::{future::Future, num::NonZeroUsize};
 pub use stored_snapshot::approval_snapshot;
 use stored_snapshot::assert_write_order;
@@ -51,6 +54,7 @@ pub trait ApprovalDispatchRollbackHost: Sized {
     fn connect_person(&self, person: &Person)
     -> impl Future<Output = Result<PersonApprovalSocket>>;
     fn arm(&self, cut: Option<NonZeroUsize>) -> impl Future<Output = Result<()>>;
+    fn arm_corrupt(&self, cut: NonZeroUsize) -> impl Future<Output = Result<()>>;
     fn trace(&self) -> impl Future<Output = Result<ApprovalWriteTrace>>;
     fn prepare_notice_recovery(&self) -> impl Future<Output = Result<()>>;
     fn finish_notice_recovery(&self) -> impl Future<Output = Result<()>>;

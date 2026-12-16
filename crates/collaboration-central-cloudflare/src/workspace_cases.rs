@@ -293,6 +293,18 @@ pub(super) async fn control(
         );
         return Response::from_json(&true);
     }
+    if path == "/test/approval-write-probe-corrupt" {
+        let cut: std::num::NonZeroUsize = request.json().await?;
+        object.controls.approval_write_probe.arm_failure(
+            Some(cut),
+            central_storage::StoreFailure::Corrupt {
+                reason: central_storage::CorruptReason::BadValue {
+                    column: "approval_requests.deadline_ms".into(),
+                },
+            },
+        );
+        return Response::from_json(&true);
+    }
     if path == "/test/approval-write-probe-arm" {
         object
             .controls
@@ -561,6 +573,56 @@ pub(super) async fn control(
             };
             Response::from_json(&result)
         }
+        "/test/park-mail-pump" => {
+            object
+                .mail_offers
+                .park_pump
+                .store(request.json().await?, std::sync::atomic::Ordering::Relaxed);
+            Response::from_json(&true)
+        }
+        "/test/pending-mail-drains" => {
+            let machine: String = request.json().await?;
+            let socket = object
+                .state
+                .get_websockets_with_tag(&machine)
+                .into_iter()
+                .find(super::workspace_socket_attachment::socket_open)
+                .ok_or_else(|| error("machine socket missing"))?;
+            let attachment = super::workspace_socket_attachment::SocketAttachment::read(&socket)?
+                .ok_or_else(|| error("missing attachment"))?;
+            Response::from_json(&attachment.pending_mail_drains)
+        }
+        "/test/first-mail-scan" => {
+            let token: String = request.json().await?;
+            let connection = runtime
+                .admit_machine_connection(&token)
+                .await
+                .map_err(error)?
+                .map_err(|_| error("refused"))?;
+            let fleet_contracts::mail_link::WelcomeScanOutcome::Ready(page) = runtime
+                .windowed_welcome_scan_page_in_held_turn(
+                    connection.attachment_ref(),
+                    None,
+                    None,
+                    false,
+                )
+                .await
+                .map_err(error)?
+            else {
+                return Err(error("lapsed"));
+            };
+            Response::from_json(&(
+                page.deliveries.len(),
+                page.exhausted,
+                page.next_cursor.map(|key| key.message_id),
+            ))
+        }
+        "/test/mail-admission-failure" => {
+            let (targets, remote, remaining) = request.json().await?;
+            runtime.fail_mail_admissions(targets, remote, remaining);
+            Response::from_json(&true)
+        }
+        "/test/mail-admission-count" => Response::from_json(&runtime.mail_admission_count()),
         "/test/windowed-welcome-ids" => {
             let token: String = request.json().await?;
             let result: std::result::Result<
@@ -577,7 +639,12 @@ pub(super) async fn control(
                     let mut lapsed = false;
                     loop {
                         match runtime
-                            .windowed_welcome_page(&attachment, cursor.as_ref())
+                            .windowed_welcome_scan_page_in_held_turn(
+                                &attachment,
+                                cursor.as_ref(),
+                                None,
+                                false,
+                            )
                             .await
                         {
                             Err(failure) => {
@@ -585,18 +652,19 @@ pub(super) async fn control(
                                 break;
                             }
                             Ok(
-                                fleet_contracts::mail_link::WelcomeDeliveryPage::AuthorityLapsed(_),
+                                fleet_contracts::mail_link::WelcomeScanOutcome::AuthorityLapsed(_),
                             ) => {
                                 lapsed = true;
                                 break;
                             }
-                            Ok(fleet_contracts::mail_link::WelcomeDeliveryPage::Ready(rows)) => {
-                                cursor = rows
-                                    .last()
-                                    .map(fleet_contracts::mail_link::WindowedDelivery::cursor);
-                                let count = rows.len();
-                                all_ids.extend(rows.into_iter().map(|row| row.message.message_id));
-                                if count < fleet_contracts::mail_link::WELCOME_PAGE_SIZE {
+                            Ok(fleet_contracts::mail_link::WelcomeScanOutcome::Ready(rows)) => {
+                                cursor = rows.next_cursor;
+                                all_ids.extend(
+                                    rows.deliveries
+                                        .into_iter()
+                                        .map(|row| row.message.message_id),
+                                );
+                                if rows.exhausted {
                                     break;
                                 }
                             }
@@ -627,6 +695,7 @@ pub(super) async fn control(
                         Ok(fleet_contracts::mail_link::WindowedDeliveryDecision::Ready(_)) => {
                             Ok("ready")
                         }
+                        Ok(fleet_contracts::mail_link::WindowedDeliveryDecision::RemoteWorkspaceUnavailable)=>Ok("remoteWorkspaceUnavailable"),
                         Ok(fleet_contracts::mail_link::WindowedDeliveryDecision::Ineligible) => {
                             Ok("ineligible")
                         }

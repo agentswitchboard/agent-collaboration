@@ -103,6 +103,27 @@ impl ApprovalDispatchRollbackHost for ApprovalRollbackFixture {
         Ok(())
     }
 
+    async fn arm_corrupt(&self, cut: NonZeroUsize) -> Result<()> {
+        let owner = self
+            .machine
+            .host
+            .central(&self.machine.organization_id)
+            .await?;
+        owner
+            .runtime()
+            .statement_host()
+            .approval_write_probe()
+            .arm_failure(
+                Some(cut),
+                central_storage::StoreFailure::Corrupt {
+                    reason: central_storage::CorruptReason::BadValue {
+                        column: "approval_requests.deadline_ms".into(),
+                    },
+                },
+            );
+        Ok(())
+    }
+
     async fn trace(&self) -> Result<ApprovalWriteTrace> {
         let owner = self
             .machine
@@ -283,4 +304,12 @@ async fn production_link_approval_floors_roll_back_with_each_operation() -> Resu
         verify_approval_dispatch_rollback(ApprovalRollbackFixture::open, case).await?;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn notice_deadline_corruption_rolls_back_earlier_healthy_offers() -> Result<()> {
+    let host = ApprovalRollbackFixture::open().await?;
+    let result=collaboration_central_conformance::approval_dispatch_rollback::verify_notice_deadline_rollback(&host).await;
+    host.close().await?;
+    result
 }
