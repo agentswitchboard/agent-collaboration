@@ -206,6 +206,28 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 filter = "package(=collaboration-runtime) & test(/^provider_acp_session_route::tests::/)"
 slow-timeout = { period = "30s", terminate-after = 2 }
 
+# Native scheduled prompt runner unit tests advance only the injected ManualClock.
+# Bound each case strictly below NativeProtocolConnection's 30 s real-time fallback
+# so a missing pre-start deadline guard fails fast instead of passing after 30 s
+# of wall-clock time (AGENTS.md "Time").
+[[profile.default.overrides]]
+filter = "package(=collaboration-runtime) & test(/^native_scheduled_prompt_runner::tests::/)"
+slow-timeout = { period = "5s", terminate-after = 2 }
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-runtime) & test(/^native_scheduled_prompt_runner::tests::/)"
+slow-timeout = { period = "5s", terminate-after = 2 }
+
+# Bound the permanent ignored real codex app-server integration journey so a
+# stalled child process cannot spin unboundedly under the default profile.
+[[profile.default.overrides]]
+filter = "package(=collaboration-runtime) & test(/^native_scheduled_prompt_runner::codex_app_server_tests::/)"
+slow-timeout = { period = "60s", terminate-after = 2 }
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-runtime) & test(/^native_scheduled_prompt_runner::codex_app_server_tests::/)"
+slow-timeout = { period = "60s", terminate-after = 2 }
+
 # The header-first sign-in cases withhold every body byte on an open socket and
 # never move the injected clock; a client that waited for that body would never
 # answer. The runner bounds each case instead (AGENTS.md "Time").
