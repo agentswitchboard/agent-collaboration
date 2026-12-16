@@ -11,10 +11,10 @@ use central_storage::{BatchOutcome, CorruptReason, SqlValue, Statement, StoreCal
 use fleet_engine::{CheckedDueFailure, FailureRecord};
 use fleet_lent_transaction::CentralTransaction;
 use fleet_mail::{
-    AdmittedDirectSend, AppliedDirectStatus, ApplyMark, ApplyReceipt, DirectMark,
+    AdmittedDirectSend, AppliedDirectStatus, ApplyMark, ApplyReceiptBatch, DirectMark,
     DirectMessageStore, DirectOffer, DirectOfferLookup, DirectReadFailure, DirectSendLookup,
     DirectSendResult, DirectWriteFailure, OfferPageLookup, OwnedDirectStatus, RejectedDirectMark,
-    RestoredMailReceipt, RetainedDirectSendRead,
+    RestoredMailReceiptBatch, RetainedDirectSendRead,
 };
 use fleet_runtime::{ClockIds, FleetRuntime};
 use fleet_runtime_ports::{Clock, IdSource, SyncTime};
@@ -286,10 +286,10 @@ impl DirectMessageStore for OutsideWakeDispatch {
     forbidden_call!(read_retained_send(DirectSendLookup) -> Result<RetainedDirectSendRead, DirectReadFailure>);
     forbidden_call!(apply_direct_send(AdmittedDirectSend) -> Result<DirectSendResult, DirectWriteFailure>);
     forbidden_call!(
-        apply_receipt(
-            RestoredMailReceipt,
+        apply_receipt_batch(
+            RestoredMailReceiptBatch,
             Arc<dyn IdSource>,
-        ) -> Result<ApplyReceipt, DirectWriteFailure>
+        ) -> Result<ApplyReceiptBatch, DirectWriteFailure>
     );
     forbidden_call!(apply_mark(DirectMark) -> Result<ApplyMark, CheckedDueFailure>);
     forbidden_call!(

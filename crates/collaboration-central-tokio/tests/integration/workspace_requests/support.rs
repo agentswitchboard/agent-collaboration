@@ -542,3 +542,37 @@ pub async fn admitted_organization<C: runtime_primitives::Clock + ?Sized>(
     create_workspace(host, &caller).await;
     Ok(caller)
 }
+
+pub(super) async fn settle_one_receipt(
+    runtime: &collaboration_central_core::WorkspaceRuntime<
+        collaboration_central_tokio::ObjectStorage,
+        collaboration_central_tokio::TokioWorkspaceStores,
+    >,
+    connection: &fleet_contracts::MachineConnectionAttachment,
+    message_id: &workspace_ids::MessageId,
+    receipt: impl Into<fleet_mail::MailReceiptPayload>,
+) -> Result<fleet_contracts::mail_link::MailReceiptSettlement, central_storage::StoreFailure> {
+    use collaboration_central_core::{MailReceiptBatchSettlement, MailReceiptItemOutcome};
+    use fleet_contracts::mail_link::MailReceiptSettlement;
+    let payload = receipt.into();
+    let frame = [central_link_protocol::Receipt {
+        message_id: message_id.clone(),
+        kind: payload.kind,
+        target_generation: payload.target_generation,
+    }];
+    Ok(
+        match runtime.apply_delivery_receipts(connection, &frame).await? {
+            MailReceiptBatchSettlement::AuthorityLapsed(cause) => {
+                MailReceiptSettlement::AuthorityLapsed(cause)
+            }
+            MailReceiptBatchSettlement::Settled(mut items) => match items
+                .pop()
+                .ok_or(central_storage::StoreFailure::Unavailable)?
+                .outcome
+            {
+                MailReceiptItemOutcome::Applied => MailReceiptSettlement::Applied,
+                MailReceiptItemOutcome::Stop(result) => MailReceiptSettlement::Stop(result),
+            },
+        },
+    )
+}

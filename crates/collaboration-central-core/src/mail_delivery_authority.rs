@@ -14,8 +14,7 @@ use fleet_contracts::mail_link::{
 use fleet_contracts::{
     MachineConnectionAttachment,
     mail_link::{
-        MachineLinkCloseCode, MailReceiptSettlement, WelcomeDeliveryCursor, WelcomeDeliveryPage,
-        WindowedDeliveryDecision,
+        MachineLinkCloseCode, WelcomeDeliveryCursor, WelcomeDeliveryPage, WindowedDeliveryDecision,
     },
 };
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
@@ -42,90 +41,6 @@ pub struct MailRefillOutcome {
 }
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
-    pub async fn apply_delivery_receipt(
-        &self,
-        connection: &MachineConnectionAttachment,
-        message_id: &MessageId,
-        receipt: impl Into<fleet_mail::MailReceiptPayload>,
-    ) -> Result<MailReceiptSettlement, StoreFailure> {
-        let result = self
-            .settle_receipt(connection, message_id, receipt.into())
-            .await;
-        #[cfg(feature = "test-support")]
-        if matches!(&result, Ok(MailReceiptSettlement::Applied)) {
-            self.execution
-                .pause_points()
-                .reached_engine(
-                    fleet_runtime::PausePoint::AfterEngineCommit,
-                    message_id.as_str(),
-                )
-                .await;
-        }
-        if matches!(
-            &result,
-            Ok(MailReceiptSettlement::Applied) | Err(StoreFailure::AnswerLost)
-        ) {
-            let _ = self.after_event().await;
-        }
-        result
-    }
-
-    async fn settle_receipt(
-        &self,
-        connection: &MachineConnectionAttachment,
-        message_id: &MessageId,
-        receipt: fleet_mail::MailReceiptPayload,
-    ) -> Result<MailReceiptSettlement, StoreFailure> {
-        let _turn = self.execution.take_central_turn().await;
-        if connection.organization_id() != self.execution.organization() {
-            return Ok(MailReceiptSettlement::AuthorityLapsed(
-                MachineLinkCloseCode::Inactive,
-            ));
-        }
-        fleet_machine_login::link_authority::validate_shape(connection)?;
-        let time = self
-            .machine_login_time(connection.organization_id())
-            .await?;
-        let receipt = match self
-            .machine_login_service()
-            .restore_receipt(connection, time, message_id.clone(), receipt)
-            .await?
-        {
-            Ok(restored) => restored,
-            Err(refusal) => return Ok(MailReceiptSettlement::AuthorityLapsed(refusal.close)),
-        };
-        let ids = self.execution.shared_ids();
-        #[cfg(feature = "test-support")]
-        self.execution
-            .pause_points()
-            .reached_central(fleet_runtime::PausePoint::BeforeReceiptTransaction)
-            .await;
-
-        let applied = self
-            .direct_messages
-            .apply_receipt(receipt, ids)
-            .await
-            .map_err(StoreFailure::from)?;
-        Ok(match applied {
-            fleet_mail::ApplyReceipt::Applied {
-                ready,
-                retired_recipient,
-            } => {
-                if let Some(machine) = retired_recipient {
-                    (self.mail_claim_retired)(machine);
-                }
-                if let Some(ready) = ready {
-                    (self.mail_delivery_ready)(ready);
-                }
-                MailReceiptSettlement::Applied
-            }
-            fleet_mail::ApplyReceipt::Stop(result) => MailReceiptSettlement::Stop(result),
-            fleet_mail::ApplyReceipt::AuthorityLapsed(cause) => {
-                MailReceiptSettlement::AuthorityLapsed(cause)
-            }
-        })
-    }
-
     /// Read the next page of direct and system messages with an open window.
     pub async fn windowed_welcome_page(
         &self,

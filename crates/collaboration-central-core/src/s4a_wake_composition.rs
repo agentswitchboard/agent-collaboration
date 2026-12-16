@@ -38,9 +38,9 @@ use workspace_model::automation_timing::DeliveryId;
 
 #[path = "s4a_wake_receipts.rs"]
 mod receipts;
+pub use receipts::apply_receipt_batch_with_wakes;
 #[cfg(feature = "test-support")]
-pub use receipts::S4aWakeCommand;
-pub use receipts::apply_receipt_with_wakes;
+pub use receipts::{S4aWakeCommand, fail_receipt_batch_after_first_step};
 
 /// The host's loan of one organization transaction to Core's S4a work.
 pub trait S4aWakeTransactions: Send + Sync {

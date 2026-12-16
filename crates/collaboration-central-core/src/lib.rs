@@ -105,6 +105,11 @@ mod central_timer_plans;
 mod central_timers;
 mod direct_send_requests;
 mod mail_delivery_authority;
+mod mail_receipt_outcome;
+mod mail_receipt_settlement;
+pub use mail_receipt_outcome::{
+    MailReceiptBatchSettlement, MailReceiptItemOutcome, MailReceiptSettlementItem,
+};
 pub mod mcp_control_plane;
 pub mod welcome_scan_policy;
 pub use mail_delivery_authority::{MailRefillOutcome, PreparedMailOffer};
@@ -112,9 +117,11 @@ mod notice_mailbox;
 mod s4a_wake_composition;
 #[cfg(feature = "test-support")]
 pub use s4a_wake_composition::S4aWakeCommand;
+#[cfg(feature = "test-support")]
+pub use s4a_wake_composition::fail_receipt_batch_after_first_step;
 pub use s4a_wake_composition::{
     ExpiredWakeMail, RejectedS4aDue, S4aDueApplied, S4aDueKind, S4aDueRollback, S4aDueWork,
-    S4aWakeTransactions, apply_receipt_with_wakes,
+    S4aWakeTransactions, apply_receipt_batch_with_wakes,
 };
 mod keep_warm_calls;
 mod s4a_wake_session_calls;

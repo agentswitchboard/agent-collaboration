@@ -2,9 +2,9 @@ SELECT mail_messages.message_id AS "message_id!: String",mail_messages.sender,ma
        mail_messages.failure_reason,mail_messages.source_change_id,mail_messages.recipient_actor,mail_messages.source_workspace_id,mail_messages.source_thread_id,
        mail_messages.created_at,mail_messages.updated_at,mail_messages.delivery_window_ends_at,mail_messages.cancel_due_at,mail_messages.deadline_settled_at,
        mail_messages.target_central_session_id,
-       ts.current_machine_id AS resolved_machine_id,
-       ts.current_agent_session_id AS resolved_agent_session_id,
-       ts.attachment_generation AS resolved_attachment_generation
+       ts.current_machine_id AS "resolved_machine_id?: String",
+       ts.current_agent_session_id AS "resolved_agent_session_id?: String",
+       ts.attachment_generation AS "resolved_attachment_generation?: i64"
 FROM mail_messages
 LEFT JOIN actor_machine_sessions AS ts ON ts.central_session_id = mail_messages.target_central_session_id
 LEFT JOIN login_machine_approvals AS te ON te.approval_id = ts.current_enrollment_id

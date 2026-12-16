@@ -2,7 +2,7 @@
 //! deliveries. The mail owner names the message and how it settled; it never reads or writes
 //! a wake. The composer advances the matching delivery in the same transaction, before it
 //! commits.
-use crate::direct_store_port::ApplyReceipt;
+use crate::direct_store_port::SettledReceiptOutcome;
 use workspace_ids::{MachineId, MessageId};
 use workspace_model::{Timestamp, central_mail::MessageRefusal};
 
@@ -41,14 +41,14 @@ pub struct HeldWakeRefusal {
 }
 
 /// A receipt's outcome, and the wake mail message it settled, when it settled one.
-pub struct AppliedReceipt {
-    pub outcome: ApplyReceipt,
+pub(crate) struct AppliedReceipt {
+    pub outcome: SettledReceiptOutcome,
     pub settled_wake: Option<WakeMailSettled>,
     pub held_wake_refusal: Option<HeldWakeRefusal>,
 }
 
-impl From<ApplyReceipt> for AppliedReceipt {
-    fn from(outcome: ApplyReceipt) -> Self {
+impl From<SettledReceiptOutcome> for AppliedReceipt {
+    fn from(outcome: SettledReceiptOutcome) -> Self {
         Self {
             outcome,
             settled_wake: None,

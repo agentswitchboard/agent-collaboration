@@ -16,14 +16,14 @@ async fn overdue_receipt_or_status_settles_before_later_evidence() {
         if initial_receipt {
             let caller = fixture.fresh_caller(&fixture.caller).await;
             assert_eq!(
-                central
-                    .apply_delivery_receipt(
-                        &caller.connection().attachment(),
-                        &message_id,
-                        ReceiptKind::Delivered { arrived_at: now }
-                    )
-                    .await
-                    .unwrap(),
+                crate::workspace_requests::support::settle_one_receipt(
+                    &central,
+                    &caller.connection().attachment(),
+                    &message_id,
+                    ReceiptKind::Delivered { arrived_at: now }
+                )
+                .await
+                .unwrap(),
                 MailReceiptSettlement::Applied
             );
         }
@@ -71,10 +71,14 @@ async fn overdue_receipt_or_status_settles_before_later_evidence() {
                 completed_at: later,
             }
         };
-        let settlement = central
-            .apply_delivery_receipt(&caller.connection().attachment(), &message_id, late_receipt)
-            .await
-            .unwrap();
+        let settlement = crate::workspace_requests::support::settle_one_receipt(
+            &central,
+            &caller.connection().attachment(),
+            &message_id,
+            late_receipt,
+        )
+        .await
+        .unwrap();
         assert_eq!(settlement, MailReceiptSettlement::Applied);
         let state = if is_refusal { "refused" } else { "seen" };
         let outcome = if initial_receipt {
@@ -133,13 +137,13 @@ async fn corrupt_deadline_candidates_reach_typed_owners_and_never_settle() {
             .unwrap();
         assert_eq!(candidate.rows, [[text(&message_id)]]);
         let caller = fixture.fresh_caller(&fixture.caller).await;
-        let rejected = central
-            .apply_delivery_receipt(
-                &caller.connection().attachment(),
-                &message_id,
-                ReceiptKind::Seen { completed_at: now },
-            )
-            .await;
+        let rejected = crate::workspace_requests::support::settle_one_receipt(
+            &central,
+            &caller.connection().attachment(),
+            &message_id,
+            ReceiptKind::Seen { completed_at: now },
+        )
+        .await;
         assert!(
             matches!(rejected, Err(StoreFailure::Corrupt { reason: central_storage::CorruptReason::BadValue { column: reported } }) if reported.ends_with(column))
         );

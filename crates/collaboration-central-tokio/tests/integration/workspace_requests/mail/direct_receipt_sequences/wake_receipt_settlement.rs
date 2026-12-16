@@ -58,17 +58,17 @@ async fn submit(
     message: &workspace_ids::MessageId,
     receipt: ReceiptKind,
 ) -> MailReceiptSettlement {
-    central
-        .apply_delivery_receipt(
-            &fixture.caller.connection().attachment(),
-            message,
-            fleet_mail::MailReceiptPayload {
-                kind: receipt,
-                target_generation: None,
-            },
-        )
-        .await
-        .unwrap()
+    crate::workspace_requests::support::settle_one_receipt(
+        central,
+        &fixture.caller.connection().attachment(),
+        message,
+        fleet_mail::MailReceiptPayload {
+            kind: receipt,
+            target_generation: None,
+        },
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]

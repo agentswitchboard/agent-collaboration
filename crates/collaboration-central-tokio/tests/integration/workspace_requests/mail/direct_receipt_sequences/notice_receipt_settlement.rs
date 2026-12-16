@@ -38,17 +38,17 @@ async fn a_seen_receipt_cannot_settle_a_notice_and_ambiguous_session_keeps_its_r
             .rows
     };
     let submit = async |message_id: workspace_ids::MessageId, receipt| {
-        central
-            .apply_delivery_receipt(
-                &fixture.caller.connection().attachment(),
-                &message_id,
-                fleet_mail::MailReceiptPayload {
-                    kind: receipt,
-                    target_generation: None,
-                },
-            )
-            .await
-            .unwrap()
+        crate::workspace_requests::support::settle_one_receipt(
+            &central,
+            &fixture.caller.connection().attachment(),
+            &message_id,
+            fleet_mail::MailReceiptPayload {
+                kind: receipt,
+                target_generation: None,
+            },
+        )
+        .await
+        .unwrap()
     };
     assert_eq!(
         submit(notice_id.clone(), ReceiptKind::Seen { completed_at: now }).await,
@@ -109,13 +109,13 @@ async fn a_seen_receipt_cannot_settle_a_notice_and_ambiguous_session_keeps_its_r
             kind: ReceiptKind::Delivered { arrived_at: now },
             target_generation: None,
         };
-        let rejected = central
-            .apply_delivery_receipt(
-                &fixture.caller.connection().attachment(),
-                &notice_id,
-                receipt,
-            )
-            .await;
+        let rejected = crate::workspace_requests::support::settle_one_receipt(
+            &central,
+            &fixture.caller.connection().attachment(),
+            &notice_id,
+            receipt,
+        )
+        .await;
         assert!(
             matches!(rejected, Err(StoreFailure::Corrupt { .. })),
             "{rejected:?}"

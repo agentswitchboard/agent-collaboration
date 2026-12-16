@@ -55,6 +55,12 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     #[cfg(feature = "test-support")]
     idle_renewal_send_failure: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
+    pub(crate) receipt_probe: std::sync::Mutex<crate::mail_receipt_outcome::ReceiptClaimProbe>,
+    #[cfg(feature = "test-support")]
+    pub(crate) lose_receipt_answer: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-support")]
+    pub(crate) after_event_calls: std::sync::atomic::AtomicUsize,
+    #[cfg(feature = "test-support")]
     pub(crate) mail_admission_failure:
         std::sync::Mutex<crate::mail_delivery_authority::AdmissionFault>,
     #[cfg(feature = "test-support")]
@@ -97,6 +103,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             machine_restore_failure: Default::default(),
             #[cfg(feature = "test-support")]
             idle_renewal_send_failure: Default::default(),
+            #[cfg(feature = "test-support")]
+            receipt_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            lose_receipt_answer: Default::default(),
+            #[cfg(feature = "test-support")]
+            after_event_calls: Default::default(),
             #[cfg(feature = "test-support")]
             mail_admission_failure: Default::default(),
             #[cfg(feature = "test-support")]

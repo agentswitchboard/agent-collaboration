@@ -11,10 +11,10 @@ use central_link_protocol::{
     CentralCall, DataFrame, FrameDirection, LinkFrame, ProtocolError, ReceiptResult,
     RequestStatusAnswer, decode_text,
 };
+use collaboration_central_core::MailReceiptBatchSettlement;
 use collaboration_central_core::{
     MachineLinkRequestAuthority, RenewalTermination, ValidatedMachineConnection, WorkspaceRuntime,
 };
-use fleet_contracts::mail_link::MailReceiptSettlement;
 use std::sync::Arc;
 use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -532,47 +532,34 @@ async fn serve_link(
                 receipts,
             }) => {
                 let attachment = connection.attachment();
-                let mut results = Vec::with_capacity(receipts.receipts().len());
-                for receipt in receipts.receipts() {
-                    match runtime
-                        .apply_delivery_receipt(
-                            &attachment,
-                            &receipt.message_id,
-                            fleet_mail::MailReceiptPayload {
-                                kind: receipt.kind.clone(),
-                                target_generation: receipt.target_generation,
-                            },
-                        )
-                        .await
-                    {
-                        Ok(MailReceiptSettlement::Applied) => {
-                            offers.release_for_generation(
-                                &receipt.message_id,
-                                receipt.target_generation,
-                            );
-                            results.push(ReceiptResult::Recorded);
-                        }
-                        Ok(MailReceiptSettlement::Stop(result)) => {
-                            if result != ReceiptResult::NotApplicable {
-                                offers.release_for_generation(
-                                    &receipt.message_id,
-                                    receipt.target_generation,
-                                );
-                            }
-                            results.push(result);
-                        }
-                        Ok(MailReceiptSettlement::AuthorityLapsed(cause)) => {
-                            writes.close_authority(&mut socket, cause).await;
-                            return;
-                        }
-                        Err(_) => {
-                            writes
-                                .close(&mut socket, close_code::ERROR, "central unavailable")
-                                .await;
-                            return;
-                        }
+                let requests = receipts.receipts();
+                let settled = match runtime.apply_delivery_receipts(&attachment, requests).await {
+                    Ok(MailReceiptBatchSettlement::Settled(items)) => items,
+                    Ok(MailReceiptBatchSettlement::AuthorityLapsed(cause)) => {
+                        writes.close_authority(&mut socket, cause).await;
+                        return;
                     }
+                    Err(_) => {
+                        writes
+                            .close(&mut socket, close_code::ERROR, "central unavailable")
+                            .await;
+                        return;
+                    }
+                };
+                #[cfg(feature = "test-support")]
+                runtime.seed_receipt_claim(&mut offers, requests);
+                let mut results = Vec::with_capacity(requests.len());
+
+                for (receipt, item) in requests.iter().zip(settled) {
+                    let result = item.outcome.result();
+                    if result != ReceiptResult::NotApplicable {
+                        offers.release_for_generation(&item.message_id, receipt.target_generation);
+                    }
+                    results.push(result);
                 }
+
+                #[cfg(feature = "test-support")]
+                runtime.observe_receipt_claim(&offers);
                 let reply = LinkFrame::Data(DataFrame::ReceiptResults {
                     correlation_id,
                     results,

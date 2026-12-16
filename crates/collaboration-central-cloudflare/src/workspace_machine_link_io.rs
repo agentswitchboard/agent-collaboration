@@ -2,7 +2,7 @@
 
 use super::workspace_link_text::write_central_text;
 use super::workspace_pending_mac_calls::PendingMacCalls;
-use central_link_protocol::{LinkSizeRefusal, LiveOfferOutcome, ReceiptResult};
+use central_link_protocol::{LinkSizeRefusal, LiveOfferOutcome};
 use collaboration_central_core::{PreparedMailOffer, RenewalTermination, project_renewal_refusal};
 use fleet_contracts::MachineConnectionAttachment;
 use fleet_contracts::mail_link::REMOTE_WORKSPACE_RETRY_ATTEMPTS;
@@ -22,6 +22,8 @@ use super::{
 
 #[derive(Clone, Default)]
 pub(super) struct WorkerMailOffers {
+    #[cfg(feature = "test-support")]
+    pub(super) attachment_save_count: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(feature = "test-support")]
     pub(super) park_pump: Arc<std::sync::atomic::AtomicBool>,
     awaiting_welcome: Arc<Mutex<BTreeSet<String>>>,
@@ -216,23 +218,38 @@ impl CentralObject {
         }
     }
 
-    pub(super) async fn release_mail_receipt(
+    pub(super) async fn release_mail_receipts_batch(
         &self,
         runtime: &OrgRuntime,
         socket: &WebSocket,
-        message_id: &MessageId,
-        target_generation: Option<central_link_protocol::AttachmentGeneration>,
-        result: ReceiptResult,
+        releases: &[(
+            MessageId,
+            Option<central_link_protocol::AttachmentGeneration>,
+        )],
+        #[cfg(feature = "test-support")] requests: &[central_link_protocol::Receipt],
     ) -> Result<()> {
-        if result == ReceiptResult::NotApplicable {
+        if releases.is_empty() {
             return Ok(());
         }
         let _turn = runtime.runtime().take_central_turn_for_admission().await;
-        if let Some(mut attachment) = SocketAttachment::read(socket)?
-            && attachment
+        let Some(mut attachment) = SocketAttachment::read(socket)? else {
+            return Ok(());
+        };
+        #[cfg(feature = "test-support")]
+        runtime.seed_receipt_claim(&mut attachment.mail_offers, requests);
+        let mut changed = false;
+        for (id, generation) in releases {
+            changed |= attachment
                 .mail_offers
-                .release_for_generation(message_id, target_generation)
-        {
+                .release_for_generation(id, *generation);
+        }
+        #[cfg(feature = "test-support")]
+        runtime.observe_receipt_claim(&attachment.mail_offers);
+        if changed {
+            #[cfg(feature = "test-support")]
+            self.mail_offers
+                .attachment_save_count
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             attachment.save(socket)?;
         }
         Ok(())

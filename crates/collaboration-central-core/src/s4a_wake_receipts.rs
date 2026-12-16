@@ -8,7 +8,10 @@ use central_engine_model::{Context, EngineTime};
 use central_storage::EngineAlarmPlan;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_mail::direct_store_writes::{DirectApplyFailure, DirectWriteOutcome};
-use fleet_mail::{ApplyReceipt, RestoredMailReceipt, SettledWakeOutcome, refuse_held_wake};
+use fleet_mail::{
+    ApplyReceiptBatch, RestoredMailReceiptBatch, SettledReceiptItem, SettledWakeOutcome,
+    refuse_held_wake,
+};
 use fleet_runtime_ports::{Clock, IdSource};
 use fleet_wakes::{S4aWakeService, WakeMailOutcome, WakeMailSettlement};
 use sqlx_core::{
@@ -19,15 +22,13 @@ use sqlx_core::{
 use std::sync::Arc;
 use workspace_ids::MessageId;
 
-/// Applies a receipt and, when it settled a wake mail message, advances the delivery that
-/// handed the message off, before the host commits. The engine alarm is recomputed when the
-/// delivery moved, since its due entry may have changed.
-pub async fn apply_receipt_with_wakes<T: CentralTransaction>(
+/// Settle each wake before a later receipt can observe its message.
+pub async fn apply_receipt_batch_with_wakes<T: CentralTransaction>(
     transaction: &mut T,
-    receipt: RestoredMailReceipt,
+    batch: RestoredMailReceiptBatch,
     clock: &dyn Clock,
     ids: &dyn IdSource,
-) -> Result<DirectWriteOutcome<ApplyReceipt>, DirectApplyFailure>
+) -> Result<DirectWriteOutcome<ApplyReceiptBatch>, DirectApplyFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
     String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
@@ -36,15 +37,88 @@ where
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let applied =
-        fleet_mail::direct_store_writes::apply_receipt(transaction, receipt, clock, ids).await?;
-    let mut written = DirectWriteOutcome {
-        outcome: applied.outcome.outcome,
-        alarm: applied.alarm,
+    settle_batch(transaction, batch, clock, ids, || Ok(())).await
+}
+
+#[cfg(feature = "test-support")]
+pub async fn fail_receipt_batch_after_first_step<T: CentralTransaction>(
+    transaction: &mut T,
+    batch: RestoredMailReceiptBatch,
+    clock: &dyn Clock,
+    ids: &dyn IdSource,
+) -> Result<DirectWriteOutcome<ApplyReceiptBatch>, DirectApplyFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    settle_batch(transaction, batch, clock, ids, || {
+        Err(central_storage::StoreFailure::Unavailable.into())
+    })
+    .await
+}
+
+async fn settle_batch<T: CentralTransaction>(
+    transaction: &mut T,
+    batch: RestoredMailReceiptBatch,
+    clock: &dyn Clock,
+    ids: &dyn IdSource,
+    after_step: impl Fn() -> Result<(), DirectApplyFailure> + Send,
+) -> Result<DirectWriteOutcome<ApplyReceiptBatch>, DirectApplyFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    let mut admitted = match batch.admit(transaction, clock).await? {
+        Ok(admitted) => admitted,
+        Err(cause) => {
+            return Ok(DirectWriteOutcome {
+                outcome: ApplyReceiptBatch::AuthorityLapsed(cause),
+                alarm: None,
+            });
+        }
     };
+    let mut items = Vec::new();
+    let mut alarm = None;
+    while let Some(step) = admitted.next_step() {
+        let mut applied = fleet_mail::direct_receipt_batch::apply_admitted_step(step, ids).await?;
+        settle_step_wake(admitted.transaction_mut(), &mut applied, ids).await?;
+        after_step()?;
+        alarm = alarm.or(applied.alarm);
+        items.push(SettledReceiptItem {
+            message_id: applied.outcome.message_id,
+            outcome: applied.outcome.outcome,
+        });
+    }
+    Ok(DirectWriteOutcome {
+        outcome: ApplyReceiptBatch::Settled(items),
+        alarm,
+    })
+}
+
+async fn settle_step_wake<T: CentralTransaction>(
+    transaction: &mut T,
+    written: &mut DirectWriteOutcome<fleet_mail::direct_receipt_batch::AppliedReceiptItem>,
+    ids: &dyn IdSource,
+) -> Result<(), DirectApplyFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
     let settled = match (
-        applied.outcome.settled_wake,
-        applied.outcome.held_wake_refusal,
+        written.outcome.settled_wake.take(),
+        written.outcome.held_wake_refusal.take(),
     ) {
         (Some(settled), _) => Some((settled.message_id, settled.outcome, settled.settled_at)),
         (None, Some(held)) => {
@@ -52,9 +126,9 @@ where
                 .hand_off_in_flight(&held.message_id)
                 .await?
             {
-                return Ok(written);
+                return Ok(());
             }
-            written.outcome = refuse_held_wake(transaction, &held).await?;
+            written.outcome.outcome = refuse_held_wake(transaction, &held).await?;
             Some((
                 held.message_id,
                 SettledWakeOutcome::Refused(held.reason),
@@ -64,12 +138,12 @@ where
         (None, None) => None,
     };
     let Some((message_id, outcome, settled_at)) = settled else {
-        return Ok(written);
+        return Ok(());
     };
     if advance_delivery(transaction, &message_id, outcome, settled_at, ids).await? {
         written.alarm = Some(EngineAlarmPlan::Recompute);
     }
-    Ok(written)
+    Ok(())
 }
 
 /// Moves the delivery in flight under `message_id`; whether its due entry may have changed.
