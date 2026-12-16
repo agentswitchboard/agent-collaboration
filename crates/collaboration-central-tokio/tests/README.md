@@ -199,7 +199,12 @@ Ported from the paused reliability branch (alarm robustness):
 - `workspace_requests::mail::alarm_startup`: one organization with a corrupt identity
   does not block a healthy organization's host reopen, in either creation order.
 - `workspace_requests::notices::drain_replay_isolation`: a committed post and its replay
-  succeed when its drain is corrupt; the retry is the `legacy_workspace_drains` record.
+  succeed when its drain is corrupt; the retry belongs to that workspace.
+- `engine_drain_origins` checks retirement, damaged projections, the per-kind cap and
+  stale attempt cleanup. `queued_cancel` holds a second write across a page boundary.
+  Both compare the live owner rows with the indexed due entries.
+- `control_clear_race` checks that a newer failure on the same workspace survives.
+  The person board socket journey probes the workspace turn before the drain commits.
 - `workspace_requests::notices::workspace_outage`: an unavailable workspace store does not
   block another workspace's window or a due wake, and recovers without duplicates.
 - `organization_signin::alarm_recovery`: the private HTTP digest route re-arms a missing
@@ -226,7 +231,7 @@ Ported from the paused reliability branch (alarm robustness):
   at count 1 with the next mark, is observed, retires on the next pass and is never
   visited during the following hour.
 - `workspace_requests::notices::engine_notice_units`: V2 on the native host; a failing
-  drain arms its next try on a mark, never its past drain time; the drain unit's control
+  drain arms its next try on a mark, never its past drain time; the workspace's control
   row gates due batches and request drains across a restart; a failing request drain
   records against the unit and keeps its committed answer.
 - `workspace_requests::notices::engine_drain_origins`: V2 error origin on the native host;

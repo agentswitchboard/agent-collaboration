@@ -13,7 +13,7 @@ use collaboration_central_conformance::{
         lost_reply_recovery::run_committed_move_lost_reply_recovery,
         owner_membership_fencing::run_owner_membership_fencing,
         parent_approval_move::run_parent_approval_three_route_move,
-        person_boards_and_nudge::run_person_boards_and_nudge,
+        person_boards_and_nudge::{BoardDrainFixture, run_person_boards_and_nudge},
         person_create_fencing::run_person_create_session_fencing,
         person_session_list::run_person_session_list_parity_and_revocation,
         post_issuance_standing::run_post_issuance_standing_changes,
@@ -52,6 +52,30 @@ impl WorkerdPortableFixture {
 
     async fn close(self) -> Result<()> {
         self.inner.close().await
+    }
+}
+
+impl BoardDrainFixture for WorkerdPortableFixture {
+    async fn hold_board_drain(&self) -> Result<()> {
+        let pause = json!({"workspace":self.workspace_id()?, "point":"beforeDrainCommit"});
+        assert!(self.inner.runtime().control::<bool>("hold", &pause).await?);
+        Ok(())
+    }
+
+    async fn check_and_release_board_drain(&self) -> Result<()> {
+        let workspace = self.workspace_id()?;
+        let pause = json!({"workspace":workspace,"point":"beforeDrainCommit"});
+        let runtime = self.inner.runtime();
+        assert!(runtime.control::<bool>("until-held", &pause).await?);
+        let turns = runtime
+            .control::<[bool; 2]>("try-completion-turns", &workspace)
+            .await;
+        assert!(runtime.control::<bool>("release", &pause).await?);
+        assert!(
+            !turns?[1],
+            "another drain acquired the posting workspace before commit"
+        );
+        Ok(())
     }
 }
 

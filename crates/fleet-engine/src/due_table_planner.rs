@@ -1,5 +1,5 @@
 //! Checked changes to the Engine's due projection.
-use crate::{DueEntryKey, DueItemKey, DueKind, DueLane, DueOwnerTiming, DueTableChange};
+use crate::{DueEntryKey, DueItemKey, DueKind, DueOwnerTiming, DueTableChange};
 use central_engine_model::EngineTime;
 use central_storage::{GuardedStatement, RowExpectation, SafeInteger, SqlValue, StoreFailure};
 use fleet_contracts::EngineSubject;
@@ -102,33 +102,23 @@ pub fn plan_due_item_attempt_clear(key: &DueItemKey) -> GuardedStatement {
 /// typed role. Test fixtures and Engine-only probes have no production entry.
 pub fn due_change_for_attempt(subject: &EngineSubject) -> Option<DueTableChange> {
     let kind = match (subject.kind.0, subject.key.0.as_str()) {
-        ("engine_source", tag) => DueKind::from_tag(tag)
-            .filter(|kind| kind.lane() == DueLane::OnGrid)
-            .map(DueEntryKey::SourceControl),
-        (tag @ "legacy_workspace_drains", "all") => {
-            DueKind::from_tag(tag).map(DueEntryKey::SourceControl)
-        }
-        (tag, _) => DueKind::from_tag(tag)
-            .filter(|kind| kind.lane() == DueLane::OnGrid)
-            .map(|kind| {
-                DueEntryKey::Item(DueItemKey {
-                    kind,
-                    subject: subject.key.clone(),
-                })
-            }),
+        ("engine_source", tag) => DueKind::from_tag(tag).map(DueEntryKey::SourceControl),
+        (tag, _) => DueKind::from_tag(tag).map(|kind| {
+            DueEntryKey::Item(DueItemKey {
+                kind,
+                subject: subject.key.clone(),
+            })
+        }),
     }?;
     Some(DueTableChange::RefreshAttempt(kind))
 }
 
 fn source_attempt(kind: DueKind) -> (&'static str, &'static str) {
-    match kind.lane() {
-        DueLane::OnGrid => ("engine_source", kind.tag()),
-        DueLane::Legacy => (kind.tag(), "all"),
-    }
+    ("engine_source", kind.tag())
 }
 
 fn validate_item(key: &DueItemKey) -> Result<(), StoreFailure> {
-    if key.kind.lane() != DueLane::OnGrid || key.subject.0.is_empty() {
+    if key.subject.0.is_empty() {
         return Err(corrupt("engine_due_entries.subject_key"));
     }
     Ok(())

@@ -32,6 +32,12 @@ async fn admitted_wake_committed_after_due_fires_inside_request_spacing() {
     let request_alarm_floor = at(start, 5, 15, 0);
     let next_mark = at(start, 10, 0, 0);
     let before_batch = central.legacy_unit_invocations().await;
+    super::super::engine_v2_support::seed_workspace_drain(
+        &central,
+        &fixture.workspace,
+        preceding_batch,
+    )
+    .await;
     set_now(&fixture, preceding_batch);
     let future = set_wake(&fixture, 45351, next_mark).await;
     let after_batch = central.legacy_unit_invocations().await;

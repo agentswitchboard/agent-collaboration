@@ -39,7 +39,7 @@ pub enum EngineKindName {
     NoticeWindow,
     S4bSchedule,
     S4bScheduleRun,
-    LegacyWorkspaceDrains,
+    WorkspaceDrain,
     EngineSource,
 }
 

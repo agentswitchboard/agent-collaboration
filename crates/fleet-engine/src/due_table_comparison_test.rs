@@ -1,8 +1,8 @@
 #![cfg(test)]
 
 use super::{
-    LegacyTime, OwnerItem, ReferenceApprovalAlarmInput, ReferenceLegacyInputs,
-    ReferenceS4aAlarmInput, StoredAlarmInputs, StoredProjection, StoredSource,
+    LegacyTime, OwnerItem, ReferenceApprovalAlarmInput, ReferenceS4aAlarmInput, StoredAlarmInputs,
+    StoredProjection, StoredSource,
 };
 
 #[test]
@@ -254,7 +254,7 @@ async fn retire_wake(connection: &mut SqliteConnection, key: &DueItemKey) {
 
 #[tokio::test]
 async fn diagnostic_reports_every_invalid_projection_shape_and_a_hidden_base() {
-    use super::InvalidDueEntry::{Kind, LegacyItem, Role, TimingRange, TimingShape};
+    use super::InvalidDueEntry::{Kind, Role, SubjectKey, TimingRange, TimingShape};
     let mut connection = migrated().await;
     seed_wake(&mut connection, SUBJECT, AT_5M).await;
     seed_wake(&mut connection, STRAY, "1970-01-01T00:10:00.000Z").await;
@@ -280,13 +280,13 @@ async fn diagnostic_reports_every_invalid_projection_shape_and_a_hidden_base() {
             Role,
         ),
         (
-            "legacy_workspace_drains",
+            "workspace_drain",
             "item",
-            STRAY,
+            "all",
             Some(600_000),
             Some(600_000),
             Some(600_000),
-            LegacyItem,
+            SubjectKey,
         ),
         (
             "wake_timer",
@@ -369,8 +369,6 @@ async fn retired_item_owner_timing_is_compared_before_and_after_retry_restores_t
 
 const WINDOW: &str = "019f0000-0000-7000-8000-000000000003";
 
-/// A notice window is an on-grid subject whose writer publishes its own due
-/// entry; a workspace drain stays a legacy contribution.
 async fn window_and_drain(window_due: &str, drain_due: &str, masked: Option<DueKind>) {
     let mut connection = migrated().await;
     sqlx::query("INSERT INTO mail_notification_windows VALUES (?3,'recipient',?1,?2,?1,?1)")
@@ -397,11 +395,25 @@ async fn window_and_drain(window_due: &str, drain_due: &str, masked: Option<DueK
         .bind(AT).execute(&mut connection).await.unwrap();
     sqlx::query("INSERT INTO mail_workspace_drains VALUES ('019f0000-0000-7000-8000-000000000006',0,?1,?2,?2)")
         .bind(drain_due).bind(AT).execute(&mut connection).await.unwrap();
+    let drain = DueItemKey {
+        kind: DueKind::WorkspaceDrain,
+        subject: InstanceKey("019f0000-0000-7000-8000-000000000006".to_owned()),
+    };
+    assert!(differences(&mut connection).await.iter().any(|diff| matches!(diff, DueTableDifference::MissingItem {kind: DueKind::WorkspaceDrain, reference} if reference.key == drain.subject)));
+    apply_due_table_change(
+        &mut LendingSqlite(&mut connection),
+        &DueTableChange::PublishItem(
+            DueOwnerTiming::at(drain.clone(), drain_due.parse().unwrap()).unwrap(),
+        ),
+        EngineTime::UNIX_EPOCH,
+    )
+    .await
+    .unwrap();
     if let Some(kind) = masked {
-        let (subject, entry) = match kind.lane() {
-            crate::DueLane::OnGrid => (WINDOW, DueEntryKey::Item(window)),
-            crate::DueLane::Legacy => ("all", DueEntryKey::SourceControl(kind)),
-        };
+        let item = if kind == window.kind { window } else { drain };
+        assert_eq!(item.kind, kind);
+        let subject = item.subject.0.clone();
+        let entry = DueEntryKey::Item(item);
         sqlx::query("INSERT INTO engine_work_attempts VALUES ('019f0000-0000-7000-8000-000000000004',?1,?3,'retired',4,NULL,'refused',NULL,?2,?2,?2,?2,?2)")
             .bind(kind.tag()).bind(AT).bind(subject).execute(&mut connection).await.unwrap();
         apply_due_table_change(
@@ -425,8 +437,8 @@ async fn drain_contribution_remains_visible_behind_an_earlier_window() {
     window_and_drain(AT, AT_5M, None).await;
 }
 #[tokio::test]
-async fn isolated_window_contribution_survives_a_null_drain_control() {
-    window_and_drain(AT_5M, AT, Some(DueKind::LegacyWorkspaceDrains)).await;
+async fn isolated_window_contribution_survives_a_retired_drain() {
+    window_and_drain(AT_5M, AT, Some(DueKind::WorkspaceDrain)).await;
 }
 #[tokio::test]
 async fn drain_contribution_survives_a_retired_window() {

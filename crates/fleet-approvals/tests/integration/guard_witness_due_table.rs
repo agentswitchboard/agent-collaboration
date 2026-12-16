@@ -46,26 +46,25 @@ fn a_due_item_without_a_subject_is_corrupt() {
 }
 
 #[test]
-fn a_due_item_on_the_legacy_lane_is_corrupt() {
-    // Arrange
-    let key = DueItemKey {
-        kind: DueKind::LegacyWorkspaceDrains,
-        subject: InstanceKey("guard-witness-legacy".to_owned()),
+fn workspace_drains_require_a_subject_and_use_the_grid() {
+    let mut key = DueItemKey {
+        kind: DueKind::WorkspaceDrain,
+        subject: InstanceKey(String::new()),
     };
-
-    // Act
-    let planned =
-        plan_due_table_change(&DueTableChange::RemoveItem(key), time(0)).map(|writes| writes.len());
-
-    // Assert
     assert!(
-        matches!(
-            &planned,
-            Err(StoreFailure::Corrupt {
-                reason: CorruptReason::BadValue { column },
-            }) if column == "engine_due_entries.subject_key"
-        ),
-        "a due item on the legacy lane was planned: {planned:?}"
+        matches!(plan_due_table_change(&DueTableChange::RemoveItem(key.clone()), time(0)),
+        Err(StoreFailure::Corrupt {reason: CorruptReason::BadValue {column}}) if column == "engine_due_entries.subject_key")
+    );
+    key.subject = InstanceKey("019f0000-0000-7000-8000-000000000006".to_owned());
+    assert!(
+        DueKind::GRID.contains(&key.kind),
+        "workspace drain is missing from the engine grid"
+    );
+    assert_eq!(
+        plan_due_table_change(&DueTableChange::RemoveItem(key), time(0))
+            .unwrap()
+            .len(),
+        1
     );
 }
 

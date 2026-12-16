@@ -12,7 +12,7 @@ use super::*;
 use collaboration_central_core::engine_probe::InstanceKey;
 use fleet_runtime::{EngineCommitFault, EngineCommitFaultKind};
 
-const DRAINS: &str = "legacy_workspace_drains";
+const DRAINS: &str = "workspace_drain";
 
 async fn second_workspace(f: &Fixture, request: u32) -> m::WorkspaceId {
     let reply = call(
@@ -32,12 +32,7 @@ async fn second_workspace(f: &Fixture, request: u32) -> m::WorkspaceId {
     workspace.workspace_id
 }
 async fn drain_due_at(f: &Fixture, workspace: &m::WorkspaceId, due: chrono::DateTime<chrono::Utc>) {
-    raw(
-        &runtime(f).await,
-        "INSERT INTO mail_workspace_drains(workspace_id,drained_through_position,drain_due_at,created_at,updated_at) VALUES (?,0,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET drain_due_at=excluded.drain_due_at",
-        vec![text(workspace), stamp(due), stamp(due), stamp(due)],
-    )
-    .await;
+    super::super::engine_v2_support::seed_workspace_drain(&runtime(f).await, workspace, due).await;
 }
 async fn drain_row(f: &Fixture, workspace: &m::WorkspaceId) -> Vec<SqlValue> {
     rows(
@@ -133,7 +128,7 @@ async fn a_workspace_store_outage_is_recorded_and_the_batch_continues() {
         "the rest of the batch continues"
     );
     assert_eq!(
-        record(&runtime, DRAINS, "all").await[0][..4],
+        record(&runtime, DRAINS, f.workspace.as_str()).await[0][..4],
         [
             text("failing"),
             SqlValue::Integer(1.try_into().unwrap()),
@@ -165,7 +160,9 @@ async fn central_down_on_the_drain_batch_records_nothing_and_rearms() {
         "the drain batch met the fault"
     );
     assert!(
-        record(&runtime, DRAINS, "all").await.is_empty(),
+        record(&runtime, DRAINS, f.workspace.as_str())
+            .await
+            .is_empty(),
         "CentralDown: no record"
     );
     assert_eq!(drain_row(f, &f.workspace).await, before, "nothing drained");
@@ -212,7 +209,7 @@ async fn rejected_and_uncertain_and_guard_failed_drain_batches_each_take_their_o
             "{kind:?}: met"
         );
         assert_eq!(wake_messages(&runtime, &case.wake).await, 1, "{kind:?}");
-        let found = record(&runtime, DRAINS, "all").await;
+        let found = record(&runtime, DRAINS, f.workspace.as_str()).await;
         match expected {
             Some(class) => {
                 assert_eq!(
@@ -249,7 +246,7 @@ async fn a_unique_constraint_on_the_drain_batch_is_recorded_as_constraint_violat
     run(&case).await;
 
     let runtime = runtime(f).await;
-    let found = record(&runtime, DRAINS, "all").await;
+    let found = record(&runtime, DRAINS, f.workspace.as_str()).await;
     assert_eq!(
         found[0][..2],
         [text("failing"), SqlValue::Integer(1.try_into().unwrap())]
@@ -276,7 +273,7 @@ async fn remote_down_never_masks_central_down_across_two_workspaces() {
     let case = case().await;
     let f = &case.fixture;
     let other = second_workspace(f, 8610).await;
-    drain_due_at(f, &other, case.at - chrono::Duration::seconds(1)).await;
+    drain_due_at(f, &other, case.at - chrono::Duration::milliseconds(500)).await;
     f.workspace_execute(
         "ALTER TABLE workspace_changes RENAME TO outage_changes",
         vec![],
@@ -293,8 +290,12 @@ async fn remote_down_never_masks_central_down_across_two_workspaces() {
         "W2 met central down"
     );
     assert!(
-        record(&runtime, DRAINS, "all").await.is_empty(),
-        "CentralDown wins: no record"
+        record(&runtime, DRAINS, other.as_str()).await.is_empty(),
+        "no charge for CentralDown"
+    );
+    assert_eq!(
+        record(&runtime, DRAINS, f.workspace.as_str()).await[0][3],
+        text("other_store_unavailable")
     );
     assert_fixture_attempt_ids_are_uuid_v7(
         f,
@@ -310,7 +311,7 @@ async fn a_committed_workspace_stays_committed_when_another_violates_a_constrain
     let case = case().await;
     let f = &case.fixture;
     let other = second_workspace(f, 8620).await;
-    drain_due_at(f, &other, case.at - chrono::Duration::seconds(1)).await;
+    drain_due_at(f, &other, case.at - chrono::Duration::milliseconds(500)).await;
     collide_drain_updates(f, 8631, &[&other], case.at).await;
     let other_before = drain_row(f, &other).await;
 
@@ -323,7 +324,12 @@ async fn a_committed_workspace_stays_committed_when_another_violates_a_constrain
         "W1 stays committed"
     );
     assert_eq!(drain_row(f, &other).await, other_before, "W2 rolled back");
-    let found = record(&runtime, DRAINS, "all").await;
+    assert!(
+        record(&runtime, DRAINS, f.workspace.as_str())
+            .await
+            .is_empty()
+    );
+    let found = record(&runtime, DRAINS, other.as_str()).await;
     assert_eq!(found[0][3], text("constraint_violated"));
     assert_fixture_attempt_ids_are_uuid_v7(
         f,
@@ -331,5 +337,139 @@ async fn a_committed_workspace_stays_committed_when_another_violates_a_constrain
         &[],
     )
     .await;
+    f.host.close().await;
+}
+
+#[tokio::test]
+async fn retired_drain_leaves_both_healthy_paths_running() {
+    let mut f = Fixture::new().await;
+    f.area(8710).await;
+    let bad = second_workspace(&f, 8711).await;
+    let runtime = runtime(&f).await;
+
+    let first = next_mark(now(&f));
+    drain_due_at(&f, &bad, first).await;
+    raw(
+        &runtime,
+        "UPDATE mail_workspace_drains SET drained_through_position='bad' WHERE workspace_id=?",
+        vec![text(&bad)],
+    )
+    .await;
+    set_now(&f, first);
+    runtime.after_event().await.unwrap();
+    let failure = record(&runtime, DRAINS, bad.as_str()).await;
+    assert_eq!(failure[0][0], text("failing"));
+    assert_eq!(failure[0][2], stamp(first + chrono::Duration::minutes(5)));
+    assert_eq!(failure[0][3], text("corrupt_row"));
+    assert!(record(&runtime, "engine_source", DRAINS).await.is_empty());
+    super::super::engine_v2_support::assert_drain_parity(&f).await;
+
+    let retire_at = first + chrono::Duration::days(60);
+    set_now(&f, retire_at);
+    f.caller = relocate_authority(&f.host, &f.caller).await;
+    runtime.after_event().await.unwrap();
+    let retired = record(&runtime, DRAINS, bad.as_str()).await;
+    assert_eq!(retired[0][0], text("retired"));
+    let due = retire_at + chrono::Duration::minutes(5);
+    drain_due_at(&f, &f.workspace, due).await;
+    set_now(&f, due);
+    runtime.after_event().await.unwrap();
+    let drained = drain_row(&f, &f.workspace).await;
+    assert_eq!(drained[1], SqlValue::Null);
+    f.area(8712).await;
+    let immediate = drain_row(&f, &f.workspace).await;
+    assert_ne!(immediate[0], drained[0]);
+    assert_eq!(immediate[1], SqlValue::Null);
+    assert_eq!(record(&runtime, DRAINS, bad.as_str()).await, retired);
+    assert!(
+        record(&runtime, DRAINS, f.workspace.as_str())
+            .await
+            .is_empty()
+    );
+    assert!(record(&runtime, "engine_source", DRAINS).await.is_empty());
+    super::super::engine_v2_support::assert_drain_parity(&f).await;
+    f.host.close().await;
+}
+
+#[tokio::test]
+async fn damaged_drain_rows_charge_only_the_named_subject() {
+    for (damage, statement) in [
+        (
+            "above range",
+            "UPDATE engine_due_entries SET effective_due_ms=9223372036855 WHERE work_kind='workspace_drain' AND subject_key=?",
+        ),
+        (
+            "fractional",
+            "UPDATE engine_due_entries SET effective_due_ms=effective_due_ms+0.5 WHERE work_kind='workspace_drain' AND subject_key=?",
+        ),
+        (
+            "invalid key",
+            "UPDATE engine_due_entries SET subject_key='not-a-uuid' WHERE work_kind='workspace_drain' AND subject_key=?",
+        ),
+        (
+            "cursor",
+            "UPDATE mail_workspace_drains SET drained_through_position='bad' WHERE workspace_id=?",
+        ),
+    ] {
+        let f = Fixture::new().await;
+        f.area(8720).await;
+        let bad = second_workspace(&f, 8721).await;
+        let runtime = runtime(&f).await;
+
+        let due = next_mark(now(&f));
+        drain_due_at(&f, &bad, due - chrono::Duration::seconds(1)).await;
+        drain_due_at(&f, &f.workspace, due).await;
+        raw(&runtime, statement, vec![text(&bad)]).await;
+        set_now(&f, due);
+        runtime.after_event().await.unwrap();
+
+        let charged = if damage == "invalid key" {
+            "not-a-uuid"
+        } else {
+            bad.as_str()
+        };
+        let attempt = record(&runtime, DRAINS, charged).await;
+        assert_eq!(attempt.len(), 1, "{damage}: {attempt:?}");
+        assert_eq!(attempt[0][3], text("corrupt_row"), "{damage}");
+        assert_eq!(
+            drain_row(&f, &f.workspace).await[1],
+            SqlValue::Null,
+            "{damage}"
+        );
+        assert!(
+            record(&runtime, DRAINS, f.workspace.as_str())
+                .await
+                .is_empty()
+        );
+        assert!(record(&runtime, "engine_source", DRAINS).await.is_empty());
+        f.host.close().await;
+    }
+}
+
+#[tokio::test]
+async fn stale_drains_respect_the_per_kind_cap_and_clear_their_attempts() {
+    let f = Fixture::new().await;
+    let runtime = runtime(&f).await;
+
+    let due = next_mark(now(&f));
+    let cap = central_engine_model::DueBatchPolicy::DEFAULT.per_kind_cap;
+    raw(&runtime,"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+        INSERT INTO engine_due_entries SELECT printf('019f0000-0000-7000-8000-%012x',i),'workspace_drain','item',printf('019f0000-0000-7000-8001-%012x',i),?2,?2,?2,?3,?3 FROM n",
+        vec![super::super::engine_v2_support::integer(i64::try_from(cap+1).unwrap()),super::super::engine_v2_support::integer(due.timestamp_millis()),stamp(due)]).await;
+    let first = "019f0000-0000-7000-8001-000000000001";
+    raw(&runtime,"INSERT INTO engine_work_attempts VALUES ('019f0000-0000-7000-8002-000000000001','workspace_drain',?1,'failing',1,?2,'corrupt_row','mail_workspace_drains.drained_through_position',?3,?3,NULL,?3,?3)",
+        vec![text(first),stamp(due),stamp(due-chrono::Duration::minutes(5))]).await;
+    set_now(&f, due);
+    runtime.after_event().await.unwrap();
+    let remaining = "SELECT subject_key FROM engine_due_entries WHERE work_kind='workspace_drain' AND entry_role='item'";
+    assert_eq!(
+        rows(&runtime, remaining, vec![]).await,
+        [[text(format!("019f0000-0000-7000-8001-{:012x}", cap + 1))]]
+    );
+    assert!(record(&runtime, DRAINS, first).await.is_empty());
+    set_now(&f, due + chrono::Duration::seconds(30));
+    runtime.after_event().await.unwrap();
+    assert!(rows(&runtime, remaining, vec![]).await.is_empty());
+    super::super::engine_v2_support::assert_drain_parity(&f).await;
     f.host.close().await;
 }

@@ -286,7 +286,12 @@ These cases come from the paused reliability branch and mirror the native ones:
   exact replay each re-arm an alarm removed with the `raw-drop-alarm` control; a
   failed completion re-arm preserves the committed answer and its replay.
 - `workspace_requests::notices::drain_replay_isolation`: a committed post and its replay
-  succeed when its drain is corrupt; the retry is the `legacy_workspace_drains` record.
+  succeed when its drain is corrupt; the retry belongs to that workspace.
+- `engine_drain_origins` checks retirement, damaged projections, the per-kind cap and
+  stale attempt cleanup. `queued_cancel` holds a second write across a page boundary.
+  Both compare the live owner rows with the indexed due entries.
+- `control_clear_race` checks that a newer failure on the same workspace survives.
+  The person board socket journey probes the workspace turn before the drain commits.
 - `workspace_requests::notices::workspace_outage`: an unavailable workspace store does not
   block another workspace's window or a due wake, and recovers without duplicates.
 - `workspace_requests::organization_signin::alarm_recovery`: the private digest binding
@@ -315,7 +320,7 @@ These cases come from the paused reliability branch and mirror the native ones:
   next pass and is never visited during the following hour. The plain fixture captures no
   Worker logs, so its observations are asserted in `organization_signin::engine_admin`.
 - `workspace_requests::notices::engine_notice_units`: V2 on workerd; a failing drain arms
-  its next try on a mark; the drain unit's control row gates due batches and request
+  its next try on a mark; the workspace's control row gates due batches and request
   drains across an owner reset; a failing request drain keeps its committed answer.
 - `workspace_requests::notices::engine_drain_origins`: V2 error origin on workerd; each
   drain-batch outcome forced separately, and the two-workspace mixes.

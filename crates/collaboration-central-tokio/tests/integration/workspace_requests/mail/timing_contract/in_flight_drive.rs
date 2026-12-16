@@ -36,12 +36,11 @@ pub(super) async fn exercise_dispatch_settles_an_in_flight_drive(f: &Fixture) {
         wakes.push(wake_id);
     }
     let r = f.host.central(f.caller.organization_id()).await.unwrap();
-    // Every due batch reaches the drain unit's control clear; hold the drive
-    // the jump past the first wake starts there.
+    super::super::super::engine_v2_support::seed_workspace_drain(&r, &f.workspace, first).await;
     let mut held = r
         .runtime()
         .pause_points()
-        .hold_engine(PausePoint::BeforeControlClear, "legacy_workspace_drains");
+        .hold_engine(PausePoint::BeforeControlClear, "workspace_drain");
     let overdue_at = first + chrono::Duration::seconds(20);
     advance_to(f, overdue_at).await;
     held.until_held().await;
@@ -99,10 +98,11 @@ pub(super) async fn exercise_a_clock_move_settles_an_in_flight_drive(f: &Fixture
         panic!("wake: {set:?}")
     };
     let r = f.host.central(f.caller.organization_id()).await.unwrap();
+    super::super::super::engine_v2_support::seed_workspace_drain(&r, &f.workspace, due).await;
     let mut held = r
         .runtime()
         .pause_points()
-        .hold_engine(PausePoint::BeforeControlClear, "legacy_workspace_drains");
+        .hold_engine(PausePoint::BeforeControlClear, "workspace_drain");
     let overdue_at = due + chrono::Duration::seconds(20);
     advance_to(f, overdue_at).await;
     held.until_held().await;

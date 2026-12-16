@@ -59,7 +59,12 @@ mod person_board_history;
 
 const FIFTEEN_MINUTES: i64 = 15 * 60;
 
-pub async fn run_person_boards_and_nudge(fixture: &mut impl PortableSessionFixture) -> Result<()> {
+pub trait BoardDrainFixture: PortableSessionFixture {
+    fn hold_board_drain(&self) -> impl std::future::Future<Output = Result<()>>;
+    fn check_and_release_board_drain(&self) -> impl std::future::Future<Output = Result<()>>;
+}
+
+pub async fn run_person_boards_and_nudge(fixture: &mut impl BoardDrainFixture) -> Result<()> {
     let org = fixture.organization_id()?;
     let ws = fixture.workspace_id()?;
     let machine_a = fixture.machine_a()?;
@@ -160,15 +165,17 @@ pub async fn run_person_boards_and_nudge(fixture: &mut impl PortableSessionFixtu
     let activity = utc(fixture.now_seconds())?.timestamp_millis();
 
     // 3. The member posts without joining first.
-    let posted = post(
+    fixture.hold_board_drain().await?;
+    let posting = post(
         &mut member_sock,
         scope,
         0xb_0030,
         "Hello agent",
         vec![agent_actor.clone()],
         0xb_0031,
-    )
-    .await?;
+    );
+    let (posted, ()) =
+        futures_util::future::try_join(posting, fixture.check_and_release_board_drain()).await?;
     let PersonPostToThreadReply::Posted { post_id } = posted else {
         return Err(format!("expected the member's post, got {posted:?}").into());
     };

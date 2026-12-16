@@ -325,6 +325,12 @@ async fn two_events_released_together_run_exactly_one_due_batch() {
     let start = fixture.clock.utc_now();
     due_batch_at(&fixture, &central_service, at(start, 4, 0, 0)).await;
     let before = central_service.runtime().legacy_unit_invocations();
+    super::super::engine_v2_support::seed_workspace_drain(
+        &central_service,
+        &fixture.workspace,
+        at(start, 4, 31, 0),
+    )
+    .await;
     fixture.set_utc(at(start, 4, 31, 0)).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let events: Vec<_> = (0..2)
@@ -346,7 +352,7 @@ async fn two_events_released_together_run_exactly_one_due_batch() {
     assert_eq!(
         (after.windows - before.windows, after.drains - before.drains),
         (0, 1),
-        "exactly one due batch ran its whole drain unit; no window was due"
+        "exactly one due batch ran the due workspace; no window was due"
     );
     assert_eq!(
         central_service

@@ -19,6 +19,7 @@ async fn a_drive_cancelled_by_host_close_releases_its_clock_guard() {
         "settle",
     )
     .await;
+    super::super::engine_v2_support::seed_workspace_drain(&runtime, &fixture.workspace, due).await;
     runtime.after_event().await.unwrap();
     assert_eq!(
         runtime
@@ -31,7 +32,7 @@ async fn a_drive_cancelled_by_host_close_releases_its_clock_guard() {
     let mut held = runtime
         .runtime()
         .pause_points()
-        .hold_engine(PausePoint::BeforeControlClear, "legacy_workspace_drains");
+        .hold_engine(PausePoint::BeforeControlClear, "workspace_drain");
     fixture.set_utc(due).await;
     held.until_held().await;
     let mut moved = std::pin::pin!(fixture.advance(std::time::Duration::from_secs(10)));

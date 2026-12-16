@@ -10,10 +10,11 @@ use super::super::engine_v2_support::{
 };
 use super::*;
 
-const DRAINS: &str = "legacy_workspace_drains";
+const DRAINS: &str = "workspace_drain";
 
 async fn corrupt_drain(f: &Fixture, due: chrono::DateTime<chrono::Utc>) -> SqlValue {
     let runtime = runtime(f).await;
+    super::super::engine_v2_support::seed_workspace_drain(&runtime, &f.workspace, due).await;
     let cursor = rows(
         &runtime,
         "SELECT drained_through_position FROM mail_workspace_drains WHERE workspace_id=?",
@@ -62,7 +63,7 @@ async fn a_failing_drain_arms_its_next_try_on_a_mark_never_its_past_drain_due() 
         let at = first + minutes(5 * pass);
         set_now(&f, at);
         runtime.after_event().await.unwrap();
-        let found = record(&runtime, DRAINS, "all").await;
+        let found = record(&runtime, DRAINS, f.workspace.as_str()).await;
         let next_try = at + minutes(5);
         assert_eq!(
             &found[0][..4],
@@ -112,7 +113,7 @@ async fn a_failing_drain_unit_gates_due_batches_and_request_drains_until_its_nex
     set_now(&f, failure);
     runtime.after_event().await.unwrap();
     assert_eq!(
-        record(&runtime, DRAINS, "all").await[0][..3],
+        record(&runtime, DRAINS, f.workspace.as_str()).await[0][..3],
         [
             text("failing"),
             SqlValue::Integer(1.try_into().unwrap()),
@@ -163,7 +164,7 @@ async fn a_failing_drain_unit_gates_due_batches_and_request_drains_until_its_nex
     assert_eq!(drain_due(&f).await, backstop, "the backstop stays");
     assert!(matches!(backstop, SqlValue::Text(_)));
     assert_eq!(
-        record(&runtime, DRAINS, "all").await[0][..2],
+        record(&runtime, DRAINS, f.workspace.as_str()).await[0][..2],
         [text("failing"), SqlValue::Integer(1.try_into().unwrap())],
         "still gated by the stored row"
     );
@@ -177,7 +178,11 @@ async fn a_failing_drain_unit_gates_due_batches_and_request_drains_until_its_nex
         "runs once at its next try"
     );
     assert_eq!(drain_due(&f).await, SqlValue::Null, "and drains");
-    assert!(record(&runtime, DRAINS, "all").await.is_empty());
+    assert!(
+        record(&runtime, DRAINS, f.workspace.as_str())
+            .await
+            .is_empty()
+    );
     assert_fixture_attempt_ids_are_uuid_v7(
         &f,
         "a_failing_drain_unit_gates_due_batches_and_request_drains_until_its_next_try",
@@ -220,7 +225,7 @@ async fn a_failing_request_drain_records_against_the_unit_and_keeps_its_committe
         runtime.legacy_unit_invocations().await.request_drains,
         before.request_drains + 1
     );
-    let found = record(&runtime, DRAINS, "all").await;
+    let found = record(&runtime, DRAINS, f.workspace.as_str()).await;
     assert_eq!(
         &found[0][..4],
         &[
@@ -232,11 +237,12 @@ async fn a_failing_request_drain_records_against_the_unit_and_keeps_its_committe
     );
     let whole = rows(
         &runtime,
-        "SELECT * FROM engine_work_attempts WHERE machine_kind=? AND subject_key='all'",
-        vec![text(DRAINS)],
+        "SELECT * FROM engine_work_attempts WHERE machine_kind=? AND subject_key=?",
+        vec![text(DRAINS), text(&f.workspace)],
     )
     .await;
 
+    assert_eq!(whole.len(), 1);
     repair_drain(&f, cursor).await;
     set_now(&f, mark + chrono::Duration::seconds(1));
     let reply = f
@@ -261,12 +267,12 @@ async fn a_failing_request_drain_records_against_the_unit_and_keeps_its_committe
     assert_eq!(
         rows(
             &runtime,
-            "SELECT * FROM engine_work_attempts WHERE machine_kind=? AND subject_key='all'",
-            vec![text(DRAINS)],
+            "SELECT * FROM engine_work_attempts WHERE machine_kind=? AND subject_key=?",
+            vec![text(DRAINS), text(&f.workspace)],
         )
         .await,
-        whole,
-        "one workspace's success leaves the unit's record unchanged"
+        Vec::<Vec<SqlValue>>::new(),
+        "the successful retry clears its observed failure"
     );
     assert_fixture_attempt_ids_are_uuid_v7(
         &f,

@@ -76,7 +76,7 @@ async fn leave_source_rows_without_records(engine: &EngineOrg) {
     source_control_row(
         engine,
         "019f0000-0000-7000-8000-0000000000c2",
-        "legacy_workspace_drains",
+        "workspace_drain",
         -PAST_PUBLISHABLE,
     )
     .await;

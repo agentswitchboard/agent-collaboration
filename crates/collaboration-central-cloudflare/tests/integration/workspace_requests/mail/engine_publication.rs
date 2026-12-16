@@ -21,9 +21,14 @@ async fn engine_alarm_publication_sets_the_real_retained_deadline() {
     let due = now + 5_000;
     let stamp = chrono::DateTime::from_timestamp_millis(due)
         .unwrap()
-        .to_rfc3339();
-    // A workspace drain is the legacy contribution whose exact time reaches the
-    // alarm; notice windows are on-grid subjects with their own due entries.
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let at = chrono::DateTime::from_timestamp_millis(due).unwrap();
+    let projection = super::engine_event_support::fixture_due_item(
+        fleet_engine::DueKind::WorkspaceDrain,
+        fixture.workspace.to_string(),
+        at,
+        at,
+    );
     let result = runtime
         .run_batch(StatementBatch {
             statements: vec![GuardedStatement {
@@ -37,7 +42,7 @@ async fn engine_alarm_publication_sets_the_real_retained_deadline() {
                     ],
                 },
                 expect: RowExpectation::Exactly(1),
-            }],
+            },projection],
             alarm: AlarmUpdate::Engine(EngineAlarmPlan::Recompute),
         })
         .await
@@ -45,7 +50,7 @@ async fn engine_alarm_publication_sets_the_real_retained_deadline() {
     assert_eq!(
         result,
         BatchOutcome::Applied {
-            rows_affected: vec![1],
+            rows_affected: vec![1, 1],
             publication: AlarmPublication::Set { unix_millis: due }
         }
     );

@@ -252,3 +252,80 @@ impl EngineObservations {
             .collect()
     }
 }
+
+pub(crate) async fn seed_workspace_drain(
+    runtime: &Runtime,
+    workspace: &workspace_ids::WorkspaceId,
+    due: Time,
+) {
+    let owner = GuardedStatement {
+        statement: Statement {
+            sql: "INSERT INTO mail_workspace_drains(workspace_id,drained_through_position,drain_due_at,created_at,updated_at) VALUES (?,0,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET drain_due_at=excluded.drain_due_at",
+            args: vec![text(workspace), stamp(due), stamp(due), stamp(due)],
+        },
+        expect: RowExpectation::Exactly(1),
+    };
+    let item = crate::storage_support::fixture_due_item(
+        fleet_engine::DueKind::WorkspaceDrain,
+        workspace.to_string(),
+        due,
+        due,
+    );
+    let result = runtime
+        .runtime()
+        .statement_host()
+        .run_batch(StatementBatch {
+            statements: vec![owner, item],
+            alarm: AlarmUpdate::Unchanged,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(result, BatchOutcome::Applied { .. }), "{result:?}");
+}
+
+struct DrainSnapshot<'a>(&'a mut sqlx::SqliteConnection);
+impl fleet_lent_transaction::CentralTransaction for DrainSnapshot<'_> {
+    type Database = sqlx::Sqlite;
+    fn executor(&mut self) -> impl sqlx::Executor<'_, Database = Self::Database> {
+        &mut *self.0
+    }
+    fn rows_affected(result: sqlx::sqlite::SqliteQueryResult) -> u64 {
+        result.rows_affected()
+    }
+}
+
+pub(super) async fn assert_drain_parity(f: &Fixture) {
+    use router_clock::RuntimeClock;
+    use sqlx::Connection;
+    let path = f
+        .root
+        .path()
+        .join("central")
+        .join(format!("{}.sqlite", f.caller.organization_id().as_str()));
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true);
+    let mut db = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    let mut tx = db.begin().await.unwrap();
+    let now = f.clock.utc_now();
+    let policy = central_engine_model::DueBatchPolicy::DEFAULT;
+    let differences = fleet_engine::compare_due_table(
+        &mut DrainSnapshot(&mut tx),
+        now,
+        policy.per_kind_cap,
+        central_engine_model::AlarmInputs {
+            now,
+            last_batch_start: None,
+            leftovers_beyond_cap: false,
+            earliest_on_grid_due: None,
+            earliest_legacy_due: None,
+        },
+        &policy,
+    )
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(differences.is_empty(), "{differences:?}");
+}
