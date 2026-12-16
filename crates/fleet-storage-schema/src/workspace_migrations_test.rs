@@ -429,3 +429,7 @@ async fn board_post_pages_keep_their_thread_local_id_order() {
         assert!(!details.contains("TEMP B-TREE FOR ORDER BY"), "{details}");
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "workspace_positions_test.rs"]
+mod workspace_positions_test;

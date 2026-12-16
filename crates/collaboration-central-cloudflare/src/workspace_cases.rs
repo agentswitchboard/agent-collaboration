@@ -563,6 +563,7 @@ pub(super) async fn control(
         | "/test/engine-due-schedules"
         | "/test/engine-due-system-expiries"
         | "/test/store"
+        | "/test/store-before-positions"
         | "/test/store-failing-upgrade"
         | "/test/reset-store"
         | "/test/central-failing-upgrade"

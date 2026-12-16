@@ -93,3 +93,6 @@ async fn business_migration_upgrade_failure_rolls_back_both_real_owners_and_all_
         reopened.close().await;
     }
 }
+
+#[path = "workspace_positions_upgrade.rs"]
+mod workspace_positions_upgrade;

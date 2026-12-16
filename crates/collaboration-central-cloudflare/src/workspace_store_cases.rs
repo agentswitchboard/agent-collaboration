@@ -62,6 +62,17 @@ pub(super) async fn control(
                     .await,
             )
         }
+        "/test/store-before-positions" => {
+            let store: Store = request.json().await?;
+            Response::from_json(
+                &crate::cloudflare_transport::call_workspace_store_before_positions(
+                    &object.env,
+                    store.workspace,
+                    store.call,
+                )
+                .await,
+            )
+        }
         "/test/store-failing-upgrade" => {
             let store: Store = request.json().await?;
             Response::from_json(

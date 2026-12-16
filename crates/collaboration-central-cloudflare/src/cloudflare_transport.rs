@@ -104,6 +104,15 @@ pub(super) async fn object_exchange<Body: Serialize, Reply: DeserializeOwned>(
 }
 
 #[cfg(feature = "test-support")]
+pub(crate) async fn call_workspace_store_before_positions(
+    env: &Env,
+    workspace: workspace_ids::WorkspaceId,
+    call: crate::store_wire::OwnedStoreCall,
+) -> std::result::Result<central_storage::StoreReply, central_storage::StoreFailure> {
+    store_call(env, workspace, call, Some("beforeWorkspacePositions")).await
+}
+
+#[cfg(feature = "test-support")]
 pub(crate) async fn call_failing_workspace_store(
     env: &Env,
     workspace: workspace_ids::WorkspaceId,
