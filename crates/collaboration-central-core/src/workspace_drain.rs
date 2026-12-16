@@ -329,3 +329,7 @@ fn plan_drain_cursor_advance(
 #[cfg(test)]
 #[path = "workspace_drain_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "workspace_drain_query_test.rs"]
+mod query_tests;
