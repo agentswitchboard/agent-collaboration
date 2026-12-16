@@ -67,7 +67,7 @@ pub use parent_session_calls::{
 };
 pub use person_approval_replies::{
     ApprovalDecideReply, ApprovalInvalidReason, ApprovalListFilter, ApprovalListReply,
-    ApprovalReadReply,
+    ApprovalPageBudgetError, ApprovalReadReply,
 };
 pub use question_fields::{
     ChoiceOption, ChoiceOptions, InvalidChoiceRange, InvalidOfferedOptions, InvalidQuestionFields,

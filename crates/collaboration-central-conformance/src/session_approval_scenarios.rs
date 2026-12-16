@@ -173,6 +173,26 @@ pub async fn check_session_admission(
     let raised = pending(machine(socket, organization, admission(chat, 0xd1_01)?).await?)?;
     assert_eq!(raised.owner_person_id, people.owner);
     assert_eq!(raised.state, JoinRequestState::Pending);
+    assert_eq!(raised.workspace_name.as_str(), "Fixture session workspace");
+    let point = |approval_id: &SessionApprovalId| PersonSessionApprovalOp::ReadSessionApproval {
+        approval_id: approval_id.clone(),
+    };
+    assert_eq!(
+        person(&people.owner, false, point(&raised.approval_id)).await?,
+        PersonSessionApprovalReply::Approval {
+            approval: Box::new(raised.clone())
+        }
+    );
+    let missing = "019f0000-0000-7000-8000-00000000eeee".parse()?;
+    for (caller, target) in [
+        (&people.owner, &missing),
+        (&people.member, &raised.approval_id),
+    ] {
+        assert_eq!(
+            person(caller, true, point(target)).await?,
+            refused_person(PersonSessionApprovalRefusal::ApprovalNotFound {})
+        );
+    }
     // A repeat while it waits answers the same approval.
     let again = pending(machine(socket, organization, admission(chat, 0xd1_02)?).await?)?;
     assert_eq!(again.approval_id, raised.approval_id);
@@ -215,6 +235,7 @@ pub async fn check_session_admission(
     else {
         return Err("the owner's approval was not decided".into());
     };
+    assert_eq!(approval.workspace_name, raised.workspace_name);
     assert_eq!(
         (
             approval.state,
@@ -270,6 +291,7 @@ pub async fn check_session_admission(
         return Err("the used approval was not readable".into());
     };
     assert!(used.consumed_at.is_some());
+    assert_eq!(used.workspace_name, raised.workspace_name);
     let next = pending(machine(socket, organization, admission(chat, 0xd1_21)?).await?)?;
     assert_ne!(next.approval_id, id);
     admission_retries::check_distinct_requests(
@@ -329,6 +351,15 @@ pub async fn check_session_admission(
         (waiting.expires_at - waiting.created_at).num_milliseconds(),
         86_400_000
     );
+    let untouched = pending(
+        machine(
+            socket,
+            organization,
+            admission("another-due-chat", 0xd1_77)?,
+        )
+        .await?,
+    )?;
+    assert_eq!(untouched.expires_at, waiting.expires_at);
     advance(std::time::Duration::from_millis(
         u64::try_from(SESSION_APPROVAL_LIFETIME_SECONDS)? * 1000 - 1,
     ))
@@ -336,7 +367,21 @@ pub async fn check_session_admission(
     let still = owner_view(&person, &people.owner, &waiting.approval_id).await?;
     assert_eq!(still.state, JoinRequestState::Pending);
     advance(std::time::Duration::from_millis(1)).await?;
-    let expired = owner_view(&person, &people.owner, &waiting.approval_id).await?;
+    let PersonSessionApprovalReply::Approval { approval: expired } =
+        person(&people.owner, false, point(&waiting.approval_id)).await?
+    else {
+        return Err("missing approval on expiry".into());
+    };
+    let untouched_state = read(Statement {
+        sql: "SELECT state FROM durable_action_approvals WHERE approval_id=?",
+        args: vec![text(untouched.approval_id.as_str())],
+    })
+    .await?;
+    assert_eq!(untouched_state.rows, vec![vec![text("pending")]]);
+    assert_eq!(
+        *expired,
+        owner_view(&person, &people.owner, &waiting.approval_id).await?
+    );
     assert_eq!(
         (expired.state, expired.resolution_reason),
         (

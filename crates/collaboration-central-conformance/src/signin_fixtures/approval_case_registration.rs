@@ -37,6 +37,11 @@ macro_rules! person_approval_cases {
             socket_list_for_one_session_stays_inside_joined_workspaces,
             Case::Membership(MembershipCase::SessionScopedPages)
         );
+        $socket!(socket_list_bounds_full_approval_pages, Case::BoundedPages);
+        $socket!(
+            socket_list_walks_large_questions_within_frame_budget,
+            Case::ByteBudget
+        );
         $socket!(socket_list_pages_at_the_requested_cursor, Case::ListPage);
         $socket!(
             socket_can_list_read_and_decide_on_the_same_person_connection,

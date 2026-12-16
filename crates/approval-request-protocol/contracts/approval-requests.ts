@@ -9,6 +9,12 @@ export type ApprovalDecision = {
 
 export type ApprovalDestination = { kind: "session"; sessionId: CentralSessionId } | { kind: "people" };
 
+export type ApprovalListReply = ApprovalListReply_Serialize | ApprovalListReply_Deserialize;
+
+export type ApprovalListReply_Deserialize = { kind: "page"; items: RequestView_Deserialize[]; next: ApprovalRequestId | null };
+
+export type ApprovalListReply_Serialize = { kind: "page"; items: RequestView_Serialize[]; next: ApprovalRequestId | null };
+
 /**  The destination session is part of the typed link address. */
 export type ApprovalNotice = {
 	requestId: ApprovalRequestId,

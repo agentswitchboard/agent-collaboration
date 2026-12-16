@@ -63,6 +63,7 @@ fn person_calls() -> [PersonCall; 12] {
                 .unwrap(),
         }),
         PersonCall::ListApprovals(ListPersonApprovals {
+            limit: Default::default(),
             filter: ApprovalListFilter::Waiting,
             cursor: None,
             session_id: None,

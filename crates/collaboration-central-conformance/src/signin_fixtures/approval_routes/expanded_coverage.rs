@@ -63,26 +63,19 @@ async fn check_sparse_page(
     )
     .await?;
 
-    let raised = time(-10)?;
-    let deadline = time(3590)?;
-    let summary = |serial| {
-        json!({"requestId":id(serial),"sessionId":SEEDED_SESSION,
-            "kind":"providerApproval","state":{"kind":"waiting"},
-            "raisedAt":raised,"deadline":deadline})
-    };
-    let first_items: Vec<_> = (2..=101)
+    let first_items = (2..=101)
         .rev()
         .filter(|serial| !matches!(serial, 2 | 101))
-        .map(summary)
-        .collect();
-    let first_page = list("waiting", None).send(host, owner).await?;
+        .map(|serial| super::bounded_pages::waiting(&id(serial), AnswerClass::Once))
+        .collect::<ConformanceResult<Vec<_>>>()?;
+    let first_page = list("waiting", None).limit(100).send(host, owner).await?;
     expect(
         first_page,
         json!({"kind":"page","items":first_items,"next":id(2)}),
     )?;
     expect(
         list("waiting", Some(&id(2))).send(host, owner).await?,
-        json!({"kind":"page","items":[summary(1)],"next":null}),
+        json!({"kind":"page","items":[super::bounded_pages::waiting(&id(1), AnswerClass::Once)?],"next":null}),
     )?;
     let ended = host
         .read("SELECT request_id FROM approval_lifecycle_requests WHERE record_state='ended' ORDER BY request_id")
@@ -252,24 +245,21 @@ async fn check_stored_milliseconds(
         &json!({"stored":stored}),
     )?;
 
+    let expected_view = json!({
+        "kind":"providerApproval", "requestId":request, "sessionId":SEEDED_SESSION,
+        "offer":offer,
+        "state":{"kind":"ended", "ending":{"kind":"giver","decision":{
+                "by":{"kind":"person","personId":owner.id},"answer":1}},
+            "endedAt":ENDED_AT, "delivery":{"kind":"owed"}},
+        "window":{"raisedAt":RAISED_AT,"deadline":DEADLINE}
+    });
     expect(
         list("all", None).send(host, owner).await?,
-        json!({"kind":"page","items":[{
-            "requestId":request, "sessionId":SEEDED_SESSION,
-            "kind":"providerApproval", "state":{"kind":"ended","ending":"decided"},
-            "raisedAt":RAISED_AT, "deadline":DEADLINE
-        }],"next":null}),
+        json!({"kind":"page","items":[expected_view],"next":null}),
     )?;
     expect(
         read(&request).send(host, owner).await?,
-        json!({"kind":"request", "view":{
-            "kind":"providerApproval", "requestId":request, "sessionId":SEEDED_SESSION,
-            "offer":offer,
-            "state":{"kind":"ended", "ending":{"kind":"giver","decision":{
-                    "by":{"kind":"person","personId":owner.id},"answer":1}},
-                "endedAt":ENDED_AT, "delivery":{"kind":"owed"}},
-            "window":{"raisedAt":RAISED_AT,"deadline":DEADLINE}
-        }}),
+        json!({"kind":"request", "view":expected_view}),
     )?;
 
     let losing_decide = decide(&request, &id(101), &answer);

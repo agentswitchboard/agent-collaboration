@@ -1,10 +1,13 @@
 //! The store's production person commands take authority from fleet-signin.
 
-use approval_request_protocol::{ApprovalSummaryState, RequestSummary};
+use central_storage::StoreFailure;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_signin::{
     ApprovalPersonAdmission,
-    approval_person_commands::{ApprovalListFilter, ApprovalListReply, ApprovalReadReply},
+    approval_person_commands::{
+        APPROVAL_PAGE_BODY_BUDGET_BYTES, ApprovalListFilter, ApprovalListReply, ApprovalReadReply,
+        PersonApprovalPageLimit,
+    },
 };
 use workspace_ids::{ApprovalRequestId, CentralSessionId};
 
@@ -14,8 +17,6 @@ use crate::{
     approval_store_reads::{PersonApprovalPageQuery, read_approval_request_page_for_person},
     approval_workspace_scope::ApprovalWorkspaceScope,
 };
-
-const APPROVAL_PAGE_SIZE: u16 = 100;
 
 impl<Transaction, Sessions> ApprovalApplyingStore<'_, Transaction, Sessions>
 where
@@ -49,6 +50,7 @@ where
         filter: ApprovalListFilter,
         cursor: Option<&ApprovalRequestId>,
         session: Option<&CentralSessionId>,
+        limit: PersonApprovalPageLimit,
     ) -> Result<PendingApprovalReply<ApprovalListReply>, ApprovalApplyFailure> {
         let address = reply_address(admission);
         if admission.organization() != self.transaction.organization_id() {
@@ -73,21 +75,16 @@ where
                 session,
                 filter,
                 at,
-                limit: APPROVAL_PAGE_SIZE,
+                limit: u16::from(limit),
             },
         )
         .await?;
-        let page_size = usize::from(APPROVAL_PAGE_SIZE);
-        let next = if records.len() > page_size {
+        let page_size = usize::from(u16::from(limit));
+        let more_fetched = records.len() > page_size;
+        if more_fetched {
             records.truncate(page_size);
-            records
-                .last()
-                .and_then(|record| record.state.key())
-                .map(|key| key.request_id.clone())
-        } else {
-            None
-        };
-        let mut items = Vec::with_capacity(records.len());
+        }
+        let mut entries = Vec::with_capacity(records.len());
         let mut ending_offers = Vec::new();
         for record in &records {
             let applied = self
@@ -100,22 +97,20 @@ where
             let view = applied
                 .reply
                 .ok_or_else(|| corrupt("approval_request_destinations.people_page"))?;
-            let summary = RequestSummary::from(&view);
-            let includes_summary = match filter {
-                ApprovalListFilter::All => true,
-                ApprovalListFilter::Waiting => {
-                    matches!(summary.state, ApprovalSummaryState::Waiting {})
-                }
-            };
-            if includes_summary {
-                items.push(summary);
-            }
             ending_offers.extend(applied.ending_offers);
+            let include = match filter {
+                ApprovalListFilter::All => true,
+                ApprovalListFilter::Waiting => view.is_waiting(),
+            };
+            entries.push((view.request_id().clone(), include.then_some(view)));
         }
+        let reply =
+            ApprovalListReply::fill_within(entries, more_fetched, APPROVAL_PAGE_BODY_BUDGET_BYTES)
+                .map_err(|_| ApprovalApplyFailure::Store(StoreFailure::Unavailable))?;
         Ok(self.stage_reply(
             address,
             ApprovalTransitionOutput {
-                reply: ApprovalListReply::Page { items, next },
+                reply,
                 ending_offers,
             },
         ))

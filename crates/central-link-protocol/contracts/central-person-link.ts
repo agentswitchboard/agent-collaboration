@@ -23,9 +23,9 @@ export type ApprovalListFilter = "waiting" | "all";
 
 export type ApprovalListReply = ApprovalListReply_Serialize | ApprovalListReply_Deserialize;
 
-export type ApprovalListReply_Deserialize = { kind: "page"; items: RequestSummary[]; next: ApprovalRequestId | null };
+export type ApprovalListReply_Deserialize = { kind: "page"; items: RequestView_Deserialize[]; next: ApprovalRequestId | null };
 
-export type ApprovalListReply_Serialize = { kind: "page"; items: RequestSummary[]; next: ApprovalRequestId | null };
+export type ApprovalListReply_Serialize = { kind: "page"; items: RequestView_Serialize[]; next: ApprovalRequestId | null };
 
 export type ApprovalOffer = ApprovalOffer_Serialize | ApprovalOffer_Deserialize;
 
@@ -55,10 +55,6 @@ export type ApprovalReadReply_Serialize =
 
 /**  One approval request raised by a Router. */
 export type ApprovalRequestId = string;
-
-export type ApprovalSummaryEnding = "decided" | "cancelled" | "timedOut";
-
-export type ApprovalSummaryState = { kind: "waiting" } | { kind: "ended"; ending: ApprovalSummaryEnding };
 
 /**  The immutable first-save time and exact one-hour deadline. */
 export type ApprovalWindow = ApprovalWindowFields;
@@ -277,6 +273,7 @@ export type ListPersonApprovals_Deserialize = {
 	cursor?: ApprovalRequestId | null,
 	/**  Lists only requests raised by this provider session; absent lists every session's. */
 	sessionId?: CentralSessionId | null,
+	limit?: PersonApprovalPageLimit,
 };
 
 export type ListPersonApprovals_Serialize = {
@@ -284,6 +281,7 @@ export type ListPersonApprovals_Serialize = {
 	cursor?: ApprovalRequestId,
 	/**  Lists only requests raised by this provider session; absent lists every session's. */
 	sessionId?: CentralSessionId,
+	limit: PersonApprovalPageLimit,
 };
 
 /**  One thread's posts in `postId` order, after `cursor` in that order. */
@@ -569,6 +567,8 @@ export type OrganizationWorkspacePage_Serialize = {
 
 export type OrganizationWorkspaceState = "active" | "archiving" | "archived";
 
+export type PersonApprovalPageLimit = number;
+
 /**  Historical actors without a canonical identity are display-only. */
 export type PersonBoardIdentity = { kind: "agentSession"; session: SessionRef } | { kind: "person"; personId: PersonId } | { kind: "unknown" };
 
@@ -755,6 +755,8 @@ export type PersonSessionApprovalOp = PersonSessionApprovalOp_Serialize | Person
 export type PersonSessionApprovalOp_Deserialize =
 /**  The caller's machines' approvals, in `approvalId` order. */
 { operation: "listMyMachineSessionApprovals"; workspaceId: WorkspaceId | null; kind: SessionApprovalKind | null; after: SessionApprovalCursor | null; limit: PersonWorkspacePageLimit } |
+/**  Read one approval on a machine the caller owns. */
+{ operation: "readSessionApproval"; approvalId: SessionApprovalId } |
 /**  Approve or decline a pending approval (2FA within 900 s). */
 { operation: "decideSessionApproval"; operationId: RequestId; approvalId: SessionApprovalId; decision: JoinRequestDecision } |
 /**  Withdraw a pending approval on one of the caller's machines. */
@@ -764,6 +766,8 @@ export type PersonSessionApprovalOp_Deserialize =
 export type PersonSessionApprovalOp_Serialize =
 /**  The caller's machines' approvals, in `approvalId` order. */
 { operation: "listMyMachineSessionApprovals"; workspaceId: WorkspaceId | null; kind: SessionApprovalKind | null; after: SessionApprovalCursor | null; limit: PersonWorkspacePageLimit } |
+/**  Read one approval on a machine the caller owns. */
+{ operation: "readSessionApproval"; approvalId: SessionApprovalId } |
 /**  Approve or decline a pending approval (2FA within 900 s). */
 { operation: "decideSessionApproval"; operationId: RequestId; approvalId: SessionApprovalId; decision: JoinRequestDecision } |
 /**  Withdraw a pending approval on one of the caller's machines. */
@@ -789,13 +793,13 @@ export type PersonSessionApprovalReply = PersonSessionApprovalReply_Serialize | 
  *  The answer to one `PersonSessionApprovalOp`. A retry within 24 hours
  *  answers with the original receipt.
  */
-export type PersonSessionApprovalReply_Deserialize = { result: "page"; approvals: SessionActionApprovalRecord_Deserialize[]; next: SessionApprovalCursor | null } | { result: "decided"; approval: SessionActionApprovalRecord_Deserialize } | { result: "withdrawn"; approvalId: SessionApprovalId } | { result: "refused"; reason: PersonSessionApprovalRefusal };
+export type PersonSessionApprovalReply_Deserialize = { result: "page"; approvals: SessionActionApprovalRecord_Deserialize[]; next: SessionApprovalCursor | null } | { result: "approval"; approval: SessionActionApprovalRecord_Deserialize } | { result: "decided"; approval: SessionActionApprovalRecord_Deserialize } | { result: "withdrawn"; approvalId: SessionApprovalId } | { result: "refused"; reason: PersonSessionApprovalRefusal };
 
 /**
  *  The answer to one `PersonSessionApprovalOp`. A retry within 24 hours
  *  answers with the original receipt.
  */
-export type PersonSessionApprovalReply_Serialize = { result: "page"; approvals: SessionActionApprovalRecord_Serialize[]; next: SessionApprovalCursor | null } | { result: "decided"; approval: SessionActionApprovalRecord_Serialize } | { result: "withdrawn"; approvalId: SessionApprovalId } | { result: "refused"; reason: PersonSessionApprovalRefusal };
+export type PersonSessionApprovalReply_Serialize = { result: "page"; approvals: SessionActionApprovalRecord_Serialize[]; next: SessionApprovalCursor | null } | { result: "approval"; approval: SessionActionApprovalRecord_Serialize } | { result: "decided"; approval: SessionActionApprovalRecord_Serialize } | { result: "withdrawn"; approvalId: SessionApprovalId } | { result: "refused"; reason: PersonSessionApprovalRefusal };
 
 /**
  *  Whether a seated session can take a message now. A person, and a session
@@ -898,21 +902,7 @@ export type RecordId = string;
 /**  One idempotent caller-supplied request or operation identifier. */
 export type RequestId = string;
 
-export type RequestKind = "providerApproval" | "providerQuestion";
-
 export type RequestStateView<AcceptedAnswer, Cancellation> = { kind: "waiting"; status: WaitingStatus } | { kind: "ended"; ending: DestinationEnding<AcceptedAnswer, Cancellation>; endedAt: string; delivery: Delivery };
-
-export type RequestSummary = {
-	requestId: ApprovalRequestId,
-	/**  The provider session that raised the request. */
-	sessionId: CentralSessionId,
-	kind: RequestKind,
-	state: ApprovalSummaryState,
-	/**  First saved time as an RFC 3339 CentralTime string. */
-	raisedAt: string,
-	/**  Deadline as an RFC 3339 CentralTime string. */
-	deadline: string,
-};
 
 /**
  *  Named request-kind arms carry only the matching offer and ending.
@@ -976,6 +966,7 @@ export type SessionActionApprovalRecord = SessionActionApprovalRecord_Serialize 
 export type SessionActionApprovalRecord_Deserialize = {
 	approvalId: SessionApprovalId,
 	workspaceId: WorkspaceId,
+	workspaceName: ResourceName,
 	machineId: MachineId,
 	enrollmentId: EnrollmentId,
 	/**  The Mac's enrolled owner, who alone may decide it. */
@@ -996,6 +987,7 @@ export type SessionActionApprovalRecord_Deserialize = {
 export type SessionActionApprovalRecord_Serialize = {
 	approvalId: SessionApprovalId,
 	workspaceId: WorkspaceId,
+	workspaceName: ResourceName,
 	machineId: MachineId,
 	enrollmentId: EnrollmentId,
 	/**  The Mac's enrolled owner, who alone may decide it. */

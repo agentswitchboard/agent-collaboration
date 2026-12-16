@@ -41,14 +41,14 @@ async fn listed(
     assert_eq!(next, None);
     items
         .into_iter()
-        .map(|item| (item.request_id, item.session_id))
+        .map(|item| (item.request_id().clone(), item.session_id().clone()))
         .unzip()
 }
 
 #[tokio::test]
 async fn lists_one_sessions_approvals_across_pages_and_every_session_without_a_filter() {
     // Arrange: two provider sessions interleave their asks, so the first session's 101
-    // requests span two pages only when the session filter applies before the page limit.
+    // requests span three pages only when the session filter applies before the page limit.
     let fixture = ApprovalFixture::start().await;
     let (target, mut holder) = fixture.holder().await;
     let (first, _) = create_bound(&mut holder, &target.organization_id, 1, None)
@@ -72,15 +72,15 @@ async fn lists_one_sessions_approvals_across_pages_and_every_session_without_a_f
     let unknown: CentralSessionId = "019f0000-0000-7000-8000-0000000fffff".parse().unwrap();
     let mut client = fixture.signin.client();
 
-    // Act and Assert: the first session alone, newest first, in two pages.
+    // Act and Assert: the first session alone, newest first, in three pages.
     let before = forwarded(&fixture);
     let (ids, sessions) = listed(&mut client, ApprovalListFilter::Waiting, Some(&first)).await;
     assert_eq!(ids, first_ids, "the first session's listing");
     assert!(sessions.iter().all(|session| session == &first));
     assert_eq!(
         listed_sessions(&fixture, before),
-        vec![Some(first.clone()), Some(first.clone())],
-        "both pages ask for the first session"
+        vec![Some(first.clone()); 3],
+        "all pages ask for the first session"
     );
 
     // The second session alone, under the All filter.

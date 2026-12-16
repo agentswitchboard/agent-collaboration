@@ -99,6 +99,7 @@ fn approved_chat() -> SessionActionApprovalRecord {
     SessionActionApprovalRecord {
         approval_id: APPROVAL.parse().unwrap(),
         workspace_id: WORKSPACE.parse().unwrap(),
+        workspace_name: "Design".to_owned().try_into().unwrap(),
         machine_id: MACHINE.parse().unwrap(),
         enrollment_id: ENROLLMENT.to_owned().try_into().unwrap(),
         owner_person_id: owner.clone(),

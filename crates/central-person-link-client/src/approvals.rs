@@ -8,6 +8,7 @@ pub use approval_request_protocol::{
 };
 pub use central_link_protocol::LinkCallRefusal;
 pub use central_link_protocol::owner_decision_rpc::{OwnerDecisionReply, OwnerDecisionRequest};
+pub use central_link_protocol::person_link_rpc::PersonApprovalPageLimit;
 pub use workspace_ids::RequestId;
 pub use workspace_ids::WorkLogEntryId;
 

@@ -5,7 +5,31 @@ use serde_json::{Value, json};
 
 #[test]
 fn person_approval_replies_match_their_fixed_bytes() {
-    let replies = reply_vectors();
+    let mut replies = reply_vectors();
+    if std::env::var("UPDATE_APPROVAL_PERSON_VECTORS").as_deref() == Ok("1") {
+        for index in 0..2 {
+            let ApprovalReadReply::Request { view } =
+                serde_json::from_str(replies["ApprovalReadReply"][index].as_str().unwrap())
+                    .unwrap()
+            else {
+                panic!("expected request")
+            };
+            let page = ApprovalListReply::Page {
+                next: Some(view.request_id().clone()),
+                items: vec![view],
+            };
+            replies["ApprovalListReply"][index] = json!(
+                approval_request_protocol::canonical_json(&serde_json::to_value(page).unwrap())
+                    .unwrap()
+            );
+        }
+        std::fs::write(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("contracts/approval-person-reply-vectors.json"),
+            format!("{}\n", serde_json::to_string_pretty(&replies).unwrap()),
+        )
+        .unwrap();
+    }
     check_replies::<ApprovalListReply>(&replies["ApprovalListReply"]);
     check_replies::<ApprovalReadReply>(&replies["ApprovalReadReply"]);
     check_replies::<ApprovalDecideReply>(&replies["ApprovalDecideReply"]);
@@ -29,10 +53,7 @@ fn person_approval_replies_match_their_fixed_bytes() {
             panic!("expected request view")
         };
         let list: Value = serde_json::from_str(list.as_str().unwrap()).unwrap();
-        assert_eq!(
-            serde_json::to_value(approval_request_protocol::RequestSummary::from(&view)).unwrap(),
-            list["items"][0]
-        );
+        assert_eq!(serde_json::to_value(&view).unwrap(), list["items"][0]);
     }
 }
 

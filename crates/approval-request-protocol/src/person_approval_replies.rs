@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     Answer, ApprovalRequestId, CentralTime, DecidedBy, GiverDecision, InvalidAnswer,
-    InvalidApprovalEnding, RequestSummary, RequestView,
+    InvalidApprovalEnding, RequestView,
 };
 
 macro_rules! reply_union {
@@ -70,7 +70,7 @@ fn required_cursor<'de, Input: Deserializer<'de>>(
 reply_union! {
     ApprovalListReply as "ApprovalListReply" {
         Page {
-            items: Vec<RequestSummary>,
+            items: Vec<RequestView>,
             #[serde(deserialize_with = "required_cursor")]
             #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), specta(type = Option<ApprovalRequestId>))]
             next: Option<ApprovalRequestId> => "required_cursor",
@@ -112,3 +112,66 @@ reply_union! {
         InvalidApprovalEnding { reason: InvalidApprovalEnding },
     }
 }
+
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ApprovalPageBudgetError {
+    #[error("approval {request_id} ({bytes} bytes) cannot fit on an empty page")]
+    RequestTooLarge {
+        request_id: ApprovalRequestId,
+        bytes: usize,
+    },
+    #[error("cannot encode the approval page within its byte budget")]
+    Unencodable,
+}
+
+fn encoded_len(value: &impl Serialize) -> Result<usize, ApprovalPageBudgetError> {
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len())
+        .map_err(|_| ApprovalPageBudgetError::Unencodable)
+}
+
+impl ApprovalListReply {
+    /// Entries are in descending request order. A filtered row still advances
+    /// the cursor, while the first view that does not fit must be retried.
+    pub fn fill_within(
+        entries: Vec<(ApprovalRequestId, Option<RequestView>)>,
+        more_fetched: bool,
+        budget_bytes: usize,
+    ) -> Result<Self, ApprovalPageBudgetError> {
+        let mut used_bytes = encoded_len(&Self::Page {
+            items: Vec::new(),
+            next: None,
+        })?;
+        let mut items = Vec::with_capacity(entries.len());
+        let mut last_visited_id = None;
+        let mut budget_truncated = false;
+        for (request_id, view) in entries {
+            if let Some(view) = view {
+                let bytes = encoded_len(&view)?;
+                let needed = bytes + usize::from(!items.is_empty());
+                // Reserve a full cursor even for the last candidate.
+                if used_bytes + needed + encoded_len(&request_id)? > budget_bytes {
+                    if items.is_empty() {
+                        return Err(ApprovalPageBudgetError::RequestTooLarge { request_id, bytes });
+                    }
+                    budget_truncated = true;
+                    break;
+                }
+                used_bytes += needed;
+                items.push(view);
+            }
+            last_visited_id = Some(request_id);
+        }
+        let has_more = budget_truncated || more_fetched;
+        let next = if has_more { last_visited_id } else { None };
+        let page = Self::Page { items, next };
+        if encoded_len(&page)? > budget_bytes {
+            return Err(ApprovalPageBudgetError::Unencodable);
+        }
+        Ok(page)
+    }
+}
+
+#[cfg(test)]
+#[path = "person_approval_replies_test.rs"]
+mod tests;

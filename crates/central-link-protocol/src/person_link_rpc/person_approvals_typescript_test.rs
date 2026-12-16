@@ -22,6 +22,7 @@ fn person_approval_listing_typescript_matches_the_serde_wire() {
     for root in [
         "ListPersonApprovals",
         "ApprovalListFilter",
+        "PersonApprovalPageLimit",
         "CentralSessionId",
     ] {
         assert!(
@@ -29,7 +30,14 @@ fn person_approval_listing_typescript_matches_the_serde_wire() {
             "missing Person approval listing wire root {root}"
         );
     }
-    for spelling in ["sessionId?:", "cursor?:", "\"waiting\"", "\"all\""] {
+    for spelling in [
+        "limit?:",
+        "limit:",
+        "sessionId?:",
+        "cursor?:",
+        "\"waiting\"",
+        "\"all\"",
+    ] {
         assert!(generated.contains(spelling), "missing {spelling}");
     }
     assert!(!generated.contains("session_id"), "leaked session_id");

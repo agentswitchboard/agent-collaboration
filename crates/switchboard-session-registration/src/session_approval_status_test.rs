@@ -22,6 +22,7 @@ fn record(
     SessionActionApprovalRecord {
         approval_id: "019f0000-0000-7000-8000-00000000b0f2".parse().unwrap(),
         workspace_id: "019f0000-0000-7000-8000-00000000b0f3".parse().unwrap(),
+        workspace_name: "Design".to_owned().try_into().unwrap(),
         machine_id: "019f0000-0000-7000-8000-00000000b0f4".parse().unwrap(),
         enrollment_id: "019f0000-0000-7000-8000-00000000b0f5"
             .to_owned()

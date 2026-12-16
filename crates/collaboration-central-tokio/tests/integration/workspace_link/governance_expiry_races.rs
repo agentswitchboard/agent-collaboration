@@ -589,3 +589,6 @@ async fn two_lists_that_find_one_session_approval_due_both_answer_and_expire_it_
     fixture.close().await?;
     observed
 }
+
+#[path = "session_approval_read_races.rs"]
+mod session_approval_read_races;

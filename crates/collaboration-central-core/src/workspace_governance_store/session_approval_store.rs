@@ -19,16 +19,32 @@ use fleet_runtime_ports::{
 };
 use serde::{Deserialize, Serialize};
 use workspace_ids::{CentralSessionId, MachineId, PersonId, SessionApprovalId, WorkspaceId};
-use workspace_model::Timestamp;
 use workspace_model::workspace_membership::{
     DurableActionKind, JoinNote, JoinRequestResolution, JoinRequestState,
 };
+use workspace_model::{ResourceName, Timestamp};
 use workspace_rules::session_approval_machine::SessionApprovalStatus;
 
 macro_rules! select_session_approvals {
     ($filter:literal) => {
         concat!(
-            "SELECT approval_id,kind,workspace_id,requester_person_id,requester_org_revision,requester_person_revision,state,resolution_reason,decided_by_person_id,decided_at,expires_at,detail_json,created_at,updated_at FROM durable_action_approvals WHERE kind IN ('session_admission','session_full_access')",
+            "SELECT d.approval_id AS approval_id, \
+             d.kind AS kind, \
+             d.workspace_id AS workspace_id, w.name AS workspace_name, \
+             d.requester_person_id AS requester_person_id, \
+             d.requester_org_revision AS requester_org_revision, \
+             d.requester_person_revision AS requester_person_revision, \
+             d.state AS state, \
+             d.resolution_reason AS resolution_reason, \
+             d.decided_by_person_id AS decided_by_person_id, \
+             d.decided_at AS decided_at, \
+             d.expires_at AS expires_at, \
+             d.detail_json AS detail_json, \
+             d.created_at AS created_at, \
+             d.updated_at AS updated_at \
+             FROM durable_action_approvals AS d \
+             LEFT JOIN directory_workspaces AS w ON w.workspace_id = d.workspace_id \
+             WHERE d.kind IN ('session_admission','session_full_access')",
             $filter
         )
     };
@@ -55,6 +71,7 @@ struct SessionFullAccessDetail {
 pub(crate) struct SessionApprovalRow {
     pub id: SessionApprovalId,
     pub workspace_id: WorkspaceId,
+    pub workspace_name: ResourceName,
     /// The Mac owner the approval was raised for.
     pub owner: PersonId,
     pub org_revision: i64,
@@ -79,6 +96,7 @@ impl SessionApprovalRow {
     pub fn pending(
         id: SessionApprovalId,
         workspace_id: WorkspaceId,
+        workspace_name: ResourceName,
         owner: PersonId,
         revisions: (i64, i64),
         machine_id: MachineId,
@@ -90,6 +108,7 @@ impl SessionApprovalRow {
         Self {
             id,
             workspace_id,
+            workspace_name,
             owner,
             org_revision: revisions.0,
             person_revision: revisions.1,
@@ -137,6 +156,7 @@ impl SessionApprovalRow {
         SessionActionApprovalRecord {
             approval_id: self.id.clone(),
             workspace_id: self.workspace_id.clone(),
+            workspace_name: self.workspace_name.clone(),
             machine_id: self.machine_id.clone(),
             enrollment_id: self.enrollment_id.clone(),
             owner_person_id: self.owner.clone(),
@@ -192,7 +212,7 @@ pub(crate) async fn read_session_approval(
 ) -> Result<Option<SessionApprovalRow>, StoreFailure> {
     let rows = read(
         host,
-        select_session_approvals!(" AND approval_id=?"),
+        select_session_approvals!(" AND d.approval_id=?"),
         vec![text(id)],
     )
     .await?;
@@ -201,6 +221,17 @@ pub(crate) async fn read_session_approval(
         [row] => Ok(Some(row.clone())),
         _ => Err(corrupt("durable_action_approvals.approval_id")),
     }
+}
+
+/// A missing approval and a different machine owner's approval are indistinguishable.
+pub(crate) async fn read_for_owner(
+    host: &impl CentralStore,
+    id: &SessionApprovalId,
+    owner: &PersonId,
+) -> Result<Option<SessionApprovalRow>, StoreFailure> {
+    Ok(read_session_approval(host, id)
+        .await?
+        .filter(|row| &row.owner == owner))
 }
 
 /// Candidates for a retry. Consumption is recorded in the typed detail,
@@ -214,7 +245,7 @@ pub(crate) async fn read_open_for(
     read(
         host,
         select_session_approvals!(
-            " AND requester_person_id=? AND kind=? AND workspace_id=? AND state IN ('pending','approved') ORDER BY approval_id"
+            " AND d.requester_person_id=? AND d.kind=? AND d.workspace_id=? AND d.state IN ('pending','approved') ORDER BY d.approval_id"
         ),
         vec![text(owner), text(kind.as_stored()), text(workspace)],
     )
@@ -229,7 +260,7 @@ pub(crate) async fn read_owner_pending(
     read(
         host,
         select_session_approvals!(
-            " AND requester_person_id=? AND state='pending' ORDER BY approval_id"
+            " AND d.requester_person_id=? AND d.state='pending' ORDER BY d.approval_id"
         ),
         vec![text(owner)],
     )
@@ -255,7 +286,7 @@ pub(crate) async fn read_owner_page(
     read(
         host,
         select_session_approvals!(
-            " AND requester_person_id=? AND (?='' OR workspace_id=?) AND (?='' OR kind=?) AND approval_id>? ORDER BY approval_id LIMIT ?"
+            " AND d.requester_person_id=? AND (?='' OR d.workspace_id=?) AND (?='' OR d.kind=?) AND d.approval_id>? ORDER BY d.approval_id LIMIT ?"
         ),
         vec![
             text(owner),
@@ -383,7 +414,16 @@ pub(crate) fn decode_row(
     if consumed_at.is_some() && state != JoinRequestState::Approved {
         return Err(corrupt(detail_field));
     }
+    let SqlValue::Text(raw) = column(rows, row, "workspace_name")? else {
+        return Err(corrupt("durable_action_approvals.workspace_id"));
+    };
+    let workspace_name =
+        ResourceName::try_from(raw.to_owned()).map_err(|_| corrupt("directory_workspaces.name"))?;
+    if workspace_name.as_str() != raw {
+        return Err(corrupt("directory_workspaces.name"));
+    }
     Ok(SessionApprovalRow {
+        workspace_name,
         id: parse(code("approval_id")?, "durable_action_approvals.approval_id")?,
         workspace_id: parse(
             code("workspace_id")?,

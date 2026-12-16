@@ -24,7 +24,7 @@ use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_workspace_directory::CentralWorkspaceDirectory;
 use workspace_ids::{PersonId, WorkspaceId};
 use workspace_model::workspace_membership::GovernanceEventAction;
-use workspace_model::{Timestamp, WorkspaceState};
+use workspace_model::{ResourceName, Timestamp, WorkspaceState};
 use workspace_rules::session_approval_machine::{
     SessionApprovalEvent, SessionApprovalRefusal, SessionApprovalStatus,
 };
@@ -123,28 +123,28 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &row.machine_id == machine.machine_id() && &row.enrollment_id == machine.enrollment_id()
     }
 
-    /// Why the machine may not raise or use an approval in `workspace` now.
+    /// Return the current directory name only when the machine may use this workspace.
     async fn workspace_refusal(
         &self,
         machine: &ValidatedMachineConnection,
         workspace_id: &WorkspaceId,
-    ) -> Result<Option<Refusal>, StoreFailure> {
+    ) -> Result<Result<ResourceName, Refusal>, StoreFailure> {
         let host = self.execution.statement_host();
         let Some(workspace) = CentralWorkspaceDirectory::new(host)
             .read_by_id(workspace_id)
             .await?
         else {
-            return Ok(Some(Refusal::WorkspaceNotFound {}));
+            return Ok(Err(Refusal::WorkspaceNotFound {}));
         };
         if workspace.state == WorkspaceState::Archived {
-            return Ok(Some(Refusal::WorkspaceArchived {}));
+            return Ok(Err(Refusal::WorkspaceArchived {}));
         }
         if read_machine_workspace_allowance(host, machine.machine_id(), workspace_id).await?
             != MachineWorkspaceAllowance::Active
         {
-            return Ok(Some(Refusal::WorkspaceNotAllowed {}));
+            return Ok(Err(Refusal::WorkspaceNotAllowed {}));
         }
-        Ok(None)
+        Ok(Ok(workspace.name))
     }
 
     /// The owner's standing against the dual gate, as a machine refusal.
@@ -185,9 +185,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         subject: SessionApprovalSubject,
         now: Timestamp,
     ) -> Result<Reply, StoreFailure> {
-        if let Some(reason) = self.workspace_refusal(machine, &workspace_id).await? {
-            return Ok(refused(reason));
-        }
+        let workspace_name = match self.workspace_refusal(machine, &workspace_id).await? {
+            Ok(name) => name,
+            Err(reason) => return Ok(refused(reason)),
+        };
         let revisions = match self.standing(machine, &workspace_id, owner).await? {
             Ok(revisions) => revisions,
             Err(reason) => return Ok(refused(reason)),
@@ -238,6 +239,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 let row = SessionApprovalRow::pending(
                     self.execution.mint()?,
                     workspace_id,
+                    workspace_name,
                     owner.clone(),
                     revisions,
                     machine.machine_id().clone(),
@@ -316,7 +318,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 "durable_action_approvals.decided_by_person_id",
             )
         })?;
-        if let Some(reason) = self.workspace_refusal(machine, &row.workspace_id).await? {
+        if let Err(reason) = self.workspace_refusal(machine, &row.workspace_id).await? {
             return Ok(refused(reason));
         }
         match self.standing(machine, &row.workspace_id, &approver).await? {

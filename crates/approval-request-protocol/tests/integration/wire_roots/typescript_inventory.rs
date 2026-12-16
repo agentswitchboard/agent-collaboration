@@ -6,6 +6,7 @@ pub(crate) fn check_expected_typescript_roots(typescript: &str) {
     // concrete generic instantiations. This inventory also detects added exports.
     let dependencies = [
         "ApprovalDestination",
+        "ApprovalListReply",
         "ApprovalNotice",
         "ApprovalNoticeReply",
         "ApprovalSessionCall",

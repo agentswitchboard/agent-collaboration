@@ -304,6 +304,20 @@ impl RequestView {
     }
 
     #[must_use]
+    pub const fn is_waiting(&self) -> bool {
+        matches!(
+            self.fields(),
+            RequestViewFields::ProviderApproval {
+                state: RequestStateView::Waiting { .. },
+                ..
+            } | RequestViewFields::ProviderQuestion {
+                state: RequestStateView::Waiting { .. },
+                ..
+            }
+        )
+    }
+
+    #[must_use]
     pub const fn request_id(&self) -> &ApprovalRequestId {
         match &self.0 {
             RequestViewFields::ProviderApproval { request_id, .. }

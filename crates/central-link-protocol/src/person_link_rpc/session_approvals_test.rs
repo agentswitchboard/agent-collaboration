@@ -41,6 +41,7 @@ fn admission_record() -> (SessionActionApprovalRecord, Value) {
         SessionActionApprovalRecord {
             approval_id: parse(APPROVAL),
             workspace_id: parse(WORKSPACE),
+            workspace_name: "Design".to_owned().try_into().unwrap(),
             machine_id: parse(MACHINE),
             enrollment_id: parse(ENROLLMENT),
             owner_person_id: parse(PERSON),
@@ -60,6 +61,7 @@ fn admission_record() -> (SessionActionApprovalRecord, Value) {
         json!({
             "approvalId": APPROVAL,
             "workspaceId": WORKSPACE,
+            "workspaceName": "Design",
             "machineId": MACHINE,
             "enrollmentId": ENROLLMENT,
             "ownerPersonId": PERSON,
@@ -83,18 +85,40 @@ fn admission_record() -> (SessionActionApprovalRecord, Value) {
 #[test]
 fn every_person_session_approval_message_has_its_closed_camel_case_wire() {
     let (record, record_wire) = admission_record();
+    let read = PersonSessionApprovalOp::ReadSessionApproval {
+        approval_id: parse(APPROVAL),
+    };
+    assert!(read.is_read());
+    assert_closed_round_trip(
+        &read,
+        &json!({"operation":"readSessionApproval","approvalId":APPROVAL}),
+    );
+    assert_closed_round_trip(
+        &PersonSessionApprovalReply::Approval {
+            approval: Box::new(record.clone()),
+        },
+        &json!({"result":"approval","approval":record_wire}),
+    );
+    assert_closed_round_trip(
+        &PersonSessionApprovalReply::Withdrawn {
+            approval_id: parse(APPROVAL),
+        },
+        &json!({"result":"withdrawn","approvalId":APPROVAL}),
+    );
     let cursor = SessionApprovalCursor {
         owner_person_id: parse(PERSON),
         approval_id: parse(APPROVAL),
     };
     let cursor_wire = json!({ "ownerPersonId": PERSON, "approvalId": APPROVAL });
+    let operation = PersonSessionApprovalOp::ListMyMachineSessionApprovals {
+        workspace_id: Some(parse(WORKSPACE)),
+        kind: Some(SessionApprovalKind::SessionFullAccess),
+        after: Some(cursor.clone()),
+        limit: serde_json::from_value(json!(25)).unwrap(),
+    };
+    assert!(operation.is_read());
     assert_closed_round_trip(
-        &PersonSessionApprovalOp::ListMyMachineSessionApprovals {
-            workspace_id: Some(parse(WORKSPACE)),
-            kind: Some(SessionApprovalKind::SessionFullAccess),
-            after: Some(cursor.clone()),
-            limit: serde_json::from_value(json!(25)).unwrap(),
-        },
+        &operation,
         &json!({
             "operation": "listMyMachineSessionApprovals",
             "workspaceId": WORKSPACE,
@@ -103,12 +127,14 @@ fn every_person_session_approval_message_has_its_closed_camel_case_wire() {
             "limit": 25,
         }),
     );
+    let operation = PersonSessionApprovalOp::DecideSessionApproval {
+        operation_id: parse(OPERATION),
+        approval_id: parse(APPROVAL),
+        decision: JoinRequestDecision::Approve,
+    };
+    assert!(!operation.is_read());
     assert_closed_round_trip(
-        &PersonSessionApprovalOp::DecideSessionApproval {
-            operation_id: parse(OPERATION),
-            approval_id: parse(APPROVAL),
-            decision: JoinRequestDecision::Approve,
-        },
+        &operation,
         &json!({
             "operation": "decideSessionApproval",
             "operationId": OPERATION,
@@ -116,11 +142,13 @@ fn every_person_session_approval_message_has_its_closed_camel_case_wire() {
             "decision": "approve",
         }),
     );
+    let operation = PersonSessionApprovalOp::WithdrawSessionApproval {
+        operation_id: parse(OPERATION),
+        approval_id: parse(APPROVAL),
+    };
+    assert!(!operation.is_read());
     assert_closed_round_trip(
-        &PersonSessionApprovalOp::WithdrawSessionApproval {
-            operation_id: parse(OPERATION),
-            approval_id: parse(APPROVAL),
-        },
+        &operation,
         &json!({
             "operation": "withdrawSessionApproval",
             "operationId": OPERATION,

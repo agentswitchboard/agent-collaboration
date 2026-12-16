@@ -247,7 +247,7 @@ async fn commands_list_and_read_options_and_questions_on_real_central() {
     assert_eq!(
         items
             .into_iter()
-            .map(|item| item.request_id)
+            .map(|item| item.request_id().clone())
             .collect::<Vec<_>>(),
         [
             offers.second.clone(),
@@ -303,11 +303,15 @@ async fn commands_list_and_read_options_and_questions_on_real_central() {
     let ApprovalListReply::Page { items, next: None } = all.json() else {
         panic!("expected all approvals");
     };
-    assert!(items.iter().any(|item| item.request_id == offers.approval
-        && item.state
-            == ApprovalSummaryState::Ended {
-                ending: ApprovalSummaryEnding::Decided
-            }));
+    assert!(
+        items
+            .iter()
+            .any(|item| item.request_id() == &offers.approval
+                && RequestSummary::from(item).state
+                    == ApprovalSummaryState::Ended {
+                        ending: ApprovalSummaryEnding::Decided
+                    })
+    );
 
     drop(client);
     fixture.close().await;

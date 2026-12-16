@@ -15,6 +15,7 @@ export type ListPersonApprovals_Deserialize = {
 	cursor?: ApprovalRequestId | null,
 	/**  Lists only requests raised by this provider session; absent lists every session's. */
 	sessionId?: CentralSessionId | null,
+	limit?: PersonApprovalPageLimit,
 };
 
 export type ListPersonApprovals_Serialize = {
@@ -22,4 +23,7 @@ export type ListPersonApprovals_Serialize = {
 	cursor?: ApprovalRequestId,
 	/**  Lists only requests raised by this provider session; absent lists every session's. */
 	sessionId?: CentralSessionId,
+	limit: PersonApprovalPageLimit,
 };
+
+export type PersonApprovalPageLimit = number;
