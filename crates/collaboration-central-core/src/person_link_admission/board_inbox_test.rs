@@ -137,17 +137,17 @@ async fn addressed_board() -> SqliteConnection {
         MARKED_THREAD,
     ];
     let mut seed = format!(
-        "INSERT INTO workspace_areas (area_id, name, description, state, created_at, updated_at) \
-         VALUES ('019a0000-0000-7000-8000-000000000002', 'A', 'D', 'open', 't', 't'); \
-         INSERT INTO workspace_threads (thread_id, area_id, title, creator, state, created_at, updated_at) \
-         VALUES ('{MARKED_THREAD}', '019a0000-0000-7000-8000-000000000002', 'T', '{AUTHOR}', 'open', 't', 't'), \
-                ('{UNMARKED_THREAD}', '019a0000-0000-7000-8000-000000000002', 'T', '{AUTHOR}', 'open', 't', 't');"
+        "INSERT INTO workspace_areas (area_id, name, description, state, created_at, updated_at, created_position) \
+         VALUES ('019a0000-0000-7000-8000-000000000002', 'A', 'D', 'open', 't', 't', 1); \
+         INSERT INTO workspace_threads (thread_id, area_id, title, creator, state, created_at, updated_at, created_position) \
+         VALUES ('{MARKED_THREAD}', '019a0000-0000-7000-8000-000000000002', 'T', '{AUTHOR}', 'open', 't', 't', 1), \
+                ('{UNMARKED_THREAD}', '019a0000-0000-7000-8000-000000000002', 'T', '{AUTHOR}', 'open', 't', 't', 2);"
     );
     for (position, thread) in (1_u64..).zip(threads) {
         let post_id = inbox_post(position);
         seed.push_str(&format!(
-            " INSERT INTO workspace_posts (post_id, thread_id, author, body, addressees, created_at, updated_at) \
-              VALUES ('{post_id}', '{thread}', '{AUTHOR}', 'p', '{addressees}', '2026-12-09T00:00:00Z', 't'); \
+            " INSERT INTO workspace_posts (post_id, thread_id, author, body, addressees, created_at, updated_at, created_position) \
+              VALUES ('{post_id}', '{thread}', '{AUTHOR}', 'p', '{addressees}', '2026-12-09T00:00:00Z', 't', {position}); \
               INSERT INTO workspace_changes (change_id, position, change_kind, item_kind, item_id, thread_id, \
                                              project_id, actor, subject_actor, role, created_at, updated_at) \
               VALUES ('019a0000-0000-7000-8001-{position:012x}', {position}, 'posted', 'post', '{post_id}', \

@@ -89,7 +89,7 @@ fn an_entry_is_one_insert_in_its_category_as_current_then_its_tags_and_one_chang
     assert_eq!(statements.len(), 3, "entry, tag, change row");
     assert_eq!(
         statements[0].statement.sql,
-        "INSERT INTO workspace_work_log_entries (entry_id,project_id,author,body,category,status,superseded_by_entry_id,deliverable_id,created_at,updated_at) VALUES (?,?,?,?,?,'current',NULL,?,?,?)"
+        "INSERT INTO workspace_work_log_entries (entry_id,project_id,author,body,category,status,superseded_by_entry_id,deliverable_id,created_at,updated_at,created_position) VALUES (?,?,?,?,?,'current',NULL,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))"
     );
     assert_eq!(
         statements[0].statement.args[4],

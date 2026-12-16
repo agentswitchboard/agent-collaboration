@@ -162,11 +162,9 @@ pub(crate) fn read_statement(
         | Op::Inbox { .. }
         | Op::CreateWorkspace { .. }
         | Op::UpdateWorkspace { .. }
-        | Op::ArchiveWorkspace => (
-            include_str!("workspace_sql/views.sql"),
-            SqlValue::Null,
-            SqlValue::Null,
-        ),
+        | Op::ArchiveWorkspace => {
+            return crate::workspace_view_queries::view_statement(workspace, actor, operation);
+        }
     };
     let second = if let Op::ThreadPost { addressees, .. } | Op::CreateThread { addressees, .. } =
         operation
@@ -174,14 +172,6 @@ pub(crate) fn read_statement(
         text(serde_json::to_string(addressees).map_err(|_| corrupt("addressees"))?)
     } else {
         second
-    };
-    let first = if matches!(
-        operation,
-        Op::Show { .. } | Op::List { .. } | Op::Inbox { .. }
-    ) {
-        text(serde_json::to_string(operation).map_err(|_| corrupt("read operation"))?)
-    } else {
-        first
     };
     Ok(Statement {
         sql,
