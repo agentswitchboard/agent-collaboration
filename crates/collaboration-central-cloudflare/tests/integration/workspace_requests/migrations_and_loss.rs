@@ -159,3 +159,6 @@ async fn cold_concurrent_requests_share_the_reopened_org_turn_owner() {
     assert_eq!(positions.len(), 4);
     f.host.close().await;
 }
+
+#[path = "workspace_positions_upgrade.rs"]
+mod workspace_positions_upgrade;

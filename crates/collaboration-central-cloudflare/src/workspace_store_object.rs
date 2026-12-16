@@ -180,18 +180,18 @@ impl DurableObject for WorkspaceStoreObject {
         let call: OwnedStoreCall = request.json().await?;
         let migrator = crate::object_migrations::workspace_store();
         #[cfg(feature = "test-support")]
-        let migrator =
-            if request.headers().get("x-workspace-fixture")?.as_deref() == Some("widgets") {
-                crate::object_migrations::widgets_store()
-            } else if request.headers().get("x-workspace-fixture")?.as_deref()
-                == Some("failingBusiness")
-            {
+        let migrator = match request.headers().get("x-workspace-fixture")?.as_deref() {
+            Some("widgets") => crate::object_migrations::widgets_store(),
+            Some("beforeWorkspacePositions") => std::sync::Arc::new(
+                fleet_storage_schema::workspace_migrations::before_workspace_positions_migrator(),
+            ),
+            Some("failingBusiness") => {
                 std::sync::Arc::new(fleet_storage_schema::workspace_migrations::failing_upgrade(
                     fleet_storage_schema::workspace_migrations::workspace_migrator(),
                 ))
-            } else {
-                migrator
-            };
+            }
+            _ => migrator,
+        };
         Response::from_json(&self.answer(call, migrator).await)
     }
 }
