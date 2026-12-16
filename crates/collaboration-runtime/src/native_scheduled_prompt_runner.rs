@@ -11,7 +11,7 @@ use codex_native_integration::{
     NativeConnectionError as Error, NativeOperation as Op, NativePayloadSchemas,
     NativeProtocolConnection as Connection,
 };
-use futures_util::future::BoxFuture;
+use futures_util::{FutureExt, future::BoxFuture};
 use provider_session_machines::native_scheduled_prompt::{
     HeldBindingDisposition as Held, NativeEntryMode as Entry, NativeObservationEvent as Event,
     NativeReadObservation as Read, NativeRunFailureKind as Failure,
@@ -31,7 +31,6 @@ use crate::{
     },
     scheduled_prompt_outcomes::{
         ScheduledPromptOutcomes, ScheduledPromptTier, ScheduledPromptTierOutcome,
-        native_failure_summary,
     },
     unmaterialized_thread_holder::HeldBindingCleanup,
 };
@@ -322,10 +321,13 @@ impl Attempt<'_> {
                 biased;
                 () = self.retired.cancelled() => Event::ConnectionLostOrRetired,
                 () = self.wait_for_grace(next) => {
-                    // Consume queued resolutions first. A client answering exactly at expiry
-                    // can still win the response race while our interrupt is in flight.
-                    if let Some(msg) = connection.take_buffered_message() {
-                        self.parse_message(msg, turn, &mut callback)
+                    // Drain buffered and immediately readable socket frames before expiry.
+                    // A resolution still in flight at this poll can race the interrupt.
+                    if let Some(result) = connection.next_message().now_or_never() {
+                        match result {
+                            Ok(msg) => self.parse_message(msg, turn, &mut callback),
+                            Err(_) => Event::ConnectionLostOrRetired,
+                        }
                     } else if let Some(due) = next {
                         Event::ApprovalGraceElapsed(due.key.clone())
                     } else {
@@ -469,6 +471,94 @@ struct PendingApproval {
     deadline: ClockInstant,
 }
 
+fn native_failure_summary(kind: Failure) -> &'static str {
+    match kind {
+        Failure::TurnStopped => "The scheduled turn stopped before completing.",
+        Failure::SessionEnded => {
+            "The native Codex session ended before the scheduled turn completed."
+        }
+        Failure::ApprovalUnavailable => {
+            "The scheduled turn needed an approval that this build cannot answer without an attached Codex client."
+        }
+        Failure::ApprovalUnanswered => {
+            "The scheduled turn needed an approval that went unanswered."
+        }
+        Failure::ProtocolViolation => {
+            "The native Codex session sent an unexpected message before the scheduled turn completed."
+        }
+    }
+}
+
+#[cfg(test)]
+mod test_support {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    pub(super) fn backend(
+        codex_home: std::path::PathBuf,
+        socket: std::path::PathBuf,
+        schemas: Arc<NativePayloadSchemas>,
+    ) -> NativeControlBackend {
+        let service = "01960000-0000-7000-8000-000000000003";
+        let endpoint = json!({"serviceId":service,"endpointId":"codex-local"});
+        let generation = json!({"serviceEpoch":service,"generation":1});
+        let backend = NativeControlBackend {
+            endpoint: serde_json::from_value(endpoint).unwrap(),
+            gate: Default::default(),
+            codex_home,
+        };
+        backend
+            .gate
+            .activate(
+                serde_json::from_value(generation).unwrap(),
+                socket,
+                Some(schemas),
+            )
+            .unwrap();
+        backend
+    }
+
+    pub(super) const BUSY: Outcome = Outcome::StartFailed {
+        reason: StartFailureReason::SessionBusy,
+    };
+
+    #[derive(Default)]
+    pub(super) struct Reports {
+        pub(super) accepted: tokio::sync::Notify,
+        marks: AtomicUsize,
+        outcomes: Mutex<Vec<Outcome>>,
+    }
+
+    impl ScheduledPromptOutcomes for Reports {
+        fn mark_submission_started(&self) {
+            self.marks.fetch_add(1, Ordering::SeqCst);
+        }
+        fn report(&self, outcome: Outcome) -> BoxFuture<'_, ()> {
+            if matches!(outcome, Outcome::TurnAccepted { .. }) {
+                self.accepted.notify_one();
+            }
+            self.outcomes.lock().unwrap().push(outcome);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    impl Reports {
+        pub(super) fn check(&self, marks: usize, expected: &[Outcome]) {
+            assert_eq!(self.marks.load(Ordering::SeqCst), marks);
+            assert_eq!(*self.outcomes.lock().unwrap(), expected);
+        }
+    }
+
+    pub(super) fn failed(message: &str) -> Outcome {
+        Outcome::TurnFailed {
+            summary: message.to_owned().try_into().unwrap(),
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "native_scheduled_prompt_runner_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "native_scheduled_prompt_runner_codex_app_server_test.rs"]
+mod codex_app_server_tests;

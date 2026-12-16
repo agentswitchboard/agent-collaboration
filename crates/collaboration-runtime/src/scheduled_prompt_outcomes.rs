@@ -1,6 +1,5 @@
 //! A tier can decline ownership only before making a submission or reporting an outcome.
 use futures_util::future::BoxFuture;
-use provider_session_machines::native_scheduled_prompt::NativeRunFailureKind as Failure;
 use workspace_model::s4b_schedule_wire::{ScheduleRunOutcome, StartFailureReason};
 
 pub trait ScheduledPromptOutcomes: Send + Sync {
@@ -56,22 +55,4 @@ pub(crate) async fn report_unowned(reporter: &dyn ScheduledPromptOutcomes) {
             reason: StartFailureReason::SessionGone,
         })
         .await;
-}
-
-pub(crate) fn native_failure_summary(kind: Failure) -> &'static str {
-    match kind {
-        Failure::TurnStopped => "The scheduled turn stopped before completing.",
-        Failure::SessionEnded => {
-            "The native Codex session ended before the scheduled turn completed."
-        }
-        Failure::ApprovalUnavailable => {
-            "The scheduled turn needed an approval that this build cannot answer without an attached Codex client."
-        }
-        Failure::ApprovalUnanswered => {
-            "The scheduled turn needed an approval that went unanswered."
-        }
-        Failure::ProtocolViolation => {
-            "The native Codex session sent an unexpected message before the scheduled turn completed."
-        }
-    }
 }

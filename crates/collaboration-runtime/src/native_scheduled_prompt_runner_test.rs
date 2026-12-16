@@ -1,3 +1,4 @@
+use super::test_support::{BUSY, Reports, failed};
 use super::*;
 use StartFailureReason::{SessionBlocked, SessionBusy, SessionGone};
 use codex_acp_adapter::{
@@ -7,48 +8,14 @@ use codex_acp_adapter::{
 use codex_native_integration::NativeSchemaBundle;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use router_clock::ManualClock;
-use std::{
-    collections::BTreeMap,
-    os::unix::fs::PermissionsExt,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 const THREAD: &str = "01960000-0000-7000-8000-000000000001";
 const TURN: &str = "01960000-0000-7000-8000-000000000002";
 const OTHER: &str = "01960000-0000-7000-8000-000000000003";
-const BUSY: Outcome = Outcome::StartFailed {
-    reason: SessionBusy,
-};
 const TEXT: &str = "frozen schedule text";
-
-#[derive(Default)]
-struct Reports {
-    accepted: tokio::sync::Notify,
-    marks: AtomicUsize,
-    outcomes: Mutex<Vec<Outcome>>,
-}
-
-impl ScheduledPromptOutcomes for Reports {
-    fn mark_submission_started(&self) {
-        self.marks.fetch_add(1, Ordering::SeqCst);
-    }
-    fn report(&self, outcome: Outcome) -> BoxFuture<'_, ()> {
-        if matches!(outcome, Outcome::TurnAccepted { .. }) {
-            self.accepted.notify_one();
-        }
-        self.outcomes.lock().unwrap().push(outcome);
-        Box::pin(std::future::ready(()))
-    }
-}
-
-impl Reports {
-    fn check(&self, marks: usize, expected: &[Outcome]) {
-        assert_eq!(self.marks.load(Ordering::SeqCst), marks);
-        assert_eq!(*self.outcomes.lock().unwrap(), expected);
-    }
-}
 
 fn schemas() -> Arc<NativePayloadSchemas> {
     let mut defs = serde_json::Map::new();
@@ -87,6 +54,11 @@ struct Fixture {
 
 struct Server(WebSocketStream<UnixStream>);
 
+fn accepted() -> Outcome {
+    let accepted_at = "2030-01-01T10:00:00Z".parse().unwrap();
+    Outcome::TurnAccepted { accepted_at }
+}
+
 fn thread(status: &str) -> Value {
     json!({"thread":{"id":THREAD,"status":{"type":status},"turns":[]}})
 }
@@ -101,12 +73,6 @@ fn approval() -> Value {
 
 fn resolution() -> Value {
     json!({"method":"serverRequest/resolved","id":null,"params":{"threadId":THREAD,"requestId":0}})
-}
-
-fn failed(message: &str) -> Outcome {
-    Outcome::TurnFailed {
-        summary: message.to_owned().try_into().unwrap(),
-    }
 }
 
 impl Server {
@@ -137,10 +103,8 @@ impl Server {
 
     async fn read(&mut self) -> Value {
         let read = self.request("thread/read").await;
-        assert_eq!(
-            read["params"],
-            json!({"threadId":THREAD,"includeTurns":false})
-        );
+        let params = json!({"threadId":THREAD,"includeTurns":false});
+        assert_eq!(read["params"], params);
         read
     }
 
@@ -189,18 +153,7 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("n");
         let listener = UnixListener::bind(&path).unwrap();
-        let backend = NativeControlBackend {
-            endpoint: serde_json::from_value(json!({"serviceId":OTHER,"endpointId":"codex-local"}))
-                .unwrap(),
-            gate: Default::default(),
-            codex_home: root.path().to_owned(),
-        };
-        let generation =
-            serde_json::from_value(json!({"serviceEpoch":OTHER,"generation":1})).unwrap();
-        backend
-            .gate
-            .activate(generation, path, Some(schemas()))
-            .unwrap();
+        let backend = test_support::backend(root.path().to_owned(), path, schemas());
         let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
         let runner = NativeScheduledPromptRunner::new(backend, Arc::default(), clock.clone());
         let runner = Arc::new(runner);
@@ -249,9 +202,7 @@ impl Fixture {
     }
 
     async fn terminal(&self, task: Task, outcome: Outcome) {
-        let accepted_at = "2030-01-01T10:00:00Z".parse().unwrap();
-        self.check(task, 1, &[Outcome::TurnAccepted { accepted_at }, outcome])
-            .await;
+        self.check(task, 1, &[accepted(), outcome]).await;
     }
 
     async fn held(&self) -> Server {
@@ -407,12 +358,7 @@ async fn concurrent_schedule_is_busy_until_the_observer_drops() {
     second.check(0, &[BUSY]);
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    f.reports.check(
-        1,
-        &[Outcome::TurnAccepted {
-            accepted_at: f.clock.utc_now(),
-        }],
-    );
+    f.reports.check(1, &[accepted()]);
     assert!(ScheduledThreadLease::try_acquire(&f.runner.active_threads, THREAD).is_ok());
 }
 
@@ -485,6 +431,51 @@ async fn loaded_client_resolves_in_grace_without_router_writes_or_stale_interrup
     f.clock.advance(Duration::from_secs(1)).unwrap();
     server.send(completion("completed")).await;
     f.terminal(task, Outcome::TurnFinished {}).await;
+    assert!(!matches!(server.0.next().await, Some(Ok(Message::Text(_)))));
+}
+
+#[tokio::test]
+async fn socket_resolution_ready_at_grace_expiry_wins_without_cancel_or_interrupt() {
+    use std::task::{Context, Wake, Waker};
+    struct Readable(tokio::sync::Notify);
+    impl Wake for Readable {
+        fn wake(self: Arc<Self>) {
+            self.0.notify_one();
+        }
+    }
+    let f = Fixture::new();
+    let mut run = f.runner.try_execute(THREAD, TEXT, f.reports.as_ref());
+    let mut server = tokio::select! {
+        _ = &mut run => panic!("ended before approval"),
+        server = async {
+            let mut server = f.server().await;
+            let resume = server.resume("idle").await;
+            server.reply(&resume,thread("idle")).await;
+            server.accept_turn(&f.reports).await;
+            server.send(approval()).await;
+            f.clock.not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(60))).await;
+            server
+        } => server
+    };
+    // Observe the socket wake without letting the runner consume it until the timer is due.
+    let ready = Arc::new(Readable(tokio::sync::Notify::new()));
+    let waker = Waker::from(ready.clone());
+    assert!(
+        run.as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    server.send(resolution()).await;
+    ready.0.notified().await;
+    f.clock.advance(Duration::from_secs(60)).unwrap();
+    assert!(futures_util::poll!(&mut run).is_pending());
+    assert!(
+        f.clock.active_waits().is_empty(),
+        "resolution must clear grace before refusal"
+    );
+    server.send(completion("completed")).await;
+    assert_eq!(run.await, ScheduledPromptTierOutcome::Handled);
+    f.reports.check(1, &[accepted(), Outcome::TurnFinished {}]);
     assert!(!matches!(server.0.next().await, Some(Ok(Message::Text(_)))));
 }
 
@@ -585,10 +576,8 @@ async fn held_unavailable_connection_is_finished_and_healthy_rejection_restored(
             server.send(completion("completed")).await;
             retry.await.unwrap();
             assert!(!f.runner.holder.contains(THREAD));
-            assert_eq!(
-                f.reports.outcomes.lock().unwrap().last(),
-                Some(&Outcome::TurnFinished {})
-            );
+            f.reports
+                .check(2, &[BUSY, accepted(), Outcome::TurnFinished {}]);
         }
     }
 }

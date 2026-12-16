@@ -85,7 +85,8 @@ fn a_run_ends_once_and_never_reopens_submission() {
         "invalid input",
         "unavailable",
         "held unavailable finish",
-        "rejected busy",
+        "rejected busy restore",
+        "rejected transport finish",
         "rejected gone",
         "restore",
         "immediate",
@@ -185,15 +186,19 @@ fn a_run_ends_once_and_never_reopens_submission() {
                     Read::NotLoaded | Read::MissingNotLoaded | Read::Rejected => {
                         (unsent(SessionGone, Held::Restore), "rejected gone")
                     }
-                    Read::TransportUnavailable => {
-                        (unsent(SessionBusy, Held::Finish), "rejected busy")
-                    }
-                    _ => (unsent(SessionBusy, Held::Restore), "rejected busy"),
+                    Read::TransportUnavailable => (
+                        unsent(SessionBusy, Held::Finish),
+                        "rejected transport finish",
+                    ),
+                    _ => (unsent(SessionBusy, Held::Restore), "rejected busy restore"),
                 },
             };
             assert_eq!(run.on_start_turn(start), Some(outcome));
             assert!(run.submission_started());
-            reach.mark(label);
+            // Only a held binding can actually be restored or finished.
+            if held || !matches!(start, Start::Rejected { .. }) {
+                reach.mark(label);
+            }
             if held && start == Start::Unavailable {
                 reach.mark("held unavailable finish");
             }
