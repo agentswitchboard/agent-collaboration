@@ -8,10 +8,10 @@ use collaboration_central_core::{
 };
 use fleet_engine::{CheckedDueFailure, FailureRecord};
 use fleet_mail::{
-    AdmittedDirectSend, AppliedDirectStatus, ApplyMark, ApplyReceipt, DirectMark,
+    AdmittedDirectSend, AppliedDirectStatus, ApplyMark, ApplyReceiptBatch, DirectMark,
     DirectMessageStore, DirectOffer, DirectOfferLookup, DirectReadFailure, DirectSendLookup,
     DirectSendResult, DirectWriteFailure, OfferPageLookup, OwnedDirectStatus, RejectedDirectMark,
-    RestoredMailReceipt, RetainedDirectSendRead, direct_mark_apply, direct_status_apply,
+    RestoredMailReceiptBatch, RetainedDirectSendRead, direct_mark_apply, direct_status_apply,
     direct_store_reads,
     direct_store_writes::{self, DirectApplyFailure, DirectWriteOutcome},
 };
@@ -75,11 +75,11 @@ impl DirectMessageStore for NativeDirectMessageStore {
         AdmittedDirectSend,
         DirectSendResult
     );
-    fn apply_receipt(
+    fn apply_receipt_batch(
         &self,
-        receipt: RestoredMailReceipt,
+        receipt: RestoredMailReceiptBatch,
         ids: Arc<dyn IdSource>,
-    ) -> BoxFuture<'_, Result<ApplyReceipt, DirectWriteFailure>> {
+    ) -> BoxFuture<'_, Result<ApplyReceiptBatch, DirectWriteFailure>> {
         Box::pin(async move {
             self.storage
                 .write_direct_with_engine_alarm(async move |connection| {
@@ -90,7 +90,22 @@ impl DirectMessageStore for NativeDirectMessageStore {
                     );
                     #[cfg(not(feature = "test-support"))]
                     let mut transaction = NativeTransaction(connection);
-                    collaboration_central_core::apply_receipt_with_wakes(
+                    #[cfg(feature = "test-support")]
+                    if self
+                        .storage
+                        .receipt_enrollment_read
+                        .fail_after_first
+                        .swap(false, std::sync::atomic::Ordering::Relaxed)
+                    {
+                        return collaboration_central_core::fail_receipt_batch_after_first_step(
+                            &mut transaction,
+                            receipt,
+                            self.clock.as_ref(),
+                            ids.as_ref(),
+                        )
+                        .await;
+                    }
+                    collaboration_central_core::apply_receipt_batch_with_wakes(
                         &mut transaction,
                         receipt,
                         self.clock.as_ref(),

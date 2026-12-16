@@ -1,0 +1,177 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT m.message_id AS message_id,\n       m.sender AS sender,\n       s.current_machine_id AS target_machine_id,\n       json_object('machineId', s.current_machine_id, 'sessionId', s.current_agent_session_id) AS target_session,\n       m.message_kind AS message_kind,\n       m.body AS body,\n       m.state AS state,\n       m.failure_reason AS failure_reason,\n       m.source_change_id AS source_change_id,\n       m.recipient_actor AS recipient_actor,\n       m.source_workspace_id AS source_workspace_id,\n       m.source_thread_id AS source_thread_id,\n       m.created_at AS created_at,\n       m.updated_at AS updated_at\nFROM actor_machine_sessions AS s\nJOIN mail_messages AS m ON m.target_central_session_id = s.central_session_id\nWHERE s.current_machine_id = ?1\n  AND s.current_agent_session_id = ?2\n  AND m.target_central_session_id IS NOT NULL\n  AND m.state = 'queued'\n  AND (m.message_kind != 'direct' OR m.deadline_settled_at IS NULL)\nUNION ALL\nSELECT m.message_id AS message_id,\n       m.sender AS sender,\n       m.target_machine_id AS target_machine_id,\n       m.target_session AS target_session,\n       m.message_kind AS message_kind,\n       m.body AS body,\n       m.state AS state,\n       m.failure_reason AS failure_reason,\n       m.source_change_id AS source_change_id,\n       m.recipient_actor AS recipient_actor,\n       m.source_workspace_id AS source_workspace_id,\n       m.source_thread_id AS source_thread_id,\n       m.created_at AS created_at,\n       m.updated_at AS updated_at\nFROM mail_messages AS m\nWHERE m.target_central_session_id IS NULL\n  AND m.target_machine_id = ?1\n  AND m.state = 'queued'\n  AND (m.message_kind != 'direct' OR m.deadline_settled_at IS NULL)\nORDER BY message_id\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "message_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "message_id"
+          }
+        }
+      },
+      {
+        "name": "sender",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "sender"
+          }
+        }
+      },
+      {
+        "name": "target_machine_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "current_machine_id"
+          }
+        }
+      },
+      {
+        "name": "target_session",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "message_kind",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "message_kind"
+          }
+        }
+      },
+      {
+        "name": "body",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "failure_reason",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "failure_reason"
+          }
+        }
+      },
+      {
+        "name": "source_change_id",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "source_change_id"
+          }
+        }
+      },
+      {
+        "name": "recipient_actor",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "recipient_actor"
+          }
+        }
+      },
+      {
+        "name": "source_workspace_id",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "source_workspace_id"
+          }
+        }
+      },
+      {
+        "name": "source_thread_id",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "source_thread_id"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "5259bd360894183b744c7e6a728c6ab90cc944a85e2b0a5b62096f4e2759e771"
+}

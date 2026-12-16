@@ -5,7 +5,7 @@ use central_storage::{AlarmPublicationFailure, CorruptReason};
 use fleet_contracts::AttachmentGeneration;
 use fleet_contracts::MailDeliveryReady;
 use fleet_engine::{CheckedDueFailure, CheckedDueUnit};
-use fleet_machine_login::receipt_authority::RestoredReceipt;
+use fleet_machine_login::receipt_authority::RestoredReceiptBatch;
 use fleet_runtime_ports::{Clock, IdSource};
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
@@ -87,21 +87,22 @@ impl From<ReceiptKind> for MailReceiptPayload {
     }
 }
 
-pub type RestoredMailReceipt = RestoredReceipt<MailReceiptPayload>;
+pub type RestoredMailReceiptBatch = RestoredReceiptBatch<MailReceiptPayload>;
 
-/// A single receipt admitted on the transaction that read its enrollment.
+/// An ordered batch admitted on the transaction that read its enrollment.
 ///
 /// ```compile_fail,E0451
-/// use fleet_mail::{AdmittedReceipt, RestoredMailReceipt};
+/// use fleet_mail::AdmittedReceiptBatch;
+/// use fleet_machine_login::link_authority::ValidatedMachineConnection;
 /// use fleet_runtime_ports::SyncTime;
 ///
-/// fn admit_without_recheck<T>(transaction: &mut T, restored: RestoredMailReceipt, applying_time: SyncTime) -> AdmittedReceipt<'_, T> {
-///     AdmittedReceipt { transaction, restored, applying_time }
+/// fn admit_without_recheck<T>(transaction: &mut T, connection: ValidatedMachineConnection, applying_time: SyncTime) -> AdmittedReceiptBatch<'_, T> {
+///     AdmittedReceiptBatch { transaction, connection, receipts: Vec::new().into_iter(), applying_time }
 /// }
 /// ```
 ///
-/// ```compile_fail
-/// use fleet_mail::RestoredMailReceipt;
+/// ```compile_fail,E0599
+/// use fleet_mail::RestoredMailReceiptBatch;
 /// use fleet_machine_login::link_authority::ValidatedMachineConnection;
 /// use workspace_ids::MessageId;
 /// use workspace_model::central_mail::ReceiptKind;
@@ -111,54 +112,90 @@ pub type RestoredMailReceipt = RestoredReceipt<MailReceiptPayload>;
 ///     message_id: MessageId,
 ///     receipt: ReceiptKind,
 /// ) {
-///     let _ = RestoredMailReceipt::new(connection.clone(), message_id, receipt);
+///     let _ = RestoredMailReceiptBatch::new(connection, vec![(message_id, receipt.into())]);
 /// }
 /// ```
 ///
 /// ```compile_fail,E0451
-/// use fleet_mail::RestoredMailReceipt;
+/// use fleet_mail::RestoredMailReceiptBatch;
 /// use fleet_machine_login::link_authority::ValidatedMachineConnection;
 /// use workspace_ids::MessageId;
 /// use workspace_model::central_mail::ReceiptKind;
 ///
 /// fn forge(connection: ValidatedMachineConnection, message_id: MessageId, receipt: ReceiptKind) {
-///     let _: RestoredMailReceipt = RestoredMailReceipt { connection, message_id, receipt };
+///     let _: RestoredMailReceiptBatch = RestoredMailReceiptBatch { connection, receipts: vec![(message_id, receipt.into())] };
 /// }
 /// ```
 ///
-/// ```compile_fail
-/// use fleet_mail::RestoredMailReceipt;
-/// fn duplicate(receipt: RestoredMailReceipt) {
+/// ```compile_fail,E0599
+/// use fleet_mail::RestoredMailReceiptBatch;
+/// fn duplicate(receipt: RestoredMailReceiptBatch) {
 ///     let _ = receipt.clone();
 /// }
 /// ```
 ///
 /// ```compile_fail,E0616
-/// use fleet_mail::RestoredMailReceipt;
+/// use fleet_mail::RestoredMailReceiptBatch;
 /// use workspace_model::central_mail::ReceiptKind;
 ///
-/// fn swap_payload(mut receipt: RestoredMailReceipt, other: ReceiptKind) {
-///     receipt.receipt = other;
+/// fn swap_payload(mut receipt: RestoredMailReceiptBatch, other: ReceiptKind) {
+///     receipt.receipts[0].1 = other.into();
 /// }
 /// ```
 ///
 /// ```compile_fail,E0382
-/// use fleet_mail::AdmittedReceipt;
-///
-/// fn apply_twice<T>(command: AdmittedReceipt<'_, T>) {
-///     let _ = command.into_application();
-///     let _ = command.into_application();
+/// use fleet_mail::AdmittedReceiptStep;
+/// fn apply_twice<T>(command: AdmittedReceiptStep<'_, T>) {
+///     let _ = command.into_application_with_enrollment();
+///     let _ = command.into_application_with_enrollment();
 /// }
 /// ```
 ///
-/// ```compile_fail
-/// use fleet_mail::AdmittedReceipt;
-/// use workspace_model::central_mail::ReceiptKind;
-///
-/// fn escape<'loan, T: 'static>(command: AdmittedReceipt<'loan, T>)
-///     -> AdmittedReceipt<'static, T> {
-///     command
+/// ```compile_fail,E0499
+/// use fleet_mail::AdmittedReceiptBatch;
+/// fn overlap<T>(batch: &mut AdmittedReceiptBatch<'_, T>) {
+///     let first = batch.next_step();
+///     let second = batch.next_step();
+///     drop((first, second));
 /// }
+/// ```
+///
+/// ```compile_fail,E0451
+/// use fleet_mail::{AdmittedReceiptStep, MailReceiptPayload};
+/// use fleet_machine_login::link_authority::ValidatedMachineConnection;
+/// use fleet_runtime_ports::SyncTime;
+/// use workspace_ids::MessageId;
+/// fn forge<T>(transaction: &mut T, connection: &ValidatedMachineConnection,
+///     message_id: MessageId, receipt: MailReceiptPayload, applying_time: SyncTime) {
+///     let _: AdmittedReceiptStep<'_, T> = AdmittedReceiptStep { transaction, connection, message_id, receipt, applying_time };
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use fleet_mail::AdmittedReceiptStep;
+/// fn duplicate<T>(step: AdmittedReceiptStep<'_, T>) { let _ = step.clone(); }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use fleet_mail::AdmittedReceiptBatch;
+/// fn duplicate<T>(batch: AdmittedReceiptBatch<'_, T>) { let _ = batch.clone(); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use fleet_mail::AdmittedReceiptStep;
+/// let _: AdmittedReceiptStep<'static, ()> = serde_json::from_str("{}").unwrap();
+/// ```
+///
+/// ```compile_fail
+/// use fleet_mail::AdmittedReceiptBatch;
+/// fn escape<'loan, T: 'static>(command: AdmittedReceiptBatch<'loan, T>)
+///     -> AdmittedReceiptBatch<'static, T> { command }
+/// ```
+///
+/// ```
+/// use fleet_mail::AdmittedReceiptBatch;
+/// fn retain<'loan, T: 'static>(command: AdmittedReceiptBatch<'loan, T>)
+///     -> AdmittedReceiptBatch<'loan, T> { command }
 /// ```
 ///
 /// ```compile_fail,E0451
@@ -171,28 +208,48 @@ pub type RestoredMailReceipt = RestoredReceipt<MailReceiptPayload>;
 /// ```
 ///
 /// ```compile_fail,E0277
-/// let _: fleet_mail::RestoredMailReceipt = serde_json::from_str("{}").unwrap();
+/// let _: fleet_mail::RestoredMailReceiptBatch = serde_json::from_str("{}").unwrap();
 /// ```
 ///
 /// ```compile_fail,E0277
-/// use fleet_mail::AdmittedReceipt;
+/// use fleet_mail::AdmittedReceiptBatch;
 /// use workspace_model::central_mail::ReceiptKind;
-/// let _: AdmittedReceipt<'static, ()> = serde_json::from_str("{}").unwrap();
+/// let _: AdmittedReceiptBatch<'static, ()> = serde_json::from_str("{}").unwrap();
 /// ```
 ///
 /// ```compile_fail,E0277
 /// use fleet_machine_login::link_authority::ValidatedMachineConnection;
 /// let _: ValidatedMachineConnection = serde_json::from_str("{}").unwrap();
 /// ```
-pub type AdmittedReceipt<'loan, Transaction> =
-    fleet_machine_login::receipt_authority::AdmittedReceipt<'loan, Transaction, MailReceiptPayload>;
+pub type AdmittedReceiptBatch<'loan, Transaction> =
+    fleet_machine_login::receipt_authority::AdmittedReceiptBatch<
+        'loan,
+        Transaction,
+        MailReceiptPayload,
+    >;
 
-pub enum ApplyReceipt {
+pub type AdmittedReceiptStep<'step, Transaction> =
+    fleet_machine_login::receipt_authority::AdmittedReceiptStep<
+        'step,
+        Transaction,
+        MailReceiptPayload,
+    >;
+
+pub enum SettledReceiptOutcome {
     Applied {
         ready: Option<MailDeliveryReady>,
         retired_recipient: Option<fleet_contracts::MailClaimRetired>,
     },
     Stop(ReceiptResult),
+}
+
+pub struct SettledReceiptItem {
+    pub message_id: MessageId,
+    pub outcome: SettledReceiptOutcome,
+}
+
+pub enum ApplyReceiptBatch {
+    Settled(Vec<SettledReceiptItem>),
     AuthorityLapsed(fleet_contracts::mail_link::MachineLinkCloseCode),
 }
 
@@ -296,11 +353,11 @@ pub trait DirectMessageStore: Send + Sync {
         &self,
         send: AdmittedDirectSend,
     ) -> BoxFuture<'_, Result<DirectSendResult, DirectWriteFailure>>;
-    fn apply_receipt(
+    fn apply_receipt_batch(
         &self,
-        receipt: RestoredMailReceipt,
+        receipt: RestoredMailReceiptBatch,
         ids: Arc<dyn IdSource>,
-    ) -> BoxFuture<'_, Result<ApplyReceipt, DirectWriteFailure>>;
+    ) -> BoxFuture<'_, Result<ApplyReceiptBatch, DirectWriteFailure>>;
     fn apply_mark(&self, mark: DirectMark) -> BoxFuture<'_, Result<ApplyMark, CheckedDueFailure>>;
     fn charge_rejected_mark(
         &self,

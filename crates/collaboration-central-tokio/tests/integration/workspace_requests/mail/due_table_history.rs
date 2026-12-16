@@ -178,8 +178,7 @@ fn check_due_history(wake_minutes: i64, schedule_minutes: i64, initial_receipt: 
                     arrived_at: start,
                 };
                 assert_eq!(
-                    central
-                        .apply_delivery_receipt(
+                    crate::workspace_requests::support::settle_one_receipt(&central,
                             &fixture.caller.connection().attachment(),
                             &message_id,
                             received
@@ -216,7 +215,7 @@ fn check_due_history(wake_minutes: i64, schedule_minutes: i64, initial_receipt: 
                     }).await.unwrap();
                     let SqlValue::Text(notice) = &result.rows[0][0] else { panic!("notice id") };
                     let caller = fixture.fresh_caller(&fixture.caller).await;
-                    assert_eq!(central.apply_delivery_receipt(
+                    assert_eq!(crate::workspace_requests::support::settle_one_receipt(&central,
                         &caller.connection().attachment(),
                         &notice.parse().unwrap(),
                         ReceiptKind::Delivered { arrived_at: fixture.clock.utc_now() },

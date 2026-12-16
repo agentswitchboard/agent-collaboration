@@ -2,10 +2,10 @@
 use super::{AlarmPolicy, CentralStatements, SendFuture, statement_store};
 use fleet_engine::{CheckedDueFailure, FailureRecord};
 use fleet_mail::{
-    AdmittedDirectSend, AppliedDirectStatus, ApplyMark, ApplyReceipt, DirectMark,
+    AdmittedDirectSend, AppliedDirectStatus, ApplyMark, ApplyReceiptBatch, DirectMark,
     DirectMessageStore, DirectOffer, DirectOfferLookup, DirectReadFailure, DirectSendLookup,
     DirectSendResult, DirectWriteFailure, OfferPageLookup, OwnedDirectStatus, RejectedDirectMark,
-    RestoredMailReceipt, RetainedDirectSendRead, direct_mark_apply, direct_status_apply,
+    RestoredMailReceiptBatch, RetainedDirectSendRead, direct_mark_apply, direct_status_apply,
     direct_store_reads, direct_store_writes,
 };
 use futures_util::future::BoxFuture;
@@ -82,11 +82,11 @@ impl DirectMessageStore for CentralStatements {
         AdmittedDirectSend,
         DirectSendResult
     );
-    fn apply_receipt(
+    fn apply_receipt_batch(
         &self,
-        receipt: RestoredMailReceipt,
+        receipt: RestoredMailReceiptBatch,
         ids: std::sync::Arc<dyn fleet_runtime_ports::IdSource>,
-    ) -> BoxFuture<'_, Result<ApplyReceipt, DirectWriteFailure>> {
+    ) -> BoxFuture<'_, Result<ApplyReceiptBatch, DirectWriteFailure>> {
         let clock = self.clock.clone();
         Box::pin(SendFuture::new(async move {
             statement_store::write_direct_with_engine_alarm(
@@ -103,7 +103,17 @@ impl DirectMessageStore for CentralStatements {
                     #[cfg(not(feature = "test-support"))]
                     let mut loan =
                         statement_store::WorkerExecutorLender::from_storage_executor(transaction);
-                    collaboration_central_core::apply_receipt_with_wakes(
+                    #[cfg(feature = "test-support")]
+                    if clock.take_receipt_failure() {
+                        return collaboration_central_core::fail_receipt_batch_after_first_step(
+                            &mut loan,
+                            receipt,
+                            &clock,
+                            ids.as_ref(),
+                        )
+                        .await;
+                    }
+                    collaboration_central_core::apply_receipt_batch_with_wakes(
                         &mut loan,
                         receipt,
                         &clock,

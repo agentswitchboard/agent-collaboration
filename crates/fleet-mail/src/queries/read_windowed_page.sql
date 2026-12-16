@@ -1,17 +1,64 @@
-SELECT mail_messages.message_id AS "message_id!: String",mail_messages.sender,mail_messages.target_machine_id,mail_messages.target_session,mail_messages.message_kind,mail_messages.body,mail_messages.state,
-       mail_messages.failure_reason,mail_messages.source_change_id,mail_messages.recipient_actor,mail_messages.source_workspace_id,mail_messages.source_thread_id,
-       mail_messages.created_at,mail_messages.updated_at,mail_messages.delivery_window_ends_at,mail_messages.cancel_due_at,mail_messages.deadline_settled_at,
-       mail_messages.target_central_session_id,
-       ts.current_machine_id AS resolved_machine_id,
-       ts.current_agent_session_id AS resolved_agent_session_id,
-       ts.attachment_generation AS resolved_attachment_generation
-FROM mail_messages
-LEFT JOIN actor_machine_sessions AS ts ON ts.central_session_id = mail_messages.target_central_session_id
-LEFT JOIN login_machine_approvals AS te ON te.approval_id = ts.current_enrollment_id
-WHERE ((mail_messages.target_central_session_id IS NOT NULL AND ts.session_state = 'active' AND te.state = 'enrolled' AND te.ended_at IS NULL AND ts.current_machine_id = ?1)
-    OR (mail_messages.target_central_session_id IS NULL AND mail_messages.target_machine_id = ?1))
-  AND (?6 IS NULL OR mail_messages.target_central_session_id = ?6)
-  AND mail_messages.state='queued' AND mail_messages.message_kind IN ('direct','notice','deliveryOutcome','wake')
-  AND mail_messages.delivery_window_ends_at>?2 AND (mail_messages.message_kind!='direct' OR (EXISTS (SELECT 1 FROM direct_message_due_candidates AS candidate WHERE candidate.message_id=mail_messages.message_id) AND mail_messages.delivery_window_ends_at>mail_messages.created_at))
-  AND (?3 IS NULL OR (mail_messages.created_at,mail_messages.message_id)>(?3,?4))
-ORDER BY mail_messages.created_at,mail_messages.message_id LIMIT ?5
+WITH candidates AS (
+    SELECT message_id, sender, target_machine_id, target_session, message_kind, body, state,
+           failure_reason, source_change_id, recipient_actor, source_workspace_id, source_thread_id,
+           created_at, updated_at, delivery_window_ends_at, cancel_due_at, deadline_settled_at,
+           target_central_session_id, resolved_machine_id, resolved_agent_session_id,
+           resolved_attachment_generation
+    FROM (
+        SELECT m.message_id, m.sender, m.target_machine_id, m.target_session, m.message_kind,
+               m.body, m.state, m.failure_reason, m.source_change_id, m.recipient_actor,
+               m.source_workspace_id, m.source_thread_id, m.created_at, m.updated_at,
+               m.delivery_window_ends_at, m.cancel_due_at, m.deadline_settled_at,
+               m.target_central_session_id,
+               ts.current_machine_id AS resolved_machine_id,
+               ts.current_agent_session_id AS resolved_agent_session_id,
+               ts.attachment_generation AS resolved_attachment_generation
+        FROM actor_machine_sessions AS ts
+        JOIN login_machine_approvals AS te ON te.approval_id = ts.current_enrollment_id
+        JOIN mail_messages AS m ON m.target_central_session_id = ts.central_session_id
+        WHERE ts.current_machine_id = ?1 AND ts.session_state = 'active'
+          AND te.state = 'enrolled' AND te.ended_at IS NULL
+          AND m.target_central_session_id IS NOT NULL
+          AND (?6 IS NULL OR ts.central_session_id = ?6)
+          AND m.state = 'queued' AND m.message_kind IN ('direct','notice','deliveryOutcome','wake')
+          AND m.delivery_window_ends_at > ?2
+          AND (m.message_kind != 'direct' OR (m.delivery_window_ends_at > m.created_at AND EXISTS (
+              SELECT 1 FROM direct_message_due_candidates AS candidate WHERE candidate.message_id = m.message_id
+          )))
+          AND (m.created_at, m.message_id) > (COALESCE(?3, ''), COALESCE(?4, ''))
+        ORDER BY m.created_at, m.message_id LIMIT ?5
+    )
+    UNION ALL
+    SELECT message_id, sender, target_machine_id, target_session, message_kind, body, state,
+           failure_reason, source_change_id, recipient_actor, source_workspace_id, source_thread_id,
+           created_at, updated_at, delivery_window_ends_at, cancel_due_at, deadline_settled_at,
+           target_central_session_id, resolved_machine_id, resolved_agent_session_id,
+           resolved_attachment_generation
+    FROM (
+        SELECT m.message_id, m.sender, m.target_machine_id, m.target_session, m.message_kind,
+               m.body, m.state, m.failure_reason, m.source_change_id, m.recipient_actor,
+               m.source_workspace_id, m.source_thread_id, m.created_at, m.updated_at,
+               m.delivery_window_ends_at, m.cancel_due_at, m.deadline_settled_at,
+               m.target_central_session_id,
+               NULL AS resolved_machine_id,
+               NULL AS resolved_agent_session_id,
+               NULL AS resolved_attachment_generation
+        FROM mail_messages AS m
+        WHERE ?6 IS NULL AND m.target_central_session_id IS NULL AND m.target_machine_id = ?1
+          AND m.state = 'queued' AND m.message_kind IN ('direct','notice','deliveryOutcome','wake')
+          AND m.delivery_window_ends_at > ?2
+          AND (m.message_kind != 'direct' OR (m.delivery_window_ends_at > m.created_at AND EXISTS (
+              SELECT 1 FROM direct_message_due_candidates AS candidate WHERE candidate.message_id = m.message_id
+          )))
+          AND (m.created_at, m.message_id) > (COALESCE(?3, ''), COALESCE(?4, ''))
+        ORDER BY m.created_at, m.message_id LIMIT ?5
+    )
+)
+SELECT message_id AS "message_id!: String", sender, target_machine_id, target_session, message_kind, body, state,
+       failure_reason, source_change_id, recipient_actor, source_workspace_id, source_thread_id,
+       created_at, updated_at, delivery_window_ends_at, cancel_due_at, deadline_settled_at,
+       target_central_session_id, resolved_machine_id AS "resolved_machine_id?: String",
+       resolved_agent_session_id AS "resolved_agent_session_id?: String",
+       resolved_attachment_generation AS "resolved_attachment_generation?: i64"
+FROM candidates
+ORDER BY created_at, message_id LIMIT ?5

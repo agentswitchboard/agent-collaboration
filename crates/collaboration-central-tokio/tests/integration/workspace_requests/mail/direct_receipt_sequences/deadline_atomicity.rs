@@ -41,14 +41,14 @@ async fn a_rejected_direct_mark_rolls_back_and_a_superseding_receipt_prevents_th
         .await;
     let recipient = fixture.fresh_caller(&fixture.caller).await;
     assert_eq!(
-        central
-            .apply_delivery_receipt(
-                &recipient.connection().attachment(),
-                &message_id,
-                ReceiptKind::Seen { completed_at: now },
-            )
-            .await
-            .unwrap(),
+        crate::workspace_requests::support::settle_one_receipt(
+            &central,
+            &recipient.connection().attachment(),
+            &message_id,
+            ReceiptKind::Seen { completed_at: now },
+        )
+        .await
+        .unwrap(),
         MailReceiptSettlement::Applied
     );
     fixture.set_utc(mark).await;

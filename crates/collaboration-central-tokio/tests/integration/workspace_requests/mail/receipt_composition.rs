@@ -70,17 +70,35 @@ async fn native_receipt_composition_without_alarms_reports_no_such_message() {
             .unwrap(),
     );
 
+    let counts = (
+        storage.receipt_enrollment_reads(),
+        runtime.after_event_count(),
+    );
     assert_eq!(
         runtime
-            .apply_delivery_receipt(
-                &attachment,
-                &id(299_101),
-                ReceiptKind::Seen {
-                    completed_at: fixture.clock.utc_now(),
-                },
-            )
+            .apply_delivery_receipts(&attachment, &[])
             .await
             .unwrap(),
+        collaboration_central_core::MailReceiptBatchSettlement::Settled(Vec::new())
+    );
+    assert_eq!(
+        counts,
+        (
+            storage.receipt_enrollment_reads(),
+            runtime.after_event_count()
+        )
+    );
+    assert_eq!(
+        crate::workspace_requests::support::settle_one_receipt(
+            &runtime,
+            &attachment,
+            &id(299_101),
+            ReceiptKind::Seen {
+                completed_at: fixture.clock.utc_now(),
+            },
+        )
+        .await
+        .unwrap(),
         MailReceiptSettlement::Stop(ReceiptResult::NoSuchMessage)
     );
     assert_eq!(storage.alarm(), None);

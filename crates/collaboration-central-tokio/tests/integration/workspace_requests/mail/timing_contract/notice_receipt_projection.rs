@@ -88,9 +88,14 @@ pub(super) async fn exercise_non_utc_and_terminal_rows(f: &Fixture) {
     let receipt = workspace_model::central_mail::ReceiptKind::Delivered { arrived_at: now(f) };
     let caller = f.fresh_caller(&f.caller).await;
     assert_eq!(
-        r.apply_delivery_receipt(&caller.connection().attachment(), &notice, receipt)
-            .await
-            .unwrap(),
+        crate::workspace_requests::support::settle_one_receipt(
+            &r,
+            &caller.connection().attachment(),
+            &notice,
+            receipt
+        )
+        .await
+        .unwrap(),
         fleet_contracts::mail_link::MailReceiptSettlement::Applied,
     );
     assert!(matches!(store.run_batch(StatementBatch {

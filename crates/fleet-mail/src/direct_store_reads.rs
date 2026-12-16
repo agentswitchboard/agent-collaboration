@@ -106,8 +106,11 @@ struct StoredOffer {
     cancel_due_at: Option<String>,
     deadline_settled_at: Option<String>,
     target_central_session_id: Option<String>,
+    #[sqlx(rename = "resolved_machine_id?: String")]
     resolved_machine_id: Option<String>,
+    #[sqlx(rename = "resolved_agent_session_id?: String")]
     resolved_agent_session_id: Option<String>,
+    #[sqlx(rename = "resolved_attachment_generation?: i64")]
     resolved_attachment_generation: Option<i64>,
 }
 

@@ -39,10 +39,14 @@ async fn exercise_direct_receipt_sequence(order: u8, reject_mark: bool) {
     if order & 1 != 0 {
         let attachment = fixture.caller.connection().attachment();
         assert_eq!(
-            central
-                .apply_delivery_receipt(&attachment, &message_id, delivered.clone())
-                .await
-                .unwrap(),
+            crate::workspace_requests::support::settle_one_receipt(
+                &central,
+                &attachment,
+                &message_id,
+                delivered.clone()
+            )
+            .await
+            .unwrap(),
             MailReceiptSettlement::Applied
         );
     }
@@ -98,10 +102,14 @@ async fn exercise_direct_receipt_sequence(order: u8, reject_mark: bool) {
     if order & 2 != 0 {
         let attachment = fixture.caller.connection().attachment();
         assert_eq!(
-            central
-                .apply_delivery_receipt(&attachment, &message_id, final_receipt.clone())
-                .await
-                .unwrap(),
+            crate::workspace_requests::support::settle_one_receipt(
+                &central,
+                &attachment,
+                &message_id,
+                final_receipt.clone()
+            )
+            .await
+            .unwrap(),
             MailReceiptSettlement::Applied
         );
         first_outcome = immediate_outcome;
@@ -247,10 +255,14 @@ async fn exercise_direct_receipt_sequence(order: u8, reject_mark: bool) {
             arrived_at: saved_at,
         };
         assert_eq!(
-            central
-                .apply_delivery_receipt(&attachment, &message_id, late_delivery)
-                .await
-                .unwrap(),
+            crate::workspace_requests::support::settle_one_receipt(
+                &central,
+                &attachment,
+                &message_id,
+                late_delivery
+            )
+            .await
+            .unwrap(),
             MailReceiptSettlement::Applied
         );
         let row = central.runtime().statement_host().read(Statement {
@@ -286,10 +298,14 @@ async fn exercise_direct_receipt_sequence(order: u8, reject_mark: bool) {
             before
         );
     }
-    let first = central
-        .apply_delivery_receipt(&attachment, &message_id, final_receipt.clone())
-        .await
-        .unwrap();
+    let first = crate::workspace_requests::support::settle_one_receipt(
+        &central,
+        &attachment,
+        &message_id,
+        final_receipt.clone(),
+    )
+    .await
+    .unwrap();
     let expected = if order & 2 != 0 {
         MailReceiptSettlement::Stop(ReceiptResult::Recorded)
     } else {
@@ -297,24 +313,36 @@ async fn exercise_direct_receipt_sequence(order: u8, reject_mark: bool) {
     };
     assert_eq!(first, expected);
     assert_eq!(
-        central
-            .apply_delivery_receipt(&attachment, &message_id, final_receipt)
-            .await
-            .unwrap(),
+        crate::workspace_requests::support::settle_one_receipt(
+            &central,
+            &attachment,
+            &message_id,
+            final_receipt
+        )
+        .await
+        .unwrap(),
         MailReceiptSettlement::Stop(ReceiptResult::Recorded)
     );
     assert_eq!(
-        central
-            .apply_delivery_receipt(&attachment, &message_id, delivered)
-            .await
-            .unwrap(),
+        crate::workspace_requests::support::settle_one_receipt(
+            &central,
+            &attachment,
+            &message_id,
+            delivered
+        )
+        .await
+        .unwrap(),
         MailReceiptSettlement::Stop(ReceiptResult::Recorded)
     );
     assert_eq!(
-        central
-            .apply_delivery_receipt(&attachment, &message_id, contradiction)
-            .await
-            .unwrap(),
+        crate::workspace_requests::support::settle_one_receipt(
+            &central,
+            &attachment,
+            &message_id,
+            contradiction
+        )
+        .await
+        .unwrap(),
         MailReceiptSettlement::Stop(ReceiptResult::AlreadySettled)
     );
     assert_store(&central, &message_id, terminal, first_outcome).await;

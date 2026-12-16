@@ -51,16 +51,16 @@ async fn a_late_seen_receipt_changes_only_the_record_and_other_machines_cannot_s
     )
     .await;
     assert_eq!(
-        runtime
-            .apply_delivery_receipt(
-                &other_caller.connection().attachment(),
-                &message_id,
-                ReceiptKind::Seen {
-                    completed_at: sent_at
-                }
-            )
-            .await
-            .unwrap(),
+        crate::workspace_requests::support::settle_one_receipt(
+            &runtime,
+            &other_caller.connection().attachment(),
+            &message_id,
+            ReceiptKind::Seen {
+                completed_at: sent_at
+            }
+        )
+        .await
+        .unwrap(),
         MailReceiptSettlement::Stop(ReceiptResult::NoSuchMessage)
     );
 
@@ -73,29 +73,29 @@ async fn a_late_seen_receipt_changes_only_the_record_and_other_machines_cannot_s
         .connection()
         .attachment();
     assert_eq!(
-        runtime
-            .apply_delivery_receipt(
-                &recipient,
-                &message_id,
-                ReceiptKind::Seen {
-                    completed_at: sent_at
-                }
-            )
-            .await
-            .unwrap(),
+        crate::workspace_requests::support::settle_one_receipt(
+            &runtime,
+            &recipient,
+            &message_id,
+            ReceiptKind::Seen {
+                completed_at: sent_at
+            }
+        )
+        .await
+        .unwrap(),
         MailReceiptSettlement::Applied
     );
     assert_eq!(
-        runtime
-            .apply_delivery_receipt(
-                &recipient,
-                &message_id,
-                ReceiptKind::Seen {
-                    completed_at: sent_at
-                }
-            )
-            .await
-            .unwrap(),
+        crate::workspace_requests::support::settle_one_receipt(
+            &runtime,
+            &recipient,
+            &message_id,
+            ReceiptKind::Seen {
+                completed_at: sent_at
+            }
+        )
+        .await
+        .unwrap(),
         MailReceiptSettlement::Stop(ReceiptResult::Recorded)
     );
 

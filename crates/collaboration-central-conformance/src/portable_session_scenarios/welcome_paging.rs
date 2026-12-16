@@ -318,3 +318,8 @@ mod welcome_drains;
 pub use welcome_drains::{
     deferred_direct, live_admission, moved_notices, parked_initial, saturated_return,
 };
+
+#[path = "mail_query_scenarios.rs"]
+pub mod queries;
+#[path = "receipt_batch_scenarios.rs"]
+pub mod receipts;

@@ -1,4 +1,4 @@
-//! Receipt authority belongs to one restored payload and its applying loan.
+//! Receipt authority belongs to one restored batch and its applying loan.
 use crate::{
     MachineLoginService,
     link_authority::{
@@ -16,46 +16,44 @@ use sqlx_core::{
 };
 use workspace_ids::{MachineId, MessageId};
 
-/// One restored receipt. Only a fresh Machine Login restoration can create it.
-pub struct RestoredReceipt<Receipt> {
+/// An ordered frame of restored receipts. Only a fresh Machine Login restoration can create it.
+pub struct RestoredReceiptBatch<Receipt> {
     connection: ValidatedMachineConnection,
-    message_id: MessageId,
-    receipt: Receipt,
+    receipts: Vec<(MessageId, Receipt)>,
 }
 
 impl<Host: CentralStore> MachineLoginService<'_, Host> {
-    pub async fn restore_receipt<Receipt>(
+    pub async fn restore_receipt_batch<Receipt>(
         &self,
         attachment: &MachineConnectionAttachment,
         time: DecisionTime,
-        message_id: MessageId,
-        receipt: Receipt,
-    ) -> Result<Result<RestoredReceipt<Receipt>, LiveAuthorityRefusal>, StoreFailure> {
+        receipts: Vec<(MessageId, Receipt)>,
+    ) -> Result<Result<RestoredReceiptBatch<Receipt>, LiveAuthorityRefusal>, StoreFailure> {
         Ok(self
             .restore_link(attachment, time)
             .await?
-            .map(|connection| RestoredReceipt {
+            .map(|connection| RestoredReceiptBatch {
                 connection,
-                message_id,
-                receipt,
+                receipts,
             }))
     }
 }
 
-/// One receipt admitted by the transaction that read its current enrollment.
-pub struct AdmittedReceipt<'loan, Transaction, Receipt> {
+/// An entire frame admitted by the transaction that read its current enrollment.
+pub struct AdmittedReceiptBatch<'loan, Transaction, Receipt> {
     transaction: &'loan mut Transaction,
-    restored: RestoredReceipt<Receipt>,
+    connection: ValidatedMachineConnection,
+    receipts: std::vec::IntoIter<(MessageId, Receipt)>,
     applying_time: SyncTime,
 }
 
-impl<Receipt> RestoredReceipt<Receipt> {
+impl<Receipt> RestoredReceiptBatch<Receipt> {
     pub async fn admit<'loan, Transaction: CentralTransaction>(
         self,
         transaction: &'loan mut Transaction,
         clock: &dyn Clock,
     ) -> Result<
-        Result<AdmittedReceipt<'loan, Transaction, Receipt>, MachineLinkCloseCode>,
+        Result<AdmittedReceiptBatch<'loan, Transaction, Receipt>, MachineLinkCloseCode>,
         StoreFailure,
     >
     where
@@ -76,35 +74,44 @@ impl<Receipt> RestoredReceipt<Receipt> {
         .await?;
         match lapse {
             Some(cause) => Ok(Err(cause)),
-            None => Ok(Ok(AdmittedReceipt {
+            None => Ok(Ok(AdmittedReceiptBatch {
                 transaction,
-                restored: self,
+                connection: self.connection,
+                receipts: self.receipts.into_iter(),
                 applying_time,
             })),
         }
     }
 }
 
-impl<'loan, Transaction, Receipt> AdmittedReceipt<'loan, Transaction, Receipt> {
-    /// Consume the admission and return the same borrowed transaction and checked payload.
-    pub fn into_application(
-        self,
-    ) -> (
-        &'loan mut Transaction,
-        MachineId,
-        MessageId,
-        Receipt,
-        SyncTime,
-    ) {
-        (
-            self.transaction,
-            self.restored.connection.machine_id().clone(),
-            self.restored.message_id,
-            self.restored.receipt,
-            self.applying_time,
-        )
+impl<'loan, Transaction, Receipt> AdmittedReceiptBatch<'loan, Transaction, Receipt> {
+    /// Each item borrows the same transaction until the item is consumed.
+    pub fn next_step(&mut self) -> Option<AdmittedReceiptStep<'_, Transaction, Receipt>> {
+        let (message_id, receipt) = self.receipts.next()?;
+        Some(AdmittedReceiptStep {
+            transaction: self.transaction,
+            connection: &self.connection,
+            message_id,
+            receipt,
+            applying_time: self.applying_time,
+        })
     }
 
+    /// Settle the previous item's wake before reading the next item.
+    pub fn transaction_mut(&mut self) -> &mut Transaction {
+        self.transaction
+    }
+}
+
+pub struct AdmittedReceiptStep<'step, Transaction, Receipt> {
+    transaction: &'step mut Transaction,
+    connection: &'step ValidatedMachineConnection,
+    message_id: MessageId,
+    receipt: Receipt,
+    applying_time: SyncTime,
+}
+
+impl<'loan, Transaction, Receipt> AdmittedReceiptStep<'loan, Transaction, Receipt> {
     /// Consume the admission, returning both the validated machine ID and enrollment ID.
     pub fn into_application_with_enrollment(
         self,
@@ -118,10 +125,10 @@ impl<'loan, Transaction, Receipt> AdmittedReceipt<'loan, Transaction, Receipt> {
     ) {
         (
             self.transaction,
-            self.restored.connection.machine_id().clone(),
-            self.restored.connection.enrollment_id().clone(),
-            self.restored.message_id,
-            self.restored.receipt,
+            self.connection.machine_id().clone(),
+            self.connection.enrollment_id().clone(),
+            self.message_id,
+            self.receipt,
             self.applying_time,
         )
     }

@@ -6,16 +6,14 @@ use crate::{
         apply_message_event,
     },
     direct_message_rows::enum_text,
-    direct_store_port::{
-        AdmittedDirectSend, AdmittedReceipt, ApplyReceipt, DirectSendResult, RestoredMailReceipt,
-    },
+    direct_store_port::{AdmittedDirectSend, DirectSendResult, SettledReceiptOutcome},
     direct_store_reads::{StoredDirectState, read_stored_direct_message},
     mail_write_failure::require_one_affected_row,
     message_deadline::{
         delivery_window_ends_at, direct_deadline_occurrence, system_message_deadline,
     },
     system_receipt_settlement::{SystemReceiptKind, settle_system_receipt},
-    wake_mail_settlement::{AppliedReceipt, HeldWakeRefusal, WakeMailSettled},
+    wake_mail_settlement::AppliedReceipt,
 };
 use central_engine_model::{Context, Machine, TransitionError};
 use central_storage::{EngineAlarmPlan, StoreFailure};
@@ -27,7 +25,7 @@ use fleet_request_log::{
     RetainRequest, prune_expired_organization_requests, upsert_organization_request_answer,
 };
 use fleet_runtime_ports::{
-    Clock, IdSource, stored_values::format_utc_millis, workspace_decode_error::corrupt,
+    IdSource, stored_values::format_utc_millis, workspace_decode_error::corrupt,
 };
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
@@ -224,13 +222,13 @@ macro_rules! clear_attempt {
     };
 }
 
-/// Admit and apply a restored receipt with the owning host’s clock. When the receipt settled
-/// a wake mail message, the outcome names it, so the composition that owns wake deliveries
-/// can advance the matching delivery in this same transaction before the host commits.
-pub async fn apply_receipt<T: CentralTransaction>(
+pub(crate) async fn apply_checked_receipt<T: CentralTransaction>(
     tx: &mut T,
-    receipt: RestoredMailReceipt,
-    clock: &dyn Clock,
+    caller_machine: MachineId,
+    caller_enrollment: EnrollmentId,
+    message_id: &MessageId,
+    receipt_payload: crate::MailReceiptPayload,
+    applying_time: Timestamp,
     ids: &dyn IdSource,
 ) -> Result<DirectWriteOutcome<AppliedReceipt>, DirectApplyFailure>
 where
@@ -242,59 +240,12 @@ where
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let mut wake = WakeReport::default();
-    let routed = route_receipt(tx, receipt, clock, ids, &mut wake).await?;
-    Ok(DirectWriteOutcome {
-        outcome: AppliedReceipt {
-            outcome: routed.outcome,
-            settled_wake: wake.settled,
-            held_wake_refusal: wake.held_refusal,
-        },
-        alarm: routed.alarm,
-    })
-}
-
-/// What a receipt on a wake mail message tells the composer that owns wake deliveries.
-#[derive(Default)]
-struct WakeReport {
-    settled: Option<WakeMailSettled>,
-    held_refusal: Option<HeldWakeRefusal>,
-}
-
-async fn route_receipt<T: CentralTransaction>(
-    tx: &mut T,
-    receipt: RestoredMailReceipt,
-    clock: &dyn Clock,
-    ids: &dyn IdSource,
-    wake: &mut WakeReport,
-) -> Result<DirectWriteOutcome<ApplyReceipt>, DirectApplyFailure>
-where
-    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
-    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
-    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    Option<String>:
-        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
-{
-    let command: AdmittedReceipt<'_, T> = match receipt.admit(tx, clock).await? {
-        Ok(command) => command,
-        Err(cause) => {
-            return Ok(DirectWriteOutcome::without_alarm_recompute(
-                ApplyReceipt::AuthorityLapsed(cause),
-            ));
-        }
-    };
-    let (tx, caller_machine, caller_enrollment, message_id, receipt_payload, applying_time) =
-        command.into_application_with_enrollment();
-    let applying_time = Timestamp::from_timestamp_millis(applying_time.unix_millis())
-        .ok_or_else(|| corrupt("clock"))?;
     let row: Option<StoredReceiptRoute> = route_query!(bind_receipt_projection, message_id)
         .fetch_optional(tx.executor())
         .await?;
     let Some(row) = row else {
         return Ok(DirectWriteOutcome::without_alarm_recompute(
-            ApplyReceipt::Stop(ReceiptResult::NoSuchMessage),
+            SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),
         ));
     };
     let stored_target_machine: MachineId = row
@@ -319,7 +270,7 @@ where
         )
         else {
             return Ok(DirectWriteOutcome::without_alarm_recompute(
-                ApplyReceipt::Stop(ReceiptResult::NoSuchMessage),
+                SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),
             ));
         };
         let current_machine: MachineId = current_machine_raw
@@ -339,21 +290,21 @@ where
             || receipt_payload.target_generation != Some(current_generation)
         {
             return Ok(DirectWriteOutcome::without_alarm_recompute(
-                ApplyReceipt::Stop(ReceiptResult::NoSuchMessage),
+                SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),
             ));
         }
     } else if stored_target_machine != caller_machine || receipt_payload.target_generation.is_some()
     {
         return Ok(DirectWriteOutcome::without_alarm_recompute(
-            ApplyReceipt::Stop(ReceiptResult::NoSuchMessage),
+            SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),
         ));
     }
     let receipt = receipt_payload.kind;
     match row.message_kind.as_str() {
         "direct" => {
-            let Some(stored) = read_stored_direct_message(tx, &message_id).await? else {
+            let Some(stored) = read_stored_direct_message(tx, message_id).await? else {
                 return Ok(DirectWriteOutcome::without_alarm_recompute(
-                    ApplyReceipt::Stop(ReceiptResult::NoSuchMessage),
+                    SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),
                 ));
             };
             match apply_direct_transition(
@@ -370,23 +321,24 @@ where
                     ready,
                     retired_recipient,
                 } => Ok(DirectWriteOutcome::with_alarm_recompute(
-                    ApplyReceipt::Applied {
+                    SettledReceiptOutcome::Applied {
                         ready,
                         retired_recipient: retired_recipient.map(|_| {
                             fleet_contracts::MailClaimRetired {
                                 machine_id: caller_machine,
                             }
                         }),
-                    },
+                    }
+                    .into(),
                 )),
                 AppliedTransition::Missing => Ok(DirectWriteOutcome::without_alarm_recompute(
-                    ApplyReceipt::Stop(ReceiptResult::NoSuchMessage),
+                    SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),
                 )),
                 AppliedTransition::Covered => Ok(DirectWriteOutcome::without_alarm_recompute(
-                    ApplyReceipt::Stop(ReceiptResult::Recorded),
+                    SettledReceiptOutcome::Stop(ReceiptResult::Recorded).into(),
                 )),
                 AppliedTransition::Settled => Ok(DirectWriteOutcome::without_alarm_recompute(
-                    ApplyReceipt::Stop(ReceiptResult::AlreadySettled),
+                    SettledReceiptOutcome::Stop(ReceiptResult::AlreadySettled).into(),
                 )),
             }
         }
@@ -394,16 +346,14 @@ where
             let kind = SystemReceiptKind::decode_storage_tag(stored_kind)?;
             let applied = settle_system_receipt(
                 tx,
-                &message_id,
+                message_id,
                 &stored_target_machine,
                 kind,
                 receipt,
                 applying_time,
             )
             .await?;
-            wake.settled = applied.settled_wake;
-            wake.held_refusal = applied.held_wake_refusal;
-            Ok(DirectWriteOutcome::without_alarm_recompute(applied.outcome))
+            Ok(DirectWriteOutcome::without_alarm_recompute(applied))
         }
     }
 }
