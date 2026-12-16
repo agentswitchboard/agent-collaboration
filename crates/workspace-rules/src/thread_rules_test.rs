@@ -168,7 +168,7 @@ fn r32_only_creator_adds_or_promotes_and_self_join_selects_role() {
     let insertion = &added.batch.statements.first().unwrap().statement;
     assert_eq!(
         insertion.sql,
-        "INSERT INTO workspace_thread_members (thread_member_id,thread_id,actor_identity_id,member_role,notifications,left_at,created_at,updated_at) VALUES (?,?,?,?,1,NULL,?,?)"
+        "INSERT INTO workspace_thread_members (thread_member_id,thread_id,actor_identity_id,member_role,notifications,left_at,created_at,updated_at,created_position) VALUES (?,?,?,?,1,NULL,?,?,(SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_thread_members))"
     );
     assert_eq!(
         insertion.args.iter().take(4).cloned().collect::<Vec<_>>(),

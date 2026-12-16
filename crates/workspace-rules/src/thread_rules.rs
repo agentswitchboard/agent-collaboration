@@ -38,7 +38,7 @@ pub fn change_thread(
         let item = ItemRef::Thread(thread_id.clone());
         let mut statements = vec![
             exact(
-                "INSERT INTO workspace_threads (thread_id,area_id,title,creator,state,created_at,updated_at,last_activity_at_ms,post_count,last_post_at,last_post_preview) VALUES (?,?,?,?,'open',?,?,?,0,NULL,NULL)",
+                "INSERT INTO workspace_threads (thread_id,area_id,title,creator,state,created_at,updated_at,last_activity_at_ms,post_count,last_post_at,last_post_preview,created_position) VALUES (?,?,?,?,'open',?,?,?,0,NULL,NULL,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
                 vec![
                     text(thread_id),
                     text(area_id),
@@ -50,7 +50,7 @@ pub fn change_thread(
                 ],
             ),
             exact(
-                "INSERT INTO workspace_thread_members (thread_member_id,thread_id,actor_identity_id,member_role,notifications,left_at,created_at,updated_at) VALUES (?,?,?,'participant',1,NULL,?,?)",
+                "INSERT INTO workspace_thread_members (thread_member_id,thread_id,actor_identity_id,member_role,notifications,left_at,created_at,updated_at,created_position) VALUES (?,?,?,'participant',1,NULL,?,?,(SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_thread_members))",
                 vec![
                     text(member_id),
                     text(thread_id),
@@ -139,7 +139,7 @@ pub fn change_thread(
                 )
             } else {
                 exact(
-                    "INSERT INTO workspace_thread_members (thread_member_id,thread_id,actor_identity_id,member_role,notifications,left_at,created_at,updated_at) VALUES (?,?,?,?,1,NULL,?,?)",
+                    "INSERT INTO workspace_thread_members (thread_member_id,thread_id,actor_identity_id,member_role,notifications,left_at,created_at,updated_at,created_position) VALUES (?,?,?,?,1,NULL,?,?,(SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_thread_members))",
                     vec![
                         text(member_id),
                         text(thread_id),
@@ -187,7 +187,7 @@ pub fn change_thread(
                 )
             } else {
                 exact(
-                    "INSERT INTO workspace_thread_members (thread_member_id,thread_id,actor_identity_id,member_role,notifications,left_at,created_at,updated_at) VALUES (?,?,?,?,1,NULL,?,?)",
+                    "INSERT INTO workspace_thread_members (thread_member_id,thread_id,actor_identity_id,member_role,notifications,left_at,created_at,updated_at,created_position) VALUES (?,?,?,?,1,NULL,?,?,(SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_thread_members))",
                     vec![
                         text(member_id),
                         text(thread_id),
@@ -378,7 +378,7 @@ fn post_and_activity(
         .collect();
     Ok(vec![
         exact(
-            "INSERT INTO workspace_posts (post_id,thread_id,author,body,addressees,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+            "INSERT INTO workspace_posts (post_id,thread_id,author,body,addressees,created_at,updated_at,created_position) VALUES (?,?,?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
             vec![
                 text(post_id),
                 text(thread_id),

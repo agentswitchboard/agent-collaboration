@@ -224,15 +224,15 @@ async fn link_and_reference_parent_queries_resolve_thread_post_and_private_sourc
     let actor = "019f0000-0000-7000-8000-00000000aa06";
     let ts = "2026-12-03T10:00:00.000Z";
 
-    sqlx::query("INSERT INTO workspace_areas (area_id, name, description, state, created_at, updated_at) VALUES (?1, 'Area', 'Desc', 'active', ?2, ?2)")
+    sqlx::query("INSERT INTO workspace_areas (area_id, name, description, state, created_at, updated_at, created_position) VALUES (?1, 'Area', 'Desc', 'active', ?2, ?2, (SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_areas))")
         .bind(area).bind(ts).execute(&mut connection).await.unwrap();
-    sqlx::query("INSERT INTO workspace_threads (thread_id, area_id, title, creator, state, created_at, updated_at) VALUES (?1, ?2, 'Thread', ?3, 'open', ?4, ?4)")
+    sqlx::query("INSERT INTO workspace_threads (thread_id, area_id, title, creator, state, created_at, updated_at, created_position) VALUES (?1, ?2, 'Thread', ?3, 'open', ?4, ?4, (SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_threads))")
         .bind(thread).bind(area).bind(actor).bind(ts).execute(&mut connection).await.unwrap();
-    sqlx::query("INSERT INTO workspace_posts (post_id, thread_id, author, body, addressees, created_at, updated_at) VALUES (?1, ?2, ?3, 'Post', '[]', ?4, ?4)")
+    sqlx::query("INSERT INTO workspace_posts (post_id, thread_id, author, body, addressees, created_at, updated_at, created_position) VALUES (?1, ?2, ?3, 'Post', '[]', ?4, ?4, (SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_posts))")
         .bind(post).bind(thread).bind(actor).bind(ts).execute(&mut connection).await.unwrap();
-    sqlx::query("INSERT INTO workspace_projects (project_id, area_id, title, description, status, created_at, updated_at) VALUES (?1, ?2, 'Project', 'Desc', 'open', ?3, ?3)")
+    sqlx::query("INSERT INTO workspace_projects (project_id, area_id, title, description, status, created_at, updated_at, created_position) VALUES (?1, ?2, 'Project', 'Desc', 'open', ?3, ?3, (SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_projects))")
         .bind(project).bind(area).bind(ts).execute(&mut connection).await.unwrap();
-    sqlx::query("INSERT INTO workspace_work_log_entries (entry_id, project_id, author, body, category, status, created_at, updated_at) VALUES (?1, ?2, ?3, 'Log', 'log', 'active', ?4, ?4)")
+    sqlx::query("INSERT INTO workspace_work_log_entries (entry_id, project_id, author, body, category, status, created_at, updated_at, created_position) VALUES (?1, ?2, ?3, 'Log', 'log', 'active', ?4, ?4, (SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_work_log_entries))")
         .bind(work_log).bind(project).bind(actor).bind(ts).execute(&mut connection).await.unwrap();
 
     // Links: on thread, on post (in thread), and on private workLogEntry.
@@ -245,7 +245,7 @@ async fn link_and_reference_parent_queries_resolve_thread_post_and_private_sourc
             work_log,
         ),
     ] {
-        sqlx::query("INSERT INTO workspace_links (link_id, source_kind, source_id, url, title, created_at, updated_at) VALUES (?1, ?2, ?3, 'https://example.invalid', 'Title', ?4, ?4)")
+        sqlx::query("INSERT INTO workspace_links (link_id, source_kind, source_id, url, title, created_at, updated_at, created_position) VALUES (?1, ?2, ?3, 'https://example.invalid', 'Title', ?4, ?4, (SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_links))")
             .bind(link_id).bind(kind).bind(source).bind(ts).execute(&mut connection).await.unwrap();
     }
 
@@ -259,7 +259,7 @@ async fn link_and_reference_parent_queries_resolve_thread_post_and_private_sourc
             work_log,
         ),
     ] {
-        sqlx::query("INSERT INTO workspace_item_references (reference_id, source_kind, source_id, target_kind, target_id, created_at, updated_at) VALUES (?1, ?2, ?3, 'thread', ?4, ?5, ?5)")
+        sqlx::query("INSERT INTO workspace_item_references (reference_id, source_kind, source_id, target_kind, target_id, created_at, updated_at, created_position) VALUES (?1, ?2, ?3, 'thread', ?4, ?5, ?5, (SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_item_references))")
             .bind(ref_id).bind(kind).bind(source).bind(thread).bind(ts).execute(&mut connection).await.unwrap();
     }
 

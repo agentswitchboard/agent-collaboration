@@ -31,7 +31,7 @@ pub fn change_backlog(
                 item_id,
                 "created",
                 vec![exact(
-                    "INSERT INTO workspace_backlog_items (item_id,area_id,title,description,creator,status,closing_note,created_at,updated_at) VALUES (?,?,?,?,?,'open',NULL,?,?)",
+                    "INSERT INTO workspace_backlog_items (item_id,area_id,title,description,creator,status,closing_note,created_at,updated_at,created_position) VALUES (?,?,?,?,?,'open',NULL,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
                     vec![
                         text(item_id),
                         text(area_id),
@@ -117,7 +117,7 @@ pub fn change_backlog(
                     reference_item.clone(),
                     "created",
                     vec![exact(
-                        "INSERT INTO workspace_item_references (reference_id,source_kind,source_id,target_kind,target_id,details,created_at,updated_at) VALUES (?,?,?,?,?,NULL,?,?)",
+                        "INSERT INTO workspace_item_references (reference_id,source_kind,source_id,target_kind,target_id,details,created_at,updated_at,created_position) VALUES (?,?,?,?,?,NULL,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
                         vec![
                             text(&reference.reference_id),
                             text(source_kind),

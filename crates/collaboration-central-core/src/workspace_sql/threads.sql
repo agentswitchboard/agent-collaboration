@@ -6,11 +6,11 @@ SELECT 'member' AS row_kind,json_object('threadMemberId',m.thread_member_id,'thr
 UNION ALL
 SELECT 'area' AS row_kind,json_object('areaId',a.area_id,'workspaceId',?1,'name',a.name,'description',a.description,'state',a.state) AS payload FROM workspace_areas a WHERE a.area_id IN (?2,?3)
 UNION ALL
-SELECT 'projectRole' AS row_kind,json_object('projectRoleId',r.project_role_id,'projectId',r.project_id,'role',r.role,'holder',r.holder,'grantedAt',r.granted_at,'state',json(CASE WHEN r.ended_at IS NULL THEN '{"kind":"active"}' ELSE json_object('kind','ended','at',r.ended_at) END)) AS payload FROM workspace_project_roles r WHERE r.project_id IN (SELECT json_extract(value,'$.projectId') FROM json_each(?3) WHERE json_extract(value,'$.kind')='projectRole')
+SELECT 'projectRole' AS row_kind,json_object('projectRoleId',r.project_role_id,'projectId',r.project_id,'role',r.role,'holder',r.holder,'grantedAt',r.granted_at,'state',json(CASE WHEN r.ended_at IS NULL THEN '{"kind":"active"}' ELSE json_object('kind','ended','at',r.ended_at) END)) AS payload FROM workspace_project_roles r WHERE r.project_id IN (SELECT json_extract(value,'$.projectId') FROM json_each(?3) WHERE json_extract(value,'$.kind')='projectRole') AND r.ended_at IS NULL
 )
 UNION ALL
 SELECT * FROM (
-SELECT 'deliverableRole' AS row_kind,json_object('deliverableRoleId',r.deliverable_role_id,'deliverableId',r.deliverable_id,'role',r.role,'holder',r.holder,'grantedAt',r.granted_at,'state',json(CASE WHEN r.ended_at IS NULL THEN '{"kind":"active"}' ELSE json_object('kind','ended','at',r.ended_at) END)) AS payload FROM workspace_deliverable_roles r WHERE r.deliverable_id IN (SELECT json_extract(value,'$.deliverableId') FROM json_each(?3) WHERE json_extract(value,'$.kind')='deliverableRole')
+SELECT 'deliverableRole' AS row_kind,json_object('deliverableRoleId',r.deliverable_role_id,'deliverableId',r.deliverable_id,'role',r.role,'holder',r.holder,'grantedAt',r.granted_at,'state',json(CASE WHEN r.ended_at IS NULL THEN '{"kind":"active"}' ELSE json_object('kind','ended','at',r.ended_at) END)) AS payload FROM workspace_deliverable_roles r WHERE r.deliverable_id IN (SELECT json_extract(value,'$.deliverableId') FROM json_each(?3) WHERE json_extract(value,'$.kind')='deliverableRole') AND r.ended_at IS NULL
 UNION ALL
 SELECT 'highWater' AS row_kind,CAST(COALESCE(MAX(position),0) AS TEXT) AS payload FROM workspace_changes
 );
