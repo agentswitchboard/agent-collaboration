@@ -1,6 +1,7 @@
 //! Input limits and the shared delivery path for a native machine link.
 
 use super::Runtime;
+use super::link_welcome::PendingWelcomeDrains;
 use axum::extract::{
     WebSocketUpgrade,
     ws::{CloseFrame, Message, Utf8Bytes, WebSocket, close_code},
@@ -12,7 +13,6 @@ use central_link_protocol::{
 use collaboration_central_core::{
     MachineLinkRequestAuthority, PreparedMailOffer, ValidatedMachineConnection,
 };
-use fleet_contracts::mail_link::{WELCOME_PAGE_SIZE, WelcomeDeliveryPage};
 use futures_util::FutureExt;
 use router_clock::{ClockInstant, RuntimeClock};
 use std::{
@@ -23,7 +23,6 @@ use std::{
 };
 use tokio_tungstenite::tungstenite::{Error, error::CapacityError};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-use workspace_model::central_mail::MessageBody;
 
 pub(super) fn configure_upgrade(upgrade: WebSocketUpgrade) -> WebSocketUpgrade {
     upgrade
@@ -118,57 +117,12 @@ pub(super) async fn handle_heartbeat(
     }
 }
 
-pub(super) async fn send_welcome_backlog(
-    socket: &mut WebSocket,
-    writes: &LinkWrites<'_>,
-    runtime: &Runtime,
-    connection: &ValidatedMachineConnection,
-    offers: &mut SocketDirectMailOffers,
-    direct_only: bool,
-    session_filter: Option<&workspace_ids::CentralSessionId>,
-) -> bool {
-    let attachment = connection.attachment();
-    let mut cursor = None;
-    loop {
-        let page = tokio::select! {
-            biased;
-            () = writes.stop.cancelled() => { writes.close_if_authority_cancelled(socket).await; return false; }
-            () = writes.replaced.cancelled() => { writes.close_if_authority_cancelled(socket).await; return false; }
-            page = runtime.windowed_welcome_page_for_session(&attachment, cursor.as_ref(), session_filter) => page,
-        };
-        let rows = match page {
-            Ok(WelcomeDeliveryPage::Ready(rows)) => rows,
-            Ok(WelcomeDeliveryPage::AuthorityLapsed(cause)) => {
-                writes.close_authority(socket, cause).await;
-                return false;
-            }
-            Err(_) => return false,
-        };
-        cursor = rows
-            .last()
-            .map(fleet_contracts::mail_link::WindowedDelivery::cursor);
-        let count = rows.len();
-        for row in rows {
-            if direct_only && !matches!(row.message.body, MessageBody::Direct { .. }) {
-                continue;
-            }
-            if !offer_windowed_delivery(
-                socket,
-                writes,
-                runtime,
-                connection,
-                offers,
-                &row.message.message_id,
-            )
-            .await
-            {
-                return false;
-            }
-        }
-        if count < WELCOME_PAGE_SIZE {
-            return true;
-        }
-    }
+#[derive(PartialEq, Eq)]
+pub(super) enum OfferStep {
+    Continue,
+    DirectDeferred,
+    RemoteWorkspaceUnavailable,
+    LinkClosed,
 }
 
 pub(super) async fn resume_deferred_mail(
@@ -177,6 +131,7 @@ pub(super) async fn resume_deferred_mail(
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,
     offers: &mut SocketDirectMailOffers,
+    pending: &mut PendingWelcomeDrains,
     retirement_observed: bool,
 ) -> bool {
     let attachment = connection.attachment();
@@ -190,7 +145,9 @@ pub(super) async fn resume_deferred_mail(
         .await;
     match ready {
         Some(Ok(outcome)) if outcome.scan_deferred => {
-            send_welcome_backlog(socket, writes, runtime, connection, offers, true, None).await
+            pending
+                .start_deferred(socket, writes, runtime, connection, offers)
+                .await
         }
         Some(Ok(_)) => true,
         Some(Err(error)) => {
@@ -214,7 +171,7 @@ pub(super) async fn offer_windowed_delivery(
     connection: &ValidatedMachineConnection,
     offers: &mut SocketDirectMailOffers,
     message_id: &workspace_ids::MessageId,
-) -> bool {
+) -> OfferStep {
     let attachment = connection.attachment();
     let waker = poll_fn(|context| Poll::Ready(context.waker().clone())).await;
     let outcome = 'offer: {
@@ -229,9 +186,12 @@ pub(super) async fn offer_windowed_delivery(
             .await
         else {
             writes.close_if_authority_cancelled(socket).await;
-            return false;
+            return OfferStep::LinkClosed;
         };
         let encoded = match prepared {
+            Ok(PreparedMailOffer::RemoteWorkspaceUnavailable) => {
+                return OfferStep::RemoteWorkspaceUnavailable;
+            }
             Ok(PreparedMailOffer::Ready(encoded)) => encoded,
             Ok(PreparedMailOffer::NotOffered(reason)) => {
                 break 'offer LiveOfferOutcome::DefinitivelyNotOffered(reason);
@@ -239,7 +199,7 @@ pub(super) async fn offer_windowed_delivery(
             Ok(PreparedMailOffer::AuthorityLapsed(cause)) => {
                 drop(turn);
                 writes.close_authority(socket, cause).await;
-                return false;
+                return OfferStep::LinkClosed;
             }
             Err(failure) => {
                 drop(turn);
@@ -247,7 +207,7 @@ pub(super) async fn offer_windowed_delivery(
                 writes
                     .close(socket, close_code::ERROR, "central unavailable")
                     .await;
-                return false;
+                return OfferStep::LinkClosed;
             }
         };
         let send = async {
@@ -267,12 +227,17 @@ pub(super) async fn offer_windowed_delivery(
         LiveOfferOutcome::from_write(written)
     };
     match outcome {
-        LiveOfferOutcome::Offered | LiveOfferOutcome::DefinitivelyNotOffered(_) => true,
+        LiveOfferOutcome::DefinitivelyNotOffered(central_link_protocol::NotOffered::Deferred) => {
+            OfferStep::DirectDeferred
+        }
+        LiveOfferOutcome::Offered | LiveOfferOutcome::DefinitivelyNotOffered(_) => {
+            OfferStep::Continue
+        }
         LiveOfferOutcome::Ambiguous => {
             writes
                 .close(socket, close_code::ERROR, "mail delivery outcome unknown")
                 .await;
-            false
+            OfferStep::LinkClosed
         }
     }
 }

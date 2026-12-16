@@ -260,13 +260,14 @@ macro_rules! offer_page_query {
             "src/queries/read_windowed_page.sql",
             $lookup.recipient.to_string(),
             fleet_runtime_ports::stored_values::format_utc_millis($lookup.now),
-            $lookup.after.as_ref().map(|cursor| {
-                fleet_runtime_ports::stored_values::format_utc_millis(cursor.created_at)
-            }),
             $lookup
                 .after
                 .as_ref()
-                .map(|cursor| cursor.message_id.to_string()),
+                .map(|cursor| cursor.created_at.clone()),
+            $lookup
+                .after
+                .as_ref()
+                .map(|cursor| cursor.message_id.clone()),
             $limit,
             $lookup
                 .session_filter
@@ -359,7 +360,7 @@ where
 pub async fn read_offer_page<T: CentralTransaction>(
     tx: &mut T,
     lookup: OfferPageLookup,
-) -> Result<Vec<fleet_contracts::mail_link::WindowedDelivery>, DirectReadFailure>
+) -> Result<crate::OfferPageRead, DirectReadFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
     String: Type<T::Database>
@@ -378,9 +379,33 @@ where
         .fetch_all(tx.executor())
         .await
         .map_err(classify_direct_read_failure)?;
-    rows.into_iter()
-        .map(StoredOffer::decode_offered_message)
-        .collect()
+    decode_offer_page(rows)
+}
+
+fn decode_offer_page(rows: Vec<StoredOffer>) -> Result<crate::OfferPageRead, DirectReadFailure> {
+    use fleet_contracts::mail_link::{WelcomeRawCursor, WelcomeScannedDelivery};
+    let mut page = crate::OfferPageRead {
+        raw_count: rows.len(),
+        ..Default::default()
+    };
+    for row in rows {
+        let cursor = WelcomeRawCursor {
+            created_at: row.created_at.clone(),
+            message_id: row.message_id.clone(),
+        };
+        page.next_cursor = Some(cursor.clone());
+        match row.decode_offered_message() {
+            Ok(delivery) => page
+                .deliveries
+                .push(WelcomeScannedDelivery { delivery, cursor }),
+            Err(DirectReadFailure::Corrupt { reason }) => {
+                tracing::warn!(?reason, "skipping corrupt welcome row");
+                page.skipped_corrupt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(page)
 }
 
 pub(crate) async fn read_stored_direct_message<T: CentralTransaction>(

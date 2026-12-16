@@ -1,10 +1,16 @@
 //! Central turns and authority for the job's mailbox operations.
-use crate::{WorkspaceCaller, WorkspaceRuntime};
+use crate::{
+    WorkspaceCaller, WorkspaceRuntime, welcome_scan_policy::WelcomeScan,
+    workspace_collaboration_checkpoints::MailAdmissionFailure,
+};
 use central_link_protocol::{
     DataFrame, DeliveryMessage, LinkFrame, NotOffered, SocketDirectMailOffers, TimeLeft,
     encode_central_egress,
 };
 use central_storage::StoreFailure;
+use fleet_contracts::mail_link::{
+    WELCOME_MAX_SCAN_PAGES, WELCOME_PAGE_SIZE, WelcomeRawCursor, WelcomeScanOutcome,
+};
 use fleet_contracts::{
     MachineConnectionAttachment,
     mail_link::{
@@ -22,6 +28,7 @@ use workspace_model::{
 pub enum PreparedMailOffer {
     Ready(central_link_protocol::CentralEgress),
     NotOffered(NotOffered),
+    RemoteWorkspaceUnavailable,
     AuthorityLapsed(MachineLinkCloseCode),
 }
 
@@ -148,50 +155,104 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         cursor: Option<&WelcomeDeliveryCursor>,
         session_filter: Option<&workspace_ids::CentralSessionId>,
     ) -> Result<WelcomeDeliveryPage, StoreFailure> {
+        let raw = cursor.map(|key| WelcomeRawCursor {
+            created_at: fleet_runtime_ports::stored_values::format_utc_millis(key.created_at),
+            message_id: key.message_id.to_string(),
+        });
+        Ok(
+            match self
+                .windowed_welcome_scan_page_in_held_turn(
+                    attachment,
+                    raw.as_ref(),
+                    session_filter,
+                    false,
+                )
+                .await?
+            {
+                WelcomeScanOutcome::Ready(page) => WelcomeDeliveryPage::Ready(page.deliveries),
+                WelcomeScanOutcome::AuthorityLapsed(code) => {
+                    WelcomeDeliveryPage::AuthorityLapsed(code)
+                }
+            },
+        )
+    }
+
+    pub async fn windowed_welcome_scan_page_in_held_turn(
+        &self,
+        attachment: &MachineConnectionAttachment,
+        cursor: Option<&WelcomeRawCursor>,
+        session_filter: Option<&workspace_ids::CentralSessionId>,
+        direct_only: bool,
+    ) -> Result<WelcomeScanOutcome, StoreFailure> {
         if let Err(refusal) = self.restore_live_authority_held(attachment).await? {
-            return Ok(WelcomeDeliveryPage::AuthorityLapsed(refusal.close));
+            return Ok(WelcomeScanOutcome::AuthorityLapsed(refusal.close));
         }
         let now = self.execution.now()?;
-        let mut after = cursor.cloned();
-        let mut admitted = Vec::new();
-        loop {
+        let mut scan = WelcomeScan::default();
+        scan.page.next_cursor = cursor.cloned();
+        for _ in 0..WELCOME_MAX_SCAN_PAGES {
             let page = self
                 .direct_messages
                 .read_offer_page(fleet_mail::OfferPageLookup {
                     recipient: attachment.machine_id().clone(),
-                    after: after.clone(),
+                    after: scan.page.next_cursor.clone(),
                     now,
                     session_filter: session_filter.cloned(),
                 })
-                .await
-                .map_err(StoreFailure::from)?;
-            let raw_len = page.len();
-            let last_cursor = page
-                .last()
-                .map(fleet_contracts::mail_link::WindowedDelivery::cursor);
-            for delivery in page {
-                if crate::workspace_collaboration_checkpoints::admit_mail_delivery_held(
-                    &self.execution,
-                    &delivery.message,
-                    None,
-                )
-                .await?
-                {
-                    admitted.push(delivery);
-                    if admitted.len() == fleet_contracts::mail_link::WELCOME_PAGE_SIZE {
-                        return Ok(WelcomeDeliveryPage::Ready(admitted));
-                    }
+                .await?;
+            scan.page.skipped_corrupt += page.skipped_corrupt;
+            let short = page.raw_count < WELCOME_PAGE_SIZE;
+            for entry in page.deliveries {
+                let last = short && Some(&entry.cursor) == page.next_cursor.as_ref();
+                let decision =
+                    if !WelcomeScan::accepts_body(direct_only, &entry.delivery.message.body) {
+                        Ok(false)
+                    } else {
+                        self.admit_mail(&entry.delivery.message, None).await
+                    };
+                if scan.admit(entry, decision, last)? {
+                    return Ok(WelcomeScanOutcome::Ready(scan.page));
                 }
             }
-            if raw_len < fleet_contracts::mail_link::WELCOME_PAGE_SIZE {
+            if short || page.next_cursor.is_none() {
+                scan.page.exhausted = true;
+                scan.page.next_cursor = None;
                 break;
             }
-            let Some(next_cursor) = last_cursor else {
-                break;
-            };
-            after = Some(next_cursor);
+            scan.page.next_cursor = page.next_cursor;
         }
-        Ok(WelcomeDeliveryPage::Ready(admitted))
+        Ok(WelcomeScanOutcome::Ready(scan.page))
+    }
+
+    async fn admit_mail(
+        &self,
+        message: &workspace_model::central_mail::MessageRecord,
+        sender: Option<&workspace_model::ResolvedSender>,
+    ) -> Result<bool, MailAdmissionFailure> {
+        #[cfg(feature = "test-support")]
+        {
+            let mut fault = self
+                .mail_admission_failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if fault.targets.contains(&message.message_id) || (fault.live && sender.is_some()) {
+                fault.calls += 1;
+                if fault.remaining > 0 {
+                    fault.remaining -= 1;
+                    return Err(if fault.remote {
+                        MailAdmissionFailure::RemoteWorkspaceUnavailable
+                    } else {
+                        MailAdmissionFailure::CentralUnavailable(StoreFailure::Unavailable)
+                    });
+                }
+            }
+        }
+        crate::workspace_collaboration_checkpoints::admit_mail_delivery_held(
+            &self.execution,
+            message,
+            sender,
+        )
+        .await
     }
 
     /// Prepare the exact bytes, then claim the direct row. The caller owns this
@@ -213,6 +274,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             result => result?,
         };
         let delivery = match decision {
+            WindowedDeliveryDecision::RemoteWorkspaceUnavailable => {
+                return Ok(PreparedMailOffer::RemoteWorkspaceUnavailable);
+            }
             WindowedDeliveryDecision::Ready(delivery) => delivery,
             WindowedDeliveryDecision::Ineligible => {
                 return Ok(PreparedMailOffer::NotOffered(NotOffered::NoLongerQueued));
@@ -284,7 +348,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             else {
                 continue;
             };
-            let queued = self
+            let queued = match self
                 .direct_messages
                 .read_offer(fleet_mail::DirectOfferLookup {
                     message_id: message.clone(),
@@ -292,7 +356,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     now: inside_window,
                 })
                 .await
-                .map_err(StoreFailure::from)?;
+            {
+                Err(fleet_mail::DirectReadFailure::Corrupt { reason }) => {
+                    tracing::warn!(?reason, "releasing corrupt direct claim");
+                    None
+                }
+                other => other?,
+            };
             let still_current = queued
                 .as_ref()
                 .is_some_and(|offer| offer.target_generation == claimed_generation);
@@ -332,7 +402,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         {
             return Err(StoreFailure::Unavailable);
         }
-        let offer = self
+        let offer = match self
             .direct_messages
             .read_offer(fleet_mail::DirectOfferLookup {
                 message_id: message_id.clone(),
@@ -340,17 +410,27 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 now,
             })
             .await
-            .map_err(StoreFailure::from)?;
+        {
+            Err(fleet_mail::DirectReadFailure::Corrupt { reason }) => {
+                tracing::warn!(?reason, "skipping corrupt mail offer");
+                None
+            }
+            other => other?,
+        };
         Ok(match offer {
             Some(offer) => {
-                if !crate::workspace_collaboration_checkpoints::admit_mail_delivery_held(
-                    &self.execution,
-                    &offer.message,
-                    Some(&offer.sender),
-                )
-                .await?
-                {
-                    return Ok(WindowedDeliveryDecision::Ineligible);
+                match self.admit_mail(&offer.message, Some(&offer.sender)).await {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(WindowedDeliveryDecision::Ineligible),
+                    Err(MailAdmissionFailure::Corrupt(reason)) => {
+                        tracing::warn!(?reason, "skipping corrupt mail admission");
+                        return Ok(WindowedDeliveryDecision::Ineligible);
+                    }
+                    Err(MailAdmissionFailure::RemoteWorkspaceUnavailable) => {
+                        tracing::warn!("remote mail source unavailable");
+                        return Ok(WindowedDeliveryDecision::RemoteWorkspaceUnavailable);
+                    }
+                    Err(MailAdmissionFailure::CentralUnavailable(error)) => return Err(error),
                 }
                 WindowedDeliveryDecision::Ready(fleet_contracts::mail_link::ResolvedMailDelivery {
                     message: Box::new(offer.message),
@@ -421,5 +501,37 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         session: &SessionRef,
     ) -> Result<SessionQueue, StoreFailure> {
         fleet_mail::queued_for_session_held(self.execution.statement_host(), session).await
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Default)]
+pub(crate) struct AdmissionFault {
+    targets: Vec<MessageId>,
+    live: bool,
+    remote: bool,
+    remaining: usize,
+    calls: usize,
+}
+
+#[cfg(feature = "test-support")]
+impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
+    pub fn fail_mail_admissions(&self, targets: Vec<MessageId>, remote: bool, remaining: usize) {
+        *self
+            .mail_admission_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = AdmissionFault {
+            live: targets.is_empty(),
+            targets,
+            remote,
+            remaining,
+            calls: 0,
+        };
+    }
+    pub fn mail_admission_count(&self) -> usize {
+        self.mail_admission_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .calls
     }
 }

@@ -3,7 +3,7 @@ use super::direct_receipt_sequences::queue_direct;
 use super::engine_probe_support::{Runtime, integer, runtime as central_for_fixture};
 use central_storage::{
     AlarmUpdate, BatchOutcome, CorruptReason, GuardedStatement, RowExpectation, Statement,
-    StatementBatch, StoreFailure,
+    StatementBatch,
 };
 use fleet_contracts::mail_link::{MailReceiptSettlement, WindowedDeliveryDecision};
 use router_clock::RuntimeClock;
@@ -120,7 +120,7 @@ async fn only_the_original_sender_can_read_direct_message_status() {
 }
 
 #[tokio::test]
-async fn unresolved_direct_sender_is_a_store_failure_without_a_state_change_or_outcome() {
+async fn unresolved_direct_sender_is_ineligible_without_a_state_change_or_outcome() {
     let fixture = Fixture::new().await;
     let runtime = fixture
         .host
@@ -164,6 +164,13 @@ async fn unresolved_direct_sender_is_a_store_failure_without_a_state_change_or_o
         BatchOutcome::Applied { .. }
     ));
     let attachment = fixture.caller.connection().attachment();
+    assert_corrupt_sender(
+        &fixture,
+        &runtime,
+        &message_id,
+        "actor_identities.actor_kind",
+    )
+    .await;
     let alarm_before = runtime
         .runtime()
         .statement_host()
@@ -173,7 +180,7 @@ async fn unresolved_direct_sender_is_a_store_failure_without_a_state_change_or_o
         runtime
             .prepare_windowed_delivery(&attachment, &message_id)
             .await,
-        Err(central_storage::StoreFailure::Corrupt { .. })
+        Ok(WindowedDeliveryDecision::Ineligible)
     ));
     assert_eq!(
         runtime
@@ -224,6 +231,49 @@ async fn unresolved_direct_sender_is_a_store_failure_without_a_state_change_or_o
             .is_empty()
     );
     fixture.host.close().await;
+}
+
+async fn read_stored_offer(
+    fixture: &Fixture,
+    central: &Runtime,
+    message: &workspace_ids::MessageId,
+) -> Result<Option<fleet_mail::DirectOffer>, fleet_mail::DirectReadFailure> {
+    use collaboration_central_tokio::{NativeDirectMessageStore, ObjectStorage};
+    use fleet_mail::{DirectMessageStore, DirectOfferLookup};
+    use std::sync::Arc;
+    let organization = fixture.caller.organization_id();
+    let store = Arc::new(ObjectStorage::new(
+        fixture
+            .root
+            .path()
+            .join("central")
+            .join(format!("{}.sqlite", organization.as_str())),
+        Arc::new(fleet_storage_schema::workspace_migrations::central_migrator()),
+    ));
+    let mail = NativeDirectMessageStore::new(store.clone(), central.runtime().shared_clock());
+    let result = mail
+        .read_offer(DirectOfferLookup {
+            message_id: message.clone(),
+            recipient: fixture.caller.caller().machine_id().clone(),
+            now: fixture.clock.utc_now(),
+        })
+        .await;
+    store.close().await;
+    result
+}
+
+async fn assert_corrupt_sender(
+    fixture: &Fixture,
+    central: &Runtime,
+    message: &workspace_ids::MessageId,
+    expected: &str,
+) {
+    let stored = read_stored_offer(fixture, central, message).await;
+    assert!(matches!(
+        stored,
+        Err(fleet_mail::DirectReadFailure::Corrupt { reason: CorruptReason::BadValue { column } })
+            if column == expected
+    ));
 }
 
 async fn queue_for_sender_read() -> (Fixture, Runtime, workspace_ids::MessageId) {
@@ -283,11 +333,8 @@ async fn an_owning_direct_offer_rejects_a_missing_sender_actor() {
         .prepare_windowed_delivery(&fixture.caller.connection().attachment(), &message)
         .await;
 
-    assert!(matches!(
-        offer,
-        Err(StoreFailure::Corrupt { reason: CorruptReason::BadValue { column } })
-            if column == "mail_messages.sender"
-    ));
+    assert_corrupt_sender(&fixture, &central, &message, "mail_messages.sender").await;
+    assert!(matches!(offer, Ok(WindowedDeliveryDecision::Ineligible)));
     fixture.host.close().await;
 }
 
@@ -300,11 +347,8 @@ async fn an_owning_direct_offer_rejects_a_sender_kind_that_disagrees_with_its_su
         .prepare_windowed_delivery(&fixture.caller.connection().attachment(), &message)
         .await;
 
-    assert!(matches!(
-        offer,
-        Err(StoreFailure::Corrupt { reason: CorruptReason::BadValue { column } })
-            if column == "actor_identities.actor_kind"
-    ));
+    assert_corrupt_sender(&fixture, &central, &message, "actor_identities.actor_kind").await;
+    assert!(matches!(offer, Ok(WindowedDeliveryDecision::Ineligible)));
     fixture.host.close().await;
 }
 
@@ -335,25 +379,7 @@ async fn an_owning_direct_offer_resolves_a_person_without_a_session_outcome() {
         .unwrap();
     assert!(matches!(outcome, BatchOutcome::Applied { .. }));
 
-    use collaboration_central_tokio::{NativeDirectMessageStore, ObjectStorage};
-    use fleet_mail::{DirectMessageStore, DirectOfferLookup};
-    use std::sync::Arc;
-    let organization = fixture.caller.organization_id();
-    let store = Arc::new(ObjectStorage::new(
-        fixture
-            .root
-            .path()
-            .join("central")
-            .join(format!("{}.sqlite", organization.as_str())),
-        Arc::new(fleet_storage_schema::workspace_migrations::central_migrator()),
-    ));
-    let mail = NativeDirectMessageStore::new(store.clone(), central.runtime().shared_clock());
-    let offer = mail
-        .read_offer(DirectOfferLookup {
-            message_id: message.clone(),
-            recipient: fixture.caller.caller().machine_id().clone(),
-            now: fixture.clock.utc_now(),
-        })
+    let offer = read_stored_offer(&fixture, &central, &message)
         .await
         .unwrap()
         .unwrap();
@@ -371,7 +397,6 @@ async fn an_owning_direct_offer_resolves_a_person_without_a_session_outcome() {
             .unwrap(),
         WindowedDeliveryDecision::Ineligible
     ));
-    store.close().await;
 
     let accepted_at = fixture.clock.utc_now();
     let mark = fleet_mail::message_deadline::direct_receipt_mark(accepted_at, accepted_at).unwrap();

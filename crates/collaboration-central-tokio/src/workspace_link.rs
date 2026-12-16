@@ -25,6 +25,8 @@ mod link_gate;
 mod link_io;
 #[path = "workspace_link_ops.rs"]
 mod link_ops;
+#[path = "workspace_link_welcome.rs"]
+mod link_welcome;
 #[path = "workspace_person_socket.rs"]
 mod person_socket;
 #[path = "workspace_ticket_feeds.rs"]
@@ -33,7 +35,7 @@ mod ticket_feeds;
 mod typed_link;
 use link_io::{
     LinkWrites, close_link, handle_heartbeat, offer_windowed_delivery, receive_text,
-    send_authority_close, send_welcome_backlog,
+    send_authority_close,
 };
 use link_ops::{RequestOutcome, close_ended_enrollment, renew, reply_to_request, upgrade_link};
 use typed_link::{
@@ -151,16 +153,17 @@ async fn serve_link(
     #[cfg(feature = "test-support")]
     link_io::hold_welcome(&runtime, fleet_runtime::PausePoint::AfterMachineLinkWelcome).await;
     let mut offers = central_link_protocol::SocketDirectMailOffers::default();
-    if !send_welcome_backlog(
-        &mut socket,
-        &writes,
-        &runtime,
-        &connection,
-        &mut offers,
-        false,
-        None,
-    )
-    .await
+    let mut pending = link_welcome::PendingWelcomeDrains::default();
+    if !pending
+        .start(
+            &mut socket,
+            &writes,
+            &runtime,
+            &connection,
+            &mut offers,
+            None,
+        )
+        .await
     {
         return;
     }
@@ -177,6 +180,7 @@ async fn serve_link(
                 &runtime,
                 &connection,
                 &mut offers,
+                &mut pending,
                 std::mem::take(&mut retirement_observed),
             )
             .await
@@ -220,17 +224,7 @@ async fn serve_link(
             }
             () = registration.backlog_ready.notified() => {
                 for session_id in registration.take_backlog_sessions() {
-                    if !send_welcome_backlog(
-                        &mut socket,
-                        &writes,
-                        &runtime,
-                        &connection,
-                        &mut offers,
-                        false,
-                        Some(&session_id),
-                    )
-                    .await
-                    {
+                    if !pending.start(&mut socket, &writes, &runtime, &connection, &mut offers, Some(session_id)).await {
                         return;
                     }
                 }
@@ -242,12 +236,18 @@ async fn serve_link(
                 let open = offer_windowed_delivery(&mut socket, &writes, &runtime, &connection, &mut offers, &message_id).await;
                 #[cfg(feature = "test-support")]
                 runtime.runtime().pause_points().reached_central(fleet_runtime::PausePoint::AfterMachineMailOffer).await;
-                if !open { return; }
+                if !pending.live(open, message_id, runtime.runtime().clock().now().unix_millis()) { return; }
                 continue;
             }
             queued = registration.outbound_calls.recv() => {
                 let Some(queued) = queued else { return; };
                 if !offer_mac_call(&mut socket, &writes, &runtime, &connection, &registration.outbound_calls, queued).await {
+                    return;
+                }
+                continue;
+            }
+            () = std::future::ready(()), if pending.has_runnable_work() => {
+                if pending.step_one_page(&mut socket, &writes, &runtime, &connection, &mut offers).await.is_err() {
                     return;
                 }
                 continue;
@@ -312,6 +312,9 @@ async fn serve_link(
                 return;
             }
         };
+        if matches!(frame, LinkFrame::Data(_)) {
+            pending.on_frame(runtime.runtime().clock().now().unix_millis());
+        }
         match frame {
             LinkFrame::Data(DataFrame::SubscribeTicketAuthority(subscribe)) => {
                 let frames = ticket_feeds

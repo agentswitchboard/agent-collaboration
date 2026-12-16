@@ -182,7 +182,7 @@ where
             let row: Option<StoredLabel> = label_query!(bind_sender_lookup, session.machine_id)
                 .fetch_optional(tx.executor())
                 .await
-                .map_err(|_| DirectReadFailure::Unavailable)?;
+                .map_err(|error| classify_sender_sql_error(error, "login_machines.label"))?;
             let machine_label = row
                 .map(|row| {
                     row.label

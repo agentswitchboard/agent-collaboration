@@ -61,6 +61,10 @@ impl SocketDirectMailOffers {
             })
     }
 
+    pub fn is_claimed(&self, message: &MessageId) -> bool {
+        self.claimed.contains_key(message)
+    }
+
     pub fn has_deferred(&self) -> bool {
         self.deferred
     }

@@ -66,11 +66,7 @@ impl NativeDirectMessageStore {
 
 impl DirectMessageStore for NativeDirectMessageStore {
     native_read!(read_retained_send, DirectSendLookup, RetainedDirectSendRead);
-    native_read!(
-        read_offer_page,
-        OfferPageLookup,
-        Vec<fleet_contracts::mail_link::WindowedDelivery>
-    );
+    native_read!(read_offer_page, OfferPageLookup, fleet_mail::OfferPageRead);
     native_read!(read_offer, DirectOfferLookup, Option<DirectOffer>);
 
     native_write!(

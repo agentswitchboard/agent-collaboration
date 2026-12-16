@@ -60,6 +60,7 @@ pub mod post_issuance_standing;
 pub mod removed_manager_refusals;
 pub mod starting_schedule_and_backlog;
 pub mod title_socket_replacement;
+pub mod welcome_paging;
 
 pub const MACHINE_B: &str = "019f0000-0000-7000-8000-00000000d112";
 pub const MACHINE_C: &str = "019f0000-0000-7000-8000-00000000d113";

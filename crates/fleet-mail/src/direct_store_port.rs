@@ -236,12 +236,20 @@ pub struct DirectOfferLookup {
 
 pub struct OfferPageLookup {
     pub recipient: MachineId,
-    pub after: Option<fleet_contracts::mail_link::WelcomeDeliveryCursor>,
+    pub after: Option<fleet_contracts::mail_link::WelcomeRawCursor>,
     pub now: Timestamp,
     /// When `Some`, restrict the page to queued rows targeting this stable Central session
     /// (used for post-reattach backlog delivery so unchanged sessions on the same machine
     /// are not re-offered).
     pub session_filter: Option<workspace_ids::CentralSessionId>,
+}
+
+#[derive(Default)]
+pub struct OfferPageRead {
+    pub deliveries: Vec<fleet_contracts::mail_link::WelcomeScannedDelivery>,
+    pub raw_count: usize,
+    pub skipped_corrupt: usize,
+    pub next_cursor: Option<fleet_contracts::mail_link::WelcomeRawCursor>,
 }
 
 pub struct DirectOffer {
@@ -306,7 +314,7 @@ pub trait DirectMessageStore: Send + Sync {
     fn read_offer_page(
         &self,
         page: OfferPageLookup,
-    ) -> BoxFuture<'_, Result<Vec<fleet_contracts::mail_link::WindowedDelivery>, DirectReadFailure>>;
+    ) -> BoxFuture<'_, Result<OfferPageRead, DirectReadFailure>>;
     fn read_offer(
         &self,
         offer: DirectOfferLookup,

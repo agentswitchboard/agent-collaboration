@@ -112,13 +112,13 @@ pub(super) async fn verify_mismatched_invitation_collaboration_id_rejected_by_cp
 
     assert!(matches!(
         runtime.windowed_welcome_page(&attachment, None).await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(WelcomeDeliveryPage::Ready(offers)) if offers.is_empty()
     ));
     assert!(matches!(
         runtime
             .prepare_windowed_delivery(&attachment, &notice_id)
             .await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(WindowedDeliveryDecision::Ineligible)
     ));
 
     pair.post_shared_thread_for_b(8184, "Post blocked by mismatched invitation collab_id")

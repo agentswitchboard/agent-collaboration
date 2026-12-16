@@ -53,5 +53,45 @@ pub struct ResolvedMailDelivery {
 pub enum WindowedDeliveryDecision {
     Ready(ResolvedMailDelivery),
     Ineligible,
+    RemoteWorkspaceUnavailable,
+    AuthorityLapsed(MachineLinkCloseCode),
+}
+
+pub const WELCOME_MAX_SCAN_PAGES: usize = 4;
+pub const WELCOME_MAX_SYNC_STEPS: usize = 2;
+pub const WELCOME_ASYNC_CHUNK_STEPS: usize = 2;
+pub const MAX_REMOTE_WORKSPACE_RETRY_ITEMS: usize = 12;
+pub const REMOTE_WORKSPACE_RETRY_ATTEMPTS: u8 = 3;
+pub const REMOTE_WORKSPACE_RETRY_BACKOFF_MS: [i64; 3] = [2_000, 10_000, 30_000];
+pub const MAX_PERSISTED_MOVED_BACKLOG_CURSORS: usize = 4;
+
+/// Raw SQLite BINARY ordering must survive malformed IDs and noncanonical timestamps.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WelcomeRawCursor {
+    #[serde(rename = "t")]
+    pub created_at: String,
+    #[serde(rename = "m")]
+    pub message_id: String,
+}
+
+pub struct WelcomeScannedDelivery {
+    pub delivery: WindowedDelivery,
+    pub cursor: WelcomeRawCursor,
+}
+
+#[derive(Default)]
+pub struct WelcomeScanPage {
+    pub deliveries: Vec<WindowedDelivery>,
+    pub next_cursor: Option<WelcomeRawCursor>,
+    pub exhausted: bool,
+    pub skipped_corrupt: usize,
+    pub remote_unavailable_ids: Vec<MessageId>,
+    /// The inner None resumes at the start when the first row overflowed.
+    pub remote_unavailable_overflow_cursor: Option<Option<WelcomeRawCursor>>,
+}
+
+pub enum WelcomeScanOutcome {
+    Ready(WelcomeScanPage),
     AuthorityLapsed(MachineLinkCloseCode),
 }

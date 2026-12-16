@@ -2,8 +2,8 @@
 //! - Finding 1: CP1 & CP3 fail closed on mixed registration (`(Some, None)` and `(None, Some)`).
 //! - Finding 2: CP3 welcome pagination >250 rows with a blocked row in raw page 1 never strands row 251+.
 //! - Finding 3: CP2 & CP3 never let an invited `thread_id` upgrade `WorkLogEntry` or `Project` items.
-//! - Finding 4: Malformed `active` collaboration rows (missing acceptance metadata) and unknown `state`
-//!   strings fail with `StoreFailure::Corrupt` across CP1, CP3, and `ListSharedThreads` discovery.
+//! - Finding 4: CP1 and `ListSharedThreads` report corrupt collaboration rows.
+//!   CP3 excludes affected messages from welcome and direct offers.
 use super::support::*;
 use super::workspace_collaboration::person_caller;
 use super::workspace_collaboration_checkpoints::CrossWorkspacePair;
@@ -184,7 +184,7 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
     let [SqlValue::Text(restored_central_session_id)] = row.as_slice() else {
         panic!("expected the sender's immutable id");
     };
-    // A committed message loses its canonical sender subtype. Neither offer path may use it.
+    // R0-7 isolates the missing sender so both offer paths skip the row and the link stays open.
     assert!(matches!(
         runtime
             .runtime()
@@ -208,13 +208,13 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
     ));
     assert!(matches!(
         runtime.windowed_welcome_page(&attachment, None).await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(WelcomeDeliveryPage::Ready(offers)) if offers.is_empty()
     ));
     assert!(matches!(
         runtime
             .prepare_windowed_delivery(&attachment, &message_id)
             .await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(WindowedDeliveryDecision::Ineligible)
     ));
 
     // CP3 direction 2: restore sender, unregister recipient `(Some(sender_ws), None)` -> BLOCKED.
@@ -740,8 +740,8 @@ pub(super) async fn verify_cp3_welcome_page_over_250_with_blocked_rows() {
     pair.close().await;
 }
 
-/// Finding 4 (Tokio): Malformed `active` collaboration rows (missing acceptance metadata) AND
-/// unknown `state` strings fail with `StoreFailure::Corrupt` across CP1, CP3, and `ListSharedThreads`.
+/// Finding 4 (Tokio): Missing acceptance metadata and unknown states block delivery
+/// and surface as corruption on send and shared-thread discovery.
 pub(super) async fn verify_corrupt_collaboration_rows_rejected_by_checkpoints_and_discovery() {
     let pair = CrossWorkspacePair::setup(6900).await;
     let org = pair.fixture.caller.organization_id().clone();
@@ -802,16 +802,16 @@ pub(super) async fn verify_corrupt_collaboration_rows_rejected_by_checkpoints_an
     );
     assert_eq!(pair.mail_count_for_b("direct").await, 1);
 
-    // CP3 must fail with Corrupt on both welcome page and direct offer read.
+    // CP3 isolates the malformed row on both delivery paths.
     assert!(matches!(
         runtime.windowed_welcome_page(&attachment, None).await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(WelcomeDeliveryPage::Ready(offers)) if offers.is_empty()
     ));
     assert!(matches!(
         runtime
             .prepare_windowed_delivery(&attachment, &direct_id)
             .await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(WindowedDeliveryDecision::Ineligible)
     ));
 
     // Discovery (`ListSharedThreads`) must fail with Corrupt for both invited and host workspaces.
@@ -833,7 +833,7 @@ pub(super) async fn verify_corrupt_collaboration_rows_rejected_by_checkpoints_an
         );
     }
 
-    // Case B: Unknown `state` string ('bogus_state') must ALSO fail with Corrupt everywhere.
+    // Case B applies the same checks to an unknown state.
     assert!(matches!(
         runtime
             .runtime()
@@ -873,13 +873,13 @@ pub(super) async fn verify_corrupt_collaboration_rows_rejected_by_checkpoints_an
     ));
     assert!(matches!(
         runtime.windowed_welcome_page(&attachment, None).await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(WelcomeDeliveryPage::Ready(offers)) if offers.is_empty()
     ));
     assert!(matches!(
         runtime
             .prepare_windowed_delivery(&attachment, &direct_id)
             .await,
-        Err(StoreFailure::Corrupt { .. })
+        Ok(WindowedDeliveryDecision::Ineligible)
     ));
     for ws in [&pair.ws_b, &pair.ws_a] {
         let list_err = runtime
