@@ -90,5 +90,13 @@ pub mod test_support;
 
 pub mod turn_observation;
 
+mod native_scheduled_prompt_runner;
+mod native_thread_status;
 pub mod provider_cache_warm;
+mod scheduled_prompt_outcomes;
 pub mod scheduled_prompt_runner;
+pub use native_scheduled_prompt_runner::NativeScheduledPromptRunner;
+pub use scheduled_prompt_outcomes::{
+    CompositeScheduledPromptRunner, ScheduledPromptOutcomes, ScheduledPromptTier,
+    ScheduledPromptTierOutcome,
+};

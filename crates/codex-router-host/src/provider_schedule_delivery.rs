@@ -10,6 +10,7 @@ use collaboration_runtime::scheduled_prompt_runner::{
     ScheduledLoad, ScheduledPrompt, ScheduledPromptOutcomes, ScheduledPromptRunner,
     ScheduledSessionBackend, ScheduledSessionReadFailed, ScheduledSubmission,
 };
+use collaboration_runtime::{CompositeScheduledPromptRunner, ScheduledPromptTier};
 use futures_util::future::BoxFuture;
 use provider_session_machines::session_owner::SessionSnapshot;
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunOutcome, StartScheduleRun};
@@ -27,25 +28,39 @@ use crate::{
     session_owner_notice::{NoticePlacement, NoticeRun},
 };
 
-pub(crate) fn schedule_execution_port(
+pub(crate) fn managed_schedule_runner(
     supervisor: Arc<ExternalProviderSupervisor>,
     ownership: Arc<dyn LiveSessionOwnershipCheck>,
     hub: Arc<dyn SessionEventHub>,
-) -> Arc<dyn ScheduleRunExecutionPort> {
+) -> ScheduledPromptRunner {
     let clock = supervisor.clock();
-    Arc::new(ManagedAcpScheduleAdapter(ScheduledPromptRunner::new(
+    ScheduledPromptRunner::new(
         Arc::new(ProviderBackend {
             supervisor,
             ownership,
         }),
         hub,
         clock,
-    )))
+    )
 }
 
-struct ManagedAcpScheduleAdapter(ScheduledPromptRunner);
+pub(crate) fn schedule_execution_port(
+    managed: Option<ScheduledPromptRunner>,
+    native: impl ScheduledPromptTier + 'static,
+) -> Arc<dyn ScheduleRunExecutionPort> {
+    let mut tiers: Vec<Box<dyn ScheduledPromptTier>> = Vec::new();
+    if let Some(runner) = managed {
+        tiers.push(Box::new(runner));
+    }
+    tiers.push(Box::new(native));
+    Arc::new(CompositeScheduleAdapter(
+        CompositeScheduledPromptRunner::new(tiers),
+    ))
+}
 
-impl ScheduleRunExecutionPort for ManagedAcpScheduleAdapter {
+struct CompositeScheduleAdapter(CompositeScheduledPromptRunner);
+
+impl ScheduleRunExecutionPort for CompositeScheduleAdapter {
     fn execute<'run>(
         &'run self,
         start: StartScheduleRun,

@@ -16,13 +16,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum NativeThreadStatus {
-    NotLoaded,
-    Idle,
-    Active,
-    Other,
-}
+pub(crate) use crate::native_thread_status::NativeThreadStatus;
+use crate::native_thread_status::{missing_not_loaded, thread_status};
 
 pub(crate) struct NativeThreadSnapshot {
     pub status: NativeThreadStatus,
@@ -68,13 +63,7 @@ pub(crate) async fn read_native_thread_status(
         Ok(response) => response,
         Err(NativeConnectionError::Rejected { code }) => {
             let native = connection.take_last_rejection();
-            if code == -32600
-                && native
-                    .as_ref()
-                    .and_then(|error| error.get("message"))
-                    .and_then(Value::as_str)
-                    == Some(format!("thread not loaded: {thread_id}").as_str())
-            {
+            if missing_not_loaded(code, native.as_ref(), thread_id) {
                 return Err(NativeThreadStatusReadError::Missing);
             }
             return Err(NativeThreadStatusReadError::Rejected { code, native });
@@ -94,19 +83,8 @@ pub(crate) async fn read_native_thread_status(
         Err(_) => return Err(NativeThreadStatusReadError::Unavailable),
     };
 
-    if response.pointer("/thread/id").and_then(Value::as_str) != Some(thread_id) {
-        return Err(NativeThreadStatusReadError::InvalidResponse);
-    }
-    let Some(thread) = response.get("thread").cloned() else {
-        return Err(NativeThreadStatusReadError::InvalidResponse);
-    };
-    let status = match thread.pointer("/status/type").and_then(Value::as_str) {
-        Some("notLoaded") => NativeThreadStatus::NotLoaded,
-        Some("idle") => NativeThreadStatus::Idle,
-        Some("active") => NativeThreadStatus::Active,
-        Some(_) => NativeThreadStatus::Other,
-        None => return Err(NativeThreadStatusReadError::InvalidResponse),
-    };
+    let status =
+        thread_status(&response, thread_id).ok_or(NativeThreadStatusReadError::InvalidResponse)?;
     Ok(NativeThreadSnapshot { status })
 }
 
