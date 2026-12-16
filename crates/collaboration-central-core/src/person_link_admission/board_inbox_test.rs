@@ -1,4 +1,7 @@
-use super::{INBOX_SQL, decode_inbox_post, merge_newest_first};
+use super::{INBOX_AFTER_CURSOR_SQL, INBOX_FIRST_PAGE_SQL, decode_inbox_rows, merge_newest_first};
+
+#[path = "board_inbox_query_test.rs"]
+mod query_tests;
 use central_storage::{ReadOutcome, SafeInteger, SqlValue};
 use hegel::generators as gs;
 use sqlx::{Column, Connection, Row, SqliteConnection};
@@ -186,14 +189,14 @@ async fn addressed_board() -> SqliteConnection {
 }
 
 /// Run the inbox read as a workspace store would answer it.
-async fn read_inbox(connection: &mut SqliteConnection) -> ReadOutcome {
-    let rows = sqlx::query(INBOX_SQL)
-        .bind(READER)
-        .bind(None::<String>)
-        .bind(10_i64)
-        .fetch_all(connection)
-        .await
-        .unwrap();
+async fn read_inbox(connection: &mut SqliteConnection, after: Option<&PostId>) -> ReadOutcome {
+    let query = match after {
+        None => sqlx::query(INBOX_FIRST_PAGE_SQL).bind(READER),
+        Some(cursor) => sqlx::query(INBOX_AFTER_CURSOR_SQL)
+            .bind(READER)
+            .bind(cursor.as_str()),
+    };
+    let rows = query.bind(11_i64).fetch_all(connection).await.unwrap();
     let columns = rows.first().map_or_else(Vec::new, |row| {
         row.columns()
             .iter()
@@ -203,10 +206,22 @@ async fn read_inbox(connection: &mut SqliteConnection) -> ReadOutcome {
     let rows = rows
         .iter()
         .map(|row| {
-            (0..row.len())
-                .map(|index| match row.try_get::<i64, _>(index) {
-                    Ok(value) => SqlValue::Integer(SafeInteger::new(value).unwrap()),
-                    Err(_) => SqlValue::Text(row.get::<String, _>(index)),
+            row.columns()
+                .iter()
+                .map(|column| {
+                    let name = column.name();
+                    match name {
+                        "position" | "inbox_mark" | "thread_mark" => row
+                            .try_get::<Option<i64>, _>(name)
+                            .unwrap()
+                            .map_or(SqlValue::Null, |value| {
+                                SqlValue::Integer(SafeInteger::new(value).unwrap())
+                            }),
+                        _ => row
+                            .try_get::<Option<String>, _>(name)
+                            .unwrap()
+                            .map_or(SqlValue::Null, SqlValue::Text),
+                    }
                 })
                 .collect()
         })
@@ -221,14 +236,11 @@ async fn thread_and_inbox_read_marks_cover_the_posts_they_reach() {
     let workspace: WorkspaceId = WORKSPACE.parse().unwrap();
 
     // Act
-    let rows = read_inbox(&mut connection).await;
-    let read: Vec<(PostId, bool)> = rows
-        .rows
-        .iter()
-        .map(|row| {
-            let post = decode_inbox_post(&workspace, &rows, row).unwrap();
-            (post.post_id, post.read)
-        })
+    let rows = read_inbox(&mut connection, None).await;
+    let read: Vec<(PostId, bool)> = decode_inbox_rows(&workspace, &rows)
+        .unwrap()
+        .into_iter()
+        .map(|post| (post.post_id, post.read))
         .collect();
 
     // Assert: newest first; the inbox mark covers position 1, the thread
@@ -249,6 +261,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 struct InboxStore {
     posts: ReadOutcome,
+    after: Option<PostId>,
     reads: Arc<AtomicUsize>,
 }
 
@@ -268,7 +281,21 @@ impl WorkspaceStores for InboxStore {
         let StoreCall::Read(statement) = call else {
             panic!("unexpected write")
         };
-        assert_eq!(statement.sql, INBOX_SQL);
+        let actor = SqlValue::Text(READER.to_owned());
+        let fetch = SqlValue::Integer(11.try_into().unwrap());
+        match &self.after {
+            None => {
+                assert_eq!(statement.sql, INBOX_FIRST_PAGE_SQL);
+                assert_eq!(statement.args, vec![actor, fetch]);
+            }
+            Some(cursor) => {
+                assert_eq!(statement.sql, INBOX_AFTER_CURSOR_SQL);
+                assert_eq!(
+                    statement.args,
+                    vec![actor, SqlValue::Text(cursor.to_string()), fetch]
+                );
+            }
+        }
         Ok(StoreReply::Read(self.posts.clone()))
     }
 }
@@ -339,45 +366,48 @@ async fn inbox_describes_live_and_missing_authors_without_a_standing_dispatcher(
         .execute(&mut db)
         .await
         .unwrap();
-    let store = InboxStore {
-        posts: read_inbox(&mut db).await,
-        reads: Arc::default(),
-    };
-    let org = WORKSPACE.to_owned().try_into().unwrap();
-    let runtime = fleet_runtime::FleetRuntime::open(
-        org,
-        Arc::new(store.clone()),
-        store.clone(),
-        Arc::new(store.clone()),
-        Arc::new(fleet_runtime::ClockIds::new(store.clone())),
-        Arc::default(),
-        Arc::new(|_| {}),
-    );
-    let page = super::read_person_inbox_page(
-        &runtime,
-        &READER.parse().unwrap(),
-        vec![WORKSPACE.parse().unwrap()],
-        None,
-        10,
-        &serde_json::from_value(serde_json::json!(READER)).unwrap(),
-        runtime.organization(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(store.reads.load(Ordering::Relaxed), 2);
-    assert_eq!(page.items.len(), 5);
-    assert_eq!(page.items[0].author_actor_id.as_str(), OTHER_READER);
-    assert_eq!(
-        page.items[0].author_identity,
-        PersonBoardIdentity::Unknown {}
-    );
-    assert_eq!(
-        page.items[1].author_identity,
-        PersonBoardIdentity::AgentSession {
-            session: workspace_ids::SessionRef {
-                machine_id: WORKSPACE.parse().unwrap(),
-                session_id: "writer".parse().unwrap()
+    for after in [None, Some(inbox_post(6).parse::<PostId>().unwrap())] {
+        let store = InboxStore {
+            posts: read_inbox(&mut db, after.as_ref()).await,
+            after: after.clone(),
+            reads: Arc::default(),
+        };
+        let org = WORKSPACE.to_owned().try_into().unwrap();
+        let runtime = fleet_runtime::FleetRuntime::open(
+            org,
+            Arc::new(store.clone()),
+            store.clone(),
+            Arc::new(store.clone()),
+            Arc::new(fleet_runtime::ClockIds::new(store.clone())),
+            Arc::default(),
+            Arc::new(|_| {}),
+        );
+        let page = super::read_person_inbox_page(
+            &runtime,
+            &READER.parse().unwrap(),
+            vec![WORKSPACE.parse().unwrap()],
+            after,
+            10,
+            &serde_json::from_value(serde_json::json!(READER)).unwrap(),
+            runtime.organization(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(store.reads.load(Ordering::Relaxed), 2);
+        assert_eq!(page.items.len(), 5);
+        assert_eq!(page.items[0].author_actor_id.as_str(), OTHER_READER);
+        assert_eq!(
+            page.items[0].author_identity,
+            PersonBoardIdentity::Unknown {}
+        );
+        assert_eq!(
+            page.items[1].author_identity,
+            PersonBoardIdentity::AgentSession {
+                session: workspace_ids::SessionRef {
+                    machine_id: WORKSPACE.parse().unwrap(),
+                    session_id: "writer".parse().unwrap()
+                }
             }
-        }
-    );
+        );
+    }
 }

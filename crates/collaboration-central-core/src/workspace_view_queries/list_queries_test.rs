@@ -155,7 +155,12 @@ async fn write_inputs_seek_active_roles_relations_and_change_ranges() {
         ),
         (
             include_str!("../workspace_sql/drain.sql"),
-            &["changes_position"],
+            &[
+                "changes_position",
+                "thread_members_joined_by_thread_position",
+                "project_roles_one_active",
+                "deliverable_roles_one_active",
+            ],
         ),
         (
             include_str!("../workspace_sql/statuses.sql"),
@@ -178,6 +183,20 @@ async fn write_inputs_seek_active_roles_relations_and_change_ranges() {
     ] {
         let details = plan(&mut db, Statement { sql, args: vec![] }).await;
         assert!(!details.contains("SCAN workspace_changes"), "{details}");
+        if sql == include_str!("../workspace_sql/drain.sql") {
+            for step in details.split(" | ") {
+                if let Some(table) = step
+                    .strip_prefix("SCAN ")
+                    .and_then(|s| s.split_whitespace().next())
+                {
+                    assert!(
+                        !table.starts_with("workspace_")
+                            && !matches!(table, "wp" | "t" | "m" | "r"),
+                        "{details}"
+                    );
+                }
+            }
+        }
         for index in required {
             assert!(
                 details.contains(&format!("INDEX {index} ")),

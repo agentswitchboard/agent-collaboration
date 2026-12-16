@@ -4,7 +4,7 @@
 //! when the person's inbox mark or that thread's mark already covers it. A
 //! person who has never written on any Board has no actor yet and an empty
 //! inbox.
-use super::board_reads::{integer, optional_text, parsed, stored_millis, text};
+use super::board_reads::{integer, parsed, stored_millis, text};
 use super::board_reply_budget::fit_page;
 use central_link_protocol::person_link_rpc::PersonBoardIdentity;
 use central_link_protocol::{
@@ -23,27 +23,47 @@ use fleet_workspace_access::DisplayActorRecord;
 use workspace_ids::{ActorIdentityId, PostId, ThreadId, WorkspaceId};
 use workspace_model::{Identity, PostText};
 
-const INBOX_SQL: &str = "\
-SELECT p.post_id, p.thread_id, p.author, p.body, p.created_at, \
-  (SELECT c.position FROM workspace_changes c WHERE c.item_kind = 'post' \
-     AND c.item_id = p.post_id AND c.change_kind = 'posted' ORDER BY c.position LIMIT 1) AS position, \
-  COALESCE((SELECT m.through_position FROM workspace_read_marks m \
-     WHERE m.actor_identity_id = ?1 AND json_extract(m.scope, '$.kind') = 'inbox'), 0) AS inbox_mark, \
-  COALESCE((SELECT m.through_position FROM workspace_read_marks m \
-     WHERE m.actor_identity_id = ?1 AND json_extract(m.scope, '$.kind') = 'thread' \
-     AND json_extract(m.scope, '$.thread_id') = p.thread_id), 0) AS thread_mark \
-FROM workspace_posts p \
-WHERE (?2 IS NULL OR p.post_id < ?2) AND p.author <> ?1 \
-  AND EXISTS (SELECT 1 FROM json_each(p.addressees) a WHERE \
-    (json_extract(a.value, '$.kind') = 'actor' AND json_extract(a.value, '$.actorIdentityId') = ?1) \
-    OR (json_extract(a.value, '$.kind') = 'projectRole' AND EXISTS (SELECT 1 FROM workspace_project_roles r \
-      WHERE r.project_id = json_extract(a.value, '$.projectId') AND r.role = json_extract(a.value, '$.role') \
-      AND r.holder = ?1 AND r.ended_at IS NULL)) \
-    OR (json_extract(a.value, '$.kind') = 'deliverableRole' AND EXISTS (SELECT 1 FROM workspace_deliverable_roles r \
-      WHERE r.deliverable_id = json_extract(a.value, '$.deliverableId') AND r.role = json_extract(a.value, '$.role') \
-      AND r.holder = ?1 AND r.ended_at IS NULL))) \
-ORDER BY p.post_id DESC \
-LIMIT ?3";
+// Keep the range constraint visible to SQLite. The independent last branch
+// checks the reader's marks even when no addressed post survives the cursor.
+macro_rules! inbox_page {
+    ($predicate:literal, $limit:literal) => {
+        concat!(
+            r#"SELECT * FROM (
+              SELECT 'post' AS row_kind, p.post_id, p.thread_id, p.author, p.body, p.created_at,
+                p.created_position AS position,
+                COALESCE((SELECT m.through_position FROM workspace_read_marks m
+                   WHERE m.actor_identity_id = ?1 AND m.scope = '{"kind":"inbox"}'), 0) AS inbox_mark,
+                COALESCE((SELECT m.through_position FROM workspace_read_marks m
+                   WHERE m.actor_identity_id = ?1
+                     AND m.scope = json_object('kind', 'thread', 'thread_id', p.thread_id)), 0) AS thread_mark
+              FROM workspace_posts p "#,
+            $predicate,
+            r#" AND EXISTS (SELECT 1 FROM json_each(p.addressees) a WHERE
+                (json_extract(a.value, '$.kind') = 'actor' AND json_extract(a.value, '$.actorIdentityId') = ?1)
+                OR (json_extract(a.value, '$.kind') = 'projectRole' AND EXISTS (SELECT 1 FROM workspace_project_roles r
+                  WHERE r.project_id = json_extract(a.value, '$.projectId') AND r.role = json_extract(a.value, '$.role')
+                    AND r.holder = ?1 AND r.ended_at IS NULL))
+                OR (json_extract(a.value, '$.kind') = 'deliverableRole' AND EXISTS (SELECT 1 FROM workspace_deliverable_roles r
+                  WHERE r.deliverable_id = json_extract(a.value, '$.deliverableId') AND r.role = json_extract(a.value, '$.role')
+                    AND r.holder = ?1 AND r.ended_at IS NULL)))
+              ORDER BY p.post_id DESC LIMIT "#,
+            $limit,
+            r#")
+            UNION ALL
+            SELECT 'malformedMark', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+            FROM (
+              SELECT 1 FROM workspace_read_marks m
+              WHERE m.actor_identity_id = ?1
+                AND m.scope <> '{"kind":"inbox"}'
+                AND m.scope NOT LIKE '{"kind":"thread","thread_id":"%"}'
+              LIMIT 1
+            )"#
+        )
+    };
+}
+
+const INBOX_FIRST_PAGE_SQL: &str = inbox_page!("WHERE p.author <> ?1", "?2");
+const INBOX_AFTER_CURSOR_SQL: &str = inbox_page!("WHERE p.post_id < ?2 AND p.author <> ?1", "?3");
 
 /// One addressed post before its author is described.
 struct StoredInboxPost {
@@ -63,12 +83,29 @@ fn stored_integer(rows: &ReadOutcome, row: &[SqlValue], name: &str) -> Result<i6
     }
 }
 
+fn decode_inbox_rows(
+    workspace_id: &WorkspaceId,
+    rows: &ReadOutcome,
+) -> Result<Vec<StoredInboxPost>, StoreFailure> {
+    rows.rows
+        .iter()
+        .map(|row| match string(rows, row, "row_kind")? {
+            "post" => decode_inbox_post(workspace_id, rows, row),
+            "malformedMark" => Err(corrupt("workspace_read_marks.scope")),
+            _ => Err(corrupt("row_kind")),
+        })
+        .collect()
+}
+
 fn decode_inbox_post(
     workspace_id: &WorkspaceId,
     rows: &ReadOutcome,
     row: &[SqlValue],
 ) -> Result<StoredInboxPost, StoreFailure> {
     let position = stored_integer(rows, row, "position")?;
+    if position <= 0 {
+        return Err(corrupt("workspace_posts.created_position"));
+    }
     let marked =
         stored_integer(rows, row, "inbox_mark")?.max(stored_integer(rows, row, "thread_mark")?);
     Ok(StoredInboxPost {
@@ -125,26 +162,20 @@ pub(super) async fn read_person_inbox_page<Host: CentralStore, Stores: Workspace
         });
     };
     let mut walks = Vec::with_capacity(workspaces.len());
+    let fetch = integer(i64::from(limit) + 1)?;
     for workspace in &workspaces {
-        let rows = execution
-            .read_workspace(
-                workspace,
-                Statement {
-                    sql: INBOX_SQL,
-                    args: vec![
-                        text(&actor),
-                        optional_text(after.as_ref()),
-                        integer(i64::from(limit) + 1)?,
-                    ],
-                },
-            )
-            .await?;
-        walks.push(
-            rows.rows
-                .iter()
-                .map(|row| decode_inbox_post(workspace, &rows, row))
-                .collect::<Result<Vec<_>, _>>()?,
-        );
+        let statement = match &after {
+            None => Statement {
+                sql: INBOX_FIRST_PAGE_SQL,
+                args: vec![text(&actor), fetch.clone()],
+            },
+            Some(cursor) => Statement {
+                sql: INBOX_AFTER_CURSOR_SQL,
+                args: vec![text(&actor), text(cursor), fetch.clone()],
+            },
+        };
+        let rows = execution.read_workspace(workspace, statement).await?;
+        walks.push(decode_inbox_rows(workspace, &rows)?);
     }
     let (posts, more) = merge_newest_first(walks, |post| &post.post_id, usize::from(limit));
     let author_ids = posts

@@ -28,20 +28,24 @@ const LIST_THREADS_AFTER_CURSOR_SQL: &str = include_str!("list_threads_after_cur
 
 const THREAD_EXISTS_SQL: &str = "SELECT thread_id FROM workspace_threads WHERE thread_id = ?1";
 
-const POSTS_ASCENDING_SQL: &str = "\
+const POSTS_ASCENDING_FIRST_PAGE_SQL: &str = "\
 SELECT post_id, author, body, addressees, created_at FROM workspace_posts \
-WHERE thread_id = ?1 AND (?2 IS NULL OR post_id > ?2) ORDER BY post_id ASC LIMIT ?3";
+WHERE thread_id = ?1 ORDER BY post_id ASC LIMIT ?2";
 
-const POSTS_DESCENDING_SQL: &str = "\
+const POSTS_ASCENDING_AFTER_CURSOR_SQL: &str = "\
 SELECT post_id, author, body, addressees, created_at FROM workspace_posts \
-WHERE thread_id = ?1 AND (?2 IS NULL OR post_id < ?2) ORDER BY post_id DESC LIMIT ?3";
+WHERE thread_id = ?1 AND post_id > ?2 ORDER BY post_id ASC LIMIT ?3";
+
+const POSTS_DESCENDING_FIRST_PAGE_SQL: &str = "\
+SELECT post_id, author, body, addressees, created_at FROM workspace_posts \
+WHERE thread_id = ?1 ORDER BY post_id DESC LIMIT ?2";
+
+const POSTS_DESCENDING_AFTER_CURSOR_SQL: &str = "\
+SELECT post_id, author, body, addressees, created_at FROM workspace_posts \
+WHERE thread_id = ?1 AND post_id < ?2 ORDER BY post_id DESC LIMIT ?3";
 
 pub(super) fn text(value: impl ToString) -> SqlValue {
     SqlValue::Text(value.to_string())
-}
-
-pub(super) fn optional_text(value: Option<&impl ToString>) -> SqlValue {
-    value.map_or(SqlValue::Null, |value| text(value.to_string()))
 }
 
 pub(super) fn integer(value: i64) -> Result<SqlValue, StoreFailure> {
@@ -281,24 +285,27 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             });
         }
         let limit = request.limit.get();
-        let sql = match request.order.unwrap_or_default() {
-            BoardPostOrder::Ascending => POSTS_ASCENDING_SQL,
-            BoardPostOrder::Descending => POSTS_DESCENDING_SQL,
+        let thread = text(&request.thread_id);
+        let fetch = integer(i64::from(limit) + 1)?;
+        let statement = match (request.order.unwrap_or_default(), request.cursor.as_ref()) {
+            (BoardPostOrder::Ascending, None) => Statement {
+                sql: POSTS_ASCENDING_FIRST_PAGE_SQL,
+                args: vec![thread, fetch],
+            },
+            (BoardPostOrder::Descending, None) => Statement {
+                sql: POSTS_DESCENDING_FIRST_PAGE_SQL,
+                args: vec![thread, fetch],
+            },
+            (BoardPostOrder::Ascending, Some(cursor)) => Statement {
+                sql: POSTS_ASCENDING_AFTER_CURSOR_SQL,
+                args: vec![thread, text(cursor), fetch],
+            },
+            (BoardPostOrder::Descending, Some(cursor)) => Statement {
+                sql: POSTS_DESCENDING_AFTER_CURSOR_SQL,
+                args: vec![thread, text(cursor), fetch],
+            },
         };
-        let rows = self
-            .execution
-            .read_workspace(
-                workspace,
-                Statement {
-                    sql,
-                    args: vec![
-                        text(&request.thread_id),
-                        optional_text(request.cursor.as_ref()),
-                        integer(i64::from(limit) + 1)?,
-                    ],
-                },
-            )
-            .await?;
+        let rows = self.execution.read_workspace(workspace, statement).await?;
         let mut stored = rows
             .rows
             .iter()
