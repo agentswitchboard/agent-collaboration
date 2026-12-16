@@ -43,7 +43,7 @@ async fn non_agent_addressees_are_counted_as_skipped_and_change_remains_in_works
         BatchOutcome::Applied { .. }
     ));
     for (number, actor) in [(7225, &person), (7226, &other_person)] {
-        f.workspace_batch("INSERT INTO workspace_thread_members(thread_member_id,thread_id,actor_identity_id,member_role,notifications,left_at,created_at,updated_at) VALUES (?,?,?,'observer',1,NULL,?,?)", vec![text(id::<m::ThreadMemberId>(number)), text(&thread), text(actor), text("2026-11-13T00:00:00Z"), text("2026-11-13T00:00:00Z")]).await;
+        f.workspace_batch("INSERT INTO workspace_thread_members(thread_member_id,thread_id,actor_identity_id,member_role,notifications,left_at,created_at,updated_at,created_position) VALUES (?,?,?,'observer',1,NULL,?,?,(SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_thread_members))", vec![text(id::<m::ThreadMemberId>(number)), text(&thread), text(actor), text("2026-11-13T00:00:00Z"), text("2026-11-13T00:00:00Z")]).await;
     }
     let pause = serde_json::json!({"workspace":f.workspace,"point":"afterStoreApplied"});
     let _: bool = runtime.control("hold", &pause).await.unwrap();

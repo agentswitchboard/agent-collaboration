@@ -54,7 +54,7 @@ pub fn change_work_log(
     }
     let now = || text(context.now.to_rfc3339());
     let mut statements = vec![exact(
-        "INSERT INTO workspace_work_log_entries (entry_id,project_id,author,body,category,status,superseded_by_entry_id,deliverable_id,created_at,updated_at) VALUES (?,?,?,?,?,'current',NULL,?,?,?)",
+        "INSERT INTO workspace_work_log_entries (entry_id,project_id,author,body,category,status,superseded_by_entry_id,deliverable_id,created_at,updated_at,created_position) VALUES (?,?,?,?,?,'current',NULL,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
         vec![
             text(entry_id),
             text(project_id),

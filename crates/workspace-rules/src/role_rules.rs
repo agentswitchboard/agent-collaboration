@@ -67,7 +67,7 @@ pub fn change_role(
                         ],
                     ),
                     exact(
-                        "INSERT INTO workspace_project_roles (project_role_id,project_id,role,holder,granted_at,ended_at,created_at,updated_at) VALUES (?,?,?,?,?,NULL,?,?)",
+                        "INSERT INTO workspace_project_roles (project_role_id,project_id,role,holder,granted_at,ended_at,created_at,updated_at,created_position) VALUES (?,?,?,?,?,NULL,?,?,(SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_project_roles))",
                         vec![
                             text(assignment_id),
                             text(project_id),
@@ -145,7 +145,7 @@ pub fn change_role(
                         ],
                     ),
                     exact(
-                        "INSERT INTO workspace_deliverable_roles (deliverable_role_id,deliverable_id,role,holder,granted_at,ended_at,created_at,updated_at) VALUES (?,?,?,?,?,NULL,?,?)",
+                        "INSERT INTO workspace_deliverable_roles (deliverable_role_id,deliverable_id,role,holder,granted_at,ended_at,created_at,updated_at,created_position) VALUES (?,?,?,?,?,NULL,?,?,(SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_deliverable_roles))",
                         vec![
                             text(assignment_id),
                             text(deliverable_id),

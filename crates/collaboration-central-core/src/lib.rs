@@ -90,6 +90,7 @@ mod organization_workspace_reads;
 mod workspace_directory_requests;
 mod workspace_item_reads;
 mod workspace_read_queries;
+mod workspace_view_queries;
 pub use applying_request_failure::ApplyingRequestFailure;
 mod workspace_request_gate;
 mod workspace_request_reply;

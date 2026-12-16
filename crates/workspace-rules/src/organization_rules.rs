@@ -29,7 +29,7 @@ pub fn organize_work(
         } => (
             ItemRef::Area(area_id.clone()),
             vec![exact(
-                "INSERT INTO workspace_areas (area_id,name,description,state,created_at,updated_at) VALUES (?,?,?,'open',?,?)",
+                "INSERT INTO workspace_areas (area_id,name,description,state,created_at,updated_at,created_position) VALUES (?,?,?,'open',?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
                 vec![
                     text(area_id),
                     text(name.as_str()),
@@ -127,7 +127,7 @@ pub fn organize_work(
                 ItemRef::Project(project_id.clone()),
                 vec![
                     exact(
-                        "INSERT INTO workspace_projects (project_id,area_id,title,description,status,created_at,updated_at) VALUES (?,?,?,?,'backlog',?,?)",
+                        "INSERT INTO workspace_projects (project_id,area_id,title,description,status,created_at,updated_at,created_position) VALUES (?,?,?,?,'backlog',?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
                         vec![
                             text(project_id),
                             text(area_id),
@@ -138,7 +138,7 @@ pub fn organize_work(
                         ],
                     ),
                     exact(
-                        "INSERT INTO workspace_project_roles (project_role_id,project_id,role,holder,granted_at,ended_at,created_at,updated_at) VALUES (?,?,'lead',?,?,NULL,?,?)",
+                        "INSERT INTO workspace_project_roles (project_role_id,project_id,role,holder,granted_at,ended_at,created_at,updated_at,created_position) VALUES (?,?,'lead',?,?,NULL,?,?,(SELECT COALESCE(MAX(created_position),0)+1 FROM workspace_project_roles))",
                         vec![
                             text(role_id),
                             text(project_id),
@@ -159,7 +159,7 @@ pub fn organize_work(
         } => (
             ItemRef::Initiative(initiative_id.clone()),
             vec![exact(
-                "INSERT INTO workspace_initiatives (initiative_id,name,description,status,created_at,updated_at) VALUES (?,?,?,'backlog',?,?)",
+                "INSERT INTO workspace_initiatives (initiative_id,name,description,status,created_at,updated_at,created_position) VALUES (?,?,?,'backlog',?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
                 vec![
                     text(initiative_id),
                     text(name.as_str()),
@@ -206,7 +206,7 @@ pub fn organize_work(
             (
                 ItemRef::Deliverable(deliverable_id.clone()),
                 vec![exact(
-                    "INSERT INTO workspace_deliverables (deliverable_id,project_id,title,created_at,updated_at) VALUES (?,?,?,?,?)",
+                    "INSERT INTO workspace_deliverables (deliverable_id,project_id,title,created_at,updated_at,created_position) VALUES (?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
                     vec![
                         text(deliverable_id),
                         text(project_id),
@@ -235,7 +235,7 @@ pub fn organize_work(
             (
                 ItemRef::Issue(issue_id.clone()),
                 vec![exact(
-                    "INSERT INTO workspace_issues (issue_id,deliverable_id,title,status,created_at,updated_at) VALUES (?,?,?,'backlog',?,?)",
+                    "INSERT INTO workspace_issues (issue_id,deliverable_id,title,status,created_at,updated_at,created_position) VALUES (?,?,?,'backlog',?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
                     vec![
                         text(issue_id),
                         text(deliverable_id),

@@ -49,7 +49,7 @@ async fn maximum_list_and_inbox_pages_retain_the_extra_row_and_skip_nothing() {
     let SqlValue::Text(actor) = &actors.rows[0][0] else {
         panic!("actor");
     };
-    f.workspace_execute("WITH RECURSIVE numbers(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM numbers WHERE n<65535) INSERT INTO workspace_areas(area_id,name,description,state,created_at,updated_at) SELECT printf('01890f2e-7b4c-7cc0-98c4-%012x',100000+n),'A','Test description','open','2026-11-13T00:00:00Z','2026-11-13T00:00:00Z' FROM numbers",vec![],RowExpectation::Any).await;
+    f.workspace_execute("WITH RECURSIVE numbers(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM numbers WHERE n<65535) INSERT INTO workspace_areas(area_id,name,description,state,created_at,updated_at,created_position) SELECT printf('01890f2e-7b4c-7cc0-98c4-%012x',100000+n),'A','Test description','open','2026-11-13T00:00:00Z','2026-11-13T00:00:00Z',n+1 FROM numbers",vec![],RowExpectation::Any).await;
     f.workspace_execute("WITH RECURSIVE numbers(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM numbers WHERE n<65535) INSERT INTO workspace_changes(change_id,position,change_kind,item_kind,item_id,thread_id,project_id,actor,subject_actor,role,created_at,updated_at) SELECT printf('01890f2e-7b4c-7cc0-98c4-%012x',200000+n),n+1,'created','area',printf('01890f2e-7b4c-7cc0-98c4-%012x',100000+n),NULL,NULL,?,NULL,NULL,'2026-11-13T00:00:00Z','2026-11-13T00:00:00Z' FROM numbers",vec![text(actor)],RowExpectation::Any).await;
     let query = m::ListQuery::Areas {
         include_archived: false,
@@ -106,7 +106,7 @@ async fn maximum_list_and_inbox_pages_retain_the_extra_row_and_skip_nothing() {
     // so every synthetic change keeps the original position used by the oracle.
     let thread: m::ThreadId = id(1200);
     f.workspace_execute(
-        "INSERT INTO workspace_threads(thread_id,area_id,title,creator,state,created_at,updated_at) VALUES (?,?,'Thread',?,'open','2026-11-13T00:00:00Z','2026-11-13T00:00:00Z')",
+        "INSERT INTO workspace_threads(thread_id,area_id,title,creator,state,created_at,updated_at,created_position) VALUES (?,?,'Thread',?,'open','2026-11-13T00:00:00Z','2026-11-13T00:00:00Z',65537)",
         vec![text(&thread), text(id::<m::AreaId>(100000)), text(actor)],
         RowExpectation::Exactly(1),
     )
@@ -150,4 +150,80 @@ async fn maximum_list_and_inbox_pages_retain_the_extra_row_and_skip_nothing() {
         matches!(tail.result,m::WorkspaceResult::Done(m::WorkspaceAnswer::Inbox{entries,next_after_position:None,..}) if entries.len()==1 && entries[0].position.get()==131073)
     );
     f.host.close().await;
+}
+
+#[tokio::test]
+async fn scoped_search_and_membership_pages_keep_their_lookahead() {
+    use m::{ListCursor, ListOrder, ListQuery, WorkspaceOperation as Op};
+    let f = Fixture::new().await;
+    let area = f.area(9101).await;
+    let other = f.area(9102).await;
+    let thread = f.thread(9103, area.clone()).await;
+    f.thread(9104, other).await;
+    let start = ListCursor::start(ListOrder::OldestFirst);
+    let page = |query, cursor| Op::List {
+        query,
+        cursor,
+        limit: 1.try_into().unwrap(),
+    };
+    let search = ListQuery::SearchPosts {
+        scope: m::PostScope::Area { area_id: area },
+        text: "FIRST".to_owned().try_into().unwrap(),
+    };
+    let result = f.call(0, page(search, start)).await.result;
+    let m::WorkspaceResult::Done(m::WorkspaceAnswer::Page {
+        items,
+        next_cursor: None,
+    }) = result
+    else {
+        panic!("{result:?}")
+    };
+    assert!(matches!(items.as_slice(),[m::ItemView::Post(post)] if post.thread_id==thread));
+
+    for (request, operation) in [
+        (
+            9105,
+            Op::LeaveThread {
+                thread_id: thread.clone(),
+            },
+        ),
+        (
+            9106,
+            Op::JoinThread {
+                thread_id: thread.clone(),
+                role: m::MemberRole::Participant,
+            },
+        ),
+    ] {
+        assert!(matches!(
+            f.call(request, operation).await.result,
+            m::WorkspaceResult::Done(_)
+        ));
+    }
+    let members = ListQuery::ThreadMembers {
+        thread_id: thread,
+        include_left: true,
+    };
+    let first = f.call(0, page(members.clone(), start)).await.result;
+    let m::WorkspaceResult::Done(m::WorkspaceAnswer::Page {
+        items,
+        next_cursor: Some(next),
+    }) = first
+    else {
+        panic!("{first:?}")
+    };
+    assert!(
+        matches!(items.as_slice(),[m::ItemView::ThreadMember(row)] if matches!(row.state,m::MembershipState::Left{..}))
+    );
+    let second = f.call(0, page(members, next)).await.result;
+    let m::WorkspaceResult::Done(m::WorkspaceAnswer::Page {
+        items,
+        next_cursor: None,
+    }) = second
+    else {
+        panic!("{second:?}")
+    };
+    assert!(
+        matches!(items.as_slice(),[m::ItemView::ThreadMember(row)] if row.state==m::MembershipState::Joined)
+    );
 }

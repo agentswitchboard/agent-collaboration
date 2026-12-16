@@ -1,4 +1,4 @@
-//! The inbox read in `views.sql` reaches unread changes through each followed thread's
+//! The inbox read in `inbox_queries.rs` reaches unread changes through each followed thread's
 //! `(thread_id, position)` index and reads each mark once, so its work follows the unread
 //! window, not the retained change history.
 use std::sync::{
@@ -35,13 +35,13 @@ async fn board(history: u64) -> SqliteConnection {
         .unwrap();
     let seed = format!(
         r#"
-INSERT INTO workspace_areas (area_id, name, description, state, created_at, updated_at)
-VALUES ('019a0000-0000-7000-8000-000000000002', 'A', 'D', 'open', 't', 't');
+INSERT INTO workspace_areas (area_id, name, description, state, created_at, updated_at, created_position)
+VALUES ('019a0000-0000-7000-8000-000000000002', 'A', 'D', 'open', 't', 't', 1);
 WITH RECURSIVE numbers(n) AS (VALUES(0) UNION ALL SELECT n + 1 FROM numbers WHERE n < {last_thread})
-INSERT INTO workspace_threads (thread_id, area_id, title, creator, state, created_at, updated_at)
+INSERT INTO workspace_threads (thread_id, area_id, title, creator, state, created_at, updated_at, created_position)
 SELECT printf('019a0000-0000-7000-8000-%012x', 100 + n), '019a0000-0000-7000-8000-000000000002',
        'T', CASE WHEN n < {FOLLOWED_THREADS} THEN '{READER}' ELSE '019a0000-0000-7000-8000-000000000003' END,
-       'open', 't', 't'
+       'open', 't', 't', n + 1
 FROM numbers;
 WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < {history})
 INSERT INTO workspace_changes (change_id, position, change_kind, item_kind, item_id, thread_id,
@@ -161,7 +161,7 @@ async fn the_inbox_plan_searches_changes_by_thread_and_reads_marks_without_corre
         plan.contains("SEARCH c USING INDEX changes_by_thread (thread_id=? AND position>?)"),
         "unread changes come from each followed thread's index: {plan}"
     );
-    // `c` and `x` are the aliases views.sql gives workspace_changes.
+    // `c` and `x` are reserved for workspace_changes.
     let scans_change_log = |detail: &str| {
         let mut words = detail.split_whitespace();
         words.next() == Some("SCAN")
@@ -217,9 +217,146 @@ async fn inbox_work_follows_the_unread_window_not_the_retained_history() {
         );
     }
     let (short_work, long_work) = (measured[0].2, measured[1].2);
+    eprintln!("inbox: {short_work} -> {long_work} instructions");
     assert!(
         long_work < short_work * 2,
         "ten times the retained history must not multiply the read's SQLite work: \
          {short_work} instructions at 1,200 changes, {long_work} at 12,000"
     );
+}
+
+#[tokio::test]
+async fn both_inbox_scopes_surface_only_one_malformed_mark_for_the_reader() {
+    let mut db = board(1_200).await;
+    let other = "019a0000-0000-7000-8000-000000000003";
+    for (serial, actor, scope) in [(7, other, "!"), (8, READER, "{"), (9, READER, "[")] {
+        sqlx::query(
+            "INSERT INTO workspace_read_marks (read_mark_id,actor_identity_id,scope,through_position,created_at,updated_at) VALUES (?1,?2,?3,1,'t','t')",
+        )
+        .bind(format!("019a0000-0000-7000-8000-{serial:012x}"))
+        .bind(actor)
+        .bind(scope)
+        .execute(&mut db)
+        .await
+        .unwrap();
+    }
+
+    for thread_id in [None, Some(thread_id(0).parse().unwrap())] {
+        let op = WorkspaceOperation::Inbox {
+            thread_id,
+            after: Some(1_200_u64.try_into().unwrap()),
+            limit: 1.try_into().unwrap(),
+        };
+        let Statement { sql, args } =
+            read_statement(&WORKSPACE.parse().unwrap(), &READER.parse().unwrap(), &op).unwrap();
+        let rows = bound(sql, args).fetch_all(&mut db).await.unwrap();
+        let mut malformed = Vec::new();
+        for row in rows
+            .iter()
+            .filter(|row| row.get::<String, _>("row_kind") == "mark")
+        {
+            let mark: serde_json::Value =
+                serde_json::from_str(&row.get::<String, _>("payload")).unwrap();
+            assert_eq!(mark["actorIdentityId"], READER);
+            let scope = mark["scope"].as_str().unwrap();
+            if serde_json::from_str::<workspace_model::ReadScope>(scope).is_err() {
+                malformed.push(scope.to_owned());
+            }
+        }
+        assert_eq!(malformed.len(), 1, "{op:?}");
+        assert!(matches!(malformed[0].as_str(), "{" | "["));
+    }
+}
+
+async fn page_work(size: u64) -> Vec<usize> {
+    use workspace_model::{ListCursor, ListOrder, ListQuery, PostScope};
+    let mut db = board(1_200).await;
+    let thread = thread_id(0);
+    let seed = format!(
+        r#"
+WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n+1<{size})
+INSERT INTO workspace_areas SELECT printf('019a0000-0000-7000-8010-%012x',n),'A','D','open','t','t',n+1 FROM seq;
+WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<{size})
+INSERT INTO workspace_posts SELECT printf('019a0000-0000-7000-8011-%012x',n),'{thread}','{READER}','Body','[]','t','t',n FROM seq;
+WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<{size})
+INSERT INTO workspace_thread_members SELECT printf('019a0000-0000-7000-8012-%012x',n),'{thread}',printf('019a0000-0000-7000-8013-%012x',n),'participant',1,NULL,'t','t',n FROM seq;"#
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(seed))
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let newest = ListOrder::NewestFirst;
+    let areas = ListQuery::Areas {
+        include_archived: false,
+    };
+    let mut counts = vec![];
+    for (query, order) in [
+        (areas.clone(), newest),
+        (areas, ListOrder::OldestFirst),
+        (
+            ListQuery::Posts {
+                scope: PostScope::Thread {
+                    thread_id: thread.parse().unwrap(),
+                },
+            },
+            newest,
+        ),
+        (
+            ListQuery::ThreadMembers {
+                thread_id: thread.parse().unwrap(),
+                include_left: false,
+            },
+            newest,
+        ),
+    ] {
+        let cursor = ListCursor::start(order).continue_past((size / 2).try_into().unwrap());
+        let Statement { sql, args } = read_statement(
+            &WORKSPACE.parse().unwrap(),
+            &READER.parse().unwrap(),
+            &WorkspaceOperation::List {
+                query,
+                cursor,
+                limit: 5.try_into().unwrap(),
+            },
+        )
+        .unwrap();
+        let work = Arc::new(AtomicUsize::new(0));
+        let count = work.clone();
+        db.lock_handle()
+            .await
+            .unwrap()
+            .set_progress_handler(1, move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                true
+            });
+        let rows = bound(sql, args).fetch_all(&mut db).await.unwrap();
+        db.lock_handle().await.unwrap().remove_progress_handler();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.get::<String, _>("row_kind") == "listed")
+                .count(),
+            6
+        );
+        counts.push(work.load(Ordering::Relaxed));
+    }
+    counts
+}
+
+#[tokio::test]
+async fn indexed_pages_do_not_walk_the_discarded_prefix() {
+    let short = page_work(1_200).await;
+    let long = page_work(12_000).await;
+    for ((name, short), long) in [
+        "areas descending",
+        "areas ascending",
+        "thread posts",
+        "thread members",
+    ]
+    .into_iter()
+    .zip(short)
+    .zip(long)
+    {
+        eprintln!("{name}: {short} -> {long} instructions");
+        assert!(long < short * 2, "{name}: {short} -> {long}");
+    }
 }

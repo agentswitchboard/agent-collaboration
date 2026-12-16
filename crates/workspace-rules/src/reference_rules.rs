@@ -153,7 +153,7 @@ pub fn change_reference(
                     item.clone(),
                     "created",
                     vec![exact(
-                        "INSERT INTO workspace_item_references (reference_id,source_kind,source_id,target_kind,target_id,details,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                        "INSERT INTO workspace_item_references (reference_id,source_kind,source_id,target_kind,target_id,details,created_at,updated_at,created_position) VALUES (?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
                         vec![
                             text(&reference.reference_id),
                             text(source_kind),
@@ -191,7 +191,7 @@ pub fn change_reference(
                     item.clone(),
                     "created",
                     vec![exact(
-                        "INSERT INTO workspace_links (link_id,source_kind,source_id,url,title,details,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                        "INSERT INTO workspace_links (link_id,source_kind,source_id,url,title,details,created_at,updated_at,created_position) VALUES (?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
                         vec![
                             text(&link.link_id),
                             text(kind),
