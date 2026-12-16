@@ -168,7 +168,7 @@ async fn o1_shared_thread_discovery_across_100_1000_10000_unshared_threads_and_p
         let batch = StatementBatch {
             statements: vec![GuardedStatement {
                 statement: Statement {
-                    sql: "WITH RECURSIVE seq(n) AS (VALUES(?1) UNION ALL SELECT n+1 FROM seq WHERE n < ?2) INSERT INTO workspace_threads (thread_id, area_id, title, creator, state, created_at, updated_at) SELECT printf('01890f2e-7b4c-7cc0-98c4-00aa%08x', n), ?3, printf('Unshared %d', n), ?4, 'open', ?5, ?5 FROM seq",
+                    sql: "WITH RECURSIVE seq(n) AS (VALUES(?1) UNION ALL SELECT n+1 FROM seq WHERE n < ?2) INSERT INTO workspace_threads (thread_id, area_id, title, creator, state, created_at, updated_at,created_position) SELECT printf('01890f2e-7b4c-7cc0-98c4-00aa%08x', n), ?3, printf('Unshared %d', n), ?4, 'open', ?5, ?5, 100000+n FROM seq",
                     args: vec![
                         SqlValue::Integer(start.try_into().unwrap()),
                         SqlValue::Integer(target_total.try_into().unwrap()),

@@ -23,6 +23,8 @@ pub(crate) struct WorkspaceClock {
 struct HeldClock {
     time: Option<SyncTime>,
     mac_call_waits: u64,
+    receipt_enrollment_reads: usize,
+    fail_receipt_batch: bool,
     after_receipt_enrollment_read: Option<i64>,
     changes: Vec<futures_channel::oneshot::Sender<()>>,
 }
@@ -50,7 +52,21 @@ impl WorkspaceClock {
     }
 
     #[cfg(feature = "test-support")]
+    pub(crate) fn fail_next_receipt_batch(&self) {
+        self.held().fail_receipt_batch = true;
+    }
+    #[cfg(feature = "test-support")]
+    pub(crate) fn take_receipt_failure(&self) -> bool {
+        std::mem::take(&mut self.held().fail_receipt_batch)
+    }
+    #[cfg(feature = "test-support")]
+    pub(crate) fn receipt_enrollment_reads(&self) -> usize {
+        self.held().receipt_enrollment_reads
+    }
+
+    #[cfg(feature = "test-support")]
     pub(crate) fn observe_receipt_enrollment_read(&self) {
+        self.held().receipt_enrollment_reads += 1;
         let milliseconds = self.held().after_receipt_enrollment_read.take();
         if let Some(milliseconds) = milliseconds {
             self.hold(milliseconds);

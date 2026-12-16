@@ -1,7 +1,7 @@
 //! Checked reads and writes for the existing system-mail receipt entry.
 use crate::{
     direct_message_rows::enum_text,
-    direct_store_port::ApplyReceipt,
+    direct_store_port::SettledReceiptOutcome,
     mail_write_failure::{DirectApplyFailure, require_one_affected_row},
     message_deadline::EXPIRED_24_HOURS,
     wake_mail_settlement::{AppliedReceipt, HeldWakeRefusal, SettledWakeOutcome, WakeMailSettled},
@@ -268,7 +268,7 @@ where
             refusal,
             seen_at,
         } => (settlement, next_tag, refusal, seen_at),
-        IncomingReceipt::Answer(result) => return Ok(ApplyReceipt::Stop(result).into()),
+        IncomingReceipt::Answer(result) => return Ok(SettledReceiptOutcome::Stop(result).into()),
     };
     // Only a wake records its session hand-over, so only a wake's settlement is reported.
     let settled_wake = |outcome: SettledWakeOutcome| {
@@ -279,7 +279,7 @@ where
         })
     };
     let applied = |settled_wake: Option<WakeMailSettled>| AppliedReceipt {
-        outcome: ApplyReceipt::Applied {
+        outcome: SettledReceiptOutcome::Applied {
             ready: None,
             retired_recipient: None,
         },
@@ -300,7 +300,7 @@ where
     .fetch_optional(transaction.executor())
     .await?;
     let Some(stored) = stored else {
-        return Ok(ApplyReceipt::Stop(ReceiptResult::NoSuchMessage).into());
+        return Ok(SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into());
     };
     let settlement = stored.decode_settlement(kind)?;
     macro_rules! bind_system_settlement_write {
@@ -333,7 +333,7 @@ where
         (settlement, incoming, kind.records_hand_over())
     {
         return Ok(AppliedReceipt {
-            outcome: ApplyReceipt::Stop(ReceiptResult::AlreadySettled),
+            outcome: SettledReceiptOutcome::Stop(ReceiptResult::AlreadySettled),
             settled_wake: None,
             held_wake_refusal: Some(HeldWakeRefusal {
                 message_id: message.clone(),
@@ -344,7 +344,7 @@ where
         });
     }
     if settlement != SystemSettlement::Queued {
-        return Ok(ApplyReceipt::Stop(if settlement == incoming {
+        return Ok(SettledReceiptOutcome::Stop(if settlement == incoming {
             ReceiptResult::Recorded
         } else {
             ReceiptResult::AlreadySettled
@@ -367,7 +367,7 @@ where
         require_one_affected_row::<T>(expired)?;
         retire_system_projections(transaction, message, kind, now).await?;
         return Ok(AppliedReceipt {
-            outcome: ApplyReceipt::Stop(ReceiptResult::AlreadySettled),
+            outcome: SettledReceiptOutcome::Stop(ReceiptResult::AlreadySettled),
             settled_wake: settled_wake(SettledWakeOutcome::Expired),
             held_wake_refusal: None,
         });
@@ -433,7 +433,7 @@ macro_rules! held_wake_refusal_query {
 pub async fn refuse_held_wake<T: CentralTransaction>(
     transaction: &mut T,
     refusal: &HeldWakeRefusal,
-) -> Result<ApplyReceipt, DirectApplyFailure>
+) -> Result<SettledReceiptOutcome, DirectApplyFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database>,
@@ -450,7 +450,7 @@ where
         .execute(transaction.executor())
         .await?;
     require_one_affected_row::<T>(written)?;
-    Ok(ApplyReceipt::Applied {
+    Ok(SettledReceiptOutcome::Applied {
         ready: None,
         retired_recipient: None,
     })

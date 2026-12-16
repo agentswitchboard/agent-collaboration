@@ -117,7 +117,16 @@ pub async fn queued_for_session_held(
 ) -> Result<mail::SessionQueue, StoreFailure> {
     // UUIDv7 normally follows admission within one process. A reopen or clock
     // rollback can change that order; no FIFO promise is made inside a batch.
-    let rows=host.read(Statement{sql:"SELECT m.message_id,m.sender,COALESCE(s.current_machine_id,m.target_machine_id) AS target_machine_id,CASE WHEN s.central_session_id IS NOT NULL THEN json_object('machineId',s.current_machine_id,'sessionId',s.current_agent_session_id) ELSE m.target_session END AS target_session,m.message_kind,m.body,m.state,m.failure_reason,m.source_change_id,m.recipient_actor,m.source_workspace_id,m.source_thread_id,m.created_at,m.updated_at FROM mail_messages m LEFT JOIN actor_machine_sessions s ON s.central_session_id=m.target_central_session_id WHERE COALESCE(s.current_machine_id,m.target_machine_id)=? AND m.state='queued' AND (m.message_kind!='direct' OR m.deadline_settled_at IS NULL) ORDER BY m.message_id",args:vec![SqlValue::Text(session.machine_id.to_string())]}).await?;
+    let machine = session.machine_id.to_string();
+    let agent = session.session_id.to_string();
+    #[cfg(test)]
+    let _ = sqlx::query_file!("src/queries/read_session_queue.sql", machine, agent);
+    let rows = host
+        .read(Statement {
+            sql: include_str!("queries/read_session_queue.sql"),
+            args: vec![SqlValue::Text(machine), SqlValue::Text(agent)],
+        })
+        .await?;
     let mut messages = decode_messages(&rows)?;
     messages.retain(|message| &message.target == session);
     messages.sort_by(|left, right| left.message_id.cmp(&right.message_id));

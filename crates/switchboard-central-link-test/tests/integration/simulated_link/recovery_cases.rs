@@ -1,7 +1,6 @@
 use central_link_client::ReadyLinkLane;
 use central_link_protocol::{DeliveryMessage, DirectOfferBody, LinkRequestBatch};
 use central_storage::SqlValue;
-use fleet_runtime::PausePoint;
 use router_clock::RuntimeClock;
 use switchboard_machine_core_store::OutboxCancellation;
 
@@ -182,85 +181,8 @@ fn a_disconnect_between_write_answers_preserves_completed_members() {
     });
 }
 
-#[test]
-fn a_disconnect_mid_receipts_keeps_both_decisions_and_only_reoffers_the_unrecorded_one() {
-    run_link_case(|link| async move {
-        let mut case = NetworkCustody::start(link).await;
-        let first = case.enqueue(1).await;
-        let second = case.enqueue(2).await;
-        assert_eq!(second.flush_at, first.flush_at);
-        let after = case.link.network.frames().len();
-        case.first_flush(&first).await;
-        let first_offer = case.link.network.seen(after, FrameKind::Offer).await;
-        let second_offer = case.link.network.seen_nth(after, FrameKind::Offer, 1).await;
-        case.wait_for_kept(offered_message(&first_offer)).await;
-        case.wait_for_kept(offered_message(&second_offer)).await;
-        let rows = case.inbox.pending_receipts().await.unwrap().healthy;
-        let [recorded, unrecorded] = rows.as_slice() else {
-            panic!("expected two independently kept receipt decisions");
-        };
-        let runtime = case
-            .link
-            .central
-            .host
-            .central(&case.link.central.organization_id)
-            .await
-            .unwrap();
-        let mut first_commit = runtime
-            .runtime()
-            .pause_points()
-            .hold_engine(PausePoint::AfterEngineCommit, recorded.message_id.as_str());
-        let after = case.link.network.frames().len();
-        case.advance_to_next_mark().await;
-        let sent = case.link.network.seen(after, FrameKind::Receipt).await;
-        let LinkFrame::Data(DataFrame::Receipts { receipts, .. }) = &sent.frame else {
-            panic!("expected the two-member receipt frame");
-        };
-        assert!(matches!(receipts.receipts(), [first, second]
-            if first.message_id == recorded.message_id && second.message_id == unrecorded.message_id));
-        first_commit.until_held().await;
-
-        let after = case.link.network.frames().len();
-        case.advance_to(sent.sent_at + Duration::from_secs(7));
-        case.link.reset_socket().await;
-        case.link.reconnect().await;
-        let repeated = case.link.network.seen(after, FrameKind::Offer).await;
-        assert_ne!(sent.connection_port, repeated.connection_port);
-        assert_eq!(offered_message(&repeated), &unrecorded.message_id);
-        assert_eq!(super::offers_for(&case, &recorded.message_id).len(), 1);
-        assert!(matches!(
-            case.central_status(&recorded.message_id).await,
-            MessageStatus::Delivered { .. }
-        ));
-        assert!(matches!(
-            case.central_status(&unrecorded.message_id).await,
-            MessageStatus::Sent {
-                deadline_passed: false
-            }
-        ));
-        first_commit.release();
-        case.advance_to_next_mark().await;
-        case.wait_for_confirmation(&[ReceiptResult::Recorded, ReceiptResult::Recorded])
-            .await;
-        assert!(
-            case.inbox
-                .pending_receipts()
-                .await
-                .unwrap()
-                .healthy
-                .is_empty(),
-            "both confirmed receipt decisions must retire from the durable pending set"
-        );
-        for row in rows {
-            case.wait_for_kept(&row.message_id).await;
-            assert!(matches!(
-                case.central_status(&row.message_id).await,
-                MessageStatus::Delivered { .. }
-            ));
-        }
-        case.close().await;
-    });
-}
+#[path = "receipt_disconnect.rs"]
+mod receipt_disconnect;
 
 #[test]
 fn sends_submitted_during_a_two_minute_partition_arrive_once_after_network_repair() {

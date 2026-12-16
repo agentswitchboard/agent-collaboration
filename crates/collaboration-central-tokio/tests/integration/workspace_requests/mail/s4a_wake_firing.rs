@@ -260,10 +260,14 @@ pub(super) async fn receipt(
 ) -> MailReceiptSettlement {
     // The Router's connection is renewed as the fixture's clock moves past its authority.
     let caller = fixture.fresh_caller(&fixture.caller).await;
-    central
-        .apply_delivery_receipt(&caller.connection().attachment(), message, receipt)
-        .await
-        .unwrap()
+    crate::workspace_requests::support::settle_one_receipt(
+        central,
+        &caller.connection().attachment(),
+        message,
+        receipt,
+    )
+    .await
+    .unwrap()
 }
 
 pub(super) async fn legacy_receipt(
@@ -273,17 +277,17 @@ pub(super) async fn legacy_receipt(
     receipt: ReceiptKind,
 ) -> MailReceiptSettlement {
     let caller = fixture.fresh_caller(&fixture.caller).await;
-    central
-        .apply_delivery_receipt(
-            &caller.connection().attachment(),
-            message,
-            fleet_mail::MailReceiptPayload {
-                kind: receipt,
-                target_generation: None,
-            },
-        )
-        .await
-        .unwrap()
+    crate::workspace_requests::support::settle_one_receipt(
+        central,
+        &caller.connection().attachment(),
+        message,
+        fleet_mail::MailReceiptPayload {
+            kind: receipt,
+            target_generation: None,
+        },
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]

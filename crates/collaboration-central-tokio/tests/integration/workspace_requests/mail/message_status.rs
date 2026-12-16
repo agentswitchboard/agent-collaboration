@@ -93,16 +93,16 @@ async fn only_the_original_sender_can_read_direct_message_status() {
     assert_eq!(other.result, expected(MessageStatus::NotFound {}));
 
     assert_eq!(
-        runtime
-            .apply_delivery_receipt(
-                &fixture.caller.connection().attachment(),
-                &message_id,
-                ReceiptKind::Delivered {
-                    arrived_at: fixture.clock.utc_now(),
-                }
-            )
-            .await
-            .unwrap(),
+        crate::workspace_requests::support::settle_one_receipt(
+            &runtime,
+            &fixture.caller.connection().attachment(),
+            &message_id,
+            ReceiptKind::Delivered {
+                arrived_at: fixture.clock.utc_now(),
+            }
+        )
+        .await
+        .unwrap(),
         MailReceiptSettlement::Applied
     );
     assert_eq!(

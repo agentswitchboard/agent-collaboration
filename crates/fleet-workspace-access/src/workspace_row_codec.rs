@@ -105,6 +105,13 @@ impl WorkspaceRows {
                 )?),
                 "change" => rows.changes.push(json(payload, "workspace_changes")?),
                 "highWater" => rows.high_water = json(payload, "position")?,
+                "createdPosition" => {
+                    let listed: ListedItem = json(payload, "createdPosition")?;
+                    if listed.position == workspace_model::ChangePosition::ZERO {
+                        return Err(corrupt("created position"));
+                    }
+                    rows.created_positions.insert(listed.item, listed.position);
+                }
                 "listed" => rows.listed.push(json(payload, "listed")?),
                 _ => {
                     return Err(StoreFailure::Corrupt {

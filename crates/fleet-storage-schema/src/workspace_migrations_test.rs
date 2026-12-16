@@ -1,7 +1,7 @@
 use super::{central_migrator, kek_ledger_migrator};
 
 /// A non-test-support build returns `migrations/central` unchanged, so that
-/// directory must hold exactly 0001–0035. test-support appends only the probe
+/// directory must hold exactly 0001–0036. test-support appends only the probe
 /// fixture after it, so no probe migration can ship.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
@@ -14,7 +14,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        (1..=35).collect::<Vec<_>>(),
+        (1..=36).collect::<Vec<_>>(),
         "{production:?}"
     );
     assert_eq!(production[0].1, "workspace requests");
@@ -63,6 +63,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
     assert_eq!(production[32].1, "mcp control plane");
     assert_eq!(production[33].1, "mail notice items");
     assert_eq!(production[34].1, "workspace drain isolation");
+    assert_eq!(production[35].1, "mail and machine lookup indexes");
     assert!(
         production
             .iter()
@@ -80,7 +81,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(36, "engine probe fixture".to_owned())])
+            .chain([(37, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]
@@ -105,7 +106,7 @@ async fn workspace_activity_on_empty_and_populated_workspaces() {
     let migrations = super::workspace_migrator();
     assert_eq!(
         migrations.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2]
+        [1, 2, 3]
     );
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     migrations.run(&mut db).await.unwrap();
@@ -167,7 +168,10 @@ async fn workspace_activity_on_empty_and_populated_workspaces() {
             .await
             .unwrap();
     }
-    migrations.run(&mut db).await.unwrap();
+    sqlx::migrate::Migrator::with_migrations(migrations.iter().take(2).cloned().collect())
+        .run(&mut db)
+        .await
+        .unwrap();
     let rows = sqlx::query_as::<_, (String, i64, i64, Option<String>, Option<String>)>(
         "SELECT thread_id, post_count, last_activity_at_ms, last_post_at, last_post_preview \
          FROM workspace_threads ORDER BY last_activity_at_ms DESC, thread_id DESC",
@@ -394,4 +398,34 @@ async fn cancellation_and_drain_seek_indexed_rows() {
             .starts_with("SEARCH workspace_changes USING INDEX changes_position (position>?)")),
         "{details:?}"
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn board_post_pages_keep_their_thread_local_id_order() {
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    super::workspace_migrator().run(&mut db).await.unwrap();
+    // Both private Board constants use post_id order, independent of List's change position.
+    for (operator, direction) in [(">", "ASC"), ("<", "DESC")] {
+        let query = format!(
+            "SELECT post_id, author, body, addressees, created_at FROM workspace_posts WHERE thread_id = ?1 AND (?2 IS NULL OR post_id {operator} ?2) ORDER BY post_id {direction} LIMIT ?3"
+        );
+        let source = include_str!(
+            "../../collaboration-central-core/src/person_link_admission/board_reads.rs"
+        );
+        assert!(source.replace("\\\n", "").contains(&query));
+        let details = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))
+            .fetch_all(&mut db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            details.contains("SEARCH workspace_posts USING INDEX posts_by_thread (thread_id=?)"),
+            "{details}"
+        );
+        assert!(!details.contains("TEMP B-TREE FOR ORDER BY"), "{details}");
+    }
 }
