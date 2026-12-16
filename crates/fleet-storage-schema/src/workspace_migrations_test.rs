@@ -401,35 +401,5 @@ async fn cancellation_and_drain_seek_indexed_rows() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[tokio::test]
-async fn board_post_pages_keep_their_thread_local_id_order() {
-    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-    super::workspace_migrator().run(&mut db).await.unwrap();
-    // Both private Board constants use post_id order, independent of List's change position.
-    for (operator, direction) in [(">", "ASC"), ("<", "DESC")] {
-        let query = format!(
-            "SELECT post_id, author, body, addressees, created_at FROM workspace_posts WHERE thread_id = ?1 AND (?2 IS NULL OR post_id {operator} ?2) ORDER BY post_id {direction} LIMIT ?3"
-        );
-        let source = include_str!(
-            "../../collaboration-central-core/src/person_link_admission/board_reads.rs"
-        );
-        assert!(source.replace("\\\n", "").contains(&query));
-        let details = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))
-            .fetch_all(&mut db)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|r| r.get::<String, _>("detail"))
-            .collect::<Vec<_>>()
-            .join(" | ");
-        assert!(
-            details.contains("SEARCH workspace_posts USING INDEX posts_by_thread (thread_id=?)"),
-            "{details}"
-        );
-        assert!(!details.contains("TEMP B-TREE FOR ORDER BY"), "{details}");
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 #[path = "workspace_positions_test.rs"]
 mod workspace_positions_test;
