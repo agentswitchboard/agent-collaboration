@@ -65,6 +65,8 @@ impl Mock {
             let mut socket = stream.into_inner();
             if !request.starts_with("POST /v1/responses ") {
                 socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+                socket.flush().await.unwrap();
+                let _ = socket.shutdown().await;
                 continue;
             }
             index += 1;
@@ -98,6 +100,8 @@ impl Mock {
                 "usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}});
             let completed = json!({"type":"response.completed","response":result});
             event(&mut socket, completed).await;
+            socket.flush().await.unwrap();
+            let _ = socket.shutdown().await;
         }
     }
 }
@@ -334,6 +338,7 @@ async fn settled(client: &mut Connection, id: &str, status: &str, turn: &Value) 
             assert_eq!(last["status"], status);
             return;
         }
+        tokio::task::yield_now().await;
         assert_eq!(thread["status"]["type"], "active");
     }
 }
@@ -389,7 +394,7 @@ impl Fixture {
             .await;
         reports.check(1, &[accepted(&app.clock), Outcome::TurnFinished {}]);
         let raw = trace.incoming("turn/completed", id);
-        assert!(raw["id"].is_null());
+        assert!(raw.get("id").is_none());
         assert_eq!(raw["params"]["turn"]["status"], "completed");
         drop(client);
         child.kill().await.unwrap();
@@ -420,6 +425,9 @@ impl Fixture {
         assert_eq!(read(&mut client, id).await["status"]["type"], "active");
         app.busy(&native, id).await;
         self.mock.release.notify_one();
+        let done = notification(&mut client, id, "turn/completed").await;
+        assert_eq!(done["params"]["turn"]["id"], held["turn"]["id"]);
+        assert_eq!(done["params"]["turn"]["status"], "completed");
         settled(&mut client, id, "completed", &held["turn"]["id"]).await;
         drop(client);
         child.kill().await.unwrap();
@@ -552,7 +560,14 @@ impl Fixture {
         let turn = &reply["result"]["turn"]["id"];
         assert!(trace.sent.iter().all(|m| m["method"] != "turn/interrupt"));
         app.busy(native, id).await;
+        client
+            .request("thread/resume", json!({"threadId":id}))
+            .await
+            .unwrap();
         self.mock.release.notify_one();
+        let done = notification(&mut client, id, "turn/completed").await;
+        assert_eq!(done["params"]["turn"]["id"], *turn);
+        assert_eq!(done["params"]["turn"]["status"], "completed");
         settled(&mut client, id, "completed", turn).await;
         eprintln!("(f) second run reached thread/read, original survived disconnect");
     }
