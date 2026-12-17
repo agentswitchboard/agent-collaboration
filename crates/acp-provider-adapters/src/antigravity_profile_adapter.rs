@@ -2,9 +2,12 @@
 use acp_client_runtime::{ExternalProviderLaunch, LaunchEnvPolicy, ProviderPersistenceTarget};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::{
+    fs::{self, DirBuilder, OpenOptions},
     future::Future,
-    path::{Path, PathBuf},
+    io::{self, Write},
+    path::{Component, Path, PathBuf},
     pin::Pin,
     process::{Command, Stdio},
 };
@@ -107,7 +110,7 @@ fn parse_usage(bytes: &[u8]) -> Result<Usage, ProbeUnavailable> {
 pub struct NativeAntigravityCli {
     pub executable: PathBuf,
 }
-fn profile_environment(home: &Path) -> Result<Vec<(String, String)>, ProbeUnavailable> {
+fn probe_environment(home: &Path) -> Result<Vec<(String, String)>, ProbeUnavailable> {
     if !home.is_absolute() {
         return Err(ProbeUnavailable);
     }
@@ -125,34 +128,210 @@ fn profile_environment(home: &Path) -> Result<Vec<(String, String)>, ProbeUnavai
     }
     Ok(env)
 }
+
+fn acp_environment(host_home: &Path) -> Result<Vec<(String, String)>, ProbeUnavailable> {
+    let mut environment = probe_environment(host_home)?;
+    for key in [
+        "LC_CTYPE",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "DEVELOPER_DIR",
+        "SSH_AUTH_SOCK",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            environment.push((key.into(), value));
+        }
+    }
+    Ok(environment)
+}
+
+fn normalized_absolute(path: &Path) -> Result<PathBuf, ProbeUnavailable> {
+    if !path.is_absolute() || path.to_str().is_none() {
+        return Err(ProbeUnavailable);
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(component),
+        }
+    }
+    Ok(normalized)
+}
+
+// AGY resolves --app-data-dir from the host's Gemini directory, even for
+// profiles outside HOME. Neither directory has to exist to build the launch.
+fn relative_path_between(from_dir: &Path, to_dir: &Path) -> Result<String, ProbeUnavailable> {
+    let from = normalized_absolute(from_dir)?;
+    let to = normalized_absolute(to_dir)?;
+    let common = from
+        .components()
+        .zip(to.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut relative = PathBuf::new();
+    for _ in from.components().skip(common) {
+        relative.push("..");
+    }
+    relative.extend(to.components().skip(common));
+    if relative.as_os_str().is_empty() || relative.is_absolute() {
+        return Err(ProbeUnavailable);
+    }
+    relative
+        .into_os_string()
+        .into_string()
+        .map_err(|_| ProbeUnavailable)
+}
+
+fn profile_app_data_dir(profile_home: &Path) -> PathBuf {
+    profile_home.join(".gemini").join("antigravity-cli")
+}
+
+fn ensure_profile_directories(profile_home: &Path, app_data_dir: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    // System paths above the profile may be symlinks, including /var on macOS.
+    let gemini_dir = profile_home.join(".gemini");
+    for directory in [profile_home, &gemini_dir, app_data_dir] {
+        let metadata = match fs::symlink_metadata(directory) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                builder.recursive(directory == profile_home);
+                if let Err(error) = builder.create(directory)
+                    && error.kind() != io::ErrorKind::AlreadyExists
+                {
+                    return Err(error);
+                }
+                fs::symlink_metadata(directory)?
+            }
+            Err(error) => return Err(error),
+        };
+        if !metadata.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+    }
+    Ok(())
+}
+
+fn replace_settings(settings_path: &Path, settings: &Value) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut slot = 0_u64;
+    let (temporary, mut file) = loop {
+        let name = format!(".settings.{}.{slot}.tmp", std::process::id());
+        let path = settings_path.with_file_name(name);
+        match options.open(&path) {
+            Ok(file) => break (path, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => slot += 1,
+            Err(error) => return Err(error),
+        }
+    };
+    let result = (|| {
+        serde_json::to_writer_pretty(&mut file, settings)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        fs::rename(&temporary, settings_path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+/// Grant AGY outbound access in this profile without replacing other user rules.
+pub fn ensure_profile_acp_settings(profile_home: &Path) -> Result<(), ProbeUnavailable> {
+    if !profile_home.is_absolute() {
+        return Err(ProbeUnavailable);
+    }
+    let directory = profile_app_data_dir(profile_home);
+    ensure_profile_directories(profile_home, &directory).map_err(|_| ProbeUnavailable)?;
+    let settings_path = directory.join("settings.json");
+    let mut settings: Value = match fs::symlink_metadata(&settings_path) {
+        Ok(metadata) if metadata.is_file() => {
+            let bytes = fs::read(&settings_path).map_err(|_| ProbeUnavailable)?;
+            serde_json::from_slice(&bytes).map_err(|_| ProbeUnavailable)?
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
+        _ => return Err(ProbeUnavailable),
+    };
+    let allow = settings
+        .as_object_mut()
+        .ok_or(ProbeUnavailable)?
+        .entry("permissions")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or(ProbeUnavailable)?
+        .entry("allow")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or(ProbeUnavailable)?;
+    let outbound = Value::String("read_url(*)".into());
+    if allow.contains(&outbound) {
+        return Ok(());
+    }
+    allow.push(outbound);
+    replace_settings(&settings_path, &settings).map_err(|_| ProbeUnavailable)
+}
+
 impl NativeAntigravityCli {
-    pub fn launch(&self, home: &Path) -> Result<ExternalProviderLaunch, ProbeUnavailable> {
-        let log = home.join("acp.log");
+    pub fn launch(&self, profile_home: &Path) -> Result<ExternalProviderLaunch, ProbeUnavailable> {
+        let host_home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or(ProbeUnavailable)?;
+        self.launch_with_host_home(profile_home, &host_home)
+    }
+
+    fn launch_with_host_home(
+        &self,
+        profile_home: &Path,
+        host_home: &Path,
+    ) -> Result<ExternalProviderLaunch, ProbeUnavailable> {
+        if !profile_home.is_absolute() || !host_home.is_absolute() {
+            return Err(ProbeUnavailable);
+        }
+        let host_gemini_dir = host_home.join(".gemini");
+        let app_data_dir =
+            relative_path_between(&host_gemini_dir, &profile_app_data_dir(profile_home))?;
+        let log = profile_home.join("acp.log");
         Ok(ExternalProviderLaunch {
             executable: self.executable.clone(),
             env_policy: LaunchEnvPolicy::ClearAndAllowlist,
             arguments: vec![
                 "acp".into(),
                 "--gemini-dir".into(),
-                ".gemini".into(),
+                host_gemini_dir.to_str().ok_or(ProbeUnavailable)?.into(),
                 "--app-data-dir".into(),
-                "antigravity-cli".into(),
+                app_data_dir,
                 "--disable-telemetry".into(),
                 "--log-file".into(),
                 log.to_str().ok_or(ProbeUnavailable)?.into(),
             ],
-            environment: profile_environment(home)?,
+            environment: acp_environment(host_home)?,
             persistence_target: ProviderPersistenceTarget::Unspecified,
         })
     }
     pub fn login(&self, home: &Path) -> Result<Command, ProbeUnavailable> {
-        let mut command = self.command(home)?;
-        command.arg("login");
-        Ok(command)
+        self.command(home, &["login"])
     }
-    fn command(&self, home: &Path) -> Result<Command, ProbeUnavailable> {
+    fn command(&self, home: &Path, arguments: &[&str]) -> Result<Command, ProbeUnavailable> {
         let mut command = Command::new(&self.executable);
-        command.env_clear().envs(profile_environment(home)?);
+        command
+            .env_clear()
+            .envs(probe_environment(home)?)
+            .args(arguments);
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         Ok(command)
@@ -162,8 +341,7 @@ impl NativeAntigravityCli {
         home: &Path,
         arguments: [&str; 2],
     ) -> Result<std::process::Output, ProbeUnavailable> {
-        tokio::process::Command::from(self.command(home)?)
-            .args(arguments)
+        tokio::process::Command::from(self.command(home, &arguments)?)
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .output()

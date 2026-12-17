@@ -3,14 +3,40 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AcpExchange } from "../../../../verification/fixtures/acp-exchange.ts";
 import { textField } from "../../../../verification/exact-json.ts";
 import { z } from "../../../../verification/node_modules/zod/index.js";
 
-const home = z.string().min(1).parse(process.env.HOME);
-const marker = (name: string) => join(home, name);
+const envHome = z.string().min(1).parse(process.env.HOME);
+let profileHome = envHome;
+const marker = (name: string): string => join(profileHome, name);
+
+function acpProfileHome(): string {
+  function argument(flag: string): string {
+    const index = process.argv.indexOf(flag, 3);
+    assert.ok(index >= 3, `missing ${flag}`);
+    return z
+      .string()
+      .min(1)
+      .parse(process.argv[index + 1]);
+  }
+  const geminiDir = argument("--gemini-dir");
+  const appDataDir = argument("--app-data-dir");
+  assert.equal(geminiDir, join(envHome, ".gemini"));
+  assert.ok(isAbsolute(geminiDir));
+  assert.ok(!isAbsolute(appDataDir));
+  const directory = resolve(geminiDir, appDataDir);
+  const profile = dirname(dirname(directory));
+  assert.equal(directory, join(profile, ".gemini/antigravity-cli"));
+  assert.equal(dirname(argument("--log-file")), profile);
+  const settings = z
+    .object({ permissions: z.object({ allow: z.array(z.unknown()) }) })
+    .parse(JSON.parse(readFileSync(join(directory, "settings.json"), "utf8")));
+  assert.ok(settings.permissions.allow.includes("read_url(*)"));
+  return profile;
+}
 function read(name: string): string {
   return z
     .string()
@@ -76,7 +102,7 @@ function step(session: string, action: string): string {
 // Only this process holds the descendant witness socket. Its parent's exit
 // cannot close it. The test also closes the socket on a failed assertion.
 async function witnessDescendant(): Promise<void> {
-  const witness = createConnection(marker("descendant.sock"));
+  const witness = createConnection(z.string().min(1).parse(process.argv[3]));
   await once(witness, "connect");
   const pid = Buffer.alloc(4);
   pid.writeUInt32BE(process.pid);
@@ -120,12 +146,17 @@ export async function runFixture(configuration: unknown): Promise<void> {
     );
     return;
   }
+  profileHome = acpProfileHome();
+  writeFileSync(marker("acp-home"), envHome);
   await runAcp();
 }
 
 async function runAcp(): Promise<void> {
   if (existsSync(marker("descendant.sock"))) {
-    spawn(process.execPath, [process.argv[1], "profile-descendant"], { stdio: "ignore" });
+    const executable = z.string().min(1).parse(process.argv[1]);
+    spawn(process.execPath, [executable, "profile-descendant", marker("descendant.sock")], {
+      stdio: "ignore",
+    });
   }
   // An idle child also supplies evidence of zero dispatches. Preserve earlier runs on restart.
   appendFileSync(marker("calls"), "");

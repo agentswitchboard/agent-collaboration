@@ -3,7 +3,9 @@ use super::{
     Arc, EndpointRef, ExternalProviderLaunchBinding, ExternalProviderRuntime, Mutex, ProviderKind,
     ProviderOperationStore, ProviderSessionEventHub, built_in_provider_profile,
 };
-use acp_provider_adapters::antigravity_profile_adapter::NativeAntigravityCli;
+use acp_provider_adapters::antigravity_profile_adapter::{
+    NativeAntigravityCli, ensure_profile_acp_settings,
+};
 use codex_router_antigravity_pool::{AntigravityAccountPool, PoolError};
 use router_clock::RuntimeClock;
 use uuid::Uuid;
@@ -118,11 +120,23 @@ pub(crate) async fn start_profiles(
                 continue;
             }
         };
-        let launch = cli
-            .launch(account.profile_home.path())
-            .map_err(|_| PoolError::Unavailable)?;
+        let profile_home = account.profile_home.path().to_owned();
+        let settings =
+            tokio::task::spawn_blocking(move || ensure_profile_acp_settings(&profile_home)).await;
+        let Ok(Ok(())) = settings else {
+            pool.retire_runtime_if_current(id, pending);
+            tracing::warn!("skipping Antigravity profile with unavailable ACP settings");
+            continue;
+        };
+        let Ok(launch) = cli.launch(account.profile_home.path()) else {
+            pool.retire_runtime_if_current(id, pending);
+            tracing::warn!("skipping Antigravity profile with invalid ACP launch configuration");
+            continue;
+        };
         #[cfg(any(test, feature = "test-support"))]
-        let launch = if binding.fixture_principal.is_some() {
+        // Scripted agents supply their own argv. The native AGY fixture needs
+        // the adapter's profile flags even when its principal is pre-enrolled.
+        let launch = if binding.fixture_principal.is_some() && binding.launch.arguments != ["acp"] {
             crate::ExternalProviderLaunch {
                 arguments: binding.launch.arguments.clone(),
                 ..launch

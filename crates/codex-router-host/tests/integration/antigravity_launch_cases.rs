@@ -15,6 +15,47 @@ use std::{os::unix::fs::PermissionsExt, path::Path};
 use switchboard_session_store::ProviderSessionRecord;
 
 #[tokio::test]
+async fn both_acp_children_use_host_home_and_their_own_profile_settings() {
+    let rig = Rig::new().await;
+    let running = rig.start().await;
+    let host_home = std::env::var("HOME").unwrap();
+    for index in [0, 1] {
+        let profile = rig.profile(index);
+        assert_eq!(
+            fs::read_to_string(profile.join("acp-home")).unwrap(),
+            host_home
+        );
+        let settings = fs::read(profile.join(".gemini/antigravity-cli/settings.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&settings).unwrap(),
+            serde_json::json!({"permissions": {"allow": ["read_url(*)"]}})
+        );
+    }
+    running.host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn corrupt_settings_leave_the_healthy_profile_available_for_new_sessions() {
+    let rig = Rig::new().await;
+    let directory = rig.profile(0).join(".gemini/antigravity-cli");
+    fs::create_dir_all(&directory).unwrap();
+    let settings = directory.join("settings.json");
+    let corrupt = b"{broken";
+    fs::write(&settings, corrupt).unwrap();
+
+    let running = rig.start().await;
+    let operation = OperationId::generate();
+    submit_provider_create(&running.client, running.create(operation.clone()))
+        .await
+        .unwrap();
+
+    rig.pinned(&operation, 1).await;
+    running.host.shutdown().await.unwrap();
+    assert!(!rig.profile(0).join("starts").exists());
+    assert_eq!(fs::read(settings).unwrap(), corrupt);
+}
+
+#[tokio::test]
 async fn zero_profiles_publish_guidance_without_launching_the_default_agent() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path();
