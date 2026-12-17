@@ -52,7 +52,7 @@ pub(super) async fn enroll(
 ) -> EnrolledFixtureMac {
     EnrolledFixtureMac::enroll(
         parent,
-        "admit-mac",
+        "m",
         clock,
         central.organization_id.as_str().parse().unwrap(),
         |machine| async move {
@@ -116,7 +116,23 @@ async fn admit_over_operator_socket(
 ) -> HostTerminalResponse {
     let paths = HostCoordinationPaths::for_router_root(root);
     let instance = HostInstance::acquire(paths.clone()).unwrap();
+    let selection = runtime
+        .interactive_session_admission()
+        .unwrap()
+        .workspace_action(crate::WorkspaceAction::Select {
+            session_id: session_id.to_owned(),
+            harness: harness.to_owned(),
+            workspace_id: Some(SESSION_WORKSPACE.parse().unwrap()),
+            approval_id: approval_id.map(|id| id.parse().unwrap()),
+            cwd: root.display().to_string(),
+        })
+        .await
+        .unwrap();
+    let crate::WorkspaceReply::Selected { selection } = selection else {
+        panic!("expected selection")
+    };
     let request = OperatorRequest::AdmitSession {
+        selection: Box::new(selection),
         session_id: session_id.to_owned(),
         workspace_id: SESSION_WORKSPACE.to_owned(),
         harness: Some(harness.to_owned()),
@@ -319,7 +335,7 @@ async fn direct_chats_admitted_over_the_operator_socket_reach_central_and_surviv
     // Arrange
     let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
     let central = start_session_link_fixture(clock.clone()).await.unwrap();
-    let parent = tempfile::tempdir_in("/tmp").unwrap();
+    let parent = collaboration_central_tokio::test_support::socket_root().unwrap();
     let enrolled = Arc::new(enroll(&central, parent.path(), clock.clone()).await);
     let root = enrolled.root().to_owned();
     let machine = enrolled.address.machine_id.clone();
@@ -404,7 +420,15 @@ async fn direct_chats_admitted_over_the_operator_socket_reach_central_and_surviv
     // An unapproved approval id registers nothing.
     let id = Some(raised.approval_id.as_str());
     let unapproved = admit_over_operator_socket(&root, &runtime, CLAUDE_CHAT, "claude", id).await;
-    assert_eq!(unapproved.classification(), TerminalClassification::Failed);
+    assert_eq!(
+        unapproved.classification(),
+        TerminalClassification::Succeeded
+    );
+    assert!(unapproved.admitted_session().is_none());
+    assert_eq!(
+        unapproved.pending_session_admission().unwrap().approval_id,
+        raised.approval_id
+    );
     assert_eq!(token_files(&root), 0);
 
     // Act: admit both chats through `host.sock` with their owner's approval.
@@ -511,7 +535,7 @@ async fn direct_chats_admitted_over_the_operator_socket_reach_central_and_surviv
 async fn cold_offline_startup_reloads_persisted_tokens_and_confirms_without_connected_link() {
     let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
     let central = start_session_link_fixture(clock.clone()).await.unwrap();
-    let parent = tempfile::tempdir_in("/tmp").unwrap();
+    let parent = collaboration_central_tokio::test_support::socket_root().unwrap();
     let enrolled = Arc::new(enroll(&central, parent.path(), clock.clone()).await);
     let root = enrolled.root().to_owned();
     let link = DialAddress::test_loopback(

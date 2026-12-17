@@ -103,9 +103,19 @@ pub(crate) fn command_failure(id: Value, error: CommandFailure) -> Value {
         | CommandFailure::UnsupportedContent(_) => -32602,
         _ => -32000,
     };
+    if let CommandFailure::WorkspaceChoice {
+        kind,
+        allowed_count,
+        ref message,
+    } = error
+    {
+        return json!({"jsonrpc":"2.0","id":id,"error":{
+            "code":code,"message":message,"data":{"kind":kind,"allowedCount":allowed_count,"hint":"codex-router session default-workspace show"}
+        }});
+    }
     if let Some(operation) = error.operation_failure() {
         return json!({"jsonrpc":"2.0","id":id,"error":{
-            "code":code,"message":operation.message,"data":{"kind":operation.kind}
+            "code":code,"message":operation.message,"data":{"kind":operation.kind,"effect":operation.effect}
         }});
     }
     failure(id, code, &error.to_string())

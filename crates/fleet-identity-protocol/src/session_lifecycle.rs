@@ -115,6 +115,7 @@ named_wire_record! {
         RouterOperator {},
         CentralGrant {
             grant: SessionCreateGrant,
+            execution: crate::SessionStartExecution,
         },
         /// A directly opened interactive chat its Mac's owner approved
         /// (`session_admission`, D119). An initial registration uses the
@@ -177,9 +178,8 @@ named_wire_record! {
         WorkspaceNotActive {},
         /// The machine may not use the workspace.
         WorkspaceNotAllowed {},
-        /// A delegate's workspace differs from its parent's and the two
-        /// workspaces do not work together.
-        WorkspaceCollaborationRequired {},
+        CrossWorkspaceDelegateDenied {},
+        MachineOwnerNotMember {},
         CreatorNotAllowed {},
         ParentNotValid {},
         /// The admission approval is missing, not approved, already used,

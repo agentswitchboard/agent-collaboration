@@ -65,7 +65,7 @@ INSERT INTO login_machine_approvals (
 ) VALUES (
     '019ac19f-aa00-7000-8000-00000000a102', '019ac19f-aa00-7000-8000-00000000a160',
     '019ac19f-aa00-7000-8000-00000000a101', 'Fixture machine', '[]', 'enrolled',
-    '019ac19f-aa00-7000-8000-00000000000b', 'machine:enroll', 0, '1970-01-01T00:00:00.000Z',
+    '019ac19f-aa00-7000-8000-00000000a1e0', 'machine:enroll', 0, '1970-01-01T00:00:00.000Z',
     '019ac19f-aa00-7000-8000-00000000a102', '1970-01-01T00:00:00.000Z',
     '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z'
 );";
@@ -154,6 +154,7 @@ impl CompositionStore {
             .execute(&self.pool)
             .await
             .unwrap();
+        self.seed_owner_member().await;
         let mut loan = self.loan().await;
         let request = RegisterFleetSession {
             agent_session_id: agent.parse().unwrap(),
@@ -221,12 +222,12 @@ impl CompositionStore {
 /// manager membership in the fixture workspace (`workspace-collaboration/DEL-04`).
 pub(crate) const OWNER: &str = "019ac19f-aa00-7000-8000-00000000a1e0";
 const OWNER_STANDING_SEED: &str = "
-INSERT INTO signin_authorization_floors
+INSERT OR IGNORE INTO signin_authorization_floors
 VALUES ('019ac19f-aa00-7000-8000-00000000a100', 3, 'active', 'fixture-policy', 0, 0, 0);
-INSERT INTO signin_person_authorization_floors
+INSERT OR IGNORE INTO signin_person_authorization_floors
 VALUES ('019ac19f-aa00-7000-8000-00000000a1e1', '019ac19f-aa00-7000-8000-00000000a100',
     '019ac19f-aa00-7000-8000-00000000a1e0', 4, 'active', 0, 0);
-INSERT INTO workspace_members (
+INSERT OR IGNORE INTO workspace_members (
     membership_id, workspace_id, person_id, role, state, membership_generation, added_via,
     added_by_person_id, removed_at, removed_by_person_id, created_at, updated_at
 ) VALUES (

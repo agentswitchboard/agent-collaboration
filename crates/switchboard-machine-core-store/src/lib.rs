@@ -21,6 +21,7 @@ pub use schedule_attempt_store::{
 };
 mod sender_outcome;
 mod store_scan;
+pub mod workspace_default_store;
 #[cfg(all(feature = "test-support", debug_assertions))]
 pub use inbox_commit_pause::HeldInboxCommit;
 

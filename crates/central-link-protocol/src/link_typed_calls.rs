@@ -7,6 +7,7 @@ use crate::{
         ReadApprovalForSessionRpc, RegisterRunRpc, StopApprovalRpc,
     },
     keep_warm_rpc::KeepWarmCommandRpc,
+    machine_workspaces_rpc::ReadMachineWorkspacesRpc,
     mcp_control_plane_rpc::McpPersonRpc,
     owner_decision_rpc::RecordOwnerDecisionRpc,
     person_link_rpc::{
@@ -22,6 +23,7 @@ use crate::{
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc, StartScheduleRunRpc},
     session_action_approval_rpc::SessionActionApprovalRpc,
     session_create_rpc::{CreateSessionRpc, ExecuteCreateSessionRpc},
+    session_lifecycle_rpc::CheckSessionStartEligibilityRpc,
     session_lifecycle_rpc::{
         AuthorizeSessionReattachmentRpc, EndFleetSessionRpc, EndedSessionsSinceRpc,
         ReattachSessionRpc, RegisterFleetSessionRpc, UpdateSessionTitleRpc,
@@ -338,6 +340,8 @@ register_calls! {
     "readApprovalForSession" => ReadApprovalForSession(ReadApprovalForSessionRpc),
     "decideApprovalAsSession" => DecideApprovalAsSession(DecideApprovalAsSessionRpc),
     "passOnApproval" => PassOnApproval(PassOnApprovalForSessionRpc),
+    "readMachineWorkspaces" => ReadMachineWorkspaces(ReadMachineWorkspacesRpc),
+    "checkSessionStartEligibility" => CheckSessionStartEligibility(CheckSessionStartEligibilityRpc),
     "registerFleetSession" => RegisterFleetSession(RegisterFleetSessionRpc),
     "endFleetSession" => EndFleetSession(EndFleetSessionRpc),
     "endedSessionsSince" => EndedSessionsSince(EndedSessionsSinceRpc),

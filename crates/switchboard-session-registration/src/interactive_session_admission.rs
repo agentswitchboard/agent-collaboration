@@ -214,7 +214,7 @@ pub enum InteractiveAdmissionRefusal {
     #[error(transparent)]
     UnknownHarness(#[from] UnknownInteractiveHarness),
     #[error(
-        "this Host's Central message system has not started; check `codex-router central status`"
+        "this Host's Central message system has not started; check `codex-router host status` and `codex-router enrollment status`"
     )]
     NotReady,
     #[error(
@@ -222,7 +222,7 @@ pub enum InteractiveAdmissionRefusal {
     )]
     Retired,
     #[error(
-        "the admitted sessions stored in credentials.sqlite could not be read ({0}); every admitted session's proof stays refused until they can be. Check `codex-router central status`, then run `codex-router session admit` again"
+        "the admitted sessions stored in credentials.sqlite could not be read ({0}); every admitted session's proof stays refused until they can be. Check `codex-router host status` and `codex-router enrollment status`, then run `codex-router session admit` again"
     )]
     StoredSessionsUnreadable(InteractiveAdmissionFailure),
     #[error("{0}")]
@@ -251,12 +251,13 @@ pub struct BearerReloadReport {
 /// The Host's interactive-session admission service, shared by the operator socket and
 /// startup.
 pub struct InteractiveSessionAdmissionService {
-    credentials: Arc<OnceLock<InteractiveSessionCredentials>>,
+    pub(crate) credentials: Arc<OnceLock<InteractiveSessionCredentials>>,
     bearers: Arc<dyn InteractiveSessionBearers>,
     service_id: UuidIdentity,
-    admissions: Mutex<()>,
+    pub(crate) admissions: Mutex<()>,
+    pub(crate) preferences: Option<crate::WorkspacePreferences>,
     /// Cancelled when the collaboration runtime that composed this service stops.
-    retired: CancellationToken,
+    pub(crate) retired: CancellationToken,
 }
 
 impl InteractiveSessionAdmissionService {
@@ -273,6 +274,7 @@ impl InteractiveSessionAdmissionService {
             bearers,
             service_id,
             admissions: Mutex::new(()),
+            preferences: None,
             retired,
         }
     }
@@ -320,6 +322,28 @@ impl InteractiveSessionAdmissionService {
         &self,
         input: InteractiveAdmissionInput,
     ) -> Result<InteractiveAdmissionOutcome, InteractiveAdmissionRefusal> {
+        self.admit_inner(input, None).await
+    }
+
+    pub async fn admit_selected(
+        &self,
+        input: InteractiveAdmissionInput,
+        selection: &crate::AdmissionSelection,
+    ) -> Result<InteractiveAdmissionOutcome, InteractiveAdmissionRefusal> {
+        if selection.choice.workspace_id.as_str() != input.workspace_id
+            || (input.approval_id.is_some()
+                != (selection.choice.workspace_source == crate::WorkspaceSource::Approval))
+        {
+            return Err(InteractiveAdmissionFailure::ApprovalMismatch.into());
+        }
+        self.admit_inner(input, Some(selection)).await
+    }
+
+    async fn admit_inner(
+        &self,
+        input: InteractiveAdmissionInput,
+        selection: Option<&crate::AdmissionSelection>,
+    ) -> Result<InteractiveAdmissionOutcome, InteractiveAdmissionRefusal> {
         let workspace_id = input.workspace_id.parse::<WorkspaceId>().map_err(|_| {
             InteractiveAdmissionRefusal::InvalidWorkspaceId(input.workspace_id.clone())
         })?;
@@ -365,12 +389,12 @@ impl InteractiveSessionAdmissionService {
             // A stopping runtime abandons the exchange; Central rotates an unconfirmed
             // secret on the next admission, and the mark stays with the retiring registry.
             () = self.retired.cancelled() => return Err(InteractiveAdmissionRefusal::Retired),
-            admitted = credentials.admit(InteractiveAdmissionRequest {
+            admitted = credentials.admit_bound(InteractiveAdmissionRequest {
                 session: session.clone(),
                 workspace_id,
                 harness,
                 approval_id,
-            }) => admitted,
+            },selection) => admitted,
         };
         // Lift a requirement this attempt added only when no credential exists, so nothing
         // can prove the session; a held credential stays bearer-protected.
@@ -473,7 +497,7 @@ impl InteractiveSessionAdmissionService {
         Ok(report)
     }
 
-    fn session_ref(
+    pub(crate) fn session_ref(
         &self,
         harness: InteractiveHarness,
         session_id: &str,

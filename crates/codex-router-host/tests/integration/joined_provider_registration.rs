@@ -425,3 +425,6 @@ async fn antigravity_session_registers_with_central_and_stores_secret_only_in_06
     credentials.close().await.unwrap();
     stack.close().await;
 }
+
+#[path = "router_launch_faces.rs"]
+mod router_launch_faces;

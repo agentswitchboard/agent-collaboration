@@ -16,7 +16,7 @@ pub const MESSAGE_ADDRESS_DESCRIPTION: &str = "Shows the direct-message address 
 pub const SESSION_NOT_ADMITTED_STATE: &str =
     "Session not admitted: this session is not registered with Central on this Mac";
 /// The one command that registers an interactive session with Central.
-pub const SESSION_NOT_ADMITTED_NEXT_STEP: &str = "Run `codex-router session admit --workspace <workspace> --session <session-id>` to admit this session, then try again.";
+pub const SESSION_NOT_ADMITTED_NEXT_STEP: &str = "In this directly opened chat run `codex-router session admit --wait --json` and ask the Mac owner to approve the Switchboard card.";
 pub const MESSAGE_CLI_HELP: &str = "  message send --to PAIR_JSON --body TEXT [--request-id UUID] [--json]\n  message status --request-id UUID [--json]\n  message inbox [--limit N | --message-id UUID | --link ROUTER_LINK] [--json]\n";
 pub const MESSAGE_SEND_DESCRIPTION: &str = "Sends one direct message to an exact machineId and sessionId. Report your own harness session ID as callerSessionId. An outbox receipt confirms this Mac kept the write for a scheduled send.";
 pub const MESSAGE_STATUS_DESCRIPTION: &str = "Checks your original write by requestId. Report your own harness session ID as callerSessionId. A write accepted by central also shows the current delivery observation.";

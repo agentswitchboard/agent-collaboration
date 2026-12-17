@@ -292,6 +292,7 @@ fn native_error_response(id: Value, error: &ThreadMethodError) -> Value {
         | ThreadMethodError::ImageUnsupportedType => -32602,
         ThreadMethodError::NotFound => -32002,
         ThreadMethodError::Unavailable
+        | ThreadMethodError::StartRefused { .. }
         | ThreadMethodError::RestoreFailed { .. }
         | ThreadMethodError::Unsupported
         | ThreadMethodError::UnavailableThreadOrdering { .. }
@@ -302,6 +303,16 @@ fn native_error_response(id: Value, error: &ThreadMethodError) -> Value {
         | ThreadMethodError::SteerTurnMismatch { .. } => -32600,
     };
     let data = match error {
+        ThreadMethodError::StartRefused {
+            kind,
+            allowed_count: Some(count),
+            ..
+        } => Some(
+            json!({"kind":kind,"allowedCount":count,"hint":"codex-router session default-workspace show"}),
+        ),
+        ThreadMethodError::StartRefused { kind, effect, .. } => {
+            Some(json!({"kind":kind,"effect":effect}))
+        }
         ThreadMethodError::SettingsContextChanged => {
             Some(json!({"kind":"settings_context_changed"}))
         }

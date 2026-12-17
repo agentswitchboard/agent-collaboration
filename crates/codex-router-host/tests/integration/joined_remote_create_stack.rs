@@ -3,7 +3,7 @@
 //! parent's approval tools and notices (`approvals/DEL-15`, V13 and V15).
 
 #[path = "joined_remote_create_stack/fixture.rs"]
-mod fixture;
+pub(super) mod fixture;
 #[path = "joined_remote_create_stack/fixture_admissions.rs"]
 mod fixture_admissions;
 #[path = "joined_remote_create_stack/fixture_central_rows.rs"]
@@ -65,9 +65,8 @@ use collaboration_contracts::{
     ProviderConversationBackend, SessionMcpTokenAuthenticator,
 };
 use collaboration_protocol::{
-    ConversationCreateOutcome, ConversationCreateRequest, EndpointRef, OperationId,
-    ProviderIdentity, ProviderRequestedPolicy, ProviderRequestedSettings, ProviderWorkingDirectory,
-    RouterAccess, SessionId, SessionRef,
+    ConversationCreateRequest, EndpointRef, OperationId, ProviderIdentity, ProviderRequestedPolicy,
+    ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess, SessionId, SessionRef,
 };
 use fleet_identity_protocol::{
     HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, SessionCreateGrant,
@@ -439,7 +438,7 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
         "expected delegate refusal message"
     );
 
-    // Case 2d: Cross-workspace delegate refused without bilateral collaboration, then succeeds once added!
+    // Case 2d: Communication permission cannot override a delegate's workspace.
     let ws_b: WorkspaceId = "019a0000-0000-7000-8000-000000008802".parse().unwrap();
     stack
         .seed_workspace(&ws_b, Some(&stack.mac_b.machine_id))
@@ -482,13 +481,8 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
         )
         .await
         .expect_err("cross-workspace without collaboration must fail");
-    assert!(
-        String::from(denied_cross.message).contains("collaboration"),
-        "expected collaboration refusal"
-    );
-
     stack.seed_collaboration(&stack.workspace_a, &ws_b).await;
-    let allowed_cross = stack
+    let still_denied = stack
         .mac_a
         .supervisor
         .create_remote_from_authenticated_session(
@@ -498,12 +492,21 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
             Duration::from_secs(15),
         )
         .await
-        .expect("cross-workspace delegate must succeed with bilateral collaboration");
-    assert!(matches!(
-        allowed_cross,
-        ConversationCreateOutcome::Created { .. }
-    ));
-
+        .expect_err("collaboration permits messages but never delegate creation");
+    for refusal in [denied_cross, still_denied] {
+        assert_eq!(
+            refusal.kind,
+            collaboration_protocol::ConversationOperationFailureKind::CrossWorkspaceDelegateDenied
+        );
+        assert_eq!(
+            refusal.effect,
+            collaboration_protocol::ProviderOperationEffect::None
+        );
+        assert_eq!(
+            String::from(refusal.message),
+            fleet_identity_protocol::CROSS_WORKSPACE_DELEGATE_MESSAGE
+        );
+    }
     // Case 2e: Forged CentralGrant directly on Mac B -> WrongSecret.
     let link_b = stack
         .mac_b
@@ -526,6 +529,12 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
                 agent_program: HarnessKind::Claude,
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::CentralGrant {
+                    execution: fleet_identity_protocol::SessionStartExecution::new(
+                        "spoof".into(),
+                        "auto".into(),
+                        fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+                    )
+                    .unwrap(),
                     grant: SessionCreateGrant::from_bytes(&[0xEE; 32]),
                 },
                 mode: RegisterMode::Initial {},

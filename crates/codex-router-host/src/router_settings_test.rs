@@ -257,3 +257,29 @@ fn duplicate_member_inside_ports_fails_only_ports() {
     );
     assert!(!providers.claude().enabled);
 }
+
+#[test]
+fn d136_retired_sessions_does_not_disable_provider_or_port_settings() {
+    let root = tempfile::tempdir().unwrap();
+    write_settings(
+        root.path(),
+        &format!(
+            r#"{{"providers":{VALID_PROVIDERS},"ports":{{"router":28741}},"sessions":{{"defaultWorkspaceId":"unread"}}}}"#
+        ),
+    );
+    let error = read_router_settings_section_json(root.path(), RouterSettingsSection::Sessions)
+        .unwrap_err();
+    assert!(error.to_string().contains("session default-workspace set"));
+    assert!(
+        !read_provider_settings(root.path())
+            .unwrap()
+            .claude()
+            .enabled
+    );
+    assert_eq!(
+        read_router_settings_section_json(root.path(), RouterSettingsSection::Ports)
+            .unwrap()
+            .unwrap()["router"],
+        28741
+    );
+}

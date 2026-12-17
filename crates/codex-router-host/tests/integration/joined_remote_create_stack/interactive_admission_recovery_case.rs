@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use central_link_protocol::session_lifecycle_rpc::RegisterFleetSessionRpc;
 use fleet_identity_protocol::{
-    HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode,
-    RegisterSessionRefusal, SessionCreator, SessionKind,
+    HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, SessionCreator,
+    SessionKind,
 };
 use router_clock::RuntimeClock as _;
 use switchboard_message_system::CentralWorkOutcome;
@@ -115,9 +115,7 @@ async fn a_lost_approved_registration_recovers_with_the_same_approval_and_admits
         matches!(
             other,
             Err(InteractiveAdmissionRefusal::Admission(
-                InteractiveAdmissionFailure::Refused(
-                    RegisterSessionRefusal::AdmissionApprovalNotUsable {}
-                )
+                InteractiveAdmissionFailure::ApprovalMismatch
             ))
         ),
         "{other:?}"

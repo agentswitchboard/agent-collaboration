@@ -42,14 +42,16 @@ async fn compiled_admit(
     if let Some(approval_id) = approval_id {
         command.args(["--approval-id", approval_id]);
     }
-    let (output, ()) = tokio::join!(
-        command.output(),
-        crate::lifecycle_owner::operator_exchange_test_support::serve_one_operator_exchange(
-            &instance,
-            root,
-            runtime.interactive_session_admission(),
-        )
-    );
+    let (output, ()) = tokio::join!(command.output(), async {
+        for _ in 0..2 {
+            crate::lifecycle_owner::operator_exchange_test_support::serve_one_operator_exchange(
+                &instance,
+                root,
+                runtime.interactive_session_admission(),
+            )
+            .await;
+        }
+    });
     let output = output.unwrap();
     assert!(
         output.status.success(),
@@ -154,7 +156,7 @@ async fn the_compiled_admit_raises_the_owner_approval_then_admits_with_it() {
     let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
     let central = start_session_link_fixture(clock.clone()).await.unwrap();
     central.seat_owner_for_session_approvals().await.unwrap();
-    let parent = tempfile::tempdir_in("/tmp").unwrap();
+    let parent = collaboration_central_tokio::test_support::socket_root().unwrap();
     let enrolled = Arc::new(enroll(&central, parent.path(), clock.clone()).await);
     let root = enrolled.root().to_owned();
     let link = DialAddress::test_loopback(
@@ -167,7 +169,18 @@ async fn the_compiled_admit_raises_the_owner_approval_then_admits_with_it() {
 
     // Act: a first admit, without the owner's approval.
     let printed = compiled_admit(&binary, &root, &runtime, None).await;
-    let pending: PendingSessionAdmissionSummary = serde_json::from_str(&printed).unwrap();
+    let mut wire: serde_json::Value = serde_json::from_str(&printed).unwrap();
+    let fields = wire.as_object_mut().unwrap();
+    assert_eq!(fields.remove("workspaceSource").unwrap(), "explicit");
+    let url = fields.remove("approvalUrl").unwrap();
+    let pending: PendingSessionAdmissionSummary = serde_json::from_value(wire).unwrap();
+    assert_eq!(
+        url,
+        format!(
+            "https://app.getagentswitchboard.com/approvals/{}",
+            pending.approval_id
+        )
+    );
 
     // Assert: it only raised the approval; nothing can prove the chat.
     assert_eq!(
@@ -186,7 +199,15 @@ async fn the_compiled_admit_raises_the_owner_approval_then_admits_with_it() {
         .await
         .unwrap();
     let printed = compiled_admit(&binary, &root, &runtime, Some(&pending.approval_id)).await;
-    let admitted: AdmittedSessionSummary = serde_json::from_str(&printed).unwrap();
+    let mut wire: serde_json::Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(
+        wire.as_object_mut()
+            .unwrap()
+            .remove("workspaceSource")
+            .unwrap(),
+        "approval"
+    );
+    let admitted: AdmittedSessionSummary = serde_json::from_value(wire).unwrap();
 
     // Assert: registered once, with a credential and a private token file.
     assert!(!admitted.already_admitted);
@@ -220,7 +241,7 @@ async fn the_compiled_request_full_access_raises_and_consumes_through_host_sock(
     let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
     let central = start_session_link_fixture(clock.clone()).await.unwrap();
     central.seat_owner_for_session_approvals().await.unwrap();
-    let parent = tempfile::tempdir_in("/tmp").unwrap();
+    let parent = collaboration_central_tokio::test_support::socket_root().unwrap();
     let enrolled = Arc::new(enroll(&central, parent.path(), clock.clone()).await);
     let root = enrolled.root().to_owned();
     let link = DialAddress::test_loopback(
@@ -296,7 +317,7 @@ async fn the_compiled_request_full_access_raises_and_consumes_through_host_sock(
 
     // Act: the create it names uses that exact approval once, through the
     // registration's own full-access use over this Host's Central link.
-    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let scratch = collaboration_central_tokio::test_support::socket_root().unwrap();
     let registrar = switchboard_session_registration::ProviderSessionRegistration::new(
         runtime.message_system.as_ref().unwrap().central_calls(),
         super::persisted_wake_startup::test_session_key_custody(scratch.path().join("secrets")),
@@ -313,7 +334,7 @@ async fn the_compiled_request_full_access_raises_and_consumes_through_host_sock(
                 .unwrap(),
         )),
         clock.clone(),
-        Ok(None),
+        None,
     );
     let used = registrar
         .consume_full_access(

@@ -76,7 +76,22 @@ pub struct AdmittedInteractiveSession {
 /// Why an interactive session was not admitted.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum InteractiveAdmissionFailure {
-    #[error("this Mac has no registered link to Central yet; check `codex-router central status`")]
+    #[error(transparent)]
+    Selection(#[from] crate::WorkspaceSelectionError),
+    #[error("approval does not match the admission subject or enrollment")]
+    ApprovalMismatch,
+    #[error("approval {id} is {standing:?}")]
+    ClosedApproval {
+        id: SessionApprovalId,
+        standing: crate::SessionApprovalStanding,
+    },
+    #[error("raise answer lost. Reconcile the original workspace in Switchboard before retrying")]
+    RaiseUncertain,
+    #[error("register answer lost. Resume with --approval-id {0}")]
+    RegisterUncertain(SessionApprovalId),
+    #[error(
+        "this Mac has no registered link to Central yet; check `codex-router host status` and `codex-router enrollment status`"
+    )]
     CentralUnavailable,
     #[error("the session ID is not valid for Central")]
     InvalidSessionId,
@@ -124,12 +139,12 @@ pub struct StoredInteractiveSessions {
 /// Registers, stores and proves interactive sessions through `credentials.sqlite`.
 #[derive(Clone)]
 pub struct InteractiveSessionCredentials {
-    calls: CentralWorkPort,
+    pub(crate) calls: CentralWorkPort,
     custody: KeychainDataKeyCustody,
     credentials: Arc<Mutex<CredentialsStore>>,
     /// Held weakly: the Host proves at shutdown that nothing else owns provider storage.
     managed_sessions: Option<std::sync::Weak<Mutex<ProviderOperationStore>>>,
-    clock: Arc<dyn RuntimeClock>,
+    pub(crate) clock: Arc<dyn RuntimeClock>,
     /// Set once a reload has required a bearer for every stored interactive credential.
     /// Until then no interactive credential answers a local binding or a Central proof.
     proofs_open: Arc<AtomicBool>,
@@ -190,15 +205,64 @@ impl InteractiveSessionCredentials {
     /// one lock across this and the token binding. A credential that already belongs to the
     /// enrollment stored for this Mac is confirmed without Central, so re-admission works
     /// while the link is down; only a new admission needs the live link.
+    #[cfg(test)]
     pub(crate) async fn admit(
         &self,
         request: InteractiveAdmissionRequest,
+    ) -> Result<InteractiveAdmissionStep, InteractiveAdmissionFailure> {
+        self.admit_bound(request, None).await
+    }
+
+    pub(crate) async fn admit_bound(
+        &self,
+        request: InteractiveAdmissionRequest,
+        expected: Option<&crate::AdmissionSelection>,
     ) -> Result<InteractiveAdmissionStep, InteractiveAdmissionFailure> {
         let agent_session_id =
             workspace_ids::SessionId::try_from(String::from(request.session.session_id.clone()))
                 .map_err(|_| InteractiveAdmissionFailure::InvalidSessionId)?;
         if self.is_managed(&request.session).await? {
             return Err(InteractiveAdmissionFailure::ManagedSession);
+        }
+        if let Some(approval_id) = request.approval_id.as_ref() {
+            let link = self
+                .calls
+                .registered_link()
+                .map_err(|r| crate::machine_workspace_read::link_error(r.status))?;
+            if expected.is_some_and(|selection| !selection.matches(link.enrollment())) {
+                return Err(InteractiveAdmissionFailure::ApprovalMismatch);
+            }
+            let approval = self
+                .read_admission_card(
+                    &link,
+                    approval_id,
+                    &agent_session_id,
+                    request.harness,
+                    Some(&request.workspace_id),
+                )
+                .await?;
+            let standing = crate::SessionApprovalSummary::from(&approval).standing;
+            match standing {
+                crate::SessionApprovalStanding::Pending => {
+                    return Ok(InteractiveAdmissionStep::PendingApproval(
+                        PendingInteractiveAdmission {
+                            approval_id: approval.approval_id,
+                            session: request.session,
+                            workspace_id: approval.workspace_id,
+                            harness: request.harness,
+                            expires_at: approval.expires_at,
+                        },
+                    ));
+                }
+                crate::SessionApprovalStanding::Approved | crate::SessionApprovalStanding::Used => {
+                }
+                _ => {
+                    return Err(InteractiveAdmissionFailure::ClosedApproval {
+                        id: approval.approval_id,
+                        standing,
+                    });
+                }
+            }
         }
         let existing = self
             .credentials
@@ -211,6 +275,9 @@ impl InteractiveSessionCredentials {
             && let Some(enrollment) = self.active_enrollment().await?
             && credential_uses_enrollment(existing, &enrollment)
         {
+            if expected.is_some_and(|selection| !selection.matches(&enrollment)) {
+                return Err(InteractiveAdmissionFailure::ApprovalMismatch);
+            }
             return self
                 .confirm_existing(&request, existing)
                 .await
@@ -219,7 +286,13 @@ impl InteractiveSessionCredentials {
         let link = self
             .calls
             .registered_link()
-            .map_err(|_| InteractiveAdmissionFailure::CentralUnavailable)?;
+            .map_err(|r| crate::machine_workspace_read::link_error(r.status))?;
+        if expected.is_some_and(|s| {
+            !s.matches(link.enrollment())
+                || s.choice.workspace_source == crate::WorkspaceSource::ExistingAdmission
+        }) {
+            return Err(InteractiveAdmissionFailure::ApprovalMismatch);
+        }
         if let Some(existing) = existing {
             if credential_uses_enrollment(&existing, link.enrollment()) {
                 return self
@@ -321,7 +394,9 @@ impl InteractiveSessionCredentials {
         request: &InteractiveAdmissionRequest,
         existing: &StoredSessionCredential,
     ) -> Result<AdmittedInteractiveSession, InteractiveAdmissionFailure> {
-        if existing.endpoint_service_id != String::from(request.session.endpoint.service_id.clone())
+        if InteractiveHarness::from_stored(existing.agent_program) != request.harness
+            || existing.endpoint_service_id
+                != String::from(request.session.endpoint.service_id.clone())
             || existing.endpoint_id != String::from(request.session.endpoint.endpoint_id.clone())
         {
             return Err(InteractiveAdmissionFailure::AdmittedUnderOtherEndpoint {
@@ -420,6 +495,51 @@ impl InteractiveSessionCredentials {
 
     /// A session with any Router-launched provider registration row is managed, not
     /// interactive, whatever state that row is in.
+    pub(crate) async fn local_choice(
+        &self,
+        session: &SessionRef,
+        harness: InteractiveHarness,
+        explicit: Option<&WorkspaceId>,
+    ) -> Result<Option<crate::AdmissionSelection>, InteractiveAdmissionFailure> {
+        if self.is_managed(session).await? {
+            return Err(InteractiveAdmissionFailure::ManagedSession);
+        }
+        let id = workspace_ids::SessionId::try_from(String::from(session.session_id.clone()))
+            .map_err(|_| InteractiveAdmissionFailure::InvalidSessionId)?;
+        let Some(existing) = self
+            .credentials
+            .lock()
+            .await
+            .lookup_session_credential_by_agent_session_id(&id)
+            .await
+            .map_err(|_| InteractiveAdmissionFailure::Store)?
+        else {
+            return Ok(None);
+        };
+        let Some(active) = self.active_enrollment().await? else {
+            return Ok(None);
+        };
+        if !credential_uses_enrollment(&existing, &active) {
+            return Ok(None);
+        }
+        let request = InteractiveAdmissionRequest {
+            session: session.clone(),
+            harness,
+            workspace_id: explicit
+                .cloned()
+                .unwrap_or_else(|| existing.workspace_id.clone()),
+            approval_id: None,
+        };
+        self.confirm_existing(&request, &existing).await?;
+        Ok(Some(crate::AdmissionSelection::new(
+            &active,
+            crate::ResolvedWorkspace {
+                workspace_id: existing.workspace_id,
+                workspace_source: crate::WorkspaceSource::ExistingAdmission,
+            },
+        )))
+    }
+
     async fn is_managed(&self, session: &SessionRef) -> Result<bool, InteractiveAdmissionFailure> {
         let Some(store) = &self.managed_sessions else {
             return Ok(false);

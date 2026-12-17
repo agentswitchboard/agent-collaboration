@@ -12,9 +12,11 @@ use crate::{
         RaiseApprovalRpc, ReadApprovalForSessionRpc, StopApprovalRpc,
     },
     keep_warm_rpc::KeepWarmCommandRpc,
+    machine_workspaces_rpc::ReadMachineWorkspacesRpc,
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_action_approval_rpc::SessionActionApprovalRpc,
     session_create_rpc::CreateSessionRpc,
+    session_lifecycle_rpc::CheckSessionStartEligibilityRpc,
     session_lifecycle_rpc::{
         EndFleetSessionRpc, EndedSessionsSinceRpc, ReattachSessionRpc, RegisterFleetSessionRpc,
         UpdateSessionTitleRpc,
@@ -153,6 +155,8 @@ mac_work_calls! {
     ReadApprovalForSession(ReadApprovalForSessionRpc, IndependentCheck),
     DecideApprovalAsSession(DecideApprovalAsSessionRpc, IndependentCheck),
     PassOnApproval(PassOnApprovalForSessionRpc, IndependentCheck),
+    ReadMachineWorkspaces(ReadMachineWorkspacesRpc, IndependentCheck),
+    CheckSessionStartEligibility(CheckSessionStartEligibilityRpc, CorrelatedCheck),
     RegisterFleetSession(RegisterFleetSessionRpc, CorrelatedCheck),
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
     EndedSessionsSince(EndedSessionsSinceRpc, IndependentCheck),
@@ -185,6 +189,12 @@ impl MacReplyExpectation {
             }
             CentralCall::PassOnApproval(request) => {
                 Check::PassOnApproval(IndependentCheck::from_request(request))
+            }
+            CentralCall::ReadMachineWorkspaces(request) => {
+                Check::ReadMachineWorkspaces(IndependentCheck::from_request(request))
+            }
+            CentralCall::CheckSessionStartEligibility(request) => {
+                Check::CheckSessionStartEligibility(CorrelatedCheck::from_request(request))
             }
             CentralCall::RegisterFleetSession(request) => {
                 Check::RegisterFleetSession(CorrelatedCheck::from_request(request))

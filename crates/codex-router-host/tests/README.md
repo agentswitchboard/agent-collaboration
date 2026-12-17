@@ -327,3 +327,5 @@ scope membership checks, precedence, keyset pagination, clear reversion,
 harness-scoped change hooks, and cross-organization refusals.
 
 `integration/antigravity_stateful_pbt.rs` exercises native Antigravity account selection, reservation and durable session affinity with isolated provider profiles.
+
+The `d136_admission` case requires a signed `CODEX_ROUTER_BINARY`. It observes the pending line before fixture owner approval, token issuance and same-chat recovery against a real enrolled test Mac and Tokio Central. `router_launch_faces` exercises the inherited channel for ACP and app-server clients.

@@ -53,6 +53,12 @@ async fn a_damaged_owner_membership_fails_the_grant_registration_loudly() {
         let _guard = grants.register(
             &grant,
             PendingCreateGrantBinding {
+                execution: fleet_identity_protocol::SessionStartExecution::new(
+                    "op-1".into(),
+                    "auto".into(),
+                    fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+                )
+                .unwrap(),
                 organization_id: fixture.organization_id().clone(),
                 target_machine_id: mac_b,
                 target_enrollment_id: enrollment,
@@ -73,7 +79,15 @@ async fn a_damaged_owner_membership_fails_the_grant_registration_loudly() {
                     workspace_id: Some(workspace(WORKSPACE)),
                     agent_program: HarnessKind::Claude,
                     session_kind: SessionKind::Ordinary {},
-                    creator: SessionCreator::CentralGrant { grant },
+                    creator: SessionCreator::CentralGrant {
+                        grant,
+                        execution: fleet_identity_protocol::SessionStartExecution::new(
+                            "op-1".into(),
+                            "auto".into(),
+                            fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+                        )
+                        .unwrap(),
+                    },
                     mode: RegisterMode::Initial {},
                     title: None,
                 },

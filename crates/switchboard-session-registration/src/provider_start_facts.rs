@@ -5,10 +5,16 @@ use super::{
     AdmittedProviderStart, PreparedRegistration, ProviderSessionRegistration,
     ProviderStartAuthority, RegistrationFailure, attachment_uses_link,
 };
-use collaboration_protocol::{ConversationCreateRequest, ProviderKind};
+use central_link_protocol::session_lifecycle_rpc::CheckSessionStartEligibilityRpc;
+use collaboration_protocol::{ConversationCreateRequest, ProviderKind, RouterAccess};
+use fleet_identity_protocol::{
+    CheckSessionStartEligibility, RegisterSessionRefusal, RemoteSessionAccess,
+    SessionStartEligibility, SessionStartExecution, StartAuthority,
+};
 use fleet_identity_protocol::{
     EndSessionTarget, PresentedSessionSecret, RouterEndCause, SessionCreator,
 };
+use switchboard_message_system::CentralWorkOutcome;
 use switchboard_message_system::RegisteredWorkLink;
 use switchboard_session_store::{
     ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
@@ -42,7 +48,43 @@ impl ProviderSessionRegistration {
             workspace,
             creator,
             session_kind,
-        } = self.start_facts(&link, authority).await?;
+        } = self.start_facts(&link, authority, &request).await?;
+        let authority = match &creator {
+            SessionCreator::RouterOperator {} => Some(StartAuthority::RouterOperator {}),
+            SessionCreator::Session {
+                session_id,
+                presented,
+            } => Some(StartAuthority::Session {
+                session_id: session_id.clone(),
+                presented: presented.clone(),
+            }),
+            SessionCreator::CentralGrant { .. } => None, // Already checked before run_admitted.
+            SessionCreator::SessionAdmissionApproval { .. } => {
+                return Err(RegistrationFailure::Authority);
+            }
+        };
+        if let Some(authority) = authority {
+            let execution = execution_for_start(&request)?;
+            let agent_program = match agent_program {
+                StoredHarness::Claude => fleet_identity_protocol::HarnessKind::Claude,
+                StoredHarness::Antigravity => fleet_identity_protocol::HarnessKind::Antigravity,
+                StoredHarness::Cursor => fleet_identity_protocol::HarnessKind::Cursor,
+                StoredHarness::Codex => return Err(RegistrationFailure::UnsupportedProgram),
+            };
+            self.check_start(
+                &link,
+                CheckSessionStartEligibility {
+                    authority,
+                    agent_program,
+                    workspace_id: workspace.clone(),
+                    execution,
+                },
+            )
+            .await?;
+        }
+        if self.registered_link().as_ref().ok() != Some(&link) {
+            return Err(RegistrationFailure::LinkChanged);
+        }
         let enrollment = link.enrollment();
         let attachment = ProviderRegistrationAttachment {
             machine_id: enrollment.machine_id.clone(),
@@ -58,6 +100,8 @@ impl ProviderSessionRegistration {
                 .map_err(|_| RegistrationFailure::Store)?,
             workspace_id: workspace,
         };
+        // RouterOperator also records an ordinary owner-grant launch for recovery.
+        // It is Mac-side authority, never evidence that a face client was launched.
         let registration_creator = match (&creator, &session_kind) {
             (SessionCreator::RouterOperator {}, _)
             | (SessionCreator::CentralGrant { .. }, StoredSessionKind::Ordinary {}) => {
@@ -99,25 +143,39 @@ impl ProviderSessionRegistration {
     async fn start_facts(
         &self,
         link: &RegisteredWorkLink,
-        authority: ProviderStartAuthority<WorkspaceId>,
+        authority: ProviderStartAuthority,
+        request: &ConversationCreateRequest,
     ) -> Result<WorkStartFacts, RegistrationFailure> {
-        let (creator, workspace, delegate) = match authority {
+        let (creator, workspace) = match authority {
             ProviderStartAuthority::Operator { workspace } => {
+                let workspace = match workspace {
+                    crate::OperatorWorkspaceSelection::Named(id) => id,
+                    crate::OperatorWorkspaceSelection::RouterDefault => {
+                        let cwd = String::from(request.working_directory.clone());
+                        crate::session_workspace_resolution::resolve_new(
+                            &self.calls,
+                            link,
+                            self.preferences.as_ref(),
+                            &cwd,
+                            self.clock.as_ref(),
+                        )
+                        .await
+                        .map_err(RegistrationFailure::Selection)?
+                        .workspace_id
+                    }
+                };
                 return Ok(WorkStartFacts {
                     workspace,
                     creator: SessionCreator::RouterOperator {},
                     session_kind: StoredSessionKind::Ordinary {},
                 });
             }
-            ProviderStartAuthority::Session {
-                creator,
-                workspace,
-                delegate,
-            } => (creator, workspace, delegate),
+            ProviderStartAuthority::Session { creator, workspace } => (creator, workspace),
             ProviderStartAuthority::CentralGrant {
                 grant,
                 workspace,
                 parent,
+                execution,
             } => {
                 let session_kind = match parent {
                     Some(parent) => StoredSessionKind::Delegate { parent },
@@ -125,7 +183,7 @@ impl ProviderSessionRegistration {
                 };
                 return Ok(WorkStartFacts {
                     workspace,
-                    creator: SessionCreator::CentralGrant { grant },
+                    creator: SessionCreator::CentralGrant { grant, execution },
                     session_kind,
                 });
             }
@@ -152,7 +210,6 @@ impl ProviderSessionRegistration {
                     secret: facts.secret,
                 },
                 workspace,
-                delegate,
             );
         }
         let Some(ProviderRegistrationState::Registered {
@@ -189,7 +246,6 @@ impl ProviderSessionRegistration {
             attachment.workspace_id,
             PresentedSessionSecret::Secret { secret },
             workspace,
-            delegate,
         )
     }
 }
@@ -207,19 +263,15 @@ fn session_start_facts(
     parent_workspace: WorkspaceId,
     presented: PresentedSessionSecret,
     workspace: Option<WorkspaceId>,
-    delegate: bool,
 ) -> Result<WorkStartFacts, RegistrationFailure> {
-    let session_kind = if delegate {
-        StoredSessionKind::Delegate {
-            parent: parent.clone(),
-        }
-    } else {
-        StoredSessionKind::Ordinary {}
-    };
-    let workspace = match (workspace, delegate) {
-        (Some(selected), _) => selected,
-        (None, true) => parent_workspace,
-        (None, false) => return Err(RegistrationFailure::WorkspaceRequired),
+    if workspace.is_some_and(|selected| selected != parent_workspace) {
+        return Err(RegistrationFailure::Refused(
+            RegisterSessionRefusal::CrossWorkspaceDelegateDenied {},
+        ));
+    }
+    let workspace = parent_workspace;
+    let session_kind = StoredSessionKind::Delegate {
+        parent: parent.clone(),
     };
     Ok(WorkStartFacts {
         workspace,
@@ -229,4 +281,48 @@ fn session_start_facts(
         },
         session_kind,
     })
+}
+
+pub(super) fn execution_for_start(
+    request: &ConversationCreateRequest,
+) -> Result<SessionStartExecution, RegistrationFailure> {
+    let mode = request
+        .settings
+        .as_ref()
+        .and_then(|settings| settings.mode.clone())
+        .ok_or(RegistrationFailure::Authority)?;
+    let access = match request.requested_policy.access {
+        RouterAccess::WriteRestricted => RemoteSessionAccess::WriteRestricted,
+        RouterAccess::WorkspaceWrite => RemoteSessionAccess::WorkspaceWrite,
+    };
+    SessionStartExecution::new(request.operation_id.as_str().to_owned(), mode, access)
+        .map_err(|_| RegistrationFailure::Authority)
+}
+
+impl ProviderSessionRegistration {
+    pub(super) async fn check_start(
+        &self,
+        link: &RegisteredWorkLink,
+        proposal: CheckSessionStartEligibility,
+    ) -> Result<(), RegistrationFailure> {
+        let answer = self
+            .calls
+            .call_on::<CheckSessionStartEligibilityRpc>(
+                link,
+                link.enrollment().organization_id.clone(),
+                proposal,
+                self.clock.monotonic_now().after(crate::CALL_BUDGET),
+            )
+            .await;
+        if self.registered_link().as_ref().ok() != Some(link) {
+            return Err(RegistrationFailure::LinkChanged);
+        }
+        match answer {
+            CentralWorkOutcome::Answered(SessionStartEligibility::Eligible { .. }) => Ok(()),
+            CentralWorkOutcome::Answered(SessionStartEligibility::Refused { reason }) => {
+                Err(RegistrationFailure::Refused(reason))
+            }
+            _ => Err(RegistrationFailure::LinkChanged),
+        }
+    }
 }

@@ -814,6 +814,13 @@ pub struct ConversationOperationWaitResult {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ConversationOperationFailureKind {
+    CrossWorkspaceDelegateDenied,
+    MachineOwnerNotMember,
+    CreatorNotAllowed,
+    Ambiguous,
+    DefaultNotAllowed,
+    NoAllowedWorkspace,
+    LegacySettingsSection,
     Overloaded,
     InvalidRequest,
     InvalidSetting,

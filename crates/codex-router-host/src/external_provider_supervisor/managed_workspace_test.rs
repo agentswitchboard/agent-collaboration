@@ -23,19 +23,16 @@ use collaboration_protocol::{
     ConversationCreateRequest, ConversationOperationFailureKind, ConversationOperationFailureStage,
     ConversationOperationSettlement, ConversationOperationWaitOutput,
     ConversationOperationWaitRequest, OperationId, ProviderIdentity, ProviderOperationEffect,
-    ProviderRequestedPolicy, ProviderRequestedSettings, RouterAccess, SessionId, SessionRef,
+    ProviderRequestedPolicy, ProviderRequestedSettings, RouterAccess, SessionRef,
 };
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use router_clock::{ManualClock, RuntimeClock};
-use serde::Deserialize;
 use serde_json::json;
 use switchboard_message_system::{
     CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
 };
-use switchboard_session_store::{
-    ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
-};
+use switchboard_session_store::{ProviderRegistrationState, ProviderSessionBinding};
 use workspace_ids::WorkspaceId;
 
 use super::tests::{HostConversationFixture, fixture_session_key_custody, start_register_wire_tap};
@@ -44,8 +41,7 @@ use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStart
 const OVERRIDE_WORKSPACE: &str = "019f0000-0000-7000-8000-00000000c5f1";
 const COLLABORATION: &str = "019f0000-0000-7000-8000-00000000cf54";
 const WORKSPACE_NOT_ALLOWED: &str = "this Mac has no current allowance for the selected workspace";
-const COLLABORATION_REQUIRED: &str =
-    "the delegate workspace requires bilateral collaboration with its parent workspace";
+const CROSS_DENIED: &str = fleet_identity_protocol::CROSS_WORKSPACE_DELEGATE_MESSAGE;
 
 #[tokio::test]
 async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_registrations() {
@@ -115,7 +111,6 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
             None,
         )
         .await;
-    assert_unavailable_defaults(&mac.system, &clock, enrolled.root()).await;
     let host_root = tempfile::tempdir().unwrap();
     std::fs::write(
         crate::router_settings_path(host_root.path()),
@@ -143,7 +138,7 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
         .lifecycle;
     assert!(matches!(parent_lifecycle, SessionLifecycle::Live { .. }));
 
-    let inherited = start_created(&host, host_root.path(), creator(&parent, None, true)).await;
+    let inherited = start_created(&host, host_root.path(), creator(&parent, None)).await;
     let inherited_binding = assert_registered_workspace(&host, &inherited, &original).await;
     assert_central_workspace(
         workspace_store,
@@ -157,8 +152,8 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
         &host,
         host_root.path(),
         workspace_store,
-        creator(&parent, Some(&alternative), true),
-        WORKSPACE_NOT_ALLOWED,
+        creator(&parent, Some(&alternative)),
+        CROSS_DENIED,
     )
     .await;
 
@@ -210,6 +205,7 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
         ),
         "{active:?}"
     );
+    assert_unavailable_defaults(&mac.system, &clock, enrolled.root()).await;
     let named = start_created(&host, host_root.path(), operator(&alternative)).await;
     let named_binding = assert_registered_workspace(&host, &named, &alternative).await;
     assert_central_workspace(workspace_store, &named_binding, &alternative, None).await;
@@ -217,8 +213,8 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
         &host,
         host_root.path(),
         workspace_store,
-        creator(&parent, Some(&alternative), true),
-        COLLABORATION_REQUIRED,
+        creator(&parent, Some(&alternative)),
+        CROSS_DENIED,
     )
     .await;
 
@@ -236,28 +232,15 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
         ],
     )
     .await;
-    let overridden = start_created(
+    assert_refused(
         &host,
         host_root.path(),
-        creator(&parent, Some(&alternative), true),
-    )
-    .await;
-    let overridden_binding = assert_registered_workspace(&host, &overridden, &alternative).await;
-    assert_central_workspace(
         workspace_store,
-        &overridden_binding,
-        &alternative,
-        Some(&parent_binding),
+        creator(&parent, Some(&alternative)),
+        CROSS_DENIED,
     )
     .await;
-    let other_parent = start_created(
-        &host,
-        host_root.path(),
-        creator(&parent, Some(&alternative), false),
-    )
-    .await;
-    let other_binding = assert_registered_workspace(&host, &other_parent, &alternative).await;
-    assert_central_workspace(workspace_store, &other_binding, &alternative, None).await;
+    let other_parent = named.clone();
 
     let link = mac.system.central_calls().registered_link().unwrap();
     let withdrawn = person
@@ -279,17 +262,18 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
     // An operator cannot register a new ordinary session in the withdrawn
     // workspace. A still-admitted creator cannot delegate across into it,
     // and a withdrawn creator cannot delegate into an allowed workspace.
-    for authority in [
-        operator(&original),
-        creator(&other_parent, Some(&original), true),
-        creator(&parent, Some(&alternative), true),
+    for (authority, expected) in [
+        (operator(&original), WORKSPACE_NOT_ALLOWED),
+        (creator(&other_parent, Some(&original)), CROSS_DENIED),
+        (creator(&parent, Some(&alternative)), CROSS_DENIED),
+        (creator(&parent, None), WORKSPACE_NOT_ALLOWED),
     ] {
         assert_refused(
             &host,
             host_root.path(),
             workspace_store,
             authority,
-            WORKSPACE_NOT_ALLOWED,
+            expected,
         )
         .await;
     }
@@ -412,15 +396,10 @@ fn router_default() -> ProviderStartAuthority {
     }
 }
 
-fn creator(
-    session: &SessionRef,
-    workspace: Option<&WorkspaceId>,
-    delegate: bool,
-) -> ProviderStartAuthority {
+fn creator(session: &SessionRef, workspace: Option<&WorkspaceId>) -> ProviderStartAuthority {
     ProviderStartAuthority::Session {
         creator: session.clone(),
         workspace: workspace.cloned(),
-        delegate,
     }
 }
 

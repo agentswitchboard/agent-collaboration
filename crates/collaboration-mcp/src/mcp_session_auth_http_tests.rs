@@ -400,6 +400,13 @@ async fn bearerless_http_call_cannot_impersonate_hop1_bound_session_on_coordinat
         json!("authenticationRequired"),
         "bearerless coordination call must not impersonate a Hop-1-bound session: {body}"
     );
+    let detail = &body["result"]["structuredContent"];
+    assert_eq!(detail["stage"], "authentication");
+    assert_eq!(detail["effect"], "none");
+    let guidance = detail["message"].as_str().unwrap();
+    assert!(guidance.starts_with("session requires a Hop 1 bearer token"));
+    assert!(guidance.contains("equivalent agent-collaboration CLI command in this same chat"));
+    assert!(guidance.ends_with("Never paste the token."));
 
     // Bearerless call to /mcp/workspace claiming a Hop-1-bound session's callerSessionId -> refused!
     let ws_url = api.url(McpEndpoint::Workspace);
@@ -424,6 +431,13 @@ async fn bearerless_http_call_cannot_impersonate_hop1_bound_session_on_coordinat
         json!("authenticationRequired"),
         "bearerless workspace call must not impersonate a Hop-1-bound session: {body}"
     );
+    let detail = &body["result"]["structuredContent"];
+    assert_eq!(detail["stage"], "authentication");
+    assert_eq!(detail["effect"], "none");
+    let guidance = detail["message"].as_str().unwrap();
+    assert!(guidance.starts_with("session requires a Hop 1 bearer token"));
+    assert!(guidance.contains("equivalent agent-collaboration CLI command in this same chat"));
+    assert!(guidance.ends_with("Never paste the token."));
 
     api.stop().await;
 }

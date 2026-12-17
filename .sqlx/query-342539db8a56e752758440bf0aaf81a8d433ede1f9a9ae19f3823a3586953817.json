@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM workspace_defaults WHERE folder_path IS ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "342539db8a56e752758440bf0aaf81a8d433ede1f9a9ae19f3823a3586953817"
+}

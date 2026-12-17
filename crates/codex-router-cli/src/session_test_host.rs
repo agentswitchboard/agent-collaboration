@@ -109,3 +109,33 @@ pub(crate) async fn with_clock_driven<Output>(
         () = driving => panic!("the clock driver never ends"),
     }
 }
+
+pub(crate) fn selection(resume: bool) -> codex_router_host::AdmissionSelection {
+    let mut selection:codex_router_host::AdmissionSelection=serde_json::from_str(r#"{"choice":{"workspaceId":"019f0000-0000-7000-8000-000000000701","workspaceSource":"explicit"},"machineId":"019f0000-0000-7000-8000-000000000555","enrollmentId":"019f0000-0000-7000-8000-000000000556","organizationId":"019f0000-0000-7000-8000-000000000557"}"#).unwrap();
+    if resume {
+        selection.choice.workspace_source = codex_router_host::WorkspaceSource::Approval;
+    }
+    selection
+}
+pub(crate) fn select(request: OperatorRequest) -> HostTerminalResponse {
+    let OperatorRequest::SessionWorkspace {
+        action:
+            codex_router_host::WorkspaceAction::Select {
+                workspace_id,
+                approval_id,
+                ..
+            },
+    } = &request
+    else {
+        panic!("expected read-only selection")
+    };
+    let selection = selection(approval_id.is_some());
+    assert_eq!(workspace_id.as_ref(), Some(&selection.choice.workspace_id));
+    HostTerminalResponse::new(
+        request,
+        TerminalClassification::Succeeded,
+        snapshot(),
+        "selected".into(),
+    )
+    .with_workspace_reply(codex_router_host::WorkspaceReply::Selected { selection })
+}

@@ -6,9 +6,12 @@
 use crate::host_command::operator_client::OperatorClientError;
 
 pub(crate) const SESSION_ADMIT_HELP: &str = "\
-codex-router session admit --workspace <workspace-id> [--session <session-id>]
+codex-router session default-workspace show [--folder <path>] [--json]
+codex-router session default-workspace set <workspace-id> [--folder <path>] [--json]
+codex-router session default-workspace clear [--folder <path>] [--json]
+codex-router session admit [--workspace <workspace-id>] [--session <session-id>]
                            [--harness antigravity|claude|codex|cursor]
-                           [--approval-id <approval-id> | --wait]
+                           [--approval-id <approval-id>] [--wait]
                            [--router-root <path>] [--json]
 codex-router session request-full-access --workspace <workspace-id>
                            (--create <operation-id> | --elevate <central-session-id> --session <session-id>)
@@ -18,6 +21,8 @@ codex-router session request-full-access --workspace <workspace-id>
 admit: admit a chat you opened directly (Antigravity, Claude Code, Codex or Cursor) so it
 can use Central-backed collaboration (board, messages, wakes) and start delegate sessions.
 
+When --workspace is omitted, a sole allowed workspace wins, then the nearest folder
+default, then the Mac default. Use default-workspace show to list the choices.
 A new chat needs this Mac's owner to approve it. The first admit asks Central for that
 approval and prints its approval id and the Switchboard link where the owner approves it;
 nothing is stored and no token is issued. With --wait the command stays until the owner
@@ -41,6 +46,15 @@ pub(crate) const SWITCHBOARD_SESSION_VARIABLE: &str = "SWITCHBOARD_SESSION_ID";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionCommandError {
+    #[error(transparent)]
+    Selection(#[from] codex_router_host::WorkspaceSelectionError),
+    #[error(
+        "The raise reply was lost for workspace {workspace} ({source_name}). Reconcile in Switchboard. Only for the same pending request, retry in this chat with codex-router session admit --workspace {workspace} --wait --json."
+    )]
+    RaiseUncertain {
+        workspace: String,
+        source_name: &'static str,
+    },
     #[error("{0}\n\n{SESSION_ADMIT_HELP}")]
     Usage(String),
     #[error(

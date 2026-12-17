@@ -63,6 +63,13 @@ fn report_typed_failure(failure: &ConversationOperationFailure, json_output: boo
         | ConversationOperationFailureKind::SettingsUnresolved
         | ConversationOperationFailureKind::Busy
         | ConversationOperationFailureKind::NotFound
+        | ConversationOperationFailureKind::CrossWorkspaceDelegateDenied
+        | ConversationOperationFailureKind::MachineOwnerNotMember
+        | ConversationOperationFailureKind::CreatorNotAllowed
+        | ConversationOperationFailureKind::Ambiguous
+        | ConversationOperationFailureKind::DefaultNotAllowed
+        | ConversationOperationFailureKind::NoAllowedWorkspace
+        | ConversationOperationFailureKind::LegacySettingsSection
         | ConversationOperationFailureKind::StaleGeneration
         | ConversationOperationFailureKind::ProviderSessionNotFound
         | ConversationOperationFailureKind::ProviderRejected

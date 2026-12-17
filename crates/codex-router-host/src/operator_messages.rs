@@ -26,7 +26,7 @@ pub const MAX_OPERATOR_FRAME_BYTES: usize = 64 * 1024;
 
 /// One request accepted by the host owner.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum OperatorRequest {
     /// Observe current state.
     Status,
@@ -49,7 +49,11 @@ pub enum OperatorRequest {
     /// Mac owner's `session_admission` approval and stores nothing; with the approved id it
     /// is registered with Central and given a persistent Hop 1 bearer token. Not a
     /// lifecycle mutation.
+    SessionWorkspace {
+        action: switchboard_session_registration::WorkspaceAction,
+    },
     AdmitSession {
+        selection: Box<switchboard_session_registration::AdmissionSelection>,
         session_id: String,
         workspace_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,13 +169,15 @@ pub enum TerminalClassification {
 /// One terminal response carrying every live status dimension.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HostTerminalResponse {
-    request: OperatorRequest,
+    request: Box<OperatorRequest>,
     classification: TerminalClassification,
     snapshot: Box<HostSnapshot>,
     message: String,
     /// The admitted session, on a successful `AdmitSession` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     admitted_session: Option<Box<AdmittedSessionSummary>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_reply: Option<Box<switchboard_session_registration::WorkspaceReply>>,
     /// The approval a new chat is waiting for, on an `AdmitSession` that raised one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_session_admission: Option<Box<PendingSessionAdmissionSummary>>,
@@ -185,6 +191,17 @@ pub struct HostTerminalResponse {
 }
 
 impl HostTerminalResponse {
+    #[must_use]
+    pub fn with_workspace_reply(
+        mut self,
+        reply: switchboard_session_registration::WorkspaceReply,
+    ) -> Self {
+        self.workspace_reply = Some(Box::new(reply));
+        self
+    }
+    pub fn workspace_reply(&self) -> Option<&switchboard_session_registration::WorkspaceReply> {
+        self.workspace_reply.as_deref()
+    }
     /// Creates one terminal response from lifecycle-owned state.
     #[must_use]
     pub fn new(
@@ -194,11 +211,12 @@ impl HostTerminalResponse {
         message: String,
     ) -> Self {
         Self {
-            request,
+            request: Box::new(request),
             classification,
             snapshot: Box::new(snapshot),
             message,
             admitted_session: None,
+            workspace_reply: None,
             pending_session_admission: None,
             session_approval: None,
             local_owner_proof: None,
@@ -308,11 +326,12 @@ impl OperatorFrame {
     #[must_use]
     pub fn busy(request: OperatorRequest, snapshot: HostSnapshot, message: String) -> Self {
         Self::Terminal(HostTerminalResponse {
-            request,
+            request: Box::new(request),
             classification: TerminalClassification::Busy,
             snapshot: Box::new(snapshot),
             message,
             admitted_session: None,
+            workspace_reply: None,
             pending_session_admission: None,
             session_approval: None,
             local_owner_proof: None,

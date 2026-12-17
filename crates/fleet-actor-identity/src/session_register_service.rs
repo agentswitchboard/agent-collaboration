@@ -10,10 +10,9 @@ use super::{
 };
 use crate::{
     AuthenticatedRemoteCreateParent, CentralCreateGrantAuthority, CentralCreateGrantConsumer,
-    NoCentralCreateGrants, ParentAttachmentFence, PendingGrantCommit,
-    PendingGrantSettlementRecorder, RecordedSessionCreator, RegisteredSession,
-    RemoteCreateAuthorizationRefusal, SessionEvent, SessionLaunch, SessionReceipt, SessionState,
-    SettledRemoteCreateGrant,
+    NoCentralCreateGrants, ObservedCreateGrant, ParentAttachmentFence, PendingGrantCommit,
+    RecordedSessionCreator, RegisteredSession, RemoteCreateAuthorizationRefusal, SessionEvent,
+    SessionLaunch, SessionReceipt, SessionState, SettledRemoteCreateGrant,
 };
 use central_engine_model::Context;
 use central_storage::StoreFailure;
@@ -33,6 +32,9 @@ use sqlx_core::{
 };
 use workspace_ids::{CentralSessionId, MachineId, PersonId, WorkspaceId};
 
+#[path = "session_start_eligibility.rs"]
+mod session_start_eligibility;
+
 /// Who asked for the session, once admitted.
 enum AdmittedCreator {
     Operator,
@@ -40,10 +42,10 @@ enum AdmittedCreator {
     Session(Box<RegisteredSession>),
     /// A single-use central grant issued for a signed-in Owner's remote
     /// create, whose witness was rechecked inside the registration transaction.
-    CentralOwnerGrant(PersonId, PendingGrantSettlementRecorder),
+    CentralOwnerGrant(PersonId, ObservedCreateGrant),
     /// A single-use central grant issued for a remote Parent create, carrying
     /// the parent session rechecked inside the registration transaction.
-    CentralParentGrant(Box<RegisteredSession>, PendingGrantSettlementRecorder),
+    CentralParentGrant(Box<RegisteredSession>, ObservedCreateGrant),
     /// The Mac owner's `session_admission` approval, rechecked in this
     /// transaction and used only by a register that writes the session.
     AdmissionApproval(Box<UsableAdmissionApproval>),
@@ -67,16 +69,16 @@ impl AdmittedCreator {
     /// asks for nothing; the operator starts only ordinary sessions.
     fn allows(&self, proposed: &SessionKind) -> Result<(), RegisterSessionRefusal> {
         match (self, proposed) {
+            (Self::Session(_) | Self::CentralParentGrant(..), SessionKind::Ordinary {}) => {
+                Err(RegisterSessionRefusal::CreatorNotAllowed {})
+            }
             (Self::Session(creator) | Self::CentralParentGrant(creator, _), _)
                 if matches!(creator.launch.kind, SessionKind::Delegate { .. }) =>
             {
                 Err(RegisterSessionRefusal::CreatorNotAllowed {})
             }
             (
-                Self::Operator
-                | Self::Session(_)
-                | Self::CentralOwnerGrant(..)
-                | Self::AdmissionApproval(_),
+                Self::Operator | Self::CentralOwnerGrant(..) | Self::AdmissionApproval(_),
                 SessionKind::Ordinary {},
             ) => Ok(()),
             (
@@ -89,10 +91,19 @@ impl AdmittedCreator {
                 | Self::CentralOwnerGrant(..)
                 | Self::CentralParentGrant(..)
                 | Self::AdmissionApproval(_),
-                SessionKind::Ordinary {} | SessionKind::Delegate { .. },
+                SessionKind::Delegate { .. },
             ) => Err(RegisterSessionRefusal::ParentNotValid {}),
         }
     }
+}
+
+struct GrantStart<'a> {
+    grant: &'a fleet_identity_protocol::SessionCreateGrant,
+    execution: &'a fleet_identity_protocol::SessionStartExecution,
+    program: &'a fleet_identity_protocol::HarnessKind,
+    kind: &'a SessionKind,
+    workspace: Option<&'a WorkspaceId>,
+    mode: &'a RegisterMode,
 }
 
 enum CreatorAdmission {
@@ -194,6 +205,11 @@ where
             Ok(workspace_id) => workspace_id,
             Err(reason) => return refuse(reason),
         };
+        if !matches!(&creator, AdmittedCreator::AdmissionApproval(_))
+            && !self.owner_may_start(caller, &workspace_id).await?
+        {
+            return refuse(RegisterSessionRefusal::MachineOwnerNotMember {});
+        }
         let prior = self
             .repository
             .by_claimed_address(&caller.machine_id, &request.agent_session_id)
@@ -214,74 +230,96 @@ where
             agent_program: request.agent_program,
             kind: request.session_kind,
         };
-        let receipt = self
-            .apply(
-                prior,
-                SessionEvent::Register {
-                    launch,
-                    mode: request.mode,
-                    candidate_secret: secrets.new_session_secret()?,
-                },
-                enrollment_end,
-                context,
-            )
-            .await?;
-        let SessionReceipt::Register(reply) = receipt else {
-            return Err(corrupt("actor_machine_sessions.register_receipt").into());
+        let candidate_secret = secrets.new_session_secret()?;
+        let reservation = match &creator {
+            AdmittedCreator::CentralOwnerGrant(_, observed)
+            | AdmittedCreator::CentralParentGrant(_, observed) => {
+                let Some(claim) = observed.reserve(context.now) else {
+                    return answer(RegisterFleetSessionReply::WrongSecret {}, None);
+                };
+                Some(claim)
+            }
+            _ => None,
         };
-        if let (
-            true,
-            Some(title),
-            RegisterFleetSessionReply::Registered {
-                central_session_id, ..
-            },
-        ) = (writes_new_session, &title, &reply)
-        {
-            self.repository
-                .record_registered_title(central_session_id, title, context.now)
+        let written = async {
+            let receipt = self
+                .apply(
+                    prior,
+                    SessionEvent::Register {
+                        launch,
+                        mode: request.mode,
+                        candidate_secret,
+                    },
+                    enrollment_end,
+                    context,
+                )
                 .await?;
-        }
-        // The creator's secret is used only by a register that wrote the new
-        // session, and is confirmed in that same transaction (F9). A refused,
-        // duplicate or ended-address register writes nothing.
-        let grant_commit = match (&reply, creator) {
-            (RegisterFleetSessionReply::Registered { .. }, AdmittedCreator::Session(creator)) => {
-                self.confirm_secret(*creator, context).await?;
-                None
-            }
-            // A recovery leaves its already used approval as it is.
-            (
-                RegisterFleetSessionReply::Registered { .. },
-                AdmittedCreator::AdmissionApproval(usable),
-            ) if usable.usage == AdmissionApprovalUse::Consume => {
-                let event_id = context.ids.next_id().to_string();
-                self.consume_admission_approval(&usable, &event_id, context.now)
-                    .await?;
-                None
-            }
-            (
+            let SessionReceipt::Register(reply) = receipt else {
+                return Err(corrupt("actor_machine_sessions.register_receipt").into());
+            };
+            if let (
+                true,
+                Some(title),
                 RegisterFleetSessionReply::Registered {
+                    central_session_id, ..
+                },
+            ) = (writes_new_session, &title, &reply)
+            {
+                self.repository
+                    .record_registered_title(central_session_id, title, context.now)
+                    .await?;
+            }
+            // The creator's secret is used only by a register that wrote the new
+            // session, and is confirmed in that same transaction (F9). A refused,
+            // duplicate or ended-address register writes nothing.
+            match (&reply, creator) {
+                (
+                    RegisterFleetSessionReply::Registered { .. },
+                    AdmittedCreator::Session(creator),
+                ) => {
+                    self.confirm_secret(*creator, context).await?;
+                }
+                // A recovery leaves its already used approval as it is.
+                (
+                    RegisterFleetSessionReply::Registered { .. },
+                    AdmittedCreator::AdmissionApproval(usable),
+                ) if usable.usage == AdmissionApprovalUse::Consume => {
+                    let event_id = context.ids.next_id().to_string();
+                    self.consume_admission_approval(&usable, &event_id, context.now)
+                        .await?;
+                }
+                _ => {}
+            }
+            Ok::<_, SessionServiceError>(reply)
+        }
+        .await;
+        let grant_commit = match (&written, reservation) {
+            (
+                Ok(RegisterFleetSessionReply::Registered {
                     central_session_id,
                     address,
                     ..
-                },
-                AdmittedCreator::CentralOwnerGrant(_, recorder)
-                | AdmittedCreator::CentralParentGrant(_, recorder),
+                }),
+                Some(claim),
             ) => Some(PendingGrantCommit::new(
-                recorder,
+                claim,
                 SettledRemoteCreateGrant {
                     central_session_id: central_session_id.clone(),
                     target_machine_id: address.machine_id.clone(),
                     agent_session_id: address.session_id.clone(),
                 },
             )),
-            _ => None,
+            (_, Some(claim)) => {
+                claim.rollback();
+                None
+            }
+            (_, None) => None,
         };
-        answer(reply, grant_commit)
+        answer(written?, grant_commit)
     }
 
     /// Authenticate a live non-delegate Parent session on `connection` and check target-machine
-    /// workspace standing + bilateral collaboration before Central mints a remote-create grant.
+    /// workspace equality and live standing before Central mints a remote-create grant.
     pub async fn authorize_parent_remote_create(
         &mut self,
         connection: &ValidatedMachineConnection,
@@ -326,7 +364,7 @@ where
             attachment_generation: live.attachment.generation,
         };
         let resolved_workspace = requested_workspace.unwrap_or_else(|| parent_workspace.clone());
-        if let Err(refusal) = self
+        let target_enrollment_id = match self
             .check_target_workspace(
                 target_machine_id,
                 Some(&parent_workspace),
@@ -334,10 +372,12 @@ where
             )
             .await?
         {
-            return Ok(Err(refusal));
-        }
+            Err(refusal) => return Ok(Err(refusal)),
+            Ok(enrollment) => enrollment,
+        };
         self.confirm_secret(live, context).await?;
         Ok(Ok(AuthenticatedRemoteCreateParent {
+            target_enrollment_id,
             parent_central_session_id: parent_session_id.clone(),
             parent_attachment,
             resolved_workspace_id: resolved_workspace,
@@ -349,7 +389,15 @@ where
         target_machine_id: &MachineId,
         parent_workspace: Option<&WorkspaceId>,
         workspace_id: &WorkspaceId,
-    ) -> Result<Result<(), RemoteCreateAuthorizationRefusal>, StoreFailure> {
+    ) -> Result<
+        Result<fleet_identity_protocol::EnrollmentId, RemoteCreateAuthorizationRefusal>,
+        StoreFailure,
+    > {
+        if parent_workspace.is_some_and(|parent| parent != workspace_id) {
+            return Ok(Err(
+                RemoteCreateAuthorizationRefusal::CrossWorkspaceDelegateDenied,
+            ));
+        }
         match read_session_workspace_standing(self.repository.tx, target_machine_id, workspace_id)
             .await?
         {
@@ -364,18 +412,25 @@ where
                 return Ok(Err(RemoteCreateAuthorizationRefusal::WorkspaceNotAllowed));
             }
         }
-        if let Some(parent) = parent_workspace
-            && parent != workspace_id
-            && !self
-                .repository
-                .workspaces_collaborate(parent, workspace_id)
-                .await?
-        {
-            return Ok(Err(
-                RemoteCreateAuthorizationRefusal::WorkspaceCollaborationRequired,
-            ));
+        let Some(enrollment_id) = fleet_machine_login::read_current_session_enrollment(
+            self.repository.tx,
+            target_machine_id,
+        )
+        .await?
+        else {
+            return Ok(Err(RemoteCreateAuthorizationRefusal::MachineOffline));
+        };
+        let target = SessionLookupScope {
+            machine_id: target_machine_id.clone(),
+            enrollment_id,
+        };
+        if !self.is_current(&target).await? {
+            return Ok(Err(RemoteCreateAuthorizationRefusal::MachineOffline));
         }
-        Ok(Ok(()))
+        if !self.owner_may_start(&target, workspace_id).await? {
+            return Ok(Err(RemoteCreateAuthorizationRefusal::MachineOwnerNotMember));
+        }
+        Ok(Ok(target.enrollment_id))
     }
 
     /// R5's order: no secret; no such session (also another machine's); session
@@ -398,9 +453,22 @@ where
                 session_id,
                 presented,
             } => (session_id, presented),
-            SessionCreator::CentralGrant { grant } => {
+            SessionCreator::CentralGrant { grant, execution } => {
                 return self
-                    .admit_central_grant(connection, caller, request, grant, now, grants)
+                    .admit_central_grant(
+                        connection,
+                        caller,
+                        GrantStart {
+                            grant,
+                            execution,
+                            program: &request.agent_program,
+                            kind: &request.session_kind,
+                            workspace: request.workspace_id.as_ref(),
+                            mode: &request.mode,
+                        },
+                        now,
+                        grants,
+                    )
                     .await;
             }
             SessionCreator::SessionAdmissionApproval { approval_id } => {
@@ -439,27 +507,26 @@ where
         }
     }
 
-    /// Consume a single-use central create grant inside the target registration transaction
+    /// Inspect a single-use central create grant inside the target registration transaction
     /// and recheck all authority + Lane 3 old-host fencing invariants against live DB state.
     async fn admit_central_grant(
         &mut self,
         connection: &ValidatedMachineConnection,
         caller: &SessionLookupScope,
-        request: &RegisterFleetSession,
-        grant: &fleet_identity_protocol::SessionCreateGrant,
+        start: GrantStart<'_>,
         now: central_engine_model::EngineTime,
         grants: &dyn CentralCreateGrantConsumer,
     ) -> Result<CreatorAdmission, StoreFailure> {
         // CentralGrant is create-only (never accepted for crash recovery).
-        if !matches!(request.mode, RegisterMode::Initial {}) {
+        if !matches!(start.mode, RegisterMode::Initial {}) {
             return Ok(CreatorAdmission::Answer(
                 RegisterFleetSessionReply::Refused {
                     reason: RegisterSessionRefusal::CreatorNotAllowed {},
                 },
             ));
         }
-        let Some(consumed) = grants.consume_grant(
-            grant,
+        let Some(observed) = grants.observe_grant(
+            start.grant,
             connection.organization_id(),
             &caller.machine_id,
             &caller.enrollment_id,
@@ -469,24 +536,26 @@ where
                 RegisterFleetSessionReply::WrongSecret {},
             ));
         };
-        if request.agent_program != consumed.agent_program
-            || request.workspace_id.as_ref() != Some(&consumed.workspace_id)
-        {
-            return Ok(CreatorAdmission::Answer(
-                RegisterFleetSessionReply::Refused {
-                    reason: RegisterSessionRefusal::CreatorNotAllowed {},
-                },
-            ));
+        let binding = &observed.binding;
+        let denied = |reason| {
+            Ok(CreatorAdmission::Answer(
+                RegisterFleetSessionReply::Refused { reason },
+            ))
+        };
+        if start.program != &binding.agent_program || start.execution != &binding.execution {
+            return denied(RegisterSessionRefusal::CreatorNotAllowed {});
         }
-        let settlement = consumed.settlement;
-        match consumed.authority {
+        match binding.authority.clone() {
             CentralCreateGrantAuthority::Owner(witness) => {
+                if start.workspace != Some(&binding.workspace_id) {
+                    return denied(RegisterSessionRefusal::CreatorNotAllowed {});
+                }
                 if let Some(reason) = self
                     .owner_witness_refusal(
                         connection.organization_id(),
                         &witness,
                         &caller.machine_id,
-                        &consumed.workspace_id,
+                        &binding.workspace_id,
                         now,
                     )
                     .await?
@@ -496,27 +565,13 @@ where
                     ));
                 }
                 Ok(CreatorAdmission::Admitted(
-                    AdmittedCreator::CentralOwnerGrant(witness.person_id, settlement),
+                    AdmittedCreator::CentralOwnerGrant(witness.person_id, observed),
                 ))
             }
             CentralCreateGrantAuthority::ParentSession {
                 parent_central_session_id,
                 parent_attachment,
             } => {
-                let SessionKind::Delegate { parent } = &request.session_kind else {
-                    return Ok(CreatorAdmission::Answer(
-                        RegisterFleetSessionReply::Refused {
-                            reason: RegisterSessionRefusal::ParentNotValid {},
-                        },
-                    ));
-                };
-                if parent != &parent_central_session_id {
-                    return Ok(CreatorAdmission::Answer(
-                        RegisterFleetSessionReply::Refused {
-                            reason: RegisterSessionRefusal::ParentNotValid {},
-                        },
-                    ));
-                }
                 let state = self
                     .repository
                     .for_approval_chain(&parent_central_session_id)
@@ -570,8 +625,21 @@ where
                         },
                     ));
                 }
+                let SessionKind::Delegate { parent } = start.kind else {
+                    return denied(RegisterSessionRefusal::CreatorNotAllowed {});
+                };
+                if parent != &parent_central_session_id {
+                    return denied(RegisterSessionRefusal::ParentNotValid {});
+                }
+                if binding.workspace_id != live_parent.launch.workspace_id
+                    || start
+                        .workspace
+                        .is_some_and(|workspace| workspace != &live_parent.launch.workspace_id)
+                {
+                    return denied(RegisterSessionRefusal::CrossWorkspaceDelegateDenied {});
+                }
                 Ok(CreatorAdmission::Admitted(
-                    AdmittedCreator::CentralParentGrant(Box::new(live_parent), settlement),
+                    AdmittedCreator::CentralParentGrant(Box::new(live_parent), observed),
                 ))
             }
         }

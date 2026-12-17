@@ -39,6 +39,17 @@ pub(super) async fn seed_home_workspace(central: &MachineLinkFixture, workspace:
         alarm: AlarmUpdate::Unchanged,
     }).await.unwrap();
     assert!(matches!(outcome, BatchOutcome::Applied { .. }));
+    let standing =
+        collaboration_central_conformance::session_link_scenarios::enrolled_owner_standing(
+            workspace.as_str(),
+        );
+    let applied = owner
+        .runtime()
+        .statement_host()
+        .run_batch(standing)
+        .await
+        .unwrap();
+    assert!(matches!(applied, BatchOutcome::Applied { .. }));
 }
 
 #[derive(Default)]

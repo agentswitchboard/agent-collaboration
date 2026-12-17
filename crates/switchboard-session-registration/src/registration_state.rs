@@ -18,8 +18,7 @@ use workspace_ids::CentralSessionId;
 pub enum RegistrationFailure {
     LinkChanged,
     WorkspaceRequired,
-    RouterDefaultWorkspaceMissing,
-    RouterDefaultWorkspaceInvalid,
+    Selection(crate::WorkspaceSelectionError),
     Authority,
     UnsupportedProgram,
     AlreadyRegistered,
@@ -30,6 +29,31 @@ pub enum RegistrationFailure {
 }
 
 impl RegistrationFailure {
+    pub fn diagnostic(&self) -> String {
+        match self {
+            Self::Selection(reason) => reason.to_string(),
+            _ => self.clone().message().to_owned(),
+        }
+    }
+    pub fn failure_kind(&self) -> collaboration_protocol::ConversationOperationFailureKind {
+        use crate::WorkspaceSelectionError as Selection;
+        use collaboration_protocol::ConversationOperationFailureKind as Kind;
+        match self {
+            Self::Refused(RegisterSessionRefusal::CrossWorkspaceDelegateDenied {}) => {
+                Kind::CrossWorkspaceDelegateDenied
+            }
+            Self::Refused(RegisterSessionRefusal::MachineOwnerNotMember {}) => {
+                Kind::MachineOwnerNotMember
+            }
+            Self::Refused(RegisterSessionRefusal::CreatorNotAllowed {}) => Kind::CreatorNotAllowed,
+            Self::Selection(Selection::Ambiguous { .. }) => Kind::Ambiguous,
+            Self::Selection(Selection::DefaultNotAllowed { .. }) => Kind::DefaultNotAllowed,
+            Self::Selection(Selection::NoAllowedWorkspace) => Kind::NoAllowedWorkspace,
+            Self::Selection(Selection::LegacySettingsSection) => Kind::LegacySettingsSection,
+            Self::Authority => Kind::AuthenticationRequired,
+            _ => Kind::Unavailable,
+        }
+    }
     pub fn message(self) -> &'static str {
         use RegisterSessionRefusal as Refusal;
         match self {
@@ -37,12 +61,7 @@ impl RegistrationFailure {
             Self::WorkspaceRequired | Self::Refused(Refusal::WorkspaceRequired {}) => {
                 "select a workspace before starting the session"
             }
-            Self::RouterDefaultWorkspaceMissing => {
-                "set sessions.defaultWorkspaceId in Router settings.jsonc or select a workspace"
-            }
-            Self::RouterDefaultWorkspaceInvalid => {
-                "fix sessions.defaultWorkspaceId in Router settings.jsonc or select a workspace"
-            }
+            Self::Selection(_) => "workspace selection failed",
             Self::Authority
             | Self::Refused(Refusal::CreatorNotAllowed {} | Refusal::ParentNotValid {}) => {
                 "Central did not accept the session creator or delegate parent"
@@ -57,8 +76,11 @@ impl RegistrationFailure {
             Self::Refused(Refusal::WorkspaceNotAllowed {}) => {
                 "this Mac has no current allowance for the selected workspace"
             }
-            Self::Refused(Refusal::WorkspaceCollaborationRequired {}) => {
-                "the delegate workspace requires bilateral collaboration with its parent workspace"
+            Self::Refused(Refusal::CrossWorkspaceDelegateDenied {}) => {
+                fleet_identity_protocol::CROSS_WORKSPACE_DELEGATE_MESSAGE
+            }
+            Self::Refused(Refusal::MachineOwnerNotMember {}) => {
+                "MachineOwnerNotMember: the enrolled owner needs active membership with machine use"
             }
             Self::Refused(Refusal::AdmissionApprovalNotUsable {}) => {
                 "the session admission approval is not approved, already used, expired, or for another chat"

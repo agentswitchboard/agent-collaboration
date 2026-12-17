@@ -106,10 +106,7 @@ fn it_parses_one_create_or_one_elevation_and_nothing_else() {
 
 #[tokio::test]
 async fn a_request_prints_the_owners_link_and_the_id_to_pass() {
-    let root = tempfile::Builder::new()
-        .prefix("full-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let root = tempfile::Builder::new().prefix("full-").tempdir().unwrap();
     let server = serve_script(
         root.path(),
         vec![answer_approval(approval(
@@ -158,10 +155,7 @@ async fn wait_reports_approval_or_refuses_a_decline_without_using_it() {
         (SessionApprovalStanding::Declined, false),
         (SessionApprovalStanding::Expired, false),
     ] {
-        let root = tempfile::Builder::new()
-            .prefix("full-")
-            .tempdir_in("/tmp")
-            .unwrap();
+        let root = tempfile::Builder::new().prefix("full-").tempdir().unwrap();
         let server = serve_script(
             root.path(),
             vec![

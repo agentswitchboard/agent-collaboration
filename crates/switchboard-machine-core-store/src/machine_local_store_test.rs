@@ -25,7 +25,8 @@ async fn opening_and_reopening_the_core_file_has_no_machine_identity_table() {
             "_sqlx_migrations",
             "inbox_messages",
             "outbox_items",
-            "schedule_run_attempts"
+            "schedule_run_attempts",
+            "workspace_defaults"
         ]
     );
     assert!(!root.path().join("provider-operations.sqlite").exists());
@@ -34,13 +35,13 @@ async fn opening_and_reopening_the_core_file_has_no_machine_identity_table() {
 const ENROLLMENT_MIGRATION: i64 = 20261123000001;
 const IDENTITY_TIME: i64 = 1_795_000_000_123;
 
-async fn assert_all_eight_migrations_without_secrets(store: &mut MachineLocalStore) {
+async fn assert_all_nine_migrations_without_secrets(store: &mut MachineLocalStore) {
     let (migration_count, last_migration): (i64, Option<i64>) =
         sqlx::query_as("SELECT count(*), max(version) FROM _sqlx_migrations")
             .fetch_one(&mut store.connection)
             .await
             .unwrap();
-    assert_eq!((migration_count, last_migration), (8, Some(20261208000000)));
+    assert_eq!((migration_count, last_migration), (9, Some(20261211000000)));
     let caller_index: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM pragma_index_info('outbox_items_by_caller') ORDER BY seqno",
     )
@@ -69,12 +70,12 @@ async fn assert_all_eight_migrations_without_secrets(store: &mut MachineLocalSto
 }
 
 #[tokio::test]
-async fn a_fresh_core_database_applies_all_eight_migrations() {
+async fn a_fresh_core_database_applies_all_nine_migrations() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(MACHINE_LOCAL_DATABASE);
     let mut store = MachineLocalStore::open(&path).await.unwrap();
 
-    assert_all_eight_migrations_without_secrets(&mut store).await;
+    assert_all_nine_migrations_without_secrets(&mut store).await;
 }
 
 #[tokio::test]
@@ -115,7 +116,7 @@ async fn a_core_database_with_four_migrations_rescues_its_machine_into_credentia
     old_connection.close().await.unwrap();
 
     let mut upgraded = MachineLocalStore::open(&path).await.unwrap();
-    assert_all_eight_migrations_without_secrets(&mut upgraded).await;
+    assert_all_nine_migrations_without_secrets(&mut upgraded).await;
     upgraded.close().await.unwrap();
 
     let reopened =
@@ -182,7 +183,7 @@ async fn upgrading_legacy_wal_machine_database_rescues_and_physically_scrubs_enr
     old_connection.close().await.unwrap();
 
     let mut upgraded = MachineLocalStore::open(&path).await.unwrap();
-    assert_all_eight_migrations_without_secrets(&mut upgraded).await;
+    assert_all_nine_migrations_without_secrets(&mut upgraded).await;
     upgraded.close().await.unwrap();
 
     // Rescued bytes exist in 0600 credentials.sqlite.
@@ -399,7 +400,7 @@ async fn legacy_scrub_fails_closed_when_wal_checkpoint_is_busy_and_retries_on_ne
         .await
         .unwrap();
     assert_eq!(cleared_marker, 0);
-    assert_all_eight_migrations_without_secrets(&mut upgraded).await;
+    assert_all_nine_migrations_without_secrets(&mut upgraded).await;
     upgraded.close().await.unwrap();
 
     let main_bytes = std::fs::read(&path).unwrap();

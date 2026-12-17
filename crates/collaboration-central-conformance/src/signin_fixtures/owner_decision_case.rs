@@ -210,6 +210,12 @@ pub async fn check_record_owner_decision(
     let mut person = fixture.connect_person(&owner).await?;
     let record = json!({"kind":"record","entryId":entry_id});
     let read = json!({"kind":"read","entryId":entry_id});
+    // The machine needed its owner at registration. Isolate the later nonmember read.
+    link.fixture_write(Statement {
+        sql: "DELETE FROM workspace_members WHERE workspace_id=?1 AND person_id=?2",
+        args: vec![text(&workspace), text(&owner.id)],
+    })
+    .await?;
     // Until the Owner is a member, the proposal answers exactly like a
     // missing one, on read and record alike (DA-R10).
     let missing_entry = crate::signin_fixtures::fresh_request_id(link.now_seconds())?;

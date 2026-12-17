@@ -361,6 +361,6 @@ fn an_unadmitted_sender_is_told_to_admit_the_session_not_that_central_is_unavail
     );
     assert_eq!(
         text,
-        "Session not admitted: this session is not registered with Central on this Mac. Run `codex-router session admit --workspace <workspace> --session <session-id>` to admit this session, then try again."
+        "Session not admitted: this session is not registered with Central on this Mac. In this directly opened chat run `codex-router session admit --wait --json` and ask the Mac owner to approve the Switchboard card."
     );
 }

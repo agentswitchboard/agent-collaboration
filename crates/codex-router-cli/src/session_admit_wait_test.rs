@@ -10,12 +10,23 @@ use codex_router_host::{
 use super::{SessionAdmitArguments, run_session_admit};
 use crate::session_approval_wait::approval_link;
 use crate::session_test_host::{
-    APPROVAL, ScriptedAnswer, WORKSPACE, answer_approval, approval, manual_clock, serve_script,
-    snapshot, with_clock_driven,
+    APPROVAL, ScriptedAnswer, WORKSPACE, approval, manual_clock, serve_script, snapshot,
+    with_clock_driven,
 };
 
 const ADMISSION: SessionApprovalAction = SessionApprovalAction::SessionAdmission;
 
+fn answer_approval(approval: codex_router_host::SessionApprovalSummary) -> ScriptedAnswer {
+    Box::new(move |request| {
+        HostTerminalResponse::new(
+            request,
+            TerminalClassification::Succeeded,
+            snapshot(),
+            "approval".into(),
+        )
+        .with_workspace_reply(codex_router_host::WorkspaceReply::Approval { approval })
+    })
+}
 fn pending_admission() -> ScriptedAnswer {
     Box::new(|request| {
         HostTerminalResponse::new(
@@ -60,6 +71,7 @@ fn admitted(root: &std::path::Path) -> ScriptedAnswer {
 
 fn admit_request(approval_id: Option<&str>) -> OperatorRequest {
     OperatorRequest::AdmitSession {
+        selection: Box::new(crate::session_test_host::selection(approval_id.is_some())),
         session_id: "chat-9".to_owned(),
         workspace_id: WORKSPACE.to_owned(),
         harness: Some("claude".to_owned()),
@@ -68,8 +80,13 @@ fn admit_request(approval_id: Option<&str>) -> OperatorRequest {
 }
 
 fn check_request() -> OperatorRequest {
-    OperatorRequest::CheckSessionApproval {
-        approval_id: APPROVAL.to_owned(),
+    OperatorRequest::SessionWorkspace {
+        action: codex_router_host::WorkspaceAction::Poll {
+            session_id: "chat-9".into(),
+            harness: "claude".into(),
+            workspace_id: WORKSPACE.parse().unwrap(),
+            approval_id: APPROVAL.parse().unwrap(),
+        },
     }
 }
 
@@ -78,18 +95,17 @@ fn check_request() -> OperatorRequest {
 async fn admit_waiting(
     script: impl FnOnce(&std::path::Path) -> Vec<ScriptedAnswer>,
 ) -> (Vec<OperatorRequest>, String, Result<(), crate::CliError>) {
-    let root = tempfile::Builder::new()
-        .prefix("wait-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let server = serve_script(root.path(), script(root.path()));
+    let root = tempfile::Builder::new().prefix("wait-").tempdir().unwrap();
+    let mut answers = script(root.path());
+    answers.insert(0, Box::new(crate::session_test_host::select));
+    let server = serve_script(root.path(), answers);
     let clock = manual_clock();
     let mut stdout = Vec::new();
     let answered = with_clock_driven(
         &clock,
         run_session_admit(
             SessionAdmitArguments {
-                workspace_id: WORKSPACE.to_owned(),
+                workspace_id: Some(WORKSPACE.to_owned()),
                 session_id: Some("chat-9".to_owned()),
                 harness: Some("claude".to_owned()),
                 approval_id: None,
@@ -103,7 +119,13 @@ async fn admit_waiting(
         ),
     )
     .await;
-    let received = server.await.unwrap();
+    let mut received = server.await.unwrap();
+    assert!(matches!(
+        received.remove(0),
+        OperatorRequest::SessionWorkspace {
+            action: codex_router_host::WorkspaceAction::Select { .. }
+        }
+    ));
     (received, String::from_utf8(stdout).unwrap(), answered)
 }
 

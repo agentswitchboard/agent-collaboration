@@ -44,32 +44,42 @@ where
         caller: &OwnerCreateCaller,
         target_machine_id: &MachineId,
         workspace_id: &WorkspaceId,
-    ) -> Result<Result<OwnerCreateWitness, RemoteCreateAuthorizationRefusal>, StoreFailure> {
+    ) -> Result<
+        Result<
+            (OwnerCreateWitness, fleet_identity_protocol::EnrollmentId),
+            RemoteCreateAuthorizationRefusal,
+        >,
+        StoreFailure,
+    > {
         // The membership comes first: an unjoined Owner learns nothing about
         // the workspace or the machine.
         let Some(membership) = self.uses_machines(workspace_id, &caller.person_id).await? else {
             return Ok(Err(RemoteCreateAuthorizationRefusal::NotPermitted));
         };
-        if let Err(refusal) = self
+        let enrollment_id = match self
             .check_target_workspace(target_machine_id, None, workspace_id)
             .await?
         {
-            return Ok(Err(refusal));
-        }
+            Ok(id) => id,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
         let Some(allowance_generation) =
             read_active_allowance_generation(self.repository.tx, target_machine_id, workspace_id)
                 .await?
         else {
             return Ok(Err(RemoteCreateAuthorizationRefusal::WorkspaceNotAllowed));
         };
-        Ok(Ok(OwnerCreateWitness {
-            person_id: caller.person_id.clone(),
-            membership_generation: membership.generation,
-            organization_revision: caller.organization_revision,
-            person_revision: caller.person_revision,
-            valid_until_ms: caller.valid_until_ms,
-            allowance_generation,
-        }))
+        Ok(Ok((
+            OwnerCreateWitness {
+                person_id: caller.person_id.clone(),
+                membership_generation: membership.generation,
+                organization_revision: caller.organization_revision,
+                person_revision: caller.person_revision,
+                valid_until_ms: caller.valid_until_ms,
+                allowance_generation,
+            },
+            enrollment_id,
+        )))
     }
 
     /// Re-read every part of the Owner's witness inside the registration

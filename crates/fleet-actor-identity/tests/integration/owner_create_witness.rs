@@ -12,10 +12,6 @@ pub async fn owner_witness(fixture: &SessionStoreFixture) -> CentralCreateGrantA
     let (organization, owner) = (fixture.organization_id().as_str().to_owned(), id(90));
     for (sql, binds) in [
         (
-            "INSERT INTO signin_authorization_floors VALUES (?, 3, 'active', 'policy', 0, 0, 0)",
-            vec![organization.as_str()],
-        ),
-        (
             "INSERT INTO signin_person_authorization_floors VALUES (?, ?, ?, 4, 'active', 0, 0)",
             vec![id(91).as_str(), organization.as_str(), owner.as_str()],
         ),

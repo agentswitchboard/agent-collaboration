@@ -94,6 +94,8 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::PersonSessionApproval(_)
             | CentralCall::SessionActionApproval(_)
+            | CentralCall::CheckSessionStartEligibility(_)
+            | CentralCall::ReadMachineWorkspaces(_)
             | CentralCall::RegisterFleetSession(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)

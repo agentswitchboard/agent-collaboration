@@ -334,6 +334,11 @@ impl InFlight<'_> {
                 agent_program: execute.body.agent_program.clone(),
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::CentralGrant {
+                    execution: fleet_identity_protocol::SessionStartExecution::new(
+                        execute.body.operation_id.clone(),
+                        execute.body.mode.clone(),
+                        execute.body.access,
+                    )?,
                     grant: execute.body.grant.clone(),
                 },
                 mode: RegisterMode::Initial {},

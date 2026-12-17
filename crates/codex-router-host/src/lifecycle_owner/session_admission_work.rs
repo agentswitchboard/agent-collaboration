@@ -16,13 +16,16 @@ pub(super) async fn admit_interactive_session(
     use switchboard_session_registration::{
         InteractiveAdmissionOutcome, PendingSessionAdmissionSummary,
     };
-    let terminal = match admission.admit(input).await {
+    let OperatorRequest::AdmitSession { selection, .. } = &request else {
+        return;
+    };
+    let terminal = match admission.admit_selected(input, selection).await {
         // Nothing was stored and no token issued: the owner approves first.
         Ok(InteractiveAdmissionOutcome::PendingApproval(pending)) => {
             let pending = PendingSessionAdmissionSummary::from(pending);
             let message = format!(
-                "session {} waits for its Mac owner's approval {}: approve the session admission in Switchboard, then run `codex-router session admit --workspace {} --approval-id {}` again",
-                pending.session_id, pending.approval_id, pending.workspace_id, pending.approval_id
+                "session {} waits for its Mac owner's approval {}: ask the Mac owner to approve the Switchboard card, then resume this chat with `codex-router session admit --approval-id {} --wait --json`",
+                pending.session_id, pending.approval_id, pending.approval_id
             );
             HostTerminalResponse::new(
                 request,
@@ -47,6 +50,15 @@ pub(super) async fn admit_interactive_session(
             )
             .with_admitted_session(admitted)
         }
+        Err(switchboard_session_registration::InteractiveAdmissionRefusal::Admission(
+            switchboard_session_registration::InteractiveAdmissionFailure::RaiseUncertain,
+        )) => HostTerminalResponse::new(
+            request,
+            TerminalClassification::Failed,
+            snapshot,
+            "admission raise answer lost".into(),
+        )
+        .with_workspace_reply(switchboard_session_registration::WorkspaceReply::RaiseUncertain {}),
         Err(refusal) => HostTerminalResponse::new(
             request,
             TerminalClassification::Failed,
@@ -60,3 +72,27 @@ pub(super) async fn admit_interactive_session(
 #[cfg(test)]
 #[path = "session_admission_work_test.rs"]
 mod tests;
+
+pub(super) async fn answer_workspace(
+    admission: std::sync::Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
+    request: OperatorRequest,
+    snapshot: HostSnapshot,
+    response: mpsc::Sender<OperatorFrame>,
+) {
+    let OperatorRequest::SessionWorkspace { action } = &request else {
+        return;
+    };
+    let terminal = match admission.workspace_action(action.clone()).await {
+        Ok(reply) => HostTerminalResponse::new(
+            request,
+            TerminalClassification::Succeeded,
+            snapshot,
+            "workspace".into(),
+        )
+        .with_workspace_reply(reply),
+        Err(message) => {
+            HostTerminalResponse::new(request, TerminalClassification::Failed, snapshot, message)
+        }
+    };
+    let _sent = response.send(OperatorFrame::terminal(terminal)).await;
+}

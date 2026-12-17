@@ -193,10 +193,24 @@ impl ExternalProviderSupervisor {
 fn map_local_failure(
     error: &collaboration_protocol::ConversationOperationFailure,
 ) -> switchboard_session_registration::RemoteCreateRefusal {
-    let message = String::from(error.message.clone());
-    if message.contains("full access") || message.contains("bypassPermissions") {
-        switchboard_session_registration::remote_create_full_access_forbidden()
-    } else {
-        switchboard_session_registration::remote_create_execution_failed(message)
+    use switchboard_session_registration::RemoteCreateRefusal as Refusal;
+    // Full-access modes are rejected at the machine boundary. A diagnostic
+    // from a provider after launch cannot establish a zero-effect refusal.
+    if error.effect == ProviderOperationEffect::None {
+        match error.kind {
+            ConversationOperationFailureKind::MachineOwnerNotMember => {
+                return Refusal::MachineOwnerNotMember {};
+            }
+            ConversationOperationFailureKind::CreatorNotAllowed => {
+                return Refusal::CreatorNotAllowed {};
+            }
+            ConversationOperationFailureKind::CrossWorkspaceDelegateDenied => {
+                return Refusal::CrossWorkspaceDelegateDenied {};
+            }
+            _ => {}
+        }
     }
+    switchboard_session_registration::remote_create_execution_failed(
+        "Remote creation failed. Reconcile the original operation on the target Mac.",
+    )
 }

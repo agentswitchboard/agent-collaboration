@@ -29,7 +29,9 @@ use fleet_actor_identity::{
     DEFAULT_REMOTE_CREATE_GRANT_TTL_MS, OwnerCreateCaller, OwnerCreateWitness,
     PendingCreateGrantBinding, RemoteCreateAuthorizationRefusal, SessionService,
 };
-use fleet_identity_protocol::{OrganizationId, PresentedSessionSecret, SessionCreateGrant};
+use fleet_identity_protocol::{
+    EnrollmentId, OrganizationId, PresentedSessionSecret, SessionCreateGrant,
+};
 use fleet_lent_transaction::CentralTransaction;
 use fleet_rpc::Envelope;
 use sqlx_core::{
@@ -55,6 +57,7 @@ enum ParentPrecheckOutcome {
 enum OwnerPrecheckOutcome {
     Authorized {
         witness: OwnerCreateWitness,
+        enrollment_id: EnrollmentId,
         now: EngineTime,
     },
     /// The Owner is no longer an active member with `UseMachines`.
@@ -217,12 +220,10 @@ where
                     request,
                     parent.resolved_workspace_id,
                     CentralCreateGrantAuthority::ParentSession {
-                        parent_central_session_id: parent.parent_central_session_id.clone(),
+                        parent_central_session_id: parent.parent_central_session_id,
                         parent_attachment: parent.parent_attachment,
                     },
-                    RemoteCreateCreator::ParentSession {
-                        parent_central_session_id: parent.parent_central_session_id,
-                    },
+                    parent.target_enrollment_id,
                     now,
                 )
                 .await?;
@@ -277,7 +278,11 @@ where
                             .await
                             .map_err(SessionApplyFailure::Store)?;
                         let stored = match outcome {
-                            Ok(witness) => OwnerPrecheckOutcome::Authorized { witness, now },
+                            Ok((witness, enrollment_id)) => OwnerPrecheckOutcome::Authorized {
+                                witness,
+                                enrollment_id,
+                                now,
+                            },
                             Err(RemoteCreateAuthorizationRefusal::NotPermitted) => {
                                 OwnerPrecheckOutcome::NotPermitted
                             }
@@ -308,8 +313,12 @@ where
             else {
                 return Err(StoreFailure::Unavailable);
             };
-            let (witness, now) = match precheck {
-                OwnerPrecheckOutcome::Authorized { witness, now } => (witness, now),
+            let (witness, enrollment_id, now) = match precheck {
+                OwnerPrecheckOutcome::Authorized {
+                    witness,
+                    enrollment_id,
+                    now,
+                } => (witness, enrollment_id, now),
                 OwnerPrecheckOutcome::NotPermitted => {
                     return Ok(PersonCreateSessionOutcome::NotPermitted);
                 }
@@ -319,16 +328,13 @@ where
             // Step 2 (no transaction / no turn held): mint Owner grant & CallMac. The
             // target records the verified Person, never its own Owner (DA-R5).
             let membership_generation = witness.membership_generation;
-            let creator = RemoteCreateCreator::Person {
-                person_id: witness.person_id.clone(),
-            };
             let reply = self
                 .mint_and_execute_remote_create(
                     organization,
                     request,
                     workspace_id.clone(),
                     CentralCreateGrantAuthority::Owner(witness),
-                    creator,
+                    enrollment_id,
                     now,
                 )
                 .await?;
@@ -357,7 +363,7 @@ where
         request: CreateRemoteSessionRequest,
         workspace_id: WorkspaceId,
         authority: CentralCreateGrantAuthority,
-        creator: RemoteCreateCreator,
+        authorized_enrollment_id: EnrollmentId,
         now: EngineTime,
     ) -> Result<CreateRemoteSessionReply, StoreFailure> {
         let target_enrollment_id = match self
@@ -373,6 +379,22 @@ where
             }
         };
 
+        if target_enrollment_id != authorized_enrollment_id {
+            return Ok(CreateRemoteSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::MachineOffline {},
+            });
+        }
+        let creator = match &authority {
+            CentralCreateGrantAuthority::Owner(witness) => RemoteCreateCreator::Person {
+                person_id: witness.person_id.clone(),
+            },
+            CentralCreateGrantAuthority::ParentSession {
+                parent_central_session_id,
+                ..
+            } => RemoteCreateCreator::ParentSession {
+                parent_central_session_id: parent_central_session_id.clone(),
+            },
+        };
         let mut grant_bytes = Zeroizing::new([0_u8; 32]);
         if (self.inputs.fill_secret)(&mut grant_bytes).is_err() {
             return Err(StoreFailure::Unavailable);
@@ -387,6 +409,12 @@ where
         let grant_guard = self.pending_create_grants.register(
             &grant,
             PendingCreateGrantBinding {
+                execution: fleet_identity_protocol::SessionStartExecution::new(
+                    request.operation_id.clone(),
+                    request.mode.clone(),
+                    request.access,
+                )
+                .map_err(|_| StoreFailure::Unavailable)?,
                 organization_id: organization.clone(),
                 target_machine_id: request.target_machine_id.clone(),
                 target_enrollment_id: target_enrollment_id.clone(),
@@ -490,8 +518,14 @@ fn map_auth_refusal(refusal: RemoteCreateAuthorizationRefusal) -> CreateRemoteSe
         RemoteCreateAuthorizationRefusal::WorkspaceNotAllowed => {
             CreateRemoteSessionRefusal::WorkspaceNotAllowed {}
         }
-        RemoteCreateAuthorizationRefusal::WorkspaceCollaborationRequired => {
-            CreateRemoteSessionRefusal::WorkspaceCollaborationRequired {}
+        RemoteCreateAuthorizationRefusal::MachineOffline => {
+            CreateRemoteSessionRefusal::MachineOffline {}
+        }
+        RemoteCreateAuthorizationRefusal::MachineOwnerNotMember => {
+            CreateRemoteSessionRefusal::MachineOwnerNotMember {}
+        }
+        RemoteCreateAuthorizationRefusal::CrossWorkspaceDelegateDenied => {
+            CreateRemoteSessionRefusal::CrossWorkspaceDelegateDenied {}
         }
     }
 }

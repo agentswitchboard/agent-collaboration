@@ -5,3 +5,4 @@ mod crate_layers;
 #[cfg(test)]
 mod holder_refusal_cleanup;
 mod module_cycles;
+mod router_launch_boundary;

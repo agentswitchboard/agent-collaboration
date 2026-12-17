@@ -159,6 +159,18 @@ impl SessionStoreFixture {
         let machine = fixture.caller.machine_id.clone();
         let enrollment = fixture.caller.enrollment_id.clone();
         fixture.add_machine(&machine, &enrollment, 3).await;
+        fixture
+            .execute(
+                "INSERT INTO signin_authorization_floors VALUES (?,3,'active','policy',0,0,0)",
+                &[fixture.organization_id().as_str()],
+            )
+            .await;
+        fixture
+            .execute(
+                "INSERT INTO signin_person_authorization_floors VALUES (?,?,?,4,'active',0,0)",
+                &[&id(93), fixture.organization_id().as_str(), &id(4)],
+            )
+            .await;
         fixture.add_workspace(WORKSPACE, "active").await;
         fixture.allow(&machine, WORKSPACE).await;
         fixture
@@ -212,6 +224,8 @@ impl SessionStoreFixture {
             &[&id(number), &format!("Workspace {number}"), state, FIXED_TIME, FIXED_TIME],
         )
         .await;
+        self.execute("INSERT INTO workspace_members (membership_id, workspace_id, person_id, role, state, membership_generation, added_via, added_by_person_id, created_at, updated_at) VALUES (?,?,?,'workspace_manager','active',1,'owner_self_join',?,?,?)",
+            &[&id(self.seeded_rows.fetch_add(1,std::sync::atomic::Ordering::Relaxed)), &id(number), &id(4), &id(4), FIXED_TIME, FIXED_TIME]).await;
     }
 
     /// The machine may use the workspace now.

@@ -4,7 +4,7 @@ use super::{HostConversationFixture, fixture_session_key_custody, router_default
 use router_clock::ManualClock;
 use serde_json::json;
 use std::{path::Path, sync::Arc};
-use switchboard_session_registration::RegistrationFailure;
+use switchboard_session_registration::{RegistrationFailure, WorkspaceSelectionError};
 
 pub(super) async fn assert_unavailable_defaults(
     system: &switchboard_message_system::MessageSystem,
@@ -31,16 +31,21 @@ pub(super) async fn assert_unavailable_defaults(
         let authority = router_default();
         let request = start_request(&host, root.path(), &authority);
         let operation = request.operation_id.clone();
-        let answer = host
-            .supervisor
-            .inner
-            .central_start_admission
-            .get()
-            .unwrap()
-            .admit_fixture_start(request, authority);
+        let registrar = host.supervisor.inner.central_start_admission.get().unwrap();
+        let admitted = registrar.admit_fixture_start(request, authority).unwrap();
+        let answer = registrar.prepare_start(admitted).await;
         match (settings.get("sessions"), answer) {
-            (None, Err(RegistrationFailure::RouterDefaultWorkspaceMissing))
-            | (Some(_), Err(RegistrationFailure::RouterDefaultWorkspaceInvalid)) => {}
+            (
+                None,
+                Err(RegistrationFailure::Selection(WorkspaceSelectionError::Ambiguous {
+                    allowed_count: 2,
+                    hint: switchboard_session_registration::WorkspaceHint::Show,
+                })),
+            )
+            | (
+                Some(_),
+                Err(RegistrationFailure::Selection(WorkspaceSelectionError::LegacySettingsSection)),
+            ) => {}
             _ => panic!("expected the specific typed Router-default refusal for {settings}"),
         }
         let mut store = host.store.lock().await;

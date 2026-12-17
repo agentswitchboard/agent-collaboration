@@ -188,3 +188,39 @@ impl CorrelatedRpc for ReattachSessionRpc {
         checked.into_wire()
     }
 }
+
+pub struct CheckSessionStartEligibilityRpc;
+impl Rpc for CheckSessionStartEligibilityRpc {
+    type Target = OrganizationId;
+    type Request = fleet_identity_protocol::CheckSessionStartEligibility;
+    type Reply = fleet_identity_protocol::SessionStartEligibility;
+}
+impl CorrelatedRpc for CheckSessionStartEligibilityRpc {
+    type ReplyContext = (workspace_ids::WorkspaceId, Option<[u8; 32]>);
+    type CheckedReply = Self::Reply;
+    type InvalidReply = SessionReplyMismatch;
+    fn reply_context(request: &Self::Request) -> Self::ReplyContext {
+        (request.workspace_id.clone(), request.binding().ok())
+    }
+    fn check_reply(
+        context: Self::ReplyContext,
+        reply: Self::Reply,
+    ) -> Result<Self::CheckedReply, Self::InvalidReply> {
+        if let fleet_identity_protocol::SessionStartEligibility::Eligible {
+            workspace_id,
+            binding,
+        } = &reply
+            && (workspace_id != &context.0 || Some(*binding) != context.1)
+        {
+            return Err(SessionReplyMismatch::StartBinding);
+        }
+        Ok(reply)
+    }
+    fn into_wire(checked: Self::CheckedReply) -> Self::Reply {
+        checked
+    }
+}
+
+#[cfg(test)]
+#[path = "session_lifecycle_rpc_test.rs"]
+mod tests;

@@ -49,7 +49,7 @@ fn register_requests_cover_both_kinds_modes_creators_and_workspace_choices() {
             ("session/nothing", "ordinary", true, "initial"),
         ),
         (
-            json!({"kind":"centralGrant","grant":SECRET}),
+            json!({"kind":"centralGrant","grant":SECRET,"execution":{"operationId":SESSION,"mode":"auto","access":"workspaceWrite"}}),
             json!({"kind":"delegate","parent":SESSION}),
             json!(WORKSPACE),
             "initial",
@@ -80,7 +80,8 @@ fn register_requests_cover_both_kinds_modes_creators_and_workspace_choices() {
                     PresentedSessionSecret::Nothing {} => "session/nothing",
                 }
             }
-            SessionCreator::CentralGrant { grant } => {
+            SessionCreator::CentralGrant { grant, execution } => {
+                assert_eq!(execution.operation_id.as_str(), SESSION);
                 assert_eq!(grant.expose_secret(), SECRET);
                 assert!(!format!("{grant:?}").contains(SECRET));
                 "centralGrant"
@@ -161,7 +162,8 @@ fn register_replies_have_every_creator_admission_and_final_case() {
         "workspaceNotFound",
         "workspaceNotActive",
         "workspaceNotAllowed",
-        "workspaceCollaborationRequired",
+        "crossWorkspaceDelegateDenied",
+        "machineOwnerNotMember",
         "creatorNotAllowed",
         "parentNotValid",
         "admissionApprovalNotUsable",
@@ -211,8 +213,9 @@ fn register_replies_have_every_creator_admission_and_final_case() {
                     RegisterSessionRefusal::WorkspaceNotFound {} => "workspaceNotFound",
                     RegisterSessionRefusal::WorkspaceNotActive {} => "workspaceNotActive",
                     RegisterSessionRefusal::WorkspaceNotAllowed {} => "workspaceNotAllowed",
-                    RegisterSessionRefusal::WorkspaceCollaborationRequired {} => {
-                        "workspaceCollaborationRequired"
+                    RegisterSessionRefusal::MachineOwnerNotMember {} => "machineOwnerNotMember",
+                    RegisterSessionRefusal::CrossWorkspaceDelegateDenied {} => {
+                        "crossWorkspaceDelegateDenied"
                     }
                     RegisterSessionRefusal::CreatorNotAllowed {} => "creatorNotAllowed",
                     RegisterSessionRefusal::ParentNotValid {} => "parentNotValid",
@@ -459,4 +462,21 @@ fn permute(values: &mut [Value], index: usize, visit: &mut impl FnMut(&[Value]))
             values.swap(index, choice);
         }
     }
+}
+
+#[test]
+fn central_grant_requires_the_complete_execution_binding() {
+    for execution in [
+        json!(null),
+        json!({}),
+        json!({"operationId":SESSION,"mode":" ","access":"workspaceWrite"}),
+        json!({"operationId":SESSION,"mode":"auto","access":"fullAccess"}),
+        json!({"operationId":"x".repeat(129),"mode":"auto","access":"workspaceWrite"}),
+    ] {
+        assert_rejected::<SessionCreator>(
+            &json!({"kind":"centralGrant","grant":SECRET,"execution":execution}),
+        );
+    }
+    assert_rejected::<SessionCreator>(&json!({"kind":"centralGrant","grant":SECRET}));
+    assert_rejected::<RegisterSessionRefusal>(&json!({"kind":"workspaceCollaborationRequired"}));
 }

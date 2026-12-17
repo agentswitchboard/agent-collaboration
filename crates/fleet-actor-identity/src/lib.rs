@@ -18,13 +18,13 @@ mod session_state;
 
 pub use authenticated_session::{AuthenticatedSession, ScopedSession};
 pub use central_create_grant::{
-    AuthenticatedRemoteCreateParent, CentralCreateGrantAuthority, CentralCreateGrantConsumer,
-    ConsumedCentralCreateGrant, NoCentralCreateGrants, OwnerCreateCaller, OwnerCreateWitness,
-    ParentAttachmentFence, PendingGrantCommit, PendingGrantSettlementRecorder,
+    AuthenticatedRemoteCreateParent, CentralCreateGrantAuthority, OwnerCreateCaller,
+    OwnerCreateWitness, ParentAttachmentFence, PendingGrantSettlementRecorder,
     RemoteCreateAuthorizationRefusal, SettledRemoteCreateGrant,
 };
 pub use pending_create_grants::{
-    DEFAULT_REMOTE_CREATE_GRANT_TTL_MS, PendingCreateGrantBinding, PendingCreateGrantGuard,
+    CentralCreateGrantConsumer, DEFAULT_REMOTE_CREATE_GRANT_TTL_MS, NoCentralCreateGrants,
+    ObservedCreateGrant, PendingCreateGrantBinding, PendingCreateGrantGuard, PendingGrantCommit,
     PendingRemoteCreateGrants,
 };
 pub use person_actor_repository::PersonActorRepository;

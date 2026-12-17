@@ -10,6 +10,8 @@ use workspace_ids::{CentralSessionId, SessionId, SessionRef};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SessionReplyMismatch {
+    #[error("the eligibility reply does not match this start")]
+    StartBinding,
     #[error("the session reply names a different agent session than the request")]
     AgentSessionMismatch,
     #[error("only a session creator can receive a creator answer")]
@@ -20,8 +22,8 @@ pub enum SessionReplyMismatch {
     ParentForOrdinarySession,
     #[error("only an ordinary register naming no workspace can receive WorkspaceRequired")]
     WorkspaceRequiredUnexpected,
-    #[error("only a delegate naming its own workspace can need a collaboration")]
-    CollaborationUnexpected,
+    #[error("only a delegate naming its workspace may cross workspaces")]
+    CrossWorkspaceUnexpected,
     #[error("only an admission-approval register can be refused for its approval")]
     AdmissionApprovalUnexpected,
     #[error("the end answer names a different central session than the request")]
@@ -131,9 +133,9 @@ impl RegisterReplyContext {
                 Err(SessionReplyMismatch::WorkspaceRequiredUnexpected)
             }
             Reply::Refused {
-                reason: RegisterSessionRefusal::WorkspaceCollaborationRequired {},
+                reason: RegisterSessionRefusal::CrossWorkspaceDelegateDenied {},
             } if !self.delegate || !self.names_workspace => {
-                Err(SessionReplyMismatch::CollaborationUnexpected)
+                Err(SessionReplyMismatch::CrossWorkspaceUnexpected)
             }
             Reply::Registered { .. }
             | Reply::AlreadyRegistered {}

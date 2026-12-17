@@ -237,6 +237,12 @@ async fn registration_reply(
             agent_program: execute.agent_program.clone(),
             session_kind: SessionKind::Ordinary {},
             creator: SessionCreator::CentralGrant {
+                execution: fleet_identity_protocol::SessionStartExecution::new(
+                    execute.operation_id.clone(),
+                    execute.mode.clone(),
+                    execute.access,
+                )
+                .unwrap(),
                 grant: execute.grant.clone(),
             },
             mode: RegisterMode::Initial {},
@@ -517,4 +523,47 @@ fn owner() -> OwnerCreateAuthority {
         valid_until_ms: fleet_identity_protocol::UnixMillis::try_from(ATTACHMENT_EXPIRES_MS)
             .unwrap(),
     }
+}
+
+#[tokio::test]
+async fn d136_reenrollment_between_owner_check_and_lookup_never_dispatches() {
+    let store = Arc::new(CompositionStore::open().await);
+    let machine = store.machine().await;
+    store
+        .register_session(&machine, "prior-session", 1, 1_000)
+        .await;
+    store.seed_owner_member().await;
+    let other = EnrollmentId::try_from("019a0000-0000-7000-8000-000000005222".to_owned()).unwrap();
+    assert_ne!(machine.enrollment_id(), &other);
+    let dispatcher = OrganizationLinkDispatcher::new(
+        StoreTx(Arc::clone(&store)),
+        StoreTx(store),
+        Arc::new(DummyApprovalTransport),
+        Arc::new(FixedClock(2_000)),
+        Arc::new(CountingIds::default()),
+        fill_secret,
+    )
+    .with_remote_create_transport(Arc::new(ScriptedRemoteCreateTransport {
+        enrollment: other,
+        // Any attempted execution fails the test in the transport.
+        on_execute: Mutex::new(None),
+    }));
+    let outcome = dispatcher
+        .dispatch_person_create_session(
+            &organization(),
+            owner(),
+            owner_create_request(
+                "019a0000-0000-7000-8000-000000005221",
+                machine.machine_id().clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            PersonCreateSessionOutcome::Refused(CreateRemoteSessionRefusal::MachineOffline {})
+        ),
+        "{outcome:?}"
+    );
 }

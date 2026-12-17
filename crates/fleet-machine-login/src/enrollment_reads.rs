@@ -505,3 +505,19 @@ mod tests;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "enrollment_reads_store_test.rs"]
 mod store_tests;
+
+pub async fn read_current_session_enrollment<T: CentralTransaction>(
+    tx: &mut T,
+    machine: &MachineId,
+) -> Result<Option<EnrollmentId>, StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    Ok(read_lent_current_link_approval(tx, machine.as_str())
+        .await?
+        .map(|approval| approval.id))
+}

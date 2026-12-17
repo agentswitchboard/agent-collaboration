@@ -74,6 +74,12 @@ fn owner_only_token_file_answers_the_exact_token() {
 
     // Assert
     assert_eq!(token.as_deref().map(String::as_str), Some(TOKEN));
+    let other =
+        caller_bearer_token(&router.service_directory(), claude_caller(OTHER_SESSION)).unwrap();
+    assert!(
+        other.is_none(),
+        "another chat's ordinary identity must not select this token"
+    );
 }
 
 #[test]

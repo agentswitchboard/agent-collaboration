@@ -1,11 +1,12 @@
 //! SQLite-backed Central grant consumption, single-use replay rejection, cross-workspace
-//! bilateral collaboration checks, and Lane 3 old-host fencing invariants.
+//! delegate confinement, and Lane 3 old-host fencing invariants.
 
 use std::sync::Arc;
 
 use fleet_actor_identity::{
-    CentralCreateGrantAuthority, PendingCreateGrantBinding, PendingRemoteCreateGrants,
-    RemoteCreateAuthorizationRefusal, SessionCallOutcome, SessionLookupScope,
+    CentralCreateGrantAuthority, CentralCreateGrantConsumer, PendingCreateGrantBinding,
+    PendingRemoteCreateGrants, RemoteCreateAuthorizationRefusal, SessionCallOutcome,
+    SessionLookupScope,
 };
 use fleet_identity_protocol::{
     EnrollmentId, HarnessKind, PresentedSessionSecret, RegisterFleetSession,
@@ -32,7 +33,15 @@ fn grant_request(
         workspace_id: Some(workspace_id),
         agent_program,
         session_kind,
-        creator: SessionCreator::CentralGrant { grant },
+        creator: SessionCreator::CentralGrant {
+            grant,
+            execution: fleet_identity_protocol::SessionStartExecution::new(
+                "op-1".into(),
+                "auto".into(),
+                fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+            )
+            .unwrap(),
+        },
         mode,
         title: None,
     }
@@ -58,6 +67,12 @@ async fn owner_grant_is_single_use_create_only_and_bound_to_target_machine() {
     let _guard = grants.register(
         &grant,
         PendingCreateGrantBinding {
+            execution: fleet_identity_protocol::SessionStartExecution::new(
+                "op-1".into(),
+                "auto".into(),
+                fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+            )
+            .unwrap(),
             organization_id: fixture.organization_id().clone(),
             target_machine_id: mac_b.clone(),
             target_enrollment_id: enr_b.clone(),
@@ -182,7 +197,7 @@ async fn owner_grant_is_single_use_create_only_and_bound_to_target_machine() {
 }
 
 #[tokio::test]
-async fn parent_grant_enforces_old_host_fencing_and_cross_workspace_collaboration() {
+async fn parent_grant_enforces_old_host_fencing_and_workspace_equality() {
     let mut fixture = SessionStoreFixture::new().await;
     let mac_a = fixture.caller.machine_id.clone();
     let enr_a = fixture.caller.enrollment_id.clone();
@@ -220,11 +235,27 @@ async fn parent_grant_enforces_old_host_fencing_and_cross_workspace_collaboratio
         .unwrap();
     assert_eq!(
         precheck_no_collab,
-        Err(RemoteCreateAuthorizationRefusal::WorkspaceCollaborationRequired)
+        Err(RemoteCreateAuthorizationRefusal::CrossWorkspaceDelegateDenied)
     );
 
-    // Enable bilateral collaboration -> precheck succeeds and captures exact parent attachment.
+    // Communication permission cannot override the parent workspace.
     fixture.collaborate(WORKSPACE, other_ws, "active").await;
+    assert_eq!(
+        fixture
+            .authorize_parent_remote_create_on(
+                &mac_a_conn,
+                &parent_id,
+                &PresentedSessionSecret::Secret {
+                    secret: parent_secret.clone()
+                },
+                &mac_b,
+                Some(workspace(other_ws)),
+                1_550
+            )
+            .await
+            .unwrap(),
+        Err(RemoteCreateAuthorizationRefusal::CrossWorkspaceDelegateDenied)
+    );
     let authorized = fixture
         .authorize_parent_remote_create_on(
             &mac_a_conn,
@@ -233,12 +264,12 @@ async fn parent_grant_enforces_old_host_fencing_and_cross_workspace_collaboratio
                 secret: parent_secret.clone(),
             },
             &mac_b,
-            Some(workspace(other_ws)),
+            Some(workspace(WORKSPACE)),
             1_600,
         )
         .await
         .unwrap()
-        .expect("authorized after bilateral collaboration");
+        .expect("authorized in the parent workspace");
     assert_eq!(authorized.parent_attachment.machine_id, mac_a);
     assert_eq!(authorized.parent_attachment.enrollment_id, enr_a);
     assert_eq!(
@@ -255,15 +286,21 @@ async fn parent_grant_enforces_old_host_fencing_and_cross_workspace_collaboratio
 
     let grants = Arc::new(PendingRemoteCreateGrants::new());
 
-    // Register Delegate successfully on Mac B in other_ws.
+    // Register Delegate successfully on Mac B in the parent workspace.
     let ok_grant = SessionCreateGrant::from_bytes(&[0x61; 32]);
     let _g1 = grants.register(
         &ok_grant,
         PendingCreateGrantBinding {
+            execution: fleet_identity_protocol::SessionStartExecution::new(
+                "op-1".into(),
+                "auto".into(),
+                fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+            )
+            .unwrap(),
             organization_id: fixture.organization_id().clone(),
             target_machine_id: mac_b.clone(),
             target_enrollment_id: enr_b.clone(),
-            workspace_id: workspace(other_ws),
+            workspace_id: workspace(WORKSPACE),
             agent_program: HarnessKind::Claude,
             authority: CentralCreateGrantAuthority::ParentSession {
                 parent_central_session_id: parent_id.clone(),
@@ -278,7 +315,7 @@ async fn parent_grant_enforces_old_host_fencing_and_cross_workspace_collaboratio
             &mac_b_conn,
             grant_request(
                 "delegate-on-b",
-                workspace(other_ws),
+                workspace(WORKSPACE),
                 HarnessKind::Claude,
                 SessionKind::Delegate {
                     parent: parent_id.clone(),
@@ -326,6 +363,12 @@ async fn parent_grant_enforces_old_host_fencing_and_cross_workspace_collaboratio
     let _g2 = grants.register(
         &fenced_grant,
         PendingCreateGrantBinding {
+            execution: fleet_identity_protocol::SessionStartExecution::new(
+                "op-1".into(),
+                "auto".into(),
+                fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+            )
+            .unwrap(),
             organization_id: fixture.organization_id().clone(),
             target_machine_id: mac_b.clone(),
             target_enrollment_id: enr_b.clone(),
@@ -437,6 +480,12 @@ async fn setup_live_parent_and_grant(
     let guard = grants.register(
         &grant,
         PendingCreateGrantBinding {
+            execution: fleet_identity_protocol::SessionStartExecution::new(
+                "op-1".into(),
+                "auto".into(),
+                fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+            )
+            .unwrap(),
             organization_id: fixture.organization_id().clone(),
             target_machine_id: mac_b,
             target_enrollment_id: enr_b,
@@ -567,4 +616,134 @@ async fn parent_grant_fences_detached_parent_with_session_ended() {
         0,
         "detached parent grant must commit zero delegate rows"
     );
+}
+
+#[test]
+fn hegel_d136_refusals_leave_the_issued_parent_grant_usable_until_commit() {
+    use fleet_identity_protocol::RemoteSessionAccess;
+    use hegel::generators as gs;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut reached = [false; 8];
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        let change = case.draw(gs::integers::<u8>().max_value(7));
+        let other = case.draw(gs::integers::<u16>().min_value(900).max_value(999));
+        runtime.block_on(async {
+            let (mut fixture, connection, parent, grants, guard, grant) =
+                setup_live_parent_and_grant(31, "parent", 0x45).await;
+            let valid = grant_request(
+                "child",
+                workspace(WORKSPACE),
+                HarnessKind::Claude,
+                SessionKind::Delegate { parent },
+                grant,
+                RegisterMode::Initial {},
+            );
+            let pending = || {
+                let SessionCreator::CentralGrant { grant, .. } = &valid.creator else {
+                    panic!("fixture requires a Central grant")
+                };
+                grants
+                    .observe_grant(
+                        grant,
+                        connection.organization_id(),
+                        connection.machine_id(),
+                        connection.enrollment_id(),
+                        time(3_001),
+                    )
+                    .is_some()
+            };
+            let mut altered = valid.clone();
+            let SessionCreator::CentralGrant { execution, .. } = &mut altered.creator else {
+                panic!("fixture requires a Central grant")
+            };
+            let expected = match change {
+                0 => {
+                    altered.session_kind = SessionKind::Ordinary {};
+                    RegisterSessionRefusal::CreatorNotAllowed {}
+                }
+                1 => {
+                    fixture.add_workspace(other, "active").await;
+                    fixture.allow(connection.machine_id(), other).await;
+                    altered.workspace_id = Some(workspace(other));
+                    RegisterSessionRefusal::CrossWorkspaceDelegateDenied {}
+                }
+                2 => {
+                    altered.session_kind = SessionKind::Delegate {
+                        parent: id(other).parse().unwrap(),
+                    };
+                    RegisterSessionRefusal::ParentNotValid {}
+                }
+                3 => {
+                    altered.mode = RegisterMode::CrashRecovery {};
+                    RegisterSessionRefusal::CreatorNotAllowed {}
+                }
+                4 => {
+                    execution.operation_id = id(other).try_into().unwrap();
+                    RegisterSessionRefusal::CreatorNotAllowed {}
+                }
+                5 => {
+                    execution.mode = "plan".to_owned().try_into().unwrap();
+                    RegisterSessionRefusal::CreatorNotAllowed {}
+                }
+                6 => {
+                    execution.access = RemoteSessionAccess::WriteRestricted;
+                    RegisterSessionRefusal::CreatorNotAllowed {}
+                }
+                7 => {
+                    fixture
+                        .execute("UPDATE workspace_members SET role='workspace_member'", &[])
+                        .await;
+                    RegisterSessionRefusal::MachineOwnerNotMember {}
+                }
+                _ => panic!("case exceeds generator bounds"),
+            };
+            let result = fixture
+                .register_with_grants_on(&connection, altered, 3_000, grants.as_ref())
+                .await
+                .unwrap();
+            assert_eq!(
+                result,
+                SessionCallOutcome::Answered(RegisterFleetSessionReply::Refused {
+                    reason: expected
+                })
+            );
+            assert!(pending());
+            assert_eq!(
+                fixture
+                    .count("SELECT COUNT(*) FROM actor_machine_sessions")
+                    .await,
+                1
+            );
+            if change == 7 {
+                fixture
+                    .execute("UPDATE workspace_members SET role='workspace_manager'", &[])
+                    .await;
+            }
+            let result = fixture
+                .register_with_grants_on(&connection, valid.clone(), 3_001, grants.as_ref())
+                .await
+                .unwrap();
+            let SessionCallOutcome::Answered(RegisterFleetSessionReply::Registered {
+                central_session_id,
+                address,
+                ..
+            }) = result
+            else {
+                panic!("valid retry did not commit")
+            };
+            assert!(!pending());
+            assert!(guard.verify_settled(
+                &central_session_id,
+                connection.machine_id(),
+                &address.session_id
+            ));
+            reached[usize::from(change)] = true;
+        });
+    })
+    .settings(hegel::Settings::new().test_cases(48))
+    .run();
+    assert_eq!(reached, [true; 8]);
 }

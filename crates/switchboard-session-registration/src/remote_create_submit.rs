@@ -18,8 +18,7 @@ use switchboard_message_system::{CentralWorkOutcome, CentralWorkPort};
 use workspace_ids::{MachineId, WorkspaceId};
 
 use crate::{
-    AdmittedProviderStart, OperatorWorkspaceSelection, ProviderSessionRegistration,
-    ProviderStartAuthority, RegistrationFailure,
+    AdmittedProviderStart, ProviderSessionRegistration, ProviderStartAuthority, RegistrationFailure,
 };
 
 impl ProviderSessionRegistration {
@@ -41,36 +40,6 @@ impl ProviderSessionRegistration {
         let link = self
             .registered_link()
             .map_err(|_| RegistrationFailure::LinkChanged)?;
-        let authority = match authority {
-            ProviderStartAuthority::Operator { workspace } => {
-                let workspace = match workspace {
-                    OperatorWorkspaceSelection::Named(workspace) => workspace,
-                    OperatorWorkspaceSelection::RouterDefault => self
-                        .default_workspace
-                        .clone()?
-                        .ok_or(RegistrationFailure::RouterDefaultWorkspaceMissing)?,
-                };
-                ProviderStartAuthority::Operator { workspace }
-            }
-            ProviderStartAuthority::Session {
-                creator,
-                workspace,
-                delegate,
-            } => ProviderStartAuthority::Session {
-                creator,
-                workspace,
-                delegate,
-            },
-            ProviderStartAuthority::CentralGrant {
-                grant,
-                workspace,
-                parent,
-            } => ProviderStartAuthority::CentralGrant {
-                grant,
-                workspace,
-                parent,
-            },
-        };
         Ok(AdmittedProviderStart {
             request,
             authority,
@@ -85,15 +54,10 @@ impl ProviderSessionRegistration {
         request: ConversationCreateRequest,
         creator: SessionRef,
         workspace: Option<WorkspaceId>,
-        delegate: bool,
     ) -> Result<AdmittedProviderStart, RegistrationFailure> {
         self.admit_exact_start(
             request,
-            ProviderStartAuthority::Session {
-                creator,
-                workspace,
-                delegate,
-            },
+            ProviderStartAuthority::Session { creator, workspace },
         )
     }
 
@@ -231,7 +195,7 @@ impl ProviderSessionRegistration {
             }) => {
                 let service_id =
                     UuidIdentity::try_from(provider_endpoint.service_id).map_err(|_| {
-                        remote_failure(
+                        uncertain_remote_failure(
                             ConversationOperationFailureKind::ProtocolViolation,
                             "target Mac returned an invalid providerEndpoint.serviceId",
                             op_id.clone(),
@@ -240,7 +204,7 @@ impl ProviderSessionRegistration {
                     })?;
                 let endpoint_id =
                     EndpointId::try_from(provider_endpoint.endpoint_id).map_err(|_| {
-                        remote_failure(
+                        uncertain_remote_failure(
                             ConversationOperationFailureKind::ProtocolViolation,
                             "target Mac returned an invalid providerEndpoint.endpointId",
                             op_id.clone(),
@@ -249,7 +213,7 @@ impl ProviderSessionRegistration {
                     })?;
                 let session_id = SessionId::try_from(target.session_id.as_str().to_owned())
                     .map_err(|_| {
-                        remote_failure(
+                        uncertain_remote_failure(
                             ConversationOperationFailureKind::ProtocolViolation,
                             "Central returned an invalid target session ID",
                             op_id.clone(),
@@ -279,14 +243,20 @@ impl ProviderSessionRegistration {
                 op_id,
                 endpoint,
             )),
-            CentralWorkOutcome::RefusedByLink(_)
-            | CentralWorkOutcome::NotReached(_)
-            | CentralWorkOutcome::AnswerLost(_) => Err(remote_failure(
+            CentralWorkOutcome::AnswerLost(_) => Err(uncertain_remote_failure(
                 ConversationOperationFailureKind::Unavailable,
-                "Central link unavailable while creating remote session",
+                "Central may have created the remote session. Reconcile the original operation before retrying.",
                 op_id,
                 endpoint,
             )),
+            CentralWorkOutcome::RefusedByLink(_) | CentralWorkOutcome::NotReached(_) => {
+                Err(remote_failure(
+                    ConversationOperationFailureKind::Unavailable,
+                    "Central link unavailable while creating remote session",
+                    op_id,
+                    endpoint,
+                ))
+            }
         }
     }
 }
@@ -296,6 +266,11 @@ fn map_remote_refusal(
     operation_id: OperationId,
     endpoint: EndpointRef,
 ) -> ConversationOperationFailure {
+    let effect = if matches!(reason, CreateRemoteSessionRefusal::ExecutionFailed { .. }) {
+        ProviderOperationEffect::Unknown
+    } else {
+        ProviderOperationEffect::None
+    };
     let (kind, message): (ConversationOperationFailureKind, String) = match reason {
         CreateRemoteSessionRefusal::AuthenticationRequired {} => (
             ConversationOperationFailureKind::AuthenticationRequired,
@@ -321,10 +296,21 @@ fn map_remote_refusal(
             ConversationOperationFailureKind::AuthenticationRequired,
             "the target Mac is not allowed to use the requested workspace".to_owned(),
         ),
-        CreateRemoteSessionRefusal::WorkspaceCollaborationRequired {} => (
-            ConversationOperationFailureKind::AuthenticationRequired,
-            "cross-workspace delegate creation requires bilateral workspace collaboration"
-                .to_owned(),
+        CreateRemoteSessionRefusal::CrossWorkspaceDelegateDenied {} => (
+            ConversationOperationFailureKind::CrossWorkspaceDelegateDenied,
+            fleet_identity_protocol::CROSS_WORKSPACE_DELEGATE_MESSAGE.to_owned(),
+        ),
+        CreateRemoteSessionRefusal::MachineOwnerNotMember {} => (
+            ConversationOperationFailureKind::MachineOwnerNotMember,
+            RegistrationFailure::Refused(
+                fleet_identity_protocol::RegisterSessionRefusal::MachineOwnerNotMember {},
+            )
+            .message()
+            .into(),
+        ),
+        CreateRemoteSessionRefusal::CreatorNotAllowed {} => (
+            ConversationOperationFailureKind::CreatorNotAllowed,
+            RegistrationFailure::Authority.message().into(),
         ),
         CreateRemoteSessionRefusal::ParentNotActive {} => (
             ConversationOperationFailureKind::AuthenticationRequired,
@@ -355,7 +341,21 @@ fn map_remote_refusal(
             (ConversationOperationFailureKind::Unavailable, message)
         }
     };
-    remote_failure(kind, &message, operation_id, endpoint)
+    let mut failure = remote_failure(kind, &message, operation_id, endpoint);
+    failure.effect = effect;
+    failure
+}
+
+fn uncertain_remote_failure(
+    kind: ConversationOperationFailureKind,
+    message: &str,
+    operation_id: OperationId,
+    endpoint: EndpointRef,
+) -> ConversationOperationFailure {
+    ConversationOperationFailure {
+        effect: ProviderOperationEffect::Unknown,
+        ..remote_failure(kind, message, operation_id, endpoint)
+    }
 }
 
 fn remote_failure(
@@ -374,7 +374,7 @@ fn remote_failure(
     ConversationOperationFailure {
         kind,
         stage: ConversationOperationFailureStage::Dispatch,
-        effect: ProviderOperationEffect::Unknown,
+        effect: ProviderOperationEffect::None,
         message,
         operation_id: Some(operation_id),
         invalid_setting: None,

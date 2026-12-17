@@ -113,22 +113,22 @@ fn register_checks_creator_kind_and_workspace_before_emitting_or_returning_a_rep
             &with_secret,
             &delegate,
             &named,
-            refused("workspaceCollaborationRequired"),
+            refused("crossWorkspaceDelegateDenied"),
             None,
         ),
         (
             &with_secret,
             &delegate,
             &unnamed,
-            refused("workspaceCollaborationRequired"),
-            Some(Mismatch::CollaborationUnexpected),
+            refused("crossWorkspaceDelegateDenied"),
+            Some(Mismatch::CrossWorkspaceUnexpected),
         ),
         (
             &operator,
             &ordinary,
             &named,
-            refused("workspaceCollaborationRequired"),
-            Some(Mismatch::CollaborationUnexpected),
+            refused("crossWorkspaceDelegateDenied"),
+            Some(Mismatch::CrossWorkspaceUnexpected),
         ),
     ] {
         check_pair::<RegisterFleetSessionRpc>(register(creator, kind, workspace), &reply, expected);

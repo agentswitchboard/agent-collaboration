@@ -25,24 +25,19 @@ where
         + for<'r> Decode<'r, Transaction::Database>,
     for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
 {
-    /// An ordinary session names its workspace; `parent_workspace` is set only
-    /// for a delegate. A delegate works in its parent's workspace unless it
-    /// names another, which needs the machine's allowance and the two
-    /// workspaces working together (R49).
+    /// Reject a workspace override before inspecting the target workspace.
     pub(super) async fn resolve_workspace(
         &mut self,
         caller: &SessionLookupScope,
         parent_workspace: Option<WorkspaceId>,
         requested: Option<WorkspaceId>,
     ) -> Result<Result<WorkspaceId, RegisterSessionRefusal>, StoreFailure> {
-        let (workspace, needs_collaboration) = match (requested, parent_workspace) {
+        let workspace = match (requested, parent_workspace) {
             (None, None) => return Ok(Err(RegisterSessionRefusal::WorkspaceRequired {})),
-            (Some(requested), None) => (requested, None),
-            (None, Some(parent)) => (parent, None),
-            (Some(requested), Some(parent)) => {
-                let crosses = (requested != parent).then_some(parent);
-                (requested, crosses)
+            (Some(selected), Some(parent)) if selected != parent => {
+                return Ok(Err(RegisterSessionRefusal::CrossWorkspaceDelegateDenied {}));
             }
+            (Some(selected), _) | (None, Some(selected)) => selected,
         };
         let refusal = match read_session_workspace_standing(
             self.repository.tx,
@@ -62,16 +57,6 @@ where
         };
         if let Some(refusal) = refusal {
             return Ok(Err(refusal));
-        }
-        if let Some(parent) = needs_collaboration
-            && !self
-                .repository
-                .workspaces_collaborate(&parent, &workspace)
-                .await?
-        {
-            return Ok(Err(
-                RegisterSessionRefusal::WorkspaceCollaborationRequired {},
-            ));
         }
         Ok(Ok(workspace))
     }

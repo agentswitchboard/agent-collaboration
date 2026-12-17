@@ -112,6 +112,29 @@ test("Workerd registers an address once, rotates only an unused secret, and ends
   });
 });
 
+const refusal = (kind: string): JsonValue => ({ result: "refused", reason: { kind } });
+
+test("D136 refuses an ordinary child or a delegate outside the parent workspace", async () => {
+  const object = "session-parent-constraint";
+  await command(object, { kind: "seed", unrelatedSessions: 0 });
+  const parent = await register(object, registerCommand("parent", 100, 1));
+  const parentCreator = creator(parent.centralSessionId, presentedSecret(parent.secret));
+  const child = { kind: "delegate", parent: parent.centralSessionId };
+  for (const workspaceId of [sessionId(0x8f0), sessionId(0x8f1)]) {
+    const ordinary = registerCommand("ordinary", 101, 2, { creator: parentCreator, workspaceId });
+    assert.deepEqual((await command(object, ordinary)).reply, refusal("creatorNotAllowed"));
+  }
+  const override = registerCommand("cross-workspace", 101, 2, {
+    creator: parentCreator,
+    sessionKind: child,
+    workspaceId: sessionId(0x8f1),
+  });
+  assert.deepEqual(
+    (await command(object, override)).reply,
+    refusal("crossWorkspaceDelegateDenied"),
+  );
+});
+
 test("Workerd orders creator authentication first and keeps a delegate in its parent's workspace", async () => {
   const object = "session-creator";
   await command(object, { kind: "seed", unrelatedSessions: 0 });
@@ -212,7 +235,6 @@ test("Workerd orders creator authentication first and keeps a delegate in its pa
 test("Workerd checks the machine's workspace allowance on register and on every authentication", async () => {
   const object = "session-workspace";
   await command(object, { kind: "seed", unrelatedSessions: 0 });
-  const refusal = (kind: string): JsonValue => ({ result: "refused", reason: { kind } });
   assert.deepEqual(
     (await command(object, registerCommand("none", 100, 1, { workspaceId: null }))).reply,
     refusal("workspaceRequired"),

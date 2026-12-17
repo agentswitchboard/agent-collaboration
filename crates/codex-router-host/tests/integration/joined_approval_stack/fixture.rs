@@ -53,8 +53,8 @@ use switchboard_message_system::{
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient, RunningFixtureMac},
 };
 use switchboard_session_registration::{
-    ApprovalSessionRecord, InvalidDefaultSessionWorkspace, OperatorWorkspaceSelection,
-    ProviderSessionRegistration, ProviderStartAuthority,
+    ApprovalSessionRecord, OperatorWorkspaceSelection, ProviderSessionRegistration,
+    ProviderStartAuthority,
 };
 use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
 use tokio::sync::Mutex as AsyncMutex;
@@ -250,7 +250,7 @@ impl JoinedApprovalStack {
             Arc::clone(&store),
             credentials,
             clock.clone(),
-            Err(InvalidDefaultSessionWorkspace),
+            None,
         );
         let _ = registrar_slot.set(registrar.clone());
 
@@ -405,7 +405,10 @@ impl JoinedApprovalStack {
             working_directory: ProviderWorkingDirectory::try_from("/fixture/del12".to_owned())
                 .unwrap(),
             work_roots: Vec::new(),
-            settings: None,
+            settings: Some(collaboration_protocol::ProviderRequestedSettings {
+                mode: Some("plan".to_owned()),
+                ..Default::default()
+            }),
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
             },

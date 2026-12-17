@@ -52,6 +52,12 @@ fn grant_is_single_use_and_bound_to_org_machine_and_enrollment() {
     let _guard = store.register(
         &grant,
         PendingCreateGrantBinding {
+            execution: fleet_identity_protocol::SessionStartExecution::new(
+                "op-1".into(),
+                "auto".into(),
+                fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+            )
+            .unwrap(),
             organization_id: org("01"),
             target_machine_id: machine("01"),
             target_enrollment_id: enrollment("01"),
@@ -74,7 +80,7 @@ fn grant_is_single_use_and_bound_to_org_machine_and_enrollment() {
     // Wrong machine/enrollment/org cannot consume or steal the grant.
     assert!(
         store
-            .consume_grant(
+            .observe_grant(
                 &grant,
                 &org("01"),
                 &machine("02"),
@@ -85,7 +91,7 @@ fn grant_is_single_use_and_bound_to_org_machine_and_enrollment() {
     );
     assert!(
         store
-            .consume_grant(
+            .observe_grant(
                 &grant,
                 &org("01"),
                 &machine("01"),
@@ -96,7 +102,7 @@ fn grant_is_single_use_and_bound_to_org_machine_and_enrollment() {
     );
     assert!(
         store
-            .consume_grant(
+            .observe_grant(
                 &grant,
                 &org("02"),
                 &machine("01"),
@@ -107,9 +113,9 @@ fn grant_is_single_use_and_bound_to_org_machine_and_enrollment() {
     );
     assert_eq!(store.pending_count(), 1);
 
-    // Exact target consumes once; replay is refused.
+    // Only a fresh observation can reserve after rollback.
     let consumed = store
-        .consume_grant(
+        .observe_grant(
             &grant,
             &org("01"),
             &machine("01"),
@@ -117,13 +123,43 @@ fn grant_is_single_use_and_bound_to_org_machine_and_enrollment() {
             time(2_000),
         )
         .expect("exact target consumes grant");
-    assert_eq!(consumed.workspace_id, workspace("01"));
-    assert_eq!(consumed.agent_program, HarnessKind::Claude);
-    assert_eq!(store.pending_count(), 0);
+    assert_eq!(consumed.binding.workspace_id, workspace("01"));
+    assert_eq!(consumed.binding.agent_program, HarnessKind::Claude);
+    let claim = {
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|race| {
+            let attempt = || {
+                barrier.wait();
+                consumed.reserve(time(2_000))
+            };
+            let first = race.spawn(attempt);
+            let second = race.spawn(attempt);
+            match (first.join().unwrap(), second.join().unwrap()) {
+                (Some(winner), None) | (None, Some(winner)) => winner,
+                _ => panic!("exactly one claim must win"),
+            }
+        })
+    };
+    assert!(consumed.reserve(time(2_000)).is_none());
+    claim.rollback();
+    assert!(consumed.reserve(time(2_001)).is_none());
+    let fresh = store
+        .observe_grant(
+            &grant,
+            &org("01"),
+            &machine("01"),
+            &enrollment("01"),
+            time(2_001),
+        )
+        .unwrap();
+    assert!(fresh.reserve(time(61_000)).is_none());
+    let uncertain = fresh.reserve(time(2_001)).unwrap();
+    drop(uncertain);
+    assert_eq!(store.pending_count(), 1);
 
     assert!(
         store
-            .consume_grant(
+            .observe_grant(
                 &grant,
                 &org("01"),
                 &machine("01"),
@@ -141,6 +177,12 @@ fn grant_expires_and_guard_drop_cleans_up_unconsumed_entry() {
     let guard_a = store.register(
         &grant_a,
         PendingCreateGrantBinding {
+            execution: fleet_identity_protocol::SessionStartExecution::new(
+                "op-1".into(),
+                "auto".into(),
+                fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+            )
+            .unwrap(),
             organization_id: org("01"),
             target_machine_id: machine("01"),
             target_enrollment_id: enrollment("01"),
@@ -152,13 +194,47 @@ fn grant_expires_and_guard_drop_cleans_up_unconsumed_entry() {
         },
     );
     assert_eq!(store.pending_count(), 1);
+    let read = || {
+        store.observe_grant(
+            &grant_a,
+            &org("01"),
+            &machine("01"),
+            &enrollment("01"),
+            time(2_000),
+        )
+    };
+    let observed = read().unwrap();
+    let reservation = observed.reserve(time(2_000)).unwrap();
     drop(guard_a);
+    assert_eq!(store.pending_count(), 0);
+    reservation.rollback();
+    assert!(read().is_none());
+    assert!(observed.reserve(time(2_001)).is_none());
+
+    // A later issue with identical bytes cannot be released by the old claimant.
+    let old_guard = store.register(&grant_a, (*observed.binding).clone());
+    let old_reservation = read().unwrap().reserve(time(2_000)).unwrap();
+    let new_guard = store.register(&grant_a, (*observed.binding).clone());
+    let new_reservation = read().unwrap().reserve(time(2_000)).unwrap();
+    drop(old_guard);
+    old_reservation.rollback();
+    assert_eq!(store.pending_count(), 1);
+    assert!(read().is_none());
+    new_reservation.rollback();
+    assert!(read().is_some());
+    drop(new_guard);
     assert_eq!(store.pending_count(), 0);
 
     let grant_b = SessionCreateGrant::from_bytes(&[0x33; 32]);
     let _guard_b = store.register(
         &grant_b,
         PendingCreateGrantBinding {
+            execution: fleet_identity_protocol::SessionStartExecution::new(
+                "op-1".into(),
+                "auto".into(),
+                fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+            )
+            .unwrap(),
             organization_id: org("01"),
             target_machine_id: machine("01"),
             target_enrollment_id: enrollment("01"),
@@ -171,7 +247,7 @@ fn grant_expires_and_guard_drop_cleans_up_unconsumed_entry() {
     );
     assert!(
         store
-            .consume_grant(
+            .observe_grant(
                 &grant_b,
                 &org("01"),
                 &machine("01"),
@@ -190,6 +266,12 @@ fn settlement_verification_requires_commit_and_exact_identity_match() {
     let guard = store.register(
         &grant,
         PendingCreateGrantBinding {
+            execution: fleet_identity_protocol::SessionStartExecution::new(
+                "op-1".into(),
+                "auto".into(),
+                fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+            )
+            .unwrap(),
             organization_id: org("01"),
             target_machine_id: machine("01"),
             target_enrollment_id: enrollment("01"),
@@ -211,7 +293,7 @@ fn settlement_verification_requires_commit_and_exact_identity_match() {
 
     // Consumed grant whose SQL transaction has NOT committed (or rolled back) never verifies.
     let consumed = store
-        .consume_grant(
+        .observe_grant(
             &grant,
             &org("01"),
             &machine("01"),
@@ -221,14 +303,17 @@ fn settlement_verification_requires_commit_and_exact_identity_match() {
         .expect("consume grant");
     assert!(!guard.verify_settled(&central_id, &machine("01"), &agent_id));
 
+    assert_eq!(store.pending_count(), 1);
     // Once committed, ONLY the exact (central_session_id, machine_id, agent_session_id) triple verifies.
     consumed
-        .settlement
-        .record_committed(crate::SettledRemoteCreateGrant {
+        .reserve(time(2_000))
+        .unwrap()
+        .commit(crate::SettledRemoteCreateGrant {
             central_session_id: central_id.clone(),
             target_machine_id: machine("01"),
             agent_session_id: agent_id.clone(),
         });
+    assert_eq!(store.pending_count(), 0);
     assert!(guard.verify_settled(&central_id, &machine("01"), &agent_id));
     assert!(!guard.verify_settled(&other_central_id, &machine("01"), &agent_id));
     assert!(!guard.verify_settled(&central_id, &machine("02"), &agent_id));

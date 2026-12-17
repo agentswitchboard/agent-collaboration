@@ -118,7 +118,7 @@ async fn cli_with_reply_held(
 #[ignore = "runs the compiled CLI: `cargo build -p agent-collaboration`, then set AGENT_COLLABORATION_BINARY=target/debug/agent-collaboration and run with --run-ignored only"]
 async fn the_compiled_cli_answers_a_delegates_request_as_the_parent_it_holds_the_bearer_of() {
     // Arrange: a live parent on Mac A, its delegate's request waiting on real Central.
-    let stack = TwoMacRemoteCreateStack::start().await;
+    let stack = TwoMacRemoteCreateStack::start_for_cli().await;
     let tap = stack.mac_a.prompt_tap();
     let (parent, _, bearer) = stack
         .mac_a

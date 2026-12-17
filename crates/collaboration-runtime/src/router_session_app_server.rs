@@ -125,6 +125,13 @@ impl RouterSessionAppServerListener {
 
 #[derive(Debug, thiserror::Error)]
 enum ThreadMethodError {
+    #[error("{message}")]
+    StartRefused {
+        allowed_count: Option<usize>,
+        kind: collaboration_protocol::ConversationOperationFailureKind,
+        effect: collaboration_protocol::ProviderOperationEffect,
+        message: String,
+    },
     #[error("skill selection is invalid or stale")]
     InvalidSelection,
     #[error("provider operation is unsupported")]
