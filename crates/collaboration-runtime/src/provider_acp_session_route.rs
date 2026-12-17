@@ -114,8 +114,21 @@ pub(crate) fn command_failure(id: Value, error: CommandFailure) -> Value {
         }});
     }
     if let Some(operation) = error.operation_failure() {
+        use collaboration_protocol::ConversationOperationFailureKind as Kind;
+        let data = match operation.kind {
+            Kind::MachineOwnerNotMember
+            | Kind::CrossWorkspaceDelegateDenied
+            | Kind::CreatorNotAllowed
+            | Kind::NoAllowedWorkspace
+            | Kind::Ambiguous
+            | Kind::DefaultNotAllowed
+            | Kind::LegacySettingsSection => {
+                json!({"kind":operation.kind,"effect":operation.effect})
+            }
+            _ => json!({"kind":operation.kind}),
+        };
         return json!({"jsonrpc":"2.0","id":id,"error":{
-            "code":code,"message":operation.message,"data":{"kind":operation.kind,"effect":operation.effect}
+            "code":code,"message":operation.message,"data":data
         }});
     }
     failure(id, code, &error.to_string())
