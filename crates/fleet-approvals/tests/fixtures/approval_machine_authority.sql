@@ -1,3 +1,19 @@
+-- NativeApprovalStoreFixture::open_fresh already grants the enrolled owner
+-- workspace_manager. Registration also requires active Sign-in standing.
+INSERT INTO signin_authorization_floors (
+    id, minimum_revision, state, permission_policy_digest, request_reject_through_ms,
+    created_at, updated_at
+) VALUES (
+    '019ac19f-aa00-7000-8000-00000000a100', 1, 'active', 'fixture-policy', 0, 1, 1
+);
+
+INSERT INTO signin_person_authorization_floors (
+    id, organization_id, person_id, minimum_revision, state, created_at, updated_at
+) VALUES (
+    '019ac19f-aa00-7000-8000-00000000a182', '019ac19f-aa00-7000-8000-00000000a100',
+    '019ac19f-aa00-7000-8000-00000000000b', 1, 'active', 1, 1
+);
+
 INSERT INTO login_machines (
     machine_id, label, state, enrollment_generation, created_at, updated_at
 ) VALUES (
