@@ -181,7 +181,7 @@ fn acp_routes_each_profile_relative_to_the_host_gemini_directory() {
             [
                 "acp",
                 "--gemini-dir",
-                ".gemini",
+                "/Users/alice/.gemini",
                 "--app-data-dir",
                 relative,
                 "--disable-telemetry",

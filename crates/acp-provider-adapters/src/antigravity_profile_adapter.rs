@@ -302,10 +302,9 @@ impl NativeAntigravityCli {
         if !profile_home.is_absolute() || !host_home.is_absolute() {
             return Err(ProbeUnavailable);
         }
-        let app_data_dir = relative_path_between(
-            &host_home.join(".gemini"),
-            &profile_app_data_dir(profile_home),
-        )?;
+        let host_gemini_dir = host_home.join(".gemini");
+        let app_data_dir =
+            relative_path_between(&host_gemini_dir, &profile_app_data_dir(profile_home))?;
         let log = profile_home.join("acp.log");
         Ok(ExternalProviderLaunch {
             executable: self.executable.clone(),
@@ -313,7 +312,7 @@ impl NativeAntigravityCli {
             arguments: vec![
                 "acp".into(),
                 "--gemini-dir".into(),
-                ".gemini".into(),
+                host_gemini_dir.to_str().ok_or(ProbeUnavailable)?.into(),
                 "--app-data-dir".into(),
                 app_data_dir,
                 "--disable-telemetry".into(),

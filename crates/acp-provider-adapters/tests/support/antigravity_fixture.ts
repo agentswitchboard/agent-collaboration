@@ -24,9 +24,10 @@ function acpProfileHome(): string {
   }
   const geminiDir = argument("--gemini-dir");
   const appDataDir = argument("--app-data-dir");
-  assert.equal(geminiDir, ".gemini");
+  assert.equal(geminiDir, join(envHome, ".gemini"));
+  assert.ok(isAbsolute(geminiDir));
   assert.ok(!isAbsolute(appDataDir));
-  const directory = resolve(envHome, geminiDir, appDataDir);
+  const directory = resolve(geminiDir, appDataDir);
   const profile = dirname(dirname(directory));
   assert.equal(directory, join(profile, ".gemini/antigravity-cli"));
   assert.equal(dirname(argument("--log-file")), profile);
