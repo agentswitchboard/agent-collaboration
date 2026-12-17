@@ -149,6 +149,8 @@ pub use provider_session_settings::{
     NotAppliedProviderSetting, ProviderSettingApplication, ProviderSettingRequest,
     RequestedProviderSettings,
 };
+#[cfg(feature = "test-support")]
+pub use router_mcp_tool_allowance::router_mcp_tool_allowance_for_test;
 pub use session_event_sink::{
     EventSinkClosed, GenerationPublication, HarnessCallbackEventSink, HistoryReplayFuture,
     HistoryReplayUnavailable, SessionEventSink,

@@ -1,7 +1,7 @@
 //! Oracle: D84 (Router tools usable in Antigravity) and the commission's
 //! scope: strictly the Router-injected MCP servers, never a wildcard. The
-//! request shapes are agy's (e-antigravity-real-session.md step 8): kind
-//! `other`, title `Run mcp_<server>_<tool>`, options Allow / Deny once.
+//! direct calls follow agy 1.5.20 (e-antigravity-real-session.md step 8).
+//! The adapter suite replays the 1.5.32 dispatcher through this runtime.
 use super::*;
 use agent_client_protocol::schema::v1::{ToolCallId, ToolCallUpdateFields};
 
@@ -47,15 +47,15 @@ impl crate::ProviderBehavior for PrefixedNames {
     fn compact(&self) -> Result<crate::PreparedCompact, crate::ProviderError> {
         Err(crate::ProviderError::Unsupported)
     }
-    fn mcp_tool_call_identity(
+    fn matches_router_mcp_tool_call(
         &self,
+        candidate: RouterMcpToolCallCandidate<'_>,
         server: &str,
         tool: &str,
-    ) -> Option<crate::McpToolCallIdentity> {
-        Some(crate::McpToolCallIdentity {
-            name: format!("mcp_{server}_{tool}"),
-            title: format!("Run mcp_{server}_{tool}"),
-        })
+    ) -> bool {
+        candidate.kind == RouterMcpToolCallKind::Other
+            && candidate.name == format!("mcp_{server}_{tool}")
+            && candidate.title == format!("Run mcp_{server}_{tool}")
     }
 }
 
@@ -110,6 +110,19 @@ fn an_exact_router_tool_is_allowed_once() {
 }
 
 #[test]
+fn a_provider_without_an_mcp_matcher_always_asks() {
+    let call = agy_call("mcp_router-session_endpoints_list");
+    let option = router_mcp_tool_allowance(
+        &call,
+        &allow_and_deny(),
+        &catalog(),
+        &crate::test_behavior::TestProviderBehavior,
+    );
+
+    assert_eq!(option, None);
+}
+
+#[test]
 fn a_name_outside_the_closed_catalog_asks() {
     for name in [
         // A server name that only starts like a Router server.
@@ -150,6 +163,8 @@ fn anything_but_the_shape_of_an_mcp_call_asks() {
     raw_string.fields.raw_input = Some(serde_json::json!("rm -rf /"));
     let mut no_name = agy_call(exact);
     no_name.fields.name = None;
+    let mut no_title = agy_call(exact);
+    no_title.fields.title = None;
 
     for (case, call) in [
         ("execute", execute),
@@ -157,6 +172,7 @@ fn anything_but_the_shape_of_an_mcp_call_asks() {
         ("content", with_content),
         ("raw string", raw_string),
         ("no name", no_name),
+        ("no title", no_title),
     ] {
         assert_eq!(answer(&call), None, "{case}");
     }

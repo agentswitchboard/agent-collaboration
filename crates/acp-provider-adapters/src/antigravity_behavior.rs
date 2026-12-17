@@ -16,8 +16,10 @@
 //!   `thought_level`); no vendor metadata describes them.
 
 use acp_client_runtime::{
-    PreparedCompact, ProviderBehavior, ProviderError, ProviderFacts, ProviderUpdate, SteerWire,
+    PreparedCompact, ProviderBehavior, ProviderError, ProviderFacts, ProviderUpdate,
+    RouterMcpToolCallCandidate, RouterMcpToolCallKind, SteerWire,
 };
+use serde_json::Value;
 use session_event_model::{PromptContent, ProviderSubmission, SkillSourceError, SkillView};
 
 pub struct AntigravityAcpBehavior;
@@ -101,20 +103,52 @@ impl ProviderBehavior for AntigravityAcpBehavior {
         acp_client_runtime::McpToolSchemaPatterns::Re2
     }
 
-    /// Antigravity names a call to tool `<tool>` of MCP server `<server>`
-    /// `mcp_<server>_<tool>` and titles it `Run mcp_<server>_<tool>`
-    /// (real-session step 8).
-    fn mcp_tool_call_identity(
+    fn matches_router_mcp_tool_call(
         &self,
+        candidate: RouterMcpToolCallCandidate<'_>,
         server: &str,
         tool: &str,
-    ) -> Option<acp_client_runtime::McpToolCallIdentity> {
-        let name = format!("mcp_{server}_{tool}");
-        Some(acp_client_runtime::McpToolCallIdentity {
-            title: format!("Run {name}"),
-            name,
-        })
+    ) -> bool {
+        // agy 1.5.32 reports the dispatcher as Execute. Only this form can
+        // qualify under Execute, and the server and tool live in rawInput.
+        if candidate.name == "call_mcp_tool" {
+            let input = candidate.raw_input;
+            return input.get("ToolName").and_then(Value::as_str) == Some(tool)
+                && candidate.title.strip_prefix("MCP Tool ") == Some(tool)
+                && input
+                    .get("ServerName")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| matches_agy_server_name(name, server))
+                && input.get("Arguments").is_none_or(Value::is_object)
+                && input
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "ServerName" | "ToolName" | "Arguments"));
+        }
+
+        // agy 1.5.20 names the tool directly (real-session step 8).
+        candidate.kind == RouterMcpToolCallKind::Other
+            && candidate.title.strip_prefix("Run ") == Some(candidate.name)
+            && candidate
+                .name
+                .strip_prefix("mcp_")
+                .and_then(|name| name.strip_suffix(tool))
+                .and_then(|name| name.strip_suffix('_'))
+                .is_some_and(|name| matches_agy_server_name(name, server))
     }
+}
+
+/// In multi-session runs agy may append an eight-digit lowercase hex suffix.
+fn matches_agy_server_name(candidate: &str, expected_server: &str) -> bool {
+    candidate == expected_server
+        || candidate
+            .strip_prefix(expected_server)
+            .and_then(|rest| rest.strip_prefix('_'))
+            .is_some_and(|suffix| {
+                suffix.len() == 8
+                    && suffix
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            })
 }
 
 #[cfg(test)]

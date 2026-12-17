@@ -64,13 +64,18 @@ pub trait ProviderBehavior: Send + Sync {
         None
     }
 
-    /// The exact `name` and `title` this agent gives a tool call of tool
-    /// `tool` on the MCP server it was configured with as `server`; `None`
-    /// when the agent does not name MCP calls in a way that can be matched,
-    /// so every request asks. Only the Router's own servers and tools are
-    /// ever passed.
-    fn mcp_tool_call_identity(&self, _server: &str, _tool: &str) -> Option<McpToolCallIdentity> {
-        None
+    /// Whether `candidate` names a call to tool `tool` on the Router-injected
+    /// MCP server `server`, as this agent shapes MCP calls in
+    /// `session/request_permission`. The runtime enforces the common fail-closed
+    /// invariants (closed catalog, no `locations`, no `content`, JSON object
+    /// `rawInput`, single `AllowOnce` option) before calling this.
+    fn matches_router_mcp_tool_call(
+        &self,
+        _candidate: RouterMcpToolCallCandidate<'_>,
+        _server: &str,
+        _tool: &str,
+    ) -> bool {
+        false
     }
 
     /// The regular-expression dialect this agent compiles MCP tool schema
@@ -96,13 +101,20 @@ pub trait ProviderBehavior: Send + Sync {
     }
 }
 
-/// How an agent names one MCP tool call in a permission request.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct McpToolCallIdentity {
-    /// The tool call's `name`.
-    pub name: String,
-    /// The tool call's `title`.
-    pub title: String,
+/// Only these ACP kinds can describe a Router MCP call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RouterMcpToolCallKind {
+    Other,
+    Execute,
+}
+
+/// Permission fields the provider can compare with one injected server and tool.
+#[derive(Clone, Copy, Debug)]
+pub struct RouterMcpToolCallCandidate<'a> {
+    pub kind: RouterMcpToolCallKind,
+    pub name: &'a str,
+    pub title: &'a str,
+    pub raw_input: &'a serde_json::Map<String, serde_json::Value>,
 }
 
 /// The dialect an agent compiles MCP tool schema `pattern`s with.
