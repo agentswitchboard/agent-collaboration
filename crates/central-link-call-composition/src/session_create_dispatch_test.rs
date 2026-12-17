@@ -4,11 +4,15 @@
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use central_link_protocol::{
-    CentralCallReply, CentralLinkRpc, MacCallAddress, MacCallDeliveryKey, TypedCallResult,
+    CentralCall, CentralCallReply, CentralLinkRpc, MacCallAddress, MacCallDeliveryKey,
+    TypedCallResult,
     approval_rpc::ApprovalHolderTarget,
     session_create_rpc::{
         CreateRemoteSessionRefusal, CreateRemoteSessionRequest, CreateSessionTarget,
@@ -17,6 +21,7 @@ use central_link_protocol::{
     },
     session_lifecycle_rpc::RegisterFleetSessionRpc,
 };
+use central_storage::StoreFailure;
 use collaboration_central_core::{
     CentralLinkDispatcher, LinkCallCompletion, OwnerCreateAuthority, PersonCreateSessionOutcome,
     RemoteCreateExecuteFuture, RemoteCreateLookupFuture, RemoteCreateMacTransport,
@@ -35,8 +40,8 @@ use workspace_ids::{
 use crate::{
     ApprovalAlarmPublication, ApprovalDeliveryTransport, ApprovalTransactionFailure,
     ApprovalTransactionFuture, CommittedApprovalApply, OrganizationApprovalTransactions,
-    OrganizationLinkDispatcher, OrganizationSessionTransactions, SessionApplyFuture,
-    SessionApplyResult, SessionEntropyUnavailable,
+    OrganizationLinkDispatcher, OrganizationSessionTransactions, SessionApplyFailure,
+    SessionApplyFuture, SessionApplyResult, SessionApplySuccess, SessionEntropyUnavailable,
     approval_delivery::{ApprovalMacCall, SelectedApprovalSocket},
     composition_test_store::{
         ATTACHMENT_EXPIRES_MS, CompositionStore, CountingIds, FixedClock, OWNER, TestLoan,
@@ -47,7 +52,19 @@ use crate::{
 const WORKSPACE_ID: &str = "019ac19f-aa00-7000-8000-00000000a1f0";
 
 #[derive(Clone)]
-struct StoreTx(Arc<CompositionStore>);
+struct StoreTx {
+    store: Arc<CompositionStore>,
+    answer_lost: Arc<AtomicBool>,
+}
+
+impl StoreTx {
+    fn new(store: Arc<CompositionStore>) -> Self {
+        Self {
+            store,
+            answer_lost: Arc::default(),
+        }
+    }
+}
 
 impl OrganizationSessionTransactions for StoreTx {
     type Transaction<'connection> = TestLoan;
@@ -61,10 +78,19 @@ impl OrganizationSessionTransactions for StoreTx {
         + Send
         + 'static,
     ) -> impl Future<Output = SessionApplyResult> + Send {
-        let store = Arc::clone(&self.0);
+        let store = Arc::clone(&self.store);
+        let answer_lost = Arc::clone(&self.answer_lost);
         async move {
             let mut loan = store.loan().await;
             let result = dispatch(&mut loan).await;
+            if answer_lost.swap(false, Ordering::SeqCst) {
+                // Drop the uncommitted loan only after a successful registration
+                // has staged its grant. The dispatcher cannot know the outcome.
+                assert!(matches!(&result, Ok(SessionApplySuccess::Answered(reply))
+                    if matches!(reply.as_ref(), CentralCallReply::RegisterFleetSession(envelope)
+                        if matches!(envelope.body, RegisterFleetSessionReply::Registered { .. }))));
+                return Err(SessionApplyFailure::Store(StoreFailure::AnswerLost));
+            }
             if result.is_ok() {
                 loan.commit().await;
             }
@@ -87,7 +113,7 @@ impl OrganizationApprovalTransactions for StoreTx {
         + 'static,
     ) -> impl Future<Output = Result<CommittedApprovalApply<Output>, ApprovalTransactionFailure>> + Send
     {
-        let store = Arc::clone(&self.0);
+        let store = Arc::clone(&self.store);
         async move {
             let mut loan = store.loan().await;
             let output = apply(&mut loan)
@@ -222,14 +248,8 @@ async fn register_via_grant(
     (central_session_id, address)
 }
 
-/// The target's `RegisterFleetSession` answer for the grant `execute` carries.
-async fn registration_reply(
-    dispatcher: &OrganizationLinkDispatcher<StoreTx, StoreTx>,
-    machine: &ValidatedMachineConnection,
-    agent_session_id: &str,
-    execute: &ExecuteCreateSession,
-) -> RegisterFleetSessionReply {
-    let call = RegisterFleetSessionRpc::request(Envelope {
+fn registration_call(agent_session_id: &str, execute: &ExecuteCreateSession) -> CentralCall {
+    RegisterFleetSessionRpc::request(Envelope {
         target: organization(),
         body: RegisterFleetSession {
             agent_session_id: agent_session_id.parse().unwrap(),
@@ -248,7 +268,17 @@ async fn registration_reply(
             mode: RegisterMode::Initial {},
             title: None,
         },
-    });
+    })
+}
+
+/// The target's `RegisterFleetSession` answer for the grant `execute` carries.
+async fn registration_reply(
+    dispatcher: &OrganizationLinkDispatcher<StoreTx, StoreTx>,
+    machine: &ValidatedMachineConnection,
+    agent_session_id: &str,
+    execute: &ExecuteCreateSession,
+) -> RegisterFleetSessionReply {
+    let call = registration_call(agent_session_id, execute);
     let work = dispatcher
         .dispatch(machine, call, TypedCallCarrier::Session)
         .await
@@ -278,8 +308,8 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     });
     let dispatcher = Arc::new(
         OrganizationLinkDispatcher::new(
-            StoreTx(Arc::clone(&store)),
-            StoreTx(Arc::clone(&store)),
+            StoreTx::new(Arc::clone(&store)),
+            StoreTx::new(Arc::clone(&store)),
             Arc::new(DummyApprovalTransport),
             Arc::new(FixedClock(2_000)),
             Arc::new(CountingIds::default()),
@@ -536,8 +566,8 @@ async fn d136_reenrollment_between_owner_check_and_lookup_never_dispatches() {
     let other = EnrollmentId::try_from("019a0000-0000-7000-8000-000000005222".to_owned()).unwrap();
     assert_ne!(machine.enrollment_id(), &other);
     let dispatcher = OrganizationLinkDispatcher::new(
-        StoreTx(Arc::clone(&store)),
-        StoreTx(store),
+        StoreTx::new(Arc::clone(&store)),
+        StoreTx::new(store),
         Arc::new(DummyApprovalTransport),
         Arc::new(FixedClock(2_000)),
         Arc::new(CountingIds::default()),
@@ -565,5 +595,79 @@ async fn d136_reenrollment_between_owner_check_and_lookup_never_dispatches() {
             PersonCreateSessionOutcome::Refused(CreateRemoteSessionRefusal::MachineOffline {})
         ),
         "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn answer_lost_on_grant_registration_keeps_grant_fenced_against_second_claimant() {
+    let store = Arc::new(CompositionStore::open().await);
+    let machine = store.machine().await;
+    store
+        .register_session(&machine, "prior-session", 1, 1_000)
+        .await;
+    store.seed_owner_member().await;
+    let transactions = StoreTx::new(store.clone());
+    let answer_lost = transactions.answer_lost.clone();
+    let transport = Arc::new(ScriptedRemoteCreateTransport {
+        enrollment: machine.enrollment_id().clone(),
+        on_execute: Mutex::new(None),
+    });
+    let dispatcher = Arc::new(
+        OrganizationLinkDispatcher::new(
+            transactions.clone(),
+            transactions,
+            Arc::new(DummyApprovalTransport),
+            Arc::new(FixedClock(2_000)),
+            Arc::new(CountingIds::default()),
+            fill_secret,
+        )
+        .with_remote_create_transport(transport.clone()),
+    );
+    let target = machine.machine_id().clone();
+    let registration = dispatcher.clone();
+    // Both attempts run inside the same CallMac, before the issuer drops its guard.
+    *transport.on_execute.lock().unwrap() = Some(Box::new(move |_, execute| {
+        let dispatcher = registration.clone();
+        let machine = machine.clone();
+        let answer_lost = answer_lost.clone();
+        Box::pin(async move {
+            answer_lost.store(true, Ordering::SeqCst);
+            let first = dispatcher
+                .dispatch(
+                    &machine,
+                    registration_call("lost-answer", &execute),
+                    TypedCallCarrier::Session,
+                )
+                .await;
+            assert!(matches!(first, Err(StoreFailure::AnswerLost)));
+            assert!(!answer_lost.load(Ordering::SeqCst));
+
+            let second =
+                registration_reply(&dispatcher, &machine, "second-claimant", &execute).await;
+            assert_eq!(second, RegisterFleetSessionReply::WrongSecret {});
+            Ok(ExecuteCreateSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::execution_failed("registration answer lost"),
+            })
+        })
+    }));
+    let outcome = dispatcher
+        .dispatch_person_create_session(
+            &organization(),
+            owner(),
+            owner_create_request("019a0000-0000-7000-8000-000000005223", target),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        PersonCreateSessionOutcome::Refused(CreateRemoteSessionRefusal::execution_failed(
+            "registration answer lost"
+        ))
+    );
+    assert_eq!(
+        store
+            .count("SELECT COUNT(*) FROM actor_machine_sessions")
+            .await,
+        1
     );
 }

@@ -113,8 +113,20 @@ pub fn read_router_settings_section_json(
 pub(crate) fn workspace_preferences(
     root: &Path,
 ) -> switchboard_session_registration::WorkspacePreferences {
-    let retired = read_router_settings_section_json(root, RouterSettingsSection::Sessions).is_err();
-    switchboard_session_registration::WorkspacePreferences::new(root, retired)
+    switchboard_session_registration::WorkspacePreferences::new(
+        root,
+        has_retired_sessions_section(root),
+    )
+}
+
+fn has_retired_sessions_section(root: &Path) -> bool {
+    matches!(
+        read_router_settings_section_json(root, RouterSettingsSection::Sessions),
+        Err(RouterSettingsError::InvalidSection {
+            section: RouterSettingsSection::Sessions,
+            ..
+        })
+    )
 }
 
 /// Reads and validates the `providers` section without creating `settings.jsonc`.

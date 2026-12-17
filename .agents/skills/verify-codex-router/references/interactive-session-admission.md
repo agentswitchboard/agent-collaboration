@@ -54,7 +54,7 @@ scripts/cargo_debug_signing_runner.sh --sign-only target/debug/codex-router
 CODEX_ROUTER_BINARY="$PWD/target/debug/codex-router" cargo gc nextest run --locked -p codex-router-host --test integration --run-ignored only --no-tests fail -E 'test(d136_pending)'
 ```
 
-- `codex-router-host`: `joined_remote_create_stack::interactive_admission_cases`, `joined_remote_create_stack::interactive_admission_guard_cases`, `joined_remote_create_stack::interactive_admission_recovery_case`, `joined_remote_create_stack::full_access_approval_cases`, and `collaboration_runtime::message_startup_cases::interactive_admission_startup`.
+- `codex-router-host`: `joined_remote_create_stack::interactive_admission_cases`, `joined_remote_create_stack::interactive_admission_guard_cases`, `joined_remote_create_stack::interactive_admission_recovery_case`, `joined_remote_create_stack::full_access_approval_cases`, and `collaboration_runtime::message_startup_cases::interactive_admission_startup` (requires `--features runtime-test-support`).
 - `codex-router-cli`: `session_approval_wait` and `session_full_access_command`.
 - The ignored compiled-CLI case `joined_remote_create_stack::interactive_admission_cli_case` needs `AGENT_COLLABORATION_BINARY`.
 

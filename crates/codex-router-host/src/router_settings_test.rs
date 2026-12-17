@@ -259,6 +259,20 @@ fn duplicate_member_inside_ports_fails_only_ports() {
 }
 
 #[test]
+fn workspace_preferences_flag_only_a_present_retired_sessions_section() {
+    let root = tempfile::tempdir().unwrap();
+    write_settings(root.path(), "{not-json");
+    assert!(matches!(
+        read_router_settings_section_json(root.path(), RouterSettingsSection::Sessions),
+        Err(RouterSettingsError::MalformedFile { .. })
+    ));
+    assert!(!has_retired_sessions_section(root.path()));
+
+    write_settings(root.path(), r#"{"sessions":{}}"#);
+    assert!(has_retired_sessions_section(root.path()));
+}
+
+#[test]
 fn d136_retired_sessions_does_not_disable_provider_or_port_settings() {
     let root = tempfile::tempdir().unwrap();
     write_settings(

@@ -81,6 +81,93 @@ use workspace_ids::{MachineId, WorkspaceId};
 use fixture::{TwoMacRemoteCreateStack, captured_token_for, post_mcp_http};
 
 #[tokio::test]
+async fn remote_create_preflight_refuses_a_changed_operation_before_provider_dispatch() {
+    use central_link_protocol::session_create_rpc::ExecuteCreateSessionReply;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use switchboard_session_registration::{
+        ProviderSessionRegistration, RemoteCreateRuntimeTarget, remote_create_executor,
+    };
+
+    const ISSUED: &str = "019a0000-0000-7000-8000-000000001136";
+    let stack = TwoMacRemoteCreateStack::start().await;
+    let mac = &stack.mac_b;
+    let hold = &mac.kinds.create_hold;
+    hold.close();
+    let request = TwoMacRemoteCreateStack::owner_request(
+        ISSUED,
+        mac.machine_id.clone(),
+        Some(stack.workspace_a.clone()),
+        mac.root.path(),
+        "acceptEdits",
+        false,
+    );
+    let created = {
+        let original = stack.owner_create(request);
+        tokio::pin!(original);
+        tokio::select! {
+            () = hold.until_arrived(1) => {}
+            _ = &mut original => panic!("create completed before the target released it"),
+        }
+        let (target, mut altered) = mac
+            .wire
+            .until(|log| log.create_request(ISSUED).is_some())
+            .await
+            .create_request(ISSUED)
+            .unwrap();
+        altered.operation_id = "019a0000-0000-7000-8000-000000001137".to_owned();
+
+        let registrar = ProviderSessionRegistration::new(
+            mac.mac.system.central_calls(),
+            mac.custody.clone(),
+            mac.store.clone(),
+            mac.credentials.clone(),
+            mac.clock.clone(),
+            None,
+        );
+        let endpoint = mac.endpoint.clone();
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let counter = invocations.clone();
+        let executor = remote_create_executor(
+            Arc::new(move |_| {
+                Some(RemoteCreateRuntimeTarget {
+                    registrar: registrar.clone(),
+                    endpoint: endpoint.clone(),
+                })
+            }),
+            Arc::new(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Err(CreateRemoteSessionRefusal::execution_failed(
+                        "unexpected provider dispatch",
+                    ))
+                })
+            }),
+        );
+        let refusal = executor.execute_create_session(target, altered).await;
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            refusal,
+            ExecuteCreateSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::CreatorNotAllowed {},
+            }
+        );
+
+        // Only the still-pending grant on this original call can settle the owner's request.
+        hold.release();
+        original.await
+    };
+    assert!(
+        matches!(&created, CreateRemoteSessionReply::Created { target, .. }
+        if target.machine_id == mac.machine_id),
+        "{created:?}"
+    );
+    stack.close().await;
+}
+
+#[tokio::test]
 async fn owner_person_ws_creates_session_on_target_mac_b_and_enforces_refusals() {
     let stack = TwoMacRemoteCreateStack::start().await;
     let work_dir = stack.mac_b.root.path();
