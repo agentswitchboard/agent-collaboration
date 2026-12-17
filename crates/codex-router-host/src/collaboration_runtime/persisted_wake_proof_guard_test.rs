@@ -111,7 +111,7 @@ impl ProofFixture {
             store.clone(),
             credentials,
             clock.clone(),
-            Ok(None),
+            None,
         ));
         Self {
             central,

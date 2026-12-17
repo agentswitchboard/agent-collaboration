@@ -201,3 +201,47 @@ fn directory_integer(value: i64) -> Result<SqlValue, StoreFailure> {
         .map(SqlValue::Integer)
         .map_err(|_| corrupt("directory_workspaces.page"))
 }
+
+impl<Host: CentralStore> CentralWorkspaceDirectory<'_, Host> {
+    /// Called with the organization turn held for the entire traversal.
+    pub async fn active_machine_directory(
+        &self,
+        permitted: &[WorkspaceId],
+    ) -> Result<Vec<(WorkspaceId, workspace_model::ResourceName)>, StoreFailure> {
+        let mut cursor = ListCursor::start(ListOrder::OldestFirst);
+        let limit =
+            PageLimit::try_from(64).map_err(|_| corrupt("directory_workspaces.page_limit"))?;
+        let mut choices = Vec::with_capacity(permitted.len());
+        loop {
+            let WorkspaceAnswer::Page { items, next_cursor } = self
+                .read_machine_workspace_page(permitted, None, false, cursor, limit)
+                .await?
+            else {
+                return Err(corrupt("directory_workspaces.page"));
+            };
+            if next_cursor.is_some() && items.len() != usize::from(limit.get())
+                || (cursor.position().is_some() && items.is_empty())
+            {
+                return Err(corrupt("directory_workspaces.incomplete_page"));
+            }
+            for item in items {
+                let ItemView::Workspace(workspace) = item else {
+                    return Err(corrupt("directory_workspaces.page"));
+                };
+                if workspace.state != workspace_model::WorkspaceState::Active
+                    || !permitted.contains(&workspace.workspace_id)
+                    || choices.len() >= permitted.len()
+                {
+                    return Err(corrupt("directory_workspaces.allowance"));
+                }
+                choices.push((workspace.workspace_id, workspace.name));
+            }
+            let Some(next) = next_cursor else { break };
+            if next.order() != cursor.order() || next.position() <= cursor.position() {
+                return Err(corrupt("directory_workspaces.page_cursor"));
+            }
+            cursor = next;
+        }
+        Ok(choices)
+    }
+}

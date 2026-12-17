@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod enrollment_reads;
+pub use enrollment_reads::read_current_session_enrollment;
 pub mod enrollment_row_codec;
 pub mod enrollment_row_values;
 mod enrollment_writes;

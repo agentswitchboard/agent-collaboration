@@ -44,11 +44,6 @@ impl PreparedRegistration {
 pub type RemoteCreateRefusal = CreateRemoteSessionRefusal;
 
 #[must_use]
-pub fn remote_create_full_access_forbidden() -> RemoteCreateRefusal {
-    CreateRemoteSessionRefusal::FullAccessForbidden {}
-}
-
-#[must_use]
 pub fn remote_create_execution_failed(message: impl Into<String>) -> RemoteCreateRefusal {
     CreateRemoteSessionRefusal::execution_failed(message)
 }
@@ -86,10 +81,12 @@ pub fn remote_create_executor(
     Arc::new(CentralGrantCreateExecutor {
         lookup,
         run_admitted,
+        in_flight: Arc::default(),
     })
 }
 
 struct CentralGrantCreateExecutor {
+    in_flight: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     lookup: LookupRemoteCreateRuntime,
     run_admitted: RunAdmittedRemoteCreate,
 }
@@ -100,6 +97,7 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
         target: CreateSessionTarget,
         request: ExecuteCreateSession,
     ) -> Pin<Box<dyn Future<Output = ExecuteCreateSessionReply> + Send + 'static>> {
+        let in_flight = Arc::clone(&self.in_flight);
         let lookup = Arc::clone(&self.lookup);
         let run_admitted = Arc::clone(&self.run_admitted);
         Box::pin(async move {
@@ -137,19 +135,65 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
                     parent_central_session_id,
                 } => Some(parent_central_session_id.clone()),
             };
+            let Some(_claim) = DispatchClaim::new(in_flight, request.operation_id.clone()) else {
+                return ExecuteCreateSessionReply::Refused {
+                    reason: CreateRemoteSessionRefusal::CreatorNotAllowed {},
+                };
+            };
+            let authority = match request.creator {
+                RemoteCreateCreator::Person { person_id } => {
+                    fleet_identity_protocol::StartAuthority::OwnerGrant {
+                        grant: request.grant.clone(),
+                        person_id,
+                    }
+                }
+                RemoteCreateCreator::ParentSession {
+                    parent_central_session_id,
+                } => fleet_identity_protocol::StartAuthority::ParentGrant {
+                    grant: request.grant.clone(),
+                    parent: parent_central_session_id,
+                },
+            };
+            let Ok(execution) = crate::provider_start_facts::execution_for_start(&create_request)
+            else {
+                return ExecuteCreateSessionReply::Refused {
+                    reason: CreateRemoteSessionRefusal::CreatorNotAllowed {},
+                };
+            };
+            let check = fleet_identity_protocol::CheckSessionStartEligibility {
+                execution: execution.clone(),
+                authority,
+                agent_program: request.agent_program.clone(),
+                workspace_id: request.workspace_id.clone(),
+            };
             let admitted = match registrar.admit_central_grant_start(
                 create_request,
                 request.grant,
                 request.workspace_id,
                 parent,
+                execution,
             ) {
                 Ok(admitted) => admitted,
                 Err(error) => {
                     return ExecuteCreateSessionReply::Refused {
-                        reason: CreateRemoteSessionRefusal::execution_failed(error.message()),
+                        reason: remote_start_denial(error),
                     };
                 }
             };
+            let enrollment = admitted.link.enrollment();
+            if target.machine_id != enrollment.machine_id
+                || target.enrollment_id != enrollment.enrollment_id
+                || target.organization_id != enrollment.organization_id
+            {
+                return ExecuteCreateSessionReply::Refused {
+                    reason: CreateRemoteSessionRefusal::CallerMismatch {},
+                };
+            }
+            if let Err(error) = registrar.check_start(&admitted.link, check).await {
+                return ExecuteCreateSessionReply::Refused {
+                    reason: remote_start_denial(error),
+                };
+            }
             let session_ref = match (run_admitted)(admitted).await {
                 Ok(session_ref) => session_ref,
                 Err(reason) => return ExecuteCreateSessionReply::Refused { reason },
@@ -261,12 +305,13 @@ fn build_local_create_request(
 impl ProviderSessionRegistration {
     /// Admits one remote provider session start authorized by a single-use Central grant
     /// delivered over `CallMac(CreateSession)`.
-    pub fn admit_central_grant_start(
+    fn admit_central_grant_start(
         &self,
         request: ConversationCreateRequest,
         grant: SessionCreateGrant,
         workspace: WorkspaceId,
         parent: Option<CentralSessionId>,
+        execution: fleet_identity_protocol::SessionStartExecution,
     ) -> Result<AdmittedProviderStart, RegistrationFailure> {
         self.admit_exact_start(
             request,
@@ -274,6 +319,7 @@ impl ProviderSessionRegistration {
                 grant,
                 workspace,
                 parent,
+                execution,
             },
         )
     }
@@ -371,3 +417,45 @@ impl ProviderSessionRegistration {
 #[cfg(test)]
 #[path = "remote_create_registration_test.rs"]
 mod tests;
+
+type InFlightStarts = Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>;
+struct DispatchClaim(InFlightStarts, String);
+impl DispatchClaim {
+    fn new(active: InFlightStarts, operation: String) -> Option<Self> {
+        let won = active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(operation.clone());
+        won.then(|| Self(active, operation))
+    }
+}
+impl Drop for DispatchClaim {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.1);
+    }
+}
+fn remote_start_denial(error: RegistrationFailure) -> CreateRemoteSessionRefusal {
+    use fleet_identity_protocol::RegisterSessionRefusal as Denial;
+    match error {
+        RegistrationFailure::Refused(Denial::MachineOwnerNotMember {}) => {
+            CreateRemoteSessionRefusal::MachineOwnerNotMember {}
+        }
+        RegistrationFailure::Refused(Denial::CrossWorkspaceDelegateDenied {}) => {
+            CreateRemoteSessionRefusal::CrossWorkspaceDelegateDenied {}
+        }
+        RegistrationFailure::Refused(Denial::WorkspaceNotAllowed {}) => {
+            CreateRemoteSessionRefusal::WorkspaceNotAllowed {}
+        }
+        RegistrationFailure::Refused(Denial::WorkspaceNotFound {}) => {
+            CreateRemoteSessionRefusal::WorkspaceNotFound {}
+        }
+        RegistrationFailure::Refused(Denial::WorkspaceNotActive {}) => {
+            CreateRemoteSessionRefusal::WorkspaceNotActive {}
+        }
+        RegistrationFailure::LinkChanged => CreateRemoteSessionRefusal::MachineOffline {},
+        _ => CreateRemoteSessionRefusal::CreatorNotAllowed {},
+    }
+}

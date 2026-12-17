@@ -167,18 +167,15 @@ export type RegisterSessionRefusal =
 /**  An ordinary session names no workspace. */
 { kind: "workspaceRequired" } | { kind: "workspaceNotFound" } | { kind: "workspaceNotActive" } |
 /**  The machine may not use the workspace. */
-{ kind: "workspaceNotAllowed" } |
-/**
- *  A delegate's workspace differs from its parent's and the two
- *  workspaces do not work together.
- */
-{ kind: "workspaceCollaborationRequired" } | { kind: "creatorNotAllowed" } | { kind: "parentNotValid" } |
+{ kind: "workspaceNotAllowed" } | { kind: "crossWorkspaceDelegateDenied" } | { kind: "machineOwnerNotMember" } | { kind: "creatorNotAllowed" } | { kind: "parentNotValid" } |
 /**
  *  The admission approval is missing, not approved, already used,
  *  expired, or for another machine, enrollment, chat, workspace or
  *  harness. Nothing was registered.
  */
 { kind: "admissionApprovalNotUsable" };
+
+export type RemoteSessionAccess = "writeRestricted" | "workspaceWrite";
 
 export type RouterEndCause = { kind: "endedForGood" } | { kind: "givenUp" };
 
@@ -194,7 +191,7 @@ export type SessionApprovalId = string;
  */
 export type SessionCreateGrant = string;
 
-export type SessionCreator = { kind: "session"; sessionId: CentralSessionId; presented: PresentedSessionSecret } | { kind: "routerOperator" } | { kind: "centralGrant"; grant: SessionCreateGrant } |
+export type SessionCreator = { kind: "session"; sessionId: CentralSessionId; presented: PresentedSessionSecret } | { kind: "routerOperator" } | { kind: "centralGrant"; grant: SessionCreateGrant; execution: SessionStartExecution } |
 /**
  *  A directly opened interactive chat its Mac's owner approved
  *  (`session_admission`, D119). An initial registration uses the
@@ -228,6 +225,12 @@ export type SessionSecret = string;
 
 export type SessionSettlement = { state: "ended"; cause: EndedSessionCause; time: SessionTime };
 
+export type SessionStartExecution = {
+	operationId: StartOperationId,
+	mode: StartMode,
+	access: RemoteSessionAccess,
+};
+
 /**  A central timestamp in the same fixed-width UTC millisecond form used for stored times. */
 export type SessionTime = string;
 
@@ -237,6 +240,10 @@ export type SessionTime = string;
  *  shortened.
  */
 export type SessionTitle = string;
+
+export type StartMode = string;
+
+export type StartOperationId = string;
 
 /**
  *  The order of one session's title updates within one attachment: a

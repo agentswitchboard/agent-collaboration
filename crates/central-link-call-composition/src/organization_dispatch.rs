@@ -355,6 +355,18 @@ where
                     reason: LinkCallRefusal::WrongTarget,
                 }
                 .into()),
+                CentralCall::ReadMachineWorkspaces(_) => Ok(TypedCallResult::Refused {reason:LinkCallRefusal::WrongTarget}.into()),
+                CentralCall::CheckSessionStartEligibility(request) => {
+                    use central_link_protocol::session_lifecycle_rpc::CheckSessionStartEligibilityRpc;
+                    let grants = Arc::clone(&self.pending_create_grants);
+                    self.apply::<CheckSessionStartEligibilityRpc>(machine,request, move |request,loan,machine,_inputs,time| {
+                        Box::pin(async move {
+                            collaboration_central_core::dispatch_fallible_correlated_central_call(request, |body| async move {
+                                SessionService::in_transaction(loan).check_session_start_eligibility(&machine,&body,time,grants.as_ref()).await.map_err(SessionApplyFailure::Store)
+                            }).await.map(|reply|SessionApplySuccess::Answered(Box::new(reply)))
+                        })
+                    }).await.map(CentralCallWork::from)
+                }
                 CentralCall::RegisterFleetSession(request) => {
                     self.dispatch_registration(machine, request).await
                 }

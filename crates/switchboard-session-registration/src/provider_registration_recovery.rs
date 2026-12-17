@@ -355,6 +355,8 @@ impl ProviderSessionRegistration {
         None
     }
 
+    // An owner grant is saved as RouterOperator. An existing Person row therefore
+    // cannot pass D95 creator equality. A missing parent never becomes an operator.
     async fn recover_creator(
         &self,
         link: &RegisteredWorkLink,

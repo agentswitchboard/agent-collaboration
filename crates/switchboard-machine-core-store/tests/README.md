@@ -17,3 +17,5 @@ waiting order, pending and outgoing views, and terminal payload removal.
 The integration target starts two independent identity loaders against one
 fresh root, releases both through process pipes, and verifies that both
 returned the UUIDv7 read from the reopened database.
+
+The workspace defaults integration case migrates an empty database, verifies Mac and folder scopes, rejects a failed update, reopens the store, and checks damaged rows.

@@ -6,8 +6,7 @@ use collaboration_protocol::SessionRef;
 use std::sync::Arc;
 use switchboard_approval_ports::{SessionBindingCustodyPort, SessionOwnerApprovalValues};
 use switchboard_session_registration::{
-    ApprovalSessionRecord, InvalidDefaultSessionWorkspace, ProviderSessionRegistration,
-    WakeSessionProof,
+    ApprovalSessionRecord, ProviderSessionRegistration, WakeSessionProof,
 };
 
 impl ExternalProviderSupervisor {
@@ -81,11 +80,7 @@ impl ExternalProviderSupervisor {
         router_root: &std::path::Path,
     ) {
         self.inner.central_start_admission.get_or_init(|| {
-            let workspace = crate::router_settings::read_default_session_workspace(router_root)
-                .map_err(|error| {
-                    tracing::warn!(%error, "Router default session workspace unavailable");
-                    InvalidDefaultSessionWorkspace
-                });
+            let workspace = Some(crate::router_settings::workspace_preferences(router_root));
             ProviderSessionRegistration::new(
                 calls,
                 custody,

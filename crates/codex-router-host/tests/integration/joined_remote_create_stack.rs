@@ -3,7 +3,7 @@
 //! parent's approval tools and notices (`approvals/DEL-15`, V13 and V15).
 
 #[path = "joined_remote_create_stack/fixture.rs"]
-mod fixture;
+pub(super) mod fixture;
 #[path = "joined_remote_create_stack/fixture_admissions.rs"]
 mod fixture_admissions;
 #[path = "joined_remote_create_stack/fixture_central_rows.rs"]
@@ -65,9 +65,8 @@ use collaboration_contracts::{
     ProviderConversationBackend, SessionMcpTokenAuthenticator,
 };
 use collaboration_protocol::{
-    ConversationCreateOutcome, ConversationCreateRequest, EndpointRef, OperationId,
-    ProviderIdentity, ProviderRequestedPolicy, ProviderRequestedSettings, ProviderWorkingDirectory,
-    RouterAccess, SessionId, SessionRef,
+    ConversationCreateRequest, EndpointRef, OperationId, ProviderIdentity, ProviderRequestedPolicy,
+    ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess, SessionId, SessionRef,
 };
 use fleet_identity_protocol::{
     HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, SessionCreateGrant,
@@ -80,6 +79,93 @@ use switchboard_session_store::ProviderRegistrationState;
 use workspace_ids::{MachineId, WorkspaceId};
 
 use fixture::{TwoMacRemoteCreateStack, captured_token_for, post_mcp_http};
+
+#[tokio::test]
+async fn remote_create_preflight_refuses_a_changed_operation_before_provider_dispatch() {
+    use central_link_protocol::session_create_rpc::ExecuteCreateSessionReply;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use switchboard_session_registration::{
+        ProviderSessionRegistration, RemoteCreateRuntimeTarget, remote_create_executor,
+    };
+
+    const ISSUED: &str = "019a0000-0000-7000-8000-000000001136";
+    let stack = TwoMacRemoteCreateStack::start().await;
+    let mac = &stack.mac_b;
+    let hold = &mac.kinds.create_hold;
+    hold.close();
+    let request = TwoMacRemoteCreateStack::owner_request(
+        ISSUED,
+        mac.machine_id.clone(),
+        Some(stack.workspace_a.clone()),
+        mac.root.path(),
+        "acceptEdits",
+        false,
+    );
+    let created = {
+        let original = stack.owner_create(request);
+        tokio::pin!(original);
+        tokio::select! {
+            () = hold.until_arrived(1) => {}
+            _ = &mut original => panic!("create completed before the target released it"),
+        }
+        let (target, mut altered) = mac
+            .wire
+            .until(|log| log.create_request(ISSUED).is_some())
+            .await
+            .create_request(ISSUED)
+            .unwrap();
+        altered.operation_id = "019a0000-0000-7000-8000-000000001137".to_owned();
+
+        let registrar = ProviderSessionRegistration::new(
+            mac.mac.system.central_calls(),
+            mac.custody.clone(),
+            mac.store.clone(),
+            mac.credentials.clone(),
+            mac.clock.clone(),
+            None,
+        );
+        let endpoint = mac.endpoint.clone();
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let counter = invocations.clone();
+        let executor = remote_create_executor(
+            Arc::new(move |_| {
+                Some(RemoteCreateRuntimeTarget {
+                    registrar: registrar.clone(),
+                    endpoint: endpoint.clone(),
+                })
+            }),
+            Arc::new(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Err(CreateRemoteSessionRefusal::execution_failed(
+                        "unexpected provider dispatch",
+                    ))
+                })
+            }),
+        );
+        let refusal = executor.execute_create_session(target, altered).await;
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            refusal,
+            ExecuteCreateSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::CreatorNotAllowed {},
+            }
+        );
+
+        // Only the still-pending grant on this original call can settle the owner's request.
+        hold.release();
+        original.await
+    };
+    assert!(
+        matches!(&created, CreateRemoteSessionReply::Created { target, .. }
+        if target.machine_id == mac.machine_id),
+        "{created:?}"
+    );
+    stack.close().await;
+}
 
 #[tokio::test]
 async fn owner_person_ws_creates_session_on_target_mac_b_and_enforces_refusals() {
@@ -439,7 +525,7 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
         "expected delegate refusal message"
     );
 
-    // Case 2d: Cross-workspace delegate refused without bilateral collaboration, then succeeds once added!
+    // Case 2d: Communication permission cannot override a delegate's workspace.
     let ws_b: WorkspaceId = "019a0000-0000-7000-8000-000000008802".parse().unwrap();
     stack
         .seed_workspace(&ws_b, Some(&stack.mac_b.machine_id))
@@ -482,13 +568,8 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
         )
         .await
         .expect_err("cross-workspace without collaboration must fail");
-    assert!(
-        String::from(denied_cross.message).contains("collaboration"),
-        "expected collaboration refusal"
-    );
-
     stack.seed_collaboration(&stack.workspace_a, &ws_b).await;
-    let allowed_cross = stack
+    let still_denied = stack
         .mac_a
         .supervisor
         .create_remote_from_authenticated_session(
@@ -498,12 +579,21 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
             Duration::from_secs(15),
         )
         .await
-        .expect("cross-workspace delegate must succeed with bilateral collaboration");
-    assert!(matches!(
-        allowed_cross,
-        ConversationCreateOutcome::Created { .. }
-    ));
-
+        .expect_err("collaboration permits messages but never delegate creation");
+    for refusal in [denied_cross, still_denied] {
+        assert_eq!(
+            refusal.kind,
+            collaboration_protocol::ConversationOperationFailureKind::CrossWorkspaceDelegateDenied
+        );
+        assert_eq!(
+            refusal.effect,
+            collaboration_protocol::ProviderOperationEffect::None
+        );
+        assert_eq!(
+            String::from(refusal.message),
+            fleet_identity_protocol::CROSS_WORKSPACE_DELEGATE_MESSAGE
+        );
+    }
     // Case 2e: Forged CentralGrant directly on Mac B -> WrongSecret.
     let link_b = stack
         .mac_b
@@ -526,6 +616,12 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
                 agent_program: HarnessKind::Claude,
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::CentralGrant {
+                    execution: fleet_identity_protocol::SessionStartExecution::new(
+                        "spoof".into(),
+                        "auto".into(),
+                        fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+                    )
+                    .unwrap(),
                     grant: SessionCreateGrant::from_bytes(&[0xEE; 32]),
                 },
                 mode: RegisterMode::Initial {},

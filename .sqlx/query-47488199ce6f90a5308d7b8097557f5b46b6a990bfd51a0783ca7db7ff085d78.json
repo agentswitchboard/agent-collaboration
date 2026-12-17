@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT default_id, folder_path, workspace_id, created_at, updated_at FROM workspace_defaults ORDER BY folder_path",
+  "describe": {
+    "columns": [
+      {
+        "name": "default_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_defaults",
+            "name": "default_id"
+          }
+        }
+      },
+      {
+        "name": "folder_path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_defaults",
+            "name": "folder_path"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_defaults",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_defaults",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_defaults",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "47488199ce6f90a5308d7b8097557f5b46b6a990bfd51a0783ca7db7ff085d78"
+}

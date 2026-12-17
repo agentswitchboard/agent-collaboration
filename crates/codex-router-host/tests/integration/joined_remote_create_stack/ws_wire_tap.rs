@@ -14,6 +14,7 @@ use std::{net::SocketAddr, sync::Arc};
 use central_link_protocol::{
     CentralCall, CorrelationId, DataFrame, FrameDirection, LinkFrame, MacCall, MacCallKind,
     MacCallReply, TokenRenewalResult, TypedCallResult, decode_text,
+    session_create_rpc::{CreateSessionTarget, ExecuteCreateSession},
 };
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::{
@@ -190,6 +191,23 @@ impl WireLog {
                 LinkFrame::Ping | LinkFrame::Pong | LinkFrame::Data(_) => None,
             })
             .collect()
+    }
+
+    /// Copy the exact grant-bearing request while the original is held on this link.
+    pub(in super::super) fn create_request(
+        &self,
+        operation_id: &str,
+    ) -> Option<(CreateSessionTarget, ExecuteCreateSession)> {
+        self.live_frames().find_map(|wire| {
+            let LinkFrame::Data(DataFrame::CallMac { request, .. }) = &wire.frame else {
+                return None;
+            };
+            let MacCall::CreateSession(call) = request.as_ref() else {
+                return None;
+            };
+            (wire.direction == FrameDirection::ToRouter && call.body.operation_id == operation_id)
+                .then(|| (call.target.clone(), call.body.clone()))
+        })
     }
 
     /// The request an `ApprovalNotice` call under `correlation` named.

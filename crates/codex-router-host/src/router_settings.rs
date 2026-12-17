@@ -8,13 +8,12 @@
 //! owner has a file to edit. A file that exists is never rewritten.
 
 use crate::provider_settings_section::ProviderConfigurationEntries;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use std::{
     collections::BTreeSet,
     fmt, fs, io,
     path::{Path, PathBuf},
 };
-use switchboard_session_registration::DefaultSessionWorkspace;
 use thiserror::Error;
 
 /// Name of the settings file at the Router root.
@@ -111,21 +110,23 @@ pub fn read_router_settings_section_json(
     Ok(read_router_settings_section::<serde_json::Value>(router_root, section)?.value)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SessionSettingsSection {
-    default_workspace_id: Option<DefaultSessionWorkspace>,
+pub(crate) fn workspace_preferences(
+    root: &Path,
+) -> switchboard_session_registration::WorkspacePreferences {
+    switchboard_session_registration::WorkspacePreferences::new(
+        root,
+        has_retired_sessions_section(root),
+    )
 }
 
-pub(crate) fn read_default_session_workspace(
-    router_root: &Path,
-) -> Result<Option<DefaultSessionWorkspace>, RouterSettingsError> {
-    Ok(read_router_settings_section::<SessionSettingsSection>(
-        router_root,
-        RouterSettingsSection::Sessions,
-    )?
-    .value
-    .and_then(|sessions| sessions.default_workspace_id))
+fn has_retired_sessions_section(root: &Path) -> bool {
+    matches!(
+        read_router_settings_section_json(root, RouterSettingsSection::Sessions),
+        Err(RouterSettingsError::InvalidSection {
+            section: RouterSettingsSection::Sessions,
+            ..
+        })
+    )
 }
 
 /// Reads and validates the `providers` section without creating `settings.jsonc`.
@@ -185,8 +186,8 @@ fn create_default_settings(router_root: &Path, path: &Path) -> Result<(), Router
         .replace('\n', "\n  ");
     let contents = format!(
         "// Router settings, edited by hand and read at each Host start.\n\
-         // Sections: \"providers\", \"ports\", and \"sessions\".\n\
-         // Set sessions.defaultWorkspaceId to a Central workspace UUIDv7 to enable the default start choice.\n\
+         // Sections: \"providers\" and \"ports\".\n\
+         // Use codex-router session default-workspace set <workspace-id> to set the Mac default.\n\
          {{\n  \"providers\": {providers}\n}}\n"
     );
     match fs::OpenOptions::new()
@@ -262,6 +263,11 @@ fn parse_section<T: DeserializeOwned>(
     else {
         return Ok(None);
     };
+    if section == RouterSettingsSection::Sessions {
+        return Err(invalid_section(
+            switchboard_session_registration::RETIRED_SESSIONS.to_owned(),
+        ));
+    }
     reject_duplicate_members(&property.value)
         .map_err(|member| invalid_section(format!("member \"{member}\" appears more than once")))?;
     serde_json::from_value(serde_json::Value::from(property.value))

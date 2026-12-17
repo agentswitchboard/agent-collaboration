@@ -250,8 +250,10 @@ pub use switchboard_message_system::{
     MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
 };
 pub use switchboard_session_registration::{
-    AdmittedSessionSummary, PendingSessionAdmissionSummary, SessionApprovalAction,
-    SessionApprovalStanding, SessionApprovalSummary,
+    AdmissionSelection, AdmittedSessionSummary, PendingSessionAdmissionSummary, ResolvedWorkspace,
+    SessionApprovalAction, SessionApprovalStanding, SessionApprovalSummary, WorkspaceAction,
+    WorkspaceCursor, WorkspaceEntry, WorkspacePage, WorkspaceReply, WorkspaceSelectionError,
+    WorkspaceSource,
 };
 mod backend_publication;
 pub use backend_publication::BackendPublication;

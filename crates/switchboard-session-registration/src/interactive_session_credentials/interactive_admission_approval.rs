@@ -44,6 +44,68 @@ pub(super) enum AdmissionApprovalLookup {
 }
 
 impl InteractiveSessionCredentials {
+    pub(crate) async fn read_admission_card(
+        &self,
+        link: &RegisteredWorkLink,
+        id: &SessionApprovalId,
+        session: &workspace_ids::SessionId,
+        harness: InteractiveHarness,
+        explicit: Option<&WorkspaceId>,
+    ) -> Result<SessionActionApprovalRecord, InteractiveAdmissionFailure> {
+        let result = self
+            .calls
+            .call_on::<SessionActionApprovalRpc>(
+                link,
+                link.enrollment().organization_id.clone(),
+                SessionActionApprovalOp::CheckSessionActionApproval {
+                    approval_id: id.clone(),
+                },
+                self.clock.monotonic_now().after(CALL_BUDGET),
+            )
+            .await;
+        let approval = match result {
+            CentralWorkOutcome::Answered(SessionActionApprovalReply::Status { approval }) => {
+                *approval
+            }
+            CentralWorkOutcome::Answered(SessionActionApprovalReply::Refused {
+                reason: SessionActionApprovalRefusal::MachineNotEnrolled {},
+            }) => return Err(crate::WorkspaceSelectionError::NotEnrolled.into()),
+            CentralWorkOutcome::Answered(SessionActionApprovalReply::Refused { reason }) => {
+                return Err(InteractiveAdmissionFailure::ApprovalRefused(
+                    AdmissionApprovalRefused(reason),
+                ));
+            }
+            CentralWorkOutcome::RefusedByLink(r) => {
+                return Err(crate::machine_workspace_read::link_error(r.status).into());
+            }
+            CentralWorkOutcome::NotReached(_) => {
+                return Err(crate::WorkspaceSelectionError::NotReached.into());
+            }
+            CentralWorkOutcome::AnswerLost(_) => {
+                return Err(crate::WorkspaceSelectionError::AnswerLost.into());
+            }
+            _ => return Err(InteractiveAdmissionFailure::CentralRefused),
+        };
+        let current = self
+            .calls
+            .registered_link()
+            .map_err(|r| crate::machine_workspace_read::link_error(r.status))?;
+        if &current != link
+            || &approval.approval_id != id
+            || approval.machine_id != link.enrollment().machine_id
+            || approval.enrollment_id != link.enrollment().enrollment_id
+            || explicit.is_some_and(|workspace| workspace != &approval.workspace_id)
+            || approval
+                .decided_by_person_id
+                .as_ref()
+                .is_some_and(|person| person != &approval.owner_person_id)
+            || !matches!(&approval.subject,central_link_protocol::person_link_rpc::SessionApprovalSubject::SessionAdmission{agent_session_id,harness:program} if agent_session_id==session && *program==harness.harness_kind())
+        {
+            return Err(InteractiveAdmissionFailure::ApprovalMismatch);
+        }
+        Ok(approval)
+    }
+
     /// Ask Central whether the chat still needs the owner's decision.
     pub(super) async fn request_admission_approval(
         &self,
@@ -90,16 +152,21 @@ impl InteractiveSessionCredentials {
             {
                 Ok(AdmissionApprovalLookup::Approved(approval.approval_id))
             }
+            CentralWorkOutcome::Answered(SessionActionApprovalReply::Refused {
+                reason: SessionActionApprovalRefusal::MachineNotEnrolled {},
+            }) => Err(crate::WorkspaceSelectionError::NotEnrolled.into()),
             CentralWorkOutcome::Answered(SessionActionApprovalReply::Refused { reason }) => Err(
                 InteractiveAdmissionFailure::ApprovalRefused(AdmissionApprovalRefused(reason)),
             ),
             CentralWorkOutcome::Answered(_) | CentralWorkOutcome::RefusedByCentral(_) => {
                 Err(InteractiveAdmissionFailure::CentralRefused)
             }
-            CentralWorkOutcome::AnswerLost(_)
-            | CentralWorkOutcome::RefusedByLink(_)
-            | CentralWorkOutcome::NotReached(_) => {
-                Err(InteractiveAdmissionFailure::CentralUnavailable)
+            CentralWorkOutcome::AnswerLost(_) => Err(InteractiveAdmissionFailure::RaiseUncertain),
+            CentralWorkOutcome::RefusedByLink(r) => {
+                Err(crate::machine_workspace_read::link_error(r.status).into())
+            }
+            CentralWorkOutcome::NotReached(_) => {
+                Err(crate::WorkspaceSelectionError::NotReached.into())
             }
         }
     }
@@ -173,7 +240,9 @@ impl InteractiveSessionCredentials {
                     workspace_id: Some(request.workspace_id.clone()),
                     agent_program: request.harness.harness_kind(),
                     session_kind: SessionKind::Ordinary {},
-                    creator: SessionCreator::SessionAdmissionApproval { approval_id },
+                    creator: SessionCreator::SessionAdmissionApproval {
+                        approval_id: approval_id.clone(),
+                    },
                     mode,
                     title: None,
                 },
@@ -202,10 +271,14 @@ impl InteractiveSessionCredentials {
             CentralWorkOutcome::Answered(_) | CentralWorkOutcome::RefusedByCentral(_) => {
                 Err(InteractiveAdmissionFailure::CentralRefused)
             }
-            CentralWorkOutcome::AnswerLost(_)
-            | CentralWorkOutcome::RefusedByLink(_)
-            | CentralWorkOutcome::NotReached(_) => {
-                Err(InteractiveAdmissionFailure::CentralUnavailable)
+            CentralWorkOutcome::AnswerLost(_) => {
+                Err(InteractiveAdmissionFailure::RegisterUncertain(approval_id))
+            }
+            CentralWorkOutcome::RefusedByLink(r) => {
+                Err(crate::machine_workspace_read::link_error(r.status).into())
+            }
+            CentralWorkOutcome::NotReached(_) => {
+                Err(crate::WorkspaceSelectionError::NotReached.into())
             }
         }
     }
@@ -219,7 +292,11 @@ fn admits(
     agent_session_id: &workspace_ids::SessionId,
 ) -> bool {
     use central_link_protocol::person_link_rpc::SessionApprovalSubject;
-    approval.machine_id == link.enrollment().machine_id
+    approval
+        .decided_by_person_id
+        .as_ref()
+        .is_none_or(|person| person == &approval.owner_person_id)
+        && approval.machine_id == link.enrollment().machine_id
         && approval.enrollment_id == link.enrollment().enrollment_id
         && approval.workspace_id == request.workspace_id
         && matches!(

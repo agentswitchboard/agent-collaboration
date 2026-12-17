@@ -124,6 +124,10 @@ pub(super) async fn seed(
         "019ac1c0-0000-7000-8000-000000000003",
     )
     .await?;
+    query("INSERT INTO signin_authorization_floors SELECT id,3,'active','fixture',0,0,0 FROM signin_organization_identity").execute(transaction).await?;
+    query("INSERT INTO signin_person_authorization_floors SELECT '019ac1c0-0000-7000-8000-000000000005',id,'019ac1c0-0000-7000-8000-000000000004',4,'active',0,0 FROM signin_organization_identity").execute(transaction).await?;
+    query("INSERT INTO workspace_members (membership_id,workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id,created_at,updated_at) VALUES ('019ac1c0-0000-7000-8000-000000000006',?,'019ac1c0-0000-7000-8000-000000000004','workspace_manager','active',1,'owner_self_join','019ac1c0-0000-7000-8000-000000000004',?,?)")
+        .bind(FIXTURE_WORKSPACE).bind(FIXED_TIME).bind(FIXED_TIME).execute(transaction).await?;
     if unrelated_sessions > 0 {
         insert_identities(transaction, 1, unrelated_sessions).await?;
         query("WITH RECURSIVE fixture_seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM fixture_seq WHERE n < ?) INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,printf('unrelated-%d', n),?,?,printf('unrelated-%d', n),1,?,'codex','ordinary','operator',?,'confirmed','active',?,?,? FROM fixture_seq")

@@ -316,3 +316,25 @@ async fn workerd_session_approvals_fail_closed_when_a_pinned_signin_revision_mov
     fixture.close().await?;
     observed
 }
+
+#[tokio::test]
+async fn workerd_d136_authority_and_complete_machine_directory() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = async {
+        floors(&fixture).await?;
+        let mut link = ConnectedLink::open(&fixture).await?;
+        let store = fixture.runtime();
+        collaboration_central_conformance::router_managed_auto_join::check_auto_join(
+            &mut link.socket,
+            &fixture.organization,
+            MACHINE_ID,
+            async |statement| store.read(statement).await,
+            async |batch| store.run_batch(batch).await,
+        )
+        .await?;
+        link.close().await
+    }
+    .await;
+    fixture.close().await?;
+    observed
+}

@@ -246,3 +246,25 @@ async fn tokio_session_approvals_fail_closed_when_a_pinned_signin_revision_moves
     fixture.close().await?;
     observed
 }
+
+#[tokio::test]
+async fn tokio_d136_authority_and_complete_machine_directory() -> Result<()> {
+    let fixture = start_session_link_fixture(signed_clock()?).await?;
+    let observed = async {
+        floors(&fixture).await?;
+        let mut socket = connect(&fixture).await?;
+        let owner = fixture.host.central(&fixture.organization_id).await?;
+        let store = owner.runtime().statement_host();
+        collaboration_central_conformance::router_managed_auto_join::check_auto_join(
+            &mut socket,
+            &fixture.organization_id,
+            collaboration_central_tokio::test_support::MACHINE_LINK_FIXTURE_MACHINE,
+            async |statement| store.read(statement).await,
+            async |batch| store.run_batch(batch).await,
+        )
+        .await
+    }
+    .await;
+    fixture.close().await?;
+    observed
+}

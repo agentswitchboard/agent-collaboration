@@ -255,6 +255,8 @@ pub async fn run_person_session_list_parity_and_revocation(
         }
     }
 
+    // Restore the enrolled owner's standing before creating the paging population.
+    join_as_owner(&mut owner_sock, &org, ws.clone(), 0xd2263, 0xd2264).await?;
     // 4. Paging by whole reply frames, in four registration groups a second
     //    apart.
     let mut paged = Vec::new();
@@ -328,7 +330,6 @@ pub async fn run_person_session_list_parity_and_revocation(
     // A removed membership between pages: page 2 is empty.
     let first = list(&mut member_sock, &org, None, None, 100, 0xd2262).await?;
     let next = first.next.clone().ok_or("the first page must continue")?;
-    join_as_owner(&mut owner_sock, &org, ws.clone(), 0xd2263, 0xd2264).await?;
     leave_workspace(&mut member_sock, &org, ws.clone(), 0xd2265, 0xd2266).await?;
     let second = list(&mut member_sock, &org, None, Some(next), 100, 0xd2267).await?;
     if !second.sessions.is_empty() || second.next.is_some() {

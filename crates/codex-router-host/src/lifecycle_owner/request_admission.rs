@@ -42,6 +42,7 @@ const fn classify_operator_request(
         OperatorRequest::Status
         | OperatorRequest::AwaitHostStart
         | OperatorRequest::StopHost
+        | OperatorRequest::SessionWorkspace { .. }
         | OperatorRequest::AdmitSession { .. }
         | OperatorRequest::CheckSessionApproval { .. }
         | OperatorRequest::RequestFullAccess { .. }
@@ -233,13 +234,35 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
         return;
     }
     match work.request {
+        request @ OperatorRequest::SessionWorkspace { .. } => {
+            let Some(admission) = context.interactive_admission else {
+                send_terminal_response(
+                    work.response,
+                    request,
+                    TerminalClassification::Unavailable,
+                    snapshot,
+                    "session admission service unavailable. Check `codex-router host status` and `codex-router enrollment status`",
+                );
+                return;
+            };
+            context
+                .connection_tasks
+                .spawn(super::session_admission_work::answer_workspace(
+                    admission,
+                    request,
+                    snapshot,
+                    work.response,
+                ));
+        }
         OperatorRequest::AdmitSession {
+            selection,
             session_id,
             workspace_id,
             harness,
             approval_id,
         } => {
             let request = OperatorRequest::AdmitSession {
+                selection,
                 session_id: session_id.clone(),
                 workspace_id: workspace_id.clone(),
                 harness: harness.clone(),
@@ -251,7 +274,7 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                     request,
                     TerminalClassification::Unavailable,
                     snapshot,
-                    "interactive session admission needs this Host's Central message system; check `codex-router central status`",
+                    "interactive session admission needs this Host's Central message system; check `codex-router host status` and `codex-router enrollment status`",
                 );
                 return;
             };
@@ -295,7 +318,7 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                     request,
                     TerminalClassification::Unavailable,
                     snapshot,
-                    "session approvals need this Host's Central message system; check `codex-router central status`",
+                    "session approvals need this Host's Central message system; check `codex-router host status` and `codex-router enrollment status`",
                 );
                 return;
             };
@@ -630,6 +653,7 @@ mod tests {
     #[test]
     fn session_admission_stays_available_during_a_lifecycle_mutation() {
         let admit = OperatorRequest::AdmitSession {
+            selection:serde_json::from_str(r#"{"choice":{"workspaceId":"019f0000-0000-7000-8000-000000000701","workspaceSource":"explicit"},"machineId":"019f0000-0000-7000-8000-000000000555","enrollmentId":"019f0000-0000-7000-8000-000000000556","organizationId":"019f0000-0000-7000-8000-000000000557"}"#).unwrap(),
             session_id: "chat-1".to_owned(),
             workspace_id: "019f0000-0000-7000-8000-000000000701".to_owned(),
             harness: Some("claude".to_owned()),

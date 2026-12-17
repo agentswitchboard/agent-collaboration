@@ -299,3 +299,15 @@ async fn shared_thread_composite_cursor_paginates_multi_peer_thread_losslessly()
     .unwrap();
     assert!(page3.is_empty());
 }
+
+#[test]
+fn unknown_stored_collaboration_state_is_corrupt_even_for_a_valid_pair() {
+    use central_storage::{CorruptReason, ReadOutcome, SqlValue, StoreFailure};
+    let rows = ReadOutcome {
+        columns: vec!["state".into()],
+        rows: vec![vec![SqlValue::Text("unrecognized".into())]],
+    };
+    assert!(
+        matches!(super::decode_optional_collaboration(&rows),Err(StoreFailure::Corrupt {reason:CorruptReason::BadValue {column}}) if column=="workspace_collaborations.state")
+    );
+}

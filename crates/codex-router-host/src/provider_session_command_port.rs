@@ -46,7 +46,19 @@ use tokio::sync::Mutex;
 const OPERATION_WAIT_SECONDS: u32 = 30;
 const SESSION_EVENT_DEADLINE: Duration = Duration::from_secs(30);
 
+#[cfg(all(debug_assertions, feature = "test-support"))]
+type FixtureLaunch = Box<
+    dyn Fn(
+            ConversationCreateRequest,
+        )
+            -> Result<switchboard_session_registration::AdmittedProviderStart, CommandFailure>
+        + Send
+        + Sync,
+>;
+
 pub struct HostSessionCommandPort {
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    fixture_launch: Option<FixtureLaunch>,
     supervisor: Arc<ExternalProviderSupervisor>,
     delivery: Arc<ProviderAcpDeliveryRoute>,
     hub: Arc<ProviderSessionEventHub>,
@@ -113,12 +125,21 @@ impl HostSessionCommandPort {
         clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> Self {
         Self {
+            #[cfg(all(debug_assertions, feature = "test-support"))]
+            fixture_launch: None,
             supervisor,
             delivery,
             hub,
             store,
             clock,
         }
+    }
+
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[must_use]
+    pub fn with_fixture_launch(mut self, launch: FixtureLaunch) -> Self {
+        self.fixture_launch = Some(launch);
+        self
     }
 
     async fn stored_session(
@@ -236,6 +257,20 @@ impl SessionCommandPort for HostSessionCommandPort {
                 target_machine_id: None,
                 full_access_approval_id: None,
             };
+            #[cfg(all(debug_assertions, feature = "test-support"))]
+            let operation_id = if let Some(launch) = &self.fixture_launch {
+                let admitted = launch(request)?;
+                let bound = admitted.operation_id().clone();
+                self.supervisor.submit_face_start(admitted).await?;
+                bound
+            } else {
+                self.supervisor
+                    .create(request)
+                    .await
+                    .map_err(map_operation_failure)?;
+                operation_id
+            };
+            #[cfg(not(all(debug_assertions, feature = "test-support")))]
             self.supervisor
                 .create(request)
                 .await

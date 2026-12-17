@@ -333,6 +333,65 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 DispatchedCentralCall::refused(LinkCallRefusal::NotPermitted),
             ));
         }
+        if let Some(CentralCall::ReadMachineWorkspaces(envelope)) = request {
+            use central_link_protocol::machine_workspaces_rpc::{
+                MachineWorkspace, MachineWorkspacesReply, ReadMachineWorkspacesRpc,
+                valid_workspace_list,
+            };
+            if &envelope.target != machine.organization_id() {
+                return Ok(TypedCentralCallDispatch::Reply(
+                    DispatchedCentralCall::refused(LinkCallRefusal::WrongTarget),
+                ));
+            }
+            let _turn = self.execution.take_central_turn_for_admission().await;
+            if !current_socket() {
+                return Ok(TypedCentralCallDispatch::RetiredCarrier);
+            }
+            let body = if self.restore_live_authority_held(attachment).await?.is_err() {
+                MachineWorkspacesReply::Revoked {}
+            } else {
+                let allowed = self
+                    .machine_login_service()
+                    .active_workspaces(machine.machine_id())
+                    .await?;
+                if allowed.len()
+                    > central_link_protocol::person_link_rpc::MAX_ACTIVE_ALLOWANCES_PER_MACHINE
+                    || allowed
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != allowed.len()
+                {
+                    return Err(fleet_runtime_ports::workspace_decode_error::corrupt(
+                        "login_machine_allowances.active_set",
+                    ));
+                }
+                let directory = fleet_workspace_directory::CentralWorkspaceDirectory::new(
+                    self.execution.statement_host(),
+                );
+                let workspaces: Vec<_> = directory
+                    .active_machine_directory(&allowed)
+                    .await?
+                    .into_iter()
+                    .map(|(workspace_id, name)| MachineWorkspace { workspace_id, name })
+                    .collect();
+                if !valid_workspace_list(&workspaces) {
+                    return Err(fleet_runtime_ports::workspace_decode_error::corrupt(
+                        "directory_workspaces.order",
+                    ));
+                }
+                MachineWorkspacesReply::Answered { workspaces }
+            };
+            let reply = ReadMachineWorkspacesRpc::reply(Envelope {
+                target: envelope.target,
+                body,
+            });
+            return Ok(TypedCentralCallDispatch::Reply(DispatchedCentralCall {
+                result: Box::new(TypedCallResult::Answered { reply }),
+                registered_run: None,
+                completion: None,
+            }));
+        }
         // Session approvals are Central governance rows: answered here under
         // the organization turn, never by the session transaction dispatcher.
         if let Some(CentralCall::SessionActionApproval(envelope)) = request {
@@ -356,7 +415,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         #[cfg(feature = "test-support")]
         if matches!(
             &request,
-            CentralCall::RegisterFleetSession(_)
+            CentralCall::CheckSessionStartEligibility(_)
+                | CentralCall::RegisterFleetSession(_)
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::EndedSessionsSince(_)
                 | CentralCall::ReattachSession(_)
@@ -392,7 +452,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let is_session_reattach = matches!(&request, CentralCall::ReattachSession(_));
         let session_mutation = matches!(
             &request,
-            CentralCall::RegisterFleetSession(_)
+            CentralCall::CheckSessionStartEligibility(_)
+                | CentralCall::RegisterFleetSession(_)
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::ReattachSession(_)
                 | CentralCall::UpdateSessionTitle(_)

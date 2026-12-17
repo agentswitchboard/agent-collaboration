@@ -8,6 +8,7 @@
 
 #[path = "peer.rs"]
 mod peer;
+pub(crate) use peer::{EnrolledFixtureKey, claude_binding, peer_launch};
 pub(super) use peer::{captured_token_for, captured_tokens_for, post_mcp_http};
 #[path = "fixture_approvals.rs"]
 mod approvals;
@@ -56,7 +57,7 @@ use collaboration_protocol::{
     RouterExecutableRelation, SessionId, SessionRef,
 };
 use collaboration_service::{ApplicationFixture, SessionMcpTokenRegistry};
-use peer::{EnrolledFixtureKey, claude_binding, endpoint_description, peer_launch};
+use peer::endpoint_description;
 use router_clock::ManualClock;
 use serde_json::json;
 use switchboard_central_link::DialAddress;
@@ -127,6 +128,7 @@ impl MacNode {
         grant_req_id: &str,
         service_uuid: &str,
         epoch_uuid: &str,
+        service_folder: &str,
     ) -> Self {
         let enrolled = EnrolledFixtureMac::enroll(
             central.root_path(),
@@ -288,7 +290,7 @@ impl MacNode {
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .unwrap();
-        let service_directory = service_root.path().join("agent-communication");
+        let service_directory = service_root.path().join(service_folder);
         std::fs::create_dir_all(&service_directory).unwrap();
         std::fs::set_permissions(
             &service_directory,
@@ -488,6 +490,17 @@ pub(super) struct TwoMacRemoteCreateStack {
 
 impl TwoMacRemoteCreateStack {
     pub(super) async fn start() -> Self {
+        // The in-process client receives its bearer directly. Keep the real
+        // control socket below SUN_LEN even with a long temporary root.
+        Self::start_with_service_folder("api").await
+    }
+
+    pub(super) async fn start_for_cli() -> Self {
+        // The compiled client discovers tokens only beside this exact directory.
+        Self::start_with_service_folder("agent-communication").await
+    }
+
+    async fn start_with_service_folder(service_folder: &str) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
         let central = start_session_link_fixture(clock.clone()).await.unwrap();
         let runtime = central
@@ -535,6 +548,7 @@ impl TwoMacRemoteCreateStack {
             "019f0000-0000-7000-8000-00000000ca01",
             "019c0000-0000-7000-8000-00000000a101",
             "019c0000-0000-7000-8000-00000000e001",
+            service_folder,
         )
         .await;
         let mac_b = MacNode::start(
@@ -544,6 +558,7 @@ impl TwoMacRemoteCreateStack {
             "019f0000-0000-7000-8000-00000000cb01",
             "019c0000-0000-7000-8000-00000000b202",
             "019c0000-0000-7000-8000-00000000e002",
+            service_folder,
         )
         .await;
         mac_b.supervisor.set_owner_human_id_for_test(

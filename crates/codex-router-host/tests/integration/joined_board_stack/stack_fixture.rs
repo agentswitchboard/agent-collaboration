@@ -259,7 +259,7 @@ impl JoinedBoardStack {
             Arc::new(mac.front.clone()),
             clock.clone(),
         );
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let directory = collaboration_central_tokio::test_support::socket_root().unwrap();
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let application = ApplicationFixture::new(
             "00000000-0000-4000-8000-000000000521",

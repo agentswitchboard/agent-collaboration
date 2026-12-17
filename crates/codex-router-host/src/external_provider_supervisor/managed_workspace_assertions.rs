@@ -3,17 +3,6 @@
 //! both the Mac and Central. Also the one fixture-row seed it uses.
 use super::*;
 
-#[derive(Deserialize)]
-struct ProviderReceipt {
-    sessions: Vec<ProviderLaunchReceipt>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProviderLaunchReceipt {
-    session_id: String,
-}
-
 pub(super) async fn assert_refused(
     host: &HostConversationFixture,
     root: &Path,
@@ -21,36 +10,49 @@ pub(super) async fn assert_refused(
     authority: ProviderStartAuthority,
     expected_message: &str,
 ) {
-    let wait = submit_start(host, root, authority).await;
-    let refusal = host.supervisor.wait(wait).await.unwrap_err();
-    assert_eq!(refusal.kind, ConversationOperationFailureKind::Unavailable);
-    assert_eq!(refusal.stage, ConversationOperationFailureStage::Settlement);
-    assert_eq!(refusal.effect, ProviderOperationEffect::Applied);
+    let path = root.join("provider.json");
+    let before = std::fs::read(&path).unwrap();
+    let count = || {
+        central.read(Statement {
+            sql: "SELECT count(*) FROM actor_machine_sessions",
+            args: vec![],
+        })
+    };
+    let rows = count().await.unwrap().rows;
+    let request = start_request(host, root, &authority);
+    let operation = request.operation_id.clone();
+    let admitted = host
+        .supervisor
+        .inner
+        .central_start_admission
+        .get()
+        .unwrap()
+        .admit_fixture_start(request, authority)
+        .unwrap();
+    let refusal = host.supervisor.create_admitted(admitted).await.unwrap_err();
+    assert_eq!(
+        refusal.kind,
+        if expected_message == CROSS_DENIED {
+            ConversationOperationFailureKind::CrossWorkspaceDelegateDenied
+        } else {
+            ConversationOperationFailureKind::Unavailable
+        }
+    );
+    assert_eq!(refusal.stage, ConversationOperationFailureStage::Validation);
+    assert_eq!(refusal.effect, ProviderOperationEffect::None);
     assert_eq!(String::from(refusal.message), expected_message);
     assert!(refusal.target.is_none());
-
-    let receipt: ProviderReceipt =
-        serde_json::from_slice(&std::fs::read(root.join("provider.json")).unwrap()).unwrap();
-    let session = &receipt.sessions.last().unwrap().session_id;
-    let target = SessionRef {
-        endpoint: host.binding.endpoint.clone(),
-        session_id: SessionId::try_from(session.clone()).unwrap(),
-    };
-    assert!(host.supervisor.owner_session_snapshot(&target).is_none());
-    let mut store = host.store.lock().await;
-    assert!(matches!(
-        store.provider_registration_state(&target).await.unwrap(),
-        Some(ProviderRegistrationState::Ended {
-            ending: ProviderSessionEnding::Unbound,
-            ..
-        })
-    ));
-    assert!(store.session_record(&target).await.unwrap().is_none());
-    drop(store);
-    assert!(central.read(Statement {
-        sql: "SELECT central_session_id FROM actor_machine_sessions WHERE current_agent_session_id=?",
-        args: vec![SqlValue::Text(session.clone())],
-    }).await.unwrap().rows.is_empty());
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert_eq!(count().await.unwrap().rows, rows);
+    assert!(
+        host.store
+            .lock()
+            .await
+            .inspect(&operation)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 pub(super) async fn assert_registered_workspace(

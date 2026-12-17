@@ -106,6 +106,12 @@ pub struct SetSessionSettingCommand {
 
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum CommandFailure {
+    #[error("{message}")]
+    WorkspaceChoice {
+        kind: ConversationOperationFailureKind,
+        allowed_count: usize,
+        message: String,
+    },
     #[error("new session settings are invalid")]
     InvalidCreateSetting {
         target: Option<collaboration_protocol::SessionRef>,
@@ -197,6 +203,13 @@ impl CommandFailure {
             | Kind::ProtocolViolation
             | Kind::OutcomeUnknown
             | Kind::CannotSteer
+            | Kind::CrossWorkspaceDelegateDenied
+            | Kind::MachineOwnerNotMember
+            | Kind::CreatorNotAllowed
+            | Kind::Ambiguous
+            | Kind::DefaultNotAllowed
+            | Kind::NoAllowedWorkspace
+            | Kind::LegacySettingsSection
             | Kind::StaleGeneration => Self::ProviderFailure,
         })
     }

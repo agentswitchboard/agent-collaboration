@@ -209,6 +209,84 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
     );
     assert_eq!(exec_env.body.workspace_id, workspace_id);
 
+    // The original call is still waiting. Check the binding and try invalid
+    // presentations on this same socket before spending the one valid grant.
+    use central_link_protocol::session_lifecycle_rpc::CheckSessionStartEligibilityRpc;
+    use fleet_identity_protocol::{
+        CheckSessionStartEligibility, RegisterSessionRefusal as Denial, SessionStartEligibility,
+        StartAuthority,
+    };
+    let execution = fleet_identity_protocol::SessionStartExecution::new(
+        exec_env.body.operation_id.clone(),
+        exec_env.body.mode.clone(),
+        exec_env.body.access,
+    )?;
+    let proposal = CheckSessionStartEligibility {
+        execution: execution.clone(),
+        workspace_id: workspace_id.clone(),
+        agent_program: HarnessKind::Claude,
+        authority: StartAuthority::ParentGrant {
+            grant: exec_env.body.grant.clone(),
+            parent: parent_id.clone(),
+        },
+    };
+    let other: WorkspaceId = "019f0000-0000-7000-8000-00000000eeee".parse()?;
+    let mut wrong = proposal.clone();
+    wrong.workspace_id = other.clone();
+    let preflight = call::<CheckSessionStartEligibilityRpc>(&mut socket, org, wrong).await?;
+    assert_eq!(
+        answer::<CheckSessionStartEligibilityRpc>(preflight, org)?,
+        SessionStartEligibility::Refused {
+            reason: Denial::CrossWorkspaceDelegateDenied {}
+        }
+    );
+    for (kind, workspace, reason) in [
+        (
+            SessionKind::Ordinary {},
+            workspace_id.clone(),
+            Denial::CreatorNotAllowed {},
+        ),
+        (
+            SessionKind::Ordinary {},
+            other.clone(),
+            Denial::CreatorNotAllowed {},
+        ),
+        (
+            SessionKind::Delegate {
+                parent: parent_id.clone(),
+            },
+            other,
+            Denial::CrossWorkspaceDelegateDenied {},
+        ),
+    ] {
+        let bad = RegisterFleetSession {
+            agent_session_id: "forbidden-delegate".parse()?,
+            workspace_id: Some(workspace),
+            agent_program: HarnessKind::Claude,
+            session_kind: kind,
+            creator: SessionCreator::CentralGrant {
+                execution: execution.clone(),
+                grant: exec_env.body.grant.clone(),
+            },
+            mode: RegisterMode::Initial {},
+            title: None,
+        };
+        let reply = call::<RegisterFleetSessionRpc>(&mut socket, org, bad).await?;
+        assert_eq!(
+            answer::<RegisterFleetSessionRpc>(reply, org)?,
+            RegisterFleetSessionReply::Refused { reason }
+        );
+    }
+    let answer_check =
+        call::<CheckSessionStartEligibilityRpc>(&mut socket, org, proposal.clone()).await?;
+    assert_eq!(
+        answer::<CheckSessionStartEligibilityRpc>(answer_check, org)?,
+        SessionStartEligibility::Eligible {
+            workspace_id: workspace_id.clone(),
+            binding: proposal.binding()?
+        }
+    );
+
     // Target Mac consumes the single-use CentralGrant via RegisterFleetSession.
     let child_agent_id: SessionId = "remote-delegate-conformance-1".parse()?;
     let reg_result = call::<RegisterFleetSessionRpc>(
@@ -222,6 +300,7 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
                 parent: parent_id.clone(),
             },
             creator: SessionCreator::CentralGrant {
+                execution: execution.clone(),
                 grant: exec_env.body.grant.clone(),
             },
             mode: RegisterMode::Initial {},
@@ -249,6 +328,7 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
                 parent: parent_id.clone(),
             },
             creator: SessionCreator::CentralGrant {
+                execution: execution.clone(),
                 grant: exec_env.body.grant.clone(),
             },
             mode: RegisterMode::Initial {},

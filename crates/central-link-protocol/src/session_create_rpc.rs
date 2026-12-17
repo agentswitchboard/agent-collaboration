@@ -29,13 +29,7 @@ pub const MAX_REMOTE_CREATE_WORK_ROOTS: usize = 64;
 /// Maximum UTF-8 byte length of a failure diagnostic message.
 pub const MAX_REMOTE_CREATE_FAILURE_MESSAGE_LEN: usize = 512;
 
-/// Non-full-access sandbox mode allowed for remote session creation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum RemoteSessionAccess {
-    WriteRestricted,
-    WorkspaceWrite,
-}
+pub use fleet_identity_protocol::RemoteSessionAccess;
 
 /// Returns `true` when `mode` is blank or spells a full-access / permission-bypass mode.
 ///
@@ -170,7 +164,9 @@ pub enum CreateRemoteSessionRefusal {
     WorkspaceNotFound {},
     WorkspaceNotActive {},
     WorkspaceNotAllowed {},
-    WorkspaceCollaborationRequired {},
+    CrossWorkspaceDelegateDenied {},
+    MachineOwnerNotMember {},
+    CreatorNotAllowed {},
     ParentNotActive {},
     ParentIsDelegate {},
     FullAccessForbidden {},

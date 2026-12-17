@@ -12,6 +12,10 @@ mod session_ended_since;
 mod session_lifecycle;
 mod session_reattachment;
 mod session_reply_context;
+mod session_start_eligibility;
+pub use session_start_eligibility::*;
+mod session_start_execution;
+pub use session_start_execution::*;
 mod session_title;
 mod session_wire_values;
 

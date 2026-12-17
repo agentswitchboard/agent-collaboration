@@ -237,6 +237,14 @@ pub async fn check_live_timer_recipients(
         ],
         alarm: AlarmUpdate::Unchanged,
     }).await?, BatchOutcome::Applied { .. }));
+    let membership = crate::session_link_scenarios::workspace_member_batch(
+        recipient_home.as_str(),
+        crate::signin_fixtures::OWNER,
+    );
+    assert!(matches!(
+        apply(membership).await?,
+        BatchOutcome::Applied { .. }
+    ));
     let mut registration = register("timer-withdrawn-target")?;
     registration.workspace_id = Some(recipient_home);
     let registered = call::<RegisterFleetSessionRpc>(socket, organization, registration).await?;

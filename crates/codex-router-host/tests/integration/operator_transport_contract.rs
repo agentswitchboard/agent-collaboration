@@ -129,7 +129,16 @@ fn request_mutability_supports_immediate_busy_classification() {
 #[test]
 fn session_admission_is_read_only_and_its_wire_is_exact() -> Result<(), Box<dyn std::error::Error>>
 {
+    let selection: Box<codex_router_host::AdmissionSelection> = serde_json::from_value(
+        serde_json::json!({
+            "choice":{"workspaceId":"019f0000-0000-7000-8000-000000000701","workspaceSource":"explicit"},
+            "machineId":"019f0000-0000-7000-8000-000000000555",
+            "enrollmentId":"019f0000-0000-7000-8000-000000000556",
+            "organizationId":"019f0000-0000-7000-8000-000000000557"
+        }),
+    )?;
     let request = OperatorRequest::AdmitSession {
+        selection: selection.clone(),
         session_id: "chat-1".to_owned(),
         workspace_id: "019f0000-0000-7000-8000-000000000701".to_owned(),
         harness: Some("claude".to_owned()),
@@ -141,14 +150,15 @@ fn session_admission_is_read_only_and_its_wire_is_exact() -> Result<(), Box<dyn 
     )?;
     check_equal(
         String::from_utf8(encode_operator_request(&request)?)?,
-        "{\"protocol_version\":1,\"request\":{\"admit_session\":{\"session_id\":\"chat-1\",\"workspace_id\":\"019f0000-0000-7000-8000-000000000701\",\"harness\":\"claude\"}}}\n".to_owned(),
+        "{\"protocol_version\":1,\"request\":{\"admit_session\":{\"selection\":{\"choice\":{\"workspaceId\":\"019f0000-0000-7000-8000-000000000701\",\"workspaceSource\":\"explicit\"},\"machineId\":\"019f0000-0000-7000-8000-000000000555\",\"enrollmentId\":\"019f0000-0000-7000-8000-000000000556\",\"organizationId\":\"019f0000-0000-7000-8000-000000000557\"},\"session_id\":\"chat-1\",\"workspace_id\":\"019f0000-0000-7000-8000-000000000701\",\"harness\":\"claude\"}}}\n".to_owned(),
         "admission request wire must stay exact",
     )?;
     check_equal(
         decode_operator_request(
-            b"{\"protocol_version\":1,\"request\":{\"admit_session\":{\"session_id\":\"chat-1\",\"workspace_id\":\"w\"}}}\n",
+            b"{\"protocol_version\":1,\"request\":{\"admit_session\":{\"selection\":{\"choice\":{\"workspaceId\":\"019f0000-0000-7000-8000-000000000701\",\"workspaceSource\":\"explicit\"},\"machineId\":\"019f0000-0000-7000-8000-000000000555\",\"enrollmentId\":\"019f0000-0000-7000-8000-000000000556\",\"organizationId\":\"019f0000-0000-7000-8000-000000000557\"},\"session_id\":\"chat-1\",\"workspace_id\":\"w\"}}}\n",
         )?,
         OperatorRequest::AdmitSession {
+            selection: selection.clone(),
             session_id: "chat-1".to_owned(),
             workspace_id: "w".to_owned(),
             harness: None,
@@ -157,6 +167,7 @@ fn session_admission_is_read_only_and_its_wire_is_exact() -> Result<(), Box<dyn 
         "an omitted harness decodes as absent",
     )?;
     let approved = OperatorRequest::AdmitSession {
+        selection,
         session_id: "chat-1".to_owned(),
         workspace_id: "w".to_owned(),
         harness: None,
@@ -164,7 +175,7 @@ fn session_admission_is_read_only_and_its_wire_is_exact() -> Result<(), Box<dyn 
     };
     check_equal(
         String::from_utf8(encode_operator_request(&approved)?)?,
-        "{\"protocol_version\":1,\"request\":{\"admit_session\":{\"session_id\":\"chat-1\",\"workspace_id\":\"w\",\"approval_id\":\"019f0000-0000-7000-8000-000000000a01\"}}}\n".to_owned(),
+        "{\"protocol_version\":1,\"request\":{\"admit_session\":{\"selection\":{\"choice\":{\"workspaceId\":\"019f0000-0000-7000-8000-000000000701\",\"workspaceSource\":\"explicit\"},\"machineId\":\"019f0000-0000-7000-8000-000000000555\",\"enrollmentId\":\"019f0000-0000-7000-8000-000000000556\",\"organizationId\":\"019f0000-0000-7000-8000-000000000557\"},\"session_id\":\"chat-1\",\"workspace_id\":\"w\",\"approval_id\":\"019f0000-0000-7000-8000-000000000a01\"}}}\n".to_owned(),
         "an approved admission carries its approval id",
     )?;
     let pending = OperatorFrame::terminal(

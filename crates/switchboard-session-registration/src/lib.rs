@@ -25,12 +25,12 @@ use workspace_ids::{CentralSessionId, WorkspaceId};
 const CALL_BUDGET: Duration = Duration::from_secs(15);
 const LIVE_REGISTRATION_RETRY: Duration = Duration::from_millis(100);
 
-/// The validated workspace choice read from the Router settings file.
-#[derive(Clone, serde::Deserialize)]
-#[serde(transparent)]
-pub struct DefaultSessionWorkspace(WorkspaceId);
-
-pub struct InvalidDefaultSessionWorkspace;
+mod workspace_operator;
+mod workspace_operator_contract;
+pub use workspace_operator_contract::*;
+mod machine_workspace_read;
+mod session_workspace_resolution;
+pub use session_workspace_resolution::*;
 
 mod approval_session_record;
 #[path = "provider_registration_calls.rs"]
@@ -79,7 +79,6 @@ use registration_state::{RegistrationAttempt, StartupReadCustody};
 pub use remote_create_registration::{
     LookupRemoteCreateRuntime, RemoteCreateRefusal, RemoteCreateRuntimeTarget,
     RunAdmittedRemoteCreate, remote_create_execution_failed, remote_create_executor,
-    remote_create_full_access_forbidden,
 };
 pub use session_approval_status::{
     FullAccessApprovalInput, FullAccessTargetInput, SessionApprovalAction,
@@ -103,7 +102,7 @@ pub struct ProviderSessionRegistration {
     store: Arc<Mutex<ProviderOperationStore>>,
     credentials: Arc<Mutex<CredentialsStore>>,
     clock: Arc<dyn RuntimeClock>,
-    default_workspace: Result<Option<WorkspaceId>, RegistrationFailure>,
+    preferences: Option<WorkspacePreferences>,
     read_custody: StartupReadCustody,
     local_records: LocalApprovalRecordCache,
     /// Running title lanes; a lane is retired when its registration ends.
@@ -158,7 +157,7 @@ impl RegistrationPause {
 /// carry this type. Moving it consumes the exact request together with its authority.
 pub struct AdmittedProviderStart {
     request: ConversationCreateRequest,
-    authority: ProviderStartAuthority<WorkspaceId>,
+    authority: ProviderStartAuthority,
     link: RegisteredWorkLink,
 }
 
@@ -168,19 +167,19 @@ impl AdmittedProviderStart {
     }
 }
 
-pub enum ProviderStartAuthority<OperatorWorkspace = OperatorWorkspaceSelection> {
+pub enum ProviderStartAuthority {
     Operator {
-        workspace: OperatorWorkspace,
+        workspace: OperatorWorkspaceSelection,
     },
     Session {
         creator: SessionRef,
         workspace: Option<WorkspaceId>,
-        delegate: bool,
     },
     CentralGrant {
         grant: fleet_identity_protocol::SessionCreateGrant,
         workspace: WorkspaceId,
         parent: Option<CentralSessionId>,
+        execution: fleet_identity_protocol::SessionStartExecution,
     },
 }
 
@@ -205,7 +204,7 @@ impl ProviderSessionRegistration {
         store: Arc<Mutex<ProviderOperationStore>>,
         credentials: Arc<Mutex<CredentialsStore>>,
         clock: Arc<dyn RuntimeClock>,
-        default_workspace: Result<Option<DefaultSessionWorkspace>, InvalidDefaultSessionWorkspace>,
+        preferences: Option<WorkspacePreferences>,
     ) -> Self {
         Self {
             calls,
@@ -213,9 +212,7 @@ impl ProviderSessionRegistration {
             store,
             credentials,
             clock,
-            default_workspace: default_workspace
-                .map(|workspace| workspace.map(|workspace| workspace.0))
-                .map_err(|_| RegistrationFailure::RouterDefaultWorkspaceInvalid),
+            preferences,
             read_custody: StartupReadCustody::default(),
             local_records: LocalApprovalRecordCache::default(),
             title_lanes: session_title_lanes::TitleLanes::default(),

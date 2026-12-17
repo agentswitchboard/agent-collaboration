@@ -119,13 +119,16 @@ where
                 },
             )
             .await;
-        if let Ok(TypedCallResult::Answered { .. }) = &result
-            && let Some(commit) = staged_commit
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
+        if let Some(commit) = staged_commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
         {
-            commit.record_committed();
+            match &result {
+                Ok(TypedCallResult::Answered { .. }) => commit.record_committed(),
+                Err(StoreFailure::AnswerLost) => {} // No second claimant while commit is uncertain.
+                Ok(TypedCallResult::Refused { .. }) | Err(_) => commit.record_rolled_back(),
+            }
         }
         result.map(CentralCallWork::from)
     }

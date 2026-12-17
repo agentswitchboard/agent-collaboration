@@ -396,12 +396,18 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
         json!(true),
         "Central must refuse delegate-of-delegate creation: {sub_reply}"
     );
-    let tokens_after_sub = captured_tokens(&capture_path);
-    assert_eq!(tokens_after_sub.len(), 3);
     assert_eq!(
-        mcp_tokens.authenticate(&tokens_after_sub[2].1),
-        McpTokenAuthOutcome::Rejected,
-        "rejected provisional sub-delegate's Hop 1 token must never be bound"
+        sub_reply["result"]["structuredContent"]["kind"],
+        json!("creatorNotAllowed"),
+        "{sub_reply}"
+    );
+    assert_eq!(
+        sub_reply["result"]["structuredContent"]["effect"],
+        json!("none")
+    );
+    assert!(
+        captured_tokens(&capture_path) == tokens_after_delegate,
+        "a denied sub-delegate must never launch or receive a provisional token"
     );
 
     // Step 4: Live Parent requesting `mode: "bypassPermissions"` is refused fail-closed BEFORE launch.
@@ -509,7 +515,7 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
     );
     assert_eq!(
         captured_tokens(&capture_path).len(),
-        3,
+        2,
         "bypassPermissions, spoofed createdBy, and unproven HTTP/Unix starts must never launch an ACP session"
     );
 

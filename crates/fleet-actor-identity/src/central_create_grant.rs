@@ -5,10 +5,7 @@
 //! Mac. Parent grants also pin the Parent's exact authenticating attachment so any move,
 //! reattach, or end on the Parent fences the grant inside the target registration transaction.
 
-use central_engine_model::EngineTime;
-use fleet_identity_protocol::{
-    AttachmentGeneration, EnrollmentId, HarnessKind, OrganizationId, SessionCreateGrant, UnixMillis,
-};
+use fleet_identity_protocol::{AttachmentGeneration, EnrollmentId, UnixMillis};
 use fleet_machine_login::AllowanceGeneration;
 use std::sync::{Arc, Mutex};
 use workspace_ids::{CentralSessionId, MachineId, PersonId, SessionId, WorkspaceId};
@@ -38,7 +35,7 @@ impl PendingGrantSettlementRecorder {
         Self::default()
     }
 
-    pub fn record_committed(&self, settled: SettledRemoteCreateGrant) {
+    pub(crate) fn record_committed(&self, settled: SettledRemoteCreateGrant) {
         let mut slot = self
             .slot
             .lock()
@@ -66,29 +63,6 @@ impl PendingGrantSettlementRecorder {
                     && &settled.target_machine_id == target_machine_id
                     && &settled.agent_session_id == agent_session_id
         )
-    }
-}
-
-/// Deferred commit handle returned by `SessionService::register_with_grants_staged`.
-///
-/// Call [`Self::record_committed`] ONLY after the surrounding SQL transaction commits.
-#[derive(Clone, Debug)]
-pub struct PendingGrantCommit {
-    recorder: PendingGrantSettlementRecorder,
-    settled: SettledRemoteCreateGrant,
-}
-
-impl PendingGrantCommit {
-    #[must_use]
-    pub const fn new(
-        recorder: PendingGrantSettlementRecorder,
-        settled: SettledRemoteCreateGrant,
-    ) -> Self {
-        Self { recorder, settled }
-    }
-
-    pub fn record_committed(self) {
-        self.recorder.record_committed(self.settled);
     }
 }
 
@@ -140,49 +114,10 @@ pub enum CentralCreateGrantAuthority {
     },
 }
 
-/// Verified binding returned when a single-use grant is atomically consumed.
-#[derive(Clone, Debug)]
-pub struct ConsumedCentralCreateGrant {
-    pub workspace_id: WorkspaceId,
-    pub agent_program: HarnessKind,
-    pub authority: CentralCreateGrantAuthority,
-    pub settlement: PendingGrantSettlementRecorder,
-}
-
-/// Single-use consumer for `SessionCreator::CentralGrant` during `RegisterFleetSession`.
-pub trait CentralCreateGrantConsumer: Send + Sync {
-    /// Atomically consume `grant` iff it exists, has not expired at `now`, and matches
-    /// `(organization_id, target_machine_id, target_enrollment_id)`.
-    fn consume_grant(
-        &self,
-        grant: &SessionCreateGrant,
-        organization_id: &OrganizationId,
-        target_machine_id: &MachineId,
-        target_enrollment_id: &EnrollmentId,
-        now: EngineTime,
-    ) -> Option<ConsumedCentralCreateGrant>;
-}
-
-/// Default consumer that refuses every central create grant.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoCentralCreateGrants;
-
-impl CentralCreateGrantConsumer for NoCentralCreateGrants {
-    fn consume_grant(
-        &self,
-        _grant: &SessionCreateGrant,
-        _organization_id: &OrganizationId,
-        _target_machine_id: &MachineId,
-        _target_enrollment_id: &EnrollmentId,
-        _now: EngineTime,
-    ) -> Option<ConsumedCentralCreateGrant> {
-        None
-    }
-}
-
 /// Parent facts proven on the calling Mac before Central mints a remote-create grant.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthenticatedRemoteCreateParent {
+    pub target_enrollment_id: EnrollmentId,
     pub parent_central_session_id: CentralSessionId,
     pub parent_attachment: ParentAttachmentFence,
     pub resolved_workspace_id: WorkspaceId,
@@ -199,5 +134,7 @@ pub enum RemoteCreateAuthorizationRefusal {
     WorkspaceNotFound,
     WorkspaceNotActive,
     WorkspaceNotAllowed,
-    WorkspaceCollaborationRequired,
+    CrossWorkspaceDelegateDenied,
+    MachineOwnerNotMember,
+    MachineOffline,
 }

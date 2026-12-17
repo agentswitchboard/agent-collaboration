@@ -153,6 +153,13 @@ impl CollaborationRejection for ConversationFailure {
             | ConversationOperationFailureKind::Busy
             | ConversationOperationFailureKind::NotFound
             | ConversationOperationFailureKind::ProviderSessionNotFound
+            | ConversationOperationFailureKind::CrossWorkspaceDelegateDenied
+            | ConversationOperationFailureKind::MachineOwnerNotMember
+            | ConversationOperationFailureKind::CreatorNotAllowed
+            | ConversationOperationFailureKind::Ambiguous
+            | ConversationOperationFailureKind::DefaultNotAllowed
+            | ConversationOperationFailureKind::NoAllowedWorkspace
+            | ConversationOperationFailureKind::LegacySettingsSection
             | ConversationOperationFailureKind::StaleGeneration
             | ConversationOperationFailureKind::Unavailable
             | ConversationOperationFailureKind::ProviderRejected

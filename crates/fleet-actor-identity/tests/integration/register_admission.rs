@@ -1,7 +1,6 @@
 //! Who may register which session in which workspace: R5's creator order,
-//! the delegate rules, explicit workspaces (R48) and delegate overrides (R49).
-use central_storage::{CorruptReason, StoreFailure};
-use fleet_actor_identity::{SessionAvailability, SessionServiceError};
+//! the delegate rules, explicit workspaces (R48) and delegate confinement (R49).
+use fleet_actor_identity::SessionAvailability;
 use fleet_identity_protocol::{
     EndFleetSession, EndSessionTarget, EnrollmentId, PresentedSessionSecret,
     RegisterFleetSessionReply, RegisterMode, RegisterSessionRefusal, RouterEndCause,
@@ -16,6 +15,30 @@ use super::fixtures::{
 
 fn refused(reason: RegisterSessionRefusal) -> Receipt {
     answered_register(RegisterFleetSessionReply::Refused { reason })
+}
+
+#[tokio::test]
+async fn d136_parent_cannot_remove_the_workspace_constraint_by_asking_for_ordinary() {
+    let mut store = SessionStoreFixture::new().await;
+    let (parent, proof) = registered(
+        store
+            .apply(Operation::Register(register("parent")), 0)
+            .await
+            .unwrap(),
+    );
+    store.add_workspace(801, "active").await;
+    store.allow(&store.caller.machine_id.clone(), 801).await;
+    for target in [WORKSPACE, 801] {
+        let mut request = delegate("ordinary", &parent, &proof, Some(workspace(target)));
+        request.session_kind = SessionKind::Ordinary {};
+        let answer = store.apply(Operation::Register(request), 1).await.unwrap();
+        assert_eq!(
+            answer,
+            refused(RegisterSessionRefusal::CreatorNotAllowed {})
+        );
+        assert_eq!(binding(&store, &parent).await, "unconfirmed");
+        assert_eq!(sessions_stored(&store).await, 1);
+    }
 }
 
 async fn sessions_stored(store: &SessionStoreFixture) -> i64 {
@@ -80,7 +103,7 @@ async fn an_ordinary_session_needs_an_existing_active_workspace_its_machine_may_
 }
 
 #[tokio::test]
-async fn a_delegate_inherits_its_parents_workspace_and_crosses_only_into_a_collaborating_one() {
+async fn a_delegate_inherits_its_parents_workspace_and_rejects_every_override() {
     // Arrange
     let mut store = SessionStoreFixture::new().await;
     let (parent, parent_secret) = registered(
@@ -134,7 +157,9 @@ async fn a_delegate_inherits_its_parents_workspace_and_crosses_only_into_a_colla
     store.collaborate(WORKSPACE, 801, "revoked").await;
     let revoked = store.apply(into_other("crosses-4"), 6).await.unwrap();
     store.collaborate(WORKSPACE, 801, "active").await;
-    let crossed = registered(store.apply(into_other("crosses-5"), 7).await.unwrap()).0;
+    let crossed = store.apply(into_other("crosses-5"), 7).await.unwrap();
+    store.withdraw(&machine, 801).await;
+    let collaboration_only = store.apply(into_other("crosses-6"), 8).await.unwrap();
 
     // Assert
     for session in [&inherited, &same_named] {
@@ -143,27 +168,24 @@ async fn a_delegate_inherits_its_parents_workspace_and_crosses_only_into_a_colla
             workspace(WORKSPACE).as_str()
         );
     }
-    assert_eq!(
+    for answer in [
         not_allowed,
-        refused(RegisterSessionRefusal::WorkspaceNotAllowed {})
-    );
-    for answer in [no_collaboration, proposed, revoked] {
+        no_collaboration,
+        proposed,
+        revoked,
+        crossed,
+        collaboration_only,
+    ] {
         assert_eq!(
             answer,
-            refused(RegisterSessionRefusal::WorkspaceCollaborationRequired {})
+            refused(RegisterSessionRefusal::CrossWorkspaceDelegateDenied {})
         );
     }
-    assert_eq!(
-        stored_workspace(&store, &crossed).await,
-        workspace(801).as_str()
-    );
+    assert_eq!(sessions_stored(&store).await, 3);
 }
 
-/// The pair is stored once, lower id first: a delegate crosses the other way,
-/// from 801 into 800, through the same active collaboration, and an unknown
-/// stored state is corrupt rather than a refusal.
 #[tokio::test]
-async fn a_delegate_crosses_back_through_the_same_pair_and_an_unknown_state_is_corrupt() {
+async fn reverse_direction_refuses_before_reading_even_a_corrupt_collaboration() {
     // Arrange
     let mut store = SessionStoreFixture::new().await;
     store.add_workspace(801, "active").await;
@@ -185,28 +207,19 @@ async fn a_delegate_crosses_back_through_the_same_pair_and_an_unknown_state_is_c
     // Act
     let without = store.apply(into_800("back-1"), 1).await.unwrap();
     store.collaborate(801, WORKSPACE, "active").await;
-    let crossed = registered(store.apply(into_800("back-2"), 2).await.unwrap()).0;
+    let crossed = store.apply(into_800("back-2"), 2).await.unwrap();
     store.collaborate(801, WORKSPACE, "unrecognized").await;
     let corrupt = store.apply(into_800("back-3"), 3).await;
 
     // Assert
-    assert_eq!(
-        without,
-        refused(RegisterSessionRefusal::WorkspaceCollaborationRequired {})
-    );
-    assert_eq!(
-        stored_workspace(&store, &crossed).await,
-        workspace(WORKSPACE).as_str()
-    );
-    assert!(
-        matches!(
-            corrupt,
-            Err(SessionServiceError::Store(StoreFailure::Corrupt {
-                reason: CorruptReason::BadValue { ref column }
-            })) if column == "workspace_collaborations.state"
-        ),
-        "{corrupt:?}"
-    );
+    for answer in [without, crossed, corrupt.unwrap()] {
+        assert_eq!(
+            answer,
+            refused(RegisterSessionRefusal::CrossWorkspaceDelegateDenied {})
+        );
+    }
+    assert_eq!(binding(&store, &parent).await, "unconfirmed");
+    assert_eq!(sessions_stored(&store).await, 1);
 }
 
 async fn binding(store: &SessionStoreFixture, session: &CentralSessionId) -> String {
@@ -256,11 +269,11 @@ async fn only_a_register_that_writes_its_session_confirms_the_creators_secret() 
         ),
         (
             as_parent("unknown-workspace", Some(workspace(899))),
-            refused(RegisterSessionRefusal::WorkspaceNotFound {}),
+            refused(RegisterSessionRefusal::CrossWorkspaceDelegateDenied {}),
         ),
         (
             as_parent("not-allowed", Some(workspace(801))),
-            refused(RegisterSessionRefusal::WorkspaceNotAllowed {}),
+            refused(RegisterSessionRefusal::CrossWorkspaceDelegateDenied {}),
         ),
     ];
 
@@ -276,7 +289,7 @@ async fn only_a_register_that_writes_its_session_confirms_the_creators_secret() 
             .apply(as_parent("no-collaboration", Some(workspace(801))), 2)
             .await
             .unwrap(),
-        refused(RegisterSessionRefusal::WorkspaceCollaborationRequired {})
+        refused(RegisterSessionRefusal::CrossWorkspaceDelegateDenied {})
     );
     assert_eq!(binding(&store, &parent).await, "unconfirmed");
     // An address that already names a live session, or one that has ended.
@@ -537,7 +550,7 @@ async fn a_withdrawn_workspace_refuses_its_sessions_and_new_delegates_but_not_an
     assert!(other_call.is_some());
     assert_eq!(
         delegate_into_withdrawn,
-        refused(RegisterSessionRefusal::WorkspaceNotAllowed {})
+        refused(RegisterSessionRefusal::CrossWorkspaceDelegateDenied {})
     );
     store.allow(&machine, WORKSPACE).await;
     assert!(

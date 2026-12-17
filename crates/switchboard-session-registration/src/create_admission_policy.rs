@@ -127,7 +127,7 @@ pub fn admit_authenticated_session_create(
     }
     let operation_id = request.operation_id.clone();
     central
-        .admit_session_start(request, creator_session.clone(), workspace, true)
+        .admit_session_start(request, creator_session.clone(), workspace)
         .map_err(|error| {
             validation_failure(
                 ConversationOperationFailureKind::AuthenticationRequired,

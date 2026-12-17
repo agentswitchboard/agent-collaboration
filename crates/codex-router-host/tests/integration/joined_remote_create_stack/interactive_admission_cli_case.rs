@@ -25,7 +25,7 @@ async fn the_compiled_cli_starts_a_delegate_on_another_mac_from_an_admitted_curs
     let binary = std::env::var_os(BINARY_VARIABLE).unwrap_or_else(|| {
         panic!("{BINARY_VARIABLE} must name the built agent-collaboration executable")
     });
-    let stack = TwoMacRemoteCreateStack::start().await;
+    let stack = TwoMacRemoteCreateStack::start_for_cli().await;
     let mac_a = &stack.mac_a;
     let mac_b = &stack.mac_b;
     let admitted = admit_approved(

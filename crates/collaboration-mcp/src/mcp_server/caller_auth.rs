@@ -147,7 +147,7 @@ fn bearer_required_for_bound_session_error() -> CallToolResult {
         "kind": "authenticationRequired",
         "stage": "authentication",
         "effect": "none",
-        "message": "session requires a Hop 1 bearer token; bearerless calls cannot impersonate a token-bound session",
+        "message": "session requires a Hop 1 bearer token; bearerless calls cannot impersonate a token-bound session. For an admitted interactive chat, use the equivalent agent-collaboration CLI command in this same chat. It automatically reads your private 0600 token on the default Router. Never paste the token.",
     }))
 }
 

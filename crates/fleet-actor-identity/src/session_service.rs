@@ -468,6 +468,8 @@ mod session_admission_approval;
 mod session_end_service;
 #[path = "session_owner_create.rs"]
 mod session_owner_create;
+#[path = "session_owner_gate.rs"]
+mod session_owner_gate;
 #[path = "session_read_and_revoke_service.rs"]
 mod session_read_and_revoke_service;
 #[path = "session_reattach_service.rs"]

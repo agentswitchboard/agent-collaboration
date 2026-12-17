@@ -256,15 +256,18 @@ pub(super) async fn start_message_services(
             clock.clone(),
         ),
     );
-    let interactive_admission = Arc::new(InteractiveSessionAdmissionService::new(
-        interactive_sessions,
-        Arc::new(crate::HostInteractiveSessionBearers::new(
-            inventories.mcp_tokens,
-            router_root.clone(),
-        )),
-        service_id,
-        tokio_util::sync::CancellationToken::new(),
-    ));
+    let interactive_admission = Arc::new(
+        InteractiveSessionAdmissionService::new(
+            interactive_sessions,
+            Arc::new(crate::HostInteractiveSessionBearers::new(
+                inventories.mcp_tokens,
+                router_root.clone(),
+            )),
+            service_id,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .with_workspace_preferences(crate::router_settings::workspace_preferences(&router_root)),
+    );
     log_bearer_reload(interactive_admission.reload_bearers().await);
     if let Some(supervisor) = &inventories.provider_supervisor {
         supervisor.require_central_start_authority(

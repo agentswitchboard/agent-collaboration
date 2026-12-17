@@ -571,7 +571,37 @@ fn steer_command_error(error: collaboration_contracts::CommandFailure) -> Thread
 
 fn command_error(error: collaboration_contracts::CommandFailure) -> ThreadMethodError {
     use collaboration_contracts::CommandFailure;
+    use collaboration_protocol::ConversationOperationFailureKind as Kind;
     match error {
+        CommandFailure::WorkspaceChoice {
+            kind,
+            allowed_count,
+            message,
+        } => ThreadMethodError::StartRefused {
+            kind,
+            message,
+            allowed_count: Some(allowed_count),
+            effect: collaboration_protocol::ProviderOperationEffect::None,
+        },
+        CommandFailure::ProviderOperation(ref failure)
+            if matches!(
+                failure.kind,
+                Kind::MachineOwnerNotMember
+                    | Kind::CrossWorkspaceDelegateDenied
+                    | Kind::CreatorNotAllowed
+                    | Kind::NoAllowedWorkspace
+                    | Kind::Ambiguous
+                    | Kind::DefaultNotAllowed
+                    | Kind::LegacySettingsSection
+            ) =>
+        {
+            ThreadMethodError::StartRefused {
+                allowed_count: None,
+                kind: failure.kind,
+                effect: failure.effect,
+                message: String::from(failure.message.clone()),
+            }
+        }
         CommandFailure::InvalidCreateSetting { target, detail } => {
             ThreadMethodError::InvalidCreateSetting { target, detail }
         }

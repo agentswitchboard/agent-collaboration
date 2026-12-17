@@ -29,7 +29,44 @@ const SESSION_WORKSPACE_SEEDED_AT: &str = "2030-03-17T17:46:40.000Z";
 /// The directory row of [`SESSION_WORKSPACE`] and the enrolled `machine_id`'s
 /// active allowance to use it.
 pub fn session_workspace_batch(machine_id: &str) -> StatementBatch {
-    served_workspace_batch(SESSION_WORKSPACE, machine_id)
+    let mut batch = served_workspace_batch(SESSION_WORKSPACE, machine_id);
+    batch
+        .statements
+        .extend(enrolled_owner_standing(SESSION_WORKSPACE).statements);
+    batch
+}
+
+/// Active sign-in and machine-use membership for the login fixture's owner.
+pub fn enrolled_owner_standing(workspace_id: &str) -> StatementBatch {
+    use crate::signin_fixtures::{OWNER, OWNER_SUBJECT, POLICY};
+    let mut batch = StatementBatch {
+        statements: Vec::new(),
+        alarm: central_storage::AlarmUpdate::Unchanged,
+    };
+    // The machine login fixture is approved by OWNER. Supply the real D92
+    // standing independently of its workspace allowance.
+    for (sql, args) in [
+        (
+            "INSERT INTO signin_authorization_floors SELECT id,3,'active',?,0,0,0 FROM signin_organization_identity WHERE true ON CONFLICT(id) DO NOTHING",
+            vec![SqlValue::Text(POLICY.into())],
+        ),
+        (
+            "INSERT INTO signin_person_authorization_floors SELECT ?,id,?,4,'active',0,0 FROM signin_organization_identity WHERE true ON CONFLICT(id) DO NOTHING",
+            vec![
+                SqlValue::Text(OWNER_SUBJECT.into()),
+                SqlValue::Text(OWNER.into()),
+            ],
+        ),
+    ] {
+        batch.statements.push(GuardedStatement {
+            statement: Statement { sql, args },
+            expect: RowExpectation::Any,
+        });
+    }
+    batch
+        .statements
+        .extend(workspace_member_batch(workspace_id, OWNER).statements);
+    batch
 }
 
 /// The directory row of `workspace_id` and the enrolled `machine_id`'s active allowance to
@@ -78,7 +115,7 @@ pub fn workspace_member_batch(workspace_id: &str, person_id: &str) -> StatementB
     StatementBatch {
         statements: vec![GuardedStatement {
             statement: Statement {
-                sql: "INSERT INTO workspace_members (membership_id,workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id,removed_at,removed_by_person_id,created_at,updated_at) VALUES ('019f0000-0000-7000-8000-'||substr(?2,31,6)||substr(?1,31,6),?2,?1,'workspace_manager','active',1,'owner_self_join',?1,NULL,NULL,?3,?3)",
+                sql: "INSERT INTO workspace_members (membership_id,workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id,removed_at,removed_by_person_id,created_at,updated_at) VALUES ('019f0000-0000-7000-8000-'||substr(?2,31,6)||substr(?1,31,6),?2,?1,'workspace_manager','active',1,'owner_self_join',?1,NULL,NULL,?3,?3) ON CONFLICT(workspace_id,person_id) DO UPDATE SET updated_at=excluded.updated_at WHERE workspace_members.role='workspace_manager' AND workspace_members.state='active' AND workspace_members.membership_generation=1",
                 args: vec![
                     text(person_id),
                     text(workspace_id),
@@ -428,7 +465,9 @@ pub(crate) async fn call<R: CentralLinkRpc<Target = OrganizationId>>(
     body: R::Request,
 ) -> Result<TypedCallResult<CentralCallReply>> {
     let correlation = send_call::<R>(socket, organization, body).await?;
-    read_reply(socket, &correlation).await
+    read_reply(socket, &correlation)
+        .await
+        .map_err(|error| format!("{}: {error}", std::any::type_name::<R>()).into())
 }
 
 async fn send_call<R: CentralLinkRpc<Target = OrganizationId>>(
@@ -457,10 +496,15 @@ async fn read_reply(
     socket: &mut WebSocket,
     expected: &CorrelationId,
 ) -> Result<TypedCallResult<CentralCallReply>> {
-    let Some(Ok(Message::Text(text))) =
-        read_fixture_frame(socket, "session application frame").await?
-    else {
-        return Err("expected a typed reply on the original socket".into());
+    let text = match read_fixture_frame(socket, "session application frame")
+        .await?
+        .transpose()?
+    {
+        Some(Message::Text(text)) => text,
+        Some(Message::Close { code, .. }) => {
+            return Err(format!("link closed with code {code:?} before session reply").into());
+        }
+        _ => return Err("expected a typed reply on the original socket".into()),
     };
     let LinkFrame::Data(DataFrame::CentralCallReply {
         correlation_id,

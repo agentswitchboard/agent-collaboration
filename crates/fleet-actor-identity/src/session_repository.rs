@@ -503,8 +503,6 @@ mod session_list_repository;
 pub(crate) mod session_reattach_repository;
 #[path = "session_title_repository.rs"]
 pub(crate) mod session_title_repository;
-#[path = "workspace_collaboration_repository.rs"]
-mod workspace_collaboration_repository;
 
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]

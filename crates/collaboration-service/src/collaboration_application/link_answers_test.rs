@@ -549,7 +549,7 @@ fn an_unadmitted_session_is_told_to_admit_itself_not_that_central_is_unavailable
     );
     assert_eq!(
         wording.next_step,
-        "Run `codex-router session admit --workspace <workspace> --session <session-id>` to admit this session, then try again."
+        "In this directly opened chat run `codex-router session admit --wait --json` and ask the Mac owner to approve the Switchboard card."
     );
     assert!(
         !output.text.contains("Central unavailable"),

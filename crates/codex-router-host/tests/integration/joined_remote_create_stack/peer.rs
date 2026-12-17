@@ -96,7 +96,7 @@ rl.on('line', (line) => {
 });
 "#;
 
-pub(super) struct EnrolledFixtureKey;
+pub(crate) struct EnrolledFixtureKey;
 
 impl KeychainAccess for EnrolledFixtureKey {
     fn read_secret(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, KeychainAccessError> {
@@ -177,7 +177,7 @@ pub(crate) async fn post_mcp_http(
 /// The scripted peer: `session/new` is captured to `capture_path`, and each `session/prompt`
 /// is reported to the Unix socket at `prompt_tap` (when a case listens there) and answered
 /// `end_turn` once the case releases it.
-pub(super) fn peer_launch(capture_path: &Path, prompt_tap: &Path) -> ExternalProviderLaunch {
+pub(crate) fn peer_launch(capture_path: &Path, prompt_tap: &Path) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
         env_policy: Default::default(),
         persistence_target: ProviderPersistenceTarget::Unspecified,
@@ -192,7 +192,7 @@ pub(super) fn peer_launch(capture_path: &Path, prompt_tap: &Path) -> ExternalPro
     }
 }
 
-pub(super) fn claude_binding(service_uuid: &str, epoch_uuid: &str) -> ProviderBindingIdentity {
+pub(crate) fn claude_binding(service_uuid: &str, epoch_uuid: &str) -> ProviderBindingIdentity {
     ProviderBindingIdentity {
         endpoint: EndpointRef {
             service_id: UuidIdentity::try_from(service_uuid.to_owned()).unwrap(),

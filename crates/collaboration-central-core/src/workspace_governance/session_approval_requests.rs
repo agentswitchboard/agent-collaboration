@@ -80,7 +80,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             Op::CheckSessionActionApproval { approval_id } => {
                 let Some(row) = read_session_approval(host, &approval_id)
                     .await?
-                    .filter(|row| Self::raised_by(row, machine))
+                    .filter(|row| Self::raised_by(row, machine) && row.owner == owner)
                 else {
                     return Ok(refused(Refusal::ApprovalNotFound {}));
                 };

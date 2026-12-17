@@ -103,9 +103,32 @@ pub(crate) fn command_failure(id: Value, error: CommandFailure) -> Value {
         | CommandFailure::UnsupportedContent(_) => -32602,
         _ => -32000,
     };
-    if let Some(operation) = error.operation_failure() {
+    if let CommandFailure::WorkspaceChoice {
+        kind,
+        allowed_count,
+        ref message,
+    } = error
+    {
         return json!({"jsonrpc":"2.0","id":id,"error":{
-            "code":code,"message":operation.message,"data":{"kind":operation.kind}
+            "code":code,"message":message,"data":{"kind":kind,"allowedCount":allowed_count,"hint":"codex-router session default-workspace show"}
+        }});
+    }
+    if let Some(operation) = error.operation_failure() {
+        use collaboration_protocol::ConversationOperationFailureKind as Kind;
+        let data = match operation.kind {
+            Kind::MachineOwnerNotMember
+            | Kind::CrossWorkspaceDelegateDenied
+            | Kind::CreatorNotAllowed
+            | Kind::NoAllowedWorkspace
+            | Kind::Ambiguous
+            | Kind::DefaultNotAllowed
+            | Kind::LegacySettingsSection => {
+                json!({"kind":operation.kind,"effect":operation.effect})
+            }
+            _ => json!({"kind":operation.kind}),
+        };
+        return json!({"jsonrpc":"2.0","id":id,"error":{
+            "code":code,"message":operation.message,"data":data
         }});
     }
     failure(id, code, &error.to_string())

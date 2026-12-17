@@ -114,3 +114,5 @@ async fn opening_legacy_machine_local_rescues_enrollment_into_0600_credentials_a
     ));
     creds.close().await.expect("close creds");
 }
+
+mod workspace_defaults;

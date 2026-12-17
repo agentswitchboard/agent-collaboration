@@ -21,7 +21,7 @@ use super::{
     ProviderConversationFuture, ProviderOperationCompletion, admitted_submission,
     effective_settings, existing_submission, failure, invalid_setting_failure,
     provider_applied_setting, provider_create_result::project_owner_create,
-    provider_failed_setting, provider_session_record, runtime_failure, unavailable_failure,
+    provider_failed_setting, provider_session_record, runtime_failure,
 };
 use crate::session_owner_door::OwnerCreateFailure;
 
@@ -77,22 +77,69 @@ impl ExternalProviderSupervisor {
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
         Box::pin(async move {
             let operation = admitted.operation_id().clone();
-            let Some(registrar) = self.inner.central_start_admission.get() else {
-                return Err(unavailable_failure(operation, None));
-            };
-            let (request, registration) =
-                registrar.prepare_start(admitted).await.map_err(|error| {
-                    failure(
-                        ConversationOperationFailureKind::AuthenticationRequired,
-                        ConversationOperationFailureStage::Validation,
-                        ProviderOperationEffect::None,
-                        error.message(),
-                        operation,
-                        None,
-                    )
-                })?;
-            self.create_provider(request, Some(registration)).await
+            let submit = self.prepare_admitted(admitted).await.map_err(|error| {
+                failure(
+                    error.failure_kind(),
+                    ConversationOperationFailureStage::Validation,
+                    ProviderOperationEffect::None,
+                    &error.diagnostic(),
+                    operation,
+                    None,
+                )
+            })?;
+            submit.await
         })
+    }
+
+    async fn prepare_admitted(
+        &self,
+        admitted: AdmittedProviderStart,
+    ) -> Result<
+        ProviderConversationFuture<'_, ConversationOperationSubmission>,
+        switchboard_session_registration::RegistrationFailure,
+    > {
+        let registrar = self
+            .inner
+            .central_start_admission
+            .get()
+            .ok_or(switchboard_session_registration::RegistrationFailure::LinkChanged)?;
+        let (request, registration) = registrar.prepare_start(admitted).await?;
+        Ok(self.create_provider(request, Some(registration)))
+    }
+
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    pub(crate) async fn submit_face_start(
+        &self,
+        admitted: AdmittedProviderStart,
+    ) -> Result<(), collaboration_contracts::CommandFailure> {
+        use collaboration_contracts::CommandFailure;
+        use switchboard_session_registration::{RegistrationFailure, WorkspaceSelectionError};
+        let operation = admitted.operation_id().clone();
+        let submit = self.prepare_admitted(admitted).await.map_err(|reason| {
+            if let RegistrationFailure::Selection(
+                WorkspaceSelectionError::Ambiguous { allowed_count, .. }
+                | WorkspaceSelectionError::DefaultNotAllowed { allowed_count, .. },
+            ) = &reason
+            {
+                return CommandFailure::WorkspaceChoice {
+                    kind: reason.failure_kind(),
+                    allowed_count: *allowed_count,
+                    message: reason.diagnostic(),
+                };
+            }
+            CommandFailure::ProviderOperation(Box::new(failure(
+                reason.failure_kind(),
+                ConversationOperationFailureStage::Validation,
+                ProviderOperationEffect::None,
+                &reason.diagnostic(),
+                operation,
+                None,
+            )))
+        })?;
+        submit
+            .await
+            .map(|_| ())
+            .map_err(|e| CommandFailure::ProviderOperation(Box::new(e)))
     }
 
     pub(super) fn create_provider(
@@ -317,8 +364,8 @@ impl ExternalProviderSupervisor {
                         }
                         if let Err(OwnerCreateFailure::Registration(ref reason)) = result {
                             return ProviderOperationCompletion::Failure(failure(
-                                ConversationOperationFailureKind::Unavailable, ConversationOperationFailureStage::Settlement,
-                                ProviderOperationEffect::Applied, reason.clone().message(), operation_id, None,
+                                reason.failure_kind(), ConversationOperationFailureStage::Settlement,
+                                ProviderOperationEffect::Applied, &reason.diagnostic(), operation_id, None,
                             ));
                         }
                         let completion = if let Err(OwnerCreateFailure::Activation {

@@ -160,7 +160,10 @@ async fn delayed_startup_scan_never_recovers_a_live_launch_before_initial_regist
         created_by: record.created_by.clone(),
         approver: record.approver.clone(),
         requested_policy: record.requested_policy.clone(),
-        settings: None,
+        settings: Some(collaboration_protocol::ProviderRequestedSettings {
+            mode: Some("plan".to_owned()),
+            ..Default::default()
+        }),
         work_roots: Vec::new(),
         target_machine_id: None,
         full_access_approval_id: None,

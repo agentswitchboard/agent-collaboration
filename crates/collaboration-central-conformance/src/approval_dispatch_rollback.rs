@@ -273,7 +273,8 @@ async fn seed_person_authorization(
     }).await?;
     host.write(Statement {
         sql: "INSERT INTO signin_person_authorization_floors
-              VALUES (?1, ?2, ?3, 4, 'active', 1, 1)",
+              VALUES (?1, ?2, ?3, 4, 'active', 1, 1)
+              ON CONFLICT(id) DO UPDATE SET minimum_revision=4, state='active' WHERE person_id=?3",
         args: vec![
             text(signed::OWNER_SUBJECT),
             text(target.organization_id.as_str()),
@@ -290,7 +291,9 @@ async fn seed_person_authorization(
               SELECT '019f0000-0000-7000-8000-0000000058a3', workspace_id, ?1,
                   'workspace_manager', 'active', 1, 'owner_self_join', ?1, NULL, NULL,
                   created_at, updated_at
-              FROM directory_workspaces WHERE workspace_id = ?2",
+              FROM directory_workspaces WHERE workspace_id = ?2
+              ON CONFLICT(workspace_id,person_id) DO UPDATE SET updated_at=excluded.updated_at
+              WHERE workspace_members.state='active' AND workspace_members.role='workspace_manager'",
         args: vec![text(signed::OWNER), text(SESSION_WORKSPACE)],
     })
     .await

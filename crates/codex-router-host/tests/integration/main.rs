@@ -6,6 +6,8 @@ mod auth_file_reload;
 mod backend_publication;
 mod claude_code_peer_delivery_route;
 mod collaboration_runtime;
+#[cfg(debug_assertions)]
+mod d136_admission;
 mod external_provider_composition;
 mod external_provider_recovery;
 mod external_provider_supervisor;
