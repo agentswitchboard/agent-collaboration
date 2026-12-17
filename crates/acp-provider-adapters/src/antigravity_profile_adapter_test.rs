@@ -1,4 +1,7 @@
-use super::{NativeAntigravityCli, ProbeUnavailable, parse_status, parse_usage};
+use super::{
+    NativeAntigravityCli, ProbeUnavailable, ensure_profile_acp_settings, parse_status, parse_usage,
+};
+use std::{fs, path::Path};
 
 #[test]
 fn signed_in_status_accepts_the_native_period_without_changing_the_principal() {
@@ -122,6 +125,10 @@ fn status_and_usage_are_bounded_to_the_native_format() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn acp_launch_uses_the_host_home_from_the_environment() {
     let launch = NativeAntigravityCli {
         executable: "agy".into(),
     }
@@ -134,6 +141,276 @@ fn status_and_usage_are_bounded_to_the_native_format() {
     assert!(
         launch
             .environment
-            .contains(&("HOME".into(), "/fixture".into()))
+            .contains(&("HOME".into(), std::env::var("HOME").unwrap()))
     );
+}
+
+fn fixture_cli() -> NativeAntigravityCli {
+    NativeAntigravityCli {
+        executable: "agy".into(),
+    }
+}
+
+#[test]
+fn acp_routes_each_profile_relative_to_the_host_gemini_directory() {
+    let host = Path::new("/Users/alice");
+    for (profile, relative) in [
+        (
+            "/Users/alice/.codex-router/antigravity-accounts/a1/home",
+            "../.codex-router/antigravity-accounts/a1/home/.gemini/antigravity-cli",
+        ),
+        (
+            "/tmp/fixture",
+            "../../../tmp/fixture/.gemini/antigravity-cli",
+        ),
+        ("/Users/alice", "antigravity-cli"),
+        (
+            "/Users/./alice/discard/../profile",
+            "../profile/.gemini/antigravity-cli",
+        ),
+    ] {
+        let launch = fixture_cli()
+            .launch_with_host_home(Path::new(profile), host)
+            .unwrap();
+        assert_eq!(
+            launch.env_policy,
+            acp_client_runtime::LaunchEnvPolicy::ClearAndAllowlist
+        );
+        assert_eq!(
+            launch.arguments,
+            [
+                "acp",
+                "--gemini-dir",
+                ".gemini",
+                "--app-data-dir",
+                relative,
+                "--disable-telemetry",
+                "--log-file",
+                &format!("{profile}/acp.log")
+            ]
+        );
+        let mut expected = vec![
+            ("HOME".into(), "/Users/alice".into()),
+            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "1".into()),
+        ];
+        for key in [
+            "PATH",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "TERM",
+            "TMPDIR",
+            "USER",
+            "LOGNAME",
+            "SHELL",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "DEVELOPER_DIR",
+            "SSH_AUTH_SOCK",
+        ] {
+            if let Ok(value) = std::env::var(key) {
+                expected.push((key.into(), value));
+            }
+        }
+        let mut actual = launch.environment;
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn acp_rejects_ambiguous_or_unrepresentable_paths() {
+    let absolute = Path::new("/home");
+    for invalid in [Path::new(""), Path::new("relative")] {
+        assert!(
+            fixture_cli()
+                .launch_with_host_home(invalid, absolute)
+                .is_err()
+        );
+        assert!(
+            fixture_cli()
+                .launch_with_host_home(absolute, invalid)
+                .is_err()
+        );
+    }
+    assert!(super::relative_path_between(absolute, Path::new("/home/./child/..")).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let invalid = Path::new(std::ffi::OsStr::from_bytes(b"/bad\xff"));
+        assert!(
+            fixture_cli()
+                .launch_with_host_home(invalid, absolute)
+                .is_err()
+        );
+        assert!(
+            fixture_cli()
+                .launch_with_host_home(absolute, invalid)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn login_status_and_usage_keep_the_minimal_profile_environment() {
+    let cli = fixture_cli();
+    let profile = Path::new("/fixture");
+    for command in [
+        cli.login(profile).unwrap(),
+        cli.command(profile, &["login", "--status"]).unwrap(),
+        cli.command(profile, &["usage", "--json"]).unwrap(),
+    ] {
+        let environment: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            environment[std::ffi::OsStr::new("HOME")],
+            Some(profile.as_os_str())
+        );
+        assert_eq!(
+            environment[std::ffi::OsStr::new("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")],
+            Some("1".as_ref())
+        );
+        for key in environment.keys() {
+            assert!(matches!(
+                key.to_str().unwrap(),
+                "HOME"
+                    | "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+                    | "PATH"
+                    | "LANG"
+                    | "LC_ALL"
+                    | "TERM"
+                    | "TMPDIR"
+            ));
+        }
+    }
+}
+
+#[test]
+fn acp_settings_create_private_files_and_preserve_existing_permissions_on_merge() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let directory = home.join(".gemini/antigravity-cli");
+    let settings = directory.join("settings.json");
+    let read_settings =
+        || serde_json::from_slice::<serde_json::Value>(&fs::read(&settings).unwrap()).unwrap();
+
+    ensure_profile_acp_settings(home).unwrap();
+    assert_eq!(
+        read_settings(),
+        serde_json::json!({"permissions":{"allow":["read_url(*)"]}})
+    );
+    assert!(fs::read(&settings).unwrap().ends_with(b"\n"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&home.join(".gemini")), 0o700);
+        assert_eq!(mode(&directory), 0o700);
+        assert_eq!(mode(&settings), 0o600);
+    }
+
+    let original =
+        r#"{"theme":"dark","permissions":{"deny":["a"],"ask":["b"],"allow":["c",{"key":1}]}}"#;
+    fs::write(&settings, original).unwrap();
+    let previous = home.join("previous");
+    fs::hard_link(&settings, &previous).unwrap();
+    ensure_profile_acp_settings(home).unwrap();
+    assert_eq!(fs::read_to_string(previous).unwrap(), original);
+    assert_eq!(
+        read_settings(),
+        serde_json::json!({
+            "theme":"dark","permissions":{"deny":["a"],"ask":["b"],"allow":["c",{"key":1},"read_url(*)"]}
+        })
+    );
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+
+    let compact = read_settings().to_string();
+    fs::write(&settings, &compact).unwrap();
+    ensure_profile_acp_settings(home).unwrap();
+    assert_eq!(fs::read_to_string(settings).unwrap(), compact);
+}
+
+#[test]
+fn acp_settings_refuse_invalid_contents_without_replacement() {
+    assert!(ensure_profile_acp_settings(Path::new("relative")).is_err());
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().canonicalize().unwrap();
+    let settings = home.join(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(&settings).unwrap();
+    assert!(ensure_profile_acp_settings(&home).is_err());
+    fs::remove_dir(&settings).unwrap();
+    for invalid in [
+        "{",
+        "[]",
+        "null",
+        r#"{"permissions":null}"#,
+        r#"{"permissions":{"allow":{}}}"#,
+    ] {
+        fs::write(&settings, invalid).unwrap();
+        assert!(ensure_profile_acp_settings(&home).is_err(), "{invalid}");
+        assert_eq!(fs::read_to_string(&settings).unwrap(), invalid);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn acp_settings_accept_a_symlinked_parent_above_the_profile_home() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("private");
+    let parent = root.path().join("alias");
+    fs::create_dir(&target).unwrap();
+    symlink(&target, &parent).unwrap();
+    let home = parent.join("profiles/home");
+
+    ensure_profile_acp_settings(&home).unwrap();
+
+    let actual_home = target.join("profiles/home");
+    assert_eq!(
+        fs::metadata(&actual_home).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let settings = fs::read(actual_home.join(".gemini/antigravity-cli/settings.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&settings).unwrap(),
+        serde_json::json!({"permissions":{"allow":["read_url(*)"]}})
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn acp_settings_refuse_symlinks_at_or_below_the_profile_home() {
+    use std::os::unix::fs::symlink;
+    for link in [
+        "parent/home",
+        "parent/home/.gemini",
+        "parent/home/.gemini/antigravity-cli",
+        "parent/home/.gemini/antigravity-cli/settings.json",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let target = base.join("target");
+        let path = base.join(link);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if link.ends_with("settings.json") {
+            fs::write(&target, "{}").unwrap();
+        } else {
+            fs::create_dir(&target).unwrap();
+        }
+        symlink(&target, &path).unwrap();
+        assert!(
+            ensure_profile_acp_settings(&base.join("parent/home")).is_err(),
+            "{link}"
+        );
+        assert!(path.is_symlink());
+        if target.is_file() {
+            assert_eq!(fs::read_to_string(target).unwrap(), "{}");
+        } else {
+            assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+        }
+    }
 }
