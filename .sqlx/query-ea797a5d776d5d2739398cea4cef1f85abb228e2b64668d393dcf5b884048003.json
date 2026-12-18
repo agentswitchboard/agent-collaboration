@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM pending_session_admissions\n             WHERE agent_session_id = ?1 AND endpoint_service_id = ?2 AND endpoint_id = ?3\n               AND approval_id <> ?4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "ea797a5d776d5d2739398cea4cef1f85abb228e2b64668d393dcf5b884048003"
+}

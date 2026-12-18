@@ -1,0 +1,284 @@
+//! Exercise the actual SQLite queue, locked admission and sealed credentials with
+//! Central's answers controlled at the call lane. The Host tests own file custody.
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock, atomic::Ordering},
+    time::Duration,
+};
+
+use central_link_protocol::{
+    CentralCall, CentralCallReply,
+    person_link_rpc::{
+        JoinRequestResolution, JoinRequestState, SessionActionApprovalRecord,
+        SessionApprovalSubject,
+    },
+    session_action_approval_rpc::{SessionActionApprovalOp, SessionActionApprovalReply},
+};
+use fleet_identity_protocol::{
+    HarnessKind, RegisterFleetSessionReply, RegisterMode, SessionCreator,
+};
+use fleet_rpc::Envelope;
+use hegel::generators as gs;
+use router_clock::RuntimeClock as _;
+use switchboard_message_system::pending_session_admission_store::{
+    NewPendingSessionAdmission, StoredInteractiveHarness,
+};
+use tokio_util::sync::CancellationToken;
+
+use super::{ClaimSchedule, Failure, Refusal, Selection, is_transient_claim_failure};
+use crate::{
+    InteractiveSessionAdmissionService,
+    interactive_session_admission::tests::RecordingBearers,
+    registration_fixture::{
+        CHILD_ID, OTHER_ID, PARENT_ID, RegistrationFixture, no_central_call, parent, parent_secret,
+    },
+};
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Response {
+    Pending,
+    Locked,
+    Approved,
+    Used,
+    Declined,
+    WrongSubject,
+    StaleEnrollment,
+    Expired,
+}
+
+#[test]
+fn generated_claim_outcomes_keep_only_retryable_work() {
+    let choices = [
+        Response::Pending,
+        Response::Locked,
+        Response::Approved,
+        Response::Used,
+        Response::Declined,
+        Response::WrongSubject,
+        Response::StaleEnrollment,
+        Response::Expired,
+    ];
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut reached = BTreeMap::new();
+    hegel::Hegel::new(|case| {
+        let response = case.draw(gs::sampled_from(choices.to_vec()));
+        let age = case.draw(gs::integers::<i64>().min_value(0).max_value(1200));
+        runtime.block_on(check_claim(response, age));
+        *reached.entry(response).or_insert(0_u64) += 1;
+    })
+    .settings(hegel::Settings::new().test_cases(64).seed(Some(0x5e72)))
+    .run();
+    println!("Claim outcomes, seed 0x5e72: {reached:?}");
+    for response in choices {
+        assert!(reached.contains_key(&response), "missing {response:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_earlier_sweep_leaves_each_new_card_its_full_first_poll_interval() {
+    check_claim(Response::Pending, 0).await;
+    check_claim(Response::Approved, 2).await;
+}
+
+async fn check_claim(response: Response, age: i64) {
+    let fixture = RegistrationFixture::new().await;
+    let registrar = fixture.open_registrar().await;
+    let clock = fixture.clock.as_ref();
+    let now = clock.utc_now();
+    let root = tempfile::tempdir().unwrap();
+    let bearers = Arc::new(RecordingBearers::default());
+    let credentials = registrar.interactive_sessions();
+    let service = InteractiveSessionAdmissionService::new(
+        Arc::new(OnceLock::from(credentials.clone())),
+        bearers.clone(),
+        parent().endpoint.service_id,
+        CancellationToken::new(),
+    )
+    .with_pending_admission_store(root.path());
+    service.reload_bearers().await.unwrap();
+    let queue = service.pending.as_ref().unwrap();
+    let enrollment = fixture.link().enrollment().clone();
+    let agent_session_id = "lead".parse::<workspace_ids::SessionId>().unwrap();
+    let owner: workspace_ids::PersonId = OTHER_ID.parse().unwrap();
+    let mut approval = SessionActionApprovalRecord {
+        approval_id: CHILD_ID.parse().unwrap(),
+        workspace_id: fixture.attachment.workspace_id.clone(),
+        workspace_name: "Design".to_owned().try_into().unwrap(),
+        machine_id: enrollment.machine_id.clone(),
+        enrollment_id: enrollment.enrollment_id.clone(),
+        owner_person_id: owner.clone(),
+        subject: SessionApprovalSubject::SessionAdmission {
+            agent_session_id: agent_session_id.clone(),
+            harness: HarnessKind::Claude,
+        },
+        state: JoinRequestState::Approved,
+        resolution_reason: Some(JoinRequestResolution::ManagerApproved),
+        decided_by_person_id: Some(owner),
+        decided_at: Some(now),
+        consumed_at: None,
+        created_at: now - chrono::Duration::seconds(age),
+        updated_at: now,
+        expires_at: now + chrono::Duration::minutes(15),
+    };
+    let mut row = NewPendingSessionAdmission {
+        approval_id: approval.approval_id.clone(),
+        agent_session_id: agent_session_id.clone(),
+        endpoint_service_id: String::from(parent().endpoint.service_id),
+        endpoint_id: "claude-local".to_owned(),
+        harness: StoredInteractiveHarness::Claude,
+        workspace_id: approval.workspace_id.clone(),
+        machine_id: enrollment.machine_id.clone(),
+        enrollment_id: enrollment.enrollment_id.as_str().to_owned(),
+        organization_id: enrollment.organization_id.as_str().to_owned(),
+        expires_at: approval.expires_at,
+    };
+    match response {
+        Response::Pending => {
+            approval.state = JoinRequestState::Pending;
+            approval.resolution_reason = None;
+            approval.decided_by_person_id = None;
+            approval.decided_at = None;
+        }
+        Response::Locked => fixture.key.0.store(true, Ordering::SeqCst),
+        Response::Used => approval.consumed_at = Some(now),
+        Response::Approved => {}
+        Response::Declined => {
+            approval.state = JoinRequestState::Declined;
+            approval.resolution_reason = Some(JoinRequestResolution::ManagerDeclined);
+        }
+        Response::WrongSubject => {
+            approval.subject = SessionApprovalSubject::SessionAdmission {
+                agent_session_id: "different".parse().unwrap(),
+                harness: HarnessKind::Claude,
+            }
+        }
+        Response::StaleEnrollment => row.enrollment_id = OTHER_ID.to_owned(),
+        Response::Expired => row.expires_at = now,
+    }
+    queue.enqueue(row, approval.created_at).await;
+    let before = queue
+        .unexpired(now - chrono::Duration::nanoseconds(1))
+        .await
+        .unwrap();
+    assert_eq!(before.len(), 1);
+    let mut schedule = ClaimSchedule::default();
+    if age < 3 && response != Response::Expired {
+        // Another card's timer can fire before this card has had its first interval.
+        let remaining = Duration::from_secs(u64::try_from(3 - age).unwrap());
+        let due = fixture
+            .drive(
+                schedule.sweep(queue, &service, clock, false),
+                no_central_call,
+            )
+            .await
+            .unwrap();
+        assert_eq!(due, Some(clock.monotonic_now().after(remaining)));
+        clock.advance(remaining).unwrap();
+    }
+    let mut registrations = 0;
+    let mut checks = 0;
+    let deadline = fixture.drive(schedule.sweep(queue, &service, clock, false), |call| match call {
+        CentralCall::SessionActionApproval(call) => {
+            checks += 1;
+            assert!(matches!(&call.body, SessionActionApprovalOp::CheckSessionActionApproval {approval_id} if approval_id == &approval.approval_id));
+            CentralCallReply::SessionActionApproval(Envelope {
+                target: call.target.clone(),
+                body: SessionActionApprovalReply::Status { approval: Box::new(approval.clone()) },
+            })
+        }
+        CentralCall::RegisterFleetSession(call) => {
+            registrations += 1;
+            assert!(matches!(&call.body.creator, SessionCreator::SessionAdmissionApproval {approval_id} if approval_id == &approval.approval_id));
+            let already_used = response == Response::Used && registrations == 1;
+            assert_eq!(matches!(call.body.mode, RegisterMode::CrashRecovery {}), registrations == 2);
+            CentralCallReply::RegisterFleetSession(Envelope {
+                target: call.target.clone(),
+                body: if already_used {
+                    RegisterFleetSessionReply::AlreadyRegistered {}
+                } else {
+                    RegisterFleetSessionReply::Registered {
+                        central_session_id: PARENT_ID.parse().unwrap(),
+                        address: workspace_ids::SessionRef {
+                            machine_id: enrollment.machine_id.clone(), session_id: agent_session_id.clone(),
+                        },
+                        secret: parent_secret(),
+                    }
+                },
+            })
+        }
+        _ => panic!("unexpected RPC"),
+    }).await.unwrap();
+    let retry = matches!(response, Response::Pending | Response::Locked);
+    let admitted = matches!(response, Response::Approved | Response::Used);
+    assert_eq!(
+        checks > 0,
+        !matches!(response, Response::Expired | Response::StaleEnrollment)
+    );
+    assert_eq!(
+        registrations,
+        if response == Response::Used {
+            2
+        } else {
+            usize::from(admitted)
+        }
+    );
+    assert_eq!(
+        credentials
+            .holds_credential(&agent_session_id)
+            .await
+            .unwrap(),
+        admitted
+    );
+    assert_eq!(
+        bearers
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("issue "))
+            .count(),
+        usize::from(admitted)
+    );
+    let after = queue.unexpired(clock.utc_now()).await.unwrap();
+    if retry {
+        assert_eq!(after, before);
+        let seconds = if age < 120 {
+            3
+        } else if age < 600 {
+            10
+        } else {
+            30
+        };
+        assert_eq!(
+            deadline,
+            Some(clock.monotonic_now().after(Duration::from_secs(seconds)))
+        );
+    } else {
+        assert!(after.is_empty());
+        assert_eq!(deadline, None);
+    }
+}
+
+#[test]
+fn retry_preserves_unfinished_admissions_but_not_permanent_refusals() {
+    for refusal in [
+        Refusal::NotReady,
+        Refusal::Retired,
+        Refusal::StoredSessionsUnreadable(Failure::Store),
+        Failure::Selection(Selection::NotReached).into(),
+        Failure::Selection(Selection::Storage).into(),
+        Failure::CredentialNotSaved.into(),
+        Failure::KeyUnavailable.into(),
+    ] {
+        assert!(is_transient_claim_failure(&refusal), "{refusal:?}");
+    }
+    for refusal in [
+        Failure::Selection(Selection::EnrollmentUnreadable).into(),
+        Failure::ApprovalMismatch.into(),
+        Failure::CredentialUnreadable.into(),
+        Failure::ManagedSession.into(),
+    ] {
+        assert!(!is_transient_claim_failure(&refusal), "{refusal:?}");
+    }
+}

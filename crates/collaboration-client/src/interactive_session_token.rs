@@ -6,12 +6,14 @@
 //! `Authorization: Bearer`. The name, format and safety checks belong to
 //! [`interactive_session_token_file`], which both sides use.
 //!
-//! These files are separate from the ephemeral ACP stdio token files under
-//! `<service_directory>/mcp-tokens/`, which the Host sweeps on boot.
+//! Managed sessions use an ephemeral token under `<service_directory>/mcp-tokens/`,
+//! where the Host also keeps ACP stdio token files.
 
 use std::path::Path;
 
-pub use interactive_session_token_file::{InteractiveSessionTokenFiles, TokenFileError};
+pub use interactive_session_token_file::{
+    InteractiveSessionTokenFiles, ManagedSessionTokenFiles, TokenFileError,
+};
 /// The wrapper a loaded token is held in; it clears the token's memory when dropped.
 pub use zeroize::Zeroizing;
 
@@ -34,6 +36,14 @@ pub fn token_files_for_service_directory(
     service_directory: &Path,
 ) -> Option<InteractiveSessionTokenFiles> {
     router_root_for_service_directory(service_directory).map(InteractiveSessionTokenFiles::new)
+}
+
+/// The ephemeral managed token files of this collaboration service directory.
+#[must_use]
+pub fn managed_token_files_for_service_directory(
+    service_directory: &Path,
+) -> ManagedSessionTokenFiles {
+    ManagedSessionTokenFiles::new(service_directory)
 }
 
 #[cfg(test)]

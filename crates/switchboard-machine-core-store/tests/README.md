@@ -19,3 +19,8 @@ fresh root, releases both through process pipes, and verifies that both
 returned the UUIDv7 read from the reopened database.
 
 The workspace defaults integration case migrates an empty database, verifies Mac and folder scopes, rejects a failed update, reopens the store, and checks damaged rows.
+
+Pending session admission integration tests exercise rollback when replacing an
+approval, durability across reopen, both deletion keys, expiry, and rejection
+of invalid writes and damaged rows. Generated histories compare the store
+with a model of the pending work visible after each operation.

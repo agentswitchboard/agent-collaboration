@@ -283,7 +283,21 @@ impl MacNode {
         interactive.reload_bearers().await.unwrap();
 
         // A short per-user temp root keeps the served socket's path within SUN_LEN.
-        let service_root = tempfile::Builder::new().prefix("cr").tempdir().unwrap();
+        let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("tmp");
+        // A nested checkout TMPDIR can leave too little room for /api/control.sock.
+        // Keep the private directory in the same checkout, one level higher.
+        let service_root = if std::env::temp_dir().starts_with(&scratch) {
+            tempfile::Builder::new()
+                .prefix("")
+                .tempdir_in(scratch)
+                .unwrap()
+        } else {
+            tempfile::Builder::new().prefix("cr").tempdir().unwrap()
+        };
         // The CLI reads its caller's token beside the service directory, under an owner-only root.
         std::fs::set_permissions(
             service_root.path(),

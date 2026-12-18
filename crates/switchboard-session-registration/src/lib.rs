@@ -42,9 +42,15 @@ mod interactive_session_credentials;
 #[path = "provider_live_save_resolution.rs"]
 mod live_save_resolution;
 mod local_approval_records;
+mod pending_admission_claimer;
+mod pending_admission_queue;
+pub use pending_admission_claimer::run_interactive_admission_reconciler;
 mod provider_start_facts;
 #[path = "provider_registration_recovery.rs"]
 mod recovery;
+#[cfg(test)]
+#[path = "provider_registration_recovery_test_fixture.rs"]
+mod registration_fixture;
 mod registration_state;
 mod remote_create_registration;
 mod remote_create_submit;
@@ -296,22 +302,37 @@ impl ProviderSessionRegistration {
         target: &SessionRef,
         attachment: &ProviderRegistrationAttachment,
         binding: &ProviderSessionBinding,
-    ) -> Result<fleet_identity_protocol::SessionSecret, RegistrationFailure> {
+    ) -> Result<fleet_identity_protocol::SessionSecret, registration_state::OpenBindingFailure>
+    {
+        use registration_state::OpenBindingFailure::{Permanent, Transient};
+        use switchboard_credentials_store::SessionCredentialStoreError;
+
         let credential = self
             .credentials
             .lock()
             .await
             .lookup_session_credential_by_central_id(&binding.central_session_id)
             .await
-            .map_err(|_| RegistrationFailure::Authority)?
-            .ok_or(RegistrationFailure::Authority)?;
+            .map_err(|error| match error {
+                SessionCredentialStoreError::InvalidRecord => {
+                    Permanent(RegistrationFailure::Authority)
+                }
+                _ => Transient(RegistrationFailure::Store),
+            })?
+            .ok_or(Permanent(RegistrationFailure::Authority))?;
         if !credential_matches_binding(&credential, target, attachment, binding) {
-            return Err(RegistrationFailure::Authority);
+            return Err(Permanent(RegistrationFailure::Authority));
         }
-        let context = secret_context(target, attachment, &binding.central_session_id)?;
+        let context = secret_context(target, attachment, &binding.central_session_id)
+            .map_err(|_| Permanent(RegistrationFailure::Authority))?;
         self.unseal_secret(&context, credential.sealed_secret())
             .await
-            .map_err(|_| RegistrationFailure::Authority)
+            .map_err(|error| match error {
+                SecretStoreError::KeyUnavailable | SecretStoreError::Filesystem { .. } => {
+                    Transient(RegistrationFailure::KeyUnavailable)
+                }
+                _ => Permanent(RegistrationFailure::Authority),
+            })
     }
 
     async fn unseal_secret(

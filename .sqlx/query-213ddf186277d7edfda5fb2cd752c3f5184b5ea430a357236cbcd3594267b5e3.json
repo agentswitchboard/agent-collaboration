@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM pending_session_admissions WHERE approval_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "213ddf186277d7edfda5fb2cd752c3f5184b5ea430a357236cbcd3594267b5e3"
+}

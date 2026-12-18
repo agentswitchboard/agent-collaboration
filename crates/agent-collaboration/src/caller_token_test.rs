@@ -1,5 +1,8 @@
 use super::{caller_bearer_token, connect_with_caller_token};
-use collaboration_client::{ClientError, interactive_session_token::InteractiveSessionTokenFiles};
+use collaboration_client::{
+    ClientError,
+    interactive_session_token::{InteractiveSessionTokenFiles, ManagedSessionTokenFiles},
+};
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_service::ApplicationFixture;
 use std::{
@@ -179,6 +182,63 @@ fn service_directory_outside_the_router_layout_answers_no_token() {
 
     // Assert
     assert!(token.is_none());
+}
+
+#[test]
+fn a_managed_token_wins_over_a_persistent_token_and_the_environment_wins_over_both() {
+    let router = RouterRoot::new();
+    let service = router.service_directory();
+    router.write_token(SESSION, TOKEN, 0o600);
+    ManagedSessionTokenFiles::new(&service)
+        .write_atomic_replace(SESSION, HARNESS_TOKEN)
+        .unwrap();
+
+    let managed = caller_bearer_token(&service, claude_caller(SESSION)).unwrap();
+    let explicit = caller_bearer_token(
+        &service,
+        environment(&[
+            ("CLAUDE_CODE_SESSION_ID", SESSION),
+            ("SWITCHBOARD_MCP_BEARER_TOKEN", TOKEN),
+        ]),
+    )
+    .unwrap();
+
+    assert_eq!(managed.as_deref().map(String::as_str), Some(HARNESS_TOKEN));
+    assert_eq!(explicit.as_deref().map(String::as_str), Some(TOKEN));
+}
+
+#[test]
+fn a_refused_managed_file_cannot_fall_back_to_a_persistent_token() {
+    let router = RouterRoot::new();
+    let service = router.service_directory();
+    router.write_token(SESSION, TOKEN, 0o600);
+    let managed = ManagedSessionTokenFiles::new(&service)
+        .write_atomic_replace(SESSION, HARNESS_TOKEN)
+        .unwrap();
+    std::fs::write(&managed, "malformed").unwrap();
+
+    let error = caller_bearer_token(&service, claude_caller(SESSION)).unwrap_err();
+
+    let message = error.to_string();
+    assert!(
+        message.contains(&managed.display().to_string()),
+        "{message}"
+    );
+    assert!(message.contains("restore the managed session"), "{message}");
+    assert!(!message.contains("session admit"), "{message}");
+    assert!(!message.contains(TOKEN), "{message}");
+}
+
+#[test]
+fn managed_discovery_works_with_a_custom_service_directory() {
+    let service = tempfile::tempdir().unwrap();
+    ManagedSessionTokenFiles::new(service.path())
+        .write_atomic_replace(SESSION, TOKEN)
+        .unwrap();
+
+    let token = caller_bearer_token(service.path(), claude_caller(SESSION)).unwrap();
+
+    assert_eq!(token.as_deref().map(String::as_str), Some(TOKEN));
 }
 
 #[test]

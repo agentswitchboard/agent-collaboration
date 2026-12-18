@@ -4,14 +4,16 @@
 //! owner approved it.
 use codex_router_host::{
     AdmittedSessionSummary, HostTerminalResponse, OperatorRequest, PendingSessionAdmissionSummary,
-    SessionApprovalAction, SessionApprovalStanding, TerminalClassification,
+    SessionApprovalAction, SessionApprovalStanding, TerminalClassification, WorkspaceReply,
+    WorkspaceSelectionError,
 };
 
 use super::{SessionAdmitArguments, run_session_admit};
 use crate::session_approval_wait::approval_link;
+use crate::session_command_contract::SessionCommandError;
 use crate::session_test_host::{
-    APPROVAL, ScriptedAnswer, WORKSPACE, approval, manual_clock, serve_script, snapshot,
-    with_clock_driven,
+    APPROVAL, ScriptedAnswer, WORKSPACE, approval, manual_clock, operator_socket_root,
+    serve_script, snapshot, with_socket_polls_driven,
 };
 
 const ADMISSION: SessionApprovalAction = SessionApprovalAction::SessionAdmission;
@@ -24,9 +26,22 @@ fn answer_approval(approval: codex_router_host::SessionApprovalSummary) -> Scrip
             snapshot(),
             "approval".into(),
         )
-        .with_workspace_reply(codex_router_host::WorkspaceReply::Approval { approval })
+        .with_workspace_reply(WorkspaceReply::Approval { approval })
     })
 }
+
+fn answer_refusal(reason: WorkspaceSelectionError) -> ScriptedAnswer {
+    Box::new(move |request| {
+        HostTerminalResponse::new(
+            request,
+            TerminalClassification::Succeeded,
+            snapshot(),
+            "workspace".into(),
+        )
+        .with_workspace_reply(WorkspaceReply::Refused { reason })
+    })
+}
+
 fn pending_admission() -> ScriptedAnswer {
     Box::new(|request| {
         HostTerminalResponse::new(
@@ -46,7 +61,7 @@ fn pending_admission() -> ScriptedAnswer {
     })
 }
 
-fn admitted(root: &std::path::Path) -> ScriptedAnswer {
+fn admitted(root: &std::path::Path, already_admitted: bool) -> ScriptedAnswer {
     let summary = AdmittedSessionSummary {
         session_id: "chat-9".to_owned(),
         central_session_id: "019f0000-0000-7000-8000-000000000999".to_owned(),
@@ -54,7 +69,7 @@ fn admitted(root: &std::path::Path) -> ScriptedAnswer {
         harness: "claude".to_owned(),
         endpoint_id: "claude-local".to_owned(),
         token_file_path: root.join("mcp-tokens/chat-9"),
-        already_admitted: false,
+        already_admitted,
         machine_id: None,
         dm_address: None,
     };
@@ -94,14 +109,18 @@ fn check_request() -> OperatorRequest {
 /// and answered.
 async fn admit_waiting(
     script: impl FnOnce(&std::path::Path) -> Vec<ScriptedAnswer>,
-) -> (Vec<OperatorRequest>, String, Result<(), crate::CliError>) {
-    let root = tempfile::Builder::new().prefix("wait-").tempdir().unwrap();
+) -> (
+    tokio::task::JoinHandle<Vec<OperatorRequest>>,
+    String,
+    Result<(), crate::CliError>,
+) {
+    let root = operator_socket_root();
     let mut answers = script(root.path());
     answers.insert(0, Box::new(crate::session_test_host::select));
     let server = serve_script(root.path(), answers);
     let clock = manual_clock();
     let mut stdout = Vec::new();
-    let answered = with_clock_driven(
+    let answered = with_socket_polls_driven(
         &clock,
         run_session_admit(
             SessionAdmitArguments {
@@ -119,6 +138,12 @@ async fn admit_waiting(
         ),
     )
     .await;
+    (server, String::from_utf8(stdout).unwrap(), answered)
+}
+
+async fn requests_after_selection(
+    server: tokio::task::JoinHandle<Vec<OperatorRequest>>,
+) -> Vec<OperatorRequest> {
     let mut received = server.await.unwrap();
     assert!(matches!(
         received.remove(0),
@@ -126,23 +151,23 @@ async fn admit_waiting(
             action: codex_router_host::WorkspaceAction::Select { .. }
         }
     ));
-    (received, String::from_utf8(stdout).unwrap(), answered)
+    received
 }
 
 #[tokio::test]
 async fn admit_wait_finishes_the_admission_with_the_approved_id() {
-    let (received, printed, answered) = admit_waiting(|root| {
+    let (server, printed, answered) = admit_waiting(|root| {
         vec![
             pending_admission(),
             answer_approval(approval(ADMISSION, SessionApprovalStanding::Pending)),
             answer_approval(approval(ADMISSION, SessionApprovalStanding::Approved)),
-            admitted(root),
+            admitted(root, false),
         ]
     })
     .await;
     answered.unwrap();
     assert_eq!(
-        received,
+        requests_after_selection(server).await,
         vec![
             admit_request(None),
             check_request(),
@@ -159,26 +184,86 @@ async fn admit_wait_finishes_the_admission_with_the_approved_id() {
 }
 
 #[tokio::test]
+async fn admit_wait_retries_typed_central_failures_and_confirms_an_auto_claimed_admission() {
+    let (server, printed, answered) = admit_waiting(|root| {
+        vec![
+            pending_admission(),
+            answer_refusal(WorkspaceSelectionError::CentralLinkUnavailable),
+            answer_refusal(WorkspaceSelectionError::NotReached),
+            answer_refusal(WorkspaceSelectionError::AnswerLost),
+            answer_refusal(WorkspaceSelectionError::Stopping),
+            answer_approval(approval(ADMISSION, SessionApprovalStanding::Used)),
+            admitted(root, true),
+        ]
+    })
+    .await;
+
+    answered.unwrap();
+    assert_eq!(
+        requests_after_selection(server).await,
+        vec![
+            admit_request(None),
+            check_request(),
+            check_request(),
+            check_request(),
+            check_request(),
+            check_request(),
+            admit_request(Some(APPROVAL)),
+        ]
+    );
+    assert!(
+        printed.contains("Session chat-9 was already admitted."),
+        "{printed}"
+    );
+}
+
+#[tokio::test]
+async fn admit_wait_stops_on_a_permanent_enrollment_refusal() {
+    let (server, printed, answered) = admit_waiting(|_| {
+        vec![
+            pending_admission(),
+            answer_refusal(WorkspaceSelectionError::EnrollmentMismatch),
+        ]
+    })
+    .await;
+
+    assert!(matches!(
+        answered,
+        Err(crate::CliError::Session(SessionCommandError::Selection(
+            WorkspaceSelectionError::EnrollmentMismatch
+        )))
+    ));
+    assert_eq!(
+        requests_after_selection(server).await,
+        vec![admit_request(None), check_request()]
+    );
+    assert!(!printed.contains("Admitted session"), "{printed}");
+}
+
+#[tokio::test]
 async fn admit_wait_admits_nothing_when_the_owner_declines_or_it_expires() {
     for standing in [
         SessionApprovalStanding::Declined,
         SessionApprovalStanding::Expired,
     ] {
-        let (received, printed, answered) = admit_waiting(|_| {
+        let (server, printed, answered) = admit_waiting(|_| {
             vec![
                 pending_admission(),
                 answer_approval(approval(ADMISSION, standing)),
             ]
         })
         .await;
-        // No second admission is ever sent.
-        assert_eq!(received, vec![admit_request(None), check_request()]);
         let refused = answered.unwrap_err().to_string();
         assert!(
             refused.contains(&format!(
                 "approval {APPROVAL} is {standing:?}, not approved"
             )),
             "{refused}"
+        );
+        // No second admission is ever sent.
+        assert_eq!(
+            requests_after_selection(server).await,
+            vec![admit_request(None), check_request()]
         );
         assert!(!printed.contains("Admitted session"), "{printed}");
     }

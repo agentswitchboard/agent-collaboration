@@ -19,7 +19,7 @@ mod collaboration_client;
 pub mod interactive_session_token;
 pub mod mcp_stdio_bridge;
 mod provider_conversations;
-mod re2_schema_patterns;
+pub mod re2_schema_patterns;
 pub use collaboration_access::{CollaborationAccess, LocalCollaboration, LocalFuture};
 pub use provider_conversations::ProviderConversations;
 mod operation_error;

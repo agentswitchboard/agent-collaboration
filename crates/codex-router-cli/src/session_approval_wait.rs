@@ -10,12 +10,12 @@
 use std::{path::Path, time::Duration};
 
 use codex_router_host::{
-    OperatorFrame, OperatorRequest, SessionApprovalStanding, SessionApprovalSummary,
-    TerminalClassification,
+    OperatorRequest, SessionApprovalStanding, SessionApprovalSummary, TerminalClassification,
+    WorkspaceSelectionError,
 };
 use router_clock::RuntimeClock;
 
-use crate::host_command::operator_client::{OperatorClientError, send_operator_request_streaming};
+use crate::host_command::operator_client::{OperatorClientError, request_operator_terminal};
 use crate::session_command_contract::SessionCommandError;
 
 /// Where the Mac owner opens and decides approvals: Switchboard's app
@@ -42,14 +42,10 @@ pub(crate) fn approval_link(approval_id: &str) -> String {
 pub(crate) async fn session_approval_over_socket(
     socket: &Path,
     request: OperatorRequest,
+    clock: &dyn RuntimeClock,
     budget: Duration,
 ) -> Result<SessionApprovalSummary, SessionCommandError> {
-    let frames = send_operator_request_streaming(socket, request, budget, |_| {}).await?;
-    let Some(OperatorFrame::Terminal(terminal)) = frames.last() else {
-        return Err(SessionCommandError::Operator(
-            OperatorClientError::MissingTerminal,
-        ));
-    };
+    let terminal = request_operator_terminal(socket, request, clock, budget).await?;
     if terminal.classification() != TerminalClassification::Succeeded {
         return Err(SessionCommandError::ApprovalCall(
             terminal.message().to_owned(),
@@ -61,8 +57,37 @@ pub(crate) async fn session_approval_over_socket(
         .ok_or(SessionCommandError::MissingSessionApproval)
 }
 
+/// Whether an unsuccessful approval read can be repeated for the same card.
+pub(crate) enum ApprovalPollError {
+    Transient(SessionCommandError),
+    Permanent(SessionCommandError),
+}
+
+impl From<SessionCommandError> for ApprovalPollError {
+    fn from(error: SessionCommandError) -> Self {
+        match error {
+            SessionCommandError::Operator(
+                OperatorClientError::Connect(_)
+                | OperatorClientError::HostNotRunning
+                | OperatorClientError::Read(_)
+                | OperatorClientError::Write(_)
+                | OperatorClientError::Timeout
+                | OperatorClientError::MissingTerminal,
+            )
+            | SessionCommandError::Selection(
+                WorkspaceSelectionError::CentralLinkUnavailable
+                | WorkspaceSelectionError::NotReached
+                | WorkspaceSelectionError::AnswerLost
+                | WorkspaceSelectionError::Stopping,
+            ) => Self::Transient(error),
+            _ => Self::Permanent(error),
+        }
+    }
+}
+
 /// Reads `approval_id` with `read` until Central reports it settled, and
-/// answers the settled approval. The whole wait ends at one deadline,
+/// answers the settled approval. Transient read failures retry on the same
+/// schedule as pending replies. The whole wait ends at one deadline,
 /// [`APPROVAL_WAIT_LIMIT`] after entry on `clock`: each read is given at
 /// most the time left (and at most [`CHECK_REQUEST_DEADLINE`]), each pause at
 /// most the time left (and at most [`APPROVAL_POLL_INTERVAL`]), and a wait
@@ -71,7 +96,7 @@ pub(crate) async fn session_approval_over_socket(
 pub(crate) async fn wait_for_owner(
     clock: &dyn RuntimeClock,
     approval_id: &str,
-    mut read: impl AsyncFnMut(Duration) -> Result<SessionApprovalSummary, SessionCommandError>,
+    mut read: impl AsyncFnMut(Duration) -> Result<SessionApprovalSummary, ApprovalPollError>,
 ) -> Result<SessionApprovalSummary, SessionCommandError> {
     let deadline = clock.monotonic_now().after(APPROVAL_WAIT_LIMIT);
     let remaining = || deadline.saturating_duration_since(clock.monotonic_now());
@@ -83,10 +108,15 @@ pub(crate) async fn wait_for_owner(
         }
         // The read in flight is itself bounded by the deadline on the
         // injected clock, even if it never answers on its own.
-        let approval = tokio::select! {
+        let reply = tokio::select! {
             biased;
             () = clock.sleep_until(deadline) => return Err(still_pending()),
-            reply = read(left.min(CHECK_REQUEST_DEADLINE)) => reply?,
+            reply = read(left.min(CHECK_REQUEST_DEADLINE)) => reply,
+        };
+        let approval = match reply {
+            Ok(approval) => Some(approval),
+            Err(ApprovalPollError::Transient(_transient)) => None,
+            Err(ApprovalPollError::Permanent(error)) => return Err(error),
         };
         // A reply that arrives at or after the cutoff is never acted on, even
         // a settled one: the wait has already ended.
@@ -94,7 +124,9 @@ pub(crate) async fn wait_for_owner(
         if left.is_zero() {
             return Err(still_pending());
         }
-        if approval.standing.is_settled() {
+        if let Some(approval) = approval
+            && approval.standing.is_settled()
+        {
             return Ok(approval);
         }
         clock.sleep_for(left.min(APPROVAL_POLL_INTERVAL)).await;

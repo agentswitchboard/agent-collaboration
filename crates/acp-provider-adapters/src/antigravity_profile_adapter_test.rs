@@ -1,5 +1,6 @@
 use super::{
     NativeAntigravityCli, ProbeUnavailable, ensure_profile_acp_settings, parse_status, parse_usage,
+    prune_stale_router_mcp_cache_dirs,
 };
 use std::{fs, path::Path};
 
@@ -413,4 +414,174 @@ fn acp_settings_refuse_symlinks_at_or_below_the_profile_home() {
             assert_eq!(fs::read_dir(target).unwrap().count(), 0);
         }
     }
+}
+
+#[test]
+fn prunes_only_immediate_router_mcp_cache_directories_with_lowercase_hex_hashes() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("antigravity-accounts/fixture/home");
+    let mcp = profile.join(".gemini/antigravity-cli/mcp");
+    let stale = [
+        "router-session_01234567",
+        "router-coordination_89abcdef",
+        "router-workspace_deadbeef",
+    ];
+    let preserved = [
+        "router-session_0123456",
+        "router-session_012345678",
+        "router-session_ABCDEF01",
+        "router-session_abcdefg0",
+        "router-session_abcdef01.bak",
+        "router-other_abcdef01",
+        "agent-router-session_01234567",
+        "user-server/router-session_01234567",
+    ];
+    for path in stale.into_iter().chain(preserved) {
+        let nested = mcp.join(path).join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("cache.json"), b"fixture").unwrap();
+    }
+    let plain_file = mcp.join("router-session_ffffffff");
+    fs::write(&plain_file, b"plain file").unwrap();
+
+    let pruned = prune_stale_router_mcp_cache_dirs(root.path(), &profile).unwrap();
+
+    assert_eq!(pruned, stale.len());
+    for path in stale {
+        assert!(!mcp.join(path).exists(), "stale cache survived: {path}");
+    }
+    for path in preserved {
+        assert_eq!(
+            fs::read(mcp.join(path).join("nested/cache.json")).unwrap(),
+            b"fixture",
+            "non-matching cache changed: {path}"
+        );
+    }
+    assert_eq!(fs::read(plain_file).unwrap(), b"plain file");
+    assert_eq!(
+        prune_stale_router_mcp_cache_dirs(root.path(), &profile).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn preserves_profiles_outside_the_router_managed_account_layout() {
+    let root = tempfile::tempdir().unwrap();
+    let router_root = root.path().join("router");
+    fs::create_dir(&router_root).unwrap();
+    for relative in [
+        "antigravity-accounts/other/home",
+        "personal-home",
+        "router/custom-profile",
+        "router/antigravity-accounts/fixture/custom/home",
+    ] {
+        let profile = root.path().join(relative);
+        let cache = profile.join(".gemini/antigravity-cli/mcp/router-session_01234567");
+        fs::create_dir_all(&cache).unwrap();
+
+        let pruned = prune_stale_router_mcp_cache_dirs(&router_root, &profile).unwrap();
+
+        assert_eq!(pruned, 0, "removed a cache in {relative}");
+        assert!(cache.is_dir(), "changed a profile in {relative}");
+    }
+}
+
+#[test]
+fn pruning_treats_missing_or_non_directory_cache_paths_as_no_work() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("antigravity-accounts/fixture/home");
+    let app_data = profile.join(".gemini/antigravity-cli");
+    fs::create_dir_all(&app_data).unwrap();
+
+    assert_eq!(
+        prune_stale_router_mcp_cache_dirs(root.path(), &profile).unwrap(),
+        0
+    );
+
+    let mcp = app_data.join("mcp");
+    fs::write(&mcp, b"plain file").unwrap();
+
+    assert_eq!(
+        prune_stale_router_mcp_cache_dirs(root.path(), &profile).unwrap(),
+        0
+    );
+    assert_eq!(fs::read(mcp).unwrap(), b"plain file");
+}
+
+#[cfg(unix)]
+#[test]
+fn pruning_accepts_the_macos_var_folders_layout_above_the_router_root() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let private_var = scratch.path().join("private/var");
+    let canonical_root = private_var.join("folders/fixture/router");
+    let profile = canonical_root.join("antigravity-accounts/fixture/home");
+    let stale = profile.join(".gemini/antigravity-cli/mcp/router-session_01234567");
+    fs::create_dir_all(&stale).unwrap();
+    symlink(private_var, scratch.path().join("var")).unwrap();
+    let linked_root = scratch.path().join("var/folders/fixture/router");
+
+    let pruned =
+        prune_stale_router_mcp_cache_dirs(&linked_root, &profile.canonicalize().unwrap()).unwrap();
+
+    assert_eq!(pruned, 1);
+    assert!(!stale.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn pruning_refuses_symlinked_ancestors_of_the_mcp_cache() {
+    use std::os::unix::fs::symlink;
+
+    let profile_path = Path::new("router/antigravity-accounts/fixture/home");
+    let cache_path = profile_path.join(".gemini/antigravity-cli/mcp/router-session_01234567");
+    for link in cache_path
+        .parent()
+        .unwrap()
+        .ancestors()
+        .take_while(|path| !path.as_os_str().is_empty())
+    {
+        let root = tempfile::tempdir().unwrap();
+        let linked_directory = root.path().join(link);
+        let target = root.path().join("target");
+        let target_cache = target.join(cache_path.strip_prefix(link).unwrap());
+        fs::create_dir_all(&target_cache).unwrap();
+        fs::create_dir_all(linked_directory.parent().unwrap()).unwrap();
+        symlink(target, &linked_directory).unwrap();
+
+        let pruned = prune_stale_router_mcp_cache_dirs(
+            &root.path().join("router"),
+            &root.path().join(profile_path),
+        )
+        .unwrap();
+
+        assert_eq!(pruned, 0, "followed a symlink at {}", link.display());
+        assert!(linked_directory.is_symlink());
+        assert!(target_cache.is_dir());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pruning_preserves_matching_symlink_entries_and_continues_to_real_siblings() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("antigravity-accounts/fixture/home");
+    let mcp = profile.join(".gemini/antigravity-cli/mcp");
+    let target = root.path().join("outside-cache");
+    let link = mcp.join("router-session_01234567");
+    let stale = mcp.join("router-session_89abcdef");
+    fs::create_dir_all(&stale).unwrap();
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("keep"), b"fixture").unwrap();
+    symlink(&target, &link).unwrap();
+
+    let pruned = prune_stale_router_mcp_cache_dirs(root.path(), &profile).unwrap();
+
+    assert_eq!(pruned, 1);
+    assert!(!stale.exists());
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    assert_eq!(fs::read(target.join("keep")).unwrap(), b"fixture");
 }

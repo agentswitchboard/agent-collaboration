@@ -15,13 +15,26 @@
 //! call itself. Values of the data keywords (`const`, `default`, `enum`,
 //! `examples`) are data, not schemas, and are never touched.
 
-use serde_json::Value;
+use std::sync::Arc;
+
+use rmcp::model::Tool;
+use serde_json::{Map, Value};
 
 /// The trailing guard the Router's patterns end with.
 const END_OF_INPUT_GUARD: &str = "$(?![\\s\\S])";
 
 /// JSON Schema keywords whose values are instance data, not schemas.
 const DATA_KEYWORDS: [&str; 4] = ["const", "default", "enum", "examples"];
+
+/// Rewrites each typed tool's input and output schemas without changing shared originals.
+pub fn rewrite_tools_for_re2(tools: &mut [Tool]) {
+    for tool in tools {
+        rewrite_schema_object_patterns(Arc::make_mut(&mut tool.input_schema));
+        if let Some(schema) = &mut tool.output_schema {
+            rewrite_schema_object_patterns(Arc::make_mut(schema));
+        }
+    }
+}
 
 /// Rewrites, in place, every `pattern` in a `tools/list` reply's tool schemas.
 pub(crate) fn rewrite_tool_list_patterns(reply: &mut Value) {
@@ -43,33 +56,35 @@ pub(crate) fn rewrite_tool_list_patterns(reply: &mut Value) {
 /// Rewrites every `pattern` keyword in one JSON Schema, at any depth.
 fn rewrite_schema_patterns(schema: &mut Value) {
     match schema {
-        Value::Object(object) => {
-            let rewritten = object
-                .get("pattern")
-                .and_then(Value::as_str)
-                .map(ecma_pattern_as_re2);
-            match rewritten {
-                Some(Some(pattern)) => {
-                    object.insert("pattern".to_owned(), Value::String(pattern));
-                }
-                Some(None) => {
-                    object.remove("pattern");
-                }
-                None => {}
-            }
-            for (key, value) in object.iter_mut() {
-                if DATA_KEYWORDS.contains(&key.as_str()) {
-                    continue;
-                }
-                // `properties` and `$defs` hold schemas whose keys are names, so a
-                // property called "pattern" is a schema here, not a keyword.
-                if key != "pattern" || value.is_object() {
-                    rewrite_schema_patterns(value);
-                }
-            }
-        }
+        Value::Object(object) => rewrite_schema_object_patterns(object),
         Value::Array(items) => items.iter_mut().for_each(rewrite_schema_patterns),
         _ => {}
+    }
+}
+
+fn rewrite_schema_object_patterns(object: &mut Map<String, Value>) {
+    let rewritten = object
+        .get("pattern")
+        .and_then(Value::as_str)
+        .map(ecma_pattern_as_re2);
+    match rewritten {
+        Some(Some(pattern)) => {
+            object.insert("pattern".to_owned(), Value::String(pattern));
+        }
+        Some(None) => {
+            object.remove("pattern");
+        }
+        None => {}
+    }
+    for (key, value) in object.iter_mut() {
+        if DATA_KEYWORDS.contains(&key.as_str()) {
+            continue;
+        }
+        // `properties` and `$defs` hold schemas whose keys are names, so a
+        // property called "pattern" is a schema here, not a keyword.
+        if key != "pattern" || value.is_object() {
+            rewrite_schema_patterns(value);
+        }
     }
 }
 

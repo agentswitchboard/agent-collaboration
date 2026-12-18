@@ -14,7 +14,9 @@ use codex_router_host::{
     PendingSessionAdmissionSummary, TerminalClassification,
 };
 
-use crate::host_command::operator_client::{OperatorClientError, send_operator_request_streaming};
+use crate::host_command::operator_client::{
+    OperatorClientError, request_operator_terminal, send_operator_request_streaming,
+};
 use crate::session_command_contract::SWITCHBOARD_SESSION_VARIABLE;
 pub(crate) use crate::session_command_contract::{SESSION_ADMIT_HELP, SessionCommandError};
 
@@ -367,9 +369,8 @@ pub(crate) async fn run_session_admit<W: std::io::Write>(
     }
     let settled =
         crate::session_approval_wait::wait_for_owner(clock, &pending.approval_id, async |budget| {
-            let reply = workspace::exchange(
-                socket,
-                WorkspaceAction::Poll {
+            let request = OperatorRequest::SessionWorkspace {
+                action: WorkspaceAction::Poll {
                     session_id: resolved.session_id.clone(),
                     harness: resolved.harness.clone(),
                     workspace_id: selection.choice.workspace_id.clone(),
@@ -378,16 +379,11 @@ pub(crate) async fn run_session_admit<W: std::io::Write>(
                         .parse()
                         .map_err(|_| SessionCommandError::MissingSessionApproval)?,
                 },
-                budget,
-            )
-            .await
-            .map_err(|error| {
-                SessionCommandError::ApprovalCall(format!(
-                    "approval {}: {error}",
-                    pending.approval_id
-                ))
-            })?;
-            match reply {
+            };
+            let terminal = request_operator_terminal(socket, request.clone(), clock, budget)
+                .await
+                .map_err(SessionCommandError::from)?;
+            match workspace::read_reply(&request, &terminal)? {
                 WorkspaceReply::Approval { approval }
                     if approval.approval_id == pending.approval_id
                         && approval.workspace_id == pending.workspace_id
@@ -396,7 +392,7 @@ pub(crate) async fn run_session_admit<W: std::io::Write>(
                 {
                     Ok(approval)
                 }
-                _ => Err(SessionCommandError::MissingSessionApproval),
+                _ => Err(SessionCommandError::MissingSessionApproval.into()),
             }
         })
         .await?;
@@ -471,12 +467,12 @@ fn write_pending_admission<W: std::io::Write>(
     if waiting {
         return writeln!(
             stdout,
-            "Waiting for the owner's decision; the admission finishes here once it is approved."
+            "Waiting for the owner's decision; this command will confirm the admission after approval."
         );
     }
     writeln!(
         stdout,
-        "Approve the session admission card in Switchboard, then run:\n  codex-router session admit --workspace {} --session {} --harness {} --approval-id {}",
+        "Approve the session admission card in Switchboard. The Host can then finish the admission automatically. If it still needs to finish, run:\n  codex-router session admit --workspace {} --session {} --harness {} --approval-id {}",
         pending.workspace_id, pending.session_id, pending.harness, pending.approval_id
     )
 }

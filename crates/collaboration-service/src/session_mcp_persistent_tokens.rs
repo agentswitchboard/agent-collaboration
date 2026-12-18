@@ -22,7 +22,6 @@ use interactive_session_token_file::{InteractiveSessionTokenFiles, TokenFileErro
 
 use super::{
     RegistryState, SessionMcpTokenRegistry, TokenEntry, generate_bearer_token, token_digest,
-    unlink_if_present,
 };
 
 /// Whether admission found a usable token already on disk or wrote a new one.
@@ -151,30 +150,13 @@ impl SessionMcpTokenRegistry {
         session: SessionRef,
         digest: [u8; 32],
     ) -> Result<(), PersistentTokenError> {
-        let prior_stdio_file = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            match state.by_digest.get(&digest) {
-                Some(TokenEntry::Bound { session: bound, .. }) if *bound == session => {
-                    return Ok(());
-                }
-                Some(_) => return Err(PersistentTokenError::BoundToAnotherSession),
-                None => {}
-            }
-            let prior = state
-                .bound_by_session
-                .insert(session.clone(), digest)
-                .and_then(|previous| state.by_digest.remove(&previous))
-                .and_then(TokenEntry::revoke);
-            state.by_digest.insert(
-                digest,
-                TokenEntry::Bound {
-                    session,
-                    stdio_token_file: None,
-                },
-            );
-            prior
-        };
-        unlink_if_present(prior_stdio_file);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match state.by_digest.get(&digest) {
+            Some(TokenEntry::Bound { session: bound, .. }) if *bound == session => return Ok(()),
+            Some(_) => return Err(PersistentTokenError::BoundToAnotherSession),
+            None => {}
+        }
+        state.install_bound(digest, session, None, None);
         Ok(())
     }
 }

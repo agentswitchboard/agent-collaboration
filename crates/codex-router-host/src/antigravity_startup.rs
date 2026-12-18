@@ -4,7 +4,8 @@ use super::{
     ProviderOperationStore, ProviderSessionEventHub, built_in_provider_profile,
 };
 use acp_provider_adapters::antigravity_profile_adapter::{
-    NativeAntigravityCli, ensure_profile_acp_settings,
+    NativeAntigravityCli, ProbeUnavailable, ensure_profile_acp_settings,
+    prune_stale_router_mcp_cache_dirs,
 };
 use codex_router_antigravity_pool::{AntigravityAccountPool, PoolError};
 use router_clock::RuntimeClock;
@@ -91,7 +92,7 @@ pub(crate) async fn start_profiles(
     } else {
         probes
     };
-    let pool = AntigravityAccountPool::open(root, clock.clone(), probes).await?;
+    let pool = AntigravityAccountPool::open(root.clone(), clock.clone(), probes).await?;
     let sessions = store
         .lock()
         .await
@@ -121,8 +122,18 @@ pub(crate) async fn start_profiles(
             }
         };
         let profile_home = account.profile_home.path().to_owned();
-        let settings =
-            tokio::task::spawn_blocking(move || ensure_profile_acp_settings(&profile_home)).await;
+        let router_root = root.clone();
+        let settings = tokio::task::spawn_blocking(move || -> Result<(), ProbeUnavailable> {
+            ensure_profile_acp_settings(&profile_home)?;
+            match prune_stale_router_mcp_cache_dirs(&router_root, &profile_home) {
+                Ok(pruned) => tracing::debug!(pruned, "pruned stale Antigravity MCP caches"),
+                Err(error) => {
+                    tracing::warn!(error = %error.kind(), "could not prune Antigravity MCP caches");
+                }
+            }
+            Ok(())
+        })
+        .await;
         let Ok(Ok(())) = settings else {
             pool.retire_runtime_if_current(id, pending);
             tracing::warn!("skipping Antigravity profile with unavailable ACP settings");

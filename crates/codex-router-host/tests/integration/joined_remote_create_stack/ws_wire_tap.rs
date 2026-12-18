@@ -52,6 +52,33 @@ pub(in super::super) struct WireLog {
 }
 
 impl WireLog {
+    /// Count the unspent approvals already returned on the shared Mac link.
+    pub(in super::super) fn approved_reads(&self, id: &str) -> usize {
+        use central_link_protocol::{
+            CentralCallReply, person_link_rpc::JoinRequestState,
+            session_action_approval_rpc::SessionActionApprovalReply,
+        };
+        self.frames
+            .iter()
+            .filter(|wire| {
+                let LinkFrame::Data(DataFrame::CentralCallReply { result, .. }) = &wire.frame
+                else {
+                    return false;
+                };
+                let TypedCallResult::Answered {
+                    reply: CentralCallReply::SessionActionApproval(answer),
+                } = result.as_ref()
+                else {
+                    return false;
+                };
+                matches!(&answer.body, SessionActionApprovalReply::Status { approval }
+                if approval.approval_id.as_str() == id
+                    && approval.state == JoinRequestState::Approved
+                    && approval.consumed_at.is_none())
+            })
+            .count()
+    }
+
     /// Physical connections relayed to Central since the tap started.
     pub(in super::super) fn connections(&self) -> usize {
         self.connections

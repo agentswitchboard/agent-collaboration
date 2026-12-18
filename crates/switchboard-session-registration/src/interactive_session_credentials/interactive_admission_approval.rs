@@ -22,8 +22,8 @@ use super::{
 };
 use crate::{CALL_BUDGET, InteractiveHarness};
 
-/// A chat waiting for its Mac owner to approve its admission. Nothing was
-/// stored and no token was issued.
+/// A chat waiting for its Mac owner to approve its admission. The queue remembers
+/// the request without granting a credential or token.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingInteractiveAdmission {
     pub approval_id: SessionApprovalId,
@@ -31,6 +31,28 @@ pub struct PendingInteractiveAdmission {
     pub workspace_id: WorkspaceId,
     pub harness: InteractiveHarness,
     pub expires_at: Timestamp,
+}
+
+impl PendingInteractiveAdmission {
+    pub(super) fn for_enrollment(
+        &self,
+        agent_session_id: &workspace_ids::SessionId,
+        enrollment: &switchboard_message_system::WorkLinkEnrollment,
+    ) -> switchboard_message_system::pending_session_admission_store::NewPendingSessionAdmission
+    {
+        switchboard_message_system::pending_session_admission_store::NewPendingSessionAdmission {
+            approval_id: self.approval_id.clone(),
+            agent_session_id: agent_session_id.clone(),
+            endpoint_service_id: String::from(self.session.endpoint.service_id.clone()),
+            endpoint_id: String::from(self.session.endpoint.endpoint_id.clone()),
+            harness: self.harness.stored(),
+            workspace_id: self.workspace_id.clone(),
+            machine_id: enrollment.machine_id.clone(),
+            enrollment_id: enrollment.enrollment_id.as_str().to_owned(),
+            organization_id: enrollment.organization_id.as_str().to_owned(),
+            expires_at: self.expires_at,
+        }
+    }
 }
 
 /// Why Central would not raise or honour an admission approval.

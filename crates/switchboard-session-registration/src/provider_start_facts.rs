@@ -4,6 +4,7 @@
 use super::{
     AdmittedProviderStart, PreparedRegistration, ProviderSessionRegistration,
     ProviderStartAuthority, RegistrationFailure, attachment_uses_link,
+    registration_state::OpenBindingFailure,
 };
 use central_link_protocol::session_lifecycle_rpc::CheckSessionStartEligibilityRpc;
 use collaboration_protocol::{ConversationCreateRequest, ProviderKind, RouterAccess};
@@ -224,7 +225,8 @@ impl ProviderSessionRegistration {
         }
         let secret = match self.open_binding(&creator, &attachment, &binding).await {
             Ok(secret) => secret,
-            Err(failure) => {
+            Err(OpenBindingFailure::Transient(failure)) => return Err(failure),
+            Err(OpenBindingFailure::Permanent(failure)) => {
                 let _ended = self
                     .end(
                         link,

@@ -22,6 +22,7 @@ pub struct PreparedMcpCredential {
 /// credential and unlinks any `0600` stdio token file automatically.
 pub struct PendingCreateTokenCustody {
     guard: Option<PendingMcpTokenGuard>,
+    bearer_token: Option<Zeroizing<String>>,
 }
 
 impl PendingCreateTokenCustody {
@@ -32,17 +33,24 @@ impl PendingCreateTokenCustody {
         operation_id: OperationId,
     ) -> io::Result<(Option<PreparedMcpCredential>, Self)> {
         let Some(registry) = registry else {
-            return Ok((None, Self { guard: None }));
+            return Ok((
+                None,
+                Self {
+                    guard: None,
+                    bearer_token: None,
+                },
+            ));
         };
         let pending = registry.mint_pending(endpoint, operation_id, registry.stdio_token_dir())?;
         let (handle, bearer_token, stdio_token_file) = pending.into_parts();
         Ok((
             Some(PreparedMcpCredential {
-                bearer_token,
+                bearer_token: bearer_token.clone(),
                 stdio_token_file,
             }),
             Self {
                 guard: Some(PendingMcpTokenGuard::new(Arc::clone(registry), handle)),
+                bearer_token: Some(bearer_token),
             },
         ))
     }
@@ -61,12 +69,9 @@ impl PendingCreateTokenCustody {
     /// Settles create custody: binds on an active created session, or revokes immediately on failure.
     pub fn settle(self, active_session: Option<SessionRef>) -> Option<SessionMcpTokenLease> {
         let guard = self.guard?;
-        if let Some(session) = active_session {
-            guard.bind_lease(session)
-        } else {
-            drop(guard);
-            None
-        }
+        let session = active_session?;
+        let bearer_token = self.bearer_token?;
+        guard.bind_lease_with_token(session, bearer_token.as_str())
     }
 }
 

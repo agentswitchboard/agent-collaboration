@@ -14,18 +14,20 @@
 //! one refusal, so a refused caller learns nothing, and a ticket the authority cannot check now
 //! is unavailable rather than refused.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::http::HeaderMap;
 use collaboration_contracts::{
-    McpAuthenticatedCaller, McpTokenAuthOutcome, SessionMcpTokenAuthenticator,
+    BindWait, McpAuthenticatedCaller, McpTokenAuthOutcome, SessionMcpTokenAuthenticator,
 };
+use collaboration_protocol::SessionRef;
 use router_clock::RuntimeClock;
 use switchboard_session_ports::VerifiedReadPrincipal;
 use switchboard_ticket_authority::{
     FeedBinding, LocalOwnerProofVerifier, MacMlDsa65Verifier, TicketAdmissionRefusal,
     TicketAuthorityGate,
 };
+use tokio::sync::Mutex;
 use workspace_capability_ticket::MAX_SWITCHBOARD_TICKET_BYTES;
 use workspace_ids::MachineId;
 
@@ -89,8 +91,65 @@ pub(crate) enum ReadCaller {
 pub(crate) enum VerifiedHttpCaller {
     /// No credential, or a verified Hop 1 agent session: the agent tools.
     Agent(McpAuthenticatedCaller),
+    /// A Hop 1 bearer awaiting a session ID. Discovery can proceed while tool calls wait.
+    PendingAgent(PendingHttpAgent),
     /// A read credential: the session read tools only.
     Reader(ReadCaller),
+}
+
+/// One HTTP request's pending bearer. Clones share the settlement so the routed handler
+/// can read the exact session that was checked before dispatch.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingHttpAgent {
+    wait: Arc<Mutex<Option<BindWait>>>,
+    // Only settled values belong here. The pending future itself is Send, not Sync.
+    settled: Arc<OnceLock<Option<SessionRef>>>,
+}
+
+impl PendingHttpAgent {
+    fn new(wait: BindWait) -> Self {
+        Self {
+            wait: Arc::new(Mutex::new(Some(wait))),
+            settled: Arc::new(OnceLock::new()),
+        }
+    }
+
+    pub(crate) async fn settle(&self) -> McpTokenAuthOutcome {
+        if let Some(outcome) = self.settled.get() {
+            return settled_auth_outcome(outcome.as_ref());
+        }
+        // Hold the lock through settlement so every caller of this request sees one result.
+        let mut guard = self.wait.lock().await;
+        if let Some(outcome) = self.settled.get() {
+            return settled_auth_outcome(outcome.as_ref());
+        }
+        // If the request was cancelled after taking the wait, it can no longer authorize
+        // dispatch. Another HTTP request starts with a fresh wait from the registry.
+        let Some(wait) = guard.take() else {
+            return McpTokenAuthOutcome::Rejected;
+        };
+        let session = match wait.settle().await {
+            McpTokenAuthOutcome::Authenticated(session) => Some(session),
+            _ => None,
+        };
+        let answer = settled_auth_outcome(session.as_ref());
+        let _ = self.settled.set(session);
+        answer
+    }
+
+    pub(crate) fn resolved_caller(&self) -> Option<McpAuthenticatedCaller> {
+        self.settled
+            .get()
+            .and_then(Option::as_ref)
+            .cloned()
+            .map(McpAuthenticatedCaller::Session)
+    }
+}
+
+fn settled_auth_outcome(session: Option<&SessionRef>) -> McpTokenAuthOutcome {
+    session.map_or(McpTokenAuthOutcome::Rejected, |session| {
+        McpTokenAuthOutcome::Authenticated(session.clone())
+    })
 }
 
 /// The request carried a credential the listener does not take: HTTP 401.
@@ -132,7 +191,7 @@ pub(crate) async fn verify_request_credentials(
         if proof.is_some() {
             return Err(Unauthorized);
         }
-        return agent_session(token, agent_tokens.ok_or(Unauthorized)?).await;
+        return agent_session(token, agent_tokens.ok_or(Unauthorized)?);
     }
     let admission = read_admission.ok_or(Unauthorized)?;
     if let Some(token) = authorization.strip_prefix(SWITCHBOARD_TICKET_SCHEME) {
@@ -168,20 +227,19 @@ fn credential_text(token: &str) -> Option<&str> {
     (!token.is_empty() && !token.chars().any(char::is_whitespace)).then_some(token)
 }
 
-async fn agent_session(
+fn agent_session(
     token: &str,
     authenticator: &Arc<dyn SessionMcpTokenAuthenticator>,
 ) -> Result<VerifiedHttpCaller, Unauthorized> {
     let token = credential_text(token).ok_or(Unauthorized)?;
-    let outcome = match authenticator.authenticate(token) {
-        McpTokenAuthOutcome::AwaitingBind(wait) => wait.settle().await,
-        settled => settled,
-    };
-    match outcome {
+    match authenticator.authenticate(token) {
         McpTokenAuthOutcome::Authenticated(session) => Ok(VerifiedHttpCaller::Agent(
             McpAuthenticatedCaller::Session(session),
         )),
-        McpTokenAuthOutcome::Rejected | McpTokenAuthOutcome::AwaitingBind(_) => Err(Unauthorized),
+        McpTokenAuthOutcome::AwaitingBind(wait) => Ok(VerifiedHttpCaller::PendingAgent(
+            PendingHttpAgent::new(wait),
+        )),
+        McpTokenAuthOutcome::Rejected => Err(Unauthorized),
     }
 }
 

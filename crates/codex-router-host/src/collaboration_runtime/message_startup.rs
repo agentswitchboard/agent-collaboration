@@ -290,7 +290,8 @@ pub(super) async fn start_message_services(
             service_id,
             tokio_util::sync::CancellationToken::new(),
         )
-        .with_workspace_preferences(crate::router_settings::workspace_preferences(&router_root)),
+        .with_workspace_preferences(crate::router_settings::workspace_preferences(&router_root))
+        .with_pending_admission_store(&router_root),
     );
     log_bearer_reload(interactive_admission.reload_bearers().await);
     if let Some(supervisor) = &inventories.provider_supervisor {
@@ -398,7 +399,7 @@ pub(super) fn log_bearer_reload(
         Err(error) => {
             tracing::error!(
                 %error,
-                "admitted interactive sessions could not be read from credentials.sqlite; every admitted session's proof stays refused until `codex-router session admit` reloads them"
+                "admitted interactive sessions could not be read from credentials.sqlite; every admitted session's proof stays refused until the next successful reload"
             );
         }
     }

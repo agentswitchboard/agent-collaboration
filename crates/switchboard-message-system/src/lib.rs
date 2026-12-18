@@ -52,4 +52,6 @@ pub use status::{MessageSystemObservation, MessageSystemStatus, message_system_s
 pub use status_reason::MessageSystemReason;
 pub use teardown::{EnrollmentDuringDrain, QuiesceReason, Quiescing};
 
-pub use switchboard_machine_core_store::{MACHINE_LOCAL_DATABASE, workspace_default_store};
+pub use switchboard_machine_core_store::{
+    MACHINE_LOCAL_DATABASE, pending_session_admission_store, workspace_default_store,
+};

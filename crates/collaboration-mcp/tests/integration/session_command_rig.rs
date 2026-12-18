@@ -159,6 +159,10 @@ impl CommandRig {
         self.directory.path().join("session-log.sqlite")
     }
 
+    pub(crate) fn url(&self, endpoint: McpEndpoint) -> String {
+        format!("{}{}", self.base_url, endpoint.path())
+    }
+
     /// One JSON-RPC POST to `endpoint` with the normal MCP headers and `headers`.
     pub(crate) fn post(
         &self,
@@ -168,7 +172,7 @@ impl CommandRig {
     ) -> reqwest::RequestBuilder {
         let mut request = self
             .http
-            .post(format!("{}{}", self.base_url, endpoint.path()))
+            .post(self.url(endpoint))
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
             .header("mcp-protocol-version", PROTOCOL_VERSION)

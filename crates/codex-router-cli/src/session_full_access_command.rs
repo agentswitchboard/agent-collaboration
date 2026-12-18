@@ -112,6 +112,7 @@ pub(crate) async fn run_request_full_access<W: std::io::Write>(
             target: arguments.target.clone(),
             note: arguments.note.clone(),
         },
+        clock,
         CHECK_REQUEST_DEADLINE,
     )
     .await?;
@@ -125,9 +126,11 @@ pub(crate) async fn run_request_full_access<W: std::io::Write>(
             OperatorRequest::CheckSessionApproval {
                 approval_id: raised.approval_id.clone(),
             },
+            clock,
             budget,
         )
         .await
+        .map_err(Into::into)
     })
     .await?;
     if arguments.json {

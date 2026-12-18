@@ -3,13 +3,14 @@
 use std::path::Path;
 use std::time::Duration;
 
-use codex_router_host::HostProgress;
 use codex_router_host::MAX_OPERATOR_FRAME_BYTES;
 use codex_router_host::OperatorFrame;
 use codex_router_host::OperatorProtocolError;
 use codex_router_host::OperatorRequest;
 use codex_router_host::decode_operator_frame;
 use codex_router_host::encode_operator_request;
+use codex_router_host::{HostProgress, HostTerminalResponse};
+use router_clock::RuntimeClock;
 use thiserror::Error;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncWriteExt;
@@ -68,6 +69,25 @@ where
     send_operator_request_with_connect_retry(socket, request, deadline, false, on_frame).await
 }
 
+/// Reads a terminal reply using the caller's clock and request budget.
+pub(crate) async fn request_operator_terminal(
+    socket: &Path,
+    request: OperatorRequest,
+    clock: &dyn RuntimeClock,
+    budget: Duration,
+) -> Result<HostTerminalResponse, OperatorClientError> {
+    let mut frames = router_clock::timeout(clock, budget, async {
+        let stream = connect_operator_socket(socket).await?;
+        exchange_operator_frames(stream, request, |_| {}).await
+    })
+    .await
+    .map_err(|_elapsed| OperatorClientError::Timeout)??;
+    match frames.pop() {
+        Some(OperatorFrame::Terminal(terminal)) => Ok(terminal),
+        _ => Err(OperatorClientError::MissingTerminal),
+    }
+}
+
 pub(super) fn replacement_started_without_terminal(frames: &[OperatorFrame]) -> bool {
     !frames
         .iter()
@@ -124,18 +144,13 @@ async fn send_operator_request_with_connect_retry(
     request: OperatorRequest,
     deadline: Duration,
     retry_unpublished_socket: bool,
-    mut on_frame: impl FnMut(&OperatorFrame),
+    on_frame: impl FnMut(&OperatorFrame),
 ) -> Result<Vec<OperatorFrame>, OperatorClientError> {
     let deadline_at = tokio::time::Instant::now() + deadline;
-    let mut stream = loop {
-        match tokio::time::timeout_at(deadline_at, UnixStream::connect(socket)).await {
+    let stream = loop {
+        match tokio::time::timeout_at(deadline_at, connect_operator_socket(socket)).await {
             Ok(Ok(stream)) => break stream,
-            Ok(Err(error))
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                ) =>
-            {
+            Ok(Err(OperatorClientError::HostNotRunning)) => {
                 if !retry_unpublished_socket {
                     return Err(OperatorClientError::HostNotRunning);
                 }
@@ -147,18 +162,42 @@ async fn send_operator_request_with_connect_retry(
                 )
                 .await;
             }
-            Ok(Err(error)) => return Err(OperatorClientError::Connect(error)),
+            Ok(Err(error)) => return Err(error),
             Err(_elapsed) => return Err(OperatorClientError::Timeout),
         }
     };
+    tokio::time::timeout_at(
+        deadline_at,
+        exchange_operator_frames(stream, request, on_frame),
+    )
+    .await
+    .map_err(|_elapsed| OperatorClientError::Timeout)?
+}
+
+async fn connect_operator_socket(socket: &Path) -> Result<UnixStream, OperatorClientError> {
+    UnixStream::connect(socket)
+        .await
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+                OperatorClientError::HostNotRunning
+            }
+            _ => OperatorClientError::Connect(error),
+        })
+}
+
+async fn exchange_operator_frames(
+    mut stream: UnixStream,
+    request: OperatorRequest,
+    mut on_frame: impl FnMut(&OperatorFrame),
+) -> Result<Vec<OperatorFrame>, OperatorClientError> {
     let request_bytes = encode_operator_request(&request)?;
-    tokio::time::timeout_at(deadline_at, stream.write_all(&request_bytes))
+    stream
+        .write_all(&request_bytes)
         .await
-        .map_err(|_elapsed| OperatorClientError::Timeout)?
         .map_err(OperatorClientError::Write)?;
-    tokio::time::timeout_at(deadline_at, stream.shutdown())
+    stream
+        .shutdown()
         .await
-        .map_err(|_elapsed| OperatorClientError::Timeout)?
         .map_err(OperatorClientError::Write)?;
 
     let mut frames = Vec::new();
@@ -167,11 +206,10 @@ async fn send_operator_request_with_connect_retry(
     let mut reader = BufReader::new(stream);
     loop {
         let mut response_line = Vec::new();
-        let read =
-            tokio::time::timeout_at(deadline_at, reader.read_until(b'\n', &mut response_line))
-                .await
-                .map_err(|_elapsed| OperatorClientError::Timeout)?
-                .map_err(OperatorClientError::Read)?;
+        let read = reader
+            .read_until(b'\n', &mut response_line)
+            .await
+            .map_err(OperatorClientError::Read)?;
         if read == 0 {
             break;
         }
@@ -204,198 +242,5 @@ async fn send_operator_request_with_connect_retry(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use codex_router_host::{
-        AppServerCondition, ExecutableRelation, HostOperation, HostPhase, HostSnapshot,
-        HostSnapshotDimensions, HostTerminalResponse, LifecycleOutcome,
-        LifecycleOutcomeClassification, RecoveryBudget, RemoteControlCondition, RouterCondition,
-        TerminalClassification, encode_operator_frame,
-    };
-    use tokio::io::AsyncReadExt;
-    use tokio::io::AsyncWriteExt;
-    use tokio::sync::oneshot;
-
-    #[tokio::test]
-    async fn first_connect_reports_missing_host_without_waiting_for_lifecycle_deadline() {
-        let socket = std::env::temp_dir().join(format!(
-            "codex-router-missing-host-{}-{}.sock",
-            std::process::id(),
-            tokio::time::Instant::now().elapsed().as_nanos()
-        ));
-        let started_at = tokio::time::Instant::now();
-
-        let result =
-            send_operator_request(&socket, OperatorRequest::Status, Duration::from_secs(40)).await;
-
-        assert!(matches!(result, Err(OperatorClientError::HostNotRunning)));
-        assert!(started_at.elapsed() < Duration::from_secs(1));
-    }
-
-    #[tokio::test]
-    #[expect(
-        clippy::panic_in_result_fn,
-        reason = "Contract asserts; setup may fail."
-    )]
-    async fn streaming_client_delivers_progress_before_terminal_frame()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let socket = std::env::temp_dir().join(format!(
-            "codex-router-streaming-{}.sock",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&socket);
-        let listener = tokio::net::UnixListener::bind(&socket)?;
-        let (progress_seen_tx, progress_seen_rx) = oneshot::channel();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await?;
-            let request = {
-                let mut bytes = Vec::new();
-                stream.read_to_end(&mut bytes).await?;
-                bytes
-            };
-            assert!(!request.is_empty());
-            stream
-                .write_all(
-                    &encode_operator_frame(&OperatorFrame::Progress(HostProgress::RouterReady))
-                        .map_err(std::io::Error::other)?,
-                )
-                .await?;
-            progress_seen_rx.await.map_err(std::io::Error::other)?;
-            let snapshot = HostSnapshot::new(HostSnapshotDimensions {
-                phase: HostPhase::Steady,
-                router: RouterCondition::ExternalReachable,
-                app_server: AppServerCondition::Absent,
-                remote_control: RemoteControlCondition::Unavailable,
-                remote_control_identity: None,
-                executable_relation: ExecutableRelation::Unknown,
-                router_executable_relation: codex_router_host::RouterExecutableRelation::Unknown {
-                    reason: "operator response unavailable".to_owned(),
-                },
-                recovery_budget: RecoveryBudget::Available,
-                last_lifecycle_outcome: Some(LifecycleOutcome {
-                    operation: HostOperation::Status,
-                    classification: LifecycleOutcomeClassification::Succeeded,
-                }),
-            });
-            stream
-                .write_all(
-                    &encode_operator_frame(&OperatorFrame::terminal(HostTerminalResponse::new(
-                        OperatorRequest::Status,
-                        TerminalClassification::Succeeded,
-                        snapshot,
-                        "ok".to_owned(),
-                    )))
-                    .map_err(std::io::Error::other)?,
-                )
-                .await?;
-            Ok::<_, std::io::Error>(())
-        });
-        let mut progress_seen_tx = Some(progress_seen_tx);
-        let frames = send_operator_request_streaming(
-            &socket,
-            OperatorRequest::Status,
-            Duration::from_secs(2),
-            |frame| {
-                if matches!(frame, OperatorFrame::Progress(HostProgress::RouterReady)) {
-                    let _ = progress_seen_tx
-                        .take()
-                        .expect("progress callback once")
-                        .send(());
-                }
-            },
-        )
-        .await?;
-        assert!(matches!(
-            frames.first(),
-            Some(OperatorFrame::Progress(HostProgress::RouterReady))
-        ));
-        server.await??;
-        let _ = std::fs::remove_file(&socket);
-        Ok(())
-    }
-
-    #[tokio::test]
-    #[expect(
-        clippy::panic_in_result_fn,
-        reason = "Contract asserts; setup may fail."
-    )]
-    async fn replacement_progress_accepts_multiple_frames_before_eof()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let socket = std::env::temp_dir().join(format!(
-            "codex-router-replacement-{}.sock",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&socket);
-        let listener = tokio::net::UnixListener::bind(&socket)?;
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await?;
-            let mut request = Vec::new();
-            stream.read_to_end(&mut request).await?;
-            for progress in [
-                HostProgress::ReplacementStarting,
-                HostProgress::StoppingAppServer,
-                HostProgress::StoppingRouter,
-                HostProgress::ReExecuting,
-            ] {
-                let bytes = encode_operator_frame(&OperatorFrame::Progress(progress))
-                    .map_err(std::io::Error::other)?;
-                stream.write_all(&bytes).await?;
-            }
-            Ok::<_, std::io::Error>(())
-        });
-        let frames = send_operator_request_streaming(
-            &socket,
-            OperatorRequest::RestartHost {
-                executable: std::path::PathBuf::from("/tmp/codex-router"),
-            },
-            Duration::from_secs(2),
-            |_| {},
-        )
-        .await?;
-        assert_eq!(frames.len(), 4);
-        assert!(replacement_started_without_terminal(&frames));
-        server.await??;
-        let _ = std::fs::remove_file(&socket);
-        Ok(())
-    }
-
-    #[tokio::test]
-    #[expect(
-        clippy::panic_in_result_fn,
-        reason = "Contract asserts; setup may fail."
-    )]
-    async fn updated_app_server_progress_survives_missing_terminal_for_recovery_classification()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let socket = std::env::temp_dir().join(format!(
-            "codex-router-updated-app-server-{}.sock",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&socket);
-        let listener = tokio::net::UnixListener::bind(&socket)?;
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await?;
-            let mut request = Vec::new();
-            stream.read_to_end(&mut request).await?;
-            for progress in [
-                HostProgress::UpdatingAppServer,
-                HostProgress::StoppingAppServer,
-            ] {
-                let bytes = encode_operator_frame(&OperatorFrame::Progress(progress))
-                    .map_err(std::io::Error::other)?;
-                stream.write_all(&bytes).await?;
-            }
-            Ok::<_, std::io::Error>(())
-        });
-        let frames = send_operator_request_streaming(
-            &socket,
-            OperatorRequest::UpdateCodex,
-            Duration::from_secs(2),
-            |_| {},
-        )
-        .await?;
-        assert_eq!(frames.len(), 2);
-        server.await??;
-        let _ = std::fs::remove_file(&socket);
-        Ok(())
-    }
-}
+#[path = "operator_client_test.rs"]
+mod tests;

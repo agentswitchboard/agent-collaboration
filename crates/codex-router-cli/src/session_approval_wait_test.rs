@@ -4,12 +4,22 @@
 //! still pending approval is refused there.
 use std::time::Duration;
 
-use codex_router_host::{SessionApprovalAction, SessionApprovalStanding};
+use codex_router_host::{
+    HostCoordinationPaths, OperatorRequest, SessionApprovalAction, SessionApprovalStanding,
+    decode_operator_request,
+};
 use router_clock::RuntimeClock as _;
+use tokio::{io::AsyncReadExt as _, net::UnixListener};
 
-use super::{APPROVAL_WAIT_LIMIT, CHECK_REQUEST_DEADLINE, approval_link, wait_for_owner};
+use super::{
+    APPROVAL_POLL_INTERVAL, APPROVAL_WAIT_LIMIT, ApprovalPollError, CHECK_REQUEST_DEADLINE,
+    approval_link, session_approval_over_socket, wait_for_owner,
+};
+use crate::host_command::operator_client::OperatorClientError;
 use crate::session_command_contract::SessionCommandError;
-use crate::session_test_host::{APPROVAL, approval, manual_clock, with_clock_driven};
+use crate::session_test_host::{
+    APPROVAL, approval, manual_clock, operator_socket_root, with_clock_driven,
+};
 
 fn pending() -> codex_router_host::SessionApprovalSummary {
     approval(
@@ -24,6 +34,102 @@ fn the_approval_link_opens_the_owners_switchboard_page_for_that_id() {
         approval_link(APPROVAL),
         format!("https://app.getagentswitchboard.com/approvals/{APPROVAL}")
     );
+}
+
+#[tokio::test]
+async fn a_socket_timeout_retries_at_the_next_poll_interval() {
+    let clock = manual_clock();
+    let started = clock.monotonic_now();
+    let mut read_starts = Vec::new();
+    let waited = {
+        let waiting = wait_for_owner(&clock, APPROVAL, async |_budget| {
+            read_starts.push(clock.monotonic_now());
+            if read_starts.len() == 1 {
+                return Err(ApprovalPollError::from(SessionCommandError::Operator(
+                    OperatorClientError::Timeout,
+                )));
+            }
+            Ok(approval(
+                SessionApprovalAction::SessionAdmission,
+                SessionApprovalStanding::Approved,
+            ))
+        });
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+        let tick = Duration::from_millis(1);
+        clock.advance(APPROVAL_POLL_INTERVAL - tick).unwrap();
+        assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+        clock.advance(tick).unwrap();
+        futures_util::poll!(waiting.as_mut())
+    };
+
+    assert!(matches!(waited, std::task::Poll::Ready(Ok(reply))
+        if reply.standing == SessionApprovalStanding::Approved));
+    assert_eq!(
+        read_starts,
+        [started, started.after(APPROVAL_POLL_INTERVAL)]
+    );
+}
+
+#[tokio::test]
+async fn a_transient_failure_near_the_deadline_only_waits_the_time_left() {
+    let clock = manual_clock();
+    let remaining = Duration::from_secs(1);
+    let mut reads = 0;
+    let waiting = wait_for_owner(&clock, APPROVAL, async |_budget| {
+        reads += 1;
+        clock.advance(APPROVAL_WAIT_LIMIT - remaining).unwrap();
+        Err(SessionCommandError::Operator(OperatorClientError::HostNotRunning).into())
+    });
+    {
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+        clock.advance(remaining).unwrap();
+        assert!(matches!(
+            futures_util::poll!(waiting.as_mut()),
+            std::task::Poll::Ready(Err(SessionCommandError::StillPending(id))) if id == APPROVAL
+        ));
+    }
+    assert_eq!(reads, 1);
+}
+
+#[tokio::test]
+async fn a_socket_that_holds_its_reply_times_out_on_the_injected_clock() {
+    let root = operator_socket_root();
+    let paths = HostCoordinationPaths::for_router_root(root.path());
+    let listener = UnixListener::bind(paths.operator_socket()).unwrap();
+    let clock = manual_clock();
+    let request = OperatorRequest::CheckSessionApproval {
+        approval_id: APPROVAL.to_owned(),
+    };
+    let reading = session_approval_over_socket(
+        paths.operator_socket(),
+        request.clone(),
+        &clock,
+        CHECK_REQUEST_DEADLINE,
+    );
+    tokio::pin!(reading);
+    let (mut stream, _) = tokio::select! {
+        result = &mut reading => panic!("approval read finished before connecting: {result:?}"),
+        accepted = listener.accept() => accepted.unwrap(),
+    };
+    let mut bytes = Vec::new();
+    tokio::select! {
+        result = &mut reading => panic!("approval read finished before the Host read it: {result:?}"),
+        received = stream.read_to_end(&mut bytes) => { received.unwrap(); },
+    }
+    assert_eq!(decode_operator_request(&bytes).unwrap(), request);
+
+    let one_second = Duration::from_secs(1);
+    clock.advance(CHECK_REQUEST_DEADLINE - one_second).unwrap();
+    assert!(futures_util::poll!(reading.as_mut()).is_pending());
+    clock.advance(one_second).unwrap();
+    assert!(matches!(
+        futures_util::poll!(reading.as_mut()),
+        std::task::Poll::Ready(Err(SessionCommandError::Operator(
+            OperatorClientError::Timeout
+        )))
+    ));
 }
 
 /// A read that returns `approved` only once the 16-minute cutoff has passed

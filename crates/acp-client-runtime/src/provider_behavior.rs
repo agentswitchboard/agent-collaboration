@@ -122,8 +122,8 @@ pub struct RouterMcpToolCallCandidate<'a> {
 pub enum McpToolSchemaPatterns {
     /// JSON Schema's ECMA-262: the Router's schemas as served.
     Ecma262,
-    /// Go's RE2, which lacks `\uHHHH` escapes and lookaround: the Router's
-    /// stdio bridge rewrites listed patterns to forms it accepts
+    /// Go's RE2, which lacks `\uHHHH` escapes and lookaround. The Router serves
+    /// compatible patterns over HTTP on request, and its stdio bridge rewrites them
     /// (docs/upstream-workarounds/uw-20-antigravity-re2-tool-schema-patterns.md).
     Re2,
 }

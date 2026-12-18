@@ -3,13 +3,15 @@
 //! Switchboard link, and with `--wait` reports the decision without ever
 //! using the approval itself.
 use codex_router_host::{
-    FullAccessTargetRequest, OperatorRequest, SessionApprovalAction, SessionApprovalStanding,
+    FullAccessTargetRequest, HostTerminalResponse, OperatorRequest, SessionApprovalAction,
+    SessionApprovalStanding, TerminalClassification,
 };
 
 use super::{FullAccessRequestArguments, run_request_full_access};
 use crate::session_command_contract::SessionCommandError;
 use crate::session_test_host::{
-    APPROVAL, WORKSPACE, answer_approval, approval, manual_clock, serve_script, with_clock_driven,
+    APPROVAL, WORKSPACE, answer_approval, approval, manual_clock, operator_socket_root,
+    serve_script, serve_socket_script, snapshot, with_socket_polls_driven,
 };
 
 const FULL_ACCESS: SessionApprovalAction = SessionApprovalAction::SessionFullAccess;
@@ -106,7 +108,7 @@ fn it_parses_one_create_or_one_elevation_and_nothing_else() {
 
 #[tokio::test]
 async fn a_request_prints_the_owners_link_and_the_id_to_pass() {
-    let root = tempfile::Builder::new().prefix("full-").tempdir().unwrap();
+    let root = operator_socket_root();
     let server = serve_script(
         root.path(),
         vec![answer_approval(approval(
@@ -155,7 +157,7 @@ async fn wait_reports_approval_or_refuses_a_decline_without_using_it() {
         (SessionApprovalStanding::Declined, false),
         (SessionApprovalStanding::Expired, false),
     ] {
-        let root = tempfile::Builder::new().prefix("full-").tempdir().unwrap();
+        let root = operator_socket_root();
         let server = serve_script(
             root.path(),
             vec![
@@ -166,7 +168,7 @@ async fn wait_reports_approval_or_refuses_a_decline_without_using_it() {
         );
         let clock = manual_clock();
         let mut stdout = Vec::new();
-        let answered = with_clock_driven(
+        let answered = with_socket_polls_driven(
             &clock,
             run_request_full_access(create_arguments(true, root.path()), &clock, &mut stdout),
         )
@@ -190,4 +192,85 @@ async fn wait_reports_approval_or_refuses_a_decline_without_using_it() {
             "{printed}"
         );
     }
+}
+
+#[tokio::test]
+async fn wait_retries_an_interrupted_read_without_raising_again() {
+    let root = operator_socket_root();
+    let server = serve_socket_script(
+        root.path(),
+        vec![
+            Some(answer_approval(approval(
+                FULL_ACCESS,
+                SessionApprovalStanding::Pending,
+            ))),
+            None,
+            Some(answer_approval(approval(
+                FULL_ACCESS,
+                SessionApprovalStanding::Approved,
+            ))),
+        ],
+    );
+    let clock = manual_clock();
+    let mut stdout = Vec::new();
+
+    with_socket_polls_driven(
+        &clock,
+        run_request_full_access(create_arguments(true, root.path()), &clock, &mut stdout),
+    )
+    .await
+    .unwrap();
+
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(matches!(
+        requests.first(),
+        Some(OperatorRequest::RequestFullAccess { .. })
+    ));
+    assert!(requests.iter().skip(1).all(|request| matches!(
+        request,
+        OperatorRequest::CheckSessionApproval { approval_id } if approval_id == APPROVAL
+    )));
+    let printed = String::from_utf8(stdout).unwrap();
+    assert!(
+        printed.contains(&format!("Approved. Pass fullAccessApprovalId {APPROVAL}")),
+        "{printed}"
+    );
+}
+
+#[tokio::test]
+async fn wait_surfaces_the_hosts_untyped_failure_as_an_approval_call_error() {
+    let root = operator_socket_root();
+    let refusal = "Central temporarily unavailable";
+    let server = serve_script(
+        root.path(),
+        vec![
+            answer_approval(approval(FULL_ACCESS, SessionApprovalStanding::Pending)),
+            Box::new(move |request| {
+                HostTerminalResponse::new(
+                    request,
+                    TerminalClassification::Failed,
+                    snapshot(),
+                    refusal.into(),
+                )
+            }),
+        ],
+    );
+    let clock = manual_clock();
+    let mut stdout = Vec::new();
+
+    let answered = with_socket_polls_driven(
+        &clock,
+        run_request_full_access(create_arguments(true, root.path()), &clock, &mut stdout),
+    )
+    .await;
+
+    assert!(matches!(
+        answered,
+        Err(crate::CliError::Session(SessionCommandError::ApprovalCall(message))) if message == refusal
+    ));
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let printed = String::from_utf8(stdout).unwrap();
+    assert!(!printed.contains("Approved. Pass"), "{printed}");
 }

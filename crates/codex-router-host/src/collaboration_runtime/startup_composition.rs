@@ -494,11 +494,14 @@ impl CollaborationRuntime {
             tasks.spawn(app_server.run(shutdown.clone()));
         }
         if let (Some(system), Some(admission)) = (&message_system, &interactive_admission) {
-            tasks.spawn(watch_interactive_bearer_reload_on_connect(
-                system.status(),
-                std::sync::Arc::clone(admission),
-                shutdown.clone(),
-            ));
+            tasks.spawn(
+                switchboard_session_registration::run_interactive_admission_reconciler(
+                    system.status(),
+                    std::sync::Arc::clone(admission),
+                    worker_clock.clone(),
+                    shutdown.clone(),
+                ),
+            );
         }
         for (retirement, description) in provider_retirements {
             provider_retirement_tasks.spawn(
@@ -569,30 +572,5 @@ impl CollaborationRuntime {
             }
         }
         Ok(runtime)
-    }
-}
-
-async fn watch_interactive_bearer_reload_on_connect(
-    mut status: tokio::sync::watch::Receiver<switchboard_message_system::MessageSystemObservation>,
-    admission: std::sync::Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
-    shutdown: CancellationToken,
-) -> io::Result<()> {
-    let mut was_connected = false;
-    loop {
-        let connected = status.borrow_and_update().status
-            == switchboard_message_system::MessageSystemStatus::Connected;
-        if connected && !was_connected {
-            super::message_startup::log_bearer_reload(admission.reload_bearers().await);
-        }
-        was_connected = connected;
-        tokio::select! {
-            () = shutdown.cancelled() => return Ok(()),
-            changed = status.changed() => {
-                if changed.is_err() {
-                    shutdown.cancelled().await;
-                    return Ok(());
-                }
-            }
-        }
     }
 }

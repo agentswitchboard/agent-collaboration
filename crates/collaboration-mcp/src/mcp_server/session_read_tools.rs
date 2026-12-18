@@ -125,7 +125,9 @@ fn read_as(
             .principal_for(tool)
             .cloned()
             .ok_or(EndedBeforeLookup::Refused),
-        Some(VerifiedHttpCaller::Agent(_)) | None => Err(EndedBeforeLookup::Refused),
+        Some(VerifiedHttpCaller::Agent(_) | VerifiedHttpCaller::PendingAgent(_)) | None => {
+            Err(EndedBeforeLookup::Refused)
+        }
     }
 }
 

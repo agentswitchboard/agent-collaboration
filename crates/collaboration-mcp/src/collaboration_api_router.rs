@@ -418,9 +418,9 @@ struct CallerCredentials {
 /// Verifies the request's one credential before request admission or tool dispatch (see
 /// [`crate::session_read_admission`]). A Hop 1 `Bearer` token that is unknown or revoked,
 /// a duplicated header, or a scheme the listener does not take fails closed with HTTP
-/// `401 Unauthorized`; a Hop 1 token whose creation has not settled holds the request,
-/// outside admission, until it is bound or revoked. A read credential is never an HTTP error:
-/// its read calls answer the one refusal. Absent headers proceed as `Unproven`.
+/// `401 Unauthorized`. A Hop 1 token whose creation has not settled can discover tools;
+/// agent tool dispatch waits until the token is bound or revoked. A refused read credential
+/// receives the session tools' typed refusal. Absent headers proceed as `Unproven`.
 async fn authenticate_mcp_caller(
     State(credentials): State<CallerCredentials>,
     mut request: Request,
