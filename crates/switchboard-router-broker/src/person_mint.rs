@@ -71,7 +71,7 @@ fn v7(id: Uuid) -> bool {
 }
 
 impl PersonMintService {
-    pub async fn for_enrollment(
+    pub fn for_enrollment(
         root: &std::path::Path,
         organization: Uuid,
         person: Uuid,
@@ -80,30 +80,22 @@ impl PersonMintService {
     ) -> Self {
         #[cfg(target_os = "macos")]
         let provider = {
-            let root = root.to_owned();
-            let client_clock = clock.clone();
-            tokio::task::spawn_blocking(move || {
-                use central_person_link_client::{FleetTarget, LoginKeychainCredential};
-                let path = root.join("central-target.json");
-                let path = if path.is_file() {
-                    path
-                } else {
-                    root.join("prod-central-target.json")
-                };
-                let target = FleetTarget::read(&path).ok()?;
-                if !target.matches_enrollment(&organization.to_string(), &deployment) {
-                    return None;
-                }
-                let home = switchboard_local_peer_auth::current_user_home().ok()?;
-                let store = Arc::new(LoginKeychainCredential::for_target(&target, &home));
-                Some(
-                    Arc::new(PersonLinkClient::new(target, store, client_clock).ok()?)
-                        as Arc<dyn PersonMintPort>,
-                )
-            })
-            .await
-            .ok()
-            .flatten()
+            use central_person_link_client::{FleetTarget, LoginKeychainCredential};
+            let path = root.join("central-target.json");
+            let path = if path.is_file() {
+                path
+            } else {
+                root.join("prod-central-target.json")
+            };
+            FleetTarget::read(&path)
+                .ok()
+                .filter(|target| target.matches_enrollment(&organization.to_string(), &deployment))
+                .and_then(|target| {
+                    let home = switchboard_local_peer_auth::current_user_home().ok()?;
+                    let store = Arc::new(LoginKeychainCredential::for_target(&target, &home));
+                    let client = PersonLinkClient::new(target, store, clock.clone()).ok()?;
+                    Some(Arc::new(client) as Arc<dyn PersonMintPort>)
+                })
         };
         #[cfg(not(target_os = "macos"))]
         let provider = {

@@ -77,14 +77,16 @@ pub(super) async fn bind_broker(
         enrollment.machine.clone(),
         person.clone(),
     ));
-    let mint = PersonMintService::for_enrollment(
-        root,
-        enrollment.organization.parse().map_err(io::Error::other)?,
-        person.as_str().parse().map_err(io::Error::other)?,
-        enrollment.deployment.clone(),
-        clock.clone(),
-    )
-    .await;
+    let root = root.to_owned();
+    let organization = enrollment.organization.parse().map_err(io::Error::other)?;
+    let person = person.as_str().parse().map_err(io::Error::other)?;
+    let deployment = enrollment.deployment.clone();
+    let mint_clock = clock.clone();
+    let mint = tokio::task::spawn_blocking(move || {
+        PersonMintService::for_enrollment(&root, organization, person, deployment, mint_clock)
+    })
+    .await
+    .map_err(io::Error::other)?;
     let server = BrokerServer::bind(
         &paths,
         auth.clone(),

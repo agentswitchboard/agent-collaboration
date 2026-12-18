@@ -17,7 +17,7 @@ use switchboard_session_events::{
 };
 use switchboard_session_log::{SessionLogEventPayload, SessionLogSessionInput};
 use switchboard_session_payloads::{ItemId, PartId, SessionEventPayload};
-use switchboard_session_ports::{SessionReadPort, VerifiedReadPrincipal};
+use switchboard_session_ports::{FollowFrames, SessionReadPort, VerifiedReadPrincipal};
 use switchboard_session_read_service::{ReadConnection, ReadFollow};
 use workspace_ids::HistoryId;
 
@@ -525,11 +525,7 @@ async fn an_approval_wait_for_the_open_item_never_sends_its_text_ahead_of_its_ca
     let mut follow = follow_after(&connection, &reader, &session, page.history_id, opened).await;
     let mut view = Rebuilt::new(None);
     // The part was already open, empty, when this reader joined.
-    view.apply(
-        next_within_turns(&mut follow, PROMPT_TURNS)
-            .await
-            .expect("the join's open text"),
-    );
+    view.apply(follow.next_frame().await.expect("the join's open text"));
     assert_eq!((view.open_texts, view.text.as_str()), (1, ""));
     let mut teller = Teller {
         rig: &rig,
@@ -576,7 +572,8 @@ async fn an_approval_wait_for_the_open_item_never_sends_its_text_ahead_of_its_ca
 
     // At the deadline the waiting text is sent, once, from where the reader stands.
     rig.clock.advance(STEP).expect("advance");
-    let sent = next_within_turns(&mut follow, PROMPT_TURNS)
+    let sent = follow
+        .next_frame()
         .await
         .expect("the text is sent at its deadline");
     assert!(
