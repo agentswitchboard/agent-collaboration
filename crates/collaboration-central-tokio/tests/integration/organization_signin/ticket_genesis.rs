@@ -109,14 +109,14 @@ async fn native_genesis_replace_neither_stages_nor_recreates_provenance() {
 }
 
 #[derive(Clone)]
-struct RequestClock(Arc<dyn Clock>);
+pub(super) struct RequestClock(Arc<dyn Clock>);
 impl Clock for RequestClock {
     fn now(&self) -> SyncTime {
         self.0.now()
     }
 }
 
-fn claims(clock: &RequestClock) -> Result<TicketIssuanceClaims> {
+pub(super) fn claims(clock: &RequestClock) -> Result<TicketIssuanceClaims> {
     let issued_at_ms = u64::try_from(clock.now().unix_millis())?;
     Ok(TicketIssuanceClaims {
         person_id: signed::MEMBER.parse()?,
@@ -167,7 +167,7 @@ impl SerializedTransactionStore for ConcurrentReads<'_> {
     }
 }
 
-struct NativePorts {
+pub(super) struct NativePorts {
     runtime: Arc<super::support::Runtime>,
     ledger: Arc<collaboration_central_tokio::NativeKekLedger>,
     keks: collaboration_central_core::ticket_key_envelope::KekDocument,
@@ -176,7 +176,7 @@ struct NativePorts {
 }
 
 impl NativePorts {
-    async fn open(fixture: &Fixture) -> Result<Self> {
+    pub(super) async fn open(fixture: &Fixture) -> Result<Self> {
         let runtime = fixture.runtime(A).await?;
         let clock = RequestClock(runtime.runtime().shared_clock());
         Ok(Self {
@@ -188,7 +188,7 @@ impl NativePorts {
         })
     }
 
-    fn custody(
+    pub(super) fn custody(
         &self,
     ) -> GenesisCustody<
         '_,
@@ -517,4 +517,84 @@ async fn genesis_retirement_is_terminal() {
     assert!(matches!(result, Err(Error::NoActiveSigningKey)));
     assert_eq!(custody.ledger.reservations_committed(1).await.unwrap(), 1);
     f.close().await.unwrap();
+}
+
+async fn allowed_machine(f: &Fixture) -> Result<workspace_ids::MachineId> {
+    let sql = "SELECT machine_id FROM login_machine_allowances";
+    let rows = f.rows(A, sql, vec![]).await?;
+    if let [row] = rows.as_slice()
+        && let [central_storage::SqlValue::Text(id)] = row.as_slice()
+    {
+        return Ok(id.parse()?);
+    }
+    Err("expected one machine allowance".into())
+}
+
+async fn check_mature_snapshot(f: &Fixture) -> Result {
+    use central_link_protocol::ticket_authority_feed::{
+        PublishedKeyState, TicketAuthorityFeedFrame,
+    };
+    use collaboration_central_core::ticket_authority_feed::TicketAuthorityScope;
+
+    let scope = TicketAuthorityScope::Machine {
+        machine: allowed_machine(f).await?,
+    };
+    let sync = signed::fresh_request_id(f.clock_time())?.parse()?;
+    let (_, frames) = f
+        .runtime(A)
+        .await?
+        .open_ticket_authority_session(sync, scope)
+        .await
+        .map_err(|error| format!("snapshot failed: {error:?}"))?;
+    let Some(TicketAuthorityFeedFrame::SyncChunk(chunk)) = frames.first() else {
+        return Err("missing published snapshot".into());
+    };
+    let [key] = chunk.ticket_keys.as_slice() else {
+        return Err("expected one published key".into());
+    };
+    let sql = "SELECT status, genesis_kid FROM ticket_signing_genesis_state";
+    let state = f.rows(A, sql, vec![]).await?;
+    if key.lifecycle != PublishedKeyState::Staged || state != [vec![text("staged"), text(&key.kid)]]
+    {
+        return Err("publication activated a mature staged key".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn genesis_publication_at_the_boundary_and_warm_issuance_with_a_closed_ledger() -> Result {
+    use central_link_protocol::person_link_rpc::IssueMachineCapabilityTicketResult;
+    use signed::person_link::issue_machine_capability_ticket;
+
+    with_host(async |host| {
+        let f = &host.inner;
+        let floor = "SELECT kek_commit_floor_generation, needs_resweep, updated_at FROM org_kek_commit_floor";
+        let before = f.rows(A, floor, vec![]).await?;
+        f.host.install_ticket_key_document(kek_document()?);
+        host.stamp_organization().await?;
+        check_ticket_genesis(host, GenesisScenario::Initialized, async || check_mature_snapshot(f).await).await?;
+
+        let ledger = f.host.fixture_kek_ledger();
+        if before.len() != 1 || ledger.reservations_committed(1).await? != 1 {
+            return Err("expected one floor row and one reservation".into());
+        }
+        ledger.close().await;
+        if ledger.write_floor().await.is_ok() {
+            return Err("ledger was still readable".into());
+        }
+        host.advance(Duration::from_secs(1)).await?;
+        let now = f.clock_time();
+        let reply = issue_machine_capability_ticket(
+            host.public_client(), &host.person_url(A), &signed::Person::member(A, now)?,
+            now, allowed_machine(f).await?,
+        ).await?;
+        let IssueMachineCapabilityTicketResult::Issued { ticket } = reply else {
+            return Err("warm active issuance depended on the closed ledger".into());
+        };
+        let sql = "SELECT genesis_kid FROM ticket_signing_genesis_state";
+        if f.rows(A, floor, vec![]).await? != before || f.rows(A, sql, vec![]).await? != [vec![text(ticket.kid)]] {
+            return Err("warm issuance changed the floor or signing key".into());
+        }
+        Ok(())
+    }).await
 }

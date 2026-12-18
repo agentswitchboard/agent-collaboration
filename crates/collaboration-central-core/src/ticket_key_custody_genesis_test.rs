@@ -13,6 +13,25 @@ const KID: &str = "019f0000-0000-7000-8000-00000000a282";
 fn invalid_genesis_rows_are_corrupt_and_absence_is_distinct() {
     let org: OrganizationId = ORG.to_owned().try_into().unwrap();
     assert_eq!(decode_genesis(&org, &[]), Ok(None));
+    let pending = |id: &str, owner: &str| {
+        vec![
+            SqlValue::Text(id.into()),
+            SqlValue::Text("org".into()),
+            SqlValue::Text(owner.into()),
+            SqlValue::Text("pending_stage".into()),
+            SqlValue::Null,
+        ]
+    };
+    for rows in [
+        vec![pending(KID, ORG)],
+        vec![pending(ORG, KID)],
+        vec![pending(ORG, ORG), pending(ORG, ORG)],
+    ] {
+        assert!(matches!(
+            decode_genesis(&org, &rows),
+            Err(StoreFailure::Corrupt { .. })
+        ));
+    }
     for (slot, status, kid) in [
         ("other", "pending_stage", None),
         ("org", "pending_stage", Some(KID)),
@@ -36,6 +55,39 @@ fn invalid_genesis_rows_are_corrupt_and_absence_is_distinct() {
             ),
             "{slot} {status} {kid:?}"
         );
+    }
+}
+
+// Walk the complete status/payload matrix for each generated UUIDv7 pair.
+// A present key must belong to a staged or activated record, never pending.
+#[hegel::test(test_cases = 48)]
+fn genesis_decode_enforces_status_and_key_shape_for_generated_ids(tc: hegel::TestCase) {
+    let suffix = tc.draw(hegel::generators::integers::<u32>());
+    let owner = format!("019f0000-0000-7000-8000-0000{suffix:08x}");
+    let key = format!("019f0000-0000-7000-8001-0000{suffix:08x}");
+    let org: OrganizationId = owner.clone().try_into().unwrap();
+    let malformed = key.replacen("-7000-", "-0000-", 1);
+    for status in ["pending_stage", "staged", "activated", "unknown"] {
+        for kid in [None, Some(&key), Some(&malformed)] {
+            let row = vec![
+                SqlValue::Text(owner.clone()),
+                SqlValue::Text("org".into()),
+                SqlValue::Text(owner.clone()),
+                SqlValue::Text(status.into()),
+                kid.cloned().map_or(SqlValue::Null, SqlValue::Text),
+            ];
+            let decoded = decode_genesis(&org, &[row]);
+            match (status, kid) {
+                ("pending_stage", None) => assert_eq!(decoded, Ok(Some(GenesisState::Pending))),
+                ("staged", Some(id)) if id == &key => {
+                    assert_eq!(decoded, Ok(Some(GenesisState::Staged(key.clone()))))
+                }
+                ("activated", Some(id)) if id == &key => {
+                    assert_eq!(decoded, Ok(Some(GenesisState::Activated)))
+                }
+                _ => assert!(matches!(decoded, Err(StoreFailure::Corrupt { .. }))),
+            }
+        }
     }
 }
 

@@ -149,24 +149,12 @@ impl NativeTicketCustody {
             ids: &self.ids,
         }
     }
-
-    async fn synced_keys(&self) -> Result<Arc<KekDocument>, TicketKeyCustodyError> {
-        let keys = self.keys()?;
-        collaboration_central_core::org_kek_fence::sync_org_floor_from_ledger(
-            self.storage.as_ref(),
-            self.kek_ledger.as_ref(),
-            &self.clock,
-            &self.ids,
-        )
-        .await?;
-        Ok(keys)
-    }
 }
 
 impl TicketCustodyPort for NativeTicketCustody {
     fn stage_genesis_if_pending(&self) -> BoxFuture<'_, Result<bool, TicketKeyCustodyError>> {
         Box::pin(async move {
-            let keks = self.synced_keys().await?;
+            let keks = self.keys()?;
             let custody = self.genesis(&keks);
             Ok(matches!(
                 stage_genesis_ticket_signing_key_if_pending(&custody).await?,
@@ -180,7 +168,7 @@ impl TicketCustodyPort for NativeTicketCustody {
         claims: TicketIssuanceClaims,
     ) -> BoxFuture<'_, Result<IssuedTicket, TicketKeyCustodyError>> {
         Box::pin(async move {
-            let keks = self.synced_keys().await?;
+            let keks = self.keys()?;
             let custody = self.genesis(&keks);
             issue_workspace_capability_ticket_with_genesis(
                 &custody,

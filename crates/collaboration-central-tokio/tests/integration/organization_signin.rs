@@ -21,6 +21,7 @@ mod stamp_trace;
 mod support;
 mod ticket_authority_edges;
 mod ticket_genesis;
+mod ticket_genesis_pbt;
 mod trust_trace;
 
 mod carry_edges;

@@ -13,6 +13,41 @@ use fleet_runtime_ports::{CentralStore, SyncTime, WorkspaceStores};
 use fleet_signin::{SignInService, StampStanding, StampVerification};
 use std::sync::Arc;
 
+// Only closed labels may reach logs. Custody errors can carry key IDs or stored data.
+fn genesis_failure_kind(error: &crate::ticket_key_custody::TicketKeyCustodyError) -> &'static str {
+    use crate::ticket_key_custody::TicketKeyCustodyError as Failure;
+    use crate::ticket_key_envelope::EnvelopeCustodyError;
+    match error {
+        Failure::Custody {
+            error: EnvelopeCustodyError::KekUnavailable,
+            ..
+        } => "kek_unavailable",
+        Failure::Custody {
+            error: EnvelopeCustodyError::SigningKeyTampered,
+            ..
+        } => "key_tampered",
+        Failure::Custody {
+            error: EnvelopeCustodyError::CryptoFailure,
+            ..
+        } => "crypto_failure",
+        Failure::Ledger { .. } => "ledger",
+        Failure::StaleKekWriter { .. } => "stale_kek_writer",
+        Failure::Store {
+            failure: StoreFailure::Corrupt { .. },
+        } => "corrupt",
+        Failure::Store { .. } => "store",
+        Failure::TransactionRolledBack => "rolled_back",
+        Failure::KeyNotFound { .. } => "key_not_found",
+        Failure::NoActiveSigningKey => "no_active_key",
+        Failure::StageIntervalNotElapsed { .. } => "stage_interval",
+        Failure::RetireWindowNotElapsed { .. } => "retire_window",
+        Failure::InvalidLifecycleTransition { .. } => "invalid_transition",
+        Failure::IssuanceConflict => "issuance_conflict",
+        Failure::IssuanceExpired => "issuance_expired",
+        Failure::InvalidTicketClaims => "invalid_claims",
+    }
+}
+
 impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
     fn sign_in_service(&self) -> SignInService<'_, H, S> {
         SignInService::for_owning_runtime(
@@ -42,9 +77,17 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         // or authorized issuance, and must not turn this reply into a false failure.
         if matches!(transition, Initialized | RepairReplay)
             && let Some(custody) = self.ticket_custody.as_ref()
-            && let Ok(true) = custody.stage_genesis_if_pending().await
         {
-            self.notify_revocation_feed();
+            match custody.stage_genesis_if_pending().await {
+                Ok(true) => self.notify_revocation_feed(),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    target: "collaboration_central::ticket_genesis",
+                    organization = self.execution.organization().as_str(),
+                    error_kind = genesis_failure_kind(&error),
+                    "genesis key staging deferred"
+                ),
+            }
         }
         Ok(ProvisionOrganizationResult::Provisioned {})
     }
