@@ -1,11 +1,11 @@
 //! A gateway may choose a narrower machine pin. Central owns the actual grants.
 use crate::{
     MAX_BROKER_CONTROL_FRAME_BYTES,
-    broker_transport::AcceptRateLimiter,
     broker_wire::{
         BrokerUpgradeAttemptOutcome as Previous, MintBearerResponse as Response,
         MintRefusalReason as Reason,
     },
+    rate_limiter::AcceptRateLimiter,
 };
 use central_person_link_client::{
     FleetCredentialError, GatewayUpgrade, PersonLinkClient, PersonLinkError,

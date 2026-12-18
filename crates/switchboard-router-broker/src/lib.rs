@@ -11,6 +11,7 @@ pub mod daemon_peer_registry;
 mod peer_authentication;
 mod peer_pop;
 pub mod person_mint;
+mod rate_limiter;
 pub mod session_binding;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

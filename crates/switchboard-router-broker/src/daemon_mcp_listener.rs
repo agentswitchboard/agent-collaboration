@@ -4,7 +4,8 @@ use crate::{
     BrokerRole,
     broker_sockets::{BoundSocket, BrokerSocketPaths},
     broker_stream::BrokerStream,
-    broker_transport::{AcceptRateLimiter, LocalPeerAuthenticator},
+    peer_authentication::LocalPeerAuthenticator,
+    rate_limiter::AcceptRateLimiter,
 };
 use router_clock::RuntimeClock;
 use std::{
