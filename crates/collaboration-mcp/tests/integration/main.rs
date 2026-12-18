@@ -17,6 +17,7 @@ mod command_owner_fixture;
 mod read_ticket_fixture;
 
 mod command_requests;
+mod mcp_preload_http;
 mod session_command_rig;
 
 mod session_command_drive_and_release;

@@ -35,14 +35,45 @@ fn an_agent_with_http_mcp_gets_every_server_over_http() {
         [
             McpServer::Http(McpServerHttp::new(
                 "router-session",
-                "http://127.0.0.1:9/mcp/session"
+                "http://127.0.0.1:9/mcp/session?schemaPatterns=re2"
             )),
             McpServer::Http(McpServerHttp::new(
                 "router-workspace",
-                "http://127.0.0.1:9/mcp/workspace"
+                "http://127.0.0.1:9/mcp/workspace?schemaPatterns=re2"
             )),
         ]
     );
+}
+
+#[test]
+fn http_sessions_request_re2_without_losing_query_parameters_or_the_bearer() {
+    use crate::McpToolSchemaPatterns::{Ecma262, Re2};
+
+    let auth = McpSessionAuth::new("sb_mcp_test", None);
+    let existing_query = "http://127.0.0.1:9/mcp/session?trace=a%2Bb";
+    let already_re2 = "http://127.0.0.1:9/mcp/session?schemaPatterns=re2&trace=1";
+    for (url, expected_re2) in [
+        (
+            existing_query,
+            "http://127.0.0.1:9/mcp/session?trace=a%2Bb&schemaPatterns=re2",
+        ),
+        (already_re2, already_re2),
+        (
+            "http://127.0.0.1:9/mcp/session?#anchor",
+            "http://127.0.0.1:9/mcp/session?schemaPatterns=re2#anchor",
+        ),
+    ] {
+        let servers = RouterMcpServers::new(vec![McpHttpServer::new("router-session", url)]);
+        for (patterns, expected_url) in [(Ecma262, url), (Re2, expected_re2)] {
+            assert_eq!(
+                servers.for_session(true, patterns, Some(&auth)),
+                [McpServer::Http(
+                    McpServerHttp::new("router-session", expected_url)
+                        .headers(vec![HttpHeader::new("Authorization", "Bearer sb_mcp_test")])
+                )]
+            );
+        }
+    }
 }
 
 #[test]

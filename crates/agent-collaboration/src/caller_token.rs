@@ -4,14 +4,17 @@
 //! `<router_root>/mcp-tokens/`. A command run inside that session finds its own file from
 //! the session identity its harness exports (or `SWITCHBOARD_SESSION_ID`) and sends the
 //! token as `Authorization: Bearer`, so an already-open chat authenticates without any
-//! setup. A session that was never admitted has no file and calls unproven, as before. A
-//! file, directory or Router root that exists but cannot be trusted fails the command loudly
-//! instead of calling unproven.
+//! setup. A managed session finds its active generation's token under the collaboration
+//! service directory. A session with no token calls unproven. An unsafe token file
+//! or directory fails the command locally.
 use crate::current_session_identity::resolve_caller_session_identity;
 use collaboration_client::{
     ClientError, CollaborationAccess, CollaborationClient, ConversationClient,
     ConversationClientError,
-    interactive_session_token::{TokenFileError, Zeroizing, token_files_for_service_directory},
+    interactive_session_token::{
+        TokenFileError, Zeroizing, managed_token_files_for_service_directory,
+        token_files_for_service_directory,
+    },
     protocol::EndpointRef,
 };
 use std::{ffi::OsString, io, path::Path};
@@ -23,9 +26,11 @@ const CALLER_TOKEN_STAGE: &str = "caller-session-token";
 
 /// The caller session's token file exists but cannot be used. The token is never included.
 #[derive(Debug, thiserror::Error)]
-#[error("{refusal}. {}", refusal.next_step())]
-pub(crate) struct CallerTokenError {
-    refusal: TokenFileError,
+pub(crate) enum CallerTokenError {
+    #[error("{0}. {next_step}", next_step = .0.next_step())]
+    Persistent(#[source] TokenFileError),
+    #[error("{0}. Check the reported path and restore the managed session to issue a fresh token")]
+    Managed(#[source] TokenFileError),
 }
 
 /// A per-session shell's own Hop 1 bearer token, provisioned outside the Router
@@ -33,10 +38,9 @@ pub(crate) struct CallerTokenError {
 const MCP_BEARER_TOKEN_VARIABLE: &str = "SWITCHBOARD_MCP_BEARER_TOKEN";
 
 /// The calling session's bearer token: the shell's `SWITCHBOARD_MCP_BEARER_TOKEN` when set,
-/// otherwise the token file of the admitted session its harness names.
+/// then the managed session file, then the persistent interactive file.
 ///
-/// `Ok(None)` when neither applies: no variable, no single caller session, a service
-/// directory that is not the standard `<router_root>/agent-communication`, or no token file.
+/// `Ok(None)` when there is no explicit bearer and no token file for a resolved caller.
 pub(crate) fn caller_bearer_token(
     service_directory: &Path,
     read_variable: impl Fn(&str) -> Option<OsString>,
@@ -50,12 +54,18 @@ pub(crate) fn caller_bearer_token(
     let Ok(caller) = resolve_caller_session_identity(read_variable) else {
         return Ok(None);
     };
+    if let Some(token) = managed_token_files_for_service_directory(service_directory)
+        .read(&caller.session_id)
+        .map_err(CallerTokenError::Managed)?
+    {
+        return Ok(Some(token));
+    }
     let Some(files) = token_files_for_service_directory(service_directory) else {
         return Ok(None);
     };
     files
         .read(&caller.session_id)
-        .map_err(|refusal| CallerTokenError { refusal })
+        .map_err(CallerTokenError::Persistent)
 }
 
 /// Connects to the collaboration API in `directory` as the calling session.

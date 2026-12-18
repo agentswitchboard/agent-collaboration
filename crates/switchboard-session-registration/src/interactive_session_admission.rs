@@ -1,7 +1,7 @@
 //! `codex-router session admit`: admit a directly opened interactive chat on this Mac.
 //!
 //! A new chat is admitted only with its Mac owner's approved `session_admission` (D119,
-//! P1): the first admit raises the approval and stores nothing; the admit that names the
+//! P1): the first admit queues the approval without credentials. The admit naming the
 //! approved id registers it. Admission registers the session with Central through
 //! [`InteractiveSessionCredentials`],
 //! keeps its sealed secret in `credentials.sqlite`, and gives the session a persistent Hop 1
@@ -45,6 +45,7 @@ use crate::{
 pub struct BearerFileRefusal {
     refusal: Box<dyn std::error::Error + Send + Sync>,
     next_step: String,
+    pub(crate) temporary_io: bool,
 }
 
 impl BearerFileRefusal {
@@ -54,6 +55,18 @@ impl BearerFileRefusal {
         Self {
             refusal: Box::new(refusal),
             next_step,
+            temporary_io: false,
+        }
+    }
+
+    /// Preserve transient file I/O across the bearer port without exposing file custody.
+    pub fn temporary_io(
+        refusal: impl std::error::Error + Send + Sync + 'static,
+        next_step: String,
+    ) -> Self {
+        Self {
+            temporary_io: true,
+            ..Self::new(refusal, next_step)
         }
     }
 
@@ -113,7 +126,7 @@ pub enum InteractiveAdmissionOutcome {
 }
 
 /// What `codex-router session admit` reports for a chat waiting for its Mac owner's
-/// approval: nothing was stored and no token was issued.
+/// approval: no credential or token was issued.
 #[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PendingSessionAdmissionSummary {
@@ -255,6 +268,7 @@ pub struct InteractiveSessionAdmissionService {
     bearers: Arc<dyn InteractiveSessionBearers>,
     service_id: UuidIdentity,
     pub(crate) admissions: Mutex<()>,
+    pub(crate) pending: Option<crate::pending_admission_queue::PendingAdmissionQueue>,
     pub(crate) preferences: Option<crate::WorkspacePreferences>,
     /// Cancelled when the collaboration runtime that composed this service stops.
     pub(crate) retired: CancellationToken,
@@ -274,9 +288,18 @@ impl InteractiveSessionAdmissionService {
             bearers,
             service_id,
             admissions: Mutex::new(()),
+            pending: None,
             preferences: None,
             retired,
         }
+    }
+
+    #[must_use]
+    pub fn with_pending_admission_store(mut self, root: &std::path::Path) -> Self {
+        self.pending = Some(crate::pending_admission_queue::PendingAdmissionQueue::new(
+            root,
+        ));
+        self
     }
 
     /// Ask this Mac's owner to allow one exact full-access create or elevation
@@ -316,13 +339,12 @@ impl InteractiveSessionAdmissionService {
     /// Admits one interactive session: re-admits one this Mac already holds, raises the Mac
     /// owner's approval for a new one, or registers a new one with its approved approval id,
     /// then binds its persistent Hop 1 token. Re-admitting an admitted session keeps its
-    /// credential and token, and repairs a missing token file. A pending approval stores
-    /// nothing and issues no token.
+    /// credential and token, and repairs a missing token file. A pending approval queues only the request.
     pub async fn admit(
         &self,
         input: InteractiveAdmissionInput,
     ) -> Result<InteractiveAdmissionOutcome, InteractiveAdmissionRefusal> {
-        self.admit_inner(input, None).await
+        self.admit_inner(input, None, None).await
     }
 
     pub async fn admit_selected(
@@ -336,13 +358,14 @@ impl InteractiveSessionAdmissionService {
         {
             return Err(InteractiveAdmissionFailure::ApprovalMismatch.into());
         }
-        self.admit_inner(input, Some(selection)).await
+        self.admit_inner(input, Some(selection), None).await
     }
 
-    async fn admit_inner(
+    pub(crate) async fn admit_inner(
         &self,
         input: InteractiveAdmissionInput,
         selection: Option<&crate::AdmissionSelection>,
+        claim: Option<&switchboard_message_system::pending_session_admission_store::PendingSessionAdmissionRow>,
     ) -> Result<InteractiveAdmissionOutcome, InteractiveAdmissionRefusal> {
         let workspace_id = input.workspace_id.parse::<WorkspaceId>().map_err(|_| {
             InteractiveAdmissionRefusal::InvalidWorkspaceId(input.workspace_id.clone())
@@ -371,6 +394,20 @@ impl InteractiveSessionAdmissionService {
         if self.retired.is_cancelled() {
             return Err(InteractiveAdmissionRefusal::Retired);
         }
+        if let Some(row) = claim {
+            let queue = self
+                .pending
+                .as_ref()
+                .ok_or(InteractiveAdmissionRefusal::NotReady)?;
+            if row.expires_at <= credentials.clock.utc_now()
+                || !queue
+                    .is_current(row)
+                    .await
+                    .map_err(|()| InteractiveAdmissionFailure::Store)?
+            {
+                return Err(InteractiveAdmissionFailure::ApprovalMismatch.into());
+            }
+        }
         if !credentials.interactive_proofs_open() {
             // The startup reload could not protect every stored credential; try again
             // before anything new is stored.
@@ -394,7 +431,7 @@ impl InteractiveSessionAdmissionService {
                 workspace_id,
                 harness,
                 approval_id,
-            },selection) => admitted,
+            },selection, self.pending.as_ref().filter(|_| claim.is_none())) => admitted,
         };
         // Lift a requirement this attempt added only when no credential exists, so nothing
         // can prove the session; a held credential stays bearer-protected.
@@ -430,6 +467,11 @@ impl InteractiveSessionAdmissionService {
             .bearers
             .issue(&session)
             .map_err(InteractiveAdmissionRefusal::BearerFile)?;
+        if claim.is_none()
+            && let Some(queue) = &self.pending
+        {
+            queue.forget_session(&session).await;
+        }
         Ok(InteractiveAdmissionOutcome::Admitted(
             InteractiveAdmission {
                 session,
@@ -486,6 +528,7 @@ impl InteractiveSessionAdmissionService {
         }
         for session in &sessions {
             tokio::select! {
+                biased;
                 () = self.retired.cancelled() => return Ok(report),
                 () = self.bearers.bearerless_calls_ended(session) => {}
             }
@@ -517,4 +560,4 @@ impl InteractiveSessionAdmissionService {
 
 #[cfg(test)]
 #[path = "interactive_session_admission_test.rs"]
-mod tests;
+pub(crate) mod tests;

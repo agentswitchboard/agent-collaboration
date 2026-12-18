@@ -32,6 +32,9 @@ use super::fixture::{MacNode, TwoMacRemoteCreateStack, post_mcp_http};
 use super::fixture_admissions::{admit_approved, admitted as admitted_outcome};
 use super::fixture_central_rows::{central_rows, delegates_of};
 
+#[path = "interactive_admission_reconciliation.rs"]
+mod reconciliation;
+
 const HARNESS_CHATS: [(&str, &str); 4] = [
     ("antigravity", "agy-chat-1"),
     ("claude", "claude-chat-1"),

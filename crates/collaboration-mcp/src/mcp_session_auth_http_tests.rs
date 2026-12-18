@@ -1,6 +1,7 @@
 //! Loopback HTTP MCP Hop 1 bearer authentication and caller anti-spoof tests.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use collaboration_protocol::{
     EndpointId, EndpointRef, McpEndpoint, OperationId, SessionId, SessionRef, UuidIdentity,
@@ -14,6 +15,9 @@ use tokio::task::JoinHandle;
 use crate::api_test_harness::{
     ServedApi, TEST_PROTOCOL_VERSION, TEST_SERVICE_ID, api_config, test_identity,
 };
+
+#[path = "pending_http_call_lifecycle_test.rs"]
+mod pending_call_lifecycle;
 
 fn test_endpoint() -> EndpointRef {
     EndpointRef {
@@ -57,7 +61,9 @@ fn tool_call(id: u64, name: &str, arguments: Value) -> Value {
 
 /// Serves the API with a registry holding one token minted for a creation that has not
 /// settled.
-async fn served_with_pending_token() -> (
+async fn served_with_pending_token(
+    shutdown_grace: Option<Duration>,
+) -> (
     tempfile::TempDir,
     Arc<SessionMcpTokenRegistry>,
     ServedApi,
@@ -67,7 +73,10 @@ async fn served_with_pending_token() -> (
     let registry = Arc::new(SessionMcpTokenRegistry::new());
     let mut config = api_config(test_identity().build(), directory.path());
     config.mcp_token_authenticator = Some(Arc::clone(&registry) as _);
-    let api = ServedApi::tcp(&config).await;
+    let api = match shutdown_grace {
+        Some(grace) => ServedApi::tcp_with_call_grace(&config, grace).await,
+        None => ServedApi::tcp(&config).await,
+    };
     let pending = registry
         .mint_pending(test_endpoint(), OperationId::generate(), None)
         .expect("mint pending");
@@ -98,7 +107,7 @@ async fn until_requests_wait(
 #[tokio::test]
 async fn a_pending_token_s_request_waits_for_the_bind_then_runs_as_the_bound_session() {
     // Arrange
-    let (_directory, registry, api, pending) = served_with_pending_token().await;
+    let (_directory, registry, api, pending) = served_with_pending_token(None).await;
     let session = test_session("session-bound-after-wait");
     let token = pending.bearer_token().to_owned();
     let listed = spawn_post(
@@ -157,9 +166,9 @@ async fn a_pending_token_s_request_waits_for_the_bind_then_runs_as_the_bound_ses
 }
 
 #[tokio::test]
-async fn a_pending_token_s_request_gets_401_when_its_creation_revokes_the_token() {
+async fn an_in_flight_tool_call_is_refused_when_creation_revokes_the_pending_token() {
     // Arrange
-    let (_directory, registry, api, pending) = served_with_pending_token().await;
+    let (_directory, registry, api, pending) = served_with_pending_token(None).await;
     let request = spawn_post(
         api.url(McpEndpoint::Session),
         pending.bearer_token(),
@@ -171,16 +180,16 @@ async fn a_pending_token_s_request_gets_401_when_its_creation_revokes_the_token(
     registry.revoke_pending(&pending.handle());
 
     // Assert
-    let (status, _) = request.await.expect("request");
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = request.await.expect("request");
+    assert_pending_rejection(status, &body);
 
     api.stop().await;
 }
 
 #[tokio::test]
-async fn a_pending_token_s_request_gets_401_when_the_registry_shuts_down() {
+async fn an_in_flight_tool_call_is_refused_when_the_registry_revokes_all_tokens() {
     // Arrange
-    let (_directory, registry, api, pending) = served_with_pending_token().await;
+    let (_directory, registry, api, pending) = served_with_pending_token(None).await;
     let request = spawn_post(
         api.url(McpEndpoint::Session),
         pending.bearer_token(),
@@ -192,10 +201,19 @@ async fn a_pending_token_s_request_gets_401_when_the_registry_shuts_down() {
     registry.revoke_all();
 
     // Assert
-    let (status, _) = request.await.expect("request");
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = request.await.expect("request");
+    assert_pending_rejection(status, &body);
 
     api.stop().await;
+}
+
+fn assert_pending_rejection(status: StatusCode, body: &Value) {
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["isError"], true, "{body}");
+    let detail = &body["result"]["structuredContent"];
+    assert_eq!(detail["kind"], "authenticationRequired", "{body}");
+    assert_eq!(detail["stage"], "authentication", "{body}");
+    assert_eq!(detail["effect"], "none", "{body}");
 }
 
 #[tokio::test]
@@ -265,8 +283,24 @@ async fn invalid_non_bearer_duplicate_and_revoked_tokens_return_401_unauthorized
 
     // After revocation, the same token returns 401 immediately.
     registry.revoke_session(&session);
-    let (status, _) = post_mcp(&url, Some(&format!("Bearer {token}")), call).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let revoked_auth = format!("Bearer {token}");
+    for request in [
+        call,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        json!({
+            "jsonrpc": "2.0", "id": 3, "method": "initialize",
+            "params": {
+                "protocolVersion": TEST_PROTOCOL_VERSION,
+                "clientInfo": {"name": "provider-preload", "version": "1"},
+                "capabilities": {}
+            }
+        }),
+    ] {
+        for auth in ["Bearer sb_mcp_invalid", revoked_auth.as_str()] {
+            let (status, _) = post_mcp(&url, Some(auth), request.clone()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{}", request["method"]);
+        }
+    }
 
     api.stop().await;
 }

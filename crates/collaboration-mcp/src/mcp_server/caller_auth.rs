@@ -3,19 +3,18 @@
 use collaboration_client::ConversationActor;
 use collaboration_contracts::{
     AuthenticatedSessionCreator, BearerlessSessionCall, McpAuthenticatedCaller,
-    SessionMcpTokenAuthenticator,
+    McpTokenAuthOutcome, SessionMcpTokenAuthenticator,
 };
 use collaboration_protocol::{McpEndpoint, OperationId, ProviderIdentity, SessionId};
 use rmcp::model::CallToolResult;
+use rmcp::service::{RequestContext, RoleServer};
 use serde_json::{Map, Value};
 
 use super::structured_tool_error;
 use crate::session_read_admission::VerifiedHttpCaller;
 
 /// The caller the HTTP auth middleware verified. A request it never saw is unproven.
-fn verified_http_caller(
-    context: &rmcp::service::RequestContext<rmcp::service::RoleServer>,
-) -> VerifiedHttpCaller {
+fn verified_http_caller(context: &RequestContext<RoleServer>) -> VerifiedHttpCaller {
     context
         .extensions
         .get::<http::request::Parts>()
@@ -25,13 +24,14 @@ fn verified_http_caller(
 }
 
 /// The agent caller inside an agent tool's handler. `call_tool` already refused every read
-/// credential through [`agent_caller`] before any handler runs, so a reader never gets here;
+/// credential through [`resolve_agent_caller`] before any handler runs, so a reader never gets here;
 /// if one did, it would be no more than unproven.
-pub(super) fn authenticated_caller(
-    context: &rmcp::service::RequestContext<rmcp::service::RoleServer>,
-) -> McpAuthenticatedCaller {
+pub(super) fn authenticated_caller(context: &RequestContext<RoleServer>) -> McpAuthenticatedCaller {
     match verified_http_caller(context) {
         VerifiedHttpCaller::Agent(caller) => caller,
+        VerifiedHttpCaller::PendingAgent(pending) => pending
+            .resolved_caller()
+            .unwrap_or(McpAuthenticatedCaller::Unproven),
         VerifiedHttpCaller::Reader(_) => McpAuthenticatedCaller::Unproven,
     }
 }
@@ -39,11 +39,24 @@ pub(super) fn authenticated_caller(
 /// The agent caller of an agent tool. A read credential (a workspace ticket or a local owner
 /// proof) reaches only the session read and command tools, so every other tool refuses it here,
 /// before caller binding, admission or any effect.
-pub(super) fn agent_caller(
-    context: &rmcp::service::RequestContext<rmcp::service::RoleServer>,
+pub(super) async fn resolve_agent_caller(
+    context: &RequestContext<RoleServer>,
 ) -> Result<McpAuthenticatedCaller, Box<CallToolResult>> {
     match verified_http_caller(context) {
         VerifiedHttpCaller::Agent(caller) => Ok(caller),
+        VerifiedHttpCaller::PendingAgent(pending) => match pending.settle().await {
+            McpTokenAuthOutcome::Authenticated(session) => {
+                Ok(McpAuthenticatedCaller::Session(session))
+            }
+            McpTokenAuthOutcome::Rejected | McpTokenAuthOutcome::AwaitingBind(_) => {
+                Err(Box::new(structured_tool_error(serde_json::json!({
+                    "kind": "authenticationRequired",
+                    "stage": "authentication",
+                    "effect": "none",
+                    "message": "session Hop 1 bearer token was revoked before binding completed",
+                }))))
+            }
+        },
         VerifiedHttpCaller::Reader(_) => Err(Box::new(structured_tool_error(serde_json::json!({
             "kind": "readCredentialNotAccepted",
             "stage": "authentication",

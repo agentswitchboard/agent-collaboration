@@ -6,6 +6,8 @@ use agent_client_protocol::schema::v1::{HttpHeader, McpServer, McpServerHttp, Mc
 use std::path::PathBuf;
 use switchboard_harness_contracts::McpSessionAuth;
 
+use crate::McpToolSchemaPatterns;
+
 /// A Router MCP server handed to every session the provider opens.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct McpHttpServer {
@@ -58,8 +60,16 @@ impl McpHttpServer {
         self
     }
 
-    fn http_with_auth(&self, auth: Option<&McpSessionAuth>) -> McpServer {
-        let mut server = McpServerHttp::new(self.name.clone(), self.url.clone());
+    fn http_with_auth(
+        &self,
+        patterns: McpToolSchemaPatterns,
+        auth: Option<&McpSessionAuth>,
+    ) -> McpServer {
+        let url = match patterns {
+            McpToolSchemaPatterns::Re2 => re2_schema_url(&self.url),
+            McpToolSchemaPatterns::Ecma262 => self.url.clone(),
+        };
+        let mut server = McpServerHttp::new(self.name.clone(), url);
         if let Some(auth) = auth {
             server = server.headers(vec![HttpHeader::new(
                 "Authorization",
@@ -71,12 +81,12 @@ impl McpHttpServer {
 
     fn stdio_with_auth(
         &self,
-        patterns: crate::McpToolSchemaPatterns,
+        patterns: McpToolSchemaPatterns,
         auth: Option<&McpSessionAuth>,
     ) -> Option<McpServer> {
         let bridge = self.stdio_bridge.as_ref()?;
         let mut arguments = bridge.arguments.clone();
-        if patterns == crate::McpToolSchemaPatterns::Re2 {
+        if patterns == McpToolSchemaPatterns::Re2 {
             arguments.push("--re2-schema-patterns".to_owned());
         }
         arguments.extend(["--url".to_owned(), self.url.clone()]);
@@ -90,6 +100,25 @@ impl McpHttpServer {
             McpServerStdio::new(self.name.clone(), bridge.executable.clone()).args(arguments),
         ))
     }
+}
+
+fn re2_schema_url(url: &str) -> String {
+    const RE2_QUERY: &str = "schemaPatterns=re2";
+    let (endpoint, fragment) = url.split_at(url.find('#').unwrap_or(url.len()));
+    let separator = match endpoint.split_once('?') {
+        Some((_, query)) => {
+            if query.split('&').any(|parameter| parameter == RE2_QUERY) {
+                return url.to_owned();
+            }
+            if query.is_empty() || query.ends_with('&') {
+                ""
+            } else {
+                "&"
+            }
+        }
+        None => "?",
+    };
+    format!("{endpoint}{separator}{RE2_QUERY}{fragment}")
 }
 
 /// The Router MCP servers one connection may configure its sessions with.
@@ -111,20 +140,20 @@ impl RouterMcpServers {
         Self(servers)
     }
 
-    /// Per-session MCP server list carrying optional Hop 1 bearer proof:
+    /// Per-session MCP servers in the agent's schema dialect, with optional Hop 1 bearer proof:
     /// HTTP `Authorization: Bearer` headers for HTTP MCP agents, or
     /// `--bearer-token-file <0600-path>` for stdio-bridged agents.
     pub(crate) fn for_session(
         &self,
         supports_mcp_http: bool,
-        patterns: crate::McpToolSchemaPatterns,
+        patterns: McpToolSchemaPatterns,
         auth: Option<&McpSessionAuth>,
     ) -> Vec<McpServer> {
         self.0
             .iter()
             .filter_map(|server| {
                 if supports_mcp_http {
-                    Some(server.http_with_auth(auth))
+                    Some(server.http_with_auth(patterns, auth))
                 } else {
                     server.stdio_with_auth(patterns, auth)
                 }
@@ -132,18 +161,17 @@ impl RouterMcpServers {
             .collect()
     }
 
-    /// Over HTTP when the agent advertises HTTP MCP; otherwise over stdio
-    /// for each server that has a bridge, its tool schemas in the agent's
-    /// `patterns` dialect; otherwise none.
+    /// The servers in the agent's schema dialect. Carry every server over HTTP when
+    /// advertised, or carry only bridged servers over stdio.
     pub(crate) fn for_agent(
         &self,
         supports_mcp_http: bool,
-        patterns: crate::McpToolSchemaPatterns,
+        patterns: McpToolSchemaPatterns,
     ) -> InjectedMcpServers {
         let mut injected = InjectedMcpServers::default();
         for server in &self.0 {
             let form = if supports_mcp_http {
-                Some(server.http_with_auth(None))
+                Some(server.http_with_auth(patterns, None))
             } else {
                 server.stdio_with_auth(patterns, None)
             };

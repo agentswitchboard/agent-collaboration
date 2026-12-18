@@ -16,10 +16,10 @@ const WORKSPACE: &str = "019f0000-0000-7000-8000-000000000701";
 
 /// Records every call so a test can prove a refused admission touched no bearer state.
 #[derive(Default)]
-struct RecordingBearers(Mutex<Vec<String>>);
+pub(crate) struct RecordingBearers(Mutex<Vec<String>>);
 
 impl RecordingBearers {
-    fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         self.0.lock().unwrap().clone()
     }
 }

@@ -17,7 +17,7 @@
 //! - The file holds exactly `sb_mcp_` and 64 lowercase hex characters, with at most one
 //!   trailing newline.
 //!
-//! These files are separate from the ephemeral ACP stdio token files under
+//! Managed session tokens and ACP stdio token files live under
 //! `<service_directory>/mcp-tokens/`, which the Host sweeps on boot.
 
 use std::{
@@ -34,7 +34,13 @@ use rustix::{
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
-/// The directory under the Router root that holds persistent interactive session tokens.
+mod managed;
+pub use managed::{
+    ManagedSessionTokenFiles, is_managed_temp_file_name, is_managed_token_file_name,
+    managed_token_file_name,
+};
+
+/// The directory name used by both token stores.
 pub const TOKEN_DIRECTORY_NAME: &str = "mcp-tokens";
 /// Every Router session bearer token starts with this prefix.
 pub const TOKEN_PREFIX: &str = "sb_mcp_";
@@ -42,7 +48,7 @@ pub const TOKEN_PREFIX: &str = "sb_mcp_";
 pub const TOKEN_HEX_LENGTH: usize = 64;
 
 /// The most bytes a token file may hold: the token and one trailing newline.
-const MAX_TOKEN_FILE_BYTES: u64 = 256;
+const MAX_TOKEN_FILE_BYTES: u16 = 256;
 const PRIVATE_DIRECTORY_MODE: rustix::fs::RawMode = 0o700;
 const PRIVATE_FILE_MODE: rustix::fs::RawMode = 0o600;
 
@@ -55,6 +61,11 @@ pub enum TokenFileError {
         .0.display()
     )]
     UnsafeRouterRoot(PathBuf),
+    #[error(
+        "the collaboration service directory {} must be a directory owned by this user, not a symlink",
+        .0.display()
+    )]
+    UnsafeServiceDirectory(PathBuf),
     #[error(
         "the session token directory {} must be an owner-only (0700) directory owned by this user, not a symlink",
         .0.display()
@@ -79,6 +90,7 @@ impl TokenFileError {
     pub fn path(&self) -> &Path {
         match self {
             Self::UnsafeRouterRoot(path)
+            | Self::UnsafeServiceDirectory(path)
             | Self::UnsafeDirectory(path)
             | Self::UnsafeFile(path)
             | Self::InvalidToken(path)
@@ -103,6 +115,9 @@ impl TokenFileError {
             Self::UnsafeRouterRoot(_) => format!(
                 "Make {path} a real directory owned by you with no group or other access, then run `codex-router session admit` again"
             ),
+            Self::UnsafeServiceDirectory(_) => format!(
+                "Make {path} a real directory owned by you before restoring the managed session"
+            ),
             Self::Io { .. } => format!(
                 "Check {path}; if it is damaged, remove it and run `codex-router session admit` again"
             ),
@@ -122,9 +137,13 @@ pub fn verify_private_router_root(router_root: &Path) -> Result<(), TokenFileErr
 /// `session-<lowercase hex SHA-256 of the exact UTF-8 session ID>.token`.
 #[must_use]
 pub fn token_file_name(session_id: &str) -> String {
+    hashed_token_file_name("session-", session_id)
+}
+
+fn hashed_token_file_name(prefix: &str, session_id: &str) -> String {
     let digest = Sha256::digest(session_id.as_bytes());
-    let mut name = String::with_capacity("session-".len() + 64 + ".token".len());
-    name.push_str("session-");
+    let mut name = String::with_capacity(prefix.len() + 64 + ".token".len());
+    name.push_str(prefix);
     push_lowercase_hex(digest.as_slice(), &mut name);
     name.push_str(".token");
     name
@@ -134,12 +153,16 @@ pub fn token_file_name(session_id: &str) -> String {
 /// lowercase hex characters.
 #[must_use]
 pub fn is_router_session_token(candidate: &str) -> bool {
-    candidate.strip_prefix(TOKEN_PREFIX).is_some_and(|hex| {
-        hex.len() == TOKEN_HEX_LENGTH
-            && hex
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    })
+    candidate
+        .strip_prefix(TOKEN_PREFIX)
+        .is_some_and(|hex| is_lowercase_hex(hex, TOKEN_HEX_LENGTH))
+}
+
+fn is_lowercase_hex(candidate: &str, length: usize) -> bool {
+    candidate.len() == length
+        && candidate
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Appends the lowercase hex spelling of `bytes` to `out`.
@@ -194,41 +217,16 @@ impl InteractiveSessionTokenFiles {
             Ok(_) | Err(_) => {}
         }
         let root = self.open_router_root()?;
-        let Some(directory) = self.open_token_directory(&root, DirectoryOpening::Existing)? else {
+        let Some(directory) =
+            open_token_directory(&root, self.directory(), DirectoryOpening::Existing)?
+        else {
             return Ok(None);
         };
-        let path = self.path_for(session_id);
-        let file = match rustix::fs::openat(
+        read_private_token_file(
             &directory,
-            token_file_name(session_id),
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
-            Ok(file) => file,
-            Err(Errno::NOENT) => return Ok(None),
-            Err(Errno::LOOP) => return Err(TokenFileError::UnsafeFile(path)),
-            Err(error) => return Err(io_error(path, error)),
-        };
-        if !is_private(&file, FileType::RegularFile, PRIVATE_FILE_MODE)
-            .map_err(|error| io_error(path.clone(), error))?
-        {
-            return Err(TokenFileError::UnsafeFile(path));
-        }
-        let mut raw = Zeroizing::new(Vec::new());
-        File::from(file)
-            .take(MAX_TOKEN_FILE_BYTES + 1)
-            .read_to_end(&mut raw)
-            .map_err(|source| TokenFileError::Io {
-                path: path.clone(),
-                source,
-            })?;
-        let text =
-            std::str::from_utf8(&raw).map_err(|_| TokenFileError::InvalidToken(path.clone()))?;
-        let token = text.strip_suffix('\n').unwrap_or(text);
-        if !is_router_session_token(token) {
-            return Err(TokenFileError::InvalidToken(path));
-        }
-        Ok(Some(Zeroizing::new(token.to_owned())))
+            &token_file_name(session_id),
+            self.path_for(session_id),
+        )
     }
 
     /// Writes `token` as `session_id`'s token file, creating the private token directory
@@ -240,28 +238,27 @@ impl InteractiveSessionTokenFiles {
             return Err(TokenFileError::InvalidToken(path));
         }
         let root = self.open_router_root()?;
-        let directory = self
-            .open_token_directory(&root, DirectoryOpening::CreateWhenMissing)?
-            .ok_or_else(|| TokenFileError::UnsafeDirectory(self.directory()))?;
-        let temporary_name = temporary_file_name().map_err(|source| TokenFileError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        let written = write_private_file(&directory, &temporary_name, token)
-            .map_err(|error| io_error(path.clone(), error));
-        let renamed = written.and_then(|()| {
-            match rustix::fs::renameat_with(
-                &directory,
-                &temporary_name,
-                &directory,
-                token_file_name(session_id),
-                RenameFlags::NOREPLACE,
-            ) {
-                Ok(()) => Ok(()),
-                Err(Errno::EXIST) => Err(TokenFileError::AlreadyExists(path.clone())),
-                Err(error) => Err(io_error(path.clone(), error)),
-            }
-        });
+        let directory =
+            open_token_directory(&root, self.directory(), DirectoryOpening::CreateWhenMissing)?
+                .ok_or_else(|| TokenFileError::UnsafeDirectory(self.directory()))?;
+        let temporary_name =
+            random_file_name(".admit-", ".tmp").map_err(|source| TokenFileError::Io {
+                path: path.clone(),
+                source,
+            })?;
+        write_private_file(&directory, &temporary_name, token)
+            .map_err(|error| io_error(path.clone(), error))?;
+        let renamed = match rustix::fs::renameat_with(
+            &directory,
+            &temporary_name,
+            &directory,
+            token_file_name(session_id),
+            RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => Ok(()),
+            Err(Errno::EXIST) => Err(TokenFileError::AlreadyExists(path.clone())),
+            Err(error) => Err(io_error(path.clone(), error)),
+        };
         if renamed.is_err() {
             let _removed = rustix::fs::unlinkat(&directory, &temporary_name, AtFlags::empty());
             return renamed;
@@ -290,53 +287,56 @@ impl InteractiveSessionTokenFiles {
         }
         Ok(root)
     }
+}
 
-    fn open_token_directory(
-        &self,
-        root: &OwnedFd,
-        opening: DirectoryOpening,
-    ) -> Result<Option<OwnedFd>, TokenFileError> {
-        let path = self.directory();
-        let open = || {
-            rustix::fs::openat(
-                root,
-                TOKEN_DIRECTORY_NAME,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-        };
-        let directory = match open() {
-            Ok(directory) => directory,
-            Err(Errno::NOENT) => match opening {
-                DirectoryOpening::Existing => return Ok(None),
-                DirectoryOpening::CreateWhenMissing => {
-                    match rustix::fs::mkdirat(root, TOKEN_DIRECTORY_NAME, Mode::RWXU) {
-                        Ok(()) | Err(Errno::EXIST) => {}
-                        Err(error) => return Err(io_error(path, error)),
-                    }
-                    let created = open().map_err(|error| match error {
-                        Errno::LOOP | Errno::NOTDIR => {
-                            TokenFileError::UnsafeDirectory(path.clone())
-                        }
-                        other => io_error(path.clone(), other),
-                    })?;
-                    // The creation mode is narrowed by the umask; set it on the descriptor
-                    // just opened, never through the pathname.
-                    rustix::fs::fchmod(&created, Mode::RWXU)
+fn open_token_directory(
+    root: &OwnedFd,
+    path: PathBuf,
+    opening: DirectoryOpening,
+) -> Result<Option<OwnedFd>, TokenFileError> {
+    let open = || {
+        rustix::fs::openat(
+            root,
+            TOKEN_DIRECTORY_NAME,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+    };
+    let directory = match open() {
+        Ok(directory) => directory,
+        Err(Errno::NOENT) => match opening {
+            DirectoryOpening::Existing => return Ok(None),
+            DirectoryOpening::CreateWhenMissing => {
+                let created = match rustix::fs::mkdirat(root, TOKEN_DIRECTORY_NAME, Mode::RWXU) {
+                    Ok(()) => true,
+                    Err(Errno::EXIST) => false,
+                    Err(error) => return Err(io_error(path, error)),
+                };
+                let directory = open().map_err(|error| match error {
+                    Errno::LOOP | Errno::NOTDIR => TokenFileError::UnsafeDirectory(path.clone()),
+                    other => io_error(path.clone(), other),
+                })?;
+                // The creation mode is narrowed by the umask; set it on the descriptor
+                // just opened, never through the pathname.
+                if created
+                    && is_owned(&directory, FileType::Directory)
+                        .map_err(|error| io_error(path.clone(), error))?
+                {
+                    rustix::fs::fchmod(&directory, Mode::RWXU)
                         .map_err(|error| io_error(path.clone(), error))?;
-                    created
                 }
-            },
-            Err(Errno::LOOP | Errno::NOTDIR) => return Err(TokenFileError::UnsafeDirectory(path)),
-            Err(error) => return Err(io_error(path, error)),
-        };
-        if !is_private(&directory, FileType::Directory, PRIVATE_DIRECTORY_MODE)
-            .map_err(|error| io_error(path.clone(), error))?
-        {
-            return Err(TokenFileError::UnsafeDirectory(path));
-        }
-        Ok(Some(directory))
+                directory
+            }
+        },
+        Err(Errno::LOOP | Errno::NOTDIR) => return Err(TokenFileError::UnsafeDirectory(path)),
+        Err(error) => return Err(io_error(path, error)),
+    };
+    if !is_private(&directory, FileType::Directory, PRIVATE_DIRECTORY_MODE)
+        .map_err(|error| io_error(path.clone(), error))?
+    {
+        return Err(TokenFileError::UnsafeDirectory(path));
     }
+    Ok(Some(directory))
 }
 
 #[derive(Clone, Copy)]
@@ -351,7 +351,50 @@ fn is_private(file: impl AsFd, kind: FileType, mode: rustix::fs::RawMode) -> Res
     let stat = rustix::fs::fstat(file)?;
     Ok(FileType::from_raw_mode(stat.st_mode) == kind
         && stat.st_uid == rustix::process::geteuid().as_raw()
-        && (stat.st_mode & 0o777) == mode)
+        && (stat.st_mode & 0o7777) == mode)
+}
+
+fn is_owned(file: impl AsFd, kind: FileType) -> Result<bool, Errno> {
+    let stat = rustix::fs::fstat(file)?;
+    Ok(FileType::from_raw_mode(stat.st_mode) == kind
+        && stat.st_uid == rustix::process::geteuid().as_raw())
+}
+
+fn read_private_token_file(
+    directory: &OwnedFd,
+    name: &str,
+    path: PathBuf,
+) -> Result<Option<Zeroizing<String>>, TokenFileError> {
+    let file = match rustix::fs::openat(
+        directory,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(file) => file,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(Errno::LOOP) => return Err(TokenFileError::UnsafeFile(path)),
+        Err(error) => return Err(io_error(path, error)),
+    };
+    if !is_private(&file, FileType::RegularFile, PRIVATE_FILE_MODE)
+        .map_err(|error| io_error(path.clone(), error))?
+    {
+        return Err(TokenFileError::UnsafeFile(path));
+    }
+    let mut raw = Zeroizing::new(Vec::with_capacity(usize::from(MAX_TOKEN_FILE_BYTES)));
+    File::from(file)
+        .take(u64::from(MAX_TOKEN_FILE_BYTES))
+        .read_to_end(&mut raw)
+        .map_err(|source| TokenFileError::Io {
+            path: path.clone(),
+            source,
+        })?;
+    let text = std::str::from_utf8(&raw).map_err(|_| TokenFileError::InvalidToken(path.clone()))?;
+    let token = text.strip_suffix('\n').unwrap_or(text);
+    if !is_router_session_token(token) {
+        return Err(TokenFileError::InvalidToken(path));
+    }
+    Ok(Some(Zeroizing::new(token.to_owned())))
 }
 
 fn write_private_file(directory: &OwnedFd, name: &str, token: &str) -> Result<(), Errno> {
@@ -362,19 +405,24 @@ fn write_private_file(directory: &OwnedFd, name: &str, token: &str) -> Result<()
         Mode::RUSR | Mode::WUSR,
     )?;
     // The creation mode is narrowed by the umask; set the exact mode on the descriptor.
-    rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR)?;
-    let mut file = File::from(file);
-    file.write_all(token.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|error| Errno::from_io_error(&error).unwrap_or(Errno::IO))
+    let written = rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR).and_then(|()| {
+        let mut file = File::from(file);
+        file.write_all(token.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|error| Errno::from_io_error(&error).unwrap_or(Errno::IO))
+    });
+    if written.is_err() {
+        let _removed = rustix::fs::unlinkat(directory, name, AtFlags::empty());
+    }
+    written
 }
 
-fn temporary_file_name() -> io::Result<String> {
+fn random_file_name(prefix: &str, suffix: &str) -> io::Result<String> {
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
-    let mut name = String::from(".admit-");
+    let mut name = String::from(prefix);
     push_lowercase_hex(&random, &mut name);
-    name.push_str(".tmp");
+    name.push_str(suffix);
     Ok(name)
 }
 

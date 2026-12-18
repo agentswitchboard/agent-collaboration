@@ -118,11 +118,20 @@ impl InteractiveSessionAdmissionService {
                 let harness =
                     InteractiveHarness::parse(&harness).map_err(|error| error.to_string())?;
                 let agent = session_id.try_into().map_err(|_| "invalid chat ID")?;
-                let link = registered().map_err(|error| error.to_string())?;
-                let record = credentials
+                let link = match registered() {
+                    Ok(link) => link,
+                    Err(reason) => return Ok(WorkspaceReply::Refused { reason }),
+                };
+                let record = match credentials
                     .read_admission_card(&link, &approval_id, &agent, harness, Some(&workspace_id))
                     .await
-                    .map_err(|error| error.to_string())?;
+                {
+                    Ok(record) => record,
+                    Err(crate::InteractiveAdmissionFailure::Selection(reason)) => {
+                        return Ok(WorkspaceReply::Refused { reason });
+                    }
+                    Err(error) => return Err(error.to_string()),
+                };
                 Ok(WorkspaceReply::Approval {
                     approval: SessionApprovalSummary::from(&record),
                 })

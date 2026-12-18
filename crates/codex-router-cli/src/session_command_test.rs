@@ -10,6 +10,7 @@ use super::{
     ResolvedAdmission, SessionAdmitArguments, SessionCommand, SessionCommandError,
     resolve_admission, run_session_admit,
 };
+use crate::session_test_host::operator_socket_root;
 
 const WORKSPACE: &str = "019f0000-0000-7000-8000-000000000701";
 const APPROVAL: &str = "019f0000-0000-7000-8000-000000000a01";
@@ -234,7 +235,7 @@ async fn admit_sends_the_resolved_chat_over_the_operator_socket_and_prints_json(
 }
 
 async fn immediate_admission_json(wait: bool) {
-    let root = tempfile::Builder::new().prefix("admit-").tempdir().unwrap();
+    let root = operator_socket_root();
     let summary = admitted_summary(root.path());
     let answered = summary.clone();
     let server = serve_one_exchange(root.path(), move |request| {
@@ -318,7 +319,7 @@ fn admitted_summary(root: &std::path::Path) -> AdmittedSessionSummary {
 
 /// Runs a text-mode admission against a Host that answers `summary`, and answers stdout.
 async fn admit_as_text(summary: AdmittedSessionSummary) -> String {
-    let root = tempfile::Builder::new().prefix("admit-").tempdir().unwrap();
+    let root = operator_socket_root();
     let server = serve_one_exchange(root.path(), move |request| {
         HostTerminalResponse::new(
             request,
@@ -411,7 +412,7 @@ fn pending_summary() -> PendingSessionAdmissionSummary {
 
 /// An admit the Host answers with a pending owner approval, as `--json` or text.
 async fn admit_pending(json: bool) -> (OperatorRequest, String) {
-    let root = tempfile::Builder::new().prefix("admit-").tempdir().unwrap();
+    let root = operator_socket_root();
     let server = serve_one_exchange(root.path(), |request| {
         HostTerminalResponse::new(
             request,
@@ -437,8 +438,7 @@ async fn admit_pending(json: bool) -> (OperatorRequest, String) {
     (server.await.unwrap(), String::from_utf8(stdout).unwrap())
 }
 
-/// D119 P1: a first admit only raises the owner's approval; the CLI prints
-/// its id and the exact command to run once it is approved.
+/// A first admit prints the approval and how to finish it if needed.
 #[tokio::test]
 async fn a_pending_admission_prints_the_approval_and_the_next_command() {
     let (request, printed) = admit_pending(false).await;
@@ -461,6 +461,10 @@ async fn a_pending_admission_prints_the_approval_and_the_next_command() {
         "{printed}"
     );
     // D118, D122: the owner's clickable Switchboard link for this approval.
+    assert!(
+        printed.contains("The Host can then finish the admission automatically."),
+        "{printed}"
+    );
     assert!(
         printed.contains(&format!(
             "  approve in Switchboard: https://app.getagentswitchboard.com/approvals/{APPROVAL}\n"
@@ -500,7 +504,7 @@ async fn a_pending_admission_prints_the_approval_and_the_next_command() {
 /// The approved id travels to the Host exactly as given.
 #[tokio::test]
 async fn an_approval_id_is_sent_with_the_admission() {
-    let root = tempfile::Builder::new().prefix("admit-").tempdir().unwrap();
+    let root = operator_socket_root();
     let summary = admitted_summary(root.path());
     let answered = summary.clone();
     let server = serve_one_exchange(root.path(), move |request| {
@@ -544,7 +548,7 @@ async fn an_approval_id_is_sent_with_the_admission() {
 
 #[tokio::test]
 async fn a_host_refusal_is_reported_as_not_admitted_with_its_reason() {
-    let root = tempfile::Builder::new().prefix("admit-").tempdir().unwrap();
+    let root = operator_socket_root();
     let server = serve_one_exchange(root.path(), |request| {
         HostTerminalResponse::new(
             request,

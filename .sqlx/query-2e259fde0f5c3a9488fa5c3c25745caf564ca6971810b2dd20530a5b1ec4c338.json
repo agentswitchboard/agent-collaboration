@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pending_session_admissions (\n                 pending_admission_id, approval_id, agent_session_id, endpoint_service_id,\n                 endpoint_id, harness, workspace_id, machine_id, enrollment_id,\n                 organization_id, expires_at, created_at, updated_at\n             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)\n             ON CONFLICT(approval_id) DO UPDATE SET\n                 agent_session_id = excluded.agent_session_id,\n                 endpoint_service_id = excluded.endpoint_service_id,\n                 endpoint_id = excluded.endpoint_id,\n                 harness = excluded.harness,\n                 workspace_id = excluded.workspace_id,\n                 machine_id = excluded.machine_id,\n                 enrollment_id = excluded.enrollment_id,\n                 organization_id = excluded.organization_id,\n                 expires_at = excluded.expires_at,\n                 updated_at = max(pending_session_admissions.updated_at, excluded.updated_at)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "2e259fde0f5c3a9488fa5c3c25745caf564ca6971810b2dd20530a5b1ec4c338"
+}

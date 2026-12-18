@@ -2,8 +2,8 @@
 use super::{ADMIT_REQUEST_DEADLINE, SessionCommandError as Error};
 use crate::host_command::operator_client::send_operator_request_streaming;
 use codex_router_host::{
-    HostCoordinationPaths, OperatorFrame, OperatorRequest, TerminalClassification, WorkspaceAction,
-    WorkspaceEntry, WorkspacePage, WorkspaceReply,
+    HostCoordinationPaths, HostTerminalResponse, OperatorFrame, OperatorRequest,
+    TerminalClassification, WorkspaceAction, WorkspaceEntry, WorkspacePage, WorkspaceReply,
 };
 use std::{
     io::Write,
@@ -40,7 +40,14 @@ pub(super) async fn exchange(
     let Some(OperatorFrame::Terminal(terminal)) = frames.last() else {
         return Err(Error::MissingAdmittedSession);
     };
-    if terminal.request() != &request {
+    read_reply(&request, terminal)
+}
+
+pub(super) fn read_reply(
+    request: &OperatorRequest,
+    terminal: &HostTerminalResponse,
+) -> Result<WorkspaceReply, Error> {
+    if terminal.request() != request {
         return Err(Error::Refused(
             "operator answered a different request".into(),
         ));

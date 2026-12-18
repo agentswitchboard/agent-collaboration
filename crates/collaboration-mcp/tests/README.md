@@ -22,6 +22,9 @@ behind the session (always mid-turn) and Central's title list are stand-ins.
   ticket holds, and the refusal instead when a revocation lands between the
   reply's preparation and its hand-over; store failures answered as unavailable,
   never as a missing body or a refusal.
+- `mcp_preload_http`: initialize and catalog discovery while a Hop 1 token is
+  pending, session read and command refusals, tool dispatch with the bound actor,
+  and standard and RE2 tool schemas selected over stateless HTTP.
 
 ## `support/`
 

@@ -41,7 +41,14 @@ impl HostInteractiveSessionBearers {
                 "Run `codex-router session admit` again".to_owned()
             }
         };
-        BearerFileRefusal::new(error, next_step)
+        if matches!(
+            &error,
+            PersistentTokenError::File(interactive_session_token_file::TokenFileError::Io { .. })
+        ) {
+            BearerFileRefusal::temporary_io(error, next_step)
+        } else {
+            BearerFileRefusal::new(error, next_step)
+        }
     }
 }
 

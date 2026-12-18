@@ -1,4 +1,4 @@
-use std::{fs, sync::Arc};
+use std::{fs, os::unix::fs::PermissionsExt as _, sync::Arc};
 
 use collaboration_contracts::{
     McpTokenAuthOutcome, SessionMcpTokenAuthenticator, SessionTokenAtCreation, SessionTokenIssuance,
@@ -6,6 +6,7 @@ use collaboration_contracts::{
 use collaboration_protocol::{
     EndpointId, EndpointRef, OperationId, SessionId, SessionRef, UuidIdentity,
 };
+use interactive_session_token_file::ManagedSessionTokenFiles;
 
 use super::{PendingMcpTokenGuard, SessionMcpTokenRegistry};
 
@@ -131,8 +132,16 @@ fn pending_guard_revokes_on_drop_without_bind_and_startup_sweep_cleans_stale_fil
     let dir = tempfile::tempdir().expect("tempdir");
     let token_dir = dir.path().join("mcp-tokens");
     fs::create_dir_all(&token_dir).expect("mkdir");
+    fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o700)).unwrap();
     let stale = token_dir.join("mcp-00112233445566778899aabbccddeeff.token");
     fs::write(&stale, "old-secret").expect("write stale");
+    let managed = ManagedSessionTokenFiles::new(dir.path());
+    let stale_managed = managed.path_for("old-chat");
+    fs::write(&stale_managed, "old-secret").unwrap();
+    let stale_temporary = token_dir.join(".managed-00112233445566778899aabbccddeeff.tmp");
+    fs::write(&stale_temporary, "old-secret").unwrap();
+    let unrelated = token_dir.join(".managed-10112233445566778899aabbccddeeFF.tmp");
+    fs::write(&unrelated, "unrelated").unwrap();
     let persistent = token_dir.join(interactive_session_token_file::token_file_name("chat-1"));
     fs::write(&persistent, "admitted-session-token").expect("write persistent");
 
@@ -142,6 +151,9 @@ fn pending_guard_revokes_on_drop_without_bind_and_startup_sweep_cleans_stale_fil
         !stale.exists(),
         "startup sweep must remove stale token files"
     );
+    assert!(!stale_managed.exists());
+    assert!(!stale_temporary.exists());
+    assert!(unrelated.exists());
     assert!(
         persistent.exists(),
         "startup sweep must never remove an admitted session's persistent token file"
@@ -156,6 +168,13 @@ fn pending_guard_revokes_on_drop_without_bind_and_startup_sweep_cleans_stale_fil
     drop(guard);
     assert!(!file.exists(), "dropping guard must unlink pending file");
     assert!(!registry.bind_pending(&pending.handle(), test_session("late-bind")));
+
+    registry.mint_bound(test_session("new-chat"), None).unwrap();
+    assert!(managed.path_for("new-chat").exists());
+    registry.revoke_all();
+    assert!(!managed.path_for("new-chat").exists());
+    assert!(persistent.exists());
+    assert!(unrelated.exists());
 }
 
 #[tokio::test]
@@ -193,6 +212,7 @@ fn stale_generation_lease_revocation_never_clobbers_successor_generation() {
     let registry =
         Arc::new(SessionMcpTokenRegistry::with_stdio_token_dir(token_dir).expect("registry"));
     let session = test_session("session-gen-safety");
+    let managed = ManagedSessionTokenFiles::new(dir.path());
 
     let gen1 = registry
         .mint_bound(session.clone(), registry.stdio_token_dir())
@@ -200,6 +220,14 @@ fn stale_generation_lease_revocation_never_clobbers_successor_generation() {
     let gen1_lease = gen1.lease();
     let gen1_token = gen1.bearer_token().to_owned();
     let gen1_file = gen1.stdio_token_file().expect("gen 1 file").to_path_buf();
+    assert!(
+        managed
+            .read("session-gen-safety")
+            .unwrap()
+            .unwrap()
+            .as_str()
+            == gen1_token
+    );
 
     let gen2 = registry
         .mint_bound(session.clone(), registry.stdio_token_dir())
@@ -221,6 +249,14 @@ fn stale_generation_lease_revocation_never_clobbers_successor_generation() {
         McpTokenAuthOutcome::Authenticated(session.clone())
     );
     assert!(gen2_file.exists());
+    assert!(
+        managed
+            .read("session-gen-safety")
+            .unwrap()
+            .unwrap()
+            .as_str()
+            == gen2_token
+    );
 
     // Revoking gen 2's exact lease revokes gen 2 and unlinks its 0600 file.
     assert!(registry.revoke_lease(&session, &gen2_lease));
@@ -229,6 +265,7 @@ fn stale_generation_lease_revocation_never_clobbers_successor_generation() {
         McpTokenAuthOutcome::Rejected
     );
     assert!(!gen2_file.exists());
+    assert!(managed.read("session-gen-safety").unwrap().is_none());
 }
 
 #[test]
@@ -295,9 +332,11 @@ fn generation_custody_adopt_initial_lease_revokes_only_initial_generation() {
 fn settle_for_activation_binds_only_when_live_session_is_retained() {
     let dir = tempfile::tempdir().expect("tempdir");
     let registry = Arc::new(
-        SessionMcpTokenRegistry::with_stdio_token_dir(dir.path().to_path_buf()).expect("registry"),
+        SessionMcpTokenRegistry::with_stdio_token_dir(dir.path().join("mcp-tokens"))
+            .expect("registry"),
     );
     let session = test_session("settle-for-activation");
+    let managed = ManagedSessionTokenFiles::new(dir.path());
 
     // Non-retained activation revokes immediately and returns None.
     let (prepared_invalid, custody_invalid) = crate::PendingCreateTokenCustody::mint_for_create(
@@ -318,6 +357,7 @@ fn settle_for_activation_binds_only_when_live_session_is_retained() {
         McpTokenAuthOutcome::Rejected
     );
     assert!(!file_invalid.exists());
+    assert!(managed.read("settle-for-activation").unwrap().is_none());
 
     // Retained activation binds and returns the active lease.
     let (prepared_live, custody_live) = crate::PendingCreateTokenCustody::mint_for_create(
@@ -336,12 +376,76 @@ fn settle_for_activation_binds_only_when_live_session_is_retained() {
         McpTokenAuthOutcome::Authenticated(session.clone())
     );
     assert!(file_live.exists());
+    assert!(
+        managed
+            .read("settle-for-activation")
+            .unwrap()
+            .unwrap()
+            .as_str()
+            == prepared_live.bearer_token.as_str()
+    );
     registry.revoke_lease(&session, &lease);
     assert_eq!(
         registry.authenticate(prepared_live.bearer_token.as_str()),
         McpTokenAuthOutcome::Rejected
     );
     assert!(!file_live.exists());
+    assert!(managed.read("settle-for-activation").unwrap().is_none());
+}
+
+#[test]
+fn a_mismatched_bearer_cannot_publish_or_consume_another_pending_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry =
+        SessionMcpTokenRegistry::with_stdio_token_dir(dir.path().join("mcp-tokens")).unwrap();
+    let session = test_session("pending-proof");
+    let managed = ManagedSessionTokenFiles::new(dir.path());
+    let pending = registry
+        .mint_pending(test_endpoint(), OperationId::generate(), None)
+        .unwrap();
+    let other = registry
+        .mint_pending(test_endpoint(), OperationId::generate(), None)
+        .unwrap();
+
+    let refused = registry.bind_pending_lease_with_token(
+        &pending.handle(),
+        session.clone(),
+        other.bearer_token(),
+    );
+
+    assert!(refused.is_none());
+    assert!(managed.read("pending-proof").unwrap().is_none());
+    let lease = registry
+        .bind_pending_lease_with_token(&pending.handle(), session.clone(), pending.bearer_token())
+        .unwrap();
+    assert!(managed.read("pending-proof").unwrap().unwrap().as_str() == pending.bearer_token());
+    assert!(registry.revoke_lease(&session, &lease));
+}
+
+#[test]
+fn a_failed_managed_publish_keeps_the_pending_bearer_bound_for_http() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry =
+        SessionMcpTokenRegistry::with_stdio_token_dir(dir.path().join("mcp-tokens")).unwrap();
+    let session = test_session("publish-blocked");
+    let managed = ManagedSessionTokenFiles::new(dir.path());
+    fs::create_dir(managed.path_for("publish-blocked")).unwrap();
+    let pending = registry
+        .mint_pending(test_endpoint(), OperationId::generate(), None)
+        .unwrap();
+
+    let bound = registry.bind_pending_lease_with_token(
+        &pending.handle(),
+        session.clone(),
+        pending.bearer_token(),
+    );
+
+    assert!(bound.is_some());
+    assert_eq!(
+        registry.authenticate(pending.bearer_token()),
+        McpTokenAuthOutcome::Authenticated(session)
+    );
+    assert!(managed.path_for("publish-blocked").is_dir());
 }
 
 #[cfg(unix)]

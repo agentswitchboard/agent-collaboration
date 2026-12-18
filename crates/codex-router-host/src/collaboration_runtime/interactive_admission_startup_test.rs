@@ -45,6 +45,24 @@ pub(super) const CURSOR_CHAT: &str = "direct-cursor-chat";
 /// After every flush mark the direct message below may need.
 const DUE: &str = "2030-03-17T19:00:00Z";
 
+fn admission_socket_root() -> tempfile::TempDir {
+    // Leave room for the enrolled Mac's /m/codex-native.sock in a long checkout.
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .join("tmp");
+    if std::env::temp_dir().starts_with(&scratch) {
+        tempfile::Builder::new()
+            .prefix("")
+            .rand_bytes(4)
+            .tempdir_in(scratch)
+            .unwrap()
+    } else {
+        collaboration_central_tokio::test_support::socket_root().unwrap()
+    }
+}
+
 pub(super) async fn enroll(
     central: &MachineLinkFixture,
     parent: &Path,
@@ -335,7 +353,7 @@ async fn direct_chats_admitted_over_the_operator_socket_reach_central_and_surviv
     // Arrange
     let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
     let central = start_session_link_fixture(clock.clone()).await.unwrap();
-    let parent = collaboration_central_tokio::test_support::socket_root().unwrap();
+    let parent = admission_socket_root();
     let enrolled = Arc::new(enroll(&central, parent.path(), clock.clone()).await);
     let root = enrolled.root().to_owned();
     let machine = enrolled.address.machine_id.clone();
@@ -535,7 +553,7 @@ async fn direct_chats_admitted_over_the_operator_socket_reach_central_and_surviv
 async fn cold_offline_startup_reloads_persisted_tokens_and_confirms_without_connected_link() {
     let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
     let central = start_session_link_fixture(clock.clone()).await.unwrap();
-    let parent = collaboration_central_tokio::test_support::socket_root().unwrap();
+    let parent = admission_socket_root();
     let enrolled = Arc::new(enroll(&central, parent.path(), clock.clone()).await);
     let root = enrolled.root().to_owned();
     let link = DialAddress::test_loopback(

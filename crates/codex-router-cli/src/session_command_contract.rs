@@ -24,12 +24,11 @@ can use Central-backed collaboration (board, messages, wakes) and start delegate
 When --workspace is omitted, a sole allowed workspace wins, then the nearest folder
 default, then the Mac default. Use default-workspace show to list the choices.
 A new chat needs this Mac's owner to approve it. The first admit asks Central for that
-approval and prints its approval id and the Switchboard link where the owner approves it;
-nothing is stored and no token is issued. With --wait the command stays until the owner
-decides, then finishes the admission itself. Without it, run the same admit again with
---approval-id <approval-id> once it is approved. If saving the credential fails, the same
-admit with the same --approval-id recovers it. Admitting an admitted chat again keeps its
-credential and token and needs no approval.
+approval and prints its approval id and Switchboard link. The Host can finish the
+admission automatically after approval. With --wait, the command stays for the owner's
+decision and confirms admission. If admission still needs to finish, run the same admit
+with --approval-id <approval-id> after approval. Admitting an admitted chat again keeps
+its credential and token and needs no approval.
 
 Without --session, the chat is found from SWITCHBOARD_SESSION_ID, or from exactly one of
 ANTIGRAVITY_CONVERSATION_ID, CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or

@@ -22,8 +22,8 @@ use super::{
     CALL_BUDGET, ProviderSessionRegistration, RegistrationFailure, attachment_uses_enrollment,
     attachment_uses_link,
     registration_state::{
-        RegisterFailure, RegistrationAttempt, RegistrationEndDuty, SaveDisposition, StartupDuty,
-        StartupRegistration, StartupSnapshotState, save_disposition,
+        OpenBindingFailure, RegisterFailure, RegistrationAttempt, RegistrationEndDuty,
+        SaveDisposition, StartupDuty, StartupRegistration, StartupSnapshotState, save_disposition,
     },
     replacement_for,
 };
@@ -298,12 +298,22 @@ impl ProviderSessionRegistration {
                 }
             }
             StartupDuty::Validate(binding) => {
-                if self.open_binding(target, attachment, binding).await.is_ok() {
-                    self.read_custody.checked(target);
-                    return None;
+                match self.open_binding(target, attachment, binding).await {
+                    Ok(_) => {
+                        self.read_custody.checked(target);
+                        None
+                    }
+                    Err(OpenBindingFailure::Transient(_)) => Some(duty.clone()),
+                    Err(OpenBindingFailure::Permanent(_)) => {
+                        self.end_unreadable_binding(
+                            link,
+                            pending,
+                            &binding.central_session_id,
+                            close_local,
+                        )
+                        .await
+                    }
                 }
-                self.end_unreadable_binding(link, pending, &binding.central_session_id, close_local)
-                    .await
             }
             StartupDuty::EndBinding(central_session_id) => {
                 self.end_unreadable_binding(link, pending, central_session_id, close_local)
@@ -380,14 +390,25 @@ impl ProviderSessionRegistration {
                 && &binding.central_session_id == central_session_id
                 && attachment_uses_link(&attachment, link)
             {
-                let secret = self.open_binding(&target, &attachment, &binding).await?;
+                let secret = self
+                    .open_binding(&target, &attachment, &binding)
+                    .await
+                    .map_err(OpenBindingFailure::into_registration_failure)?;
                 return Ok(SessionCreator::Session {
                     session_id: central_session_id.clone(),
                     presented: PresentedSessionSecret::Secret { secret },
                 });
             }
         }
-        Err(RegistrationFailure::Authority)
+        let secret = self
+            .interactive_sessions()
+            .creator_secret_by_central_id(link, central_session_id)
+            .await?
+            .ok_or(RegistrationFailure::Authority)?;
+        Ok(SessionCreator::Session {
+            session_id: central_session_id.clone(),
+            presented: PresentedSessionSecret::Secret { secret },
+        })
     }
 
     async fn catch_up_endings<Close: Future<Output = ()>>(
@@ -543,3 +564,7 @@ impl ProviderSessionRegistration {
 fn same_enrollment(first: &RegisteredWorkLink, second: &RegisteredWorkLink) -> bool {
     first.enrollment() == second.enrollment()
 }
+
+#[cfg(test)]
+#[path = "provider_registration_recovery_test.rs"]
+mod tests;

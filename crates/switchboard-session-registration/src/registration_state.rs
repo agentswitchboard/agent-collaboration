@@ -25,6 +25,7 @@ pub enum RegistrationFailure {
     AddressEnded,
     Refused(RegisterSessionRefusal),
     Store,
+    KeyUnavailable,
     PossiblySent,
 }
 
@@ -86,9 +87,23 @@ impl RegistrationFailure {
                 "the session admission approval is not approved, already used, expired, or for another chat"
             }
             Self::Store => "the Mac could not save the session registration",
+            Self::KeyUnavailable => "the session key in the Keychain is temporarily unavailable",
             Self::PossiblySent => {
                 "Central may have received the session registration; the session is unavailable"
             }
+        }
+    }
+}
+
+pub(super) enum OpenBindingFailure {
+    Transient(RegistrationFailure),
+    Permanent(RegistrationFailure),
+}
+
+impl OpenBindingFailure {
+    pub(super) fn into_registration_failure(self) -> RegistrationFailure {
+        match self {
+            Self::Transient(failure) | Self::Permanent(failure) => failure,
         }
     }
 }

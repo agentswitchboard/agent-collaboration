@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs::{self, DirBuilder, OpenOptions},
     future::Future,
     io::{self, Write},
@@ -195,6 +196,113 @@ fn relative_path_between(from_dir: &Path, to_dir: &Path) -> Result<String, Probe
 
 fn profile_app_data_dir(profile_home: &Path) -> PathBuf {
     profile_home.join(".gemini").join("antigravity-cli")
+}
+
+fn is_real_profile_directory(directory: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(directory) {
+        Ok(metadata) if metadata.is_dir() => Ok(true),
+        Ok(_) => {
+            tracing::warn!("skipping Antigravity MCP cache cleanup at a non-directory path");
+            Ok(false)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn managed_profile_home(router_root: &Path, profile_home: &Path) -> io::Result<Option<PathBuf>> {
+    let router_root: PathBuf = router_root.components().collect();
+    if !is_real_profile_directory(&router_root)? {
+        return Ok(None);
+    }
+    let canonical_root = router_root.canonicalize()?;
+    let Ok(account_home) = profile_home
+        .strip_prefix(&canonical_root)
+        .or_else(|_| profile_home.strip_prefix(&router_root))
+        .and_then(|relative| relative.strip_prefix("antigravity-accounts"))
+    else {
+        return Ok(None);
+    };
+    let mut components = account_home.components();
+    let (Some(Component::Normal(account)), Some(Component::Normal(home)), None) =
+        (components.next(), components.next(), components.next())
+    else {
+        return Ok(None);
+    };
+    if home != "home" {
+        return Ok(None);
+    }
+
+    let accounts = canonical_root.join("antigravity-accounts");
+    let account = accounts.join(account);
+    let profile = account.join(home);
+    if std::env::var_os("HOME")
+        .and_then(|home| PathBuf::from(home).canonicalize().ok())
+        .is_some_and(|home| profile == home)
+    {
+        return Ok(None);
+    }
+    for directory in [&accounts, &account, &profile] {
+        if !is_real_profile_directory(directory)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(profile))
+}
+
+fn is_router_mcp_cache_name(name: &OsStr) -> bool {
+    let Some((server_name, hash)) = name.to_str().and_then(|name| name.rsplit_once('_')) else {
+        return false;
+    };
+    matches!(
+        server_name,
+        "router-session" | "router-coordination" | "router-workspace"
+    ) && hash.len() == 8
+        && hash
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Discard MCP caches for the previous Host listener before starting a managed AGY profile.
+pub fn prune_stale_router_mcp_cache_dirs(
+    router_root: &Path,
+    profile_home: &Path,
+) -> io::Result<usize> {
+    let Some(profile_home) = managed_profile_home(router_root, profile_home)? else {
+        return Ok(0);
+    };
+    let gemini_dir = profile_home.join(".gemini");
+    let app_data_dir = profile_app_data_dir(&profile_home);
+    let mcp_dir = app_data_dir.join("mcp");
+    for directory in [&gemini_dir, &app_data_dir, &mcp_dir] {
+        if !is_real_profile_directory(directory)? {
+            return Ok(0);
+        }
+    }
+
+    let mut pruned = 0;
+    for entry in fs::read_dir(mcp_dir)? {
+        let result = entry.and_then(|entry| {
+            if !is_router_mcp_cache_name(&entry.file_name()) {
+                return Ok(false);
+            }
+            let path = entry.path();
+            if !fs::symlink_metadata(&path)?.is_dir() {
+                return Ok(false);
+            }
+            fs::remove_dir_all(path)?;
+            Ok(true)
+        });
+        match result {
+            Ok(true) => pruned += 1,
+            Ok(false) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(error = %error.kind(), "could not prune Antigravity MCP cache entry");
+            }
+        }
+    }
+    Ok(pruned)
 }
 
 fn ensure_profile_directories(profile_home: &Path, app_data_dir: &Path) -> io::Result<()> {

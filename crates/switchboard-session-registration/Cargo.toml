@@ -25,10 +25,12 @@ switchboard-session-store.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 tokio-util.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 workspace-ids.workspace = true
 
 [dev-dependencies]
+sqlx = { workspace = true, features = ["sqlite"] }
 central-link-client.workspace = true
 fleet-rpc.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }

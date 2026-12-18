@@ -148,6 +148,7 @@ pub struct InteractiveSessionCredentials {
     /// Set once a reload has required a bearer for every stored interactive credential.
     /// Until then no interactive credential answers a local binding or a Central proof.
     proofs_open: Arc<AtomicBool>,
+    pub(crate) reload_wake: Arc<tokio::sync::Notify>,
 }
 
 impl InteractiveSessionCredentials {
@@ -165,6 +166,7 @@ impl InteractiveSessionCredentials {
             managed_sessions: managed_sessions.as_ref().map(Arc::downgrade),
             clock,
             proofs_open: Arc::new(AtomicBool::new(false)),
+            reload_wake: Arc::default(),
         }
     }
 
@@ -210,13 +212,14 @@ impl InteractiveSessionCredentials {
         &self,
         request: InteractiveAdmissionRequest,
     ) -> Result<InteractiveAdmissionStep, InteractiveAdmissionFailure> {
-        self.admit_bound(request, None).await
+        self.admit_bound(request, None, None).await
     }
 
     pub(crate) async fn admit_bound(
         &self,
         request: InteractiveAdmissionRequest,
         expected: Option<&crate::AdmissionSelection>,
+        queue: Option<&crate::pending_admission_queue::PendingAdmissionQueue>,
     ) -> Result<InteractiveAdmissionStep, InteractiveAdmissionFailure> {
         let agent_session_id =
             workspace_ids::SessionId::try_from(String::from(request.session.session_id.clone()))
@@ -244,15 +247,22 @@ impl InteractiveSessionCredentials {
             let standing = crate::SessionApprovalSummary::from(&approval).standing;
             match standing {
                 crate::SessionApprovalStanding::Pending => {
-                    return Ok(InteractiveAdmissionStep::PendingApproval(
-                        PendingInteractiveAdmission {
-                            approval_id: approval.approval_id,
-                            session: request.session,
-                            workspace_id: approval.workspace_id,
-                            harness: request.harness,
-                            expires_at: approval.expires_at,
-                        },
-                    ));
+                    let pending = PendingInteractiveAdmission {
+                        approval_id: approval.approval_id,
+                        session: request.session,
+                        workspace_id: approval.workspace_id,
+                        harness: request.harness,
+                        expires_at: approval.expires_at,
+                    };
+                    if let Some(queue) = queue {
+                        queue
+                            .enqueue(
+                                pending.for_enrollment(&agent_session_id, link.enrollment()),
+                                self.clock.utc_now(),
+                            )
+                            .await;
+                    }
+                    return Ok(InteractiveAdmissionStep::PendingApproval(pending));
                 }
                 crate::SessionApprovalStanding::Approved | crate::SessionApprovalStanding::Used => {
                 }
@@ -315,6 +325,14 @@ impl InteractiveSessionCredentials {
                 .await?
             {
                 AdmissionApprovalLookup::Pending(pending) => {
+                    if let Some(queue) = queue {
+                        queue
+                            .enqueue(
+                                pending.for_enrollment(&agent_session_id, link.enrollment()),
+                                self.clock.utc_now(),
+                            )
+                            .await;
+                    }
                     return Ok(InteractiveAdmissionStep::PendingApproval(pending));
                 }
                 AdmissionApprovalLookup::Approved(id) => id,

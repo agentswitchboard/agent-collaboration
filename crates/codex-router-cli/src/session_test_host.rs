@@ -7,6 +7,7 @@ use codex_router_host::{
     RemoteControlCondition, RouterCondition, SessionApprovalAction, SessionApprovalStanding,
     SessionApprovalSummary, TerminalClassification, decode_operator_request, encode_operator_frame,
 };
+use router_clock::RuntimeClock as _;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 pub(crate) const WORKSPACE: &str = "019f0000-0000-7000-8000-000000000701";
@@ -14,6 +15,15 @@ pub(crate) const APPROVAL: &str = "019f0000-0000-7000-8000-000000000a01";
 
 /// One scripted Host answer to the request it received.
 pub(crate) type ScriptedAnswer = Box<dyn FnOnce(OperatorRequest) -> HostTerminalResponse + Send>;
+
+pub(crate) fn operator_socket_root() -> tempfile::TempDir {
+    // Leave room for host.sock when TMPDIR itself is deep.
+    tempfile::Builder::new()
+        .prefix("")
+        .rand_bytes(4)
+        .tempdir()
+        .unwrap()
+}
 
 pub(crate) fn snapshot() -> HostSnapshot {
     HostSnapshot::new(HostSnapshotDimensions {
@@ -37,6 +47,14 @@ pub(crate) fn serve_script(
     root: &std::path::Path,
     script: Vec<ScriptedAnswer>,
 ) -> tokio::task::JoinHandle<Vec<OperatorRequest>> {
+    serve_socket_script(root, script.into_iter().map(Some).collect())
+}
+
+/// A missing answer closes that exchange before a terminal frame is sent.
+pub(crate) fn serve_socket_script(
+    root: &std::path::Path,
+    script: Vec<Option<ScriptedAnswer>>,
+) -> tokio::task::JoinHandle<Vec<OperatorRequest>> {
     let paths = HostCoordinationPaths::for_router_root(root);
     let listener = tokio::net::UnixListener::bind(paths.operator_socket()).unwrap();
     tokio::spawn(async move {
@@ -46,16 +64,39 @@ pub(crate) fn serve_script(
             let mut bytes = Vec::new();
             stream.read_to_end(&mut bytes).await.unwrap();
             let request = decode_operator_request(&bytes).unwrap();
-            let frame = OperatorFrame::terminal(answer(request.clone()));
-            stream
-                .write_all(&encode_operator_frame(&frame).unwrap())
-                .await
-                .unwrap();
+            if let Some(answer) = answer {
+                let frame = OperatorFrame::terminal(answer(request.clone()));
+                stream
+                    .write_all(&encode_operator_frame(&frame).unwrap())
+                    .await
+                    .unwrap();
+            }
             stream.shutdown().await.unwrap();
             received.push(request);
         }
         received
     })
+}
+
+/// Moves the clock only when a poll pause is pending, leaving socket I/O
+/// enough time to complete without competing with a ticking fake clock.
+pub(crate) async fn with_socket_polls_driven<Output>(
+    clock: &router_clock::ManualClock,
+    waiting: impl Future<Output = Output>,
+) -> Output {
+    let interval = crate::session_approval_wait::APPROVAL_POLL_INTERVAL;
+    let driving = async {
+        loop {
+            clock
+                .not_due_check_now(clock.monotonic_now().after(interval))
+                .await;
+            clock.advance(interval).unwrap();
+        }
+    };
+    tokio::select! {
+        output = waiting => output,
+        () = driving => panic!("the clock driver never ends"),
+    }
 }
 
 /// A succeeded answer that carries `approval`.

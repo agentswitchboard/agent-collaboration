@@ -100,7 +100,11 @@ fn command_principal(
         Some(VerifiedHttpCaller::Reader(ReadCaller::AuthorityUnavailable)) => {
             Err(EndedBeforeLookup::Unavailable)
         }
-        Some(VerifiedHttpCaller::Reader(ReadCaller::Refused) | VerifiedHttpCaller::Agent(_))
+        Some(
+            VerifiedHttpCaller::Reader(ReadCaller::Refused)
+            | VerifiedHttpCaller::Agent(_)
+            | VerifiedHttpCaller::PendingAgent(_),
+        )
         | None => Err(EndedBeforeLookup::Refused),
     }
 }

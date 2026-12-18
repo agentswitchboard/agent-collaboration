@@ -80,7 +80,7 @@ impl InteractiveHarness {
         }
     }
 
-    pub(super) const fn from_stored(stored: StoredCredentialHarness) -> Self {
+    pub(crate) const fn from_stored(stored: StoredCredentialHarness) -> Self {
         match stored {
             StoredCredentialHarness::Antigravity => Self::Antigravity,
             StoredCredentialHarness::Claude => Self::Claude,

@@ -5,7 +5,7 @@
 
 use codex_router_secret_store::model::SecretStoreError;
 use collaboration_protocol::SessionRef;
-use switchboard_credentials_store::StoredSessionCredential;
+use switchboard_credentials_store::{SessionCredentialStoreError, StoredSessionCredential};
 use switchboard_message_system::{
     RegisteredWorkLink,
     session_proof::RequestSessionProofRefusal,
@@ -24,6 +24,10 @@ pub(crate) struct InteractiveCreatorFacts {
 }
 
 impl InteractiveSessionCredentials {
+    fn notify_bearer_reload(&self) {
+        self.reload_wake.notify_one();
+    }
+
     /// Local custody check: the address has an interactive credential for the enrollment
     /// recorded for this Mac.
     pub(crate) async fn current_local_binding(
@@ -31,6 +35,7 @@ impl InteractiveSessionCredentials {
         address: &workspace_ids::SessionRef,
     ) -> Result<(), RequestSessionProofRefusal> {
         if !self.interactive_proofs_open() {
+            self.notify_bearer_reload();
             return Err(RequestSessionProofRefusal::TemporarilyUnavailable);
         }
         let enrollment = self
@@ -65,6 +70,7 @@ impl InteractiveSessionCredentials {
         // Until a reload has marked every stored credential bearer-required, a bearerless
         // call naming one could prove; answer nothing rather than risk it.
         if !self.interactive_proofs_open() {
+            self.notify_bearer_reload();
             return Err(WakeToolRefusal::NoCentralLink);
         }
         let Some((credential, link)) = self.read_proof_binding(address).await? else {
@@ -120,15 +126,52 @@ impl InteractiveSessionCredentials {
         {
             return Ok(None);
         }
-        let secret = self
-            .unseal(&credential)
-            .await
-            .map_err(|_| RegistrationFailure::Authority)?;
+        let secret = self.unseal_creator_secret(&credential).await?;
         Ok(Some(InteractiveCreatorFacts {
             central_session_id: credential.central_session_id,
             workspace_id: credential.workspace_id,
             secret,
         }))
+    }
+
+    /// Recover a saved interactive creator when a launched child's record only holds its Central id.
+    pub(crate) async fn creator_secret_by_central_id(
+        &self,
+        link: &RegisteredWorkLink,
+        central_session_id: &CentralSessionId,
+    ) -> Result<Option<fleet_identity_protocol::SessionSecret>, RegistrationFailure> {
+        let credential = self
+            .credentials
+            .lock()
+            .await
+            .lookup_session_credential_by_central_id(central_session_id)
+            .await;
+        let credential = match credential {
+            Ok(Some(credential)) => credential,
+            Ok(None) | Err(SessionCredentialStoreError::InvalidRecord) => return Ok(None),
+            Err(_) => return Err(RegistrationFailure::Store),
+        };
+        if !credential_uses_enrollment(&credential, link.enrollment())
+            || !self
+                .is_interactive(&credential)
+                .await
+                .map_err(|()| RegistrationFailure::Store)?
+        {
+            return Ok(None);
+        }
+        self.unseal_creator_secret(&credential).await.map(Some)
+    }
+
+    async fn unseal_creator_secret(
+        &self,
+        credential: &StoredSessionCredential,
+    ) -> Result<fleet_identity_protocol::SessionSecret, RegistrationFailure> {
+        self.unseal(credential).await.map_err(|error| match error {
+            SecretStoreError::KeyUnavailable | SecretStoreError::Filesystem { .. } => {
+                RegistrationFailure::KeyUnavailable
+            }
+            _ => RegistrationFailure::Authority,
+        })
     }
 
     async fn read_proof_binding(

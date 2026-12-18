@@ -25,6 +25,7 @@ use workspace_ids::{CentralSessionId, WorkspaceId};
 use crate::{
     AdmittedProviderStart, PreparedRegistration, ProviderSessionRegistration,
     ProviderStartAuthority, RegistrationFailure, attachment_uses_link,
+    registration_state::OpenBindingFailure,
 };
 
 impl PreparedRegistration {
@@ -367,7 +368,8 @@ impl ProviderSessionRegistration {
         }
         let secret = match self.open_binding(session, &attachment, &binding).await {
             Ok(secret) => secret,
-            Err(failure) => {
+            Err(OpenBindingFailure::Transient(failure)) => return Err(failure),
+            Err(OpenBindingFailure::Permanent(failure)) => {
                 let _ended = self
                     .end(
                         &link,

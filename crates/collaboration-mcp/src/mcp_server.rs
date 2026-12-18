@@ -104,6 +104,7 @@ pub(crate) struct ToolSurface {
     endpoint: McpEndpoint,
     router: ToolRouter<CollaborationMcpServer>,
     tools: Vec<Tool>,
+    re2_tools: Vec<Tool>,
 }
 
 impl ToolSurface {
@@ -125,10 +126,13 @@ impl ToolSurface {
             tools.extend(session_read_tools::read_tool_catalog());
             tools.extend(session_command_tools::command_tool_catalog());
         }
+        let mut re2_tools = tools.clone();
+        collaboration_client::re2_schema_patterns::rewrite_tools_for_re2(&mut re2_tools);
         Self {
             endpoint,
             router,
             tools,
+            re2_tools,
         }
     }
 
@@ -429,6 +433,20 @@ fn normalize_schema_or_schema_array(schema: &mut serde_json::Value) {
     }
 }
 
+fn requests_re2_schema_patterns(
+    context: &rmcp::service::RequestContext<rmcp::service::RoleServer>,
+) -> bool {
+    context
+        .extensions
+        .get::<http::request::Parts>()
+        .and_then(|parts| parts.uri.query())
+        .is_some_and(|query| {
+            query
+                .split('&')
+                .any(|parameter| parameter == "schemaPatterns=re2")
+        })
+}
+
 impl ServerHandler for CollaborationMcpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
@@ -461,7 +479,24 @@ impl ServerHandler for CollaborationMcpServer {
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
         let caller = context.ct.clone();
-        let authenticated = match caller_auth::agent_caller(&context) {
+        // Resolve a pending bearer only for a tool call, under the same disconnect and
+        // shutdown tracking used for dispatch. Nothing has taken effect during this wait.
+        let authenticated = self
+            .tool_calls
+            .run(
+                caller_auth::resolve_agent_caller(&context),
+                caller.clone(),
+                |ended| {
+                    Err(Box::new(match ended {
+                        CallEndedEarly::CallerDisconnected => {
+                            caller_cancelled(OperationEffect::None)
+                        }
+                        CallEndedEarly::AbortedAtShutdown => call_abandoned_at_shutdown(),
+                    }))
+                },
+            )
+            .await;
+        let authenticated = match authenticated {
             Ok(authenticated) => authenticated,
             Err(refused) => return Ok(CallToolResponse::Complete(*refused)),
         };
@@ -514,9 +549,14 @@ impl ServerHandler for CollaborationMcpServer {
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
+        context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> Result<ListToolsResult, rmcp::ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.surface.tools.clone())
+        let tools = if requests_re2_schema_patterns(&context) {
+            &self.surface.re2_tools
+        } else {
+            &self.surface.tools
+        };
+        Ok(ListToolsResult::with_all_items(tools.clone())
             .with_ttl_ms(0)
             .with_cache_scope(CacheScope::Private))
     }

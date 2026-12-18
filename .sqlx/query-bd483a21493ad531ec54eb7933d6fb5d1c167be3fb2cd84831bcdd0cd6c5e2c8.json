@@ -1,0 +1,170 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT pending_admission_id AS \"pending_admission_id!: _\", approval_id AS \"approval_id!: _\",\n                  agent_session_id AS \"agent_session_id!: _\", endpoint_service_id AS \"endpoint_service_id!: _\",\n                  endpoint_id AS \"endpoint_id!: _\", harness AS \"harness!: _\",\n                  workspace_id AS \"workspace_id!: _\", machine_id AS \"machine_id!: _\",\n                  enrollment_id AS \"enrollment_id!: _\", organization_id AS \"organization_id!: _\",\n                  expires_at AS \"expires_at!: _\", created_at AS \"created_at!: _\", updated_at AS \"updated_at!: _\"\n           FROM pending_session_admissions ORDER BY created_at ASC, pending_admission_id ASC",
+  "describe": {
+    "columns": [
+      {
+        "name": "pending_admission_id!: _",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "pending_admission_id"
+          }
+        }
+      },
+      {
+        "name": "approval_id!: _",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "approval_id"
+          }
+        }
+      },
+      {
+        "name": "agent_session_id!: _",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "agent_session_id"
+          }
+        }
+      },
+      {
+        "name": "endpoint_service_id!: _",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "endpoint_service_id"
+          }
+        }
+      },
+      {
+        "name": "endpoint_id!: _",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "endpoint_id"
+          }
+        }
+      },
+      {
+        "name": "harness!: _",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "harness"
+          }
+        }
+      },
+      {
+        "name": "workspace_id!: _",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "machine_id!: _",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "name": "enrollment_id!: _",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "enrollment_id"
+          }
+        }
+      },
+      {
+        "name": "organization_id!: _",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "organization_id"
+          }
+        }
+      },
+      {
+        "name": "expires_at!: _",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "name": "created_at!: _",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!: _",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_session_admissions",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "bd483a21493ad531ec54eb7933d6fb5d1c167be3fb2cd84831bcdd0cd6c5e2c8"
+}

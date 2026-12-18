@@ -16,6 +16,7 @@ mod outbox_status;
 mod outbox_storage;
 mod outbox_store;
 mod outbox_views;
+pub mod pending_session_admission_store;
 mod schedule_attempt_store;
 pub use schedule_attempt_store::{
     PendingScheduleAttempt, PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptClaim,

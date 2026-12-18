@@ -1,25 +1,135 @@
-//! The real CLI presents an admitted interactive session's token file, calls unproven when
-//! the session has none, and refuses loudly when the file cannot be trusted.
-use collaboration_mcp::test_support::ServedCollaborationApi;
-use collaboration_service::ApplicationFixture;
-use std::{os::unix::fs::PermissionsExt as _, path::Path, process::Output};
+//! The real CLI discovers caller bearers and presents them to the served collaboration API.
+use collaboration_client::interactive_session_token::ManagedSessionTokenFiles;
+use collaboration_mcp::test_support::{ServedCollaborationApi, TestServeOptions};
+use collaboration_protocol::{EndpointRef, OperationId, SessionRef};
+use collaboration_service::{
+    ApplicationFixture, PendingCreateTokenCustody, SessionMcpTokenRegistry,
+};
+use serde_json::{Value, json};
+use std::{os::unix::fs::PermissionsExt as _, path::Path, process::Output, sync::Arc};
 
 const SESSION: &str = "019a0000-0000-7000-8000-0000000c1001";
 const TOKEN: &str = "sb_mcp_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-#[expect(clippy::unwrap_used, reason = "the fixture CLI must launch")]
 async fn endpoints_list_as_claude_session(service_directory: &Path) -> Output {
+    run_as_session(
+        service_directory,
+        "CLAUDE_CODE_SESSION_ID",
+        ["endpoints", "list"],
+    )
+    .await
+}
+
+#[expect(clippy::unwrap_used, reason = "the fixture CLI must launch")]
+async fn run_as_session(
+    service_directory: &Path,
+    identity_variable: &str,
+    command: [&str; 2],
+) -> Output {
     tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
-        .args(["endpoints", "list", "--json", "--service-directory"])
+        .args(command)
+        .args(["--json", "--service-directory"])
         .arg(service_directory)
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CURSOR_CONVERSATION_ID")
         .env_remove("ANTIGRAVITY_CONVERSATION_ID")
         .env_remove("SWITCHBOARD_SESSION_ID")
-        .env("CLAUDE_CODE_SESSION_ID", SESSION)
+        .env_remove("SWITCHBOARD_MCP_BEARER_TOKEN")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env(identity_variable, SESSION)
+        .kill_on_drop(true)
         .output()
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn managed_create_bearer_authenticates_the_cli_on_the_real_collaboration_router() {
+    // Use workspace scratch when the test runner's temp directory is too long for a Unix socket.
+    let mut socket_root = std::env::temp_dir().canonicalize().unwrap();
+    if socket_root.as_os_str().len() > 80 {
+        socket_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tmp")
+            .canonicalize()
+            .unwrap();
+    }
+    let service = tempfile::Builder::new()
+        .prefix("mt")
+        .rand_bytes(5)
+        .tempdir_in(socket_root)
+        .unwrap();
+    std::fs::set_permissions(service.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let registry = Arc::new(
+        SessionMcpTokenRegistry::with_stdio_token_dir(service.path().join("mcp-tokens")).unwrap(),
+    );
+    let application = ApplicationFixture::new(
+        "019a0000-0000-7000-8000-0000000c1002",
+        "019a0000-0000-7000-8000-0000000c1003",
+    )
+    .unwrap()
+    .with_clock(Arc::new(router_clock::ManualClock::new(Default::default())))
+    .build();
+    let endpoint = EndpointRef {
+        service_id: application.service_id().clone(),
+        endpoint_id: "antigravity-local".to_owned().try_into().unwrap(),
+    };
+    let caller = SessionRef {
+        endpoint: endpoint.clone(),
+        session_id: SESSION.to_owned().try_into().unwrap(),
+    };
+    let (_, custody) = PendingCreateTokenCustody::mint_for_create(
+        Some(&registry),
+        endpoint,
+        OperationId::generate(),
+    )
+    .unwrap();
+    let lease = custody.settle_for_activation(caller.clone(), true).unwrap();
+    let served = ServedCollaborationApi::start_with(
+        service.path(),
+        application,
+        TestServeOptions {
+            mcp_token_authenticator: Some(Arc::clone(&registry) as _),
+            ..TestServeOptions::default()
+        },
+    )
+    .unwrap();
+
+    let authenticated = run_as_session(
+        service.path(),
+        "ANTIGRAVITY_CONVERSATION_ID",
+        ["message", "inbox"],
+    )
+    .await;
+    assert_eq!(authenticated.status.code(), Some(3));
+    let refusal: Value = serde_json::from_slice(&authenticated.stdout).unwrap();
+    // Passing the Hop 1 guard reaches the fixture's downstream message-link boundary.
+    assert_eq!(
+        refusal["value"]["kind"],
+        json!("noMessageLink"),
+        "{refusal}"
+    );
+    assert!(authenticated.stderr.is_empty());
+
+    // The registry still holds the active lease and refuses bearerless calls for this session.
+    ManagedSessionTokenFiles::new(service.path())
+        .remove(SESSION)
+        .unwrap();
+    let bearerless = run_as_session(
+        service.path(),
+        "ANTIGRAVITY_CONVERSATION_ID",
+        ["message", "inbox"],
+    )
+    .await;
+    assert_eq!(bearerless.status.code(), Some(3));
+    let refusal: Value = serde_json::from_slice(&bearerless.stdout).unwrap();
+    assert_eq!(
+        refusal["value"]["kind"],
+        json!("transportUnavailable"),
+        "{refusal}"
+    );
+
+    assert!(registry.revoke_lease(&caller, &lease));
+    served.stop().await.unwrap();
 }
 
 #[expect(clippy::unwrap_used, reason = "the fixture directory must be created")]
