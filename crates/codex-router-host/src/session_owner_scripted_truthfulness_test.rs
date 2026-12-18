@@ -41,6 +41,9 @@ async fn scripted_unknown_setting_never_reports_applied_and_holds_prompts() {
     .await;
     let owner = setup.owner();
     let generation = live_generation(&owner);
+    let initial_mode = reopened_requested_mode(&setup).await;
+    assert_ne!(initial_mode.as_deref(), Some("plan"));
+
     let operation = Uuid::now_v7();
     let setting = OwnerSetting {
         change: RunAttempt {
@@ -50,6 +53,7 @@ async fn scripted_unknown_setting_never_reports_applied_and_holds_prompts() {
         kind: ProviderSettingKind::Mode,
     };
     let id = InputId::generate();
+    owner.expect_confirmed_mode(setting, "plan".into());
     let result = owner
         .settle(
             operation,
@@ -124,69 +128,128 @@ async fn scripted_unknown_setting_never_reports_applied_and_holds_prompts() {
     );
     assert!(owner.snapshots().borrow().settings_block_input);
     assert_eq!(observations(&mut setup), Vec::<ScriptObservation>::new());
+    let reopened_mode = reopened_requested_mode(&setup).await;
+    assert_eq!(reopened_mode, initial_mode);
+    assert_ne!(reopened_mode.as_deref(), Some("plan"));
     setup.door.shutdown().await;
+}
+
+async fn reopened_requested_mode(setup: &ScriptedSession) -> Option<String> {
+    ProviderOperationStore::open(&setup.fixture.path)
+        .await
+        .expect("reopen the session store")
+        .session_record(&setup.target)
+        .await
+        .expect("read retained session")
+        .expect("saved session remains available")
+        .resume
+        .requested_mode
 }
 
 #[tokio::test]
 async fn scripted_close_not_offered_retires_locally_without_claiming_closed() {
-    for (capable, outcome, state) in [
-        (true, CloseOutcome::NotEnqueued, SessionState::Unloaded),
-        (false, CloseOutcome::RouterOnly, SessionState::Closed),
-    ] {
-        let mut setup = ScriptedSession::load_saved(ScriptControls {
-            close_not_offered: true,
-            ..Default::default()
-        })
-        .await;
-        let owner = setup.owner();
-        let generation = live_generation(&owner);
-        let operation = record_operation(
-            &setup.fixture,
-            &setup.target,
-            ProviderOperationKind::ConversationClose,
-        )
-        .await;
-        let run = RunAttempt {
-            generation,
-            attempt: CloseAttempt(operation),
-        };
-        let command = if capable {
-            SessionOwnerCommand::Close {
-                generation,
-                attempt: run.attempt,
-            }
-        } else {
-            SessionOwnerCommand::CloseWithCapability(CloseRequest {
-                run,
-                provider_supports_close: false,
-            })
-        };
-        let result = owner
-            .settle(operation, command)
-            .await
-            .expect("close settles");
-        assert_eq!(
-            result.reply,
-            SessionOwnerReply::CloseFinished { run, outcome }
-        );
-        assert_eq!(outcome.remote_effect(), RemoteEffect::None);
-        owner
-            .snapshots()
-            .wait_for(|s| {
-                s.projection.state == state && s.publication == PublicationStatus::Current
-            })
-            .await
-            .expect("close published");
-        let target = ProviderIdentity::session_to_board(&setup.target).unwrap();
-        assert_eq!(setup.hub.state(target).await.unwrap(), state);
-        let mut expected = Vec::new();
-        if capable {
-            expected.push(ScriptObservation::CloseNotOffered(run));
-        }
-        expected.push(ScriptObservation::Retired(generation));
-        assert_eq!(observations(&mut setup), expected);
-        setup.door.shutdown().await;
+    let mut setup = ScriptedSession::load_saved(ScriptControls {
+        close_not_offered: true,
+        ..Default::default()
+    })
+    .await;
+    let run = record_close(&setup).await;
+    let command = SessionOwnerCommand::Close {
+        generation: run.generation,
+        attempt: run.attempt,
+    };
+
+    check_local_close(
+        &setup,
+        run,
+        command,
+        CloseOutcome::NotEnqueued,
+        SessionState::Unloaded,
+    )
+    .await;
+    assert_eq!(
+        observations(&mut setup),
+        [
+            ScriptObservation::CloseNotOffered(run),
+            ScriptObservation::Retired(run.generation),
+        ]
+    );
+    setup.door.shutdown().await;
+}
+
+/// Pins the Router's local retirement when capability is absent. The harness
+/// receives no close request, so this path supplies no provider refusal evidence.
+#[tokio::test]
+async fn scripted_router_only_close_without_provider_capability_closes_locally_without_calling_provider()
+ {
+    let mut setup = ScriptedSession::load_saved(ScriptControls::default()).await;
+    let run = record_close(&setup).await;
+    let command = SessionOwnerCommand::CloseWithCapability(CloseRequest {
+        run,
+        provider_supports_close: false,
+    });
+
+    check_local_close(
+        &setup,
+        run,
+        command,
+        CloseOutcome::RouterOnly,
+        SessionState::Closed,
+    )
+    .await;
+    assert_eq!(
+        observations(&mut setup),
+        [ScriptObservation::Retired(run.generation)]
+    );
+    setup.door.shutdown().await;
+}
+
+async fn record_close(setup: &ScriptedSession) -> RunAttempt<CloseAttempt> {
+    let operation = record_operation(
+        &setup.fixture,
+        &setup.target,
+        ProviderOperationKind::ConversationClose,
+    )
+    .await;
+    RunAttempt {
+        generation: live_generation(&setup.owner()),
+        attempt: CloseAttempt(operation),
     }
+}
+
+async fn check_local_close(
+    setup: &ScriptedSession,
+    run: RunAttempt<CloseAttempt>,
+    command: SessionOwnerCommand,
+    outcome: CloseOutcome,
+    state: SessionState,
+) {
+    let owner = setup.owner();
+    let operation = run.attempt.0;
+    let result = owner
+        .settle(operation, command)
+        .await
+        .expect("close settles");
+    assert_eq!(
+        result.reply,
+        SessionOwnerReply::CloseFinished { run, outcome }
+    );
+    assert_eq!(outcome.remote_effect(), RemoteEffect::None);
+    owner
+        .snapshots()
+        .wait_for(|s| s.projection.state == state && s.publication == PublicationStatus::Current)
+        .await
+        .expect("close published");
+    let target = ProviderIdentity::session_to_board(&setup.target).unwrap();
+    assert_eq!(setup.hub.state(target).await.unwrap(), state);
+    check_reopened_operation(
+        setup,
+        operation,
+        ProviderOperationStage::Terminal,
+        ProviderOperationEffect::None,
+        ProviderReconciliationState::Confirmed,
+    )
+    .await;
 }
 
 async fn held_prompt(
@@ -220,16 +283,20 @@ async fn held_prompt(
 
 async fn check_reopened_operation(
     setup: &ScriptedSession,
-    input: &OwnerInput,
+    operation: Uuid,
     stage: ProviderOperationStage,
     effect: ProviderOperationEffect,
     reconciliation: ProviderReconciliationState,
 ) {
-    let id = OperationId::try_from(input.operation.to_string()).unwrap();
+    let id = OperationId::try_from(operation.to_string()).unwrap();
     let mut store = ProviderOperationStore::open(&setup.fixture.path)
         .await
         .unwrap();
-    let saved = store.inspect(&id).await.unwrap().expect("reopened prompt");
+    let saved = store
+        .inspect(&id)
+        .await
+        .unwrap()
+        .expect("reopened operation");
     assert_eq!(
         (saved.stage, saved.effect, saved.reconciliation_state),
         (stage, effect, reconciliation)
@@ -290,7 +357,7 @@ async fn scripted_late_cancel_answer_after_normal_turn_end_never_shows_interrupt
     assert_eq!(owner.snapshots().borrow().turn, SessionTurn::Idle);
     check_reopened_operation(
         &setup,
-        &input,
+        input.operation,
         ProviderOperationStage::Terminal,
         ProviderOperationEffect::Applied,
         ProviderReconciliationState::Confirmed,
@@ -364,7 +431,7 @@ async fn scripted_bridge_loss_after_writer_take_keeps_input_unknown_never_not_se
     );
     check_reopened_operation(
         &setup,
-        &input,
+        input.operation,
         ProviderOperationStage::MayHaveDispatched,
         ProviderOperationEffect::Unknown,
         ProviderReconciliationState::Unresolved,

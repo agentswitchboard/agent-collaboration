@@ -60,6 +60,12 @@ fn opening_table_fences_every_retired_row_before_returning() {
         "fence_marks_route_removed_on_retire",
         "fence_withdraws_held_setter_claims",
         "fence_on_stop_all",
+        "fence_withdraws_setters_before_settings",
+        "fence_marks_route_removed_on_reader_ended",
+        "fence_marks_route_removed_on_resolve_restore",
+        "fence_marks_route_removed_on_resolve_deferred_restore",
+        "fence_drop_signal_retires_route",
+        "fence_discard_after_retires_route",
     ]);
     hegel::Hegel::new(|case| run_fences(&case, &mut reach))
         .settings(hegel::Settings::new().test_cases(300))
@@ -131,7 +137,8 @@ fn run_fences(case: &hegel::TestCase, reach: &mut ReachTracker) {
         .apply(Slot::Create(create), &instance, Command::Retire)
         .ok()
         .unwrap();
-    assert!(!released.faulted() && !start.offer.take());
+    assert!(matches!(released, Effect::Release(_)));
+    assert!(!start.offer.take());
     reach.mark("fence_withdraws_untaken_create_offer");
     let (instance, Effect::OfferRestore(start)) = table
         .begin_restore(
@@ -147,7 +154,8 @@ fn run_fences(case: &hegel::TestCase, reach: &mut ReachTracker) {
     };
     let slot = Slot::Run(run);
     let released = table.apply(slot, &instance, Command::Retire).ok().unwrap();
-    assert!(!released.faulted() && !start.offer.take());
+    assert!(matches!(released, Effect::Release(_)));
+    assert!(!start.offer.take());
     assert!(start.resources.route.is_removed());
     reach.mark("fence_withdraws_untaken_restore_offer");
     reach.mark("fence_marks_route_removed_on_retire");
@@ -165,25 +173,176 @@ fn run_fences(case: &hegel::TestCase, reach: &mut ReachTracker) {
             claim
         })
         .collect();
-    let stopped = case.draw(gs::booleans());
-    let effects = if stopped {
-        table.stop_all(LifecycleRefusal::ConnectionRetired).unwrap()
-    } else {
-        let command = if case.draw(gs::booleans()) {
-            Command::Retire
-        } else {
-            Command::RouteRemoved(route.clone())
+    assert!(!route.is_removed());
+    if case.draw(gs::booleans()) {
+        let accepted = AcceptedRunSettings {
+            catalogue: Default::default(),
+            router_auto_requested: case.draw(gs::booleans()),
         };
-        vec![table.apply(slot, &instance, command)]
-    };
-    assert_eq!(effects.len(), 1);
-    assert!(effects[0].as_ref().is_ok_and(|effect| !effect.faulted()));
-    assert!(route.is_removed());
-    assert!(claims.iter().all(|claim| !claim.take()));
-    reach.mark("fence_withdraws_held_setter_claims");
-    if stopped {
-        reach.mark("fence_on_stop_all");
+        let Ok(Effect::WithdrawSetters(setters, next)) =
+            table.apply(slot, &instance, Command::AcceptSettings(accepted))
+        else {
+            panic!("acceptance must withdraw pending setters")
+        };
+        assert_eq!(setters.len(), claims.len());
+        assert!(matches!(*next, Effect::Settings(_)));
+        assert!(claims.iter().all(|claim| !claim.take()));
+        assert!(!route.is_removed());
+        reach.mark("fence_withdraws_setters_before_settings");
+
+        let (_, generation, effect) = table
+            .begin_reader(
+                true,
+                owner(),
+                ActivationSetup::Restored(restore_request(run).run),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(generation, run);
+        assert!(
+            matches!(effect, Effect::StartReader(ref handoff) if handoff.run.route.is_same_as(&route))
+        );
+        assert!(matches!(
+            table.apply(slot, &instance, Command::ReaderAccepted),
+            Ok(Effect::None)
+        ));
+        assert_eq!(table.get(slot).unwrap().phase(), P::Active);
+        assert!(!route.is_removed());
+        let end = if case.draw(gs::booleans()) {
+            crate::opening::ReaderEnd::Finished
+        } else {
+            crate::opening::ReaderEnd::Failed
+        };
+        let ended = table.apply(slot, &instance, Command::ReaderStopped(end));
+        assert!(matches!(ended, Ok(Effect::ReaderEnded { .. })));
+        assert!(route.is_removed());
+        assert!(table.get(slot).is_none());
+        reach.mark("fence_marks_route_removed_on_reader_ended");
+    } else {
+        let stopped = case.draw(gs::booleans());
+        let effects = if stopped {
+            table.stop_all(LifecycleRefusal::ConnectionRetired).unwrap()
+        } else {
+            let command = if case.draw(gs::booleans()) {
+                Command::Retire
+            } else {
+                Command::RouteRemoved(route.clone())
+            };
+            vec![table.apply(slot, &instance, command)]
+        };
+        assert_eq!(effects.len(), 1);
+        assert!(matches!(&effects[0], Ok(Effect::Release(_))));
+        assert!(route.is_removed());
+        assert!(claims.iter().all(|claim| !claim.take()));
+        reach.mark("fence_withdraws_held_setter_claims");
+        if stopped {
+            reach.mark("fence_on_stop_all");
+        }
     }
+    check_restore_fences(case, reach);
+}
+
+fn check_restore_fences(case: &hegel::TestCase, reach: &mut ReachTracker) {
+    let mut table = Table::default();
+    let run = generation(case);
+    let slot = Slot::Run(run);
+    let (instance, route) = enqueue_restore(&mut table, run);
+    let (send, mut receive) = tokio::sync::oneshot::channel();
+    let signal = TestRestoreSignal::ordered(send, OrderWitness::default());
+    let branch = case.draw(gs::integers::<u8>().max_value(3));
+    assert!(!route.is_removed());
+    let (effect, label) = match branch {
+        0 => {
+            let effect = table
+                .apply(
+                    slot,
+                    &instance,
+                    Command::RestoreProgress(RestoreMilestone::Failed, Some(signal)),
+                )
+                .ok()
+                .unwrap();
+            assert!(
+                matches!(&effect, Effect::DropSignal(_, next) if matches!(**next, Effect::Release(_)))
+            );
+            (effect, "fence_drop_signal_retires_route")
+        }
+        1 => {
+            // The writer stops while the peer still owes the receipt. The late
+            // reply is the first transition allowed to retire this route.
+            assert!(matches!(
+                table.apply(slot, &instance, Command::WriterStopped),
+                Ok(Effect::Release(_))
+            ));
+            assert_eq!(table.get(slot).unwrap().phase(), P::StoppedAwaitingReply);
+            assert!(!route.is_removed());
+            let reply = RestoreMilestone::held(session(), None, None, false);
+            let effect = table
+                .apply(
+                    slot,
+                    &instance,
+                    Command::RestoreProgress(reply, Some(signal)),
+                )
+                .ok()
+                .unwrap();
+            assert!(
+                matches!(&effect, Effect::DiscardAfter(_, next) if matches!(**next, Effect::ResolveRestore { release: Some(_), .. }))
+            );
+            (effect, "fence_discard_after_retires_route")
+        }
+        _ => {
+            let close = RunAttempt {
+                generation: run,
+                attempt: CloseAttempt(create_attempt(case.draw(gs::integers::<u16>())).0),
+            };
+            let Ok(Effect::CloseOffer(target, offer)) =
+                table.apply(slot, &instance, Command::CloseAsked(close))
+            else {
+                panic!("awaiting restore should admit a close")
+            };
+            assert!(target.is_same_as(&route));
+            let progress = Command::RestoreProgress(RestoreMilestone::Failed, Some(signal));
+            assert!(matches!(
+                table.apply(slot, &instance, progress),
+                Ok(Effect::Deferred)
+            ));
+            assert!(!route.is_removed());
+            if branch == 2 {
+                let effect = table
+                    .apply(slot, &instance, Command::CloseOffered(close, false))
+                    .ok()
+                    .unwrap();
+                assert!(matches!(
+                    &effect,
+                    Effect::ResolveRestore {
+                        release: Some(_),
+                        ..
+                    }
+                ));
+                (effect, "fence_marks_route_removed_on_resolve_restore")
+            } else {
+                let effect = table
+                    .apply(slot, &instance, Command::RouteRemoved(route.clone()))
+                    .ok()
+                    .unwrap();
+                assert!(matches!(&effect, Effect::ResolveDeferredRestore { .. }));
+                assert!(!offer.take());
+                (
+                    effect,
+                    "fence_marks_route_removed_on_resolve_deferred_restore",
+                )
+            }
+        }
+    };
+    assert!(
+        route.is_removed(),
+        "{label} must remove the route before finish"
+    );
+    assert_eq!(
+        receive.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    );
+    reach.mark(label);
+    drop(effect);
 }
 
 fn run_stops(case: &hegel::TestCase, reach: &mut ReachTracker) {
@@ -237,7 +396,7 @@ fn run_stops(case: &hegel::TestCase, reach: &mut ReachTracker) {
         if prior != Some(retired) {
             expected = Some(reason);
         }
-        assert_eq!(table.port_refusal(), expected);
+        assert_eq!(table.port_refusal, expected);
         if prior == expected {
             assert!(result.is_none());
             reach.mark("stop_all_sticky_noop");

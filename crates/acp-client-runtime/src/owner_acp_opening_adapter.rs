@@ -52,19 +52,21 @@ impl OpeningAdapter for AcpOpening {
             attempt.value.0,
             accepted_mode_fallback,
         )
-        .map_err(|reason| match reason {
-            WorkOfferRefusal::SettingValueNotOffered => LifecycleRefusal::SettingValueNotOffered,
-            WorkOfferRefusal::SettingSetterUnavailable => {
-                LifecycleRefusal::SettingSetterUnavailable
-            }
-            WorkOfferRefusal::PreparationFailed
-            | WorkOfferRefusal::SettingCatalogueUnavailable
-            | WorkOfferRefusal::RouteUnavailable
-            | WorkOfferRefusal::RouteClosing
-            | WorkOfferRefusal::WorkDoesNotFitAuthorization
-            | WorkOfferRefusal::OtherAuthorizationOffered
-            | WorkOfferRefusal::AuthorizationSequenceOnRecord => LifecycleRefusal::Encoding,
-        })
+        .map_err(restore_setting_refusal)
+    }
+}
+
+fn restore_setting_refusal(reason: WorkOfferRefusal) -> LifecycleRefusal {
+    match reason {
+        WorkOfferRefusal::SettingValueNotOffered => LifecycleRefusal::SettingValueNotOffered,
+        WorkOfferRefusal::SettingSetterUnavailable => LifecycleRefusal::SettingSetterUnavailable,
+        WorkOfferRefusal::PreparationFailed
+        | WorkOfferRefusal::SettingCatalogueUnavailable
+        | WorkOfferRefusal::RouteUnavailable
+        | WorkOfferRefusal::RouteClosing
+        | WorkOfferRefusal::WorkDoesNotFitAuthorization
+        | WorkOfferRefusal::OtherAuthorizationOffered
+        | WorkOfferRefusal::AuthorizationSequenceOnRecord => LifecycleRefusal::Encoding,
     }
 }
 
@@ -99,3 +101,7 @@ impl SendRestoreDecision for RestoreSignal {
         let _worker_gone = self.sender.send(decision);
     }
 }
+
+#[cfg(test)]
+#[path = "owner_acp_opening_adapter_test.rs"]
+mod tests;

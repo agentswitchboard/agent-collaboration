@@ -120,7 +120,7 @@ fn stop_all_applies_in_slot_order_and_only_upgrades_to_retirement() {
         };
         assert!(release.is_for_test(&instance));
     }
-    assert_eq!(table.port_refusal(), Some(stopped));
+    assert_eq!(table.port_refusal, Some(stopped));
     assert!(table.stop_all(stopped).is_none());
 
     let retired = LifecycleRefusal::ConnectionRetired;
@@ -129,7 +129,7 @@ fn stop_all_applies_in_slot_order_and_only_upgrades_to_retirement() {
         .expect("retirement upgrades the stored refusal");
     assert_eq!(upgraded.len(), 4);
     assert!(upgraded.iter().all(Result::is_ok));
-    assert_eq!(table.port_refusal(), Some(retired));
+    assert_eq!(table.port_refusal, Some(retired));
     assert!(table.stop_all(stopped).is_none());
     assert!(table.stop_all(retired).is_none());
 }
@@ -168,7 +168,7 @@ fn successful_reader_start_rekeys_an_exact_create_to_its_run() {
             .is_err()
     );
     assert!(table.exact(create_slot, &instance).is_some());
-    assert!(table.runs_is_empty());
+    assert!(table.runs.is_empty());
     assert!(matches!(
         table.apply(
             create_slot,
@@ -261,7 +261,7 @@ fn removed_routes_report_in_generation_order_and_skip_route_loss_already_seen() 
             .is_ok()
     );
     assert_eq!(
-        table.phase_of(missing_generation),
+        table.runs.get(&missing_generation).map(OpeningRow::phase),
         Some(OpeningPhase::RouteLost)
     );
     let sticky = LifecycleRefusal::Writer(WriterState::Stopped);

@@ -321,18 +321,6 @@ impl<A: OpeningAdapter> OpeningTable<A> {
         }
         Some(effects)
     }
-
-    pub fn port_refusal(&self) -> Option<LifecycleRefusal> {
-        self.port_refusal
-    }
-
-    pub fn runs_is_empty(&self) -> bool {
-        self.runs.is_empty()
-    }
-
-    pub fn phase_of(&self, generation: SessionGeneration) -> Option<OpeningPhase> {
-        self.runs.get(&generation).map(OpeningRow::phase)
-    }
 }
 
 fn idle_phase(bound: bool) -> OpeningPhase {

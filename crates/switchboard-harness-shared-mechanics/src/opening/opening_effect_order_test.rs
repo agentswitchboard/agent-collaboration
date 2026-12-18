@@ -158,3 +158,53 @@ async fn confirmed_close_drops_the_held_origin_before_sending_superseded() {
         Ok(RestoreDecision::Superseded)
     ));
 }
+
+#[test]
+fn undeclared_outcome_fences_both_routes_before_releasing_the_fault() {
+    let previous = Fixture::new().run;
+    let rejected = Fixture::new().run;
+    let offer = OpeningOffer::default();
+    let instance = OpeningInstance::default();
+    let (stored, effect) = DeclaredOutcome {
+        phase: OpeningPhase::QueuedRestore,
+        edge: Edge::WriterAccepted,
+        declared: OpeningPhase::AwaitingRestore,
+        instance: &instance,
+        previous_run: Some(previous.clone()),
+        previous_offer: Some(offer.clone()),
+    }
+    .validate::<TestOpening>(Some(OpeningState::Active(rejected.clone())), Effect::None);
+    assert!(stored.is_none());
+    assert!(matches!(effect, Effect::Fault(_)));
+    assert!(!previous.route.is_removed() && !rejected.route.is_removed());
+
+    effect.fence();
+
+    assert!(previous.route.is_removed());
+    assert!(rejected.route.is_removed());
+    assert!(!offer.take());
+    assert!(!previous.stopped.is_cancelled() && !rejected.stopped.is_cancelled());
+}
+
+#[test]
+fn release_before_fences_its_continuation_before_disposing_the_prior_effect() {
+    let fixture = Fixture::new();
+    let instance = OpeningInstance::default();
+    let Ok((None, release @ Effect::Release(_))) = step::<TestOpening>(
+        OpeningState::Active(fixture.run.clone()),
+        Command::Retire,
+        &instance,
+        false,
+    ) else {
+        panic!("retire must release the active run")
+    };
+    // Rollback currently constructs ReleaseBefore only with a non-retiring
+    // continuation. Exercise the wrapper's recursion independently.
+    let effect = Effect::ReleaseBefore(Box::new(Effect::None), Box::new(release));
+    assert!(!fixture.run.route.is_removed());
+
+    effect.fence();
+
+    assert!(fixture.run.route.is_removed());
+    assert!(!fixture.run.stopped.is_cancelled());
+}

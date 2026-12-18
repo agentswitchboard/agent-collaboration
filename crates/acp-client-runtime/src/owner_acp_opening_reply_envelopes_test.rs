@@ -466,7 +466,7 @@ async fn generated_opening_histories_drain_two_exact_reply_envelopes() {
     assert_eq!(visited, [[[true; 2]; 5]; 5]);
 }
 
-async fn fixture_session() -> OwnerOpenedSession {
+pub(super) async fn fixture_session() -> OwnerOpenedSession {
     let outgoing = sink::drain().sink_map_err(|infallible| match infallible {});
     let incoming = stream::empty::<std::io::Result<String>>();
     let connection: ConnectionTo<Agent> = Client
