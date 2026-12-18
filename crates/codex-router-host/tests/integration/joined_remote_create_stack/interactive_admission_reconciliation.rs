@@ -87,15 +87,38 @@ fn queued_service(mac: &MacNode) -> Arc<InteractiveSessionAdmissionService> {
 }
 
 async fn wait_for_protection(condition: impl Fn() -> bool) {
-    for _ in 0..100_000 {
-        if condition() {
-            return;
+    let protected = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut poll = tokio::time::interval(Duration::from_millis(5));
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            poll.tick().await;
+            if condition() {
+                return;
+            }
         }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
     assert!(
-        condition(),
-        "bearer protection did not reach the expected state"
+        protected.is_ok(),
+        "bearer protection did not reach the expected state within 10 seconds"
+    );
+}
+
+async fn wait_for_empty_pending_store(store: &mut PendingSessionAdmissionStore) {
+    let drained = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut poll = tokio::time::interval(Duration::from_millis(10));
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            poll.tick().await;
+            if store.list().await.unwrap().is_empty() {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        drained.is_ok(),
+        "the reconciler did not remove the pending admission within 10 seconds"
     );
 }
 
@@ -281,12 +304,7 @@ async fn automatic_claim_after_restart_saves_the_credential_and_protects_the_fil
             .is_none()
     );
     drop(hold);
-    for _ in 0..1000 {
-        if store.list().await.unwrap().is_empty() {
-            break;
-        }
-    }
-    assert!(store.list().await.unwrap().is_empty());
+    wait_for_empty_pending_store(&mut store).await;
     assert!(
         mac.credentials
             .lock()
