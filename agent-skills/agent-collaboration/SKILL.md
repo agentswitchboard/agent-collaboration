@@ -38,7 +38,7 @@ For the CLI, open only the named `agent-collaboration <group> --help` or `<group
 
 | Action | Command or help | Return |
 |---|---|---|
-| List allowed workspaces or manage a Mac or folder default | `codex-router session default-workspace show\|set\|clear --help` | Choices and applicable default |
+| List allowed workspaces or manage a Mac or folder default | `codex-router session --help` (`default-workspace show\|set\|clear`) | Choices and applicable default |
 | Admit this directly opened interactive chat | `codex-router session admit --wait --json` | Approval URL for the owner, then admission result |
 | Request one-shot full-access approval | `codex-router session request-full-access --help` | Approval ID and URL for the exact start or elevation |
 | List, read, decide or pass on routed approvals | `agent-collaboration approval --help` (`list\|read\|decide\|pass-on`) | Request and decision or pass-on state |
