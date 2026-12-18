@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use base64::Engine as _;
@@ -18,7 +18,7 @@ use workspace_capability_ticket::{
 };
 use workspace_ids::TicketAuthoritySyncId;
 
-use super::TicketAuthorityGate;
+use super::{AuthorityChange, AuthorityObserver, TicketAuthorityGate};
 use crate::MacMlDsa65Verifier;
 
 const ORGANIZATION: &str = "019f0000-0000-7000-8000-00000000c001";
@@ -148,6 +148,97 @@ fn synced(receiver: &TicketAuthorityGate, sync_id: &TicketAuthoritySyncId) {
     receiver.begin(sync_id.clone());
     assert!(receiver.receive(snapshot(sync_id)));
     assert!(receiver.receive(ready(sync_id)));
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum ObservedChange {
+    Unavailable,
+    Ready {
+        durable_seq: u64,
+        floors: Vec<AuthorityFloor>,
+        has_signing_key: bool,
+    },
+    Push(AuthorityDelta),
+}
+
+#[derive(Default)]
+struct RecordingObserver(Mutex<Vec<ObservedChange>>);
+
+impl AuthorityObserver for RecordingObserver {
+    fn observe(&self, change: AuthorityChange<'_>) {
+        let event = match change {
+            AuthorityChange::Unavailable => ObservedChange::Unavailable,
+            AuthorityChange::Ready { table, durable_seq } => ObservedChange::Ready {
+                durable_seq,
+                floors: table.floors().collect(),
+                has_signing_key: table.publishes_key(&KID.parse().unwrap()),
+            },
+            AuthorityChange::Push(delta) => ObservedChange::Push(delta.clone()),
+        };
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+impl RecordingObserver {
+    fn take(&self) -> Vec<ObservedChange> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+#[test]
+fn with_observer_reports_applied_changes_and_fences_but_ignores_stale_pushes() {
+    let observer = Arc::new(RecordingObserver::default());
+    let gate = receiver().with_observer(observer.clone());
+    let (first, second) = (sync(FIRST_SYNC), sync(SECOND_SYNC));
+    let delta = AuthorityDelta::Floor {
+        floor: membership(WORKSPACE_A, 2, false),
+    };
+    assert_eq!(observer.take(), [ObservedChange::Unavailable]);
+
+    gate.begin(first.clone());
+    assert_eq!(observer.take(), [ObservedChange::Unavailable]);
+    assert!(gate.receive(snapshot(&first)));
+    assert!(observer.take().is_empty());
+    assert!(gate.receive(ready(&first)));
+    let [
+        ObservedChange::Ready {
+            durable_seq,
+            floors,
+            has_signing_key,
+        },
+    ] = &*observer.take()
+    else {
+        panic!("expected a single ready snapshot");
+    };
+    assert_eq!(*durable_seq, 1);
+    assert!(floors.contains(&membership(WORKSPACE_A, 1, true)));
+    assert!(*has_signing_key);
+
+    assert!(gate.receive(push(&first, 1, delta.clone())));
+    assert_eq!(observer.take(), [ObservedChange::Push(delta.clone())]);
+    assert!(gate.receive(push(&second, 2, delta.clone())));
+    assert!(observer.take().is_empty());
+    gate.link_lost();
+    assert_eq!(observer.take(), [ObservedChange::Unavailable]);
+
+    gate.begin(second.clone());
+    assert_eq!(observer.take(), [ObservedChange::Unavailable]);
+    assert!(
+        !gate.receive(TicketAuthorityFeedFrame::Refused(TicketAuthorityRefused {
+            sync_id: second,
+            reason: TicketAuthorityRefusal::Unavailable {},
+        }))
+    );
+    assert_eq!(observer.take(), [ObservedChange::Unavailable]);
+
+    let third = sync("019f0000-0000-7000-8000-00000000c00a");
+    synced(&gate, &third);
+    assert!(matches!(
+        observer.take().as_slice(),
+        [ObservedChange::Unavailable, ObservedChange::Ready { .. }]
+    ));
+    assert!(!gate.receive(push(&third, 2, delta)), "a gap forces resync");
+    assert_eq!(observer.take(), [ObservedChange::Unavailable]);
 }
 
 fn router() -> FeedBinding {

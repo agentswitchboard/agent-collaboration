@@ -1,0 +1,3 @@
+Run `cargo nextest run -p switchboard-router-broker --features fixture-broker` on a developer Mac with the debug signing runner. The integration target drives real Unix listeners, the existing authority gate, ML-DSA-65 registration and machine-local SQLite across restarts. Its two temporary socket roots fix distinct roles on the server and share one registry. The signed peer cases use the test binary's actual Developer ID and hardened runtime. No production Router is involved.
+
+The seven files in `golden/` are the Rev 3 TUI broker vectors. Unit tests check exact JSON bytes including the newline, the transcript and the known-good signature. Hegel campaigns exercise scoped handoff, overflow, proof binding, replacement and renewal on an injected clock.

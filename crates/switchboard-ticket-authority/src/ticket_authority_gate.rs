@@ -8,17 +8,32 @@ use central_link_protocol::ticket_authority_feed::{
 use fleet_runtime_ports::MlDsa65Verification;
 use fleet_signin::ticket_authority::{
     AdmittedTicket, FeedBinding, FeedReception, TicketAdmissionRefusal, TicketAuthorityFeed,
-    verify_ticket_signature,
+    TicketAuthorityTable, verify_ticket_signature,
 };
 use router_clock::RuntimeClock;
 use switchboard_central_link::ticket_authority_lane::TicketAuthoritySink;
 use switchboard_session_read_service::RevocationGate;
 use workspace_ids::{TicketAuthoritySyncId, TicketSigningKeyId};
 
+pub enum AuthorityChange<'a> {
+    Unavailable,
+    Ready {
+        table: &'a TicketAuthorityTable,
+        durable_seq: u64,
+    },
+    Push(&'a AuthorityDelta),
+}
+
+/// Runs under the feed lock. Observers must never await, perform I/O or reenter the gate.
+pub trait AuthorityObserver: Send + Sync {
+    fn observe(&self, change: AuthorityChange<'_>);
+}
+
 /// One subscriber's feed and the release barrier it drives. The feed's lock is held across
 /// every mirror into the gate, and admission takes the same lock, so the gate never trails a
 /// value admission already used.
 pub struct TicketAuthorityGate {
+    observer: Option<Arc<dyn AuthorityObserver>>,
     feed: Mutex<TicketAuthorityFeed>,
     gate: Arc<RevocationGate>,
     clock: Arc<dyn RuntimeClock>,
@@ -30,9 +45,25 @@ impl TicketAuthorityGate {
     pub fn new(gate: Arc<RevocationGate>, clock: Arc<dyn RuntimeClock>) -> Self {
         gate.authority_lost();
         Self {
+            observer: None,
             feed: Mutex::new(TicketAuthorityFeed::default()),
             gate,
             clock,
+        }
+    }
+
+    /// Install during composition, before publishing the sink to the machine link.
+    #[must_use]
+    pub fn with_observer(mut self, observer: Arc<dyn AuthorityObserver>) -> Self {
+        observer.observe(AuthorityChange::Unavailable);
+        self.observer = Some(observer);
+        self
+    }
+
+    fn fence(&self) {
+        self.gate.authority_lost();
+        if let Some(observer) = &self.observer {
+            observer.observe(AuthorityChange::Unavailable);
         }
     }
 
@@ -77,6 +108,17 @@ impl TicketAuthorityGate {
     /// Central refused the session.
     fn apply(&self, frame: TicketAuthorityFeedFrame) -> bool {
         let removed_key = removed_key(&frame);
+        enum AppliedFrame {
+            Ready(u64),
+            Push(AuthorityDelta),
+        }
+        let observed = self.observer.as_ref().and_then(|_| match &frame {
+            TicketAuthorityFeedFrame::Ready(ready) => {
+                Some(AppliedFrame::Ready(ready.ready_durable_seq))
+            }
+            TicketAuthorityFeedFrame::Push(push) => Some(AppliedFrame::Push(push.delta.clone())),
+            TicketAuthorityFeedFrame::SyncChunk(_) | TicketAuthorityFeedFrame::Refused(_) => None,
+        });
         let mut feed = self.feed();
         match feed.receive(frame) {
             FeedReception::Applied {
@@ -100,11 +142,23 @@ impl TicketAuthorityGate {
                         self.gate.authority_ready(epoch.clone());
                     }
                 }
+                if let (Some(observer), Some(change)) = (&self.observer, observed) {
+                    match change {
+                        AppliedFrame::Ready(durable_seq) => {
+                            if let Some(table) = feed.ready_table() {
+                                observer.observe(AuthorityChange::Ready { table, durable_seq });
+                            }
+                        }
+                        AppliedFrame::Push(delta) => {
+                            observer.observe(AuthorityChange::Push(&delta))
+                        }
+                    }
+                }
                 true
             }
             FeedReception::Stale => true,
             FeedReception::Refused(_) | FeedReception::Resync(_) => {
-                self.gate.authority_lost();
+                self.fence();
                 false
             }
         }
@@ -158,13 +212,13 @@ impl TicketAuthoritySink for TicketAuthorityGate {
     fn begin(&self, sync_id: TicketAuthoritySyncId) {
         let mut feed = self.feed();
         feed.begin(sync_id);
-        self.gate.authority_lost();
+        self.fence();
     }
 
     fn link_lost(&self) {
         let mut feed = self.feed();
         feed.link_lost();
-        self.gate.authority_lost();
+        self.fence();
     }
 
     fn receive(&self, frame: TicketAuthorityFeedFrame) -> bool {

@@ -1,0 +1,48 @@
+[package]
+name = "switchboard-router-broker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+fixture-broker = []
+
+[dependencies]
+aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["alloc", "non-fips"] }
+base64.workspace = true
+central-link-protocol.workspace = true
+fleet-signin.workspace = true
+getrandom.workspace = true
+router-clock.workspace = true
+rustix = { workspace = true, features = ["net"] }
+serde.workspace = true
+serde_json.workspace = true
+switchboard-local-peer-auth.workspace = true
+switchboard-machine-core-store.workspace = true
+switchboard-ticket-authority.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid = { workspace = true, features = ["serde"] }
+workspace-capability-ticket.workspace = true
+workspace-ids.workspace = true
+zeroize = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+chrono.workspace = true
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+router-clock = { workspace = true, features = ["test-support"] }
+switchboard-central-link.workspace = true
+switchboard-session-read-service.workspace = true
+tempfile = "3.27.0"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+required-features = ["fixture-broker"]

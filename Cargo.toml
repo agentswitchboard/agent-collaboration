@@ -81,6 +81,8 @@ members = [
     "crates/switchboard-session-read-service",
     "crates/switchboard-session-command-service",
     "crates/switchboard-ticket-authority",
+    "crates/switchboard-local-peer-auth",
+    "crates/switchboard-router-broker",
     "crates/switchboard-session-store",
     "crates/switchboard-session-registration",
     "crates/switchboard-credentials-store",
@@ -124,7 +126,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.234"
+version = "0.1.235"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -194,6 +196,8 @@ switchboard-session-ports = { path = "crates/switchboard-session-ports", version
 switchboard-session-read-service = { path = "crates/switchboard-session-read-service", version = "0.1.201" }
 switchboard-session-command-service = { path = "crates/switchboard-session-command-service", version = "0.1.203" }
 switchboard-ticket-authority = { path = "crates/switchboard-ticket-authority", version = "0.1.201" }
+switchboard-local-peer-auth = { path = "crates/switchboard-local-peer-auth", version = "0.1.233" }
+switchboard-router-broker = { path = "crates/switchboard-router-broker", version = "0.1.233" }
 switchboard-session-read-version = { path = "crates/switchboard-session-read-version", version = "0.1.181" }
 switchboard-session-store = { path = "crates/switchboard-session-store", version = "0.1.158" }
 switchboard-session-registration = { path = "crates/switchboard-session-registration", version = "0.1.179" }

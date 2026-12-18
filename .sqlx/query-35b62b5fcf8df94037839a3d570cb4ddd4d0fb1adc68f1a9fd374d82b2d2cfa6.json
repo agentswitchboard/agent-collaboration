@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE daemon_peer_generation SET serving_generation = ?, updated_at = ? WHERE machine_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "35b62b5fcf8df94037839a3d570cb4ddd4d0fb1adc68f1a9fd374d82b2d2cfa6"
+}

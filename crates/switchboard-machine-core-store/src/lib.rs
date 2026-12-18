@@ -1,6 +1,8 @@
 //! SQLite persistence for the Mac Router's outbox, inbox, and schedule run attempts.
 //! Machine identity and encrypted credentials live exclusively in `credentials.sqlite`.
 
+mod daemon_peer_generation_store;
+pub use daemon_peer_generation_store::{DaemonPeerGenerationStore, GenerationError};
 #[cfg(all(feature = "test-support", debug_assertions))]
 mod inbox_commit_pause;
 mod inbox_store;

@@ -1,7 +1,21 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 66] = [
+const LAYER_POLICY: [(&str, &[&str]); 68] = [
+    ("switchboard-local-peer-auth", &[]),
+    (
+        "switchboard-router-broker",
+        &[
+            "central-link-protocol",
+            "fleet-signin",
+            "router-clock",
+            "switchboard-local-peer-auth",
+            "switchboard-machine-core-store",
+            "switchboard-ticket-authority",
+            "workspace-capability-ticket",
+            "workspace-ids",
+        ],
+    ),
     ("workspace-capability-ticket", &[]),
     ("workspace-ids", &[]),
     // The native-only owner of each process's rustls provider: a leaf that only

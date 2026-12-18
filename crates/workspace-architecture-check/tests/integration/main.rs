@@ -1,6 +1,7 @@
 //! Original test roots retain their case namespaces.
 
 mod approval_port_alignment;
+mod broker_shipping_policy;
 mod crate_layers;
 #[cfg(test)]
 mod holder_refusal_cleanup;
