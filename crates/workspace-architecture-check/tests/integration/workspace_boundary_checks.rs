@@ -247,6 +247,11 @@ pub(in super::super) fn check_declared_session_owner_edges(
                     package.name == dependency.name && package.manifest_path.parent() == Some(path)
                 })
             {
+                if kind == DependencyKind::Dev
+                    && is_allowed_harness_dev_edge(owner, &dependency.name)
+                {
+                    continue;
+                }
                 check_closed_workspace_edge(owner, &dependency.name, kind, allowed)?;
             }
         }
@@ -390,10 +395,18 @@ fn check_closed_workspace_edges(
                 .names
                 .get(destination)
                 .ok_or("dependency name absent")?;
+            if kind == DependencyKind::Dev && is_allowed_harness_dev_edge(package, target) {
+                continue;
+            }
             check_closed_workspace_edge(package, target, kind, allowed)?;
         }
     }
     Ok(())
+}
+
+fn is_allowed_harness_dev_edge(package: &str, target: &str) -> bool {
+    package == HARNESS_SHARED_MECHANICS.0
+        && target == super::super::harness_stage_policy::REACH_TEST_SUPPORT
 }
 
 fn is_harness_layer(package: &str) -> bool {
@@ -421,6 +434,12 @@ fn check_harness_reachability(
     // A dependency's own dev edges are not part of the root package's tests.
     let test_dependencies = graph.dev_edges.get(source).into_iter().flatten();
     for root in std::iter::once(source).chain(test_dependencies.map(String::as_str)) {
+        let support_root = root != source
+            && graph.workspace_members.contains(root)
+            && graph
+                .names
+                .get(root)
+                .is_some_and(|target| is_allowed_harness_dev_edge(package, target));
         for destination in reachable(graph, root) {
             let target = graph
                 .names
@@ -431,9 +450,8 @@ fn check_harness_reachability(
                     format!("BD1: forbidden reachable runtime {package} -> {target}").into(),
                 );
             }
-            if destination != source
-                && graph.workspace_members.contains(destination)
-                && !allowed.contains(&target.as_str())
+            if graph.workspace_members.contains(destination)
+                && (support_root || (destination != source && !allowed.contains(&target.as_str())))
             {
                 return Err(
                     format!("BD1: forbidden reachable dependency {package} -> {target}").into(),

@@ -14,6 +14,7 @@ default = []
 sqlite-fixtures = ["dep:sqlx"]
 
 [dependencies]
+reach-test-support.workspace = true
 central-engine-model.workspace = true
 workspace-ids.workspace = true
 uuid.workspace = true

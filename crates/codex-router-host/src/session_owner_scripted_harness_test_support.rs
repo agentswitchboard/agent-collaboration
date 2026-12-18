@@ -64,6 +64,8 @@ pub(super) enum ScriptObservation {
     PromptOffered(DispatchAuthorization),
     PromptHeld(DispatchAuthorization),
     PromptTaken(DispatchAuthorization),
+    SettingTaken(DispatchAuthorization),
+    CloseNotOffered(RunAttempt<CloseAttempt>),
     /// The owner's local stop reached the harness's `begin_cancel`.
     CancelBegun(DispatchAuthorization),
     /// The owner's local stop reached the harness's `send_cancel`.
@@ -102,8 +104,26 @@ pub(super) enum ScriptedWork {
     RefuseObservedLease,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum OfferedWorkKind {
+    Prompt,
+    Steer,
+    Setting,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum ScriptedSetting {
+    #[default]
+    Unavailable,
+    UnknownReply,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct ScriptControls {
+    pub(super) setting: ScriptedSetting,
+    pub(super) close_not_offered: bool,
+    pub(super) hold_cancel_drain: bool,
+    pub(super) drop_bridge_on_give_up: bool,
     pub(super) work: ScriptedWork,
     pub(super) refuse_next_activation: Arc<AtomicBool>,
     pub(super) pause_replay: Arc<Mutex<Option<oneshot::Sender<PausedReplay>>>>,
@@ -235,6 +255,21 @@ impl ScriptedHarness {
         Some(authorization)
     }
 
+    pub(super) fn finish_cancel_drain(
+        &self,
+        owner: OwnerIncarnation,
+    ) -> Option<DispatchAuthorization> {
+        use provider_session_machines::{
+            harness_lifecycle::WorkReply, session_owner::DispatchResult,
+        };
+        let state = lock(&self.owners).get(&owner)?.clone();
+        let (authorization, reply) = lock(&state).cancel_drain_reply.take()?;
+        reply.send(WorkReply::Dispatch(DispatchResult::CancelDrainFinished(
+            authorization.clone(),
+        )));
+        Some(authorization)
+    }
+
     pub(super) fn run_events(&self, owner: OwnerIncarnation) -> Option<SessionLifecyclePort> {
         let state = lock(&self.owners).get(&owner)?.clone();
         lock(&state).run_events.clone()
@@ -294,7 +329,9 @@ impl HarnessOwnerRecovery for ScriptedHarness {
                     .filter(|(authorization, _)| authorization.input_id == *input)
                     .cloned()
                     .collect();
-                let evidence = if self.controls.work == ScriptedWork::UnavailableRecovery {
+                let evidence = if self.controls.work == ScriptedWork::UnavailableRecovery
+                    || self.controls.drop_bridge_on_give_up
+                {
                     OwnerInputEvidence::NoEvidence { slots: Vec::new() }
                 } else if slots.iter().any(|(_, slot)| *slot == SlotEvidence::Taken) {
                     OwnerInputEvidence::Taken { slots }
@@ -366,7 +403,8 @@ struct BindingState {
     held: Option<OpenAttempt>,
     active: Option<SessionGeneration>,
     settings_used: Vec<SessionGeneration>,
-    offered: Option<(DispatchAuthorization, ReservedWorkReply)>,
+    offered: Option<(DispatchAuthorization, OfferedWorkKind, ReservedWorkReply)>,
+    cancel_drain_reply: Option<(DispatchAuthorization, ReservedWorkReply)>,
     dispatches: Vec<(DispatchAuthorization, SlotEvidence)>,
     owner_events: Option<Arc<dyn HarnessOwnerEvents<ProviderAuthStatus>>>,
     run_events: Option<SessionLifecyclePort>,
@@ -553,8 +591,13 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
         if lock(&self.state).active != Some(run.generation) {
             return Err(LifecycleRefusal::RouteUnavailable);
         }
-        record(&self.journal, ScriptObservation::Closed(run));
-        reply.send(CloseFact::Closed { run });
+        if self.controls.close_not_offered {
+            record(&self.journal, ScriptObservation::CloseNotOffered(run));
+            reply.send(CloseFact::NotOffered { run });
+        } else {
+            record(&self.journal, ScriptObservation::Closed(run));
+            reply.send(CloseFact::Closed { run });
+        }
         Ok(())
     }
 
