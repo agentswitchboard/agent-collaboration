@@ -68,8 +68,9 @@ fn stage_metadata() -> Value {
             registry_package("serde"),
             registry_package("schemars"),
             registry_package("base64"),
+            {"id": REACH_TEST_SUPPORT,"name":REACH_TEST_SUPPORT,"manifest_path":"/workspace/reach-test-support/Cargo.toml","source":null,"dependencies":[]},
         ],
-        "workspace_members": ["contract-id", "carrier-id"],
+        "workspace_members": ["contract-id", "carrier-id", REACH_TEST_SUPPORT],
         "resolve": {"nodes": [
             {"id": "contract-id", "deps": [resolved_dependency("uuid", None)]},
             {"id": "carrier-id", "deps": [
@@ -82,6 +83,7 @@ fn stage_metadata() -> Value {
             {"id": "tokio", "deps": []},
             {"id": "tokio-util", "deps": []},
             {"id": "hegeltest", "deps": []},
+            {"id":REACH_TEST_SUPPORT,"deps":[]},
         ]},
     })
 }
@@ -298,4 +300,108 @@ fn harness_stage_rejects_tokio_through_an_enabled_feature() {
             )),
         );
     }
+}
+
+fn with_reach(owner: usize, kind: Option<&str>) -> Value {
+    let mut metadata = stage_metadata();
+    for name in [
+        "switchboard-session-store",
+        "switchboard-session-events",
+        "switchboard-session-registration",
+    ] {
+        append(&mut metadata["workspace_members"], json!(name));
+        append(
+            &mut metadata["packages"],
+            json!({
+                "id":name, "name":name, "source":null,
+                "manifest_path":format!("/workspace/{name}/Cargo.toml"), "dependencies":[]
+            }),
+        );
+        append(
+            &mut metadata["resolve"]["nodes"],
+            json!({"id":name,"deps":[]}),
+        );
+    }
+    let mut edge = registry_manifest(REACH_TEST_SUPPORT, kind);
+    edge["source"] = Value::Null;
+    edge["path"] = json!(format!("/workspace/{REACH_TEST_SUPPORT}"));
+    append(&mut metadata["packages"][owner]["dependencies"], edge);
+    append(
+        &mut metadata["resolve"]["nodes"][owner]["deps"],
+        resolved_dependency(REACH_TEST_SUPPORT, kind),
+    );
+    metadata
+}
+
+#[test]
+fn only_shared_mechanics_can_use_workspace_reach_in_tests() {
+    for (index, owner) in [CONTRACT, CARRIER].into_iter().enumerate() {
+        for (kind, tag) in [
+            (None, "Normal"),
+            (Some("build"), "Build"),
+            (Some("dev"), "Dev"),
+        ] {
+            let metadata = decode(with_reach(index, kind));
+            let deny = owner != CARRIER || tag != "Dev";
+            let edge = format!("{tag} dependency {owner} -> {REACH_TEST_SUPPORT}");
+            let expected = deny.then(|| format!("BD1: forbidden {edge}"));
+            assert_eq!(
+                violation(check_declared(&metadata)),
+                deny.then(|| format!("BD1: forbidden declared {edge} (WorkspaceReachTestSupport)"))
+            );
+            assert_eq!(
+                violation(check_resolved(&metadata)),
+                deny.then(|| format!("BD1: forbidden resolved {edge} (WorkspaceReachTestSupport)"))
+            );
+            assert_eq!(
+                violation(workspace_boundaries::check_declared_session_owner_edges(
+                    &metadata
+                )),
+                expected
+            );
+            let graph = NonDevDependencyGraph::from_metadata(metadata);
+            assert_eq!(
+                violation(workspace_boundaries::check_harness_layers(&graph)),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn reach_must_be_a_leaf_even_for_otherwise_allowed_workspace_packages() {
+    let mut fixture = with_reach(1, Some("dev"));
+    let mut edge = registry_manifest(CONTRACT, None);
+    edge["source"] = Value::Null;
+    edge["path"] = json!("/workspace/contracts");
+    let support = fixture["packages"]
+        .as_array_mut()
+        .expect("array")
+        .iter_mut()
+        .find(|row| row["id"] == REACH_TEST_SUPPORT)
+        .expect("support");
+    append(&mut support["dependencies"], edge);
+    let node = fixture["resolve"]["nodes"]
+        .as_array_mut()
+        .expect("array")
+        .iter_mut()
+        .find(|row| row["id"] == REACH_TEST_SUPPORT)
+        .expect("support");
+    append(&mut node["deps"], resolved_dependency("contract-id", None));
+    let metadata = decode(fixture);
+    assert_eq!(
+        violation(check_declared(&metadata)).as_deref(),
+        Some("BD1: reach-test-support has declared dependencies")
+    );
+    assert_eq!(
+        violation(check_resolved(&metadata)).as_deref(),
+        Some("BD1: reach-test-support has resolved dependencies")
+    );
+    let graph = NonDevDependencyGraph::from_metadata(metadata);
+    assert_eq!(
+        violation(workspace_boundaries::check_harness_layers(&graph)),
+        Some(format!(
+            "BD1: forbidden reachable dependency {CARRIER} -> {CONTRACT}"
+        ))
+    );
 }

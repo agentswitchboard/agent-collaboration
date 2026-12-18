@@ -49,11 +49,11 @@ impl OwnerAcpWire {
 
     pub(crate) fn reapply_exact_setting(
         &self,
-        route: &crate::acp_transport::LifecycleRoute,
+        route: &switchboard_harness_shared_mechanics::opening::LifecycleRoute,
         run: RunAttempt<LoadAttempt>,
         setting: OwnerSetting,
         plan: OwnerSettingWirePlan,
-        claim: &crate::owner_opening_instance::OpeningOffer,
+        claim: &switchboard_harness_shared_mechanics::opening::OpeningOffer,
         completion: LifecycleReply<SettingFact>,
     ) -> Result<(), TransportRefusal> {
         self.transport.enqueue_lifecycle_request(

@@ -1,0 +1,10 @@
+[package]
+name = "reach-test-support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[lints]
+workspace = true

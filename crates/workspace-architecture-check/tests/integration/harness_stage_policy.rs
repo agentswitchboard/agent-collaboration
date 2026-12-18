@@ -7,10 +7,12 @@ use super::{
 
 type PolicyError = Box<dyn std::error::Error>;
 pub(super) const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+pub(super) const REACH_TEST_SUPPORT: &str = "reach-test-support";
 const STATE_MACHINE_CORE: &str = "state-machine-core";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DependencySource {
+    WorkspaceReachTestSupport,
     WorkspaceContract,
     WorkspaceStateMachineCore,
     CratesIo,
@@ -28,7 +30,14 @@ fn permits(owner: &str, kind: DependencyKind, name: &str, source: DependencySour
         );
     }
 
-    (kind, name, source) == (Normal, HARNESS_CONTRACTS.0, WorkspaceContract)
+    (owner == HARNESS_SHARED_MECHANICS.0
+        && (kind, name, source)
+            == (
+                Dev,
+                REACH_TEST_SUPPORT,
+                DependencySource::WorkspaceReachTestSupport,
+            ))
+        || (kind, name, source) == (Normal, HARNESS_CONTRACTS.0, WorkspaceContract)
         || (owner == HARNESS_SHARED_MECHANICS.0
             && (kind, name, source) == (Normal, STATE_MACHINE_CORE, WorkspaceStateMachineCore))
         || matches!(
@@ -56,6 +65,10 @@ fn find_workspace_package<'a>(metadata: &'a CargoMetadata, name: &str) -> Option
 pub(super) fn check_declared(metadata: &CargoMetadata) -> Result<(), PolicyError> {
     let contract = workspace_harness_package(metadata, HARNESS_CONTRACTS.0)?;
     let machine_core = find_workspace_package(metadata, STATE_MACHINE_CORE);
+    let reach = workspace_harness_package(metadata, REACH_TEST_SUPPORT)?;
+    if !reach.dependencies.is_empty() {
+        return Err("BD1: reach-test-support has declared dependencies".into());
+    }
     for package in [
         contract,
         workspace_harness_package(metadata, HARNESS_SHARED_MECHANICS.0)?,
@@ -73,6 +86,11 @@ pub(super) fn check_declared(metadata: &CargoMetadata) -> Result<(), PolicyError
                     && dependency.path.as_deref() == core.manifest_path.parent()
             }) {
                 DependencySource::WorkspaceStateMachineCore
+            } else if dependency.name == reach.name
+                && dependency.source.is_none()
+                && dependency.path.as_deref() == reach.manifest_path.parent()
+            {
+                DependencySource::WorkspaceReachTestSupport
             } else if dependency.path.is_none() && dependency.source.as_deref() == Some(CRATES_IO) {
                 DependencySource::CratesIo
             } else {
@@ -93,6 +111,16 @@ pub(super) fn check_declared(metadata: &CargoMetadata) -> Result<(), PolicyError
 pub(super) fn check_resolved(metadata: &CargoMetadata) -> Result<(), PolicyError> {
     let contract = workspace_harness_package(metadata, HARNESS_CONTRACTS.0)?;
     let machine_core = find_workspace_package(metadata, STATE_MACHINE_CORE);
+    let reach = workspace_harness_package(metadata, REACH_TEST_SUPPORT)?;
+    let support = metadata
+        .resolve
+        .nodes
+        .iter()
+        .find(|node| node.id == reach.id)
+        .ok_or("BD1: reach-test-support missing from resolution")?;
+    if !support.deps.is_empty() {
+        return Err("BD1: reach-test-support has resolved dependencies".into());
+    }
     for package in [
         contract,
         workspace_harness_package(metadata, HARNESS_SHARED_MECHANICS.0)?,
@@ -118,6 +146,8 @@ pub(super) fn check_resolved(metadata: &CargoMetadata) -> Result<(), PolicyError
                 DependencySource::WorkspaceContract
             } else if machine_core.is_some_and(|core| target.id == core.id) {
                 DependencySource::WorkspaceStateMachineCore
+            } else if target.id == reach.id {
+                DependencySource::WorkspaceReachTestSupport
             } else if !metadata.workspace_members.contains(&target.id)
                 && target.source.as_deref() == Some(CRATES_IO)
             {

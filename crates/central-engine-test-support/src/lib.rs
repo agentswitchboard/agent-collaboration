@@ -4,7 +4,9 @@
     reason = "fixture inputs and setup failures must fail the calling test"
 )]
 
-pub mod reach;
+pub mod reach {
+    pub use reach_test_support::ReachTracker;
+}
 pub mod timer;
 
 #[cfg(feature = "sqlite-fixtures")]

@@ -32,6 +32,8 @@ mod loss;
 mod recording;
 #[path = "session_owner_scripted_replay_test.rs"]
 mod replay;
+#[path = "session_owner_scripted_truthfulness_test.rs"]
+mod truthfulness;
 
 struct ScriptedSession {
     fixture: StoreFixture,
