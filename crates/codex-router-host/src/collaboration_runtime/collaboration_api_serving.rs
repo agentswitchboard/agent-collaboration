@@ -69,14 +69,38 @@ impl BoundCollaborationApi {
 
     /// Serves the API on every bound listener until the configuration's shutdown token is
     /// cancelled.
-    pub(super) fn serve(self, config: &CollaborationApiConfig) -> ServedCollaborationApi {
+    pub(super) fn serve(
+        self,
+        broker: Option<super::broker_composition::BrokerServing>,
+        supervised: &mut tokio::task::JoinSet<io::Result<()>>,
+        config: &CollaborationApiConfig,
+    ) -> ServedCollaborationApi {
         let loopback = collaboration_mcp::collaboration_api_router(
             config,
             CollaborationApiListener::LoopbackTcp {
+                allow_switchboard_ticket: broker.is_none(),
                 address: self.local_address,
                 proxy_authority: self.proxy_authority,
             },
         );
+        if let Some(serving) = broker {
+            let bound = serving.bound;
+            let daemon = collaboration_mcp::collaboration_api_router(
+                config,
+                CollaborationApiListener::DaemonMcpUnixSocket,
+            );
+            supervised.spawn(collaboration_mcp::serve_collaboration_api(
+                bound.mcp,
+                daemon,
+                config.shutdown.clone(),
+            ));
+            supervised.spawn(bound.server.serve(config.shutdown.clone()));
+            let shutdown = config.shutdown.clone();
+            supervised.spawn(async move {
+                bound.bindings.run(serving.directory, shutdown).await;
+                Ok(())
+            });
+        }
         let mut tasks = vec![tokio::spawn(collaboration_mcp::serve_collaboration_api(
             self.listener,
             loopback,

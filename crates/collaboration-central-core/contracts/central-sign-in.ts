@@ -253,6 +253,7 @@ export type PersonLinkClaims_Deserialize = {
 	/**  This bearer's single-use identity, a UUIDv7. */
 	jti: string,
 	token_profile: string,
+	target_machine_id?: MachineId | null,
 	organization_id: OrganizationId,
 	authorization_subject_id: string,
 	person_revision: number,
@@ -278,6 +279,7 @@ export type PersonLinkClaims_Serialize = {
 	/**  This bearer's single-use identity, a UUIDv7. */
 	jti: string,
 	token_profile: string,
+	target_machine_id?: MachineId,
 	organization_id: OrganizationId,
 	authorization_subject_id: string,
 	person_revision: number,

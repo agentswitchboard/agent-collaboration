@@ -55,6 +55,47 @@ impl PersonLinkClient {
         }
     }
 
+    /// Mint a fresh, machine-pinned gateway credential. A reported failure, including
+    /// a 503 after Central claimed a token, never establishes a pre-send failure.
+    pub async fn mint_tui_gateway_upgrade(
+        &self,
+        machine: &workspace_ids::MachineId,
+        deadline: ClockInstant,
+    ) -> Result<crate::GatewayUpgrade, PersonLinkError> {
+        let clock = self.clock.as_ref();
+        timeout_at(clock, deadline, async {
+            let grant = self.fleet_access(deadline, AccessDemand::Usable).await?;
+            let mint = |grant: FleetAccessGrant| async move {
+                let result = grant
+                    .mint_upgrade(
+                        &self.http,
+                        &self.target,
+                        clock,
+                        CliMintAttempt::Initial,
+                        Some(machine),
+                    )
+                    .await;
+                (grant, result)
+            };
+            let (grant, result) = mint(grant).await;
+            let upgrade = match result {
+                Err(PersonLinkError::MintRefused(StatusCode::UNAUTHORIZED)) => {
+                    let fresh = self
+                        .fleet_access(
+                            deadline,
+                            AccessDemand::ReplacingRejected(grant.access_token()),
+                        )
+                        .await?;
+                    mint(fresh).await.1?
+                }
+                other => other?,
+            };
+            crate::GatewayUpgrade::validate(upgrade, &self.target, machine)
+        })
+        .await
+        .map_err(|_| PersonLinkError::Deadline)?
+    }
+
     async fn fleet_access(
         &self,
         deadline: ClockInstant,

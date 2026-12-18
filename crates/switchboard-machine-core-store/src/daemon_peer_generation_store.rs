@@ -59,8 +59,11 @@ async fn read_generation(
 }
 
 impl DaemonPeerGenerationStore {
+    pub fn new(store: MachineLocalStore) -> Self {
+        Self(store)
+    }
     pub async fn open(path: &Path) -> Result<Self, MachineLocalStoreError> {
-        MachineLocalStore::open(path).await.map(Self)
+        MachineLocalStore::open(path).await.map(Self::new)
     }
 
     pub async fn close(self) -> Result<(), MachineLocalStoreError> {
@@ -83,11 +86,21 @@ impl DaemonPeerGenerationStore {
         machine: &MachineId,
         now_ms: i64,
     ) -> Result<u64, GenerationError> {
+        self.0.allocate_daemon_generation(machine, now_ms).await
+    }
+}
+
+impl MachineLocalStore {
+    pub async fn allocate_daemon_generation(
+        &mut self,
+        machine: &MachineId,
+        now_ms: i64,
+    ) -> Result<u64, GenerationError> {
         let millis = u64::try_from(now_ms)
             .ok()
             .filter(|n| *n < 1 << 48)
             .ok_or(GenerationError::InvalidTime)?;
-        let mut tx = self.0.transaction(TransactionStart::Immediate).await?;
+        let mut tx = self.transaction(TransactionStart::Immediate).await?;
         let next = read_generation(&mut tx, machine)
             .await?
             .unwrap_or(0)

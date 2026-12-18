@@ -352,6 +352,7 @@ impl Rig {
         self.directory.put(
             session_id.clone(),
             SessionDirectoryEntry {
+                workspace_id: workspace.cloned(),
                 log_key: key.clone(),
                 attachment_generation: AttachmentGeneration::INITIAL,
                 running,

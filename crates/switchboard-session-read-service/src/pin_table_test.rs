@@ -75,6 +75,7 @@ fn cut(connection: u64, expires_at: ClockInstant) -> PinnedCut {
         history_id: history(),
         as_of: 1,
         fence: ReleaseFence {
+            session: None,
             person_id: person(),
             ticket: None,
             workspaces: Vec::new(),

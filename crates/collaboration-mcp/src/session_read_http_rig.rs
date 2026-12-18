@@ -47,6 +47,7 @@ pub(super) fn saved_record(session: &OneSessionReader) -> crate::SavedLoad {
 
 /// The session the reader holds is bound to workspace 2; the other person reads only workspace 1.
 pub(super) struct ReadRig {
+    pub(super) config: crate::CollaborationApiConfig,
     pub(super) feed: ReadTicketFixture,
     pub(super) proofs: LocalOwnerProofAuthority,
     pub(super) session: OneSessionReader,
@@ -110,6 +111,7 @@ impl ReadRig {
         });
         let api = ServedApi::tcp_with_proxy_authority(&config, "127.0.0.1:0", None, proxy).await;
         Self {
+            config,
             feed,
             proofs,
             session,

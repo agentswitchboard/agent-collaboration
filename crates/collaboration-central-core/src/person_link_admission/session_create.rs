@@ -55,7 +55,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         if !connection.is_current(now.timestamp_millis()) {
             return Ok(PersonLinkReply::Reconnect);
         }
-        if request.target != *connection.organization()
+        if (connection.client_type() == central_person_link::PersonClientType::TuiGateway
+            && connection.target_machine_id() != Some(&request.body.target_machine_id))
+            || request.target != *connection.organization()
             || !connection.client_type().allows_approval()
             || !connection.permits(FleetPermission::JoinAnyWorkspace)
         {

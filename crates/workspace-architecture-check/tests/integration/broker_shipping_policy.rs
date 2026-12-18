@@ -26,6 +26,13 @@ fn shipping_binaries_never_enable_fixture_broker() {
         );
         let tree = String::from_utf8(output.stdout).unwrap();
         assert!(tree.starts_with(&format!("{package} v")));
+        if package == "codex-router-cli" {
+            assert!(
+                tree.lines()
+                    .any(|line| line.starts_with("switchboard-router-broker v")),
+                "shipping Router must include the broker"
+            );
+        }
         for line in tree
             .lines()
             .filter(|line| line.starts_with("switchboard-router-broker v"))

@@ -413,3 +413,144 @@ mod load_cases;
 
 #[path = "session_read_reader_http_tests.rs"]
 mod reader_cases;
+
+#[tokio::test]
+async fn daemon_session_accepts_only_ticket_posts_and_reader_close_and_cuts_off_tcp_tickets() {
+    use crate::{CollaborationApiListener, collaboration_api_router, serve_collaboration_api};
+    let rig = ReadRig::open().await;
+    let directory = tempfile::Builder::new()
+        .prefix("d")
+        .rand_bytes(5)
+        .tempdir()
+        .unwrap();
+    let path = directory.path().join("mcp.sock");
+    let unix = tokio::net::UnixListener::bind(&path).unwrap();
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = tcp.local_addr().unwrap();
+    let daemon =
+        collaboration_api_router(&rig.config, CollaborationApiListener::DaemonMcpUnixSocket);
+    let local = collaboration_api_router(
+        &rig.config,
+        CollaborationApiListener::LoopbackTcp {
+            address,
+            proxy_authority: None,
+            allow_switchboard_ticket: false,
+        },
+    );
+    let stop = rig.config.shutdown.clone();
+    let unix_task = tokio::spawn(serve_collaboration_api(unix, daemon, stop.clone()));
+    let tcp_task = tokio::spawn(serve_collaboration_api(tcp, local, stop.clone()));
+    let http = reqwest::Client::builder()
+        .unix_socket(path)
+        .build()
+        .unwrap();
+    let url = "http://localhost/mcp/session";
+    let token = ReadTicketFixture::ticket(OWNER, 2);
+    let auth = ticket(&token).1;
+    for route in ["workspace", "coordination", "other"] {
+        assert_eq!(
+            http.post(format!("http://localhost/mcp/{route}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+    }
+    for method in [
+        reqwest::Method::GET,
+        reqwest::Method::PUT,
+        reqwest::Method::PATCH,
+    ] {
+        assert_eq!(
+            http.request(method, url).send().await.unwrap().status(),
+            405
+        );
+    }
+    for request in [
+        http.post(url),
+        http.post(url).bearer_auth("wrong"),
+        http.post(url).header(AUTHORIZATION, "LocalOwner proof"),
+        http.post(url)
+            .header(AUTHORIZATION, &auth)
+            .header(LOCAL_OWNER_PROOF_HEADER, rig.owner_proof()),
+    ] {
+        assert_eq!(request.send().await.unwrap().status(), 401);
+    }
+    assert_eq!(
+        http.post(url)
+            .header(AUTHORIZATION, &auth)
+            .header("origin", "http://localhost")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let post = |tool: &str, args: &Value| {
+        let mut request = rig
+            .request(
+                tool,
+                args,
+                &[ticket(&token), ("mcp-session-id", "reader-one".into())],
+            )
+            .build()
+            .unwrap();
+        *request.url_mut() = url.parse().unwrap();
+        http.execute(request)
+    };
+    let page = post("session_read_page", &rig.page_arguments())
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 200);
+    assert_eq!(structured(&page.text().await.unwrap())["kind"], "ok");
+    let args = serde_json::to_value(FollowRequest {
+        address: rig.session.address().clone(),
+        start: FollowStart::BaselineAsOf { as_of: None },
+        max_bytes: (1_u32 << 20).try_into().unwrap(),
+        read_version: ReadContractVersion::FIRST,
+    })
+    .unwrap();
+    let mut follow = post("session_read_follow", &args).await.unwrap();
+    assert_eq!(
+        follow.headers().get(CONTENT_TYPE).unwrap(),
+        "text/event-stream"
+    );
+    assert!(follow.chunk().await.unwrap().is_some());
+    drop(follow);
+    assert_eq!(
+        http.delete(url)
+            .header(AUTHORIZATION, &auth)
+            .header("mcp-session-id", "reader-one")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+    let local_url = format!("http://{address}/mcp/session");
+    assert_eq!(
+        rig.http
+            .post(&local_url)
+            .header(AUTHORIZATION, &auth)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        rig.http
+            .delete(&local_url)
+            .header(AUTHORIZATION, format!("LocalOwner {}", rig.owner_proof()))
+            .header("mcp-session-id", "reader-one")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+    stop.cancel();
+    unix_task.await.unwrap().unwrap();
+    tcp_task.await.unwrap().unwrap();
+}

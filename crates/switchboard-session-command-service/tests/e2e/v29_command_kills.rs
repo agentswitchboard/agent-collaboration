@@ -125,7 +125,7 @@ async fn a_queued_prompt_killed_after_its_receipt_is_paused_by_the_restart_and_k
     assert!(matches!(ending, CommandEnding::Queued { .. }), "{ending:?}");
     // A second restart repairs nothing more.
     let rig = rig.restart().await;
-    let session = rig.adopt_session("killed");
+    let session = rig.adopt_session("killed").await;
     assert_eq!(rig.waiting(&session).await, waiting);
     assert!(run.effects().is_empty());
 }

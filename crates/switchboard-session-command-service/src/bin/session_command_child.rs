@@ -346,6 +346,7 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String, unforced_control:
     let directory = OneSession(BTreeMap::from([(
         session_id.clone(),
         SessionDirectoryEntry {
+            workspace_id: Some(shared.clone()),
             log_key: key,
             attachment_generation: AttachmentGeneration::INITIAL,
             running: true,

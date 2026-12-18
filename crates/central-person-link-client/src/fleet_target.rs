@@ -75,6 +75,11 @@ impl FleetTarget {
         })
     }
 
+    pub fn matches_enrollment(&self, organization: &str, issuer: &str) -> bool {
+        self.organization.as_str() == organization
+            && self.issuer_url.as_str().trim_end_matches('/') == issuer.trim_end_matches('/')
+    }
+
     pub(crate) fn issuer(&self) -> &str {
         &self.issuer_name
     }
@@ -100,6 +105,13 @@ impl FleetTarget {
 
     pub(crate) fn token_url(&self) -> Url {
         self.issuer_route("/api/auth/oauth2/token")
+    }
+
+    pub(crate) fn tui_gateway_ws_token_url(&self) -> Url {
+        self.issuer_route(&format!(
+            "/api/fleet/organizations/{}/ws/tui-gateway-token",
+            self.organization.as_str()
+        ))
     }
 
     pub(crate) fn cli_ws_token_url(&self) -> Url {

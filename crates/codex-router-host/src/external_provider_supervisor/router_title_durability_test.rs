@@ -247,6 +247,7 @@ impl OneSession {
             entries: StdMutex::new(BTreeMap::from([(
                 READ_SESSION.parse().unwrap(),
                 SessionDirectoryEntry {
+                    workspace_id: None,
                     log_key: key.clone(),
                     attachment_generation: AttachmentGeneration::INITIAL,
                     running: true,

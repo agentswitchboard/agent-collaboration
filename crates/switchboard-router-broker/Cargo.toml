@@ -14,6 +14,9 @@ default = []
 fixture-broker = []
 
 [dependencies]
+axum = { workspace = true, features = ["http1", "tokio"] }
+central-person-link-client.workspace = true
+switchboard-session-registration.workspace = true
 aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["alloc", "non-fips"] }
 base64.workspace = true
 central-link-protocol.workspace = true

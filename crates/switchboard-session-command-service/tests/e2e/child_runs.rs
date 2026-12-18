@@ -143,7 +143,7 @@ impl KilledRun {
     /// The next Router run on the same log, with a fresh made-up agent counting its calls.
     pub async fn reopen(&self) -> (Rig, TestSession) {
         let rig = Rig::open_existing(Arc::clone(&self.folder), MadeUpAgent::default()).await;
-        let session = rig.adopt_session("killed");
+        let session = rig.adopt_session("killed").await;
         (rig, session)
     }
 }

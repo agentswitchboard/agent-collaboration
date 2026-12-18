@@ -46,7 +46,7 @@ impl CentralObject {
     ) -> Result<Response> {
         let route = match client {
             PersonClientType::Web => CentralLinkRoute::Web,
-            PersonClientType::Cli => CentralLinkRoute::Cli,
+            PersonClientType::Cli | PersonClientType::TuiGateway => CentralLinkRoute::Cli,
         };
         let allowed_web_origin = crate::workspace_link_entry::allowed_web_origin(&self.env);
         let token = match crate::workspace_link_entry::gate(route, request, &allowed_web_origin)? {

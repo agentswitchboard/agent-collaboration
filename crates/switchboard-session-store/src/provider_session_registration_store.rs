@@ -212,6 +212,47 @@ impl ProviderOperationStore {
         }))
     }
 
+    /// Only registered, readable rows. Reuse the checked registration decoder and
+    /// the enrollment predicate used by single-session lookups.
+    pub async fn list_registered_attachments(
+        &mut self,
+    ) -> Result<Vec<(SessionRef, ProviderRegistrationAttachment)>, ProviderOperationStoreError>
+    {
+        Ok(self
+            .list_registered_scopes()
+            .await?
+            .into_iter()
+            .map(|row| (row.target, row.attachment))
+            .collect())
+    }
+
+    /// Keep the Central session id when joining to encrypted credential rows.
+    pub async fn list_registered_scopes(
+        &mut self,
+    ) -> Result<Vec<ReadableProviderRegistration>, ProviderOperationStoreError> {
+        Ok(self
+            .unsettled_provider_registrations()
+            .await?
+            .into_iter()
+            .filter_map(|(target, state)| {
+                if !state.allows_session_read(&target, self.registration_read_scope.as_ref()) {
+                    return None;
+                }
+                match state {
+                    ProviderRegistrationState::Registered {
+                        attachment,
+                        binding,
+                    } => Some(ReadableProviderRegistration {
+                        target,
+                        attachment,
+                        binding,
+                    }),
+                    _ => None,
+                }
+            })
+            .collect())
+    }
+
     /// Find durable registrations that may still require work after a restart.
     pub async fn unsettled_provider_registrations(
         &mut self,

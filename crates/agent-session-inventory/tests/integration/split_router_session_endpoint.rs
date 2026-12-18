@@ -69,6 +69,7 @@ impl SplitRouter {
                 shutdown: shutdown.clone(),
             },
             collaboration_mcp::CollaborationApiListener::LoopbackTcp {
+                allow_switchboard_ticket: true,
                 address,
                 proxy_authority: None,
             },

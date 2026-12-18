@@ -36,6 +36,7 @@ impl JoinedBoardStack {
         let api = collaboration_mcp::collaboration_api_router(
             &config,
             collaboration_mcp::CollaborationApiListener::LoopbackTcp {
+                allow_switchboard_ticket: true,
                 address,
                 proxy_authority: None,
             },

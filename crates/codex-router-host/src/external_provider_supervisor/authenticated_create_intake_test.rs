@@ -179,6 +179,7 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
     let tcp_router = collaboration_api_router(
         &api_config,
         CollaborationApiListener::LoopbackTcp {
+            allow_switchboard_ticket: true,
             address: tcp_addr,
             proxy_authority: None,
         },

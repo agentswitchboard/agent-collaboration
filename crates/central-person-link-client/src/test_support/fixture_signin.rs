@@ -343,6 +343,10 @@ impl TestSignIn {
         Router::new()
             .route(TOKEN_PATH, post(refresh))
             .route(CLI_TOKEN_ROUTE, post(mint_cli_token))
+            .route(
+                "/api/fleet/organizations/{organization}/ws/tui-gateway-token",
+                post(mint_cli_token),
+            )
             .with_state(self.clone())
     }
 
@@ -477,6 +481,7 @@ async fn refresh(
 }
 
 async fn mint_cli_token(
+    uri: axum::http::Uri,
     State(signin): State<Arc<TestSignIn>>,
     Path(organization): Path<String>,
     headers: HeaderMap,
@@ -492,7 +497,21 @@ async fn mint_cli_token(
             return Err(invalid);
         }
     }
+    let gateway = uri.path().ends_with("/tui-gateway-token");
+    let pin = if gateway {
+        let machine = body
+            .get("targetMachineId")
+            .and_then(Value::as_str)
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        if body != json!({"targetMachineId":machine}) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Some(machine.to_owned())
+    } else {
+        None
+    };
     let recovery = match body {
+        _ if gateway => false,
         body if body == json!({}) => false,
         body if body == json!({"previousAttempt":"not-opened"}) => true,
         _ => return Err(StatusCode::BAD_REQUEST),
@@ -511,10 +530,7 @@ async fn mint_cli_token(
         header(&headers, "dpop").ok_or(invalid)?,
         &signin.credential,
         "POST",
-        &format!(
-            "{}/api/fleet/organizations/{organization}/ws/cli-token",
-            signin.origin
-        ),
+        &format!("{}{}", signin.origin, uri.path()),
         now,
         Some(token),
     )
@@ -552,6 +568,12 @@ async fn mint_cli_token(
                 ("token_profile".to_owned(), json!("person-ws-cli")),
                 ("sid".to_owned(), json!(signin.person.session)),
             ]);
+            if let Some(machine) = pin {
+                claims.as_object_mut().ok_or(invalid)?.extend([
+                    ("token_profile".to_owned(), json!("person-ws-tui-gateway")),
+                    ("target_machine_id".to_owned(), json!(machine)),
+                ]);
+            }
             signin.signing.sign("at+jwt", &claims)
         }
     };

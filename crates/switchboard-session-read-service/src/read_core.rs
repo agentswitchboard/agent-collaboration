@@ -165,8 +165,17 @@ impl ReadCore {
             Ok(None) => return Err(Ended::Refused),
             Err(error) => return Err(Ended::BeforeLookup(unavailable_reason(error))),
         };
-        let fence = authorize_session(principal, head.workspace_id.as_ref(), &self.gate)
+        if entry.workspace_id != head.workspace_id {
+            return Err(Ended::Refused);
+        }
+        let mut fence = authorize_session(principal, head.workspace_id.as_ref(), &self.gate)
             .ok_or(Ended::Refused)?;
+        fence.session = Some(Arc::new(crate::SessionRelease {
+            directory: self.directory.clone(),
+            writer: self.writer.clone(),
+            id: address.session_id.clone(),
+            entry: entry.clone(),
+        }));
         let _first_admission = admitted_under.set(fence.clone());
         if address.attachment_generation != entry.attachment_generation {
             return Err(Ended::authorized(
@@ -225,12 +234,13 @@ impl ReadCore {
                 // Decided at the deadline and handed over at once: no test holds it.
                 Some(fence) => self
                     .gate
-                    .release_now(
+                    .release_unheld(
                         fence,
                         authorized_ending(AuthorizedSessionEnding::CancelledOrTimedOut {
                             address: address.clone(),
                         }),
                     )
+                    .await
                     .unwrap_or_else(|_| refused()),
                 None => SessionCallResponse::PreTargetEnding {
                     ending: MachineReadEnding::CancelledOrTimedOut {

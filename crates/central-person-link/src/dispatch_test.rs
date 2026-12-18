@@ -28,13 +28,22 @@ fn call(serial: u8, call: &str, body: Value) -> String {
     .to_string()
 }
 
-fn approval_calls() -> [String; 2] {
+fn approval_calls() -> [String; 3] {
     [
         call(1, "listPersonApprovals", json!({"filter":"waiting"})),
         call(
             2,
             "readPersonApproval",
             json!({"requestId":"019f0000-0000-7000-8000-00000000f005"}),
+        ),
+        call(
+            4,
+            "decidePersonApproval",
+            json!({
+                "requestId":"019f0000-0000-7000-8000-00000000f005",
+                "operationId":"019f0000-0000-7000-8000-00000000f006",
+                "answer":{"kind":"approval","optionId":1}
+            }),
         ),
     ]
 }
@@ -330,4 +339,71 @@ fn mcp_person_calls_dispatch_on_both_routes_and_refuse_another_organization() {
             "{client:?}"
         );
     }
+}
+
+#[test]
+fn gateway_keeps_person_scope_and_pins_only_machine_calls() {
+    use central_link_protocol::{
+        DataFrame, LinkCallRefusal, LinkFrame, TypedCallResult,
+        ticket_authority_feed::TicketAuthorityRefusal,
+    };
+    let machine = "019f0000-0000-7000-8000-00000000e002";
+    let other = "019f0000-0000-7000-8000-00000000e003";
+    let missing = attachment(PersonClientType::TuiGateway);
+    assert!(!missing.is_well_formed());
+    let mut value = serde_json::to_value(&missing).unwrap();
+    value["targetMachineId"] = json!(machine);
+    let gateway: PersonSocketAttachment = serde_json::from_value(value).unwrap();
+    assert!(gateway.is_well_formed());
+    let blocked = |socket: &PersonSocketAttachment, text: &str| {
+        let PersonFrame::Reply(frames) = dispatch(socket, text) else {
+            return false;
+        };
+        matches!(frames.as_slice(), [LinkFrame::Data(DataFrame::CentralCallReply { result, .. })]
+            if matches!(result.as_ref(), TypedCallResult::Refused { reason: LinkCallRefusal::NotPermitted }))
+    };
+    let list = call(1, "listPersonSessions", json!({}));
+    assert!(blocked(&missing, &list));
+    assert!(matches!(
+        dispatch(&gateway, &list),
+        PersonFrame::ListSessions { .. }
+    ));
+    for text in approval_calls() {
+        assert!(matches!(
+            dispatch(&gateway, &text),
+            PersonFrame::Approval { .. }
+        ));
+    }
+    assert!(blocked(&gateway, &admin_call()));
+    let ticket = |id: &str| {
+        call(
+            2,
+            "issueMachineCapabilityTicket",
+            json!({"machineId":id,"workspaceIds":null}),
+        )
+    };
+    let create = |id: &str| {
+        call(
+            3,
+            "createSession",
+            json!({"operationId":machine,"targetMachineId":id,"agentProgram":"claude","workingDirectory":"/tmp/repo","access":"workspaceWrite","mode":"acceptEdits","delegate":false}),
+        )
+    };
+    assert!(matches!(
+        dispatch(&gateway, &ticket(machine)),
+        PersonFrame::IssueMachineCapabilityTicket { .. }
+    ));
+    assert!(matches!(
+        dispatch(&gateway, &create(machine)),
+        PersonFrame::CreateSession { .. }
+    ));
+    assert!(blocked(&gateway, &ticket(other)));
+    assert!(blocked(&gateway, &create(other)));
+    let sub = json!({"kind":"subscribeTicketAuthority","syncId":other,"targetMachineId":machine})
+        .to_string();
+    assert!(
+        matches!(dispatch(&gateway, &sub), PersonFrame::Reply(frames)
+            if matches!(frames.as_slice(), [LinkFrame::Data(DataFrame::TicketAuthorityRefused(frame))]
+                if frame.sync_id.as_str() == other && matches!(frame.reason, TicketAuthorityRefusal::NotPermitted {})))
+    );
 }

@@ -217,6 +217,7 @@ async fn a_fresh_mcp_initialize_reports_an_atomically_replaced_router_as_stale()
     let router = collaboration_mcp::collaboration_api_router(
         &config,
         collaboration_mcp::CollaborationApiListener::LoopbackTcp {
+            allow_switchboard_ticket: true,
             address,
             proxy_authority: None,
         },

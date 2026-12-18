@@ -25,6 +25,7 @@ use workspace_ids::{PersonId, TicketAuthoritySyncId, TicketSigningKeyId, Workspa
 /// The authority one read was admitted under, for the workspaces it reads.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReleaseFence {
+    pub session: Option<Arc<SessionRelease>>,
     pub person_id: PersonId,
     /// Absent for a local owner reading only sessions bound to no workspace.
     pub ticket: Option<TicketFence>,
@@ -32,7 +33,52 @@ pub struct ReleaseFence {
     pub workspaces: Vec<WorkspaceFence>,
 }
 
+/// Captured after authorization. The guarded reply checks the same log, workspace
+/// and generation again, even if it waited in a transport queue.
+pub struct SessionRelease {
+    pub(crate) directory: Arc<dyn crate::ReadSessionDirectory>,
+    pub(crate) writer: Arc<switchboard_session_events::SessionLogWriter>,
+    pub(crate) id: workspace_ids::SessionId,
+    pub(crate) entry: crate::SessionDirectoryEntry,
+}
+impl std::fmt::Debug for SessionRelease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionRelease")
+            .field("entry", &self.entry)
+            .finish_non_exhaustive()
+    }
+}
+impl PartialEq for SessionRelease {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.entry.same_binding(&other.entry)
+            && Arc::ptr_eq(&self.directory, &other.directory)
+            && Arc::ptr_eq(&self.writer, &other.writer)
+    }
+}
+impl Eq for SessionRelease {}
+
 impl ReleaseFence {
+    pub(crate) async fn hold_session(&self) -> Result<Option<crate::BindingLease<'_>>, Revoked> {
+        let Some(session) = &self.session else {
+            return Ok(None);
+        };
+        let lease = session
+            .directory
+            .hold_entry(&session.id, &session.entry)
+            .await
+            .ok_or(Revoked)?;
+        let head = session
+            .writer
+            .head(&session.entry.log_key)
+            .await
+            .map_err(|_| Revoked)?
+            .ok_or(Revoked)?;
+        if head.workspace_id != session.entry.workspace_id {
+            return Err(Revoked);
+        }
+        Ok(Some(lease))
+    }
     /// When the ticket the read was admitted under expires, on the injected clock's UTC
     /// milliseconds; none for a read under no ticket.
     #[must_use]
@@ -186,13 +232,6 @@ impl RevocationGate {
     /// # Errors
     ///
     /// [`Revoked`] when any value the read was admitted under has advanced.
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(
-            clippy::unused_async,
-            reason = "only a test hold awaits here; callers keep one signature"
-        )
-    )]
     pub async fn release<Payload>(
         &self,
         fence: &ReleaseFence,
@@ -200,7 +239,21 @@ impl RevocationGate {
     ) -> Result<Payload, Revoked> {
         #[cfg(feature = "test-support")]
         let _held = self.release_hold.pass().await;
-        self.release_now(fence, payload)
+        self.release_unheld(fence, payload).await
+    }
+
+    pub(crate) async fn release_unheld<Payload>(
+        &self,
+        fence: &ReleaseFence,
+        payload: Payload,
+    ) -> Result<Payload, Revoked> {
+        // An already revoked ticket must not wait for the directory or log.
+        // The final check below still runs under the release lock.
+        if !self.holds(fence) {
+            return Err(Revoked);
+        }
+        let _lease = fence.hold_session().await?;
+        self.release_checked(fence, || payload)
     }
 
     /// Hands over `payload`, decided at this instant, only while `fence` still holds: the same
@@ -215,13 +268,7 @@ impl RevocationGate {
         fence: &ReleaseFence,
         payload: Payload,
     ) -> Result<Payload, Revoked> {
-        let now_ms = self.now_ms();
-        let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
-        if current.holds(fence, now_ms) {
-            Ok(payload)
-        } else {
-            Err(Revoked)
-        }
+        self.try_release_into(fence, || payload)
     }
 
     /// Runs `deliver` only while `fence` still holds, under the gate's read lock: every
@@ -237,6 +284,18 @@ impl RevocationGate {
         fence: &ReleaseFence,
         deliver: impl FnOnce() -> Delivered,
     ) -> Result<Delivered, Revoked> {
+        // A synchronous caller cannot re-open the durable binding.
+        if fence.session.is_some() {
+            return Err(Revoked);
+        }
+        self.release_checked(fence, deliver)
+    }
+
+    fn release_checked<T>(
+        &self,
+        fence: &ReleaseFence,
+        deliver: impl FnOnce() -> T,
+    ) -> Result<T, Revoked> {
         let now_ms = self.now_ms();
         let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
         if current.holds(fence, now_ms) {
@@ -252,13 +311,6 @@ impl RevocationGate {
     /// # Errors
     ///
     /// [`Revoked`] when any value the read was admitted under has advanced.
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(
-            clippy::unused_async,
-            reason = "only a test hold awaits here; callers keep one signature"
-        )
-    )]
     pub async fn hand_over<Delivered>(
         &self,
         fence: &ReleaseFence,
@@ -266,7 +318,13 @@ impl RevocationGate {
     ) -> Result<Delivered, Revoked> {
         #[cfg(feature = "test-support")]
         let _held = self.release_hold.pass().await;
-        self.try_release_into(fence, deliver)
+        // An already revoked ticket must not wait for the directory or log.
+        // The final check below still runs under the release lock.
+        if !self.holds(fence) {
+            return Err(Revoked);
+        }
+        let _lease = fence.hold_session().await?;
+        self.release_checked(fence, deliver)
     }
 
     /// Test support: whether an advance would have to wait now, because a release holds the
@@ -289,12 +347,11 @@ impl RevocationGate {
         fence: &ReleaseFence,
     ) -> Option<router_clock::ClockInstant> {
         let expires_at_ms = fence.ticket_expires_at_ms()?;
+        // Sample elapsed time first. An advance between samples may wake us
+        // early (we recheck), but must never extend the ticket lifetime.
+        let now = self.clock.monotonic_now();
         let remaining = expires_at_ms.saturating_sub(self.now_ms());
-        Some(
-            self.clock
-                .monotonic_now()
-                .after(std::time::Duration::from_millis(remaining)),
-        )
+        Some(now.after(std::time::Duration::from_millis(remaining)))
     }
 
     /// Changes whenever any value advances.

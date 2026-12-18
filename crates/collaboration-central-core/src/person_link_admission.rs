@@ -508,6 +508,16 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             central_link_protocol::person_link_rpc::IssueMachineCapabilityTicket,
         >,
     ) -> Result<PersonLinkReply, StoreFailure> {
+        if connection.client_type() == central_person_link::PersonClientType::TuiGateway
+            && connection.target_machine_id() != Some(&request.body.machine_id)
+        {
+            return Ok(person_call_reply(
+                correlation,
+                TypedCallResult::Refused {
+                    reason: LinkCallRefusal::NotPermitted,
+                },
+            ));
+        }
         if self.current_person_link_floors(connection).await?.is_none() {
             return Ok(PersonLinkReply::Reconnect);
         }

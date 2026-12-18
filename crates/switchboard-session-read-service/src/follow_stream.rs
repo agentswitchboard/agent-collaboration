@@ -237,6 +237,11 @@ impl ReadFollow {
     /// An end frame is released like any other: once the follow's authority advanced, the
     /// follow ends refused, whatever it was about to say.
     async fn released_end(&mut self, ending: StreamEnding) -> Option<FollowFrame> {
+        // A refusal has no protected contents. Do not enqueue a second
+        // authorization read while an idle follow is being fenced.
+        if matches!(ending, StreamEnding::Refused) {
+            return self.end_frame(ending);
+        }
         let ending = match &self.release {
             Some(release) if release.gate.release(&release.fence, ()).await.is_err() => {
                 StreamEnding::Refused
@@ -492,8 +497,12 @@ impl LivePump {
     ) {
         // Subscribed first, then checked: an advance after the follow was admitted and before
         // this subscription is caught here, and any later one wakes the select below.
+        let mut bindings = match &self.fence.session {
+            Some(session) => session.directory.binding_changes().await,
+            None => None,
+        };
         let mut advances = self.gate.advances();
-        if !self.gate.holds(&self.fence) {
+        if !self.gate.holds(&self.fence) || self.fence.hold_session().await.is_err() {
             self.end(StreamEnding::Refused);
             return;
         }
@@ -513,6 +522,21 @@ impl LivePump {
                 },
                 // The ticket expired on the injected clock: an idle follow ends then too.
                 () = expired => self.gate.holds(&self.fence) || self.end(StreamEnding::Refused),
+                changed = async {
+                    let Some((registrations, credentials)) = &mut bindings else {
+                        return std::future::pending().await;
+                    };
+                    tokio::select! {
+                        result = registrations.changed() => result,
+                        result = credentials.changed() => result,
+                    }
+                } => {
+                    if changed.is_err() || self.fence.hold_session().await.is_err() {
+                        self.end(StreamEnding::Refused)
+                    } else {
+                        true
+                    }
+                },
                 () = send_due => self.send_batch(),
                 change = changes.recv() => self.apply(change),
             };

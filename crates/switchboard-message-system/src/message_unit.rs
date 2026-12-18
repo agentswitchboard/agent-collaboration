@@ -50,6 +50,7 @@ use tokio::{
 };
 
 pub(crate) struct UnitBuildInputs {
+    pub(crate) outbox_store: Option<Arc<tokio::sync::Mutex<MachineLocalStore>>>,
     pub(crate) root: PathBuf,
     pub(crate) store: MachineEnrollmentStore,
     pub(crate) context: EnrollmentContext,
@@ -160,6 +161,7 @@ impl MessageUnit {
         >,
     ) -> Result<Self, MessageUnitBuildError> {
         let UnitBuildInputs {
+            outbox_store,
             root,
             store,
             context,
@@ -193,16 +195,17 @@ impl MessageUnit {
         };
         let database = root.join(MACHINE_LOCAL_DATABASE);
         // Prepare every fallible resource before starting any of the tasks.
-        let outbox_store = MachineLocalStore::open(&database)
-            .await
-            .map_err(|_| MessageUnitBuildError::Outbox)?;
-        let inbox_store = match MachineLocalStore::open(&database).await {
-            Ok(store) => store,
-            Err(_) => {
-                let _ = outbox_store.close().await;
-                return Err(MessageUnitBuildError::Inbox);
-            }
+        let outbox = match outbox_store {
+            Some(shared) => MachineLocalOutbox::shared(shared),
+            None => MachineLocalOutbox::new(
+                MachineLocalStore::open(&database)
+                    .await
+                    .map_err(|_| MessageUnitBuildError::Outbox)?,
+            ),
         };
+        let inbox_store = MachineLocalStore::open(&database)
+            .await
+            .map_err(|_| MessageUnitBuildError::Inbox)?;
         // Two-stage stop. The unit's stop reaches the notice lane first: it settles every
         // notice it took while the live link still writes. Only then does the link, with every
         // other lane, stop; the link writes the answers already given before it closes.
@@ -213,7 +216,6 @@ impl MessageUnit {
                 Ok(store) => store,
                 Err(_) => {
                     let _ = inbox_store.close().await;
-                    let _ = outbox_store.close().await;
                     return Err(MessageUnitBuildError::ScheduleAttempts);
                 }
             };
@@ -249,10 +251,7 @@ impl MessageUnit {
         let mac_calls = lane.mac_calls();
         let central_calls = lane.central_calls();
         let registered_watch = lane.watch_registered();
-        let outbox = OutboxWork::new(
-            Box::new(MachineLocalOutbox::new(outbox_store)),
-            clock.clone(),
-        );
+        let outbox = OutboxWork::new(Box::new(outbox), clock.clone());
         let outbox = match session_proofs {
             Some(provider) => outbox.with_session_proof(provider),
             None => outbox,

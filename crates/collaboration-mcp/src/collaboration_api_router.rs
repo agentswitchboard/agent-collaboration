@@ -70,11 +70,13 @@ pub struct CollaborationApiConfig {
 pub enum CollaborationApiListener {
     /// Localhost TCP, for models; browsers on this machine may only use this exact origin.
     LoopbackTcp {
+        allow_switchboard_ticket: bool,
         address: SocketAddr,
         proxy_authority: Option<crate::ProxyAuthority>,
     },
     /// The owner-only Unix socket, for the CLIs; no browser origin is accepted.
     UnixSocket,
+    DaemonMcpUnixSocket,
 }
 
 /// One listener's copy of the collaboration API, ready to serve.
@@ -110,17 +112,28 @@ pub fn collaboration_api_router(
         .with_json_response(true)
         .with_max_request_body_bytes(MAX_REQUEST_BODY_BYTES)
         .with_cancellation_token(config.shutdown.child_token());
+    let daemon = matches!(listener, CollaborationApiListener::DaemonMcpUnixSocket);
+    let allow_ticket = !matches!(
+        listener,
+        CollaborationApiListener::LoopbackTcp {
+            allow_switchboard_ticket: false,
+            ..
+        }
+    );
     let owner_socket = matches!(listener, CollaborationApiListener::UnixSocket);
     let normalization = match &listener {
         CollaborationApiListener::LoopbackTcp {
             proxy_authority, ..
         } => proxy_authority.clone(),
-        CollaborationApiListener::UnixSocket => None,
+        CollaborationApiListener::UnixSocket | CollaborationApiListener::DaemonMcpUnixSocket => {
+            None
+        }
     };
     service_config = match listener {
         CollaborationApiListener::LoopbackTcp {
             address,
             proxy_authority,
+            ..
         } => {
             let mut hosts = vec![address.ip().to_string(), "localhost".to_owned()];
             if let Some(authority) = proxy_authority {
@@ -134,11 +147,17 @@ pub fn collaboration_api_router(
                 ])
                 .enforce_origin_validation()
         }
+        CollaborationApiListener::DaemonMcpUnixSocket => service_config
+            .with_allowed_hosts(["localhost".to_owned()])
+            .enforce_origin_validation(),
         CollaborationApiListener::UnixSocket => service_config.enforce_origin_validation(),
     };
     let tool_calls = ToolCallRegistry::new(config.shutdown.clone());
     let mut router = Router::new();
     for endpoint in McpEndpoint::ALL {
+        if daemon && endpoint != McpEndpoint::Session {
+            continue;
+        }
         router = router.route_service(
             endpoint.path(),
             endpoint_service(
@@ -150,7 +169,11 @@ pub fn collaboration_api_router(
             ),
         );
     }
-    let admission = Arc::new(Semaphore::new(config.concurrent_requests));
+    let admission = Arc::new(Semaphore::new(if daemon {
+        32
+    } else {
+        config.concurrent_requests
+    }));
     // The listener's own DNS-rebinding check runs before credentials, capacity, the session
     // read handler and the MCP library, from the same lists the library is given.
     let origin_policy = crate::request_origin_guard::RequestOriginPolicy::new(
@@ -173,6 +196,8 @@ pub fn collaboration_api_router(
         ))
         .layer(middleware::from_fn_with_state(
             CallerCredentials {
+                daemon,
+                allow_ticket,
                 agent_tokens: config.mcp_token_authenticator.clone(),
                 read_admission: config
                     .session_read
@@ -185,6 +210,9 @@ pub fn collaboration_api_router(
             origin_policy,
             crate::request_origin_guard::guard_request_origin,
         ));
+    if daemon {
+        router = router.layer(middleware::from_fn(daemon_session_only));
+    }
     if let Some(authority) = normalization.filter(|authority| authority.https_port().get() == 443) {
         router = router.layer(middleware::from_fn_with_state(
             authority,
@@ -381,6 +409,8 @@ fn overloaded_http_response() -> Response {
 /// What a listener checks a request's one credential against.
 #[derive(Clone)]
 struct CallerCredentials {
+    daemon: bool,
+    allow_ticket: bool,
     agent_tokens: Option<Arc<dyn SessionMcpTokenAuthenticator>>,
     read_admission: Option<crate::SessionReadAdmission>,
 }
@@ -396,6 +426,15 @@ async fn authenticate_mcp_caller(
     mut request: Request,
     next: Next,
 ) -> Response {
+    if crate::session_read_admission::check_listener_credentials(
+        request.headers(),
+        credentials.daemon,
+        credentials.allow_ticket,
+    )
+    .is_err()
+    {
+        return unauthorized_http_response();
+    }
     let Ok(caller) = crate::session_read_admission::verify_request_credentials(
         request.headers(),
         credentials.agent_tokens.as_ref(),
@@ -405,6 +444,16 @@ async fn authenticate_mcp_caller(
     else {
         return unauthorized_http_response();
     };
+    if credentials.daemon
+        && !matches!(
+            &caller,
+            crate::session_read_admission::VerifiedHttpCaller::Reader(
+                crate::session_read_admission::ReadCaller::PersonReadTicket(_)
+            )
+        )
+    {
+        return unauthorized_http_response();
+    }
     request.extensions_mut().insert(caller);
     next.run(request).await
 }
@@ -416,4 +465,23 @@ fn unauthorized_http_response() -> Response {
         "Unauthorized",
     )
         .into_response()
+}
+
+async fn daemon_session_only(request: Request, next: Next) -> Response {
+    use axum::http::{HeaderValue, Method, StatusCode, header};
+    let mut response = if request.uri().path() != McpEndpoint::Session.path() {
+        StatusCode::NOT_FOUND.into_response()
+    } else if !matches!(*request.method(), Method::POST | Method::DELETE) {
+        StatusCode::METHOD_NOT_ALLOWED.into_response()
+    } else if request.headers().contains_key(header::ORIGIN) {
+        StatusCode::FORBIDDEN.into_response()
+    } else {
+        next.run(request).await
+    };
+    // Each connection gets its own authentication and header deadline. A POST's
+    // streaming body still lasts until the follow ends.
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
 }

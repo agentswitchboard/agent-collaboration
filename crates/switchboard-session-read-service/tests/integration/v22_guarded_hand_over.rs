@@ -284,3 +284,29 @@ async fn refusals_before_authorization_are_unfenced() {
     assert!(matches!(guard, ReleaseGuard::Unfenced));
     assert_eq!(reply, refused());
 }
+
+#[tokio::test]
+async fn reattachment_after_preparation_refuses_queued_page_and_follow_frame() {
+    let rig = Rig::open().await;
+    let a = workspace(1);
+    let reader = ticket_reader(person(2), &[&a]);
+    let session = rig.add_session("drift", Some(&a), true).await;
+    rig.save(&session, finished("a1", 1, "before")).await;
+    let connection = rig.connect();
+    let mut follow = live_follow(&connection, &reader, &session).await;
+    rig.save(&session, finished("a2", 2, "queued")).await;
+    let frame = follow.next_guarded_frame().await.unwrap();
+    let page = connection
+        .page_guarded(&reader, page_request(&session))
+        .await;
+    assert!(matches!(page.reply(), SessionCallResponse::Ok { .. }));
+    rig.directory.move_attachment(&session.address.session_id);
+    assert_eq!(send(page).await, Sent::Refusal(refused()));
+    assert!(matches!(
+        send(frame).await,
+        Sent::Refusal(FollowFrame::End {
+            end: FollowEnd::Refused,
+            ..
+        })
+    ));
+}

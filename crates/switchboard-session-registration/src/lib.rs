@@ -84,7 +84,7 @@ pub use session_approval_status::{
     FullAccessApprovalInput, FullAccessTargetInput, SessionApprovalAction,
     SessionApprovalCallRefusal, SessionApprovalStanding, SessionApprovalSummary,
 };
-pub use session_read_directory::{LiveSessions, StoredSessionReadDirectory};
+pub use session_read_directory::{LiveSessions, RegisteredWorkspace, StoredSessionReadDirectory};
 pub use session_read_disclosure::MacApprovalWaitDisclosure;
 pub use session_title_calls::TitleUpdateNotAnswered;
 pub use session_title_producer::{IgnoredProviderTitle, SessionTitleProducer};
@@ -465,6 +465,17 @@ fn credential_matches_binding(
     binding: &ProviderSessionBinding,
 ) -> bool {
     credential.central_session_id == binding.central_session_id
+        && attachment_matches_credential(credential, target, attachment)
+}
+
+fn attachment_matches_credential(
+    credential: &switchboard_credentials_store::StoredSessionCredential,
+    target: &SessionRef,
+    attachment: &ProviderRegistrationAttachment,
+) -> bool {
+    credential.attachment_generation >= 1
+        && credential.endpoint_service_id == String::from(target.endpoint.service_id.clone())
+        && credential.endpoint_id == String::from(target.endpoint.endpoint_id.clone())
         && credential.machine_id == attachment.machine_id
         && credential.organization_id == attachment.organization_id.as_str()
         && credential.enrollment_id == attachment.enrollment_id.as_str()

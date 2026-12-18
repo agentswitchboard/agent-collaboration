@@ -121,6 +121,9 @@ fn fleet_signed_bindings() -> [(&'static str, Vec<WireSpecimen>, WireSpecimen); 
         "authorization_snapshot_valid_until_ms":1793448300000_i64,
         "second_factor_at":1793447940, "second_factor_method":"totp"
     });
+    let mut gateway = person_link.clone();
+    gateway["token_profile"] = json!("person-ws-tui-gateway");
+    gateway["target_machine_id"] = json!("019a3dce-2000-7000-8000-000000000008");
     let mut invalid_person_link = person_link.clone();
     invalid_person_link["aud"] = json!(["central-ws-cli"]);
 
@@ -147,13 +150,24 @@ fn fleet_signed_bindings() -> [(&'static str, Vec<WireSpecimen>, WireSpecimen); 
             invalid_machine,
             Deserialize,
         ),
-        checked_binding::<PersonLinkClaims>(
-            "PersonLinkClaims",
-            person_link.clone(),
-            person_link,
-            invalid_person_link,
-            Deserialize,
-        ),
+        {
+            let mut binding = checked_binding::<PersonLinkClaims>(
+                "PersonLinkClaims",
+                person_link.clone(),
+                person_link,
+                invalid_person_link,
+                Deserialize,
+            );
+            assert_eq!(
+                serde_roundtrip::<PersonLinkClaims>(gateway.clone()),
+                gateway
+            );
+            binding.1.extend([
+                wire_specimen("gateway produced payload", Serialize, gateway.clone()),
+                wire_specimen("gateway accepted payload", Deserialize, gateway),
+            ]);
+            binding
+        },
     ]
 }
 

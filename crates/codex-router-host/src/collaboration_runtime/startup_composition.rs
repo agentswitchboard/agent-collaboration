@@ -473,8 +473,10 @@ impl CollaborationRuntime {
             std::sync::Arc::clone(&mcp_tokens)
                 as std::sync::Arc<dyn collaboration_contracts::SessionMcpTokenAuthenticator>
         });
-        let collaboration_api =
-            collaboration_api.serve(&collaboration_mcp::CollaborationApiConfig {
+        let collaboration_api = collaboration_api.serve(
+            message_services.broker,
+            &mut tasks,
+            &collaboration_mcp::CollaborationApiConfig {
                 application,
                 service_directory: inputs.directory.clone(),
                 native_definitions,
@@ -483,7 +485,8 @@ impl CollaborationRuntime {
                 session_read: message_services.session_read,
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
-            });
+            },
+        );
         let mut provider_retirement_tasks = JoinSet::new();
         tasks.spawn(native.run(shutdown.clone()));
         tasks.spawn(acp.run(shutdown.clone()));

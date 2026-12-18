@@ -7,7 +7,7 @@ use super::{
 use crate::{FenceRevision, FleetPermission};
 use fleet_identity_protocol::{OrganizationId, UnixMillis};
 use uuid::Uuid;
-use workspace_ids::PersonId;
+use workspace_ids::{MachineId, PersonId};
 
 /// The private connection state accepted only from signed admission or the owning socket.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -17,11 +17,13 @@ pub struct PersonSocketAttachment {
     connection_id: Uuid,
     /// The route the socket was admitted on; it bounds which calls it may make.
     client_type: PersonClientType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_machine_id: Option<MachineId>,
     person_id: PersonId,
     /// The person's Sign-in session the bearer was minted for, a UUIDv7.
     session_id: Uuid,
     organization_id: OrganizationId,
-    permissions: Vec<FleetPermission>,
+    permissions: Box<[FleetPermission]>,
     authorization_snapshot_at_ms: UnixMillis,
     authorization_snapshot_valid_until_ms: UnixMillis,
     person_revision: FenceRevision,
@@ -47,10 +49,11 @@ impl PersonSocketAttachment {
         .then(|| Self {
             connection_id,
             client_type: facts.client_type,
+            target_machine_id: facts.target_machine_id.clone(),
             person_id: facts.person_id.clone(),
             session_id: facts.session_id,
             organization_id: facts.organization_id.clone(),
-            permissions: facts.permissions.clone(),
+            permissions: facts.permissions.as_slice().into(),
             authorization_snapshot_at_ms: facts.authorization_snapshot_at_ms,
             authorization_snapshot_valid_until_ms: facts.authorization_snapshot_valid_until_ms,
             person_revision: facts.person_revision,
@@ -66,6 +69,10 @@ impl PersonSocketAttachment {
 
     pub fn client_type(&self) -> PersonClientType {
         self.client_type
+    }
+
+    pub fn target_machine_id(&self) -> Option<&MachineId> {
+        self.target_machine_id.as_ref()
     }
 
     pub fn session_id(&self) -> Uuid {
@@ -128,7 +135,8 @@ impl PersonSocketAttachment {
     pub fn is_well_formed(&self) -> bool {
         let snapshot = self.authorization_snapshot_at_ms.0;
         let snapshot_expiry = self.authorization_snapshot_valid_until_ms.0;
-        fleet_runtime_ports::uuid_v7(self.connection_id)
+        ((self.client_type == PersonClientType::TuiGateway) == self.target_machine_id.is_some())
+            && fleet_runtime_ports::uuid_v7(self.connection_id)
             && fleet_runtime_ports::uuid_v7(self.session_id)
             && snapshot >= 0
             && self.session_expires_at_ms.0 <= 9_007_199_254_740_991

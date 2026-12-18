@@ -19,6 +19,8 @@ type WakeDeliveryForMachine = dyn Fn(&MachineId) -> Arc<dyn WakeDeliveryPort> + 
 
 /// The Host supplies operator events and a managed notice port factory.
 pub struct MessageSystemEvents {
+    pub(crate) outbox_store:
+        Option<Arc<tokio::sync::Mutex<switchboard_machine_core_store::MachineLocalStore>>>,
     pub(crate) custody: Arc<dyn CustodyEventSink>,
     /// The receiver of Central's ticket authority feed (`sessions/DEL-23`). Every generation's
     /// link subscribes on each connection and fences the sink on each loss.
@@ -41,6 +43,7 @@ impl MessageSystemEvents {
         ticket_authority: Arc<dyn TicketAuthoritySink>,
     ) -> Self {
         Self {
+            outbox_store: None,
             custody,
             ticket_authority,
             notice_for_machine: None,
@@ -55,6 +58,14 @@ impl MessageSystemEvents {
         }
     }
 
+    #[must_use]
+    pub fn with_outbox_store(
+        mut self,
+        store: Arc<tokio::sync::Mutex<switchboard_machine_core_store::MachineLocalStore>>,
+    ) -> Self {
+        self.outbox_store = Some(store);
+        self
+    }
     /// Replaces the ticket authority feed sink every generation's link subscribes for.
     #[must_use]
     pub fn with_ticket_authority(mut self, sink: Arc<dyn TicketAuthoritySink>) -> Self {

@@ -65,6 +65,7 @@ pub(super) struct HostMessageInventory {
 /// The services `start_message_services` composes for the collaboration application.
 #[derive(Default)]
 pub(super) struct HostMessageServices {
+    pub(super) broker: Option<super::broker_composition::BrokerServing>,
     pub(super) system: Option<MessageSystem>,
     pub(super) messages: MessageOperations,
     pub(super) link_tools: LinkToolOperations,
@@ -166,19 +167,50 @@ pub(super) async fn start_message_services(
     });
     // The machine link's ticket authority feed drives the session read release barrier
     // (`sessions/DEL-23`): fenced until Central's feed is ready, cut on every loss.
-    let ticket_authority = Arc::new(switchboard_ticket_authority::TicketAuthorityGate::new(
+    let key_custody = startup.session_key_custody();
+    let session_read_facts = startup.session_read_facts.clone();
+    let router_root = startup.router_root().to_owned();
+    interactive_session_token_file::verify_private_router_root(&router_root)
+        .map_err(io::Error::other)?;
+    let credentials_store = Arc::new(tokio::sync::Mutex::new(
+        switchboard_credentials_store::CredentialsStore::open_in_directory_with_clock(
+            &router_root,
+            clock.as_ref(),
+        )
+        .await
+        .map_err(io::Error::other)?,
+    ));
+    let enrollment = super::session_read_composition::enrolled_machine(&credentials_store).await;
+    let broker = match &enrollment {
+        Some(active)
+            if session_read_facts.is_some()
+                && provider_store_for_warm.is_some()
+                && inventories.owner_human_id.is_some() =>
+        {
+            super::broker_composition::bind_broker(&router_root, active, clock.clone()).await?
+        }
+        _ => None,
+    };
+    let mut gate = switchboard_ticket_authority::TicketAuthorityGate::new(
         Arc::new(switchboard_session_read_service::RevocationGate::new(
             clock.clone(),
         )),
         clock.clone(),
-    ));
+    );
+    if let Some(bound) = &broker {
+        gate = gate.with_observer(bound.authority.clone());
+    }
+    let ticket_authority = Arc::new(gate);
     let mut events = MessageSystemEvents::new(events, ticket_authority.clone())
         .with_request_session_proofs(proof_provider.clone())
         .with_schedule_run_executor(inventories.schedule_executor);
+    if let Some(bound) = &broker {
+        events = events.with_outbox_store(bound.store.clone());
+    }
     if let Some(approvals) = &composed_approvals {
         events = events.with_approval_link(approvals.link_bridge.clone());
     }
-    // `credentials.sqlite` opens after the message system starts; the notice port reads it
+    // The notice port reads the credentials store
     // through this slot and answers `Failed` (Central re-offers) until it is installed.
     let notice_credentials: crate::external_provider_supervisor::NoticeCredentials = Arc::default();
     if let Some(supervisor) = &inventories.provider_supervisor {
@@ -202,25 +234,9 @@ pub(super) async fn start_message_services(
     events = events
         .with_managed_notice(move |machine| push.notice_port(machine))
         .with_wake_delivery(move |machine| wake_push.wake_port(machine));
-    let key_custody = startup.session_key_custody();
-    let session_read_facts = startup.session_read_facts.clone();
-    let router_root = startup.router_root().to_owned();
     let system = startup
         .start(clock.clone(), directory.clone(), events)
         .await;
-    // Interactive admission needs `credentials.sqlite` whether or not managed providers run.
-    // Its directory must be owner-private and not a symlink before the database is opened,
-    // the same check the token files and enrollment make.
-    interactive_session_token_file::verify_private_router_root(&router_root)
-        .map_err(io::Error::other)?;
-    let credentials_store = Arc::new(tokio::sync::Mutex::new(
-        switchboard_credentials_store::CredentialsStore::open_in_directory_with_clock(
-            &router_root,
-            clock.as_ref(),
-        )
-        .await
-        .map_err(io::Error::other)?,
-    ));
     let _notice_store_installed = notice_credentials.set(Arc::clone(&credentials_store));
     let command_providers = inventories.provider_hub.and_then(|hub| {
         Some(super::session_command_composition::CommandProviders {
@@ -230,7 +246,8 @@ pub(super) async fn start_message_services(
             store: provider_store_for_warm.clone()?,
         })
     });
-    let (session_read, session_commands) = match compose_session_read(SessionReadInputs {
+    let (session_read, session_commands, broker) = match compose_session_read(SessionReadInputs {
+        enrollment,
         facts: session_read_facts,
         ticket_authority,
         session_log: Arc::clone(&inventories.session_log),
@@ -244,8 +261,15 @@ pub(super) async fn start_message_services(
     })
     .await
     {
-        Some(serving) => (Some(serving.read), serving.commands),
-        None => (None, None),
+        Some(serving) => (
+            Some(serving.read),
+            serving.commands,
+            broker.map(|bound| super::broker_composition::BrokerServing {
+                bound,
+                directory: serving.directory,
+            }),
+        ),
+        None => (None, None, None),
     };
     let _installed = interactive_sessions.set(
         switchboard_session_registration::InteractiveSessionCredentials::new(
@@ -333,6 +357,7 @@ pub(super) async fn start_message_services(
         }
     }
     Ok(HostMessageServices {
+        broker,
         system: Some(system),
         messages: MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),
         link_tools: LinkToolOperations::new(admission.clone(), Arc::new(front), clock.clone()),

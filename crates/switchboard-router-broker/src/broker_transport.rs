@@ -8,15 +8,19 @@ use crate::{
     broker_stream::BrokerStream,
     broker_wire::{
         AuthorityBrokerFrame, BrokerOpeningRequest as Open, FeedRefusal, MintBearerRequest,
-        MintBearerResponse, MintRefusalReason, PeerDirectoryBrokerEvent as Event,
-        RegistrationProof, RegistrationReply, WorkspaceBindingBrokerEvent, read_control,
-        write_control, write_frame,
+        PeerDirectoryBrokerEvent as Event, RegistrationProof, RegistrationReply,
+        WorkspaceBindingBrokerEvent, read_control, write_control, write_frame,
     },
     daemon_peer_registry::{DaemonPeerRegistry, DirectorySubscription, Registration},
+    person_mint::PersonMintService,
+    session_binding::{BindingSubscription, SessionBindingHub},
 };
 pub use crate::{
     broker_sockets::BrokerSocketPaths,
-    peer_authentication::{LocalPeerAuthenticator, MacOsPeerAuthenticator},
+    peer_authentication::{
+        LocalPeerAuthenticator, MacOsPeerAuthenticator, RELEASE_TUI_MANIFEST_VERIFYING_KEY,
+        ReleaseTrustError, load_release_authenticator,
+    },
 };
 use router_clock::{ClockInstant, RuntimeClock, timeout_at};
 use std::{io, sync::Arc, time::Duration};
@@ -60,7 +64,7 @@ impl SocketKind {
     }
 }
 
-struct AcceptRateLimiter {
+pub(crate) struct AcceptRateLimiter {
     clock: Arc<dyn RuntimeClock>,
     limits: Limits,
     last: ClockInstant,
@@ -76,7 +80,29 @@ impl AcceptRateLimiter {
             credit: u128::from(limits.burst) * UNIT,
         }
     }
-    fn admit(&mut self) -> bool {
+    pub(crate) fn daemon_bucket(clock: Arc<dyn RuntimeClock>) -> Self {
+        Self::new(
+            clock,
+            Limits {
+                connections: 32,
+                burst: 32,
+                rate: 8,
+                deadline: Duration::from_secs(5),
+            },
+        )
+    }
+    pub(crate) fn mint_bucket(clock: Arc<dyn RuntimeClock>) -> Self {
+        Self::new(clock, SocketKind::Mint.limits())
+    }
+    pub(crate) fn retry_after_ms(&self) -> u64 {
+        let ns = UNIT
+            .saturating_sub(self.credit)
+            .div_ceil(u128::from(self.limits.rate));
+        u64::try_from(ns.div_ceil(1_000_000))
+            .unwrap_or(300_000)
+            .clamp(1, 300_000)
+    }
+    pub(crate) fn admit(&mut self) -> bool {
         let now = self.clock.monotonic_now();
         let elapsed = now.saturating_duration_since(self.last).as_nanos();
         self.last = now;
@@ -92,6 +118,8 @@ impl AcceptRateLimiter {
 
 #[derive(Clone)]
 struct Services {
+    mint: Arc<PersonMintService>,
+    bindings: Arc<SessionBindingHub>,
     auth: Arc<dyn LocalPeerAuthenticator>,
     hub: Arc<AuthorityProjectionHub>,
     registry: Arc<DaemonPeerRegistry>,
@@ -106,11 +134,13 @@ pub struct BrokerServer {
 impl BrokerServer {
     pub fn bind(
         paths: &BrokerSocketPaths,
-        auth: MacOsPeerAuthenticator,
+        auth: Arc<MacOsPeerAuthenticator>,
         hub: Arc<AuthorityProjectionHub>,
         registry: Arc<DaemonPeerRegistry>,
+        mint: Arc<PersonMintService>,
+        bindings: Arc<SessionBindingHub>,
     ) -> io::Result<Self> {
-        Self::bind_with(paths, Arc::new(auth), hub, registry)
+        Self::bind_with(paths, auth, hub, registry, mint, bindings)
     }
 
     #[cfg(any(test, feature = "fixture-broker"))]
@@ -119,12 +149,15 @@ impl BrokerServer {
         auth: FixtureUidAuthenticator,
         hub: Arc<AuthorityProjectionHub>,
         registry: Arc<DaemonPeerRegistry>,
+        mint: Arc<PersonMintService>,
     ) -> io::Result<Self> {
         Self::bind_with(
             &BrokerSocketPaths::fixture(root)?,
             Arc::new(auth),
             hub,
-            registry,
+            registry.clone(),
+            mint,
+            Arc::new(SessionBindingHub::new(&registry)),
         )
     }
 
@@ -133,6 +166,8 @@ impl BrokerServer {
         auth: Arc<dyn LocalPeerAuthenticator>,
         hub: Arc<AuthorityProjectionHub>,
         registry: Arc<DaemonPeerRegistry>,
+        mint: Arc<PersonMintService>,
+        bindings: Arc<SessionBindingHub>,
     ) -> io::Result<Self> {
         if !hub.serves(registry.machine()) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -141,6 +176,8 @@ impl BrokerServer {
             mint: paths.bind("mint.sock")?,
             broker: paths.bind("broker.sock")?,
             services: Services {
+                mint,
+                bindings,
                 auth,
                 hub,
                 registry,
@@ -163,6 +200,7 @@ enum Session {
     Closed,
     Authority(AuthoritySubscription),
     Directory(DirectorySubscription),
+    Bindings(BindingSubscription),
     Registered(Registration),
 }
 
@@ -181,14 +219,20 @@ impl Services {
             let accepted = tokio::select! {
                 biased;
                 () = stop.cancelled() => break Ok(()),
-                finished = tasks.join_next(), if !tasks.is_empty() => {
-                    if let Some(Err(error)) = finished {break Err(io::Error::other(error));}
+                _ = tasks.join_next(), if !tasks.is_empty() => {
+                    // A connection failure cannot take either listener down.
                     continue;
                 }
                 result = socket.listener.accept() => result,
             };
             let (stream, _) = match accepted {
                 Ok(pair) => pair,
+                Err(e) if transient_accept(&e) => {
+                    tokio::select! {
+                        () = stop.cancelled() => break Ok(()),
+                        () = self.registry.clock.sleep_for(Duration::from_millis(50)) => continue,
+                    }
+                }
                 Err(e) => break Err(e),
             };
             let Ok(slot) = slots.clone().try_acquire_owned() else {
@@ -213,7 +257,9 @@ impl Services {
                         return Err(io::ErrorKind::TimedOut.into());
                     }
                     let session = match kind {
-                        SocketKind::Mint => mint(&mut socket, role).await?,
+                        SocketKind::Mint => {
+                            mint(&mut socket, role, &services.mint, deadline).await?
+                        }
                         SocketKind::Broker => services.open(&mut socket, role, deadline).await?,
                     };
                     Ok::<_, io::Error>((session, socket, permit))
@@ -299,16 +345,19 @@ impl Services {
                 }
             }
             (
-                BrokerRole::Daemon,
+                caller,
                 Open::SubscribeSessionWorkspaceBindings {
                     protocol_version: 1,
                     machine_id,
                 },
             ) => {
-                let reason = if machine_id.to_string() == self.registry.machine().as_str() {
-                    FeedRefusal::Unavailable
-                } else {
+                let reason = if caller != BrokerRole::Daemon {
                     FeedRefusal::ScopeMismatch
+                } else {
+                    match self.bindings.subscribe(machine_id) {
+                        Ok(feed) => return Ok(Session::Bindings(feed)),
+                        Err(reason) => reason,
+                    }
                 };
                 send(
                     socket,
@@ -325,36 +374,39 @@ impl Services {
     }
 }
 
-// The scoped credential provider and authoritative bindings are PR 2 components.
-// Until then neither endpoint may issue authority.
-async fn mint(socket: &mut BrokerStream, role: BrokerRole) -> io::Result<Session> {
+pub(crate) fn transient_accept(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+    ) || error.raw_os_error().is_some_and(|code| {
+        code == rustix::io::Errno::MFILE.raw_os_error()
+            || code == rustix::io::Errno::NFILE.raw_os_error()
+    })
+}
+
+async fn mint(
+    socket: &mut BrokerStream,
+    role: BrokerRole,
+    service: &PersonMintService,
+    deadline: ClockInstant,
+) -> io::Result<Session> {
     if role != BrokerRole::Gateway {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let MintBearerRequest::MintPersonUpgradeBearer {
         protocol_version: 1,
         target_machine_id,
-        ..
+        previous,
     } = read_control(socket).await?
     else {
         return Err(io::ErrorKind::InvalidData.into());
     };
-    let reason = if target_machine_id.get_version_num() == 7
-        && target_machine_id.get_variant() == uuid::Variant::RFC4122
-    {
-        MintRefusalReason::ProviderUnavailable
-    } else {
-        MintRefusalReason::TargetMismatch
-    };
-    write_control(
-        socket,
-        &MintBearerResponse::Refused {
-            reason,
-            retry_after_ms: None,
-            detail: "credential unavailable".into(),
-        },
-    )
-    .await?;
+    service
+        .deliver(socket, target_machine_id, previous, deadline)
+        .await?;
     Ok(Session::Closed)
 }
 
@@ -404,6 +456,27 @@ async fn drive(
                     result = send(&mut writer,&frame) => result?,
                 }
             },
+            Session::Bindings(mut feed) => {
+                let unavailable = WorkspaceBindingBrokerEvent::Refused {
+                    reason: FeedRefusal::Unavailable,
+                    detail: "bindings unavailable".into(),
+                };
+                for chunk in std::mem::take(&mut feed.snapshot) {
+                    if feed.fence.is_cancelled() {
+                        return send(&mut writer, &unavailable).await;
+                    }
+                    send(&mut writer, &chunk).await?;
+                }
+                loop {
+                    let Ok(event) = feed.next().await else {
+                        return send(&mut writer, &unavailable).await;
+                    };
+                    if feed.fence.is_cancelled() {
+                        return send(&mut writer, &unavailable).await;
+                    }
+                    send(&mut writer, &event).await?;
+                }
+            }
             Session::Directory(mut stream) => {
                 send(&mut writer, &stream.snapshot).await?;
                 loop {

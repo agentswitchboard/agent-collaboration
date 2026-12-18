@@ -119,12 +119,15 @@ pub trait OutboxStorage: Send {
 /// The production outbox: machine_local.sqlite, through MacOutbox. A separate
 /// owner type so machine_local_store does not depend on outbox_store.
 pub struct MachineLocalOutbox {
-    store: MachineLocalStore,
+    store: std::sync::Arc<tokio::sync::Mutex<MachineLocalStore>>,
 }
 
 impl MachineLocalOutbox {
     #[must_use]
     pub fn new(store: MachineLocalStore) -> Self {
+        Self::shared(std::sync::Arc::new(tokio::sync::Mutex::new(store)))
+    }
+    pub fn shared(store: std::sync::Arc<tokio::sync::Mutex<MachineLocalStore>>) -> Self {
         Self { store }
     }
 }
@@ -136,7 +139,7 @@ impl OutboxStorage for MachineLocalOutbox {
         key: &'call OutboxRequestKey,
     ) -> OutboxFuture<'call, OutboxRequestStatus> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .scoped_request_status(caller, key)
                 .await
         })
@@ -146,7 +149,11 @@ impl OutboxStorage for MachineLocalOutbox {
         item: &'call NewOutboxItem,
         now: i64,
     ) -> OutboxFuture<'call, OutboxInsert> {
-        Box::pin(async move { MacOutbox::new(&mut self.store).insert(item, now).await })
+        Box::pin(async move {
+            MacOutbox::new(&mut *self.store.lock().await)
+                .insert(item, now)
+                .await
+        })
     }
     fn request_status<'call>(
         &'call mut self,
@@ -154,7 +161,7 @@ impl OutboxStorage for MachineLocalOutbox {
         request: &'call RequestId,
     ) -> OutboxFuture<'call, OutboxRequestStatus> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .request_status(caller, request)
                 .await
         })
@@ -163,7 +170,11 @@ impl OutboxStorage for MachineLocalOutbox {
         &'call mut self,
         caller: &'call Caller,
     ) -> OutboxFuture<'call, Vec<PendingWrite>> {
-        Box::pin(async move { MacOutbox::new(&mut self.store).pending_for(caller).await })
+        Box::pin(async move {
+            MacOutbox::new(&mut *self.store.lock().await)
+                .pending_for(caller)
+                .await
+        })
     }
     fn outgoing_for<'call>(
         &'call mut self,
@@ -171,27 +182,39 @@ impl OutboxStorage for MachineLocalOutbox {
         limit: u16,
     ) -> OutboxFuture<'call, Vec<OutgoingWrite>> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .outgoing_for(caller, limit)
                 .await
         })
     }
     fn delete_ended_before_retention(&mut self, now: i64) -> OutboxFuture<'_, StoreScan<u64>> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .delete_ended_before_retention(now)
                 .await
         })
     }
     #[cfg(test)]
     fn waiting(&mut self) -> OutboxFuture<'_, StoreScan<Vec<(i64, RequestId)>>> {
-        Box::pin(async move { MacOutbox::new(&mut self.store).waiting().await })
+        Box::pin(async move {
+            MacOutbox::new(&mut *self.store.lock().await)
+                .waiting()
+                .await
+        })
     }
     fn earliest_waiting(&mut self) -> OutboxFuture<'_, StoreScan<Option<i64>>> {
-        Box::pin(async move { MacOutbox::new(&mut self.store).earliest_waiting().await })
+        Box::pin(async move {
+            MacOutbox::new(&mut *self.store.lock().await)
+                .earliest_waiting()
+                .await
+        })
     }
     fn earliest_deadline(&mut self) -> OutboxFuture<'_, StoreScan<Option<i64>>> {
-        Box::pin(async move { MacOutbox::new(&mut self.store).earliest_deadline().await })
+        Box::pin(async move {
+            MacOutbox::new(&mut *self.store.lock().await)
+                .earliest_deadline()
+                .await
+        })
     }
     fn claim_next_batch<'call>(
         &'call mut self,
@@ -202,7 +225,7 @@ impl OutboxStorage for MachineLocalOutbox {
         excluded_request_ids: &'call BTreeSet<RequestId>,
     ) -> OutboxFuture<'call, StoreScan<ClaimedBatch>> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .claim_next_batch(
                     mark_ms,
                     limit,
@@ -214,7 +237,11 @@ impl OutboxStorage for MachineLocalOutbox {
         })
     }
     fn end_overdue(&mut self, now: i64) -> OutboxFuture<'_, StoreScan<Vec<EndedWrite>>> {
-        Box::pin(async move { MacOutbox::new(&mut self.store).end_overdue(now).await })
+        Box::pin(async move {
+            MacOutbox::new(&mut *self.store.lock().await)
+                .end_overdue(now)
+                .await
+        })
     }
     fn end_overdue_orphans<'call>(
         &'call mut self,
@@ -222,7 +249,7 @@ impl OutboxStorage for MachineLocalOutbox {
         live_request_ids: &'call BTreeSet<RequestId>,
     ) -> OutboxFuture<'call, StoreScan<Vec<EndedWrite>>> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .end_overdue_orphans(now_ms, live_request_ids)
                 .await
         })
@@ -234,7 +261,7 @@ impl OutboxStorage for MachineLocalOutbox {
         now: i64,
     ) -> OutboxFuture<'call, bool> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .record_sender_delivery(caller, notice, now)
                 .await
         })
@@ -245,13 +272,17 @@ impl OutboxStorage for MachineLocalOutbox {
         request: &'call RequestId,
     ) -> OutboxFuture<'call, Option<StoredSenderOutcome>> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .sender_outcome(caller, request)
                 .await
         })
     }
     fn sent_without_answer(&mut self) -> OutboxFuture<'_, StoreScan<Vec<UnansweredOutboxClaim>>> {
-        Box::pin(async move { MacOutbox::new(&mut self.store).sent_without_answer().await })
+        Box::pin(async move {
+            MacOutbox::new(&mut *self.store.lock().await)
+                .sent_without_answer()
+                .await
+        })
     }
     #[cfg(test)]
     fn mark_sent<'call>(
@@ -260,7 +291,7 @@ impl OutboxStorage for MachineLocalOutbox {
         now: i64,
     ) -> OutboxFuture<'call, Vec<StoredOutboxWrite>> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .mark_sent(requests, now)
                 .await
         })
@@ -272,7 +303,7 @@ impl OutboxStorage for MachineLocalOutbox {
         now: i64,
     ) -> OutboxFuture<'call, ()> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .record_outcome(request, outcome, now)
                 .await
         })
@@ -283,7 +314,7 @@ impl OutboxStorage for MachineLocalOutbox {
         now: i64,
     ) -> OutboxFuture<'call, ()> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .return_not_transmitted(request, now)
                 .await
         })
@@ -294,7 +325,7 @@ impl OutboxStorage for MachineLocalOutbox {
         outcome: &'call OutboxWriteOutcome,
     ) -> OutboxFuture<'call, ()> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .record_late_outcome(request, outcome)
                 .await
         })
@@ -305,7 +336,7 @@ impl OutboxStorage for MachineLocalOutbox {
         now: i64,
     ) -> OutboxFuture<'call, StoreScan<Vec<EndedWrite>>> {
         Box::pin(async move {
-            MacOutbox::new(&mut self.store)
+            MacOutbox::new(&mut *self.store.lock().await)
                 .return_unanswered(requests, now)
                 .await
         })

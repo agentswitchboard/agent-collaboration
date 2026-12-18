@@ -257,7 +257,7 @@ async fn while_the_disk_cannot_write_a_stop_is_sent_once_unrecorded_and_never_re
         .expect("bind");
     store.cap_file_pages(1).await.expect("cap the file");
     let rig = Rig::open_on_store(Arc::clone(&folder), store).await;
-    let session = rig.adopt_session("disk-full");
+    let session = rig.adopt_session("disk-full").await;
     let sender = driver(person(1), &workspace(1));
     let running = turn("turn-disk");
     rig.agent.begin_turn(running.clone());

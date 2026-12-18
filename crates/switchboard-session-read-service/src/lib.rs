@@ -39,11 +39,12 @@ pub use read_core::ReadServiceParts;
 pub use read_limits::ReadLimits;
 pub use read_service::SessionReadService;
 pub use read_service_ports::{
-    ApprovalWaitDisclosure, DirectoryLookup, ReadSessionDirectory, SessionDirectoryEntry,
+    ApprovalWaitDisclosure, BindingChanges, BindingLease, DirectoryLookup, ReadSessionDirectory,
+    SessionDirectoryEntry,
 };
 #[cfg(feature = "test-support")]
 pub use release_hold::{HeldReleases, ReleaseHold};
-pub use revocation_gate::{ReleaseFence, RevocationGate, Revoked};
+pub use revocation_gate::{ReleaseFence, RevocationGate, Revoked, SessionRelease};
 /// The session log key the directory names a session's log by; its one form is the log's.
 pub use switchboard_session_log::SessionLogKey;
 /// The verified caller every port of the read service is asked about.

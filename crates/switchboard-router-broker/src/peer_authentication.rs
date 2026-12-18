@@ -98,3 +98,37 @@ impl LocalPeerAuthenticator for FixtureUidAuthenticator {
         }
     }
 }
+
+/// Provisioned alongside the off-machine TUI-D3 signing key at release cutover.
+pub const RELEASE_TUI_MANIFEST_VERIFYING_KEY: Option<[u8; 32]> = None;
+#[derive(Debug, thiserror::Error)]
+pub enum ReleaseTrustError {
+    #[error("TUI manifest key not provisioned")]
+    UnprovisionedKey,
+    #[error("signed TUI manifest unavailable")]
+    MissingManifest,
+    #[error("TUI manifest verification failed")]
+    InvalidManifest,
+}
+
+pub fn load_release_authenticator(
+    manifest_dir: &std::path::Path,
+    verifying_key: Option<&[u8; 32]>,
+) -> Result<MacOsPeerAuthenticator, ReleaseTrustError> {
+    let key = verifying_key.ok_or(ReleaseTrustError::UnprovisionedKey)?;
+    let read = |name: &str| {
+        std::fs::read(manifest_dir.join(name)).map_err(|_| ReleaseTrustError::MissingManifest)
+    };
+    let manifest = CdhashManifest::verify(
+        &read("tui-cdhash-manifest.json")?,
+        &read("tui-cdhash-manifest.sig.json")?,
+        key,
+        crate::cdhash_manifest::MIN_TUI_RELEASE_VERSION,
+    )
+    .map_err(|_| ReleaseTrustError::InvalidManifest)?;
+    Ok(MacOsPeerAuthenticator::for_release(manifest))
+}
+
+#[cfg(test)]
+#[path = "peer_authentication_test.rs"]
+mod tests;

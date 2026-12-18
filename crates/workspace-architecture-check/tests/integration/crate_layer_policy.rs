@@ -6,6 +6,8 @@ const LAYER_POLICY: [(&str, &[&str]); 68] = [
     (
         "switchboard-router-broker",
         &[
+            "central-person-link-client",
+            "switchboard-session-registration",
             "central-link-protocol",
             "fleet-signin",
             "router-clock",
@@ -524,6 +526,8 @@ const LAYER_POLICY: [(&str, &[&str]); 68] = [
     (
         "codex-router-host",
         &[
+            "switchboard-router-broker",
+            "switchboard-machine-core-store",
             "switchboard-approval-custody",
             "switchboard-approval-ports",
             "switchboard-credentials-store",

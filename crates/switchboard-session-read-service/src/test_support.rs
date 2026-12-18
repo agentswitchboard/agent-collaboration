@@ -194,6 +194,7 @@ impl OneSessionReader {
         let directory = Arc::new(OneSession {
             session_id: session_id.clone(),
             entry: SessionDirectoryEntry {
+                workspace_id: workspace.cloned(),
                 log_key: key.clone(),
                 attachment_generation: AttachmentGeneration::INITIAL,
                 running: true,
@@ -384,6 +385,7 @@ impl Drop for OneSessionReader {
 pub fn is_cut(gate: &RevocationGate, principal: &VerifiedReadPrincipal) -> bool {
     let admitted = principal.revocation_fence();
     !gate.holds(&crate::ReleaseFence {
+        session: None,
         person_id: admitted.person_id,
         ticket: admitted.ticket,
         workspaces: admitted.workspaces,

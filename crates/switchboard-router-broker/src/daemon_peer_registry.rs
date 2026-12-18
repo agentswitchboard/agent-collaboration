@@ -44,6 +44,23 @@ impl DaemonPeerGenerationPort for DaemonPeerGenerationStore {
     }
 }
 
+impl DaemonPeerGenerationPort
+    for Arc<AsyncMutex<switchboard_machine_core_store::MachineLocalStore>>
+{
+    fn allocate_next_generation<'a>(
+        &'a mut self,
+        machine: &'a MachineId,
+        now_ms: i64,
+    ) -> Pin<Box<dyn Future<Output = Result<u64, GenerationError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.lock()
+                .await
+                .allocate_daemon_generation(machine, now_ms)
+                .await
+        })
+    }
+}
+
 pub struct DaemonPeerRegistry {
     machine: MachineId,
     machine_uuid: Uuid,
@@ -161,6 +178,12 @@ fn millis(clock: &dyn RuntimeClock) -> Result<u64, FeedRefusal> {
 }
 
 impl DaemonPeerRegistry {
+    pub(crate) fn epoch(&self) -> Uuid {
+        self.epoch
+    }
+    pub(crate) fn organization(&self) -> Uuid {
+        Uuid::from_bytes(*self.organization.as_bytes())
+    }
     pub(crate) fn machine(&self) -> &MachineId {
         &self.machine
     }
