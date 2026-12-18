@@ -342,3 +342,36 @@ async fn unusable_signin_configuration_logs_one_invalid_configuration_without_st
     f.close().await?;
     assert_no_material(&logs, &[statement])
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn genesis_outage_warns_with_only_the_closed_kind_and_organization() -> Result {
+    let logs = CapturedLogs::default();
+    let _subscriber = logs.install();
+    let fixture = Fixture::new().await?;
+    let statement = signed::stamp(A, signed::NOW_SECONDS)?;
+    let response = fixture.provision(A, &statement).await?;
+    fixture.close().await?;
+    if response.status != 200 || response.value()? != json!({"result":"provisioned"}) {
+        return Err("staging failure changed provisioning".into());
+    }
+    let mut warnings = 0;
+    for line in logs.text()?.lines() {
+        let event: Value = serde_json::from_str(line)?;
+        if event["target"] == "collaboration_central::ticket_genesis" {
+            if event["level"] != "WARN"
+                || event["fields"]
+                    != json!({
+                        "message": "genesis key staging deferred",
+                        "organization": A, "error_kind": "kek_unavailable",
+                    })
+            {
+                return Err("unexpected genesis warning metadata".into());
+            }
+            warnings += 1;
+        }
+    }
+    if warnings != 1 {
+        return Err("expected one warning for missing KEK".into());
+    }
+    assert_no_material(&logs, &[statement])
+}

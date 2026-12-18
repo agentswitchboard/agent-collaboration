@@ -14,6 +14,8 @@ mod catch_up_race;
 mod cold_resync;
 mod feed_expectations;
 mod feed_socket;
+mod genesis;
+pub use genesis::{GenesisScenario, check_ticket_genesis};
 mod key_rotation;
 mod live_scene;
 mod router_scene;
@@ -39,12 +41,11 @@ use central_link_protocol::person_link_rpc::{
     IssueMachineCapabilityTicket, IssueMachineCapabilityTicketRefusal,
     IssueMachineCapabilityTicketResult, IssuedMachineCapabilityTicket,
 };
-use central_link_protocol::ticket_authority_feed::TicketAuthorityRefusal;
 use feed_expectations::{
     expect_allowance, expect_grants, expect_key_revoked, expect_membership, expect_person,
     expect_signed_permissions, sorted, sorted_denials,
 };
-use feed_socket::{FeedSocket, Subscription};
+use feed_socket::{FeedSocket, expect_refused, ready};
 use fleet_runtime_ports::MlDsa65Verification;
 use fleet_signin::ticket_authority::{
     AdmittedTicket, FeedBinding, TicketAdmissionRefusal, TicketAuthorityFeed, WorkspaceDenial,
@@ -52,7 +53,7 @@ use fleet_signin::ticket_authority::{
 };
 use serde_json::json;
 use workspace_capability_ticket::{VerifiedWorkspaceCapabilityTicket, WorkspacePermissions};
-use workspace_ids::{MachineId, PersonId, TicketAuthoritySyncId, WorkspaceId};
+use workspace_ids::{MachineId, PersonId, WorkspaceId};
 
 const FIRST_NAME: &str = "Ticket workspace A";
 const SECOND_NAME: &str = "Ticket workspace B";
@@ -576,22 +577,6 @@ async fn verify_signed(
     let now_ms = u64::try_from(NOW_SECONDS * 1000).unwrap_or_default();
     let pending = feed.prepare_admission(binding, token.as_bytes(), now_ms)?;
     verify_ticket_signature(pending, host.verifier()).await
-}
-
-fn ready(subscription: Subscription) -> Result<TicketAuthoritySyncId> {
-    match subscription {
-        Subscription::Ready(sync_id) => Ok(sync_id),
-        Subscription::Refused(reason) => {
-            Err(format!("the subscription was refused: {reason:?}").into())
-        }
-    }
-}
-
-fn expect_refused(subscription: Subscription, label: &str) -> Result<()> {
-    if subscription != Subscription::Refused(TicketAuthorityRefusal::NotPermitted {}) {
-        return Err(format!("{label}: expected NotPermitted, got {subscription:?}").into());
-    }
-    Ok(())
 }
 
 fn issued(result: IssueMachineCapabilityTicketResult) -> Result<IssuedMachineCapabilityTicket> {

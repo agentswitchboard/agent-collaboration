@@ -193,6 +193,10 @@ record is pruned on the injected clock.
 `workerd_web_and_cli_routes_answer_organization_and_approval_calls` proves both routes
 answer the five organization calls and the three approval calls, frame after frame.
 
+`workspace_requests::organization_signin::ticket_genesis` exercises first-key snapshots,
+ledger recovery, missing provenance and live activation on warm and evicted objects.
+The shared receiver verifies the resulting ticket.
+
 `workspace_requests::organization_signin::ticket_authority_edges` runs the same shared
 workspace-capability ticket scenario as the native host (`sessions/DEL-23`): issuance,
 feed sync for two Routers and two daemons, each fence cutting only its scope, machine and

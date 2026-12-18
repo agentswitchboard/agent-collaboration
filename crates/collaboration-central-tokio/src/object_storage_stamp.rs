@@ -75,7 +75,7 @@ impl ObjectStorage {
                         .push(*reason);
                 }
                 Ok(BatchOutcome::Applied {
-                    rows_affected: affected_rows.into(),
+                    rows_affected: affected_rows,
                     publication,
                 })
             }

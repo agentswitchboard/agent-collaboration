@@ -142,7 +142,7 @@ impl TicketAuthorityHost for NativeEdgeHost {
     }
 }
 
-fn kek_document() -> Result<KekDocument> {
+pub(super) fn kek_document() -> Result<KekDocument> {
     use base64::Engine as _;
     let raw = format!(
         r#"[{{"kek_id":"0195c1e0-0000-7000-8000-000000000001","generation":1,"key_b64url":"{}","role":"write"}}]"#,

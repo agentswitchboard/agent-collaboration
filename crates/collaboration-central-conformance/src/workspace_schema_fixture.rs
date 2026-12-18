@@ -301,6 +301,7 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "signin_change_records",
     "signin_organization_identity",
     "signin_person_authorization_floors",
+    "ticket_signing_genesis_state",
     "ticket_signing_keys",
     "workspace_bot_approval_requests",
     "workspace_bot_internal_sessions",

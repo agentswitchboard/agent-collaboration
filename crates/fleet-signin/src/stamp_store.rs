@@ -126,7 +126,7 @@ impl StampWrite {
     pub async fn apply_stamp_and_audit<T: CentralTransaction>(
         self,
         tx: &mut T,
-    ) -> Result<[u64; 2], StampWriteStop>
+    ) -> Result<Vec<u64>, StampWriteStop>
     where
         <T::Database as Database>::Arguments: IntoArguments<T::Database>,
         String: Type<T::Database> + for<'q> Encode<'q, T::Database>,
@@ -140,9 +140,14 @@ impl StampWrite {
             .statement()
             .to_owned();
         let audit = self.audit.insert_values()?;
+        let mut genesis = None;
         let result = match self.mutation {
             StampMutation::Initialize(accepted) => {
                 let id = accepted.organization_id().as_str().to_owned();
+                let timestamp = chrono::DateTime::from_timestamp_millis(time.now_ms)
+                    .ok_or_else(|| corrupt("ticket_signing_genesis_state.created_at"))?
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                genesis = Some((id.clone(), timestamp));
                 #[cfg(all(test, not(target_arch = "wasm32")))]
                 let _ = sqlx::query_file!(
                     "src/queries/initialize_stamp.sql",
@@ -208,6 +213,29 @@ impl StampWrite {
             .map_err(|source| StampWriteStop::Sql { index: 1, source })?;
         let recorded = T::rows_affected(result);
         exact_one(1, recorded)?;
-        Ok([affected, recorded])
+        let mut counts = vec![affected, recorded];
+        if let Some((id, timestamp)) = genesis {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _ = sqlx::query_file!(
+                "src/queries/initialize_ticket_genesis.sql",
+                &id,
+                &id,
+                &timestamp,
+                &timestamp
+            );
+            let result =
+                sqlx::query::<T::Database>(include_str!("queries/initialize_ticket_genesis.sql"))
+                    .bind(id.clone())
+                    .bind(id)
+                    .bind(timestamp.clone())
+                    .bind(timestamp)
+                    .execute(tx.executor())
+                    .await
+                    .map_err(|source| StampWriteStop::Sql { index: 2, source })?;
+            let inserted = T::rows_affected(result);
+            exact_one(2, inserted)?;
+            counts.push(inserted);
+        }
+        Ok(counts)
     }
 }

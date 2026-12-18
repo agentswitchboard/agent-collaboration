@@ -364,17 +364,20 @@ impl TokioWorkspaceHost {
                 clock: self.clock.clone(),
             },
         ));
+        let (wakes, waking) = (self.ticket_feed_wakes.clone(), organization.clone());
+        let observer: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wakes.wake(&waking));
         let custody = NativeTicketCustody::new(
             storage.clone(),
             self.ticket_keys.clone(),
+            self.kek_ledger.clone(),
+            observer.clone(),
             organization.clone(),
             clock.clone(),
             ids.clone(),
         );
-        let (wakes, waking) = (self.ticket_feed_wakes.clone(), organization.clone());
         let central = central
             .with_ticket_custody(Arc::new(custody))
-            .with_revocation_feed_observer(Arc::new(move || wakes.wake(&waking)));
+            .with_revocation_feed_observer(observer);
         let ending_transport = Arc::new(workspace_approval_delivery::NativeApprovalDelivery::new(
             self.push_registry.clone(),
             self.clock.clone(),

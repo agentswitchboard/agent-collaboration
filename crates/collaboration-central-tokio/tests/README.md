@@ -140,6 +140,15 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   session, and a pass-through recorder in front of each real gate shows the third key's
   stage and activation were pushed exactly once per session.
 
+- `organization_signin::ticket_genesis` exercises initial staging, replay and demand
+  recovery, the activation boundary, live delivery and ticket verification. It also
+  forces overlapping issuance, failed provenance writes and terminal key states.
+  A mature snapshot stays staged. An open store issues with its ledger closed.
+- `organization_signin::ticket_genesis_pbt` checks 48 Hegel histories against an
+  independent model using SQLite, the native ledger, an injected clock and real
+  envelope and signature operations. Every step checks the key, provenance,
+  event sequence and reservation count. A separate race holds both writers
+  after reservation and requires a single committed stage and a clean loser.
 - `organization_signin::ticket_authority_edges` runs the shared workspace-capability
   ticket scenario (`sessions/DEL-23`) over the real person and machine links: a person
   is issued a ticket; two Routers and two daemons sync the authority feed and admit it

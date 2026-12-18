@@ -43,6 +43,14 @@ pub trait StampVerification: Send + Sync {
     ) -> BoxFuture<'a, Result<StoredStatementFacts, StoredStampVerificationFailure>>;
 }
 
+/// The committed stamp decision, kept off the provisioning wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OrganizationProvisioningOutcome {
+    Initialized,
+    Replaced,
+    RepairReplay,
+}
+
 pub struct SignInService<'owner, Host: CentralStore, Stores: WorkspaceStores> {
     execution: &'owner FleetRuntime<Host, Stores>,
     store: &'owner dyn StampStore,
@@ -97,6 +105,15 @@ impl<'owner, H: CentralStore, S: WorkspaceStores> SignInService<'owner, H, S> {
         &self,
         request: &ProvisionOrganization,
     ) -> Result<ProvisionOrganizationResult, ProvisionFailure> {
+        self.provision_organization_with_outcome(request).await?;
+        Ok(ProvisionOrganizationResult::Provisioned {})
+    }
+
+    pub async fn provision_organization_with_outcome(
+        &self,
+        request: &ProvisionOrganization,
+    ) -> Result<OrganizationProvisioningOutcome, ProvisionFailure> {
+        use OrganizationProvisioningOutcome as Outcome;
         use ProvisionFailure as Failure;
         if &request.organization_id != self.execution.organization() {
             return Err(Failure::OrganizationMismatch);
@@ -197,15 +214,17 @@ impl<'owner, H: CentralStore, S: WorkspaceStores> SignInService<'owner, H, S> {
                     }
                 })?;
                 self.standing.invalidate_cached_standing();
-                return Ok(ProvisionOrganizationResult::Provisioned {});
+                return Ok(Outcome::RepairReplay);
             }
         };
-        let (kind, request_id) = match &stamp {
+        let (outcome, kind, request_id) = match &stamp {
             StampMutation::Initialize(accepted) => (
+                Outcome::Initialized,
                 OrganizationChangeKind::OrganizationProvisioned,
                 accepted.organization_id().as_str().to_owned(),
             ),
             StampMutation::Replace { accepted, .. } => (
+                Outcome::Replaced,
                 OrganizationChangeKind::StampRenewed,
                 accepted.digest().as_str().to_owned(),
             ),
@@ -250,7 +269,7 @@ impl<'owner, H: CentralStore, S: WorkspaceStores> SignInService<'owner, H, S> {
         if self.execution.test_faults().take_lost_provisioning_reply() {
             return Err(Failure::OutcomeUnknown);
         }
-        Ok(ProvisionOrganizationResult::Provisioned {})
+        Ok(outcome)
     }
     pub async fn read_statement_digest(
         &self,

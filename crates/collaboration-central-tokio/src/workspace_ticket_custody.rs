@@ -10,8 +10,9 @@ use crate::object_storage::ObjectStorage;
 use crate::runtime_crypto::{NativeMlDsa65, NativeMlDsa65SigningKey, NativeSeedKeyWrap};
 use collaboration_central_core::ticket_authority_feed::TicketCustodyPort;
 use collaboration_central_core::ticket_key_custody::{
-    IssuedTicket, TicketIssuanceClaims, TicketKeyCustodyError, TicketKeyOwnerCache,
-    ValidatedKeySetSnapshot, issue_workspace_capability_ticket, read_validated_key_set_snapshot,
+    GenesisCustody, GenesisStageOutcome, IssuedTicket, TicketIssuanceClaims, TicketKeyCustodyError,
+    TicketKeyOwnerCache, ValidatedKeySetSnapshot, issue_workspace_capability_ticket_with_genesis,
+    read_validated_key_set_snapshot, stage_genesis_ticket_signing_key_if_pending,
 };
 use collaboration_central_core::ticket_key_envelope::{EnvelopeCustodyError, KekDocument};
 use fleet_identity_protocol::OrganizationId;
@@ -86,6 +87,8 @@ impl IdSource for SharedIds {
 pub(crate) struct NativeTicketCustody {
     storage: Arc<ObjectStorage>,
     document: TicketKeyDocument,
+    kek_ledger: Arc<crate::kek_ledger::NativeKekLedger>,
+    on_revocation_feed_advanced: Arc<dyn Fn() + Send + Sync>,
     cache: TicketKeyOwnerCache<NativeMlDsa65SigningKey>,
     organization: OrganizationId,
     clock: SharedClock,
@@ -96,6 +99,8 @@ impl NativeTicketCustody {
     pub(crate) fn new(
         storage: Arc<ObjectStorage>,
         document: TicketKeyDocument,
+        kek_ledger: Arc<crate::kek_ledger::NativeKekLedger>,
+        on_revocation_feed_advanced: Arc<dyn Fn() + Send + Sync>,
         organization: OrganizationId,
         clock: Arc<dyn Clock>,
         ids: Arc<dyn IdSource>,
@@ -103,6 +108,8 @@ impl NativeTicketCustody {
         Self {
             storage,
             document,
+            kek_ledger,
+            on_revocation_feed_advanced,
             cache: TicketKeyOwnerCache::new(),
             organization,
             clock: SharedClock(clock),
@@ -118,25 +125,56 @@ impl NativeTicketCustody {
                 error: EnvelopeCustodyError::KekUnavailable,
             })
     }
+
+    fn genesis<'a>(
+        &'a self,
+        keks: &'a KekDocument,
+    ) -> GenesisCustody<
+        'a,
+        ObjectStorage,
+        crate::kek_ledger::NativeKekLedger,
+        NativeMlDsa65,
+        NativeSeedKeyWrap,
+        SharedClock,
+        SharedIds,
+    > {
+        GenesisCustody {
+            store: self.storage.as_ref(),
+            ledger: self.kek_ledger.as_ref(),
+            signing: &NativeMlDsa65,
+            key_wrap: &NativeSeedKeyWrap,
+            keks,
+            organization: &self.organization,
+            clock: &self.clock,
+            ids: &self.ids,
+        }
+    }
 }
 
 impl TicketCustodyPort for NativeTicketCustody {
+    fn stage_genesis_if_pending(&self) -> BoxFuture<'_, Result<bool, TicketKeyCustodyError>> {
+        Box::pin(async move {
+            let keks = self.keys()?;
+            let custody = self.genesis(&keks);
+            Ok(matches!(
+                stage_genesis_ticket_signing_key_if_pending(&custody).await?,
+                GenesisStageOutcome::Staged { .. }
+            ))
+        })
+    }
+
     fn issue(
         &self,
         claims: TicketIssuanceClaims,
     ) -> BoxFuture<'_, Result<IssuedTicket, TicketKeyCustodyError>> {
         Box::pin(async move {
-            let keys = self.keys()?;
-            issue_workspace_capability_ticket(
-                self.storage.as_ref(),
+            let keks = self.keys()?;
+            let custody = self.genesis(&keks);
+            issue_workspace_capability_ticket_with_genesis(
+                &custody,
                 Some(&self.cache),
-                &NativeMlDsa65,
-                &NativeSeedKeyWrap,
-                &keys,
-                &self.organization,
                 &claims,
-                &self.clock,
-                &self.ids,
+                || (self.on_revocation_feed_advanced)(),
             )
             .await
         })

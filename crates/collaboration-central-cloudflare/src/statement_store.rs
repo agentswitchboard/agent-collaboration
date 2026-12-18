@@ -581,7 +581,7 @@ pub(crate) async fn write_stamp(
                     StampWriteStop::Store(error) => BatchStop::Failed(error),
                 })?;
             let alarm_publication = apply_alarm(&transaction, &alarm_update, policy).await?;
-            Ok((affected_rows.into(), alarm_publication))
+            Ok((affected_rows, alarm_publication))
         })
         .await;
     batch_receipt(transaction_result)
