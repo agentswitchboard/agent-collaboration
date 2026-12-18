@@ -121,10 +121,10 @@ agents kept designing and building against it.
   enrollment procedure) until the owner asks for it.
 - When stored data makes you want to preserve it or to ask what happens to it
   across the change-over, the answer is already here: it is left behind.
-- The owner's production machines stay on 0.1.125 until the new system is
-  built. Nothing built here is deployed before then, so nothing here has to keep
-  0.1.125's behaviour, data or request forms working. Do not weigh a design by
-  what it costs an installed 0.1.125.
+- The owner's production machines now run the Central-backed Router and
+  Sign-in system on 0.1.233+. Keep the clean start and change each wire
+  contract once. Do not preserve compatibility with 0.1.125 behaviour,
+  stored data or request forms.
 - No stand-in for a system the owner has decided on. When work needs something
   that is decided and not yet built (the approval system, sessions in central,
   session secrets), build that thing's first complete component and hold the
