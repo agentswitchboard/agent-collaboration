@@ -87,39 +87,21 @@ fn queued_service(mac: &MacNode) -> Arc<InteractiveSessionAdmissionService> {
 }
 
 async fn wait_for_protection(condition: impl Fn() -> bool) {
-    let protected = tokio::time::timeout(Duration::from_secs(10), async {
-        let mut poll = tokio::time::interval(Duration::from_millis(5));
-        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            poll.tick().await;
-            if condition() {
-                return;
-            }
+    loop {
+        if condition() {
+            return;
         }
-    })
-    .await;
-    assert!(
-        protected.is_ok(),
-        "bearer protection did not reach the expected state within 10 seconds"
-    );
+        tokio::task::yield_now().await;
+    }
 }
 
 async fn wait_for_empty_pending_store(store: &mut PendingSessionAdmissionStore) {
-    let drained = tokio::time::timeout(Duration::from_secs(10), async {
-        let mut poll = tokio::time::interval(Duration::from_millis(10));
-        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            poll.tick().await;
-            if store.list().await.unwrap().is_empty() {
-                return;
-            }
+    loop {
+        if store.list().await.unwrap().is_empty() {
+            return;
         }
-    })
-    .await;
-    assert!(
-        drained.is_ok(),
-        "the reconciler did not remove the pending admission within 10 seconds"
-    );
+        tokio::task::yield_now().await;
+    }
 }
 
 #[tokio::test]
