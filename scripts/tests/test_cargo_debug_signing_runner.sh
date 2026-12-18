@@ -43,10 +43,11 @@ set -euo pipefail
 case "$1" in
   -dv)
     file="$2"
-    marker="$(grep -E '^# (SIGNED|ADHOC|WRONGTEAM) ' "$file" 2>/dev/null | tail -1 || true)"
+    marker="$(grep -E '^# (SIGNED|LEGACY|ADHOC|WRONGTEAM) ' "$file" 2>/dev/null | tail -1 || true)"
     read -r _ kind identifier <<<"${marker:-# LINKER linker-signed}"
     case "$kind" in
-      SIGNED) printf 'Identifier=%s\nTeamIdentifier=974QD84WVC\n' "$identifier" >&2 ;;
+      SIGNED) printf 'Identifier=%s\nTeamIdentifier=974QD84WVC\nCodeDirectory v=20500 size=123 flags=0x10000(runtime) hashes=1\n' "$identifier" >&2 ;;
+      LEGACY) printf 'Identifier=%s\nTeamIdentifier=974QD84WVC\nCodeDirectory v=20400 size=123 flags=0x0(none)\n' "$identifier" >&2 ;;
       WRONGTEAM) printf 'Identifier=%s\nTeamIdentifier=WRONGTEAM1\n' "$identifier" >&2 ;;
       *) printf 'Identifier=%s\nSignature=adhoc\nTeamIdentifier=not set\n' "$identifier" >&2 ;;
     esac
@@ -54,15 +55,17 @@ case "$1" in
     ;;
   --verify) exit 0 ;;
   --force)
-    identifier="" file=""
+    identifier="" file="" options=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --sign) [[ "$2" == ABCDEF0123456789 ]] || exit 19; shift 2 ;;
         --identifier) identifier="$2"; shift 2 ;;
+        --options) options="$2"; shift 2 ;;
         --*) shift ;;
         *) file="$1"; shift ;;
       esac
     done
+    [[ "$options" == runtime ]] || { echo 'missing --options runtime' >&2; exit 20; }
     echo "# SIGNED $identifier" >> "$file"
     echo "$identifier" >> "$FAKE_SIGN_LOG"
     ;;
@@ -265,4 +268,13 @@ grep -qx 'dev.shravansunder.agent-collaboration.debug' "$FAKE_SIGN_LOG"
 [[ "$(tail -1 "$profile/agent-collaboration")" == '# SIGNED dev.shravansunder.agent-collaboration.debug' ]]
 no_sweep_leftovers
 
+# 11. Re-sign a valid Developer ID build from before the runtime requirement.
+legacy="$profile/agent-sessions"
+echo '# LEGACY dev.shravansunder.agent-sessions.debug' >> "$legacy"
+: > "$FAKE_SIGN_LOG"
+"$runner" --sign-only "$legacy"
+grep -qx 'dev.shravansunder.agent-sessions.debug' "$FAKE_SIGN_LOG"
+: > "$FAKE_SIGN_LOG"
+"$runner" --sign-only "$legacy"
+[[ ! -s "$FAKE_SIGN_LOG" ]]
 echo "cargo debug signing runner: all checks passed"

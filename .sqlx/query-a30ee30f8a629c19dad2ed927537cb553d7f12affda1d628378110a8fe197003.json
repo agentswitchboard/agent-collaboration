@@ -1,0 +1,57 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, machine_id, serving_generation,\n           (typeof(serving_generation) = 'integer') AS \"integer_generation!: bool\"\n           FROM daemon_peer_generation WHERE machine_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "daemon_peer_generation",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "machine_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "daemon_peer_generation",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "name": "serving_generation",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "daemon_peer_generation",
+            "name": "serving_generation"
+          }
+        }
+      },
+      {
+        "name": "integer_generation!: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a30ee30f8a629c19dad2ed927537cb553d7f12affda1d628378110a8fe197003"
+}

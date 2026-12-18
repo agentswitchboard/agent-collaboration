@@ -1,0 +1,100 @@
+use crate::{
+    BrokerRole,
+    cdhash_manifest::{CdhashManifest, TEAM},
+};
+use std::{io, os::fd::AsFd};
+use switchboard_local_peer_auth::{PeerPolicy, verify_connected_peer};
+use tokio::net::UnixStream;
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+pub trait LocalPeerAuthenticator: sealed::Sealed + Send + Sync {
+    fn authenticate(&self, socket: &UnixStream) -> io::Result<BrokerRole>;
+}
+
+pub struct MacOsPeerAuthenticator(Profile);
+
+enum Profile {
+    Release(CdhashManifest),
+    #[cfg(debug_assertions)]
+    Debug,
+    #[cfg(all(target_os = "macos", any(test, feature = "fixture-broker")))]
+    SignedTest([u8; 20]),
+}
+
+impl MacOsPeerAuthenticator {
+    pub fn for_release(manifest: CdhashManifest) -> Self {
+        Self(Profile::Release(manifest))
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn for_debug() -> Self {
+        Self(Profile::Debug)
+    }
+
+    #[cfg(all(target_os = "macos", any(test, feature = "fixture-broker")))]
+    pub fn signed_test_peer(pin: [u8; 20]) -> Self {
+        Self(Profile::SignedTest(pin))
+    }
+
+    fn matches(&self, socket: &UnixStream, binary: &str) -> bool {
+        let id = format!("dev.shravansunder.{binary}");
+        let (identifier, pin) = match &self.0 {
+            Profile::Release(manifest) => {
+                let Some(pin) = manifest.pin(&id) else {
+                    return false;
+                };
+                (id, Some(pin))
+            }
+            #[cfg(debug_assertions)]
+            Profile::Debug => (format!("{id}.debug"), None),
+            #[cfg(all(target_os = "macos", any(test, feature = "fixture-broker")))]
+            Profile::SignedTest(pin) => {
+                ("dev.shravansunder.test.integration".to_owned(), Some(pin))
+            }
+        };
+        verify_connected_peer(
+            socket.as_fd(),
+            &PeerPolicy {
+                identifier: &identifier,
+                team_id: TEAM,
+                allowed_cdhashes: pin.map(std::slice::from_ref),
+                require_hardened_runtime: true,
+                require_empty_entitlements: true,
+                allowed_entitlements: &[],
+            },
+        )
+        .is_ok()
+    }
+}
+
+impl sealed::Sealed for MacOsPeerAuthenticator {}
+impl LocalPeerAuthenticator for MacOsPeerAuthenticator {
+    fn authenticate(&self, socket: &UnixStream) -> io::Result<BrokerRole> {
+        if self.matches(socket, "agentstudio-gateway") {
+            Ok(BrokerRole::Gateway)
+        } else if self.matches(socket, "agentstudio-daemon") {
+            Ok(BrokerRole::Daemon)
+        } else {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+}
+
+#[cfg(any(test, feature = "fixture-broker"))]
+pub struct FixtureUidAuthenticator(pub BrokerRole);
+
+#[cfg(any(test, feature = "fixture-broker"))]
+impl sealed::Sealed for FixtureUidAuthenticator {}
+#[cfg(any(test, feature = "fixture-broker"))]
+impl LocalPeerAuthenticator for FixtureUidAuthenticator {
+    fn authenticate(&self, socket: &UnixStream) -> io::Result<BrokerRole> {
+        if socket.peer_cred()?.uid() == rustix::process::geteuid().as_raw() {
+            Ok(self.0)
+        } else {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+}

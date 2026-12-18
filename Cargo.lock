@@ -6424,6 +6424,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchboard-local-peer-auth"
+version = "0.1.233"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "switchboard-machine-core-store"
 version = "0.1.233"
 dependencies = [
@@ -6556,6 +6563,36 @@ dependencies = [
  "rustls",
  "thiserror 2.0.18",
  "tokio",
+]
+
+[[package]]
+name = "switchboard-router-broker"
+version = "0.1.233"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "central-link-protocol",
+ "chrono",
+ "fleet-signin",
+ "getrandom 0.4.3",
+ "hegeltest",
+ "router-clock",
+ "rustix",
+ "serde",
+ "serde_json",
+ "switchboard-central-link",
+ "switchboard-local-peer-auth",
+ "switchboard-machine-core-store",
+ "switchboard-session-read-service",
+ "switchboard-ticket-authority",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "workspace-capability-ticket",
+ "workspace-ids",
+ "zeroize",
 ]
 
 [[package]]

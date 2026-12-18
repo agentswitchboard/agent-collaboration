@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO daemon_peer_generation (id, machine_id, serving_generation, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "54ab8e30fa6f8d584834786b8e761006d7db094d5219b60cb47113e0b701a7b5"
+}

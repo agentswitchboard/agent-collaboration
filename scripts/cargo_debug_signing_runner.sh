@@ -74,7 +74,8 @@ warn_unsigned() {
 has_debug_identity() {
   local signature
   signature="$(codesign -dv "$1" 2>&1)" || return 1
-  grep -qx "Identifier=$2" <<<"${signature}" &&
+  grep -Fqx "Identifier=$2" <<<"${signature}" &&
+    grep -Eq '^CodeDirectory .*flags=0x[[:xdigit:]]+\(([^,)]*,)*runtime(,|\))' <<<"${signature}" &&
     grep -qx "TeamIdentifier=${DEVELOPER_ID_TEAM}" <<<"${signature}" &&
     ! grep -qx "Signature=adhoc" <<<"${signature}" &&
     codesign --verify "$1" 2>/dev/null
@@ -119,7 +120,8 @@ sign_with_debug_identity() {
     return 0
   fi
   # Debug builds skip Apple's timestamp server so signing works offline.
-  if ! signing_output="$(codesign --force --sign "${signing_identity}" --identifier "${debug_identifier}" --timestamp=none "${signed_copy}" 2>&1)"; then
+  if ! signing_output="$(codesign --force --sign "${signing_identity}" --identifier "${debug_identifier}" --options runtime --timestamp=none "${signed_copy}" 2>&1)" ||
+     ! has_debug_identity "${signed_copy}" "${debug_identifier}"; then
     rm -f "${signed_copy}"
     warn_unsigned "${executable}" "codesign failed: ${signing_output}"
     return 0
@@ -193,14 +195,14 @@ sign_profile_bins() {
     printf '%s\0' "${requested}" >> "${sweep_listing}"
   fi
   while IFS= read -r -d '' candidate; do
-    identity="$(file_identity "${candidate}")"
+    identity="runtime:$(file_identity "${candidate}")"
     if [[ -f "${verified}" ]] && grep -Fqx -- "${identity} ${candidate}" "${verified}"; then
       echo "${identity} ${candidate}" >> "${sweep_verified}"
       continue
     fi
     sign_with_debug_identity "${candidate}" "$(debug_identifier_for "${candidate}")"
     if has_debug_identity "${candidate}" "$(debug_identifier_for "${candidate}")"; then
-      echo "$(file_identity "${candidate}") ${candidate}" >> "${sweep_verified}"
+      echo "runtime:$(file_identity "${candidate}") ${candidate}" >> "${sweep_verified}"
     fi
   done < "${sweep_listing}"
   mv -f "${sweep_verified}" "${verified}"
