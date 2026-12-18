@@ -19,6 +19,7 @@ import { runGatedBuild } from "./assert-tls-provider-graph.ts";
 // entry was confirmed with `cargo nextest list`; a listed package that gains
 // a test, or an unlisted package that has none, fails test selection.
 export const compileOnlyPackages: ReadonlySet<string> = new Set([
+  "central-engine-test-support",
   "codex-router-ux-prototype",
   "collaboration-central-conformance",
   "collaboration-mail-protocol",
