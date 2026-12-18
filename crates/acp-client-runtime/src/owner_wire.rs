@@ -140,7 +140,7 @@ pub struct OwnerAcpWire {
     quota: std::sync::OnceLock<Arc<dyn TurnQuotaInspector>>,
     transport: AcpTransport<AcpFrame>,
     pub(crate) provisional_permissions:
-        Arc<crate::owner_opening_instance::ProvisionalPermissionRoutes>,
+        Arc<crate::provisional_permission_routes::ProvisionalPermissionRoutes>,
     route_edits: Mutex<()>,
     #[cfg(any(test, feature = "test-observation"))]
     opening_test: owner_opening_test_control::OpeningTestControls,
@@ -308,7 +308,7 @@ impl OwnerAcpWire {
         setup: OwnerSessionOpenSetup,
     ) -> Result<
         (
-            crate::owner_opening_instance::OpeningInstance,
+            switchboard_harness_shared_mechanics::opening::OpeningInstance,
             OwnerSessionOpenReceipt,
         ),
         TransportRefusal,
@@ -317,7 +317,7 @@ impl OwnerAcpWire {
             .route_edits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tap = crate::owner_opening_instance::OpeningInstance::default();
+        let tap = switchboard_harness_shared_mechanics::opening::OpeningInstance::default();
         if !self.transport.attach_restore_registration(run, None, &tap) {
             return Err(TransportRefusal::RouteUnavailable);
         }

@@ -16,6 +16,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+reach-test-support.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 
 [lints]

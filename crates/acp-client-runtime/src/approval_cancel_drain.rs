@@ -1,13 +1,14 @@
 //! Per-owner executor for an exact turn's outstanding ACP responses.
 
-use std::{collections::BTreeMap, sync::Arc};
+#[cfg(test)]
+use std::sync::Arc;
+#[cfg(test)]
+use switchboard_harness_contracts::{CancelDrainReport, CancelReservationRefusal, WriterState};
+use switchboard_harness_shared_mechanics::cancel_wait::{CancelWaitBegin, CancelWaitTable};
 
-use provider_session_machines::session_owner::{
-    CancelDrainReport, DispatchAuthorization, DispatchResult,
-};
+use provider_session_machines::session_owner::{DispatchAuthorization, DispatchResult};
 use switchboard_harness_contracts::{
-    CancelDrainStart, CancelReservationRefusal, ReplyAdmission, RunRetirement, WorkReply,
-    WriterState,
+    CancelDrainStart, CancelDrainWait, ReplyAdmission, RunRetirement, WorkReply,
 };
 use tokio_util::task::TaskTracker;
 
@@ -24,7 +25,7 @@ mod tests;
 
 pub(crate) struct OwnerCancelDrainExecutor<P: AcpRequestPayloads> {
     approvals: OwnerApprovalBindings<P>,
-    pending: BTreeMap<DispatchAuthorization, Arc<OwnerApprovalDrain<P>>>,
+    waits: CancelWaitTable<OwnerApprovalDrain<P>>,
 }
 
 enum CancelDrainExit {
@@ -36,7 +37,7 @@ impl<P: AcpRequestPayloads> OwnerCancelDrainExecutor<P> {
     pub fn new(approvals: OwnerApprovalBindings<P>) -> Self {
         Self {
             approvals,
-            pending: BTreeMap::new(),
+            waits: CancelWaitTable::new(),
         }
     }
 
@@ -51,17 +52,14 @@ impl<P: AcpRequestPayloads> OwnerCancelDrainExecutor<P> {
         let Some(drain) = self.approvals.begin_cancel(session, &authorization) else {
             return CancelDrainStart::AlreadyDrained;
         };
-        let completion = match reserve_reply() {
-            ReplyAdmission::Reserved(completion) => completion,
-            ReplyAdmission::Refused(WriterState::Full) => {
-                return CancelDrainStart::Refused(CancelReservationRefusal::Full);
-            }
-            ReplyAdmission::Refused(WriterState::Stopped) => {
-                return CancelDrainStart::Refused(CancelReservationRefusal::Stopped);
-            }
-        };
-        let drain = Arc::new(drain);
-        self.pending.insert(authorization.clone(), drain.clone());
+        let (completion, drain) =
+            match self
+                .waits
+                .begin(authorization.clone(), drain, reserve_reply)
+            {
+                CancelWaitBegin::Refused(refusal) => return CancelDrainStart::Refused(refusal),
+                CancelWaitBegin::Waiting { completion, drain } => (completion, drain),
+            };
         tasks.spawn(async move {
             let exit = tokio::select! {
                 biased;
@@ -85,14 +83,14 @@ impl<P: AcpRequestPayloads> OwnerCancelDrainExecutor<P> {
         authorization: DispatchAuthorization,
         expired: bool,
     ) -> DispatchResult {
-        let waiting = self.pending.remove(&authorization);
-        let drain = if expired {
-            CancelDrainReport::Expired {
-                pending: waiting.map_or_else(Vec::new, |waiting| waiting.pending_responses()),
-            }
+        let wait = if expired {
+            CancelDrainWait::Expired
         } else {
-            CancelDrainReport::Drained
+            CancelDrainWait::Drained
         };
+        let drain =
+            self.waits
+                .take_report(&authorization, wait, OwnerApprovalDrain::pending_responses);
         if wire.offer_cancel(authorization.clone(), session).is_err() {
             return DispatchResult::DefinitelyUnsent(authorization);
         }
@@ -112,6 +110,6 @@ impl<P: AcpRequestPayloads> OwnerCancelDrainExecutor<P> {
     }
 
     pub fn discard(&mut self, authorization: &DispatchAuthorization) {
-        self.pending.remove(authorization);
+        let _removed = self.waits.discard(authorization);
     }
 }

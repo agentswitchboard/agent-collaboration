@@ -69,7 +69,7 @@ pub struct OwnerOpenedSession {
     pub(crate) projection: Option<ProviderItemProjection>,
     pub(crate) in_folder: Option<crate::in_folder_allowance::InFolderGrant>,
     pub(crate) provisional_permission:
-        Option<crate::owner_opening_instance::ProvisionalPermissionRoute>,
+        Option<crate::provisional_permission_routes::ProvisionalPermissionRoute>,
     #[cfg(any(test, feature = "test-observation"))]
     pub(crate) observed_tool_calls: crate::owner_session_stream::TestToolCallRecords,
     #[cfg(any(test, feature = "test-observation"))]
@@ -144,7 +144,7 @@ impl OwnerOpenedSession {
     pub(crate) fn register_in_folder_opening(
         &mut self,
         wire: &crate::owner_wire::OwnerAcpWire,
-        route: &crate::acp_transport::LifecycleRoute,
+        route: &switchboard_harness_shared_mechanics::opening::LifecycleRoute,
     ) {
         if let Some(grant) = self.in_folder.take() {
             wire.register_opening_folders(route, grant);
@@ -182,7 +182,7 @@ pub(crate) enum OpenRequest {
     Restore {
         provider_id: String,
         attempt: LoadAttempt,
-        tap: crate::owner_opening_instance::OpeningInstance,
+        tap: switchboard_harness_shared_mechanics::opening::OpeningInstance,
         updates: mpsc::UnboundedReceiver<Dispatch>,
         via: RestoreVia,
         setup: OwnerSessionOpenSetup,

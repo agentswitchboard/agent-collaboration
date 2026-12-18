@@ -1,9 +1,7 @@
-//! Identity and dispatch custody shared by an opening and its exact effects.
+//! Matches permission requests during managed ACP creation before Host adoption.
 
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU8, Ordering},
-};
+use std::sync::{Arc, Mutex};
+use switchboard_harness_shared_mechanics::opening::{OpeningInstance, OpeningOffer};
 
 /// Tracks admitted managed opens before Host adoption.
 /// These matches can explain a refusal without installing a callback route.
@@ -59,7 +57,7 @@ impl ProvisionalPermissionRoutes {
 }
 
 #[cfg(test)]
-#[path = "owner_opening_instance_test.rs"]
+#[path = "provisional_permission_routes_test.rs"]
 mod tests;
 
 impl ProvisionalPermissionRoute {
@@ -84,45 +82,5 @@ impl Drop for ProvisionalPermissionRoute {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|(instance, _)| !instance.is_same_as(&self.instance));
-    }
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct OpeningInstance(Arc<()>);
-
-impl OpeningInstance {
-    pub(crate) fn is_same_as(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-/// The ordered writer and local retirement compete for one offer. Taking it
-/// requires a reserved writer slot so a taken claim cannot later mean Full.
-#[derive(Clone, Default)]
-pub(crate) struct OpeningOffer(Arc<AtomicU8>);
-
-const UNCLAIMED: u8 = 0;
-const TAKEN: u8 = 1;
-const WITHDRAWN: u8 = 2;
-
-impl OpeningOffer {
-    pub(crate) fn is_same_as(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-    pub(crate) fn take(&self) -> bool {
-        self.0
-            .compare_exchange(UNCLAIMED, TAKEN, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    fn is_taken(&self) -> bool {
-        self.0.load(Ordering::Acquire) == TAKEN
-    }
-
-    /// Withdraw an untaken offer and report whether the writer took it first.
-    pub(crate) fn was_taken_or_withdraw(&self) -> bool {
-        self.0
-            .compare_exchange(UNCLAIMED, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
-            == Err(TAKEN)
     }
 }

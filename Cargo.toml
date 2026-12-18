@@ -43,6 +43,7 @@ members = [
     "crates/fleet-schedules",
     "crates/fleet-timer-policy",
     "crates/central-engine-test-support",
+    "crates/reach-test-support",
     "crates/fleet-runtime-test-support",
     "crates/fleet-workspace-access",
     "crates/fleet-workspace-directory",
@@ -123,7 +124,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.233"
+version = "0.1.234"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -176,6 +177,7 @@ fleet-wakes = { path = "crates/fleet-wakes", version = "0.1.156" }
 fleet-schedules = { path = "crates/fleet-schedules", version = "0.1.156" }
 fleet-timer-policy = { path = "crates/fleet-timer-policy", version = "0.1.156" }
 central-engine-test-support = { path = "crates/central-engine-test-support", version = "0.1.156" }
+reach-test-support = { path = "crates/reach-test-support", version = "0.1.234" }
 fleet-workspace-access = { path = "crates/fleet-workspace-access", version = "0.1.156" }
 fleet-workspace-directory = { path = "crates/fleet-workspace-directory", version = "0.1.156" }
 fleet-storage-schema = { path = "crates/fleet-storage-schema", version = "0.1.156" }

@@ -429,8 +429,63 @@ fn compare_reads(ledger: &RunLedger<u16>, model: &Model, scope: &[TransportRun; 
     assert_eq!(actual, slots);
 }
 
-#[hegel::test(test_cases = 200)]
-fn generated_runs_and_writer_offers_match_a_separate_custody_model(case: hegel::TestCase) {
+use reach_test_support::ReachTracker;
+const LABELS: [&str; 42] = [
+    "open_opened",
+    "open_already_open",
+    "replace_existing",
+    "activate_ok",
+    "activate_closing_or_missing",
+    "retire_present",
+    "retire_missing",
+    "membership_provisional",
+    "membership_observed_eligible",
+    "membership_remove_on_revoke",
+    "membership_end",
+    "membership_retire",
+    "membership_ignored_not_live",
+    "membership_ignored_turn_already_set",
+    "membership_ignored_not_that_turn",
+    "offer_ok",
+    "offer_refused_route_unavailable",
+    "offer_refused_closing",
+    "offer_refused_mismatch",
+    "offer_refused_seq_on_record",
+    "offer_refused_other_offered",
+    "handover_missing",
+    "handover_commit_send",
+    "handover_commit_unsent",
+    "handover_drop",
+    "handover_already_taken",
+    "handover_revoked_unsent",
+    "handover_closing_revoke",
+    "handover_stale_target",
+    "revoke_offered",
+    "revoke_taken",
+    "revoke_revoked",
+    "revoke_missing",
+    "give_up_taken",
+    "give_up_withdrawn",
+    "give_up_never_offered",
+    "forget_present",
+    "close_marked",
+    "readmit_reopened",
+    "readmit_marker_absent",
+    "readmit_different_marker",
+    "readmit_route_lost",
+];
+
+#[test]
+fn generated_runs_and_writer_offers_match_a_separate_custody_model() {
+    let mut reach = ReachTracker::new(&LABELS);
+    hegel::Hegel::new(|case| run_case(&case, &mut reach))
+        .settings(hegel::Settings::new().test_cases(300))
+        .run();
+    eprintln!("run_ledger reach: {reach:?}");
+    reach.assert_all_reached();
+}
+
+fn run_case(case: &hegel::TestCase, reach: &mut ReachTracker) {
     let scope = [
         test_run(1, 1),
         test_run(1, 2),
@@ -439,7 +494,23 @@ fn generated_runs_and_writer_offers_match_a_separate_custody_model(case: hegel::
     ];
     let mut ledger = RunLedger::default();
     let mut model = Model::default();
-    for frame in 0..case.draw(gs::integers::<u16>().min_value(1).max_value(100)) {
+    // Correlate some histories around a single writer slot, then freely interleave owners.
+    let focus = scope[case.draw(gs::integers::<usize>().max_value(3))];
+    let focused_input = case.draw(gs::integers::<u8>().max_value(2));
+    let focused_turn = test_turn(case.draw(gs::integers::<u8>().min_value(1).max_value(2)));
+    let branch = case.draw(gs::integers::<u8>().max_value(7));
+    let prefix: &[u8] = match branch {
+        0 => &[0, 3, 4, 5, 6, 5, 7],
+        1 => &[0, 3, 9, 12, 12, 14, 15],
+        2 => &[0, 9, 11, 13, 12, 14],
+        3 => &[0, 9, 16, 12, 17],
+        4 => &[0, 9, 9, 10, 15],
+        5 => &[0, 3, 9, 12, 14],
+        6 => &[0, 9, 14, 18],
+        _ => &[],
+    };
+    let length = case.draw(gs::integers::<u16>().min_value(1).max_value(100));
+    for frame in 0..length + u16::try_from(prefix.len()).unwrap() {
         let run = scope[case.draw(gs::integers::<usize>().max_value(3))];
         let input = case.draw(gs::integers::<u8>().max_value(2));
         let sequence = u64::from(case.draw(gs::integers::<u8>().min_value(1).max_value(3)));
@@ -450,8 +521,44 @@ fn generated_runs_and_writer_offers_match_a_separate_custody_model(case: hegel::
             1 => AuthorizationTarget::NewTurn,
             _ => AuthorizationTarget::ExistingTurn { turn },
         };
-        let key = authorization(run, input, sequence, target);
-        match case.draw(gs::integers::<u8>().max_value(18)) {
+        let directed = prefix.get(usize::from(frame)).copied();
+        let (run, turn, key, step) = if let Some(step) = directed {
+            let target = if branch == 5 {
+                AuthorizationTarget::ExistingTurn { turn: focused_turn }
+            } else {
+                AuthorizationTarget::Session
+            };
+            (
+                focus,
+                focused_turn,
+                authorization(focus, focused_input, if step == 10 { 2 } else { 1 }, target),
+                step,
+            )
+        } else {
+            let step = case.draw(gs::integers::<u8>().max_value(18));
+            let key = if !model.offers.is_empty() && case.draw(gs::booleans()) {
+                model.offers[case.draw(gs::integers::<usize>().max_value(model.offers.len() - 1))]
+                    .key
+                    .clone()
+            } else {
+                authorization(run, input, sequence, target)
+            };
+            (
+                TransportRun {
+                    incarnation: key.incarnation,
+                    generation: key.run,
+                },
+                turn,
+                key,
+                step,
+            )
+        };
+        let prior = model
+            .offers
+            .iter()
+            .find(|row| row.key == key)
+            .map(|row| row.evidence);
+        match step {
             0 | 1 => {
                 let name = if frame % 2 == 0 { "alpha" } else { "beta" };
                 let expected = if model.run(run).is_some() {
@@ -461,11 +568,19 @@ fn generated_runs_and_writer_offers_match_a_separate_custody_model(case: hegel::
                     RunOpening::Opened
                 };
                 assert_eq!(ledger.open_run(run, name.into()), expected);
+                reach.mark(if expected == RunOpening::Opened {
+                    "open_opened"
+                } else {
+                    "open_already_open"
+                });
             }
             2 => {
                 let previous = model.retire(run);
                 model.runs.push(ModelRun::loading(run, "beta".into()));
                 assert_eq!(ledger.replace_run(run, "beta".into()), previous);
+                if previous.is_some() {
+                    reach.mark("replace_existing");
+                }
             }
             3 => {
                 let expected = model
@@ -473,6 +588,11 @@ fn generated_runs_and_writer_offers_match_a_separate_custody_model(case: hegel::
                     .filter(|row| row.close.is_none())
                     .map(|row| row.live = true);
                 assert_eq!(ledger.activate_run(run), expected.is_some());
+                reach.mark(if expected.is_some() {
+                    "activate_ok"
+                } else {
+                    "activate_closing_or_missing"
+                });
             }
             step @ 4..=8 => {
                 let generation = run.generation;
@@ -495,18 +615,45 @@ fn generated_runs_and_writer_offers_match_a_separate_custody_model(case: hegel::
                     },
                     _ => TurnMembership::Retire(generation),
                 };
-                assert_eq!(
-                    ledger.apply_membership(run.incarnation, event),
-                    model.membership(run, event)
-                );
+                let expected = model.membership(run, event);
+                assert_eq!(ledger.apply_membership(run.incarnation, event), expected);
+                match expected {
+                    MembershipOutcome::Applied => reach.mark(match step {
+                        4 => "membership_provisional",
+                        5 => "membership_observed_eligible",
+                        6 => "membership_remove_on_revoke",
+                        _ => panic!("unexpected membership change"),
+                    }),
+                    MembershipOutcome::Ended { .. } => reach.mark("membership_end"),
+                    MembershipOutcome::Retired(_) => reach.mark("membership_retire"),
+                    MembershipOutcome::Ignored(reason) => reach.mark(match reason {
+                        TurnMembershipRefusal::NotLive => "membership_ignored_not_live",
+                        TurnMembershipRefusal::TurnAlreadySet => {
+                            "membership_ignored_turn_already_set"
+                        }
+                        TurnMembershipRefusal::NotThatTurn => "membership_ignored_not_that_turn",
+                        TurnMembershipRefusal::AlreadyLive => panic!("not an activation"),
+                    }),
+                    MembershipOutcome::NoSuchRun => {}
+                }
             }
             9 | 10 => {
-                let include_turn = case.draw(gs::booleans());
+                let include_turn = directed.is_none() && case.draw(gs::booleans());
                 let new_turn = include_turn.then_some(turn);
                 let expected = model
                     .offer(run, &key, new_turn, frame)
                     .map_err(|refusal| RefusedOffer { refusal, frame });
                 assert_eq!(ledger.offer(key, new_turn, frame), expected);
+                reach.mark(match expected.map_err(|err| err.refusal) {
+                    Ok(()) => "offer_ok",
+                    Err(OfferRefusal::RouteUnavailable) => "offer_refused_route_unavailable",
+                    Err(OfferRefusal::Closing) => "offer_refused_closing",
+                    Err(OfferRefusal::WorkDoesNotFitAuthorization) => "offer_refused_mismatch",
+                    Err(OfferRefusal::AuthorizationSequenceOnRecord) => {
+                        "offer_refused_seq_on_record"
+                    }
+                    Err(OfferRefusal::OtherAuthorizationOffered) => "offer_refused_other_offered",
+                });
             }
             step @ 11..=13 => {
                 let choice = if step == 11 {
@@ -514,31 +661,70 @@ fn generated_runs_and_writer_offers_match_a_separate_custody_model(case: hegel::
                 } else {
                     HandoverChoice::Commit(step == 12)
                 };
-                assert_eq!(
-                    actual_hand_over(&mut ledger, &key, choice),
-                    model.hand_over(run, &key, choice)
-                );
+                let closing = model.can_write(run) == Err(RouteRefusal::Closing);
+                let expected = model.hand_over(run, &key, choice);
+                assert_eq!(actual_hand_over(&mut ledger, &key, choice), expected);
+                match expected {
+                    HandoverAnswer::Missing => reach.mark("handover_missing"),
+                    HandoverAnswer::Ready => reach.mark("handover_drop"),
+                    HandoverAnswer::Committed(HandOverCommit::Send { .. }) => {
+                        reach.mark("handover_commit_send")
+                    }
+                    HandoverAnswer::Committed(HandOverCommit::Unsent(_)) => {
+                        reach.mark("handover_commit_unsent")
+                    }
+                    HandoverAnswer::Settled(DispatchResult::AlreadyTaken(_)) => {
+                        reach.mark("handover_already_taken")
+                    }
+                    HandoverAnswer::Settled(DispatchResult::StaleTarget(_)) => {
+                        reach.mark("handover_stale_target")
+                    }
+                    HandoverAnswer::Settled(DispatchResult::DefinitelyUnsent(_)) => {
+                        if prior == Some(SlotEvidence::Revoked) {
+                            reach.mark("handover_revoked_unsent");
+                        } else if closing {
+                            reach.mark("handover_closing_revoke");
+                        }
+                    }
+                    other => panic!("unexpected handover {other:?}"),
+                }
             }
-            14 => assert_eq!(ledger.revoke(&key), model.revoke(&key)),
+            14 => {
+                assert_eq!(ledger.revoke(&key), model.revoke(&key));
+                reach.mark(match prior {
+                    Some(SlotEvidence::Offered) => "revoke_offered",
+                    Some(SlotEvidence::Taken) => "revoke_taken",
+                    Some(SlotEvidence::Revoked) => "revoke_revoked",
+                    None => "revoke_missing",
+                });
+            }
             15 => {
-                if case.draw(gs::booleans()) {
+                if directed.is_none() && case.draw(gs::booleans()) {
                     assert_eq!(
                         ledger.revoke_incarnation(run.incarnation),
                         model.owner_slots(run.incarnation)
                     );
                 } else {
                     let asked: BTreeSet<_> = (0..3)
-                        .filter(|_| case.draw(gs::booleans()))
+                        .filter(|_| directed.is_some() || case.draw(gs::booleans()))
                         .map(test_input)
                         .collect();
-                    assert_eq!(
-                        ledger.give_up_owner(run.incarnation, &asked),
-                        model.give_up(run.incarnation, &asked)
-                    );
+                    let expected = model.give_up(run.incarnation, &asked);
+                    assert_eq!(ledger.give_up_owner(run.incarnation, &asked), expected);
+                    for answer in expected.values() {
+                        reach.mark(match answer {
+                            OwnerInputEvidence::Taken { .. } => "give_up_taken",
+                            OwnerInputEvidence::Withdrawn { .. } => "give_up_withdrawn",
+                            OwnerInputEvidence::NeverOffered => "give_up_never_offered",
+                            OwnerInputEvidence::NoEvidence { .. } => {
+                                panic!("live ledger lost evidence")
+                            }
+                        });
+                    }
                 }
             }
             16 => {
-                let mark = case.draw(gs::booleans());
+                let mark = directed.is_some() || case.draw(gs::booleans());
                 let expected = model.can_write(run);
                 let observed = ledger.begin_close(run).map(|ready| {
                     if mark {
@@ -548,6 +734,7 @@ fn generated_runs_and_writer_offers_match_a_separate_custody_model(case: hegel::
                 assert_eq!(observed, expected);
                 if expected.is_ok() && mark {
                     model.run_mut(run).unwrap().close = Some(attempt);
+                    reach.mark("close_marked");
                 }
             }
             17 => {
@@ -563,13 +750,29 @@ fn generated_runs_and_writer_offers_match_a_separate_custody_model(case: hegel::
                     },
                 };
                 assert_eq!(ledger.readmit(run, attempt), expected);
+                reach.mark(match expected {
+                    ReadmitOutcome::RouteLost => "readmit_route_lost",
+                    ReadmitOutcome::Reopened => "readmit_reopened",
+                    ReadmitOutcome::MarkerAbsent => "readmit_marker_absent",
+                    ReadmitOutcome::DifferentMarker => "readmit_different_marker",
+                });
             }
             _ => {
-                if case.draw(gs::booleans()) {
-                    assert_eq!(ledger.retire_run(run), model.retire(run));
+                if directed.is_none() && case.draw(gs::booleans()) {
+                    let expected = model.retire(run);
+                    assert_eq!(ledger.retire_run(run), expected);
+                    reach.mark(if expected.is_some() {
+                        "retire_present"
+                    } else {
+                        "retire_missing"
+                    });
                 } else {
                     ledger.forget(&key);
                     model.offers.retain(|offer| offer.key != key);
+                    if prior.is_some() {
+                        assert!(!ledger.offers.contains_key(&key));
+                        reach.mark("forget_present");
+                    }
                 }
             }
         }
