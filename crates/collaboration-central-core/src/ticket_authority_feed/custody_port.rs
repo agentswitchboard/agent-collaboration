@@ -10,6 +10,11 @@ use crate::ticket_key_custody::{
 use futures_util::future::BoxFuture;
 
 pub trait TicketCustodyPort: Send + Sync {
+    /// Returns true only when this call committed a new stage and its feed event.
+    fn stage_genesis_if_pending(&self) -> BoxFuture<'_, Result<bool, TicketKeyCustodyError>> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Issues one ticket through the three-step guarded issuance (Track 1 §5).
     fn issue(
         &self,

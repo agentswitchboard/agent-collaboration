@@ -20,6 +20,7 @@ mod setup;
 mod stamp_trace;
 mod support;
 mod ticket_authority_edges;
+mod ticket_genesis;
 mod trust_trace;
 
 mod carry_edges;

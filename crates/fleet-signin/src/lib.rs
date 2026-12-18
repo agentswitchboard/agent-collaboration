@@ -48,4 +48,7 @@ pub mod local_owner_principal;
 pub mod local_owner_proof;
 
 mod stamp_signin_service;
-pub use stamp_signin_service::{SignInService, StampVerification, StoredStampVerificationFailure};
+pub use stamp_signin_service::{
+    OrganizationProvisioningOutcome, SignInService, StampVerification,
+    StoredStampVerificationFailure,
+};

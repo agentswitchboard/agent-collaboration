@@ -33,7 +33,20 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         request: &ProvisionOrganization,
     ) -> Result<ProvisionOrganizationResult, ProvisionFailure> {
-        self.sign_in_service().provision_organization(request).await
+        use fleet_signin::OrganizationProvisioningOutcome::{Initialized, RepairReplay};
+        let transition = self
+            .sign_in_service()
+            .provision_organization_with_outcome(request)
+            .await?;
+        // The stamp is committed. A failed attempt leaves durable intent for replay
+        // or authorized issuance, and must not turn this reply into a false failure.
+        if matches!(transition, Initialized | RepairReplay)
+            && let Some(custody) = self.ticket_custody.as_ref()
+            && let Ok(true) = custody.stage_genesis_if_pending().await
+        {
+            self.notify_revocation_feed();
+        }
+        Ok(ProvisionOrganizationResult::Provisioned {})
     }
 
     pub async fn read_statement_digest(

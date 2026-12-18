@@ -210,3 +210,19 @@ impl FeedSocket {
         }
     }
 }
+
+pub(super) fn ready(subscription: Subscription) -> Result<TicketAuthoritySyncId> {
+    match subscription {
+        Subscription::Ready(sync_id) => Ok(sync_id),
+        Subscription::Refused(reason) => {
+            Err(format!("the subscription was refused: {reason:?}").into())
+        }
+    }
+}
+
+pub(super) fn expect_refused(subscription: Subscription, label: &str) -> Result<()> {
+    if subscription != Subscription::Refused(TicketAuthorityRefusal::NotPermitted {}) {
+        return Err(format!("{label}: expected NotPermitted, got {subscription:?}").into());
+    }
+    Ok(())
+}

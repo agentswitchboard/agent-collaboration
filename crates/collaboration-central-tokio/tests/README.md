@@ -140,6 +140,9 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   session, and a pass-through recorder in front of each real gate shows the third key's
   stage and activation were pushed exactly once per session.
 
+- `organization_signin::ticket_genesis` exercises initial staging, replay and demand
+  recovery, the activation boundary, live delivery and ticket verification. It also
+  forces overlapping issuance, failed provenance writes and terminal key states.
 - `organization_signin::ticket_authority_edges` runs the shared workspace-capability
   ticket scenario (`sessions/DEL-23`) over the real person and machine links: a person
   is issued a ticket; two Routers and two daemons sync the authority feed and admit it

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO ticket_signing_genesis_state (\n    id, singleton_slot, organization_id, status, genesis_kid, created_at, updated_at\n) VALUES (?, 'org', ?, 'pending_stage', NULL, ?, ?)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "23a30107f4afc69786f53b089e3bd50ac541bf342312ce61a04782ce519b4b46"
+}
