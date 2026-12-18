@@ -561,6 +561,7 @@ async fn log_session(
     directory.entries.lock().expect("directory").insert(
         session_id(index),
         SessionDirectoryEntry {
+            workspace_id: None,
             log_key: key.clone(),
             attachment_generation: AttachmentGeneration::INITIAL,
             running: true,

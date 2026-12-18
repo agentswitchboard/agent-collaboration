@@ -162,7 +162,7 @@ async fn a_restart_killed_inside_its_pause_repairs_once_on_the_next_start() {
         Some(RequestStanding::Paused)
     );
     let rig = rig.restart().await;
-    let session = rig.adopt_session("killed");
+    let session = rig.adopt_session("killed").await;
     assert_eq!(
         restart_pauses(&path).await,
         1,

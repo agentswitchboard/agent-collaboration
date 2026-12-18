@@ -15,9 +15,15 @@ pub struct SessionDirectoryEntry {
     pub log_key: SessionLogKey,
     pub attachment_generation: AttachmentGeneration,
     pub running: bool,
+    pub workspace_id: Option<workspace_ids::WorkspaceId>,
 }
 
 impl SessionDirectoryEntry {
+    pub fn same_binding(&self, other: &Self) -> bool {
+        self.log_key == other.log_key
+            && self.workspace_id == other.workspace_id
+            && self.attachment_generation == other.attachment_generation
+    }
     /// The entry for a hub session: its log is keyed by the endpoint that holds it and the
     /// agent's session id, in the session log's one key form.
     #[must_use]
@@ -32,6 +38,7 @@ impl SessionDirectoryEntry {
             log_key: SessionLogKey::for_hub_session(service_id, endpoint_id, session_id),
             attachment_generation,
             running,
+            workspace_id: None,
         }
     }
 }
@@ -39,6 +46,13 @@ impl SessionDirectoryEntry {
 /// A directory lookup: it reads the Router's durable stores, never a copy kept on the side.
 pub type DirectoryLookup<'call, Found> =
     Pin<Box<dyn Future<Output = Option<Found>> + Send + 'call>>;
+
+/// Keeps the two stores stable through the synchronous release callback.
+pub type BindingLease<'a> = Box<dyn Send + 'a>;
+pub type BindingChanges = (
+    tokio::sync::watch::Receiver<u64>,
+    tokio::sync::watch::Receiver<u64>,
+);
 
 /// The Router's own map from a session's read address to its log. Looking a session up never
 /// loads or starts it.
@@ -48,6 +62,23 @@ pub trait ReadSessionDirectory: Send + Sync {
         &'call self,
         session_id: &'call SessionId,
     ) -> DirectoryLookup<'call, SessionDirectoryEntry>;
+
+    fn hold_entry<'a>(
+        &'a self,
+        id: &'a SessionId,
+        expected: &'a SessionDirectoryEntry,
+    ) -> DirectoryLookup<'a, BindingLease<'a>> {
+        Box::pin(async move {
+            let actual = self.locate(id).await?;
+            actual
+                .same_binding(expected)
+                .then(|| Box::new(()) as BindingLease<'a>)
+        })
+    }
+
+    fn binding_changes(&self) -> DirectoryLookup<'_, BindingChanges> {
+        Box::pin(async { None })
+    }
 
     /// The provider session id and current attachment generation of the session whose log is
     /// `log_key`, for addressing a search hit.

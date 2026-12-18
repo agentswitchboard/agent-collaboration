@@ -344,3 +344,60 @@ async fn seed_directory(
     }
     names
 }
+
+#[tokio::test]
+async fn gateway_mint_proves_its_own_post_and_replaces_rejected_access_once() {
+    use router_clock::RuntimeClock;
+    let clock = Arc::new(ManualClock::new(
+        chrono::DateTime::from_timestamp(NOW, 0).unwrap(),
+    ));
+    let (listener, root) = TestTlsListener::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+    let issuer = format!("https://{}", listener.tcp.local_addr().unwrap());
+    let signin = TestSignIn::new(
+        clock.clone(),
+        issuer,
+        Some(FixtureCentral {
+            public_origin: "https://central.example".into(),
+            upstream_origin: "https://central.example".into(),
+        }),
+        Arc::new(IssuerKey::generate()),
+        FixtureCredential::new(),
+        PERSON,
+    );
+    let routes = signin.router();
+    let stop = CancellationToken::new();
+    let shutdown = stop.clone();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, routes)
+            .with_graceful_shutdown(shutdown.cancelled_owned())
+            .await
+            .unwrap()
+    });
+    let client = signin.client(root);
+    signin.reject_next_access_tokens(1);
+    let machine = "019a3dce-2000-7000-8000-000000000088".parse().unwrap();
+    let grant = client
+        .mint_tui_gateway_upgrade(
+            &machine,
+            clock.monotonic_now().after(Duration::from_secs(2)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(grant.target_machine_id.to_string(), machine.as_str());
+    assert_eq!(grant.person_id.to_string(), PERSON.person);
+    assert_eq!(grant.organization_id.to_string(), ORGANIZATION);
+    {
+        let evidence = signin.evidence.lock().unwrap();
+        assert_eq!(
+            (
+                evidence.mints,
+                evidence.rejected_mints,
+                evidence.refreshes,
+                evidence.recovery_mints
+            ),
+            (1, 1, 2, 0)
+        );
+    }
+    stop.cancel();
+    task.await.unwrap();
+}

@@ -20,6 +20,8 @@ mod dpop_proof;
 mod fleet_access;
 mod fleet_credential;
 mod fleet_login;
+mod gateway_upgrade;
+pub use gateway_upgrade::GatewayUpgrade;
 mod refresh_lock;
 pub use fleet_credential::FleetCredentialStore;
 #[cfg(target_os = "macos")]

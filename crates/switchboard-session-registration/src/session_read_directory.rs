@@ -12,12 +12,13 @@ use std::sync::Arc;
 
 use collaboration_protocol::SessionRef;
 use switchboard_credentials_store::CredentialsStore;
+use switchboard_session_read_service::{BindingChanges, BindingLease};
 use switchboard_session_read_service::{
     DirectoryLookup, ReadSessionDirectory, SessionDirectoryEntry, SessionLogKey,
 };
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
-use workspace_ids::{AttachmentGeneration, SessionId};
+use workspace_ids::{AttachmentGeneration, MachineId, SessionId, WorkspaceId};
 
 /// Whether an agent program runs a session in this Router run, as the Host's live sessions
 /// say.
@@ -27,12 +28,25 @@ pub trait LiveSessions: Send + Sync {
 
 /// The read directory over the provider session store, the session credentials and the
 /// Router's live sessions.
+///
+/// Whenever both stores are held together, acquire `sessions` (`ProviderOperationStore`)
+/// before `credentials` (`CredentialsStore`). This order applies across the Router,
+/// including `locate`, `registered_workspaces` and the lease returned by `hold_entry`.
+/// Writers that take one lock at a time, such as `provider_registration_calls`, must
+/// drop the credentials guard before acquiring the provider store.
 pub struct StoredSessionReadDirectory {
     sessions: Arc<Mutex<ProviderOperationStore>>,
     credentials: Arc<Mutex<CredentialsStore>>,
     live: Arc<dyn LiveSessions>,
 }
 
+pub struct RegisteredWorkspace {
+    pub service_id: String,
+    pub endpoint_id: String,
+    pub session_id: String,
+    pub workspace_id: WorkspaceId,
+    pub attachment_generation: u64,
+}
 impl StoredSessionReadDirectory {
     #[must_use]
     pub fn new(
@@ -60,23 +74,95 @@ impl StoredSessionReadDirectory {
         sessions.session_record(&target).await.ok()?
     }
 
-    /// The session's current attachment generation: its credential's when it is bound to a
-    /// workspace, the first otherwise. A store that cannot be read, or a generation it holds
-    /// that no address could carry, finds nothing.
-    async fn attachment_generation(&self, session_id: &SessionId) -> Option<AttachmentGeneration> {
-        let credential = self
-            .credentials
-            .lock()
-            .await
-            .lookup_session_credential_by_agent_session_id(session_id)
+    pub async fn subscribe_commits(&self) -> BindingChanges {
+        let sessions = self.sessions.lock().await.subscribe_commits();
+        let credentials = self.credentials.lock().await.subscribe_commits();
+        (sessions, credentials)
+    }
+
+    /// Read both sides under the same lock order as a guarded release.
+    pub async fn registered_workspaces(
+        &self,
+        machine: &MachineId,
+        organization: &str,
+    ) -> Option<Vec<RegisteredWorkspace>> {
+        let mut sessions = self.sessions.lock().await;
+        let mut credentials = self.credentials.lock().await;
+        let rows = sessions.list_registered_scopes().await.ok()?;
+        let mut by_session = std::collections::BTreeMap::new();
+        for credential in credentials.list_session_credentials().await.ok()? {
+            let key = credential.agent_session_id.clone();
+            if by_session.insert(key, credential).is_some() {
+                return None;
+            }
+        }
+        let mut result = Vec::new();
+        for row in rows {
+            let target = row.target;
+            let attachment = row.attachment;
+            let session_id = String::from(target.session_id.clone());
+            let key: SessionId = session_id.parse().ok()?;
+            let Some(credential) = by_session.get(&key) else {
+                continue;
+            };
+            if &attachment.machine_id != machine
+                || attachment.organization_id.as_str() != organization
+                || !super::credential_matches_binding(
+                    credential,
+                    &target,
+                    &attachment,
+                    &row.binding,
+                )
+            {
+                continue;
+            }
+            result.push(RegisteredWorkspace {
+                service_id: String::from(target.endpoint.service_id),
+                endpoint_id: String::from(target.endpoint.endpoint_id),
+                session_id,
+                workspace_id: attachment.workspace_id,
+                attachment_generation: u64::try_from(credential.attachment_generation).ok()?,
+            });
+        }
+        Some(result)
+    }
+
+    async fn lookup(
+        &self,
+        sessions: &mut ProviderOperationStore,
+        credentials: &mut CredentialsStore,
+        id: &SessionId,
+    ) -> Option<SessionDirectoryEntry> {
+        let target = sessions.session_target(id).await.ok()??;
+        let registration = sessions.lookup_registered_scope(id).await.ok()?;
+        let credential = credentials
+            .lookup_session_credential_by_agent_session_id(id)
             .await
             .ok()?;
-        match credential {
-            None => Some(AttachmentGeneration::INITIAL),
-            Some(credential) => u64::try_from(credential.attachment_generation)
-                .ok()
-                .and_then(|generation| AttachmentGeneration::try_from(generation).ok()),
-        }
+        let (workspace_id, generation) = match (registration, credential) {
+            (None, None) => (None, AttachmentGeneration::INITIAL),
+            (Some((registered, attachment, central)), Some(row))
+                if registered == target
+                    && central == row.central_session_id
+                    && super::attachment_matches_credential(&row, &target, &attachment) =>
+            {
+                (
+                    Some(attachment.workspace_id),
+                    AttachmentGeneration::try_from(u64::try_from(row.attachment_generation).ok()?)
+                        .ok()?,
+                )
+            }
+            _ => return None,
+        };
+        let mut entry = SessionDirectoryEntry::for_hub_session(
+            &String::from(target.endpoint.service_id.clone()),
+            &String::from(target.endpoint.endpoint_id.clone()),
+            id.as_str(),
+            generation,
+            self.live.is_running(&target),
+        );
+        entry.workspace_id = workspace_id;
+        Some(entry)
     }
 }
 
@@ -86,23 +172,29 @@ impl ReadSessionDirectory for StoredSessionReadDirectory {
         session_id: &'call SessionId,
     ) -> DirectoryLookup<'call, SessionDirectoryEntry> {
         Box::pin(async move {
-            let target = self
-                .sessions
-                .lock()
+            let mut sessions = self.sessions.lock().await;
+            let mut credentials = self.credentials.lock().await;
+            self.lookup(&mut sessions, &mut credentials, session_id)
                 .await
-                .session_target(session_id)
-                .await
-                .ok()??;
-            let attachment_generation = self.attachment_generation(session_id).await?;
-            let service_id = String::from(target.endpoint.service_id.clone());
-            let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
-            Some(SessionDirectoryEntry::for_hub_session(
-                &service_id,
-                &endpoint_id,
-                session_id.as_str(),
-                attachment_generation,
-                self.live.is_running(&target),
-            ))
+        })
+    }
+
+    fn binding_changes(&self) -> DirectoryLookup<'_, BindingChanges> {
+        Box::pin(async move { Some(self.subscribe_commits().await) })
+    }
+
+    fn hold_entry<'a>(
+        &'a self,
+        id: &'a SessionId,
+        expected: &'a SessionDirectoryEntry,
+    ) -> DirectoryLookup<'a, BindingLease<'a>> {
+        Box::pin(async move {
+            let mut sessions = self.sessions.lock().await;
+            let mut credentials = self.credentials.lock().await;
+            let actual = self.lookup(&mut sessions, &mut credentials, id).await?;
+            actual
+                .same_binding(expected)
+                .then(|| Box::new((sessions, credentials)) as BindingLease<'a>)
         })
     }
 

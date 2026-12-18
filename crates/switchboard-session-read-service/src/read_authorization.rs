@@ -41,6 +41,7 @@ pub fn authorize_session_for(
 ) -> Option<ReleaseFence> {
     let fence = match session_workspace {
         None => principal.is_local_owner().then(|| ReleaseFence {
+            session: None,
             person_id: principal.person_id().clone(),
             ticket: None,
             workspaces: Vec::new(),
@@ -54,6 +55,7 @@ pub fn authorize_session_for(
                         .all(|permission| grant.permissions.contains(permission))
             })?;
             ReleaseFence {
+                session: None,
                 person_id: principal.person_id().clone(),
                 ticket: Some(ticket.fence()),
                 workspaces: vec![grant.fence()],
@@ -112,6 +114,7 @@ pub(crate) fn authorize_search(
         .flatten();
     let ticket_floors = ticket_fence.as_ref().map(|ticket| ticket.floors);
     let fence = ReleaseFence {
+        session: None,
         person_id: principal.person_id().clone(),
         ticket: ticket_fence,
         workspaces: workspaces.clone(),

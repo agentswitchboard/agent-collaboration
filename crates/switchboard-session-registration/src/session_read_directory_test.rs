@@ -66,27 +66,66 @@ impl Rig {
         .expect("target");
         let authority: ProviderIdentity =
             serde_json::from_value(json!({"humanId": "fixture-owner"})).expect("identity");
-        self.sessions
-            .lock()
-            .await
-            .record_session(&ProviderSessionRecord {
-                antigravity_account_id: None,
-                target: target.clone(),
-                working_directory: "/fixture/project".to_owned().try_into().expect("dir"),
-                requested_policy: ProviderRequestedPolicy {
-                    access: RouterAccess::WriteRestricted,
-                },
-                created_by: authority.clone(),
-                approver: authority,
-                updated_at_ms: 10,
-                resume: ProviderSessionResumeInputs::default(),
-            })
-            .await
-            .expect("recorded");
+        let record = ProviderSessionRecord {
+            antigravity_account_id: None,
+            target: target.clone(),
+            working_directory: "/fixture/project".to_owned().try_into().expect("dir"),
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+            created_by: authority.clone(),
+            approver: authority,
+            updated_at_ms: 10,
+            resume: ProviderSessionResumeInputs::default(),
+        };
+        let mut sessions = self.sessions.lock().await;
+        if session_id == "in-workspace" {
+            use switchboard_session_store::{
+                ProviderRegistrationAttachment, ProviderRegistrationCreator,
+                ProviderRegistrationLaunch, ProviderSessionBinding, StoredHarness,
+                StoredSessionKind,
+            };
+            let attachment = ProviderRegistrationAttachment {
+                machine_id: "019abcde-f001-7a23-8b45-6789abcdef21".parse().unwrap(),
+                organization_id: "019abcde-f001-7a23-8b45-6789abcdef22".parse().unwrap(),
+                enrollment_id: "019abcde-f001-7a23-8b45-6789abcdef23".parse().unwrap(),
+                workspace_id: "019abcde-f001-7a23-8b45-6789abcdef24".parse().unwrap(),
+            };
+            sessions
+                .record_provider_launch(
+                    &record,
+                    &attachment,
+                    &ProviderRegistrationLaunch {
+                        agent_program: StoredHarness::Claude,
+                        session_kind: StoredSessionKind::Ordinary {},
+                        creator: ProviderRegistrationCreator::RouterOperator,
+                    },
+                )
+                .await
+                .unwrap();
+            sessions
+                .save_provider_registration(
+                    &target,
+                    &attachment,
+                    &ProviderSessionBinding::new(
+                        "019abcde-f001-7a23-8b45-6789abcdef25".parse().unwrap(),
+                    ),
+                    20,
+                )
+                .await
+                .unwrap();
+        } else {
+            sessions.record_session(&record).await.expect("recorded");
+        }
         target
     }
 
     async fn bind_to_workspace(&self, session_id: &str, attachment_generation: i64) {
+        self.save_credential(session_id, attachment_generation, ENDPOINT)
+            .await;
+    }
+
+    async fn save_credential(&self, session_id: &str, attachment_generation: i64, endpoint: &str) {
         let write = SessionCredentialWrite::new(
             "019abcde-f001-7a23-8b45-6789abcdef25"
                 .parse()
@@ -101,7 +140,7 @@ impl Rig {
                 .expect("workspace"),
             StoredCredentialHarness::parse("claude").expect("harness"),
             SERVICE.to_owned(),
-            ENDPOINT.to_owned(),
+            endpoint.to_owned(),
             session_id.parse().expect("session id"),
             vec![1, 2, 3],
         )
@@ -148,6 +187,12 @@ async fn a_session_bound_to_no_workspace_is_on_the_first_attachment() {
 async fn a_workspace_session_is_on_its_credentials_attachment_and_running_follows_the_host() {
     let rig = Rig::open().await;
     let target = rig.record("in-workspace").await;
+    assert!(
+        rig.directory
+            .locate(&read_id("in-workspace"))
+            .await
+            .is_none()
+    );
     rig.bind_to_workspace("in-workspace", 3).await;
     let generation = AttachmentGeneration::try_from(3_u64).expect("generation");
     let entry = rig
@@ -156,6 +201,37 @@ async fn a_workspace_session_is_on_its_credentials_attachment_and_running_follow
         .await
         .expect("located");
     assert_eq!(entry.attachment_generation, generation);
+    let machine = "019abcde-f001-7a23-8b45-6789abcdef21".parse().unwrap();
+    let rows = rig
+        .directory
+        .registered_workspaces(&machine, "019abcde-f001-7a23-8b45-6789abcdef22")
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(Some(&rows[0].workspace_id), entry.workspace_id.as_ref());
+    assert_eq!(rows[0].attachment_generation, 3);
+    let mut row = rig
+        .credentials
+        .lock()
+        .await
+        .lookup_session_credential_by_agent_session_id(&read_id("in-workspace"))
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, attachment) = rig
+        .sessions
+        .lock()
+        .await
+        .lookup_registered_attachment(&read_id("in-workspace"))
+        .await
+        .unwrap()
+        .unwrap();
+    row.endpoint_id = "different".to_owned();
+    assert!(!crate::attachment_matches_credential(
+        &row,
+        &target,
+        &attachment
+    ));
     assert!(!entry.running);
     rig.live.0.lock().expect("live").push(target);
     assert!(
@@ -202,4 +278,72 @@ async fn a_saved_session_gives_the_record_a_load_starts_from() {
     assert_eq!(String::from(saved.working_directory), "/fixture/project");
     assert_eq!(saved.requested_policy.access, RouterAccess::WriteRestricted);
     assert_eq!(rig.directory.saved_session(&read_id("no-such")).await, None);
+}
+
+#[tokio::test]
+async fn credential_without_registered_provider_never_admits() {
+    let rig = Rig::open().await;
+    rig.record("unregistered").await;
+    rig.bind_to_workspace("unregistered", 1).await;
+    assert!(
+        rig.directory
+            .locate(&read_id("unregistered"))
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn committed_endpoint_disagreement_and_withdrawal_hide_the_same_binding_from_both_readers() {
+    let rig = Rig::open().await;
+    let id = read_id("in-workspace");
+    let machine = "019abcde-f001-7a23-8b45-6789abcdef21".parse().unwrap();
+    let org = "019abcde-f001-7a23-8b45-6789abcdef22";
+    let (mut registrations, mut credentials) = rig.directory.subscribe_commits().await;
+    rig.record(id.as_str()).await;
+    assert!(registrations.has_changed().unwrap());
+    registrations.borrow_and_update();
+    assert_eq!(
+        rig.sessions
+            .lock()
+            .await
+            .list_registered_attachments()
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    for (endpoint, visible) in [("codex-local", false), (ENDPOINT, true)] {
+        rig.save_credential(id.as_str(), 2, endpoint).await;
+        assert!(credentials.has_changed().unwrap());
+        credentials.borrow_and_update();
+        assert_eq!(rig.directory.locate(&id).await.is_some(), visible);
+        assert_eq!(
+            rig.directory
+                .registered_workspaces(&machine, org)
+                .await
+                .unwrap()
+                .len(),
+            usize::from(visible)
+        );
+        assert!(
+            rig.credentials
+                .lock()
+                .await
+                .delete_session_credential_by_agent_session_id(&id)
+                .await
+                .unwrap()
+        );
+        assert!(credentials.has_changed().unwrap());
+        credentials.borrow_and_update();
+        assert!(rig.directory.locate(&id).await.is_none());
+        assert!(
+            rig.directory
+                .registered_workspaces(&machine, org)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(!registrations.has_changed().unwrap());
 }

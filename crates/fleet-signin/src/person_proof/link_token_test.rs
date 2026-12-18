@@ -355,3 +355,58 @@ async fn issued_at_skew_is_five_seconds_and_a_forged_signature_still_fails() {
         PersonRequestRefusal::TokenSignature
     );
 }
+
+#[tokio::test]
+async fn gateway_profile_binds_a_machine_only_on_the_cli_route() {
+    let fixture = fixture();
+    let mut gateway = claims(PersonClientType::Cli);
+    gateway["token_profile"] = json!("person-ws-tui-gateway");
+    let machine = "019a3dce-2000-7000-8000-000000000004";
+    let cli = expectation(&fixture, PersonClientType::Cli);
+    assert_eq!(
+        fixture
+            .verifier
+            .verify_person_link(&sign(&fixture.key, &gateway), cli)
+            .await
+            .unwrap_err(),
+        PersonRequestRefusal::PersonClaims
+    );
+    gateway["target_machine_id"] = json!(machine);
+    let checked = fixture
+        .verifier
+        .verify_person_link(&sign(&fixture.key, &gateway), cli)
+        .await
+        .unwrap();
+    assert_eq!(
+        checked.facts().client_type.token_profile(),
+        "person-ws-tui-gateway"
+    );
+    assert_eq!(
+        checked.facts().target_machine_id.as_ref().unwrap().as_str(),
+        machine
+    );
+    gateway["aud"] = json!(WEB);
+    assert_eq!(
+        fixture
+            .verifier
+            .verify_person_link(
+                &sign(&fixture.key, &gateway),
+                expectation(&fixture, PersonClientType::Web)
+            )
+            .await
+            .unwrap_err(),
+        PersonRequestRefusal::Profile
+    );
+    for client in [PersonClientType::Web, PersonClientType::Cli] {
+        let mut other = claims(client);
+        other["target_machine_id"] = json!(machine);
+        assert_eq!(
+            fixture
+                .verifier
+                .verify_person_link(&sign(&fixture.key, &other), expectation(&fixture, client))
+                .await
+                .unwrap_err(),
+            PersonRequestRefusal::PersonClaims
+        );
+    }
+}

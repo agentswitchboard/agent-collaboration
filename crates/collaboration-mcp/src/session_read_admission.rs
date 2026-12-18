@@ -97,6 +97,23 @@ pub(crate) enum VerifiedHttpCaller {
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Unauthorized;
 
+pub(crate) fn check_listener_credentials(
+    headers: &HeaderMap,
+    daemon: bool,
+    allow_ticket: bool,
+) -> Result<(), Unauthorized> {
+    let authorization = single_header(headers, axum::http::header::AUTHORIZATION.as_str())?;
+    let ticket = authorization.and_then(|value| value.strip_prefix(SWITCHBOARD_TICKET_SCHEME));
+    if (!allow_ticket && ticket.is_some())
+        || (daemon
+            && (ticket.and_then(credential_text).is_none()
+                || headers.contains_key(LOCAL_OWNER_PROOF_HEADER)))
+    {
+        return Err(Unauthorized);
+    }
+    Ok(())
+}
+
 /// Checks the request's one credential.
 pub(crate) async fn verify_request_credentials(
     headers: &HeaderMap,

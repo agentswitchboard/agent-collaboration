@@ -13,15 +13,14 @@ use fleet_identity_protocol::{OrganizationId, UnixMillis, UnixSeconds};
 use fleet_runtime_ports::{Ed25519Verification, Es256Verification, IssuerKeySource};
 use serde::Deserialize;
 use uuid::Uuid;
-use workspace_ids::PersonId;
+use workspace_ids::{MachineId, PersonId};
 
 const MAX_UPGRADE_LIFETIME_SECONDS: i64 = 60;
 /// A token issued up to this far in Central's future is still accepted.
 const ISSUED_AT_SKEW_SECONDS: i64 = 5;
 const ED25519_SIGNATURE_BYTES: usize = 64;
 
-/// The client surface a person's link was minted for. Each has its own
-/// audience, token profile and Central route.
+/// The client surface a person's link was minted for. The CLI and gateway share a route and audience.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PersonClientType {
@@ -29,6 +28,8 @@ pub enum PersonClientType {
     Web,
     /// The owner's command-line client, on `/ws/cli`.
     Cli,
+    /// Machine-pinned gateway on the CLI route.
+    TuiGateway,
 }
 
 impl PersonClientType {
@@ -38,16 +39,17 @@ impl PersonClientType {
         match self {
             Self::Web => "person-ws-web",
             Self::Cli => "person-ws-cli",
+            Self::TuiGateway => "person-ws-tui-gateway",
         }
     }
 
     /// The approval policy for sockets of this client type. Owner decisions
-    /// approvals/D1 and D5: approvals may come from any client, so both answer
+    /// approvals/D1 and D5: approvals may come from any client, so all answer
     /// `true`; a future client type must decide here explicitly.
     #[must_use]
     pub const fn allows_approval(self) -> bool {
         match self {
-            Self::Web | Self::Cli => true,
+            Self::Web | Self::Cli | Self::TuiGateway => true,
         }
     }
 }
@@ -74,6 +76,8 @@ pub struct PersonLinkClaims {
     /// This bearer's single-use identity, a UUIDv7.
     pub(super) jti: String,
     pub(super) token_profile: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) target_machine_id: Option<MachineId>,
     pub(super) organization_id: OrganizationId,
     pub(super) authorization_subject_id: String,
     pub(super) person_revision: FenceRevision,
@@ -125,6 +129,7 @@ pub struct PersonLinkSecondFactor {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PersonLinkFacts {
+    pub target_machine_id: Option<MachineId>,
     pub client_type: PersonClientType,
     pub organization_id: OrganizationId,
     pub person_id: PersonId,
@@ -203,8 +208,17 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
         if claims.aud != expected.audience {
             return Err(PersonRequestRefusal::Audience);
         }
-        if claims.token_profile != expected.client_type.token_profile() {
-            return Err(PersonRequestRefusal::Profile);
+        let client_type = match expected.client_type {
+            PersonClientType::Cli
+                if claims.token_profile == PersonClientType::TuiGateway.token_profile() =>
+            {
+                PersonClientType::TuiGateway
+            }
+            client if claims.token_profile == client.token_profile() => client,
+            _ => return Err(PersonRequestRefusal::Profile),
+        };
+        if (client_type == PersonClientType::TuiGateway) != claims.target_machine_id.is_some() {
+            return Err(PersonRequestRefusal::PersonClaims);
         }
         if &claims.organization_id != expected.organization {
             return Err(PersonRequestRefusal::OrganizationMismatch);
@@ -255,7 +269,8 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
             token_expires_at_ms,
             upgrade_expires_at_ms,
             facts: PersonLinkFacts {
-                client_type: expected.client_type,
+                client_type,
+                target_machine_id: claims.target_machine_id,
                 organization_id: claims.organization_id,
                 person_id: claims.sub,
                 session_id,

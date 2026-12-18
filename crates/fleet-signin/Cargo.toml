@@ -12,6 +12,7 @@ workspace = true
 [features]
 wire-export = [
     "dep:specta",
+    "workspace-ids/wire-export",
     "dep:specta-typescript",
     "fleet-contracts/wire-export",
     "fleet-runtime-ports/wire-export",

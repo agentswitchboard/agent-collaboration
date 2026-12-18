@@ -1,3 +1,5 @@
+mod binding_stores;
+
 use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use central_link_protocol::ticket_authority_feed::{
@@ -26,6 +28,8 @@ use switchboard_router_broker::{
     },
     cdhash_manifest::decode_hex,
     daemon_peer_registry::DaemonPeerRegistry,
+    person_mint::{MintFuture, PersonMintPort, PersonMintService},
+    session_binding::SessionBindingHub,
 };
 use switchboard_session_read_service::RevocationGate;
 use switchboard_ticket_authority::TicketAuthorityGate;
@@ -54,16 +58,45 @@ fn machine() -> Uuid {
     MACHINE.parse().unwrap()
 }
 
+struct TestSignIn {
+    available: bool,
+}
+impl PersonMintPort for TestSignIn {
+    fn mint_fresh<'a>(
+        &'a self,
+        target: &'a workspace_ids::MachineId,
+        _: router_clock::ClockInstant,
+    ) -> MintFuture<'a> {
+        Box::pin(async move {
+            if !self.available {
+                return Err(MintRefusalReason::ProviderUnavailable);
+            }
+            Ok(central_person_link_client::GatewayUpgrade {
+                bearer: zeroize::Zeroizing::new("signed.fixture.bearer".into()),
+                url: format!("wss://central.example/v1/organizations/{ORG}/ws/cli"),
+                organization_id: ORG.parse().unwrap(),
+                person_id: PERSON.parse().unwrap(),
+                target_machine_id: target.as_str().parse().unwrap(),
+                jti: LOCAL.parse().unwrap(),
+            })
+        })
+    }
+}
+
 struct Pair {
     daemon: TempDir,
     gateway: TempDir,
     clock: Arc<ManualClock>,
     gate: TicketAuthorityGate,
+    bindings: Arc<SessionBindingHub>,
     shutdown: CancellationToken,
     tasks: JoinSet<std::io::Result<()>>,
 }
 impl Pair {
     async fn start(database: &Path) -> Self {
+        Self::with_mint(database, false).await
+    }
+    async fn with_mint(database: &Path, available: bool) -> Self {
         let daemon = private_root();
         let gateway = private_root();
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
@@ -84,6 +117,7 @@ impl Pair {
         let gate =
             TicketAuthorityGate::new(Arc::new(RevocationGate::new(clock.clone())), clock.clone())
                 .with_observer(hub.clone());
+        let bindings = Arc::new(SessionBindingHub::new(&registry));
         let shutdown = CancellationToken::new();
         let mut tasks = JoinSet::new();
         // The two test sockets select roles on the server side. Both see the same directory.
@@ -96,6 +130,13 @@ impl Pair {
                 FixtureUidAuthenticator(role),
                 hub.clone(),
                 registry.clone(),
+                Arc::new(PersonMintService::new(
+                    Some(Arc::new(TestSignIn { available })),
+                    ORG.parse().unwrap(),
+                    PERSON.parse().unwrap(),
+                    clock.clone(),
+                )),
+                bindings.clone(),
             )
             .unwrap();
             for name in ["mint.sock", "broker.sock"] {
@@ -115,6 +156,7 @@ impl Pair {
             gateway,
             clock,
             gate,
+            bindings,
             shutdown,
             tasks,
         }
@@ -203,6 +245,88 @@ impl Pair {
         let reply = read_control(&mut stream).await.unwrap();
         (stream, reply)
     }
+}
+
+#[tokio::test]
+async fn daemon_binding_socket_tracks_sqlite_generation_and_withdrawal() {
+    use switchboard_router_broker::broker_wire::{
+        FeedRefusal, WorkspaceBindingBrokerEvent as Feed,
+    };
+
+    let root = private_root();
+    let mut pair = Pair::start(&root.path().join(MACHINE_LOCAL_DATABASE)).await;
+    let stores = binding_stores::BindingStores::open(root.path(), &pair.clock).await;
+    let mut expected = binding_stores::BindingStores::registered_binding();
+    let directory = stores.directory.clone();
+    let bindings = pair.bindings.clone();
+    let stop = pair.shutdown.child_token();
+    let shutdown = stop.clone();
+    pair.tasks.spawn(async move {
+        bindings.run(directory, shutdown).await;
+        Ok(())
+    });
+    pair.bindings.wait_for_fixture_publication().await;
+    let opening = |machine_id| Open::SubscribeSessionWorkspaceBindings {
+        protocol_version: 1,
+        machine_id,
+    };
+    let mut wrong = pair
+        .connect(&pair.daemon, opening(LOCAL.parse().unwrap()))
+        .await;
+    assert!(matches!(
+        read_feed::<Feed>(&mut wrong).await.unwrap(),
+        Feed::Refused {
+            reason: FeedRefusal::ScopeMismatch,
+            ..
+        }
+    ));
+    assert_eq!(wrong.read(&mut [0]).await.unwrap(), 0);
+
+    let mut socket = pair.connect(&pair.daemon, opening(machine())).await;
+    let Feed::SnapshotChunk {
+        broker_epoch,
+        revision,
+        chunk_index: 0,
+        last: true,
+        bindings,
+    } = read_feed(&mut socket).await.unwrap()
+    else {
+        panic!("expected one complete binding snapshot");
+    };
+    assert_eq!(bindings, [expected.clone()]);
+
+    stores.advance_attachment().await;
+    expected.attachment_generation = 2;
+    assert_eq!(
+        read_feed::<Feed>(&mut socket).await.unwrap(),
+        Feed::BindingChanged {
+            broker_epoch,
+            revision: revision + 1,
+            binding: expected.clone()
+        }
+    );
+    stores.withdraw().await;
+    expected.workspace_id = None;
+    assert_eq!(
+        read_feed::<Feed>(&mut socket).await.unwrap(),
+        Feed::BindingChanged {
+            broker_epoch,
+            revision: revision + 2,
+            binding: expected
+        }
+    );
+
+    // Invalidate only the feed. The listener stays up to deliver the refusal.
+    stop.cancel();
+    assert!(matches!(
+        read_feed::<Feed>(&mut socket).await.unwrap(),
+        Feed::Refused {
+            reason: FeedRefusal::Unavailable,
+            ..
+        }
+    ));
+    assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+    pair.stop().await;
 }
 
 #[tokio::test]
@@ -359,7 +483,32 @@ async fn applied_gate_pushes_are_scoped_and_a_gap_fences_the_socket() {
             floor: person(PERSON, 2)
         }
     );
-    assert!(!pair.gate.receive(change(PERSON, 4)));
+    let deltas = [
+        AuthorityDelta::Floor {
+            floor: AuthorityFloor::Organization {
+                revision: 2,
+                admits: true,
+            },
+        },
+        AuthorityDelta::TicketKeyRetired {
+            kid: LOCAL.parse().unwrap(),
+        },
+        AuthorityDelta::TicketKeyRevoked {
+            kid: UPSTREAM.parse().unwrap(),
+        },
+    ];
+    for (sequence, delta) in (3..).zip(deltas) {
+        assert!(pair.gate.receive(Upstream::Push(RevocationPush {
+            sync_id: sync_id.clone(),
+            stream_seq: sequence,
+            delta: delta.clone()
+        })));
+        let Frame::Push { frame } = read_feed(&mut stream).await.unwrap() else {
+            panic!("missing authority delta")
+        };
+        assert_eq!((frame.stream_seq, frame.delta), (sequence - 1, delta));
+    }
+    assert!(!pair.gate.receive(change(PERSON, 7)));
     assert!(
         matches!(read_feed::<Frame>(&mut stream).await.unwrap(),Frame::Refused{frame} if frame.reason==TicketAuthorityRefusal::Unavailable{})
     );
@@ -431,6 +580,89 @@ async fn both_endpoints_drop_idle_openings_on_their_injected_deadline() {
             .not_due_check_now(pair.clock.monotonic_now().after(delay))
             .await;
         pair.clock.advance(delay).unwrap();
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+    }
+    pair.stop().await;
+}
+
+#[tokio::test]
+async fn live_mint_listener_sheds_excess_connections_and_bursts() {
+    let root = private_root();
+    let pair = Pair::start(&root.path().join(MACHINE_LOCAL_DATABASE)).await;
+    let path = pair.gateway.path().join("mint.sock");
+    let mut idle = Vec::new();
+    for _ in 0..8 {
+        idle.push(UnixStream::connect(&path).await.unwrap())
+    }
+    let mut extra = UnixStream::connect(&path).await.unwrap();
+    assert_eq!(extra.read(&mut [0]).await.unwrap(), 0);
+    pair.clock.advance(Duration::from_secs(2)).unwrap();
+    for mut stream in idle {
+        assert_eq!(stream.read(&mut [0]).await.unwrap(), 0)
+    }
+    pair.clock.advance(Duration::from_secs(5)).unwrap();
+    let ask = MintBearerRequest::MintPersonUpgradeBearer {
+        protocol_version: 1,
+        target_machine_id: machine(),
+        previous: BrokerUpgradeAttemptOutcome::Initial {},
+    };
+    for _ in 0..10 {
+        let mut stream = UnixStream::connect(&path).await.unwrap();
+        write_control(&mut stream, &ask).await.unwrap();
+        assert!(matches!(
+            read_secret_frame(&mut stream).await.unwrap(),
+            MintBearerResponse::Refused {
+                reason: MintRefusalReason::ProviderUnavailable,
+                ..
+            }
+        ));
+        assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+    }
+    let mut excess = UnixStream::connect(&path).await.unwrap();
+    assert_eq!(excess.read(&mut [0]).await.unwrap(), 0);
+    pair.stop().await;
+}
+
+#[tokio::test]
+async fn gateway_socket_hands_off_one_pinned_bearer_and_rejects_reissued_jti() {
+    let root = private_root();
+    let pair = Pair::with_mint(&root.path().join(MACHINE_LOCAL_DATABASE), true).await;
+    let remote = UPSTREAM.parse().unwrap();
+    let request = MintBearerRequest::MintPersonUpgradeBearer {
+        protocol_version: 1,
+        target_machine_id: remote,
+        previous: BrokerUpgradeAttemptOutcome::CentralUnavailable503 {},
+    };
+    for attempt in 0..2 {
+        let mut socket = UnixStream::connect(pair.gateway.path().join("mint.sock"))
+            .await
+            .unwrap();
+        write_control(&mut socket, &request).await.unwrap();
+        let reply = read_secret_frame(&mut socket).await.unwrap();
+        if attempt == 0 {
+            let MintBearerResponse::Minted {
+                target_machine_id,
+                organization_id,
+                person_id,
+                bearer,
+                ..
+            } = reply
+            else {
+                panic!("mint refused")
+            };
+            assert_eq!(target_machine_id, remote);
+            assert_eq!(organization_id.to_string(), ORG);
+            assert_eq!(person_id.to_string(), PERSON);
+            assert_eq!(bearer.as_str(), "signed.fixture.bearer");
+        } else {
+            assert!(matches!(
+                reply,
+                MintBearerResponse::Refused {
+                    reason: MintRefusalReason::AlreadySpent,
+                    ..
+                }
+            ));
+        }
         assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
     }
     pair.stop().await;

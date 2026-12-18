@@ -38,6 +38,7 @@ fn epoch(last: &str) -> TicketAuthoritySyncId {
 
 fn fence(workspaces: &[&WorkspaceId]) -> ReleaseFence {
     ReleaseFence {
+        session: None,
         person_id: person(),
         ticket: Some(TicketFence {
             floors: TicketAuthorityFloors {
@@ -63,6 +64,7 @@ fn fence(workspaces: &[&WorkspaceId]) -> ReleaseFence {
 
 fn local_owner_fence() -> ReleaseFence {
     ReleaseFence {
+        session: None,
         person_id: person(),
         ticket: None,
         workspaces: Vec::new(),

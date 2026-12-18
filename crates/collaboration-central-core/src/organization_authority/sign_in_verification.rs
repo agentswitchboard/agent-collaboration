@@ -173,7 +173,7 @@ where
         Box::pin(async move {
             let audience = match client {
                 PersonClientType::Web => &self.link_audiences.web,
-                PersonClientType::Cli => &self.link_audiences.cli,
+                PersonClientType::Cli | PersonClientType::TuiGateway => &self.link_audiences.cli,
             };
             self.persons
                 .verify_person_link(

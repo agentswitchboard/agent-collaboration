@@ -56,6 +56,7 @@ pub(crate) fn restored_fence(
         }),
     };
     Some(ReleaseFence {
+        session: None,
         person_id: authority.person_id.clone(),
         ticket,
         workspaces: authority

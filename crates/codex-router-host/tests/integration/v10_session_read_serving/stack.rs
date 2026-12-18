@@ -11,6 +11,9 @@ use codex_router_host::{
     ChildCommandSpec, CollaborationRuntime, CollaborationRuntimeInputs, HostMessageSystemFixture,
     MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT, TestTailscaleExposure,
 };
+use codex_router_secret_store::{
+    data_key_custody::KeychainDataKeyCustody, session_secret_sealer::SessionSecretSealer,
+};
 use collaboration_central_conformance::session_link_scenarios::{
     SESSION_WORKSPACE, served_workspace_batch, session_workspace_member_batch,
     workspace_member_batch,
@@ -24,13 +27,15 @@ use collaboration_protocol::{ProviderIdentity, SessionRef};
 use router_clock::{ManualClock, RuntimeClock};
 use serde_json::json;
 use switchboard_central_link::DialAddress;
+use switchboard_credentials_store::{CredentialsStore, StoredEnrollmentRowMetadata};
 use switchboard_message_system::test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient};
 use switchboard_session_calls::{InspectRequest, ReadContractVersion};
+use switchboard_session_store::ProviderRegistrationAttachment;
 use switchboard_ticket_authority::LocalOwnerProofAuthority;
 use workspace_ids::{AttachmentGeneration, MachineId, SessionReadAddress};
 
 use super::read_client::{DirectReader, ReadAnswer};
-use super::seeded_session::seed_registered_session;
+use super::seeded_session::{SeedWorkspaceBinding, seed_registered_session};
 
 /// Read attempts a case makes while the Mac's link reaches a ready ticket feed; each is one
 /// real HTTP exchange, so no clock moves while it waits.
@@ -55,8 +60,7 @@ const BEHAVIOR_AGENT: &str = concat!(
     "/../acp-client-runtime/tests/support/behavior-agent.ts"
 );
 
-/// The data key session secrets are sealed under in a live stack, instead of the login
-/// Keychain: fixed, and never written.
+/// Seeded and live sessions use this fixed data key across Host restarts.
 struct FixtureSessionKey;
 
 impl codex_router_secret_store::data_key_custody::KeychainAccess for FixtureSessionKey {
@@ -102,6 +106,7 @@ pub(super) struct V10Stack {
     enrolled: Arc<EnrolledFixtureMac>,
     link: DialAddress,
     router_root: PathBuf,
+    session_key_custody: KeychainDataKeyCustody,
     collaboration: PathBuf,
     mcp_bind: std::net::SocketAddr,
     owner_human: message_board::HumanId,
@@ -261,11 +266,43 @@ impl V10Stack {
         let service_id =
             collaboration_runtime::load_service_identity(&collaboration).expect("service id");
         let owner_human = message_board::HumanId::try_from(OWNER.to_owned()).expect("owner");
+        let session_key_custody = KeychainDataKeyCustody::with_keychain(
+            router_root.join("secrets"),
+            Arc::new(FixtureSessionKey),
+        );
+        let mut credentials =
+            CredentialsStore::open_in_directory_with_clock(&router_root, clock.as_ref())
+                .await
+                .expect("enrolled credentials");
+        let StoredEnrollmentRowMetadata::Active {
+            organization_id,
+            enrollment_id,
+            ..
+        } = credentials
+            .read_enrollment_metadata(&machine)
+            .await
+            .expect("enrollment metadata")
+        else {
+            panic!("the seeded session requires an active enrollment");
+        };
+        assert_eq!(organization_id, central.organization_id.as_str());
+        let binding = SeedWorkspaceBinding {
+            credentials,
+            attachment: ProviderRegistrationAttachment {
+                machine_id: machine.clone(),
+                organization_id: organization_id.parse().expect("organization"),
+                enrollment_id: enrollment_id.parse().expect("enrollment"),
+                workspace_id: SESSION_WORKSPACE.parse().expect("workspace"),
+            },
+            sealer: SessionSecretSealer::load(&session_key_custody)
+                .await
+                .expect("fixture session key"),
+        };
         let session = seed_registered_session(
             &collaboration,
             &service_id,
             SEEDED_SESSION,
-            Some(&SESSION_WORKSPACE.parse().expect("workspace")),
+            Some(binding),
             ProviderIdentity::Human {
                 human_id: owner_human.clone(),
             },
@@ -300,6 +337,7 @@ impl V10Stack {
             enrolled: Arc::new(enrolled),
             link,
             router_root,
+            session_key_custody,
             collaboration,
             mcp_bind,
             owner_human,
@@ -338,12 +376,7 @@ impl V10Stack {
                 message_system: fixture,
                 local_owner_proofs: self.proofs.verifier(),
                 tailscale: self.tailscale.clone(),
-                session_key_custody: self.live_agent.as_ref().map(|_| {
-                    codex_router_secret_store::data_key_custody::KeychainDataKeyCustody::with_keychain(
-                        self.router_root.join("secrets"),
-                        Arc::new(FixtureSessionKey),
-                    )
-                }),
+                session_key_custody: Some(self.session_key_custody.clone()),
             },
             self.clock.clone(),
         )

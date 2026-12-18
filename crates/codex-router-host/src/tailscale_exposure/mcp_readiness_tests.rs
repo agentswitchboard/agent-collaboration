@@ -326,6 +326,7 @@ async fn actual_mcp_readiness(
     let router = collaboration_mcp::collaboration_api_router(
         &config,
         CollaborationApiListener::LoopbackTcp {
+            allow_switchboard_ticket: true,
             address,
             proxy_authority: allowed,
         },

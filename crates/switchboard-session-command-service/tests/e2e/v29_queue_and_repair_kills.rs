@@ -156,7 +156,7 @@ async fn restarts_killed_right_after_their_pause_repair_pause_the_queue_exactly_
     let ending = resend(&rig, &session, queue_waits()).await;
     assert!(matches!(ending, CommandEnding::Queued { .. }), "{ending:?}");
     let rig = rig.restart().await;
-    let session = rig.adopt_session("killed");
+    let session = rig.adopt_session("killed").await;
     assert_eq!(restart_pauses(&path).await, 1, "nor a fourth");
     assert_eq!(rig.waiting(&session).await, waiting);
     assert_eq!(count_events_of_request(&path, &second_request()).await, 0);

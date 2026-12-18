@@ -122,6 +122,7 @@ impl CommandRig {
         let api = collaboration_api_router(
             &config,
             CollaborationApiListener::LoopbackTcp {
+                allow_switchboard_ticket: true,
                 address,
                 proxy_authority: None,
             },

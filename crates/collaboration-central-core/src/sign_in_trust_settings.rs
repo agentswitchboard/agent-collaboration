@@ -35,7 +35,7 @@ impl SignInTrustSettings {
     pub fn link_audience(&self, client: PersonClientType) -> &str {
         match client {
             PersonClientType::Web => &self.web_link_audience,
-            PersonClientType::Cli => &self.cli_link_audience,
+            PersonClientType::Cli | PersonClientType::TuiGateway => &self.cli_link_audience,
         }
     }
 

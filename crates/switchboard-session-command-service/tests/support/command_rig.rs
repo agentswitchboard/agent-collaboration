@@ -365,16 +365,27 @@ impl Rig {
                 .await
                 .expect("bind");
         }
-        self.adopt_session(name)
+        self.list_session(name, workspace.cloned())
     }
 
     /// Lists a session whose log already exists, as the Host does after a restart.
-    pub fn adopt_session(&self, name: &str) -> TestSession {
+    pub async fn adopt_session(&self, name: &str) -> TestSession {
+        let head = self
+            .writer
+            .head(&session_key(name))
+            .await
+            .expect("read saved header")
+            .expect("existing session");
+        self.list_session(name, head.workspace_id)
+    }
+
+    fn list_session(&self, name: &str, workspace_id: Option<WorkspaceId>) -> TestSession {
         let key = session_key(name);
         let session_id: SessionId = name.parse().expect("session id");
         self.directory.put(
             session_id.clone(),
             SessionDirectoryEntry {
+                workspace_id,
                 log_key: key.clone(),
                 attachment_generation: AttachmentGeneration::INITIAL,
                 running: true,

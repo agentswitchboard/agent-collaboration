@@ -252,6 +252,7 @@ fn admitted(receiver: &TicketAuthorityGate) -> Result<ReleaseFence, TicketAdmiss
     let admitted = futures_util::FutureExt::now_or_never(admission).unwrap()?;
     let fence = admitted.principal.revocation_fence();
     Ok(ReleaseFence {
+        session: None,
         person_id: fence.person_id,
         ticket: fence.ticket,
         workspaces: fence.workspaces,

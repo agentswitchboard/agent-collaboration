@@ -1,20 +1,29 @@
-//! One registered managed session, written through the real stores before the Host starts: its
-//! saved provider record (so the stored read directory finds it) and its session log, bound to
-//! one workspace or to none, with one saved reply (so a read has kept history to deliver).
+//! A managed session with one saved reply, written before the Host starts. Workspace sessions
+//! share one registration across the provider store, credentials and session log.
 
 use std::path::Path;
 use std::sync::Arc;
 
+use codex_router_secret_store::session_secret_sealer::{
+    SessionSecret, SessionSecretContext, SessionSecretSealer,
+};
 use collaboration_protocol::{
     EndpointRef, ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef, UuidIdentity,
 };
 use router_clock::RuntimeClock;
+use switchboard_credentials_store::{
+    CredentialsStore, SessionCredentialWrite, StoredCredentialHarness,
+};
 use switchboard_session_events::{RecordingBudget, SESSION_LOG_FILE_NAME, SessionLogWriter};
 use switchboard_session_log::{SessionLogEventPayload, SessionLogKey, SessionLogSessionInput};
 use switchboard_session_payloads::{
     AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder,
 };
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::{
+    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
+    ProviderRegistrationLaunch, ProviderSessionBinding, ProviderSessionRecord, StoredHarness,
+    StoredSessionKind,
+};
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
@@ -25,6 +34,69 @@ pub(super) const SEEDED_ENDPOINT: &str = "claude-local";
 
 /// What the seeded session's history says, so a read can be checked against it.
 pub(super) const SEEDED_REPLY: &str = "the earlier exchange";
+
+pub(super) struct SeedWorkspaceBinding {
+    pub(super) credentials: CredentialsStore,
+    pub(super) attachment: ProviderRegistrationAttachment,
+    pub(super) sealer: SessionSecretSealer,
+}
+
+impl SeedWorkspaceBinding {
+    async fn save(
+        mut self,
+        store: &mut ProviderOperationStore,
+        record: &ProviderSessionRecord,
+        central: &CentralSessionId,
+    ) -> SeedResult<WorkspaceId> {
+        let attachment = self.attachment;
+        let launch = ProviderRegistrationLaunch {
+            agent_program: StoredHarness::Claude,
+            session_kind: StoredSessionKind::Ordinary {},
+            creator: ProviderRegistrationCreator::RouterOperator,
+        };
+        store
+            .record_provider_launch(record, &attachment, &launch)
+            .await?;
+
+        // Startup reopens the credential and authenticates it against this exact binding.
+        let target = &record.target;
+        let session = String::from(target.session_id.clone());
+        let context = SessionSecretContext::new(
+            attachment.machine_id.as_str(),
+            attachment.enrollment_id.as_str(),
+            &session,
+            central.as_str(),
+        )?;
+        let placeholder = fleet_identity_protocol::SessionSecret::from_bytes(&[0x42; 32]);
+        let secret =
+            SessionSecret::copy_from(placeholder.expose_secret()).ok_or("empty fixture secret")?;
+        let credential = SessionCredentialWrite::new(
+            central.clone(),
+            attachment.machine_id.clone(),
+            attachment.organization_id.as_str().to_owned(),
+            attachment.enrollment_id.as_str().to_owned(),
+            attachment.workspace_id.clone(),
+            StoredCredentialHarness::parse("claude")?,
+            String::from(target.endpoint.service_id.clone()),
+            String::from(target.endpoint.endpoint_id.clone()),
+            session.parse()?,
+            self.sealer.seal(&context, &secret)?,
+        )?;
+        self.credentials
+            .save_session_credential(&credential, record.updated_at_ms)
+            .await?;
+        self.credentials.close().await?;
+        store
+            .save_provider_registration(
+                target,
+                &attachment,
+                &ProviderSessionBinding::new(central.clone()),
+                record.updated_at_ms,
+            )
+            .await?;
+        Ok(attachment.workspace_id)
+    }
+}
 
 /// A finished assistant reply at `place`.
 fn saved_reply(id: &str, place: u64, text: &str) -> SeedResult<Item> {
@@ -52,7 +124,7 @@ pub(super) async fn seed_registered_session(
     collaboration: &Path,
     service_id: &UuidIdentity,
     session: &str,
-    workspace: Option<&WorkspaceId>,
+    workspace: Option<SeedWorkspaceBinding>,
     owner: ProviderIdentity,
     clock: Arc<dyn RuntimeClock>,
 ) -> SeedResult<SessionRef> {
@@ -65,21 +137,18 @@ pub(super) async fn seed_registered_session(
     };
     let mut store =
         ProviderOperationStore::open(&collaboration.join("provider-operations.sqlite")).await?;
-    store
-        .record_session(&ProviderSessionRecord {
-            antigravity_account_id: None,
-            target: target.clone(),
-            working_directory: collaboration.display().to_string().try_into()?,
-            requested_policy: ProviderRequestedPolicy {
-                access: RouterAccess::WriteRestricted,
-            },
-            created_by: owner.clone(),
-            approver: owner,
-            updated_at_ms: clock.utc_now().timestamp_millis(),
-            resume: Default::default(),
-        })
-        .await?;
-    drop(store);
+    let record = ProviderSessionRecord {
+        antigravity_account_id: None,
+        target: target.clone(),
+        working_directory: collaboration.display().to_string().try_into()?,
+        requested_policy: ProviderRequestedPolicy {
+            access: RouterAccess::WriteRestricted,
+        },
+        created_by: owner.clone(),
+        approver: owner,
+        updated_at_ms: clock.utc_now().timestamp_millis(),
+        resume: Default::default(),
+    };
 
     let (writer, task) = SessionLogWriter::open(
         &collaboration.join(SESSION_LOG_FILE_NAME),
@@ -88,6 +157,15 @@ pub(super) async fn seed_registered_session(
     )
     .await?;
     writer.run_startup_recovery().await?;
+    let central: CentralSessionId = writer.mint_event_id().as_str().parse()?;
+    let workspace_id = match workspace {
+        Some(binding) => Some(binding.save(&mut store, &record, &central).await?),
+        None => {
+            store.record_session(&record).await?;
+            None
+        }
+    };
+    drop(store);
     let stop = CancellationToken::new();
     let running = tokio::spawn(task.run(stop.clone()));
     let key =
@@ -99,8 +177,9 @@ pub(super) async fn seed_registered_session(
             agent_session_id: None,
         })
         .await?;
-    let central: CentralSessionId = writer.mint_event_id().as_str().parse()?;
-    writer.bind_registration(&key, &central, workspace).await?;
+    writer
+        .bind_registration(&key, &central, workspace_id.as_ref())
+        .await?;
     writer
         .commit_events(
             key,

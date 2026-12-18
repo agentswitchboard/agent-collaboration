@@ -107,7 +107,9 @@ pub(crate) enum CliMintAttempt {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CliWsTokenRequest {
+struct CliWsTokenRequest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_machine_id: Option<&'a workspace_ids::MachineId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_attempt: Option<&'static str>,
 }
@@ -141,7 +143,21 @@ impl FleetAccessGrant {
         clock: &dyn RuntimeClock,
         attempt: CliMintAttempt,
     ) -> Result<CliWsUpgrade, PersonLinkError> {
-        let url = target.cli_ws_token_url();
+        self.mint_upgrade(http, target, clock, attempt, None).await
+    }
+
+    pub(crate) async fn mint_upgrade(
+        &self,
+        http: &Client,
+        target: &FleetTarget,
+        clock: &dyn RuntimeClock,
+        attempt: CliMintAttempt,
+        target_machine_id: Option<&workspace_ids::MachineId>,
+    ) -> Result<CliWsUpgrade, PersonLinkError> {
+        let url = match target_machine_id {
+            Some(_) => target.tui_gateway_ws_token_url(),
+            None => target.cli_ws_token_url(),
+        };
         let proof = self.key.proof(
             ProofRequest::CliWsToken {
                 access_token: &self.access_token,
@@ -154,6 +170,7 @@ impl FleetAccessGrant {
             .map_err(|_| FleetCredentialError::Exchange(TokenExchangeError::InvalidResponse))?;
         authorization.set_sensitive(true);
         let body = CliWsTokenRequest {
+            target_machine_id,
             previous_attempt: match attempt {
                 CliMintAttempt::Initial => None,
                 CliMintAttempt::CentralUnavailable => Some("not-opened"),

@@ -75,7 +75,7 @@ async fn a_hundred_questions_across_restarts_never_reach_the_agent() {
         );
         questions += 1;
         rig = rig.restart().await;
-        rig.adopt_session("asked");
+        rig.adopt_session("asked").await;
     }
     assert!(questions >= 100, "{questions} questions");
     assert_eq!(
@@ -158,7 +158,7 @@ async fn a_retired_request_id_is_refused_forever_inline_and_after_a_restart() {
         "{ending:?}"
     );
     let rig = rig.restart().await;
-    rig.adopt_session("retired");
+    rig.adopt_session("retired").await;
     let ending = rig
         .ending(&sender, rig.command(&session, &late, auto("late")))
         .await;

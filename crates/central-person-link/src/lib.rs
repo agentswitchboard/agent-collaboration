@@ -25,7 +25,9 @@ use central_link_protocol::{
         WorkspaceMembershipRequest,
     },
     session_create_rpc::CreateRemoteSessionRequest,
-    ticket_authority_feed::SubscribeTicketAuthority,
+    ticket_authority_feed::{
+        SubscribeTicketAuthority, TicketAuthorityRefusal, TicketAuthorityRefused,
+    },
 };
 use fleet_rpc::Envelope;
 use fleet_signin::approval_person_commands::{
@@ -233,6 +235,23 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
         }
         Err(_) => return PersonFrame::ProtocolViolation,
     };
+    if connection.client_type() == PersonClientType::TuiGateway {
+        match &frame {
+            LinkFrame::Data(DataFrame::CallCentral {
+                correlation_id,
+                request,
+            }) if !gateway_permits(connection, request) => {
+                return refusal(correlation_id.clone(), LinkCallRefusal::NotPermitted);
+            }
+            LinkFrame::Data(DataFrame::SubscribeTicketAuthority(subscribe)) => {
+                return reply(DataFrame::TicketAuthorityRefused(TicketAuthorityRefused {
+                    sync_id: subscribe.sync_id.clone(),
+                    reason: TicketAuthorityRefusal::NotPermitted {},
+                }));
+            }
+            _ => {}
+        }
+    }
     match frame {
         LinkFrame::Ping => PersonFrame::Reply(vec![LinkFrame::Pong]),
         LinkFrame::Data(DataFrame::CallCentral {
@@ -561,6 +580,21 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | DataFrame::RevocationPush(_)
             | DataFrame::RevocationSyncReady(_),
         ) => PersonFrame::ProtocolViolation,
+    }
+}
+
+fn gateway_permits(connection: &PersonSocketAttachment, request: &CentralCall) -> bool {
+    let Some(pin) = connection.target_machine_id() else {
+        return false;
+    };
+    match request {
+        CentralCall::IssueMachineCapabilityTicket(req) => &req.body.machine_id == pin,
+        CentralCall::CreateSession(req) => &req.body.target_machine_id == pin,
+        CentralCall::ListPersonSessions(_)
+        | CentralCall::ListPersonApprovals(_)
+        | CentralCall::ReadPersonApproval(_)
+        | CentralCall::DecidePersonApproval(_) => true,
+        _ => false,
     }
 }
 

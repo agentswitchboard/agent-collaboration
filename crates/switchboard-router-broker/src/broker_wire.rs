@@ -32,6 +32,7 @@ pub enum BrokerUpgradeAttemptOutcome {
 pub enum MintBearerRequest {
     MintPersonUpgradeBearer {
         protocol_version: u8,
+        #[serde(deserialize_with = "canonical_machine")]
         target_machine_id: Uuid,
         previous: BrokerUpgradeAttemptOutcome,
     },
@@ -222,6 +223,15 @@ pub struct Binding {
     pub workspace_id: Option<Uuid>,
     pub attachment_generation: u64,
 }
+fn canonical_machine<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Uuid, D::Error> {
+    let text = String::deserialize(d)?;
+    let id = Uuid::parse_str(&text).map_err(serde::de::Error::custom)?;
+    if id.to_string() != text {
+        return Err(serde::de::Error::custom("noncanonical machine id"));
+    }
+    Ok(id)
+}
+
 fn required_workspace<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Uuid>, D::Error> {
     Option::deserialize(d)
 }

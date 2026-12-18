@@ -343,6 +343,7 @@ impl MacNode {
         let router = collaboration_api_router(
             &api_config,
             CollaborationApiListener::LoopbackTcp {
+                allow_switchboard_ticket: true,
                 address: mcp_addr,
                 proxy_authority: None,
             },

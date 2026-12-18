@@ -77,7 +77,7 @@ async fn upgrade_person(
 ) -> Response {
     let route = match client {
         PersonClientType::Web => CentralLinkRoute::Web,
-        PersonClientType::Cli => CentralLinkRoute::Cli,
+        PersonClientType::Cli | PersonClientType::TuiGateway => CentralLinkRoute::Cli,
     };
     let (organization, token) = match link_gate::gate_upgrade(
         route,

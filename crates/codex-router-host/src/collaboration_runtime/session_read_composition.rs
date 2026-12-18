@@ -97,6 +97,7 @@ impl SavedSessionLoads for DirectorySavedLoads {
 
 /// Everything the serving is assembled from.
 pub(super) struct SessionReadInputs {
+    pub(super) enrollment: Option<ReadEnrollment>,
     /// `None` when the Host was started without them (test and debug runtimes).
     pub(super) facts: Option<SessionReadHostFacts>,
     pub(super) ticket_authority: Arc<TicketAuthorityGate>,
@@ -113,13 +114,23 @@ pub(super) struct SessionReadInputs {
 
 /// The session read serving, and the command owner beside it when managed providers run.
 pub(super) struct SessionServing {
+    pub(super) directory: Arc<StoredSessionReadDirectory>,
     pub(super) read: SessionReadServing,
     pub(super) commands: Option<super::session_command_composition::SessionCommandRuntime>,
 }
 
+pub(super) struct ReadEnrollment {
+    pub(super) machine: MachineId,
+    pub(super) organization: String,
+    pub(super) owner: Option<workspace_ids::PersonId>,
+    pub(super) deployment: String,
+}
+
 /// The enrolled machine and organization the reads are served for, fixed for this Host's
 /// lifetime (Lead decision G11): `None` when this Mac is not enrolled at Host start.
-async fn enrolled_machine(credentials: &Mutex<CredentialsStore>) -> Option<(MachineId, String)> {
+pub(super) async fn enrolled_machine(
+    credentials: &Mutex<CredentialsStore>,
+) -> Option<ReadEnrollment> {
     match credentials
         .lock()
         .await
@@ -129,9 +140,17 @@ async fn enrolled_machine(credentials: &Mutex<CredentialsStore>) -> Option<(Mach
         Ok(Some((
             machine_id,
             StoredEnrollmentRowMetadata::Active {
-                organization_id, ..
+                organization_id,
+                owner_person_id,
+                deployment,
+                ..
             },
-        ))) => Some((machine_id, organization_id)),
+        ))) => Some(ReadEnrollment {
+            machine: machine_id,
+            organization: organization_id,
+            owner: owner_person_id,
+            deployment,
+        }),
         Ok(_) => None,
         Err(error) => {
             tracing::warn!(%error, "enrollment unreadable; session read tools are not served");
@@ -145,7 +164,11 @@ async fn enrolled_machine(credentials: &Mutex<CredentialsStore>) -> Option<(Mach
 /// loads for.
 pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<SessionServing> {
     let facts = inputs.facts?;
-    let (machine_id, organization_id) = enrolled_machine(&inputs.credentials).await?;
+    let ReadEnrollment {
+        machine: machine_id,
+        organization: organization_id,
+        ..
+    } = inputs.enrollment?;
     let Some(provider_store) = inputs.provider_store else {
         tracing::warn!("provider operation storage unavailable; session read tools are not served");
         return None;
@@ -207,6 +230,7 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
         },
     ));
     Some(SessionServing {
+        directory: directory.clone(),
         read: SessionReadServing {
             admission: SessionReadAdmission::new(
                 inputs.ticket_authority,

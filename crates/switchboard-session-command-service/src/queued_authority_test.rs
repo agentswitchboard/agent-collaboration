@@ -17,6 +17,7 @@ where
 
 fn ticketed(feed_epoch: TicketAuthoritySyncId) -> ReleaseFence {
     ReleaseFence {
+        session: None,
         person_id: id(1),
         ticket: Some(TicketFence {
             floors: TicketAuthorityFloors {
@@ -57,6 +58,7 @@ fn a_kept_ticket_fence_has_no_fence_while_no_feed_session_is_ready() {
 #[test]
 fn the_local_owner_without_a_ticket_needs_no_feed_session() {
     let owner = ReleaseFence {
+        session: None,
         person_id: id(1),
         ticket: None,
         workspaces: Vec::new(),
