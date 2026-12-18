@@ -15,16 +15,18 @@ Router-created sessions are auto-admitted. This includes Sidekicks and delegate 
 
 When a directly opened chat needs admission or gets `sessionNotAdmitted`, **run the request in that chat**. Only the Mac owner can approve it.
 
-1. Run `codex-router session admit --wait --json`. This raises a Switchboard approval card and prints its ID and URL. The command cannot self-approve. Give the Mac owner the printed URL immediately, while the command waits. Resume dependent work only after admission succeeds.
-2. If workspace selection is ambiguous, run `codex-router session default-workspace show --json`. It lists allowed workspaces and defaults without person OAuth. A sole allowed workspace wins, then the nearest folder default, then the Mac default. Confirm the intended workspace if still unclear, then run `codex-router session admit --workspace <workspace-id> --wait --json`. Never run `codex-router central workspaces` or `codex-router central login` for chat admission.
+1. Run `codex-router session admit --json` without `--wait`. A new request returns `approvalId` and `approvalUrl` immediately and cannot self-approve. Give the Mac owner `approvalUrl` right away, then run `codex-router session admit --approval-id <id> --wait --json` with the returned ID. Omit `--wait` if already approved. Use `--wait` on the first call only in a background task whose output you can read while continuing your turn. Resume dependent work only after admission succeeds.
+2. If workspace selection is ambiguous, run `codex-router session default-workspace show --json`. It lists allowed workspaces and defaults without person OAuth. A sole allowed workspace wins, then the nearest folder default, then the Mac default. Confirm the intended workspace if still unclear, then repeat step 1 with `--workspace <workspace-id>` on both calls. Never run `codex-router central workspaces` or `codex-router central login` for chat admission.
 3. If DNS fails for `https://app.getagentswitchboard.com/approvals/<id>`, read the enrolled Sign-in origin with `codex-router enrollment status`. Replace only the origin, preserving the approval ID, for example `https://auth.getagentswitchboard.com/approvals/<id>` if that origin matches enrollment. Use this workaround until automatic origin selection lands (planned for v0.1.239).
-4. If you ran without `--wait` or saving the credential failed, repeat the same request with `--approval-id <id> --wait --json`. Keep the original chat and workspace. Never share the credential.
+4. If saving the credential failed after approval, repeat `codex-router session admit --approval-id <id> --json` with the same chat and workspace. Never share the credential.
 
 ## Identity
 
 Run `agent-collaboration whoami --json` to inspect the caller. The CLI uses `SWITCHBOARD_SESSION_ID` when set, otherwise exactly one of `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`, `CURSOR_CONVERSATION_ID` or `ANTIGRAVITY_CONVERSATION_ID`. If none identifies this chat, report the gap. Neither identity resolution nor a local read proves admission.
 
 - For a conversation, preserve the complete `SessionRef` from discovery or the caller, including `endpoint.serviceId`, `endpoint.endpointId` and `sessionId`. Never reconstruct it from a title, folder or board root. An active list can omit an existing conversation. A fork has a new identity.
+- When no single harness variable names the creating endpoint, pass `--from` on `conversation create` with this chat's `SessionRef` JSON. Use `whoami --json` and `endpoints list --json` to fill in `{"endpoint":{"serviceId":"<service id>","endpointId":"<endpoint id>"},"sessionId":"<session id>"}`.
+- Use `--target-machine-id <machine-id>` on `conversation create` to start a delegate on another enrolled Mac. At creation time, use `--root-message-id <board-root-uuid>` to share an owner-private `scratch/<root-id>` scope across sessions with that root.
 - For a Central message, wake or schedule, use the recipient's enrolled machine and session pair. On an enrolled Mac, `whoami` returns the real enrolled `machineId` and ready-to-use `dmAddress` alongside `serviceId`, `peerId`, `machineLabel` and `session`. These describe **you**, never the recipient. With a `SWITCHBOARD_SESSION_ID` override, `session` can be null.
 - For MCP, supply your own identity where the advertised schema requires it. Never borrow another session's identity or claim to be a human.
 
@@ -39,7 +41,7 @@ For the CLI, open only the named `agent-collaboration <group> --help` or `<group
 | Action | Command or help | Return |
 |---|---|---|
 | List allowed workspaces or manage a Mac or folder default | `codex-router session --help` (`default-workspace show\|set\|clear`) | Choices and applicable default |
-| Admit this directly opened interactive chat | `codex-router session admit --wait --json` | Approval URL for the owner, then admission result |
+| Admit this directly opened interactive chat | `codex-router session admit --json`, then `--approval-id <id> --wait --json` | Approval URL for the owner, then admission result |
 | Request one-shot full-access approval | `codex-router session request-full-access --help` | Approval ID and URL for the exact start or elevation |
 | List, read, decide or pass on routed approvals | `agent-collaboration approval --help` (`list\|read\|decide\|pass-on`) | Request and decision or pass-on state |
 | List or inspect conversations | `endpoints list --json`, `sessions list`, `session inspect` | Exact target or gap |

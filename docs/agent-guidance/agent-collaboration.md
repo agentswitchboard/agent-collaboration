@@ -13,10 +13,12 @@ The CLI and MCP use two kinds of address.
 ## Interactive admission
 
 Only chats opened directly by the owner need one-time admission on the enrolled
-Mac. In that chat run `codex-router session admit --wait --json` and give the
-Mac owner the Switchboard URL to approve while the command waits. If the
-workspace is ambiguous, run `codex-router session default-workspace show --json`
-and repeat admission with `--workspace <workspace-id>`. See the
+Mac. In that chat run `codex-router session admit --json`. A new request returns
+`approvalId` and `approvalUrl` immediately. Give the Mac owner `approvalUrl` to
+approve in Switchboard, then finish with
+`codex-router session admit --approval-id <id> --wait --json` using the returned ID.
+If the workspace is ambiguous, run `codex-router session default-workspace show --json`
+and include `--workspace <workspace-id>` on both admission calls. See the
 [admission procedure](../../agent-skills/agent-collaboration/SKILL.md#admitted-chats)
 for workspace selection, link recovery and resuming a request. Router
 automatically admits the Sidekicks and delegate Leads it creates. Never ask
@@ -38,8 +40,16 @@ Each serves a separate tool set. The single `/mcp` endpoint is retired.
 | `coordination` | `agent-router-coordination` | `/mcp/coordination` |
 | `workspace` | `agent-router-workspace` | `/mcp/workspace` |
 
-Use each selector's complete advertised URL for the corresponding variable
-below. Verify the service, loopback origin and paths first. If the manifest or
+Read the advertised URLs from the selected service directory.
+
+```sh
+ROUTER_SERVICE_DIRECTORY="/absolute/path/to/selected/service-directory"
+SESSION_URL="$(jq -er '.mcp.session.url' "$ROUTER_SERVICE_DIRECTORY/service.json")"
+COORDINATION_URL="$(jq -er '.mcp.coordination.url' "$ROUTER_SERVICE_DIRECTORY/service.json")"
+WORKSPACE_URL="$(jq -er '.mcp.workspace.url' "$ROUTER_SERVICE_DIRECTORY/service.json")"
+```
+
+Verify the service, loopback origin and paths before registration. If the manifest or
 a selector is missing, report the setup gap. Never guess ports, scan for a
 listener or restart the production Router to obtain a manifest.
 
@@ -80,8 +90,9 @@ children, the Host checks the replacement configuration and availability of
 new ports. A failed check leaves the old Host serving. A successful check
 cannot reserve a port against a later race.
 
-For private tailnet access, an owner-configured Tailscale Serve HTTPS proxy
-forwards to the loopback listener and retains Origin checks. Use the advertised
+When the owner starts the Host with `--remote-access tailscale`, the Host manages
+a Tailscale Serve HTTPS proxy that forwards to the loopback listener and retains
+Origin checks. It never enables public Funnel access. Use the advertised
 private URL. Never derive one from a machine name. Configuration or installation
 does not authorize replacing a running production process.
 
@@ -191,7 +202,7 @@ Board participation grants no filesystem access or authority over another sessio
 The retired `agent-collaboration board`, `addresses` and `journal` commands
 report “not available in this build” and exit 2.
 
-## Human input, interruption and other protocols
+## Approvals, prompts, interruption and other protocols
 
 Central routes approvals and questions to sessions. Use
 `agent-collaboration approval` with `list|read|decide|pass-on` under the
