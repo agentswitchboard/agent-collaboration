@@ -24,6 +24,8 @@ pub struct SessionBindingHub {
     machine: MachineId,
     organization: String,
     state: Mutex<FeedState>,
+    #[cfg(feature = "fixture-broker")]
+    published: tokio::sync::Notify,
 }
 struct FeedState {
     revision: u64,
@@ -96,8 +98,17 @@ impl SessionBindingHub {
             machine: registry.machine().clone(),
             organization: registry.organization().to_string(),
             state: Mutex::new(FeedState::new()),
+            #[cfg(feature = "fixture-broker")]
+            published: tokio::sync::Notify::new(),
         }
     }
+
+    /// Let a fixture connect after the first store read, without racing startup.
+    #[cfg(feature = "fixture-broker")]
+    pub async fn wait_for_fixture_publication(&self) {
+        self.published.notified().await;
+    }
+
     pub async fn run(
         &self,
         directory: Arc<StoredSessionReadDirectory>,
@@ -110,6 +121,8 @@ impl SessionBindingHub {
                 .await
                 .and_then(table);
             self.publish(fresh);
+            #[cfg(feature = "fixture-broker")]
+            self.published.notify_one();
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => break,

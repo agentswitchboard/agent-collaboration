@@ -81,14 +81,15 @@ impl BrokerServer {
         hub: Arc<AuthorityProjectionHub>,
         registry: Arc<DaemonPeerRegistry>,
         mint: Arc<PersonMintService>,
+        bindings: Arc<SessionBindingHub>,
     ) -> io::Result<Self> {
         Self::bind_with(
             &BrokerSocketPaths::fixture(root)?,
             Arc::new(auth),
             hub,
-            registry.clone(),
+            registry,
             mint,
-            Arc::new(SessionBindingHub::new(&registry)),
+            bindings,
         )
     }
 

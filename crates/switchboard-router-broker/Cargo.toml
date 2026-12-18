@@ -39,10 +39,13 @@ zeroize = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 chrono.workspace = true
+collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 router-clock = { workspace = true, features = ["test-support"] }
 switchboard-central-link.workspace = true
+switchboard-credentials-store.workspace = true
 switchboard-session-read-service.workspace = true
+switchboard-session-store.workspace = true
 tempfile = "3.27.0"
 
 [[test]]

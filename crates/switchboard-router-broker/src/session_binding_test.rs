@@ -8,6 +8,8 @@ fn hub() -> SessionBindingHub {
         machine: MACHINE.parse().unwrap(),
         organization: ORG.into(),
         state: Mutex::new(FeedState::new()),
+        #[cfg(feature = "fixture-broker")]
+        published: tokio::sync::Notify::new(),
     }
 }
 fn row(n: usize, generation: u64) -> RegisteredWorkspace {
@@ -60,12 +62,12 @@ fn hegel_snapshot_and_live_replacements_are_one_history() {
                 assert_eq!(binding.session_id, "0");
                 assert_eq!(binding.workspace_id.is_some(), next > 0);
                 if next == 0 {
+                    assert_eq!(held.take(), Some(binding.attachment_generation));
                     reach[2] += 1;
-                    assert_eq!(held.take(), Some(binding.attachment_generation))
                 } else {
-                    reach[usize::from(generation > 0)] += 1;
+                    assert_eq!(binding.attachment_generation, u64::from(next));
                     held = Some(u64::from(next));
-                    assert_eq!(binding.attachment_generation, u64::from(next))
+                    reach[usize::from(generation > 0)] += 1;
                 }
             }
             generation = next;

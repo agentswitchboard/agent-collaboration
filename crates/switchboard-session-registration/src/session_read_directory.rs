@@ -28,6 +28,12 @@ pub trait LiveSessions: Send + Sync {
 
 /// The read directory over the provider session store, the session credentials and the
 /// Router's live sessions.
+///
+/// Whenever both stores are held together, acquire `sessions` (`ProviderOperationStore`)
+/// before `credentials` (`CredentialsStore`). This order applies across the Router,
+/// including `locate`, `registered_workspaces` and the lease returned by `hold_entry`.
+/// Writers that take one lock at a time, such as `provider_registration_calls`, must
+/// drop the credentials guard before acquiring the provider store.
 pub struct StoredSessionReadDirectory {
     sessions: Arc<Mutex<ProviderOperationStore>>,
     credentials: Arc<Mutex<CredentialsStore>>,

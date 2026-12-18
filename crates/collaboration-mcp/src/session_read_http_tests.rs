@@ -417,6 +417,7 @@ mod reader_cases;
 #[tokio::test]
 async fn daemon_session_accepts_only_ticket_posts_and_reader_close_and_cuts_off_tcp_tickets() {
     use crate::{CollaborationApiListener, collaboration_api_router, serve_collaboration_api};
+    use reqwest::header::CONNECTION;
     let rig = ReadRig::open().await;
     let directory = tempfile::Builder::new()
         .prefix("d")
@@ -447,25 +448,24 @@ async fn daemon_session_accepts_only_ticket_posts_and_reader_close_and_cuts_off_
     let url = "http://localhost/mcp/session";
     let token = ReadTicketFixture::ticket(OWNER, 2);
     let auth = ticket(&token).1;
+    let check_response = |response: &reqwest::Response, status: u16| {
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers().get(CONNECTION).unwrap(), "close");
+    };
     for route in ["workspace", "coordination", "other"] {
-        assert_eq!(
-            http.post(format!("http://localhost/mcp/{route}"))
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            404
-        );
+        let response = http
+            .post(format!("http://localhost/mcp/{route}"))
+            .send()
+            .await
+            .unwrap();
+        check_response(&response, 404);
     }
     for method in [
         reqwest::Method::GET,
         reqwest::Method::PUT,
         reqwest::Method::PATCH,
     ] {
-        assert_eq!(
-            http.request(method, url).send().await.unwrap().status(),
-            405
-        );
+        check_response(&http.request(method, url).send().await.unwrap(), 405);
     }
     for request in [
         http.post(url),
@@ -475,18 +475,16 @@ async fn daemon_session_accepts_only_ticket_posts_and_reader_close_and_cuts_off_
             .header(AUTHORIZATION, &auth)
             .header(LOCAL_OWNER_PROOF_HEADER, rig.owner_proof()),
     ] {
-        assert_eq!(request.send().await.unwrap().status(), 401);
+        check_response(&request.send().await.unwrap(), 401);
     }
-    assert_eq!(
-        http.post(url)
-            .header(AUTHORIZATION, &auth)
-            .header("origin", "http://localhost")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        403
-    );
+    let origin = http
+        .post(url)
+        .header(AUTHORIZATION, &auth)
+        .header("origin", "http://localhost")
+        .send()
+        .await
+        .unwrap();
+    check_response(&origin, 403);
     let post = |tool: &str, args: &Value| {
         let mut request = rig
             .request(
@@ -502,7 +500,7 @@ async fn daemon_session_accepts_only_ticket_posts_and_reader_close_and_cuts_off_
     let page = post("session_read_page", &rig.page_arguments())
         .await
         .unwrap();
-    assert_eq!(page.status(), 200);
+    check_response(&page, 200);
     assert_eq!(structured(&page.text().await.unwrap())["kind"], "ok");
     let args = serde_json::to_value(FollowRequest {
         address: rig.session.address().clone(),
@@ -512,22 +510,21 @@ async fn daemon_session_accepts_only_ticket_posts_and_reader_close_and_cuts_off_
     })
     .unwrap();
     let mut follow = post("session_read_follow", &args).await.unwrap();
+    check_response(&follow, 200);
     assert_eq!(
         follow.headers().get(CONTENT_TYPE).unwrap(),
         "text/event-stream"
     );
     assert!(follow.chunk().await.unwrap().is_some());
     drop(follow);
-    assert_eq!(
-        http.delete(url)
-            .header(AUTHORIZATION, &auth)
-            .header("mcp-session-id", "reader-one")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        204
-    );
+    let closed = http
+        .delete(url)
+        .header(AUTHORIZATION, &auth)
+        .header("mcp-session-id", "reader-one")
+        .send()
+        .await
+        .unwrap();
+    check_response(&closed, 204);
     let local_url = format!("http://{address}/mcp/session");
     assert_eq!(
         rig.http

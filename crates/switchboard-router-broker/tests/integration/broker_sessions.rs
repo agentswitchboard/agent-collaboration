@@ -1,3 +1,5 @@
+mod binding_stores;
+
 use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use central_link_protocol::ticket_authority_feed::{
@@ -27,6 +29,7 @@ use switchboard_router_broker::{
     cdhash_manifest::decode_hex,
     daemon_peer_registry::DaemonPeerRegistry,
     person_mint::{MintFuture, PersonMintPort, PersonMintService},
+    session_binding::SessionBindingHub,
 };
 use switchboard_session_read_service::RevocationGate;
 use switchboard_ticket_authority::TicketAuthorityGate;
@@ -85,6 +88,7 @@ struct Pair {
     gateway: TempDir,
     clock: Arc<ManualClock>,
     gate: TicketAuthorityGate,
+    bindings: Arc<SessionBindingHub>,
     shutdown: CancellationToken,
     tasks: JoinSet<std::io::Result<()>>,
 }
@@ -113,6 +117,7 @@ impl Pair {
         let gate =
             TicketAuthorityGate::new(Arc::new(RevocationGate::new(clock.clone())), clock.clone())
                 .with_observer(hub.clone());
+        let bindings = Arc::new(SessionBindingHub::new(&registry));
         let shutdown = CancellationToken::new();
         let mut tasks = JoinSet::new();
         // The two test sockets select roles on the server side. Both see the same directory.
@@ -131,6 +136,7 @@ impl Pair {
                     PERSON.parse().unwrap(),
                     clock.clone(),
                 )),
+                bindings.clone(),
             )
             .unwrap();
             for name in ["mint.sock", "broker.sock"] {
@@ -150,6 +156,7 @@ impl Pair {
             gateway,
             clock,
             gate,
+            bindings,
             shutdown,
             tasks,
         }
@@ -238,6 +245,88 @@ impl Pair {
         let reply = read_control(&mut stream).await.unwrap();
         (stream, reply)
     }
+}
+
+#[tokio::test]
+async fn daemon_binding_socket_tracks_sqlite_generation_and_withdrawal() {
+    use switchboard_router_broker::broker_wire::{
+        FeedRefusal, WorkspaceBindingBrokerEvent as Feed,
+    };
+
+    let root = private_root();
+    let mut pair = Pair::start(&root.path().join(MACHINE_LOCAL_DATABASE)).await;
+    let stores = binding_stores::BindingStores::open(root.path(), &pair.clock).await;
+    let mut expected = binding_stores::BindingStores::registered_binding();
+    let directory = stores.directory.clone();
+    let bindings = pair.bindings.clone();
+    let stop = pair.shutdown.child_token();
+    let shutdown = stop.clone();
+    pair.tasks.spawn(async move {
+        bindings.run(directory, shutdown).await;
+        Ok(())
+    });
+    pair.bindings.wait_for_fixture_publication().await;
+    let opening = |machine_id| Open::SubscribeSessionWorkspaceBindings {
+        protocol_version: 1,
+        machine_id,
+    };
+    let mut wrong = pair
+        .connect(&pair.daemon, opening(LOCAL.parse().unwrap()))
+        .await;
+    assert!(matches!(
+        read_feed::<Feed>(&mut wrong).await.unwrap(),
+        Feed::Refused {
+            reason: FeedRefusal::ScopeMismatch,
+            ..
+        }
+    ));
+    assert_eq!(wrong.read(&mut [0]).await.unwrap(), 0);
+
+    let mut socket = pair.connect(&pair.daemon, opening(machine())).await;
+    let Feed::SnapshotChunk {
+        broker_epoch,
+        revision,
+        chunk_index: 0,
+        last: true,
+        bindings,
+    } = read_feed(&mut socket).await.unwrap()
+    else {
+        panic!("expected one complete binding snapshot");
+    };
+    assert_eq!(bindings, [expected.clone()]);
+
+    stores.advance_attachment().await;
+    expected.attachment_generation = 2;
+    assert_eq!(
+        read_feed::<Feed>(&mut socket).await.unwrap(),
+        Feed::BindingChanged {
+            broker_epoch,
+            revision: revision + 1,
+            binding: expected.clone()
+        }
+    );
+    stores.withdraw().await;
+    expected.workspace_id = None;
+    assert_eq!(
+        read_feed::<Feed>(&mut socket).await.unwrap(),
+        Feed::BindingChanged {
+            broker_epoch,
+            revision: revision + 2,
+            binding: expected
+        }
+    );
+
+    // Invalidate only the feed. The listener stays up to deliver the refusal.
+    stop.cancel();
+    assert!(matches!(
+        read_feed::<Feed>(&mut socket).await.unwrap(),
+        Feed::Refused {
+            reason: FeedRefusal::Unavailable,
+            ..
+        }
+    ));
+    assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+    pair.stop().await;
 }
 
 #[tokio::test]

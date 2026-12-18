@@ -248,7 +248,7 @@ impl CentralTransaction for Lent<'_> {
 }
 
 #[derive(Clone, Copy)]
-struct HeldTime(SyncTime);
+pub(crate) struct HeldTime(pub(crate) SyncTime);
 impl Clock for HeldTime {
     fn now(&self) -> SyncTime {
         self.0
@@ -258,7 +258,7 @@ impl Clock for HeldTime {
 // These required runtime ports have no role in a wake transition. Any call
 // would mean the test no longer exercises the whole operation in SQLite.
 #[derive(Clone)]
-struct OutsideWakeDispatch;
+pub(crate) struct OutsideWakeDispatch;
 impl WorkspaceStores for OutsideWakeDispatch {
     async fn call_workspace(
         &self,

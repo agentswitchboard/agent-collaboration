@@ -35,6 +35,25 @@ async fn request(service: &PersonMintService, id: Uuid, clock: &ManualClock) -> 
     read_secret_frame(&mut bytes.as_slice()).await.unwrap()
 }
 #[tokio::test]
+async fn mint_refuses_a_valid_grant_for_a_different_person() {
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    // The provider returns person 1 in organization 2 for the requested machine.
+    let service = PersonMintService::new(
+        Some(Arc::new(Provider(Ok(())))),
+        id(2),
+        id(9),
+        clock.clone(),
+    );
+    assert!(matches!(
+        request(&service, id(88), &clock).await,
+        Response::Refused {
+            reason: Reason::TargetMismatch,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
 async fn fresh_remote_mint_after_503_is_single_use_and_charged_even_when_duplicate() {
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let service = PersonMintService::new(

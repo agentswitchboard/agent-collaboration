@@ -16,6 +16,10 @@ use fleet_wakes::{WakeStore, WakeTimer};
 #[path = "central_timers_test.rs"]
 mod tests;
 
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tests::{HeldTime, OutsideWakeDispatch};
+
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(crate) fn wake_attempt_subject(key: InstanceKey) -> EngineSubject {
         EngineSubject {
