@@ -5,6 +5,7 @@ use rustix::{
     process::geteuid,
 };
 use std::{
+    borrow::Cow,
     io,
     os::fd::OwnedFd,
     path::{Component, Path, PathBuf},
@@ -18,6 +19,17 @@ pub struct BrokerSocketPaths {
 
 fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
+}
+
+fn normalize_router_root(path: &Path) -> Cow<'_, Path> {
+    // Expand only Apple's system aliases. The remaining components must pass O_NOFOLLOW.
+    #[cfg(target_vendor = "apple")]
+    for (alias, directory) in [("/tmp", "/private/tmp"), ("/var", "/private/var")] {
+        if let Ok(rest) = path.strip_prefix(alias) {
+            return Cow::Owned(Path::new(directory).join(rest));
+        }
+    }
+    Cow::Borrowed(path)
 }
 
 fn open_parent(path: &Path) -> io::Result<OwnedFd> {
@@ -91,7 +103,8 @@ impl BrokerSocketPaths {
         }))
     }
     pub fn for_router_root(router_root: &Path) -> io::Result<Self> {
-        let base = open_parent(router_root)?;
+        let router_root = normalize_router_root(router_root);
+        let base = open_parent(&router_root)?;
         match mkdirat(&base, "broker", Mode::RWXU) {
             Ok(()) | Err(Errno::EXIST) => (),
             Err(error) => return Err(error.into()),
