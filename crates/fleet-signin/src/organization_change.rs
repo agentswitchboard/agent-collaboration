@@ -24,6 +24,10 @@ pub enum OrganizationChangeKind {
     MachineEnrolled,
     MachineRevoked,
     MachineExpired,
+    TicketSigningKeyStaged,
+    TicketSigningKeyActivated,
+    TicketSigningKeyRetired,
+    TicketSigningKeyRevoked,
 }
 
 impl OrganizationChangeKind {
@@ -34,6 +38,10 @@ impl OrganizationChangeKind {
             Self::WorkspaceCreated => "workspaceCreated",
             Self::MachineEnrolled => "machineEnrolled",
             Self::MachineRevoked => "machineRevoked",
+            Self::TicketSigningKeyStaged => "ticketSigningKeyStaged",
+            Self::TicketSigningKeyActivated => "ticketSigningKeyActivated",
+            Self::TicketSigningKeyRetired => "ticketSigningKeyRetired",
+            Self::TicketSigningKeyRevoked => "ticketSigningKeyRevoked",
             Self::MachineExpired => "machineExpired",
         }
     }
@@ -44,6 +52,10 @@ impl OrganizationChangeKind {
             "workspaceCreated" => Ok(Self::WorkspaceCreated),
             "machineEnrolled" => Ok(Self::MachineEnrolled),
             "machineRevoked" => Ok(Self::MachineRevoked),
+            "ticketSigningKeyStaged" => Ok(Self::TicketSigningKeyStaged),
+            "ticketSigningKeyActivated" => Ok(Self::TicketSigningKeyActivated),
+            "ticketSigningKeyRetired" => Ok(Self::TicketSigningKeyRetired),
+            "ticketSigningKeyRevoked" => Ok(Self::TicketSigningKeyRevoked),
             "machineExpired" => Ok(Self::MachineExpired),
             _ => Err(corrupt("kind", "unknown change kind")),
         }

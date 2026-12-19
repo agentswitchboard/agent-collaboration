@@ -407,3 +407,40 @@ fn gateway_keeps_person_scope_and_pins_only_machine_calls() {
                 if frame.sync_id.as_str() == other && matches!(frame.reason, TicketAuthorityRefusal::NotPermitted {})))
     );
 }
+
+#[test]
+fn organization_ticket_signing_keys_only_dispatch_for_web_and_this_organization() {
+    use central_link_protocol::{DataFrame, LinkCallRefusal, LinkFrame, TypedCallResult};
+    let text = call(
+        12,
+        "organizationTicketSigningKeys",
+        json!({"operation":"list"}),
+    );
+    let web = attachment(PersonClientType::Web);
+    assert!(matches!(
+        dispatch(&web, &text),
+        PersonFrame::OrganizationTicketSigningKeys { .. }
+    ));
+    let refused = |connection: &PersonSocketAttachment, frame: &str, expected: LinkCallRefusal| {
+        let PersonFrame::Reply(reply) = dispatch(connection, frame) else {
+            panic!("expected refusal")
+        };
+        assert!(
+            matches!(reply.as_slice(),[LinkFrame::Data(DataFrame::CentralCallReply{result,..})] if matches!(result.as_ref(),TypedCallResult::Refused{reason} if reason==&expected))
+        );
+    };
+    refused(
+        &web,
+        &text.replace(ORGANIZATION, "019f0000-0000-7000-8000-00000000f005"),
+        LinkCallRefusal::WrongTarget,
+    );
+    refused(
+        &attachment(PersonClientType::Cli),
+        &text,
+        LinkCallRefusal::NotPermitted,
+    );
+    let mut pinned = serde_json::to_value(attachment(PersonClientType::TuiGateway)).unwrap();
+    pinned["targetMachineId"] = json!("019f0000-0000-7000-8000-00000000e002");
+    let gateway = serde_json::from_value(pinned).unwrap();
+    refused(&gateway, &text, LinkCallRefusal::NotPermitted);
+}

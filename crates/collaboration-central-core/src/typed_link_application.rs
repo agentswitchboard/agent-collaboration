@@ -79,6 +79,7 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             CentralCall::ListOrganizationWorkspaces(_)
             | CentralCall::CreateOrganizationWorkspace(_)
             | CentralCall::LookupOrganizationWorkspace(_)
+            | CentralCall::OrganizationTicketSigningKeys(_)
             | CentralCall::ReadOrganizationChangeRecords(_)
             | CentralCall::RevokeOrganizationMachineEnrollment(_)
             | CentralCall::ListOrganizationMachines(_)

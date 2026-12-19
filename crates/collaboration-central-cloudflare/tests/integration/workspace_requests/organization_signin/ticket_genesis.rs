@@ -18,7 +18,7 @@ async fn workerd_genesis_snapshot_and_live_activation() -> Result<()> {
     .await
 }
 
-async fn evict_at_current_time(host: &WorkerdEdgeHost) -> Result<()> {
+pub(super) async fn evict_at_current_time(host: &WorkerdEdgeHost) -> Result<()> {
     host.evict_central().await?;
     // The next cold object samples the bridge, not the evicted object's clock.
     host.inner

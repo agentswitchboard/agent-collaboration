@@ -140,6 +140,9 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   session, and a pass-through recorder in front of each real gate shows the third key's
   stage and activation were pushed exactly once per session.
 
+- `organization_signin::owner_keys` checks Web-only owner rotation, live feed wakes,
+  lost answers, concurrent writes, both genesis orders and floor changes during a call.
+  `owner_keys_pbt` checks 32 generated histories against an independent lifecycle model.
 - `organization_signin::ticket_genesis` exercises initial staging, replay and demand
   recovery, the activation boundary, live delivery and ticket verification. It also
   forces overlapping issuance, failed provenance writes and terminal key states.

@@ -7,9 +7,28 @@
 use crate::ticket_key_custody::{
     IssuedTicket, TicketIssuanceClaims, TicketKeyCustodyError, ValidatedKeySetSnapshot,
 };
+use crate::ticket_key_custody_owner_ops::{OwnerKeyCallContext, OwnerKeyResult};
+use central_link_protocol::person_link_rpc::TicketSigningKeyId;
 use futures_util::future::BoxFuture;
 
 pub trait TicketCustodyPort: Send + Sync {
+    fn list_owner_keys(&self) -> BoxFuture<'_, OwnerKeyResult>;
+    fn owner_stage_key(&self, ctx: OwnerKeyCallContext) -> BoxFuture<'_, OwnerKeyResult>;
+    fn owner_activate_key(
+        &self,
+        ctx: OwnerKeyCallContext,
+        kid: TicketSigningKeyId,
+    ) -> BoxFuture<'_, OwnerKeyResult>;
+    fn owner_retire_key(
+        &self,
+        ctx: OwnerKeyCallContext,
+        kid: TicketSigningKeyId,
+    ) -> BoxFuture<'_, OwnerKeyResult>;
+    fn owner_revoke_key(
+        &self,
+        ctx: OwnerKeyCallContext,
+        kid: TicketSigningKeyId,
+    ) -> BoxFuture<'_, OwnerKeyResult>;
     /// Returns true only when this call committed a new stage and its feed event.
     fn stage_genesis_if_pending(&self) -> BoxFuture<'_, Result<bool, TicketKeyCustodyError>> {
         Box::pin(async { Ok(false) })

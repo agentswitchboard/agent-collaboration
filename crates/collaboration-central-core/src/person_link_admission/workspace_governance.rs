@@ -153,6 +153,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::CreateSession { .. }
             | PersonFrame::AuthorizeSessionReattachment { .. }
             | PersonFrame::ListSessions { .. }
+            | PersonFrame::OrganizationTicketSigningKeys { .. }
             | PersonFrame::IssueMachineCapabilityTicket { .. }
             | PersonFrame::SubscribeTicketAuthority(_)
             | PersonFrame::Board { .. }

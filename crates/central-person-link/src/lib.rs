@@ -1,8 +1,12 @@
 //! The authority and two-state lifetime of one admitted person connection.
 #![forbid(unsafe_code)]
 
+mod board_dispatch;
+use board_dispatch::board;
 mod connection_registry;
+mod gateway_policy;
 pub use connection_registry::{PersonConnectionRegistry, RegisteredPersonConnection};
+use gateway_policy::{gateway_permits, refusal, refuse_request, reply};
 
 use fleet_identity_protocol::{AuthorizeSessionReattachment, OrganizationId};
 use fleet_signin::FleetPermission;
@@ -12,17 +16,17 @@ pub use connection_lifetime::{PersonConnectionState, PersonRevision};
 
 use central_link_protocol::{
     CentralCall, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame,
-    ProtocolError, ReplyPayload, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal,
-    TokenRenewalResult, TypedCallResult, decode_text,
+    ProtocolError, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal, TokenRenewalResult,
+    decode_text,
     mcp_control_plane_rpc::McpPersonOp,
     owner_decision_rpc::OwnerDecisionRequest,
     person_link_rpc::{
         CreateOrganizationWorkspace, FetchPersonInbox, IssueMachineCapabilityTicket,
         ListOrganizationMachines, ListOrganizationWorkspaces, ListPersonSessions, ListThreadPosts,
-        ListWorkspaceThreads, LookupOrganizationWorkspace, PersonSessionApprovalOp, PostToThread,
-        ReadOrganizationChangeRecords, RevokeOrganizationMachineEnrollment, SendPersonDirectNudge,
-        SetMachineWorkspaceAllowance, UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp,
-        WorkspaceMembershipRequest,
+        ListWorkspaceThreads, LookupOrganizationWorkspace, OrganizationTicketSigningKeysRequest,
+        PersonSessionApprovalOp, PostToThread, ReadOrganizationChangeRecords,
+        RevokeOrganizationMachineEnrollment, SendPersonDirectNudge, SetMachineWorkspaceAllowance,
+        UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp, WorkspaceMembershipRequest,
     },
     session_create_rpc::CreateRemoteSessionRequest,
     ticket_authority_feed::{
@@ -119,6 +123,10 @@ pub enum PersonFrame {
         request: Envelope<OrganizationId, AuthorizeSessionReattachment>,
     },
     /// The person asks for a workspace-capability ticket for one machine (`sessions/DEL-23`).
+    OrganizationTicketSigningKeys {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, OrganizationTicketSigningKeysRequest>,
+    },
     IssueMachineCapabilityTicket {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, IssueMachineCapabilityTicket>,
@@ -156,18 +164,6 @@ impl PersonBoardCall {
             Self::SendPersonDirectNudge(request) => &request.target,
         }
     }
-}
-
-/// Another organization is the only refusal before the floors are read.
-fn board(
-    connection: &PersonSocketAttachment,
-    correlation: CorrelationId,
-    call: PersonBoardCall,
-) -> PersonFrame {
-    if call.target() != connection.organization() {
-        return refusal(correlation, LinkCallRefusal::WrongTarget);
-    }
-    PersonFrame::Board { correlation, call }
 }
 
 /// Another organization is refused before any read; a client that may not
@@ -279,6 +275,19 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                 if &request.target == connection.organization() =>
             {
                 PersonFrame::LookupWorkspace {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
+            CentralCall::OrganizationTicketSigningKeys(_)
+                if connection.client_type() != PersonClientType::Web =>
+            {
+                refusal(correlation_id, LinkCallRefusal::NotPermitted)
+            }
+            CentralCall::OrganizationTicketSigningKeys(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::OrganizationTicketSigningKeys {
                     correlation: correlation_id,
                     request,
                 }
@@ -493,6 +502,7 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::CreateOrganizationWorkspace(_)
             | CentralCall::ListOrganizationWorkspaces(_)
             | CentralCall::LookupOrganizationWorkspace(_)
+            | CentralCall::OrganizationTicketSigningKeys(_)
             | CentralCall::ReadOrganizationChangeRecords(_)
             | CentralCall::RevokeOrganizationMachineEnrollment(_)
             | CentralCall::ListOrganizationMachines(_)
@@ -581,42 +591,6 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | DataFrame::RevocationSyncReady(_),
         ) => PersonFrame::ProtocolViolation,
     }
-}
-
-fn gateway_permits(connection: &PersonSocketAttachment, request: &CentralCall) -> bool {
-    let Some(pin) = connection.target_machine_id() else {
-        return false;
-    };
-    match request {
-        CentralCall::IssueMachineCapabilityTicket(req) => &req.body.machine_id == pin,
-        CentralCall::CreateSession(req) => &req.body.target_machine_id == pin,
-        CentralCall::ListPersonSessions(_)
-        | CentralCall::ListPersonApprovals(_)
-        | CentralCall::ReadPersonApproval(_)
-        | CentralCall::DecidePersonApproval(_) => true,
-        _ => false,
-    }
-}
-
-fn refuse_request(request: &central_link_protocol::LinkRequest) -> LinkFrame {
-    LinkFrame::Data(DataFrame::Reply {
-        correlation_id: request.correlation_id().clone(),
-        result: Box::new(ReplyPayload::workspace_refused(
-            request.payload(),
-            workspace_model::RefusalReason::WorkspaceNotAllowed,
-        )),
-    })
-}
-
-fn refusal(correlation_id: CorrelationId, reason: LinkCallRefusal) -> PersonFrame {
-    reply(DataFrame::CentralCallReply {
-        correlation_id,
-        result: Box::new(TypedCallResult::Refused { reason }),
-    })
-}
-
-fn reply(frame: DataFrame) -> PersonFrame {
-    PersonFrame::Reply(vec![LinkFrame::Data(frame)])
 }
 
 #[cfg(test)]

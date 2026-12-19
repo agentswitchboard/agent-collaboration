@@ -2,7 +2,7 @@
 //!
 //! Custody calls the one core implementation (`ticket_key_custody`) with WebCrypto ports, the
 //! organization's Durable Object store behind the same serialized custody gate every other
-//! custody write takes, and the `TICKET_KEY_WRAP_KEKS` secret. Without that secret every call
+//! custody write takes, and the `TICKET_KEY_WRAP_KEKS` secret. Without that secret signing
 //! fails as `KekUnavailable`, so no ticket is issued and no feed opens.
 
 use crate::kek_ledger_object::{
@@ -10,11 +10,15 @@ use crate::kek_ledger_object::{
 };
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerMlDsa65SigningKey, WorkerSeedKeyWrap};
 use crate::worker_clock::WorkspaceClock;
+use central_link_protocol::person_link_rpc::TicketSigningKeyId;
 use collaboration_central_core::ticket_authority_feed::TicketCustodyPort;
 use collaboration_central_core::ticket_key_custody::{
     GenesisCustody, GenesisStageOutcome, IssuedTicket, TicketIssuanceClaims, TicketKeyCustodyError,
     TicketKeyOwnerCache, ValidatedKeySetSnapshot, issue_workspace_capability_ticket_with_genesis,
     read_validated_key_set_snapshot, stage_genesis_ticket_signing_key_if_pending,
+};
+use collaboration_central_core::ticket_key_custody_owner_ops::{
+    self as owner, OwnerKeyCallContext, OwnerKeyOutcome, OwnerKeyResult,
 };
 use collaboration_central_core::ticket_key_envelope::{EnvelopeCustodyError, KekDocument};
 use fleet_identity_protocol::OrganizationId;
@@ -109,6 +113,119 @@ impl WorkerTicketCustody {
 }
 
 impl TicketCustodyPort for WorkerTicketCustody {
+    fn list_owner_keys(&self) -> BoxFuture<'_, OwnerKeyResult> {
+        Box::pin(SendFuture::new(async move {
+            let store = DoStatementStore::new(&self.connection);
+            Ok(OwnerKeyOutcome::replied(
+                owner::list_ticket_signing_keys(&store, &self.organization, &self.clock).await?,
+            ))
+        }))
+    }
+    fn owner_stage_key(&self, ctx: OwnerKeyCallContext) -> BoxFuture<'_, OwnerKeyResult> {
+        Box::pin(SendFuture::new(async move {
+            let result = async {
+                let store = self.floor_sync.synced_store(&self.connection).await?;
+                let pending = match owner::prepare_owner_stage(
+                    &store,
+                    &self.organization,
+                    ctx,
+                    &self.clock,
+                    self.ids.as_ref(),
+                )
+                .await?
+                {
+                    std::ops::ControlFlow::Break(outcome) => return Ok(outcome),
+                    std::ops::ControlFlow::Continue(pending) => pending,
+                };
+                let keks = self.keks.document()?;
+                let ledger = WorkerKekLedger::new((**self.keks.env).clone());
+                let custody = self.genesis(&store, &ledger, &keks);
+                owner::owner_stage_ticket_signing_key(&custody, pending).await
+            }
+            .await;
+            if owner::should_wake_feed(&result) {
+                (self.on_revocation_feed_advanced)();
+            }
+            result
+        }))
+    }
+    fn owner_activate_key(
+        &self,
+        ctx: OwnerKeyCallContext,
+        kid: TicketSigningKeyId,
+    ) -> BoxFuture<'_, OwnerKeyResult> {
+        Box::pin(SendFuture::new(async move {
+            let result = async {
+                let store = self.floor_sync.synced_store(&self.connection).await?;
+                owner::owner_activate_ticket_signing_key(
+                    &store,
+                    &self.organization,
+                    ctx,
+                    kid,
+                    &self.clock,
+                    self.ids.as_ref(),
+                )
+                .await
+            }
+            .await;
+            if owner::should_wake_feed(&result) {
+                (self.on_revocation_feed_advanced)();
+            }
+            result
+        }))
+    }
+    fn owner_retire_key(
+        &self,
+        ctx: OwnerKeyCallContext,
+        kid: TicketSigningKeyId,
+    ) -> BoxFuture<'_, OwnerKeyResult> {
+        Box::pin(SendFuture::new(async move {
+            let result = async {
+                let store = self.floor_sync.synced_store(&self.connection).await?;
+                owner::owner_retire_ticket_signing_key(
+                    &store,
+                    &self.organization,
+                    ctx,
+                    kid,
+                    &self.clock,
+                    self.ids.as_ref(),
+                    &self.cache,
+                )
+                .await
+            }
+            .await;
+            if owner::should_wake_feed(&result) {
+                (self.on_revocation_feed_advanced)();
+            }
+            result
+        }))
+    }
+    fn owner_revoke_key(
+        &self,
+        ctx: OwnerKeyCallContext,
+        kid: TicketSigningKeyId,
+    ) -> BoxFuture<'_, OwnerKeyResult> {
+        Box::pin(SendFuture::new(async move {
+            let result = async {
+                let store = self.floor_sync.synced_store(&self.connection).await?;
+                owner::owner_revoke_ticket_signing_key(
+                    &store,
+                    &self.organization,
+                    ctx,
+                    kid,
+                    &self.clock,
+                    self.ids.as_ref(),
+                    &self.cache,
+                )
+                .await
+            }
+            .await;
+            if owner::should_wake_feed(&result) {
+                (self.on_revocation_feed_advanced)();
+            }
+            result
+        }))
+    }
     fn stage_genesis_if_pending(&self) -> BoxFuture<'_, Result<bool, TicketKeyCustodyError>> {
         Box::pin(SendFuture::new(async move {
             let keks = self.keks.document()?;

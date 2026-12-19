@@ -330,6 +330,7 @@ where
                 | CentralCall::PostToThread(_)
                 | CentralCall::FetchPersonInbox(_)
                 | CentralCall::SendPersonDirectNudge(_)
+                | CentralCall::OrganizationTicketSigningKeys(_)
                 // MCP management and tool-approval decisions belong to a
                 // signed-in person; no session decides or passes one on (D7).
                 | CentralCall::McpPerson(_)

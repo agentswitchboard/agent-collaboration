@@ -16,10 +16,19 @@ mod person_link_wire_export_test;
 mod person_session_list;
 pub(crate) mod person_wire_codec;
 mod session_approvals;
+mod ticket_signing_keys;
+pub use ticket_signing_keys::{
+    KeyCustodyUnavailableReason, OrganizationTicketSigningKeysRefusal,
+    OrganizationTicketSigningKeysReply, OrganizationTicketSigningKeysRequest,
+    OrganizationTicketSigningKeysRpc, TicketSigningKeyId, TicketSigningKeyLifecycleWire,
+    TicketSigningKeySummary,
+};
 #[cfg(test)]
 #[path = "person_link_rpc_test.rs"]
 mod tests;
 mod workspace_boards_nudge;
+mod workspace_content;
+pub use workspace_content::{WorkspaceBotRpc, WorkspaceCollaborationRpc};
 mod workspace_directory_list;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
@@ -507,26 +516,6 @@ pub use workspace_model::workspace_collaboration_wire::{
     WorkspaceCollaborationAnswer, WorkspaceCollaborationOperation, WorkspaceCollaborationRefusal,
     WorkspaceCollaborationResult, WorkspaceCollaborationState, WorkspaceCollaborationView,
 };
-
-pub struct WorkspaceCollaborationRpc;
-
-impl IndependentReplyRpc for WorkspaceCollaborationRpc {}
-
-impl Rpc for WorkspaceCollaborationRpc {
-    type Target = OrganizationId;
-    type Request = WorkspaceCollaborationOperation;
-    type Reply = Box<WorkspaceCollaborationResult>;
-}
-
-pub struct WorkspaceBotRpc;
-
-impl IndependentReplyRpc for WorkspaceBotRpc {}
-
-impl Rpc for WorkspaceBotRpc {
-    type Target = OrganizationId;
-    type Request = WorkspaceBotOperation;
-    type Reply = Box<WorkspaceBotResult>;
-}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

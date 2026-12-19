@@ -4,6 +4,7 @@
 //! that could never be admitted never causes an issuer key fetch.
 
 use super::{
+    SecondFactorMethod,
     compact_jwt::{CompactJwt, MAX_SAFE_INTEGER, from_json, uuid_v7},
     refusal::PersonRequestRefusal,
     verifier::{PersonHeaderPolicy, PersonLifetime, PersonProofVerifier, validate_person_lifetime},
@@ -88,7 +89,8 @@ pub struct PersonLinkClaims {
     pub(super) authorization_snapshot_at_ms: UnixMillis,
     pub(super) authorization_snapshot_valid_until_ms: UnixMillis,
     pub(super) second_factor_at: Option<UnixSeconds>,
-    pub(super) second_factor_method: Option<String>,
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), specta(type = Option<String>))]
+    pub(super) second_factor_method: Option<SecondFactorMethod>,
 }
 
 /// What a host expects of a bearer presented on one client route.
@@ -124,7 +126,7 @@ impl TryFrom<&str> for PersonLinkTokenId {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonLinkSecondFactor {
     pub at: UnixSeconds,
-    pub method: String,
+    pub method: SecondFactorMethod,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

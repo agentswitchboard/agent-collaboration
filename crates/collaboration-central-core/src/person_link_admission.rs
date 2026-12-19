@@ -17,6 +17,7 @@ mod person_session_list;
 mod replies;
 mod session_create;
 mod session_reattachment;
+mod ticket_signing_keys;
 mod workspace_content;
 mod workspace_governance;
 
@@ -243,6 +244,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .handle_person_create_session(connection, correlation, request)
                 .await;
         }
+        if let PersonFrame::OrganizationTicketSigningKeys {
+            correlation,
+            request,
+        } = request
+        {
+            return self
+                .handle_owner_keys(connection, correlation, request)
+                .await;
+        }
         if let PersonFrame::IssueMachineCapabilityTicket {
             correlation,
             request,
@@ -289,6 +299,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             PersonFrame::ProtocolViolation
             | PersonFrame::OwnerDecision { .. }
             | PersonFrame::CreateSession { .. }
+            | PersonFrame::OrganizationTicketSigningKeys { .. }
             | PersonFrame::IssueMachineCapabilityTicket { .. }
             | PersonFrame::SubscribeTicketAuthority(_)
             | PersonFrame::Board { .. } => PersonLinkReply::ProtocolViolation,
