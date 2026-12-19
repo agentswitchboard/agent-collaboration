@@ -253,3 +253,126 @@ async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_comma
     publications.close();
     publications.wait().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn controller_replacement_while_watcher_attached_restarts_stream_with_resync_required() {
+    let setup = SessionOwnerDoor::scripted_watcher_fixture().await;
+    let board_session = collaboration_protocol::ProviderIdentity::session_to_board(&setup.target)
+        .expect("board target");
+    let old = setup.owner();
+    let old_address = old.snapshots().borrow().owner;
+    let mut watcher = setup
+        .hub
+        .attach(board_session.clone())
+        .await
+        .expect("attach live watcher");
+    let initial_epoch = watcher.epoch;
+    let (input, caller) = setup.start_watcher_turn(&old).await;
+    assert_eq!(
+        caller.accepted.await.expect("old turn taken"),
+        InputAcceptance::Started
+    );
+    loop {
+        let entry = watcher
+            .receiver
+            .recv()
+            .await
+            .expect("old owner publication");
+        if matches!(entry.event, SessionEvent::TurnStarted { ref input_id, ref turn_id }
+            if input_id == &input.input && turn_id == &input.turn.0.to_string())
+        {
+            break;
+        }
+        assert!(!matches!(entry.event, SessionEvent::ResyncRequired { .. }));
+    }
+    assert_eq!(
+        setup
+            .hub
+            .state(board_session.clone())
+            .await
+            .expect("old turn state"),
+        SessionState::Running
+    );
+
+    let installed = setup.preparation.observe_replacement_installation();
+    old.fail_scripted_owner_for_watcher(input.generation).await;
+    installed
+        .await
+        .expect("production door installed the successor inbox");
+    let successor = setup.owner();
+    let successor_incarnation = successor.snapshots().borrow().owner.incarnation;
+    assert_ne!(successor_incarnation, old_address.incarnation);
+    assert!(
+        matches!(caller.terminal.await.expect("old turn settled").reply,
+        SessionOwnerReply::InputFinished { input: settled, remote: RemoteEffect::Unknown }
+            if settled == input)
+    );
+
+    // The first successor command publishes its baseline. Hold the restore
+    // before activation so its own history replay cannot supply this resync.
+    let (preparing, release) = setup.preparation.pause_restore();
+    let restore = setup.restore_settlement(&successor);
+    tokio::pin!(restore);
+    tokio::select! {
+        reached = preparing => reached.expect("successor restore reached its preparation gate"),
+        _ = &mut restore => panic!("successor restore finished before its preparation gate"),
+    }
+    let mut successor_snapshots = successor.snapshots();
+    let rejected_baseline = successor_snapshots
+        .wait_for(|snapshot| matches!(snapshot.publication, PublicationStatus::Degraded { .. }));
+    tokio::pin!(rejected_baseline);
+    let resync_epoch = loop {
+        let publication = tokio::select! {
+            event = watcher.receiver.recv() => event.expect("old watcher receives resync"),
+            stalled = &mut rejected_baseline => panic!(
+                "old watcher could not resync: successor baseline was refused ({:?})",
+                stalled.expect("successor snapshot").publication,
+            ),
+        };
+        match publication.event {
+            SessionEvent::ResyncRequired { replay_epoch } => break replay_epoch,
+            SessionEvent::StateChanged {
+                state: SessionState::Unloaded | SessionState::Idle,
+            } => {
+                panic!("successor state arrived as continuous history");
+            }
+            _ => {}
+        }
+    };
+    assert!(resync_epoch > initial_epoch);
+    assert!(matches!(
+        watcher.receiver.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Closed)
+    ));
+    let attached = setup
+        .hub
+        .attach(board_session.clone())
+        .await
+        .expect("reattach after resync");
+    assert_eq!(attached.epoch, resync_epoch);
+    assert_eq!(
+        attached
+            .snapshot
+            .iter()
+            .map(|entry| &entry.event)
+            .collect::<Vec<_>>(),
+        [&SessionEvent::StateChanged {
+            state: SessionState::Unloaded
+        }]
+    );
+    assert_eq!(
+        setup
+            .hub
+            .state(board_session)
+            .await
+            .expect("successor baseline"),
+        SessionState::Unloaded
+    );
+
+    release.send(()).expect("release successor preparation");
+    assert!(
+        matches!(restore.await.reply, SessionOwnerReply::RestoreFinished(result)
+        if matches!(result.disposition, provider_session_machines::session_owner::RestoreDisposition::Restored { .. }))
+    );
+    setup.door.shutdown().await;
+}

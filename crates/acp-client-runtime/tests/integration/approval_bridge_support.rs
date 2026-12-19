@@ -12,8 +12,8 @@ use std::sync::{
 };
 
 use acp_client_runtime::{
-    AgentSessionClient, ApprovalPortOutcome, EventSinkClosed, HistoryReplayFuture,
-    SessionEventSink,
+    AcpRequestPayloads, AgentSessionClient, ApprovalPortOutcome, EventSinkClosed,
+    HistoryReplayFuture, SessionEventSink,
     approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness},
 };
 use provider_session_machines::{
@@ -53,7 +53,7 @@ impl switchboard_harness_contracts::RequestPolicyPayloads for WirePayloads {
     type ManagedRefusal = ManagedInteractionRefusal;
 }
 
-struct LiveSignal;
+pub(crate) struct LiveSignal;
 impl RequestCancellationSignal for LiveSignal {
     fn is_cancelled(&self) -> bool {
         false
@@ -222,7 +222,7 @@ pub(crate) struct ScriptedPeer {
 }
 
 impl ScriptedPeer {
-    fn new(stream: DuplexStream) -> Self {
+    pub(crate) fn new(stream: DuplexStream) -> Self {
         let (read, writer) = tokio::io::split(stream);
         Self {
             lines: BufReader::new(read).lines(),
@@ -254,6 +254,39 @@ impl ScriptedPeer {
         let reply = self.read().await;
         assert_eq!(reply["id"], "sync-check");
     }
+
+    pub(crate) async fn answer_initialize(&mut self) {
+        let init_req = self.read().await;
+        assert_eq!(init_req["method"], "initialize");
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "id": init_req["id"],
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": false},
+                "agentInfo": {"name": "scripted", "version": "1.0.0"}
+            }
+        }))
+        .await;
+    }
+}
+
+pub(crate) async fn open_scripted_wire<P: AcpRequestPayloads>(
+    policy: Arc<dyn RequestPolicy<P>>,
+    clock: Arc<ManualClock>,
+) -> (AgentSessionClient<P>, ScriptedPeer) {
+    let (client_stream, agent_stream) = tokio::io::duplex(64 * 1024);
+    let mut peer = ScriptedPeer::new(agent_stream);
+    let init = AgentSessionClient::initialize_in_process(
+        client_stream,
+        tokio::spawn(std::future::pending()),
+        policy,
+        Arc::new(NoopSink),
+        Arc::new(TestProviderBehavior),
+        clock,
+    );
+    let (client, ()) = tokio::join!(init, peer.answer_initialize());
+    (client.expect("connected client"), peer)
 }
 
 pub(crate) struct ConnectedWireFixture {
@@ -279,8 +312,6 @@ pub(crate) async fn setup_connected_client() -> ConnectedWireFixture {
     let clock = Arc::new(ManualClock::new(
         "2026-12-03T12:00:00Z".parse().expect("utc"),
     ));
-    let (client_stream, agent_stream) = tokio::io::duplex(64 * 1024);
-    let mut peer = ScriptedPeer::new(agent_stream);
     let (harness_values, custody_values, owner_values) = approval_value_builders();
     let harness_values = Arc::new(harness_values);
     let harness = Arc::new(AcpApprovalHarness::new(Arc::clone(&harness_values)));
@@ -301,29 +332,7 @@ pub(crate) async fn setup_connected_client() -> ConnectedWireFixture {
     let policy: Arc<dyn RequestPolicy<WirePayloads>> = Arc::new(ManagedRefusalPolicy {
         managed_cancel_calls: Arc::clone(&managed_cancel_calls),
     });
-    let init_fut = AgentSessionClient::initialize_in_process(
-        client_stream,
-        tokio::spawn(std::future::pending()),
-        policy,
-        Arc::new(NoopSink),
-        Arc::new(TestProviderBehavior),
-        clock,
-    );
-    let (client_res, ()) = tokio::join!(init_fut, async {
-        let init_req = peer.read().await;
-        assert_eq!(init_req["method"], "initialize");
-        peer.send(json!({
-            "jsonrpc": "2.0",
-            "id": init_req["id"],
-            "result": {
-                "protocolVersion": 1,
-                "agentCapabilities": {"loadSession": false},
-                "agentInfo": {"name": "scripted", "version": "1.0.0"}
-            }
-        }))
-        .await;
-    });
-    let client = client_res.expect("connected client");
+    let (client, peer) = open_scripted_wire(policy, clock).await;
     client.attach_approval_custody(attachment);
 
     let turn = deterministic_turn_id(1);

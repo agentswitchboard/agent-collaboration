@@ -381,6 +381,19 @@ impl<P: AcpRequestPayloads> FixturePorts<P> {
 
     fn publish_live(&self, fact: SessionPublication) -> Result<(), crate::EventSinkClosed> {
         let (run, event) = match fact {
+            SessionPublication::ActivityObserved {
+                generation,
+                running,
+            } => (
+                generation,
+                SessionEvent::StateChanged {
+                    state: if running {
+                        SessionState::Running
+                    } else {
+                        SessionState::Idle
+                    },
+                },
+            ),
             SessionPublication::Created(run) => (
                 run,
                 SessionEvent::StateChanged {

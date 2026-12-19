@@ -4,8 +4,8 @@ use super::{OwnerRejection, OwnerResult, OwnerTransition};
 use crate::provider_settings_catalog::ProviderSettingsUpdate;
 use crate::session_lifecycle_machine::{LoadAttempt, RestoreVia};
 use crate::session_owner::{
-    AcceptedRunSettings, PublicationFact, RunAttempt, SessionLifecycle, SessionOwnerState,
-    SessionProjection, SessionPublication,
+    AcceptedRunSettings, ObservedRunActivity, PublicationFact, RunAttempt, SessionLifecycle,
+    SessionOwnerState, SessionProjection, SessionPublication,
 };
 use crate::session_turn_machine::{SessionTurn, TurnId};
 use crate::{ProviderSettingKind, ProviderSettingsCatalog, SessionGeneration};
@@ -50,7 +50,7 @@ impl SessionOwnerState {
                     PendingInteractions::new(projection.pending.values().cloned().collect());
                 if let Some(pending) = pending {
                     SessionState::RequiresAction { pending }
-                } else if turn == SessionTurn::Idle {
+                } else if turn == SessionTurn::Idle && !self.ports.unattributed_running {
                     SessionState::Idle
                 } else {
                     SessionState::Running
@@ -67,6 +67,38 @@ impl SessionOwnerState {
 }
 
 impl OwnerTransition {
+    pub(super) fn shows_unattributed_running_event(&self) -> bool {
+        self.next.published_turn() == SessionTurn::Idle
+            && self.next.ports.projection.pending.is_empty()
+    }
+
+    pub(super) fn activity_fact(&self, generation: SessionGeneration) -> SessionPublication {
+        SessionPublication::ActivityObserved {
+            generation,
+            running: self.next.ports.unattributed_running,
+        }
+    }
+
+    pub(super) fn observe_activity(
+        &mut self,
+        run: SessionGeneration,
+        activity: ObservedRunActivity,
+    ) -> OwnerResult {
+        if !self.is_live(run) {
+            return Err(OwnerRejection::IgnoredLate);
+        }
+        let running = activity == ObservedRunActivity::Running;
+        let changed = self.next.ports.unattributed_running != running;
+        self.next.ports.unattributed_running = running;
+        if changed && self.shows_unattributed_running_event() {
+            self.publish_fact(self.activity_fact(run));
+        }
+        if !running {
+            self.drive_prompt_line()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn publish_accepted_catalogue(
         &mut self,
         run: SessionGeneration,
@@ -188,8 +220,9 @@ impl OwnerTransition {
         if !self.admits_stream(run, expected_turn) {
             return Err(OwnerRejection::IgnoredLate);
         }
-        self.project_stream_event(&event)?;
-        self.offer_commit(vec![PublicationFact::Stream { run, event }]);
+        let mut facts = Vec::new();
+        self.append_stream_event(run, event, &mut facts)?;
+        self.offer_commit(facts);
         Ok(())
     }
 
@@ -211,9 +244,8 @@ impl OwnerTransition {
         for observation in observations {
             match observation {
                 SessionObservation::Event(event) => {
-                    if self.project_stream_event(&event).is_ok() {
-                        facts.push(PublicationFact::Stream { run, event });
-                    }
+                    // A refused observation is omitted without dropping the rest of the flush.
+                    let _result = self.append_stream_event(run, event, &mut facts);
                 }
                 SessionObservation::Item(fact) => {
                     facts.push(PublicationFact::StreamItem { run, fact });
@@ -224,6 +256,22 @@ impl OwnerTransition {
             return Err(OwnerRejection::IgnoredLate);
         }
         self.offer_commit(facts);
+        Ok(())
+    }
+
+    fn append_stream_event(
+        &mut self,
+        run: SessionGeneration,
+        event: SessionEvent,
+        facts: &mut Vec<PublicationFact>,
+    ) -> OwnerResult {
+        self.project_stream_event(&event)?;
+        let sync_activity = matches!(event, SessionEvent::InteractionResolved { .. })
+            && self.shows_unattributed_running_event();
+        facts.push(PublicationFact::Stream { run, event });
+        if sync_activity {
+            facts.push(PublicationFact::Live(self.activity_fact(run)));
+        }
         Ok(())
     }
 

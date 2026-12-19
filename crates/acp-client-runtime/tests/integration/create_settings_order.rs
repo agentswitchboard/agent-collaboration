@@ -8,8 +8,12 @@ use acp_client_runtime::{
     InteractionFuture, InteractionPort, ProviderPersistenceTarget, RefusedApprovalOffer,
     RequestedProviderSettings, SessionEventSink,
 };
+use router_clock::ManualClock;
+use serde_json::json;
 use session_event_model::{ApprovalRequest, SessionEvent};
 use tokio_util::sync::CancellationToken;
+
+use crate::approval_bridge_support::ScriptedPeer;
 
 const SETTINGS_FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -584,6 +588,109 @@ async fn legacy_mode_is_selected_before_prompt_when_no_mode_config_exists() {
         std::fs::read_to_string(receipt).expect("receipt"),
         "mode-before-prompt"
     );
+}
+
+#[tokio::test]
+async fn legacy_set_mode_auto_without_readback_grants_in_folder_approval() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let base = root.path().canonicalize().expect("canonical fixture root");
+    let project = base.join("project");
+    let scratch = base.join("scratch");
+    std::fs::create_dir(&project).expect("project folder");
+    std::fs::create_dir(&scratch).expect("scratch folder");
+    let (client_stream, agent_stream) = tokio::io::duplex(64 * 1024);
+    let agent = tokio::spawn(serve_legacy_auto_approval(
+        ScriptedPeer::new(agent_stream),
+        scratch.join("note.txt"),
+    ));
+    let client = AgentSessionClient::initialize_in_process(
+        client_stream,
+        agent,
+        Arc::new(NoopInteractionPort),
+        Arc::new(NoopEventSink),
+        Arc::new(crate::test_behavior::ClaudeLikeAutoBehavior),
+        Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+    )
+    .await
+    .expect("legacy agent initializes");
+    let created = client
+        .create_session_with_settings(
+            project,
+            Some(scratch),
+            RequestedProviderSettings {
+                mode: Some("auto".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("legacy mode acknowledgement settles create");
+    assert_eq!(created.effective_settings.mode.as_deref(), Some("auto"));
+
+    let result = client
+        .submit_with_approval_dispatch_for_input(
+            created.provider_session_id,
+            session_event_model::InputId::generate(),
+            acp_client_runtime::ProviderTurnInput::Prompt(
+                session_event_model::ProviderSubmission::plain(vec![
+                    session_event_model::PromptContent::text("Edit the note".to_owned())
+                        .expect("text prompt"),
+                ]),
+            ),
+            (),
+            None,
+        )
+        .await
+        .expect("prompt completes after its in-folder tool gets permission");
+    assert_eq!(result.permission_refusal_reason, None);
+    client.shutdown().await;
+}
+
+async fn serve_legacy_auto_approval(mut peer: ScriptedPeer, path: PathBuf) {
+    let session = "legacy-auto-session";
+    peer.answer_initialize().await;
+    let new_session = peer.read().await;
+    assert_eq!(new_session.get("method"), Some(&json!("session/new")));
+    peer.send(
+        json!({"jsonrpc":"2.0", "id":new_session.get("id"), "result":{
+            "sessionId":session, "modes":{"currentModeId":"ask", "availableModes":[
+                {"id":"ask", "name":"Ask"}, {"id":"auto", "name":"Auto"}
+            ]}
+        }}),
+    )
+    .await;
+    let set_mode = peer.read().await;
+    assert_eq!(set_mode.get("method"), Some(&json!("session/set_mode")));
+    assert_eq!(set_mode.pointer("/params/modeId"), Some(&json!("auto")));
+    peer.send(json!({"jsonrpc":"2.0", "id":set_mode.get("id"), "result":{}}))
+        .await;
+
+    let prompt = peer.read().await;
+    assert_eq!(prompt.get("method"), Some(&json!("session/prompt")));
+    let tool_call = json!({"toolCallId":"edit-note", "title":"Edit note", "kind":"edit",
+        "locations":[{"path":path}]});
+    peer.send(
+        json!({"jsonrpc":"2.0", "method":"session/update", "params":{
+            "sessionId":session, "update":{"sessionUpdate":"tool_call", "toolCallId":"edit-note",
+                "title":"Edit note", "kind":"edit", "status":"pending"}
+        }}),
+    )
+    .await;
+    peer.send(
+        json!({"jsonrpc":"2.0", "id":401, "method":"session/request_permission", "params":{
+            "sessionId":session, "toolCall":tool_call,
+            "options":[{"optionId":"allow", "name":"Allow once", "kind":"allow_once"}]
+        }}),
+    )
+    .await;
+    assert_eq!(
+        peer.read().await,
+        json!({"jsonrpc":"2.0", "id":401, "result":{
+            "outcome":{"outcome":"selected", "optionId":"allow"}
+        }})
+    );
+    peer.send(json!({"jsonrpc":"2.0", "id":prompt.get("id"), "result":{"stopReason":"end_turn"}}))
+        .await;
+    std::future::pending::<()>().await;
 }
 
 fn setting_response_launch(mode: &str) -> ExternalProviderLaunch {

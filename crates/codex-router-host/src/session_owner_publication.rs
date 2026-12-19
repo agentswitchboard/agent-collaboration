@@ -155,7 +155,7 @@ fn adapt_batch(batch: PublicationBatch, observed_at_seconds: i64) -> AdaptedBatc
                 id,
                 baseline: Box::new(HubPublicationBaseline {
                     state: current.state,
-                    turn_running: active_turn_id.is_some(),
+                    turn_running: active_turn_id.is_some() || baseline.unattributed_running,
                     active_turn_id,
                     capabilities: current.capabilities,
                     settings: current.settings,
@@ -164,6 +164,24 @@ fn adapt_batch(batch: PublicationBatch, observed_at_seconds: i64) -> AdaptedBatc
                 }),
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn rebase_baseline_for_test(
+    snapshot: provider_session_machines::session_owner::SessionSnapshot,
+) -> Option<HubPublicationBaseline> {
+    let batch = PublicationBatch::Rebase {
+        id: BatchId {
+            incarnation: snapshot.owner.incarnation,
+            sequence: 1,
+        },
+        history: snapshot.history,
+        baseline: Box::new(snapshot),
+    };
+    match adapt_batch(batch, 0) {
+        AdaptedBatch::Rebase { baseline, .. } => Some(*baseline),
+        AdaptedBatch::Commit { .. } => None,
     }
 }
 
@@ -205,6 +223,15 @@ fn adapt_fact(fact: PublicationFact, hub: &mut Vec<HubPublicationFact>) {
         ) => SessionEvent::StateChanged {
             state: SessionState::Idle,
         },
+        PublicationFact::Live(SessionPublication::ActivityObserved { running, .. }) => {
+            SessionEvent::StateChanged {
+                state: if running {
+                    SessionState::Running
+                } else {
+                    SessionState::Idle
+                },
+            }
+        }
         PublicationFact::Live(SessionPublication::Closed(_)) => SessionEvent::StateChanged {
             state: SessionState::Closed,
         },

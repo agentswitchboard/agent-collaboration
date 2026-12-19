@@ -120,6 +120,7 @@ impl SessionOwnerState {
             owner: self.ports.address,
             lifecycle: self.lifecycle(),
             turn,
+            unattributed_running: self.ports.unattributed_running,
             foreground: self
                 .prompts
                 .values()

@@ -168,7 +168,7 @@ impl<Frame> TransportState<Frame> {
 pub struct AcpTransport<Frame> {
     state: Mutex<TransportState<Frame>>,
     ordered: mpsc::Sender<OrderedOutput<Frame>>,
-    #[cfg(all(debug_assertions, feature = "test-observation"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-observation")))]
     pub(crate) handover_test: crate::handover_test_control::HandoverTestControl,
 }
 
@@ -184,7 +184,7 @@ impl<Frame> AcpTransport<Frame> {
             Self {
                 state,
                 ordered,
-                #[cfg(all(debug_assertions, feature = "test-observation"))]
+                #[cfg(any(test, all(debug_assertions, feature = "test-observation")))]
                 handover_test: Default::default(),
             },
             output,
@@ -414,12 +414,12 @@ impl<Frame> AcpTransport<Frame> {
         new_turn: Option<TurnId>,
         frame: Frame,
     ) -> Result<(), TransportOfferRefusal> {
-        #[cfg(all(debug_assertions, feature = "test-observation"))]
+        #[cfg(any(test, all(debug_assertions, feature = "test-observation")))]
         self.handover_test.reach(
             crate::handover_test_control::HandoverPausePoint::BeforeOffer,
             &authorization,
         );
-        #[cfg(all(debug_assertions, feature = "test-observation"))]
+        #[cfg(any(test, all(debug_assertions, feature = "test-observation")))]
         let recorded_authorization = authorization.clone();
         let offer = {
             let mut state = self.state();
@@ -429,7 +429,7 @@ impl<Frame> AcpTransport<Frame> {
             drop(frame);
             TransportOfferRefusal::from(refusal)
         })?;
-        #[cfg(all(debug_assertions, feature = "test-observation"))]
+        #[cfg(any(test, all(debug_assertions, feature = "test-observation")))]
         self.handover_test.reach(
             crate::handover_test_control::HandoverPausePoint::AfterOffer,
             &recorded_authorization,
@@ -469,17 +469,22 @@ impl<Frame> AcpTransport<Frame> {
             HandOverCheck::Settled(result) => return Ok(result),
             HandOverCheck::Ready(ready) => ready,
         };
+        #[cfg(test)]
+        self.handover_test.reach(
+            crate::handover_test_control::HandoverPausePoint::BeforeReserve,
+            authorization,
+        );
         let permit = self.ordered.try_reserve().map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => HandOverRefusal::WriterFull,
             mpsc::error::TrySendError::Closed(_) => HandOverRefusal::WriterStopped,
         })?;
-        #[cfg(all(debug_assertions, feature = "test-observation"))]
+        #[cfg(any(test, all(debug_assertions, feature = "test-observation")))]
         self.handover_test.reach(
             crate::handover_test_control::HandoverPausePoint::BeforeQuestion,
             authorization,
         );
         let still_requested = still_requested();
-        #[cfg(all(debug_assertions, feature = "test-observation"))]
+        #[cfg(any(test, all(debug_assertions, feature = "test-observation")))]
         if still_requested {
             self.handover_test.reach(
                 crate::handover_test_control::HandoverPausePoint::BeforePublication,

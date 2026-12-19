@@ -131,6 +131,17 @@ pub enum DispatchResult {
         drain: CancelDrainReport,
     },
     Taken(DispatchAuthorization),
+    /// The only acknowledgement this harness provides. No turn or effect is confirmed.
+    Received(DispatchAuthorization),
+    /// One response settles a primary prompt and at most one steer from the same
+    /// active turn and generation. The steer must still be awaiting its own result.
+    /// Multiple credits, a separately settled steer, or a mismatched turn or
+    /// generation cause the controller to reject the whole response as `IgnoredLate`.
+    InputsFinished {
+        primary: DispatchAuthorization,
+        outcome: WireOutcome<PromptCompletion>,
+        credited: Vec<(DispatchAuthorization, WireOutcome<()>)>,
+    },
     Revoked(DispatchAuthorization),
     AlreadyTaken(DispatchAuthorization),
     PromptRequired {
