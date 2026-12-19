@@ -38,7 +38,7 @@ pub(crate) struct DoStatementStore<'a> {
 }
 
 impl<'a> DoStatementStore<'a> {
-    const fn new(connection: &'a DoConnection) -> Self {
+    pub(crate) const fn new(connection: &'a DoConnection) -> Self {
         Self {
             connection,
             tx_gate: None,

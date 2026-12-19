@@ -1,15 +1,18 @@
 //! Compile the web client's Person Link contract against Central's actual wire frames.
 
+mod compiler;
 mod machine_wire_fixtures;
+use compiler::compile_specimens;
 
 use super::closed_wire_test_support::{OPERATION, PERSON, WORKSPACE};
 use super::{
     CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult, DecidePersonApproval,
     FetchPersonInbox, ListOrganizationMachines, ListOrganizationWorkspaces, ListPersonApprovals,
     ListThreadPosts, ListWorkspaceThreads, LookupOrganizationWorkspace,
-    LookupOrganizationWorkspaceResult, OrganizationMachinePage, OrganizationWorkspacePage,
-    PersonBoardPostPage, PersonBoardThreadPage, PersonDirectNudgeReply, PersonInboxPage,
-    PersonPostToThreadReply, PersonSessionApprovalOp, PersonSessionApprovalReply, PostToThread,
+    LookupOrganizationWorkspaceResult, OrganizationMachinePage, OrganizationTicketSigningKeysReply,
+    OrganizationTicketSigningKeysRequest, OrganizationWorkspacePage, PersonBoardPostPage,
+    PersonBoardThreadPage, PersonDirectNudgeReply, PersonInboxPage, PersonPostToThreadReply,
+    PersonSessionApprovalOp, PersonSessionApprovalReply, PostToThread,
     ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult, ReadPersonApproval,
     RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentResult,
     SendPersonDirectNudge, SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
@@ -25,13 +28,7 @@ use specta::{
     Type, Types,
     datatype::{DataType, Fields, Primitive},
 };
-use std::{
-    collections::BTreeSet,
-    fmt::Write as _,
-    fs,
-    path::Path,
-    process::{Command, Output},
-};
+use std::{collections::BTreeSet, fmt::Write as _, fs, path::Path};
 
 // Only the web calls belong in this projection. The shared CentralCall registry
 // also carries machine-only calls. The fixtures below use the real registry.
@@ -69,7 +66,7 @@ macro_rules! person_link_calls {
             $($call(PersonLinkBody<Box<$reply>>)),+
         }
 
-        const RPC_ROOTS: [(&str, &str); 18] = [
+        const RPC_ROOTS: [(&str, &str); 19] = [
             $((stringify!($request), stringify!($reply))),+
         ];
     };
@@ -79,6 +76,7 @@ person_link_calls! {
     ListOrganizationWorkspaces => (ListOrganizationWorkspaces, OrganizationWorkspacePage),
     CreateOrganizationWorkspace => (CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult),
     LookupOrganizationWorkspace => (LookupOrganizationWorkspace, LookupOrganizationWorkspaceResult),
+    OrganizationTicketSigningKeys => (OrganizationTicketSigningKeysRequest, OrganizationTicketSigningKeysReply),
     ReadOrganizationChangeRecords => (ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult),
     ListOrganizationMachines => (ListOrganizationMachines, OrganizationMachinePage),
     SetMachineWorkspaceAllowance => (SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult),
@@ -158,7 +156,8 @@ fn exported_typescript() -> String {
         };
         for (name, field) in &mut fields.fields {
             match (definition.name.as_ref(), name.as_ref(), &mut field.ty) {
-                ("OrganizationMachine", "enrollment_generation", Some(ty)) => {
+                ("TicketSigningKeySummary", "lifecycle_generation", Some(ty))
+                | ("OrganizationMachine", "enrollment_generation", Some(ty)) => {
                     *ty = number.clone();
                 }
                 ("PersonBoardPost" | "PersonInboxItem", "created_at_ms", Some(ty))
@@ -288,6 +287,11 @@ fn rpc_fixtures() -> [(&'static str, Value, Value); RPC_ROOTS.len()] {
                  "targetId":WORKSPACE, "createdAtMillis":1700000000001_i64}
             ]}),
         ),
+        (
+            "organizationTicketSigningKeys",
+            json!({"operation":"activate","operationId":OPERATION,"kid":MACHINE}),
+            json!({"result":"refused","reason":{"kind":"stageIntervalNotElapsed","kid":MACHINE,"earliestActivateAtMs":600000}}),
+        ),
         machine_wire_fixtures::list_machines(),
         machine_wire_fixtures::withdraw_allowance(),
         (
@@ -371,38 +375,6 @@ fn round_trip(frame: &Value, direction: FrameDirection) -> Value {
     wire
 }
 
-fn compile_specimens(filename: &str, declarations: &str, assignments: &str) -> Output {
-    let scratch = tempfile::tempdir().expect("allocate TypeScript fixture directory");
-    // The vendored file is an ES module, including the reconnect constant.
-    fs::write(scratch.path().join("package.json"), r#"{"type":"module"}"#).unwrap();
-    fs::write(scratch.path().join("central-person-link.ts"), declarations).unwrap();
-    let compiler_input = scratch.path().join(filename);
-    fs::write(&compiler_input, assignments).unwrap();
-    Command::new("pnpm")
-        .arg("--dir")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification"))
-        .args([
-            "exec",
-            "tsc",
-            "--ignoreConfig",
-            "--strict",
-            "--exactOptionalPropertyTypes",
-            "--noUncheckedIndexedAccess",
-            "--verbatimModuleSyntax",
-            "--noEmit",
-            "--target",
-            "es2024",
-            "--module",
-            "nodenext",
-            "--skipLibCheck",
-            "--pretty",
-            "false",
-        ])
-        .arg(compiler_input)
-        .output()
-        .expect("run verification's TypeScript compiler")
-}
-
 const IMPORT: &str = "import type * as Wire from './central-person-link.js';\n";
 
 #[test]
@@ -479,6 +451,14 @@ fn invalid_person_link_fixtures_fail_at_marked_specimens() {
     let mut assignments = String::from(IMPORT);
     let mut expected_lines = Vec::new();
     for (root, value) in [
+        (
+            "OrganizationTicketSigningKeysRequest",
+            json!({"operation":"activate","operationId":OPERATION}),
+        ),
+        (
+            "OrganizationTicketSigningKeysReply",
+            json!({"result":"refused","reason":{"kind":"freshPasskeyRequired","withinSeconds":"60"}}),
+        ),
         ("OrganizationMachinePresence", json!({"kind":"offline"})),
         ("OrganizationMachinePresence", json!({"kind":"idle"})),
         ("OrganizationMachinePage", json!({"machines":[]})),

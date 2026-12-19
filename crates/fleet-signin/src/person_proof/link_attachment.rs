@@ -107,6 +107,16 @@ impl PersonSocketAttachment {
         self.permissions.contains(&permission)
     }
 
+    pub fn second_factor(&self) -> Option<&PersonLinkSecondFactor> {
+        self.second_factor.as_ref()
+    }
+    pub fn has_fresh_passkey_step_up(&self, now_ms: i64, within_seconds: u32) -> bool {
+        self.second_factor()
+            .filter(|factor| factor.method.is_passkey())
+            .and_then(|factor| factor.at.0.checked_mul(1000))
+            .and_then(|at| now_ms.checked_sub(at))
+            .is_some_and(|age| (0..=i64::from(within_seconds) * 1000).contains(&age))
+    }
     pub fn has_fresh_second_factor(&self, now_ms: i64) -> bool {
         super::admission::fresh_admin_second_factor(
             self.second_factor.as_ref().map(|factor| factor.at.0),
@@ -163,3 +173,7 @@ fn accepts_floors(
         && person_floor.revision.get() == facts.person_revision.get()
         && person_floor.subject_id == facts.authorization_subject_id
 }
+
+#[cfg(test)]
+#[path = "link_attachment_test.rs"]
+mod tests;

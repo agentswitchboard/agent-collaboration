@@ -1,6 +1,7 @@
 //! Authenticate typed link calls before delegating them to their registered owner.
 #[cfg(feature = "test-support")]
 use crate::FixtureApprovalDecision;
+mod session_action;
 use crate::{
     CentralCallWork, CentralLinkDispatcher, LinkCallCompletion, MachineLinkRequestAuthority,
     TypedCallCarrier, WorkspaceRuntime,
@@ -311,27 +312,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 return Err(StoreFailure::Unavailable);
             }
         };
-        if matches!(
-            request,
-            Some(
-                CentralCall::WorkspaceCollaboration(_)
-                    | CentralCall::WorkspaceBot(_)
-                    | CentralCall::WorkspaceMembership(_)
-                    | CentralCall::WorkspaceJoinRequest(_)
-                    | CentralCall::UpdateOrgWorkspaceSettings(_)
-                    | CentralCall::PersonSessionApproval(_)
-                    | CentralCall::RecordOwnerDecision(_)
-                    | CentralCall::AuthorizeSessionReattachment(_)
-                    | CentralCall::ListWorkspaceThreads(_)
-                    | CentralCall::ListThreadPosts(_)
-                    | CentralCall::PostToThread(_)
-                    | CentralCall::FetchPersonInbox(_)
-                    | CentralCall::SendPersonDirectNudge(_)
-            )
-        ) {
-            return Ok(TypedCentralCallDispatch::Reply(
-                DispatchedCentralCall::refused(LinkCallRefusal::NotPermitted),
-            ));
+        if let Some(refused) = person_only_refusal(request.as_ref()) {
+            return Ok(refused);
         }
         if let Some(CentralCall::ReadMachineWorkspaces(envelope)) = request {
             use central_link_protocol::machine_workspaces_rpc::{
@@ -550,48 +532,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     }
 }
 
-impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
-    /// One machine session approval call (`initiative/D119`, P1).
-    async fn dispatch_session_action_approval(
-        &self,
-        machine: &crate::ValidatedMachineConnection,
-        request: Envelope<
-            fleet_identity_protocol::OrganizationId,
-            central_link_protocol::session_action_approval_rpc::SessionActionApprovalOp,
-        >,
-    ) -> Result<TypedCentralCallDispatch, StoreFailure> {
-        use central_link_protocol::session_action_approval_rpc::SessionActionApprovalRpc;
-        if &request.target != machine.organization_id() {
-            return Ok(TypedCentralCallDispatch::Reply(
-                DispatchedCentralCall::refused(LinkCallRefusal::WrongTarget),
-            ));
-        }
-        let turn = self.execution.take_central_turn_for_admission().await;
-        let now = self.execution.now()?;
-        let body = self
-            .execute_session_action_approval_held(machine, request.body, now)
-            .await;
-        drop(turn);
-        let result = match body {
-            Ok(body) => TypedCallResult::Answered {
-                reply: SessionActionApprovalRpc::reply(Envelope {
-                    target: request.target,
-                    body,
-                }),
-            },
-            Err(StoreFailure::AnswerLost) => return Err(StoreFailure::AnswerLost),
-            Err(_) => TypedCallResult::Refused {
-                reason: LinkCallRefusal::CentralFault,
-            },
-        };
-        Ok(TypedCentralCallDispatch::Reply(DispatchedCentralCall {
-            result: Box::new(result),
-            registered_run: None,
-            completion: None,
-        }))
-    }
-}
-
 /// Preserve link refusals separately from the service answer and transport failure.
 pub fn finish_mac_call<R: MacLinkRpc>(
     expected_target: &R::Target,
@@ -605,3 +545,33 @@ pub fn finish_mac_call<R: MacLinkRpc>(
         TypedCallResult::Refused { reason } => Ok(TypedCallResult::Refused { reason }),
     }
 }
+
+fn person_only_refusal(request: Option<&CentralCall>) -> Option<TypedCentralCallDispatch> {
+    if matches!(
+        request,
+        Some(
+            CentralCall::OrganizationTicketSigningKeys(_)
+                | CentralCall::WorkspaceCollaboration(_)
+                | CentralCall::WorkspaceBot(_)
+                | CentralCall::WorkspaceMembership(_)
+                | CentralCall::WorkspaceJoinRequest(_)
+                | CentralCall::UpdateOrgWorkspaceSettings(_)
+                | CentralCall::PersonSessionApproval(_)
+                | CentralCall::RecordOwnerDecision(_)
+                | CentralCall::AuthorizeSessionReattachment(_)
+                | CentralCall::ListWorkspaceThreads(_)
+                | CentralCall::ListThreadPosts(_)
+                | CentralCall::PostToThread(_)
+                | CentralCall::FetchPersonInbox(_)
+                | CentralCall::SendPersonDirectNudge(_)
+        )
+    ) {
+        return Some(TypedCentralCallDispatch::Reply(
+            DispatchedCentralCall::refused(LinkCallRefusal::NotPermitted),
+        ));
+    }
+    None
+}
+#[cfg(test)]
+#[path = "typed_link_dispatch_test.rs"]
+mod tests;

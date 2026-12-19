@@ -69,6 +69,18 @@ fn project_record(record: AuditedOrganizationChange) -> AuditRecord {
                     OrganizationChangeKind::WorkspaceCreated => AuditChangeKind::WorkspaceCreated,
                     OrganizationChangeKind::MachineEnrolled => AuditChangeKind::MachineEnrolled,
                     OrganizationChangeKind::MachineRevoked => AuditChangeKind::MachineRevoked,
+                    OrganizationChangeKind::TicketSigningKeyStaged => {
+                        AuditChangeKind::TicketSigningKeyStaged
+                    }
+                    OrganizationChangeKind::TicketSigningKeyActivated => {
+                        AuditChangeKind::TicketSigningKeyActivated
+                    }
+                    OrganizationChangeKind::TicketSigningKeyRetired => {
+                        AuditChangeKind::TicketSigningKeyRetired
+                    }
+                    OrganizationChangeKind::TicketSigningKeyRevoked => {
+                        AuditChangeKind::TicketSigningKeyRevoked
+                    }
                     OrganizationChangeKind::MachineExpired => AuditChangeKind::MachineExpired,
                 },
                 origin: project_origin(change.origin),

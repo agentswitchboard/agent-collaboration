@@ -72,7 +72,7 @@ pub use ticket_authority::{
     check_ticket_issuance_refuses_a_scope_wider_than_one_ticket,
     check_ticket_key_rotation_and_emergency_revocation_reach_open_feeds,
     check_workspace_capability_ticket_fences_and_reconnect_sync, issue_machine_capability_ticket,
-    open_router_ticket_scene,
+    open_router_ticket_scene, owner_keys, owner_races,
 };
 
 const REVISIONS: &str = "/internal/organization-authorization-revisions";

@@ -5,20 +5,16 @@ use central_storage::{
     AlarmPublication, AlarmPublicationFailure, BatchOutcome, EngineAlarmDecider, EngineAlarmTimes,
     ReadOutcome, Statement, StatementBatch, StoreFailure,
 };
-use collaboration_central_core::kek_ledger::{SerializedStoreTx, SerializedTxWork};
 use fleet_runtime::AlarmPublicationStatus;
 use fleet_runtime_ports::{Clock, SyncTime as FleetTime};
-use fleet_store_sqlx::{
-    AlarmChange, SqliteObjectStore, execute_lent_statement, read_lent_statement,
-};
+use fleet_store_sqlx::{AlarmChange, SqliteObjectStore};
 use runtime_primitives::SyncTime;
 use sqlx::migrate::Migrator;
 use std::future::Future;
-use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use tokio::sync::{Mutex, MutexGuard, OnceCell, watch};
+use tokio::sync::{Mutex, OnceCell, watch};
 
 pub(crate) type PostOpenHook = Arc<
     dyn for<'a> Fn(
@@ -55,6 +51,8 @@ struct EnginePublication {
 pub struct ObjectStorage {
     #[cfg(feature = "test-support")]
     faults: fleet_runtime::TestFaults,
+    #[cfg(feature = "test-support")]
+    lose_serialized_answer: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
     receipt_enrollment_read: receipt_witness::ReceiptEnrollmentReadWitness,
     #[cfg(feature = "test-support")]
@@ -95,6 +93,7 @@ pub(crate) mod direct_mail;
 mod receipt_witness;
 #[path = "workspace_s4b_schedules.rs"]
 pub(crate) mod s4b_schedules;
+mod serialized_transactions;
 pub(crate) mod session_transaction_owner;
 pub(crate) struct NativeTransaction<'a>(&'a mut sqlx::SqliteConnection);
 
@@ -116,6 +115,8 @@ impl ObjectStorage {
         Self {
             #[cfg(feature = "test-support")]
             faults: Default::default(),
+            #[cfg(feature = "test-support")]
+            lose_serialized_answer: Default::default(),
             #[cfg(feature = "test-support")]
             receipt_enrollment_read: Default::default(),
             #[cfg(feature = "test-support")]
@@ -182,25 +183,6 @@ impl ObjectStorage {
                     return Err(failure);
                 }
                 Ok(opened)
-            })
-            .await
-    }
-
-    pub(crate) async fn run_serialized_transaction<Applied, Rejected, Work>(
-        &self,
-        work: Work,
-    ) -> Result<ControlFlow<Rejected, Applied>, StoreFailure>
-    where
-        Applied: Send + 'static,
-        Rejected: Send + 'static,
-        Work: SerializedTxWork<Applied, Rejected>,
-    {
-        let _order = self.lock_batch_order().await;
-        let store = self.opened().await?;
-        store
-            .run_transaction(async move |connection| {
-                let mut tx = SqliteSerializedTx(connection);
-                work.run(&mut tx).await
             })
             .await
     }
@@ -374,28 +356,6 @@ impl ObjectStorage {
             Ok(None) => AlarmPublication::Cleared,
             Ok(Some(unix_millis)) => AlarmPublication::Set { unix_millis },
             Err(reason) => AlarmPublication::Failed { reason },
-        }
-    }
-
-    async fn lock_batch_order(&self) -> MutexGuard<'_, ()> {
-        #[cfg(not(feature = "test-support"))]
-        {
-            self.batch_order.lock().await
-        }
-        #[cfg(feature = "test-support")]
-        {
-            use std::future::Future;
-            let mut acquisition = std::pin::pin!(self.batch_order.lock());
-            let mut waiting = None;
-            std::future::poll_fn(|context| match acquisition.as_mut().poll(context) {
-                std::task::Poll::Pending => {
-                    // Report only a genuinely pending acquisition, never an uncontended try.
-                    waiting.get_or_insert_with(|| BatchWaiter::enter(self.batch_waiting.clone()));
-                    std::task::Poll::Pending
-                }
-                ready @ std::task::Poll::Ready(_) => ready,
-            })
-            .await
         }
     }
 
@@ -598,36 +558,6 @@ impl ObjectStorage {
         if let Some(store) = self.store.get() {
             store.close().await;
         }
-    }
-}
-
-#[cfg(feature = "test-support")]
-struct BatchWaiter(watch::Sender<usize>);
-
-#[cfg(feature = "test-support")]
-impl BatchWaiter {
-    fn enter(waiting: watch::Sender<usize>) -> Self {
-        waiting.send_modify(|count| *count = count.saturating_add(1));
-        Self(waiting)
-    }
-}
-
-#[cfg(feature = "test-support")]
-impl Drop for BatchWaiter {
-    fn drop(&mut self) {
-        self.0.send_modify(|count| *count = count.saturating_sub(1));
-    }
-}
-
-struct SqliteSerializedTx<'a>(&'a mut sqlx::SqliteConnection);
-
-impl SerializedStoreTx for SqliteSerializedTx<'_> {
-    async fn read(&mut self, statement: Statement) -> Result<ReadOutcome, StoreFailure> {
-        read_lent_statement(self.0, statement).await
-    }
-
-    async fn execute(&mut self, statement: Statement) -> Result<u64, StoreFailure> {
-        execute_lent_statement(self.0, statement).await
     }
 }
 

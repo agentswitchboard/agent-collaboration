@@ -21,7 +21,12 @@ use workspace_ids::TicketAuthoritySyncId;
 use workspace_model::workspace_membership::WorkspaceRole;
 
 /// The one key event `delta` must be.
-fn expect_key_event(delta: &AuthorityDelta, expected: &str, kid: &str, label: &str) -> Result<()> {
+pub(super) fn expect_key_event(
+    delta: &AuthorityDelta,
+    expected: &str,
+    kid: &str,
+    label: &str,
+) -> Result<()> {
     let actual = match delta {
         AuthorityDelta::TicketKeyStaged { kid, .. } => ("staged", kid),
         AuthorityDelta::TicketKeyActivated { kid } => ("activated", kid),

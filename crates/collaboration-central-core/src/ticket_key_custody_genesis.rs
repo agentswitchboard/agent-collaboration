@@ -246,7 +246,7 @@ where
             let rows = store.read(genesis_query(org)).await?;
             if matches!(
                 decode_genesis(org, &rows.rows)?,
-                Some(GenesisState::Staged(_) | GenesisState::Activated)
+                None | Some(GenesisState::Staged(_) | GenesisState::Activated)
             ) {
                 return Ok(GenesisStageOutcome::NotPending);
             }
@@ -501,7 +501,7 @@ where
     }
     let state = || async { decode_genesis(org, &store.read(genesis_query(org)).await?.rows) };
     match state().await? {
-        None => return Err(Error::NoActiveSigningKey),
+        None => return issue().await,
         Some(GenesisState::Activated) => {}
         Some(GenesisState::Pending) => {
             match stage_genesis_ticket_signing_key_if_pending(custody).await? {
@@ -517,9 +517,7 @@ where
                     });
                 }
                 GenesisStageOutcome::NotPending => {
-                    if state().await? != Some(GenesisState::Activated) {
-                        return Err(Error::NoActiveSigningKey);
-                    }
+                    return issue().await;
                 }
             }
         }
@@ -528,8 +526,7 @@ where
             {
                 Ok(_) => on_revocation_feed_advanced(),
                 Err(Error::IssuanceConflict) => {}
-                Err(Error::NoActiveSigningKey)
-                    if state().await? == Some(GenesisState::Activated) => {}
+                Err(Error::NoActiveSigningKey) => {}
                 Err(error) => return Err(error),
             }
         }

@@ -163,6 +163,10 @@ pub enum AuditChangeKind {
     MachineEnrolled,
     MachineRevoked,
     MachineExpired,
+    TicketSigningKeyStaged,
+    TicketSigningKeyActivated,
+    TicketSigningKeyRetired,
+    TicketSigningKeyRevoked,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -15,6 +15,8 @@ mod cold_resync;
 mod feed_expectations;
 mod feed_socket;
 mod genesis;
+pub mod owner_keys;
+pub mod owner_races;
 pub use genesis::{GenesisScenario, check_ticket_genesis};
 mod key_rotation;
 mod live_scene;

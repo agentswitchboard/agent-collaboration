@@ -9,6 +9,8 @@ mod machine_login;
 mod mcp_portal_entry;
 mod membership_upgrade;
 mod observations;
+mod owner_keys;
+mod owner_keys_pbt;
 mod person_approval_routes;
 mod person_link_edges;
 mod post_turn;

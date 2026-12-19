@@ -44,7 +44,11 @@ fn unavailable(result: Answer) -> Result<()> {
     Ok(())
 }
 
-async fn request(host: &impl TicketAuthorityHost, machine: &MachineId, now: i64) -> Result<Answer> {
+pub(super) async fn request(
+    host: &impl TicketAuthorityHost,
+    machine: &MachineId,
+    now: i64,
+) -> Result<Answer> {
     let org = host.organization();
     issue_machine_capability_ticket(
         host.public_client(),

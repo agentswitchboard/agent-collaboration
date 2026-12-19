@@ -1,18 +1,22 @@
 //! Native ticket signing-key custody and ticket authority wakes (`sessions/DEL-23`).
 //!
 //! Custody calls the one core implementation (`ticket_key_custody`) with aws-lc-rs ports, the
-//! organization's owning store and the host's KEK document. Without a KEK document every call
+//! organization's owning store and the host's KEK document. Without a KEK document signing
 //! fails as `KekUnavailable`, so no ticket is issued and no feed opens. Each organization has
 //! one wake: every commit that may have appended to its revocation feed bumps it, and every
 //! open session reads the durable log after its own cursor when it changes.
 
 use crate::object_storage::ObjectStorage;
 use crate::runtime_crypto::{NativeMlDsa65, NativeMlDsa65SigningKey, NativeSeedKeyWrap};
+use central_link_protocol::person_link_rpc::TicketSigningKeyId;
 use collaboration_central_core::ticket_authority_feed::TicketCustodyPort;
 use collaboration_central_core::ticket_key_custody::{
     GenesisCustody, GenesisStageOutcome, IssuedTicket, TicketIssuanceClaims, TicketKeyCustodyError,
     TicketKeyOwnerCache, ValidatedKeySetSnapshot, issue_workspace_capability_ticket_with_genesis,
     read_validated_key_set_snapshot, stage_genesis_ticket_signing_key_if_pending,
+};
+use collaboration_central_core::ticket_key_custody_owner_ops::{
+    self as owner, OwnerKeyCallContext, OwnerKeyOutcome, OwnerKeyResult,
 };
 use collaboration_central_core::ticket_key_envelope::{EnvelopeCustodyError, KekDocument};
 use fleet_identity_protocol::OrganizationId;
@@ -152,6 +156,118 @@ impl NativeTicketCustody {
 }
 
 impl TicketCustodyPort for NativeTicketCustody {
+    fn list_owner_keys(&self) -> BoxFuture<'_, OwnerKeyResult> {
+        Box::pin(async move {
+            Ok(OwnerKeyOutcome::replied(
+                owner::list_ticket_signing_keys(
+                    self.storage.as_ref(),
+                    &self.organization,
+                    &self.clock,
+                )
+                .await?,
+            ))
+        })
+    }
+    fn owner_stage_key(&self, ctx: OwnerKeyCallContext) -> BoxFuture<'_, OwnerKeyResult> {
+        Box::pin(async move {
+            let result = async {
+                let pending = match owner::prepare_owner_stage(
+                    self.storage.as_ref(),
+                    &self.organization,
+                    ctx,
+                    &self.clock,
+                    &self.ids,
+                )
+                .await?
+                {
+                    std::ops::ControlFlow::Break(outcome) => return Ok(outcome),
+                    std::ops::ControlFlow::Continue(pending) => pending,
+                };
+                let keks = self.keys()?;
+                let custody = self.genesis(&keks);
+                owner::owner_stage_ticket_signing_key(&custody, pending).await
+            }
+            .await;
+            if owner::should_wake_feed(&result) {
+                (self.on_revocation_feed_advanced)();
+            }
+            result
+        })
+    }
+    fn owner_activate_key(
+        &self,
+        ctx: OwnerKeyCallContext,
+        kid: TicketSigningKeyId,
+    ) -> BoxFuture<'_, OwnerKeyResult> {
+        Box::pin(async move {
+            let result = async {
+                owner::owner_activate_ticket_signing_key(
+                    self.storage.as_ref(),
+                    &self.organization,
+                    ctx,
+                    kid,
+                    &self.clock,
+                    &self.ids,
+                )
+                .await
+            }
+            .await;
+            if owner::should_wake_feed(&result) {
+                (self.on_revocation_feed_advanced)();
+            }
+            result
+        })
+    }
+    fn owner_retire_key(
+        &self,
+        ctx: OwnerKeyCallContext,
+        kid: TicketSigningKeyId,
+    ) -> BoxFuture<'_, OwnerKeyResult> {
+        Box::pin(async move {
+            let result = async {
+                owner::owner_retire_ticket_signing_key(
+                    self.storage.as_ref(),
+                    &self.organization,
+                    ctx,
+                    kid,
+                    &self.clock,
+                    &self.ids,
+                    &self.cache,
+                )
+                .await
+            }
+            .await;
+            if owner::should_wake_feed(&result) {
+                (self.on_revocation_feed_advanced)();
+            }
+            result
+        })
+    }
+    fn owner_revoke_key(
+        &self,
+        ctx: OwnerKeyCallContext,
+        kid: TicketSigningKeyId,
+    ) -> BoxFuture<'_, OwnerKeyResult> {
+        Box::pin(async move {
+            let result = async {
+                owner::owner_revoke_ticket_signing_key(
+                    self.storage.as_ref(),
+                    &self.organization,
+                    ctx,
+                    kid,
+                    &self.clock,
+                    &self.ids,
+                    &self.cache,
+                )
+                .await
+            }
+            .await;
+            if owner::should_wake_feed(&result) {
+                (self.on_revocation_feed_advanced)();
+            }
+            result
+        })
+    }
     fn stage_genesis_if_pending(&self) -> BoxFuture<'_, Result<bool, TicketKeyCustodyError>> {
         Box::pin(async move {
             let keks = self.keys()?;

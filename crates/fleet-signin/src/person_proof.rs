@@ -4,6 +4,11 @@ mod admission;
 mod compact_jwt;
 mod link_attachment;
 mod link_token;
+mod second_factor;
+pub use second_factor::{
+    PASSKEY_SECOND_FACTOR_METHOD, SecondFactorMethod,
+    TICKET_KEY_LIFECYCLE_FRESH_PASSKEY_WINDOW_SECONDS,
+};
 mod refusal;
 pub use link_attachment::PersonSocketAttachment;
 #[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
