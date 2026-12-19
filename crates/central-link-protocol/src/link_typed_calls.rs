@@ -21,7 +21,7 @@ use crate::{
         WorkspaceCollaborationRpc, WorkspaceJoinRequestRpc, WorkspaceMembershipRpc,
     },
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc, StartScheduleRunRpc},
-    session_action_approval_rpc::SessionActionApprovalRpc,
+    session_action_approval_rpc::{SessionActionApprovalRpc, SessionAdmissionApprovedRpc},
     session_create_rpc::{CreateSessionRpc, ExecuteCreateSessionRpc},
     session_lifecycle_rpc::CheckSessionStartEligibilityRpc,
     session_lifecycle_rpc::{
@@ -363,6 +363,7 @@ register_calls! {
     "approvalNotice" => ApprovalNotice(ApprovalNoticeRpc),
     "startScheduleRun" => StartScheduleRun(StartScheduleRunRpc, crate::schedule_rpc::ScheduleRunTarget, crate::schedule_rpc::StartScheduleRun, crate::schedule_rpc::StartScheduleRunReceipt),
     "createSession" => CreateSession(ExecuteCreateSessionRpc),
+    "sessionAdmissionApproved" => SessionAdmissionApproved(SessionAdmissionApprovedRpc),
     #[cfg(any(test, feature = "test-support"))] "macProbe" => MacProbe(test_calls::MacProbe),
 }
 
@@ -375,6 +376,7 @@ impl MacCall {
             Self::ApprovalNotice(_) => Some(crate::MacCallKind::ApprovalNotice),
             Self::StartScheduleRun(_) => Some(crate::MacCallKind::StartScheduleRun),
             Self::CreateSession(_) => Some(crate::MacCallKind::CreateSession),
+            Self::SessionAdmissionApproved(_) => Some(crate::MacCallKind::SessionAdmissionApproved),
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(_) => None,
         }

@@ -9,6 +9,9 @@ use workspace_model::s4a_wake_wire::{
 };
 
 use super::*;
+use crate::message_tools::{
+    SESSION_NOT_ADMITTED_NEXT_STEP, SESSION_NOT_ADMITTED_STATE, UNKNOWN_SESSION_ADMIT_NEXT_STEP,
+};
 
 const OPERATION: &str = "019f0000-0000-7000-8000-000000000001";
 const MINTED: &str = "019f0000-0000-7000-8000-000000000002";
@@ -443,6 +446,20 @@ fn an_unadmitted_wake_caller_is_told_to_admit_the_session_not_that_central_is_un
     assert_eq!(encoded, json!({"kind":"sessionNotAdmitted"}));
     assert_eq!(
         text,
-        "Session not admitted: this session is not registered with Central on this Mac. In this directly opened chat run `codex-router session admit --wait --json` and ask the Mac owner to approve the Switchboard card."
+        format!("{SESSION_NOT_ADMITTED_STATE}. {SESSION_NOT_ADMITTED_NEXT_STEP}")
+    );
+}
+
+#[test]
+fn an_unknown_wake_caller_gets_the_shared_identity_and_admission_guidance() {
+    let refused = WakeToolResult::<WakeAnswer>::Refused(WakeToolRefusal::Caller(
+        MessageCallerRefusal::UnknownSession,
+    ));
+
+    assert_eq!(
+        wake_answer_text(&refused),
+        format!(
+            "No session on this Mac matches the reported id. {UNKNOWN_SESSION_ADMIT_NEXT_STEP}"
+        )
     );
 }

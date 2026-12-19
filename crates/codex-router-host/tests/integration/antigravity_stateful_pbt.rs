@@ -123,6 +123,7 @@ impl Rig {
         let host = Box::pin(
             CollaborationRuntime::runtime_test_start_with_provider_clock(
                 CollaborationRuntimeInputs {
+                    mcp_stdio_bridge: None,
                     directory: path.to_owned(),
                     codex_home: path.to_owned(),
                     backend_socket: path.join("unused.sock"),

@@ -151,7 +151,7 @@ pub(super) async fn run_foreground_host(
         context,
     });
     let replacement_command = host_replacement_command(HostReplacementCommandInputs {
-        executable: current_executable,
+        executable: current_executable.clone(),
         router_root: router_root.clone(),
         port_overrides,
         remote_access,
@@ -165,14 +165,7 @@ pub(super) async fn run_foreground_host(
             &router_root,
             &external_provider_launches,
         )?,
-        std::env::current_exe()
-            .inspect_err(|error| {
-                tracing::warn!(
-                    %error,
-                    "the Host cannot name its own executable, so agents without HTTP MCP get no Router MCP servers"
-                );
-            })
-            .ok(),
+        Some(current_executable.clone()),
     );
     let mut config = HostConfig::new(HostConfigInputs {
         coordination_paths,
@@ -181,6 +174,10 @@ pub(super) async fn run_foreground_host(
         app_server_socket,
         managed_executable: codex_paths.managed_executable(),
         deadlines: HostDeadlines::production(),
+    })
+    .with_mcp_stdio_bridge(codex_router_host::McpStdioBridge {
+        executable: current_executable,
+        arguments: vec!["mcp-stdio-bridge".to_owned()],
     })
     .with_port_selection(ports.selection())
     .with_debug_port_isolation(isolated_debug)

@@ -18,8 +18,8 @@ mod message_tool_text;
 pub use message_tool_text::{
     ADDRESS_FORMAT, MESSAGE_ADDRESS_DESCRIPTION, MESSAGE_CLI_HELP, MESSAGE_INBOX_DESCRIPTION,
     MESSAGE_SEND_DESCRIPTION, MESSAGE_STATUS_DESCRIPTION, SESSION_NOT_ADMITTED_NEXT_STEP,
-    SESSION_NOT_ADMITTED_STATE, message_address_text, message_inbox_text, message_send_text,
-    message_status_text,
+    SESSION_NOT_ADMITTED_STATE, UNKNOWN_SESSION_ADMIT_NEXT_STEP, message_address_text,
+    message_inbox_text, message_send_text, message_status_text,
 };
 
 /// A v0 caller report beside the semantic input, supplied by the MCP client or CLI.

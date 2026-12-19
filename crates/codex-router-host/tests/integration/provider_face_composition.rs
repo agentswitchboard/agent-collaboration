@@ -53,6 +53,7 @@ async fn composed_acp_connection_admits_provider_without_codex_generation() {
         .expect("provider executable");
     let runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
             owner_human_id: Some(
                 message_board::HumanId::try_from("acp-owner".to_owned()).expect("owner"),
             ),
@@ -185,6 +186,7 @@ async fn app_server_socket_creates_and_prompts_with_the_owner_identity() {
     let owner = message_board::HumanId::try_from("tui-owner".to_owned()).expect("owner HumanId");
     let runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
             owner_human_id: Some(owner),
             directory: root.path().to_owned(),
             codex_home: root.path().to_owned(),

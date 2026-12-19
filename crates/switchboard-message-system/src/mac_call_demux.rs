@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Demultiplexes Central-to-Mac `MacCall` traffic across approval endings, approval notices,
-//! schedule runs, and remote session creation without blocking any lane on another. Every
-//! call it takes is answered or handed on: a lane that cannot take one hands it back, and it
+//! interactive admission wakes, schedule runs, and remote session creation without blocking
+//! any lane on another. Every call it takes is answered or handed on. A lane that cannot
+//! take one hands it back, and it
 //! is refused `UnknownCall` on the live link instead of being dropped (which would close it).
 
 use central_link_protocol::{LinkCallRefusal, MacCallKind};
@@ -15,6 +16,7 @@ use tokio::sync::watch;
 pub(crate) struct MacCallDemuxFeeders {
     pub(crate) approvals: Option<MacCallFeeder>,
     pub(crate) approval_notices: Option<MacCallFeeder>,
+    pub(crate) session_admission_approved: Option<MacCallFeeder>,
     pub(crate) schedules: Option<MacCallFeeder>,
     pub(crate) remote_create: Option<MacCallFeeder>,
 }
@@ -24,6 +26,7 @@ impl MacCallDemuxFeeders {
         [
             &self.approvals,
             &self.approval_notices,
+            &self.session_admission_approved,
             &self.schedules,
             &self.remote_create,
         ]
@@ -48,6 +51,7 @@ impl MacCallDemuxFeeders {
         match kind {
             Some(MacCallKind::DeliverEnding) => self.approvals.as_ref(),
             Some(MacCallKind::ApprovalNotice) => self.approval_notices.as_ref(),
+            Some(MacCallKind::SessionAdmissionApproved) => self.session_admission_approved.as_ref(),
             Some(MacCallKind::StartScheduleRun) => self.schedules.as_ref(),
             Some(MacCallKind::CreateSession) => self.remote_create.as_ref(),
             None => None,

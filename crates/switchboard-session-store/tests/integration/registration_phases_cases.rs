@@ -172,3 +172,81 @@ async fn registration_reopens_each_phase_and_settles_once() -> TestResult {
     assert_eq!(store.session_record(&original.target).await?, None);
     Ok(())
 }
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "A mismatched Codex registration or read is a test failure."
+)]
+async fn codex_launch_round_trips_as_registered_without_an_account_pin() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("provider-operations.sqlite");
+    let mut store = ProviderOperationStore::open(&path).await?;
+    let mut codex = record("codex-local", "codex-sidekick")?;
+    let attachment = attachment()?;
+    let launch = launch(StoredHarness::Codex);
+    let id = "codex-sidekick".parse()?;
+
+    let mut wrong_launch = launch.clone();
+    wrong_launch.agent_program = StoredHarness::Claude;
+    assert!(matches!(
+        store
+            .record_provider_launch(&codex, &attachment, &wrong_launch)
+            .await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    codex.antigravity_account_id = Some("019abcde-f001-7a23-8b45-6789abcdef30".parse()?);
+    assert!(matches!(
+        store
+            .record_provider_launch(&codex, &attachment, &launch)
+            .await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    codex.antigravity_account_id = None;
+    store
+        .record_provider_launch(&codex, &attachment, &launch)
+        .await?;
+    assert_eq!(
+        store.unsettled_provider_registrations().await?,
+        vec![(
+            codex.target.clone(),
+            ProviderRegistrationState::Launched {
+                attachment: attachment.clone(),
+                launch,
+            }
+        )]
+    );
+    assert_eq!(store.session_record(&codex.target).await?, None);
+
+    let binding = ProviderSessionBinding::new(CENTRAL_ID.parse()?);
+    store
+        .save_provider_registration(&codex.target, &attachment, &binding, 20)
+        .await?;
+    store.close().await?;
+
+    let mut reopened = ProviderOperationStore::open(&path).await?;
+    reopened.restrict_registered_reads(|_, _| true);
+    assert_eq!(
+        reopened.session_target(&id).await?,
+        Some(codex.target.clone())
+    );
+    let Some(switchboard_session_store::ProviderRegistrationRead::Readable(registered)) =
+        reopened.lookup_provider_registration(&id).await?
+    else {
+        return Err("the Codex binding was not readable".into());
+    };
+    assert_eq!(
+        (registered.target, registered.attachment, registered.binding),
+        (codex.target.clone(), attachment, binding)
+    );
+    codex.updated_at_ms = 20;
+    assert_eq!(
+        reopened.session_record(&codex.target).await?,
+        Some(codex.clone())
+    );
+    assert_eq!(
+        reopened.list_sessions(&codex.target.endpoint).await?,
+        vec![codex]
+    );
+    Ok(())
+}

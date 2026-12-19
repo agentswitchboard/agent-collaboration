@@ -17,6 +17,7 @@ use codex_router_host::{
 use crate::host_command::operator_client::{
     OperatorClientError, request_operator_terminal, send_operator_request_streaming,
 };
+use crate::session_approval_wait::{approval_link, resolve_approval_origin};
 use crate::session_command_contract::SWITCHBOARD_SESSION_VARIABLE;
 pub(crate) use crate::session_command_contract::{SESSION_ADMIT_HELP, SessionCommandError};
 
@@ -355,9 +356,12 @@ pub(crate) async fn run_session_admit<W: std::io::Write>(
         }
         AdmitAnswer::Pending(pending) => pending,
     };
+    let origin = resolve_approval_origin(&router_root).await?;
+    let approval_url = approval_link(&origin, &pending.approval_id)?;
     write_pending_admission(
         stdout,
         &pending,
+        &approval_url,
         arguments.json,
         arguments.wait,
         selection.choice.workspace_source,
@@ -420,7 +424,7 @@ struct AdmissionReport<'a, Summary> {
     summary: &'a Summary,
     workspace_source: WorkspaceSource,
     #[serde(skip_serializing_if = "Option::is_none")]
-    approval_url: Option<String>,
+    approval_url: Option<&'a str>,
 }
 
 /// A new chat waits for its Mac owner: print the approval, the owner's
@@ -428,6 +432,7 @@ struct AdmissionReport<'a, Summary> {
 fn write_pending_admission<W: std::io::Write>(
     stdout: &mut W,
     pending: &PendingSessionAdmissionSummary,
+    approval_url: &str,
     json: bool,
     waiting: bool,
     source: WorkspaceSource,
@@ -438,9 +443,7 @@ fn write_pending_admission<W: std::io::Write>(
             &AdmissionReport {
                 summary: pending,
                 workspace_source: source,
-                approval_url: Some(crate::session_approval_wait::approval_link(
-                    &pending.approval_id,
-                )),
+                approval_url: Some(approval_url),
             },
         )?;
         return writeln!(stdout);
@@ -451,11 +454,7 @@ fn write_pending_admission<W: std::io::Write>(
         pending.session_id
     )?;
     writeln!(stdout, "  approval id:        {}", pending.approval_id)?;
-    writeln!(
-        stdout,
-        "  approve in Switchboard: {}",
-        crate::session_approval_wait::approval_link(&pending.approval_id)
-    )?;
+    writeln!(stdout, "  approve in Switchboard: {approval_url}")?;
     writeln!(
         stdout,
         "  harness:            {} ({})",
@@ -472,8 +471,8 @@ fn write_pending_admission<W: std::io::Write>(
     }
     writeln!(
         stdout,
-        "Approve the session admission card in Switchboard. The Host can then finish the admission automatically. If it still needs to finish, run:\n  codex-router session admit --workspace {} --session {} --harness {} --approval-id {}",
-        pending.workspace_id, pending.session_id, pending.harness, pending.approval_id
+        "Approve the session admission card in Switchboard. The Host can then finish the admission automatically. To wait or confirm manually in this chat, run:\n  codex-router session admit --approval-id {} --wait --json",
+        pending.approval_id
     )
 }
 

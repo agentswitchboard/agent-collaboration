@@ -83,6 +83,7 @@ async fn started_host_retention_wakes_on_its_supervisor_and_store() {
                 message_roots: None,
                 antigravity_conversations_directory: Some(root.join("antigravity-conversations")),
                 collaboration_runtime: CollaborationRuntimeInputs {
+                    mcp_stdio_bridge: None,
                     directory: root.clone(),
                     codex_home: root.join("fixture-codex"),
                     backend_socket: root.join("missing-backend.sock"),

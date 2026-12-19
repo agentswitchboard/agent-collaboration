@@ -61,7 +61,7 @@ const BEHAVIOR_AGENT: &str = concat!(
 );
 
 /// Seeded and live sessions use this fixed data key across Host restarts.
-struct FixtureSessionKey;
+pub(super) struct FixtureSessionKey;
 
 impl codex_router_secret_store::data_key_custody::KeychainAccess for FixtureSessionKey {
     fn read_secret(
@@ -359,6 +359,7 @@ impl V10Stack {
         );
         let runtime = CollaborationRuntime::runtime_test_start_with_message_system(
             CollaborationRuntimeInputs {
+                mcp_stdio_bridge: None,
                 directory: self.collaboration.clone(),
                 codex_home: self.router_root.join("codex"),
                 backend_socket: self.router_root.join("b.sock"),

@@ -5,6 +5,9 @@ use central_tool_port::{
     MessageFrontRefusal, RefusalReason, RemovedField, WorkspaceResult,
 };
 use serde_json::{Value, json};
+use switchboard_coordination_ports::message_tools::{
+    SESSION_NOT_ADMITTED_NEXT_STEP, UNKNOWN_SESSION_ADMIT_NEXT_STEP,
+};
 use switchboard_workspace_ports::link_tool_result::{LinkToolOutput, LinkToolResult};
 
 use super::{
@@ -547,14 +550,27 @@ fn an_unadmitted_session_is_told_to_admit_itself_not_that_central_is_unavailable
         wording.state,
         "Session not admitted: this session is not registered with Central on this Mac"
     );
-    assert_eq!(
-        wording.next_step,
-        "In this directly opened chat run `codex-router session admit --wait --json` and ask the Mac owner to approve the Switchboard card."
-    );
+    assert_eq!(wording.next_step, SESSION_NOT_ADMITTED_NEXT_STEP);
     assert!(
         !output.text.contains("Central unavailable"),
         "{}",
         output.text
+    );
+    assert!(!output.result.succeeded());
+}
+
+#[test]
+fn an_unknown_link_caller_keeps_its_state_and_gets_the_shared_admission_guidance() {
+    let code = LinkRefusal::Caller {
+        reason: MessageCallerRefusal::UnknownSession,
+    };
+    let output = link_tool_output(LinkToolResult::Refused { code });
+
+    assert_eq!(
+        output.text,
+        format!(
+            "Unknown caller: this Mac has no session with that ID. {UNKNOWN_SESSION_ADMIT_NEXT_STEP}"
+        )
     );
     assert!(!output.result.succeeded());
 }

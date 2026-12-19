@@ -10,8 +10,9 @@ use codex_router_host::{
 use super::{FullAccessRequestArguments, run_request_full_access};
 use crate::session_command_contract::SessionCommandError;
 use crate::session_test_host::{
-    APPROVAL, WORKSPACE, answer_approval, approval, manual_clock, operator_socket_root,
-    serve_script, serve_socket_script, snapshot, with_socket_polls_driven,
+    APPROVAL, APPROVAL_URL, WORKSPACE, answer_approval, approval, enrolled_operator_socket_root,
+    manual_clock, operator_socket_root, serve_script, serve_socket_script, snapshot,
+    with_socket_polls_driven,
 };
 
 const FULL_ACCESS: SessionApprovalAction = SessionApprovalAction::SessionFullAccess;
@@ -108,7 +109,7 @@ fn it_parses_one_create_or_one_elevation_and_nothing_else() {
 
 #[tokio::test]
 async fn a_request_prints_the_owners_link_and_the_id_to_pass() {
-    let root = operator_socket_root();
+    let root = enrolled_operator_socket_root().await;
     let server = serve_script(
         root.path(),
         vec![answer_approval(approval(
@@ -137,9 +138,7 @@ async fn a_request_prints_the_owners_link_and_the_id_to_pass() {
     );
     let printed = String::from_utf8(stdout).unwrap();
     assert!(
-        printed.contains(&format!(
-            "  approve in Switchboard: https://app.getagentswitchboard.com/approvals/{APPROVAL}\n"
-        )),
+        printed.contains(&format!("  approve in Switchboard: {APPROVAL_URL}\n")),
         "{printed}"
     );
     assert!(
@@ -151,13 +150,47 @@ async fn a_request_prints_the_owners_link_and_the_id_to_pass() {
 }
 
 #[tokio::test]
+async fn a_request_without_an_enrolled_origin_can_print_only_the_json_summary() {
+    for json in [false, true] {
+        let root = operator_socket_root();
+        let pending = approval(FULL_ACCESS, SessionApprovalStanding::Pending);
+        let server = serve_script(root.path(), vec![answer_approval(pending.clone())]);
+        let mut arguments = create_arguments(false, root.path());
+        arguments.json = json;
+        let mut stdout = Vec::new();
+
+        let outcome = run_request_full_access(arguments, &manual_clock(), &mut stdout).await;
+
+        if json {
+            outcome.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&stdout).unwrap(),
+                serde_json::to_value(pending).unwrap()
+            );
+        } else {
+            assert!(matches!(
+                outcome,
+                Err(crate::CliError::Session(
+                    SessionCommandError::MissingApprovalOrigin
+                ))
+            ));
+            assert!(stdout.is_empty());
+        }
+        assert!(matches!(
+            server.await.unwrap().as_slice(),
+            [OperatorRequest::RequestFullAccess { .. }]
+        ));
+    }
+}
+
+#[tokio::test]
 async fn wait_reports_approval_or_refuses_a_decline_without_using_it() {
     for (decision, approved) in [
         (SessionApprovalStanding::Approved, true),
         (SessionApprovalStanding::Declined, false),
         (SessionApprovalStanding::Expired, false),
     ] {
-        let root = operator_socket_root();
+        let root = enrolled_operator_socket_root().await;
         let server = serve_script(
             root.path(),
             vec![
@@ -173,6 +206,14 @@ async fn wait_reports_approval_or_refuses_a_decline_without_using_it() {
             run_request_full_access(create_arguments(true, root.path()), &clock, &mut stdout),
         )
         .await;
+        if approved {
+            answered.unwrap();
+        } else {
+            assert!(matches!(
+                answered,
+                Err(crate::CliError::Session(SessionCommandError::NotApproved { standing, .. })) if standing == decision
+            ));
+        }
         let received = server.await.unwrap();
         // One raise, then only reads: the CLI never uses the approval.
         assert!(matches!(
@@ -185,7 +226,6 @@ async fn wait_reports_approval_or_refuses_a_decline_without_using_it() {
         )));
         assert_eq!(received.len(), 3);
         let printed = String::from_utf8(stdout).unwrap();
-        assert_eq!(answered.is_ok(), approved, "{decision:?}");
         assert_eq!(
             printed.contains(&format!("Approved. Pass fullAccessApprovalId {APPROVAL}")),
             approved,
@@ -196,7 +236,7 @@ async fn wait_reports_approval_or_refuses_a_decline_without_using_it() {
 
 #[tokio::test]
 async fn wait_retries_an_interrupted_read_without_raising_again() {
-    let root = operator_socket_root();
+    let root = enrolled_operator_socket_root().await;
     let server = serve_socket_script(
         root.path(),
         vec![
@@ -240,7 +280,7 @@ async fn wait_retries_an_interrupted_read_without_raising_again() {
 
 #[tokio::test]
 async fn wait_surfaces_the_hosts_untyped_failure_as_an_approval_call_error() {
-    let root = operator_socket_root();
+    let root = enrolled_operator_socket_root().await;
     let refusal = "Central temporarily unavailable";
     let server = serve_script(
         root.path(),

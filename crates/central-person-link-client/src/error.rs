@@ -24,13 +24,13 @@ pub enum FleetCredentialError {
     #[error("Fleet credentials require the macOS login Keychain")]
     UnsupportedPlatform,
     #[error(
-        "Central login missing from the Keychain. Run codex-router central login --target <file>"
+        "Central login missing from the Keychain. Run codex-router central login [--target <file>] (for chat admission or listing this Mac's allowed workspaces without person login, run codex-router session default-workspace show --json)."
     )]
     Missing,
     #[error("could not read the Fleet credential from the login Keychain")]
     Read,
     #[error(
-        "the saved Central login cannot be read. Run codex-router central login --target <file> again"
+        "the saved Central login cannot be read. Run codex-router central login [--target <file>] again (for chat admission or listing this Mac's allowed workspaces without person login, run codex-router session default-workspace show --json)."
     )]
     InvalidStoredCredential,
     #[error("could not open the Central login refresh lock")]
@@ -42,7 +42,7 @@ pub enum FleetCredentialError {
     )]
     Changed,
     #[error(
-        "the saved Central credential may have been spent ({0}). Run codex-router central login --target <file> again"
+        "the saved Central credential may have been spent ({0}). Run codex-router central login [--target <file>] again (for chat admission or listing this Mac's allowed workspaces without person login, run codex-router session default-workspace show --json)."
     )]
     SignInAgain(RefreshUncertainty),
     #[error("could not sign the Fleet DPoP proof")]

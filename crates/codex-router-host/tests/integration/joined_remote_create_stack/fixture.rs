@@ -21,7 +21,7 @@ mod wire_tap;
 use approvals::{CountedProofs, NoticeHold, NoticePauses, PromptTap};
 use link_kinds::LinkKinds;
 pub(super) use wire_tap::WireLog;
-use wire_tap::WireTap;
+pub(crate) use wire_tap::{RegistrationHold, WireTap};
 
 use std::{net::SocketAddr, path::Path, sync::Arc};
 
@@ -67,7 +67,7 @@ use switchboard_message_system::{
 };
 use switchboard_session_registration::{
     InteractiveSessionAdmissionService, InteractiveSessionCredentials, OperatorWorkspaceSelection,
-    ProviderStartAuthority,
+    ProviderStartAuthority, SessionAdmissionPushWake,
 };
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
@@ -120,6 +120,11 @@ pub(super) struct MacNode {
     api_task: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
+struct MacStartOptions<'a> {
+    service_folder: &'a str,
+    admission_push: Option<Arc<SessionAdmissionPushWake>>,
+}
+
 impl MacNode {
     async fn start(
         central: &MachineLinkFixture,
@@ -128,8 +133,12 @@ impl MacNode {
         grant_req_id: &str,
         service_uuid: &str,
         epoch_uuid: &str,
-        service_folder: &str,
+        options: MacStartOptions<'_>,
     ) -> Self {
+        let MacStartOptions {
+            service_folder,
+            admission_push,
+        } = options;
         let enrolled = EnrolledFixtureMac::enroll(
             central.root_path(),
             name,
@@ -228,11 +237,15 @@ impl MacNode {
                 clock.clone(),
                 Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
                 move |events| {
-                    events
+                    let events = events
                         .with_remote_create_executor(executors.remote_create)
                         .with_approval_notice_delivery(notice_port)
                         .with_approval_link(approval_link)
-                        .with_schedule_run_executor(executors.schedule_runs)
+                        .with_schedule_run_executor(executors.schedule_runs);
+                    match admission_push {
+                        Some(wake) => events.with_session_admission_approved(wake),
+                        None => events,
+                    }
                 },
             )
             .await;
@@ -507,15 +520,22 @@ impl TwoMacRemoteCreateStack {
     pub(super) async fn start() -> Self {
         // The in-process client receives its bearer directly. Keep the real
         // control socket below SUN_LEN even with a long temporary root.
-        Self::start_with_service_folder("api").await
+        Self::start_with_options("api", None).await
     }
 
     pub(super) async fn start_for_cli() -> Self {
         // The compiled client discovers tokens only beside this exact directory.
-        Self::start_with_service_folder("agent-communication").await
+        Self::start_with_options("agent-communication", None).await
     }
 
-    async fn start_with_service_folder(service_folder: &str) -> Self {
+    pub(super) async fn start_with_admission_push(wake: Arc<SessionAdmissionPushWake>) -> Self {
+        Self::start_with_options("api", Some(wake)).await
+    }
+
+    async fn start_with_options(
+        service_folder: &str,
+        admission_push: Option<Arc<SessionAdmissionPushWake>>,
+    ) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
         let central = start_session_link_fixture(clock.clone()).await.unwrap();
         let runtime = central
@@ -563,7 +583,10 @@ impl TwoMacRemoteCreateStack {
             "019f0000-0000-7000-8000-00000000ca01",
             "019c0000-0000-7000-8000-00000000a101",
             "019c0000-0000-7000-8000-00000000e001",
-            service_folder,
+            MacStartOptions {
+                service_folder,
+                admission_push,
+            },
         )
         .await;
         let mac_b = MacNode::start(
@@ -573,7 +596,10 @@ impl TwoMacRemoteCreateStack {
             "019f0000-0000-7000-8000-00000000cb01",
             "019c0000-0000-7000-8000-00000000b202",
             "019c0000-0000-7000-8000-00000000e002",
-            service_folder,
+            MacStartOptions {
+                service_folder,
+                admission_push: None,
+            },
         )
         .await;
         mac_b.supervisor.set_owner_human_id_for_test(

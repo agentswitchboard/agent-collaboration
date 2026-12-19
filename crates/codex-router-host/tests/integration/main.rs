@@ -35,6 +35,7 @@ mod joined_schedule_stack;
 mod joined_wake_stack;
 mod journal_failure_isolation;
 mod maintenance_authority;
+mod managed_codex_admission;
 mod native_claude_catalogue;
 #[path = "../support/operator_client.rs"]
 mod operator_client;

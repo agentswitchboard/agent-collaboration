@@ -55,6 +55,7 @@ async fn start_and_stop_host(root: &Path) {
     let clock = crate::provider_test_clock();
     let mut runtime = CollaborationRuntime::start_with_test_clock(
         CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
             directory: root.to_path_buf(),
             codex_home: root.to_path_buf(),
             backend_socket: root.join("backend.sock"),

@@ -112,6 +112,10 @@ impl CodexAppServerDeliveryRoute {
                 ),
             ));
         }
+        self.holder
+            .restore_managed_bearer(&String::from(request.target.session_id.clone()))
+            .await
+            .map_err(|_| DeliveryContractError::ClientOperation)?;
         let generation = admission.generation().clone();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut effects = NativeEffectEvidence {

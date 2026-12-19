@@ -3,16 +3,17 @@
 //! with the Mac owner's decisions made through the object's own Person entry
 //! point and time moved only on the fixture's one injected clock.
 use super::fixture::{ConnectedLink, Fixture, MACHINE_ID, approve_machine, grant, receive};
-use central_link_protocol::DataFrame;
 use central_link_protocol::person_link_rpc::{PersonSessionApprovalOp, PersonSessionApprovalReply};
+use central_link_protocol::{DataFrame, SessionAdmissionApprovedTarget};
 use central_storage::BatchOutcome;
 use collaboration_central_conformance::session_link_scenarios::session_workspace_allowance_batch;
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     session_approval_scenarios::{
         OwnerFloorRevision, SessionApprovalPeople, check_session_admission,
-        check_session_admission_crash_recovery, check_session_approval_revision_pins,
-        check_session_approvals_are_not_join_requests, check_session_full_access,
+        check_session_admission_crash_recovery, check_session_admission_push,
+        check_session_approval_revision_pins, check_session_approvals_are_not_join_requests,
+        check_session_full_access,
     },
     signin_fixtures as signed,
 };
@@ -172,6 +173,43 @@ fn people() -> Result<SessionApprovalPeople> {
         owner: signed::OWNER.parse()?,
         member: signed::MEMBER.parse()?,
     })
+}
+
+#[tokio::test]
+async fn workerd_session_admission_push_requires_commit_and_a_capable_link() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = async {
+        floors(&fixture).await?;
+        let target = SessionAdmissionApprovedTarget {
+            organization_id: fixture.organization.clone(),
+            machine_id: MACHINE_ID.parse()?,
+            enrollment_id: fixture.enrollment.clone(),
+        };
+        let owner = signed::OWNER.parse()?;
+        let store = fixture.runtime();
+        check_session_admission_push(
+            &target,
+            &owner,
+            async || welcomed_socket(&fixture, &fixture.token).await,
+            async |batch| store.run_batch(batch).await,
+            async |op| person_call(&fixture, &owner, true, op).await,
+            async |operation_id| {
+                store
+                    .inject_engine_commit_fault(fleet_runtime::EngineCommitFault {
+                        key: collaboration_central_core::engine_probe::InstanceKey(
+                            operation_id.to_string(),
+                        ),
+                        kind: fleet_runtime::EngineCommitFaultKind::Unavailable,
+                    })
+                    .await;
+                Ok(())
+            },
+        )
+        .await
+    }
+    .await;
+    fixture.close().await?;
+    observed
 }
 
 #[tokio::test]

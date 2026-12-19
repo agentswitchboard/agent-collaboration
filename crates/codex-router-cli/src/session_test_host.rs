@@ -7,11 +7,23 @@ use codex_router_host::{
     RemoteControlCondition, RouterCondition, SessionApprovalAction, SessionApprovalStanding,
     SessionApprovalSummary, TerminalClassification, decode_operator_request, encode_operator_frame,
 };
+use codex_router_secret_store::{
+    data_key_custody::{DataKeyCreation, KeyDurability, PooledCredentialDataKey},
+    model::SecretStoreError,
+};
 use router_clock::RuntimeClock as _;
+use std::{path::Path, sync::Arc};
+use switchboard_machine_enrollment::{
+    BindingGeneration, ConditionalWrite, CredentialStore as _, EnrollmentBinding,
+    EnrollmentContext, RefreshCredential, SecretValue, SignInDeployment,
+};
+use switchboard_machine_enrollment_store::{DataKeyCustody, MachineEnrollmentStore};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 pub(crate) const WORKSPACE: &str = "019f0000-0000-7000-8000-000000000701";
 pub(crate) const APPROVAL: &str = "019f0000-0000-7000-8000-000000000a01";
+pub(crate) const APPROVAL_URL: &str =
+    "https://sign-in.example/approvals/019f0000-0000-7000-8000-000000000a01";
 
 /// One scripted Host answer to the request it received.
 pub(crate) type ScriptedAnswer = Box<dyn FnOnce(OperatorRequest) -> HostTerminalResponse + Send>;
@@ -23,6 +35,73 @@ pub(crate) fn operator_socket_root() -> tempfile::TempDir {
         .rand_bytes(4)
         .tempdir()
         .unwrap()
+}
+
+struct InMemoryFixtureCustody;
+
+impl DataKeyCustody for InMemoryFixtureCustody {
+    fn load(
+        &self,
+        _: DataKeyCreation,
+    ) -> impl Future<Output = Result<PooledCredentialDataKey, SecretStoreError>> + Send {
+        std::future::ready(Ok(PooledCredentialDataKey::from_bytes([0x71; 32])))
+    }
+
+    fn durability(&self) -> KeyDurability {
+        KeyDurability::MemoryOnly
+    }
+}
+
+pub(crate) async fn write_approval_enrollment(root: &Path) -> MachineEnrollmentStore {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let clock = Arc::new(manual_clock());
+    let machine = switchboard_credentials_store::load_or_create_machine_id_with_clock(
+        root,
+        clock.as_ref(),
+        clock.utc_now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
+    let store = MachineEnrollmentStore::open(
+        &root.join(switchboard_credentials_store::CREDENTIALS_DATABASE),
+        InMemoryFixtureCustody,
+        machine.clone(),
+        clock,
+    )
+    .await
+    .unwrap();
+    let binding = EnrollmentBinding {
+        context: EnrollmentContext {
+            machine_id: machine,
+            organization_id: "019f0000-0000-7000-8000-000000000557".parse().unwrap(),
+            deployment: SignInDeployment::new("https://sign-in.example/".parse().unwrap()).unwrap(),
+        },
+        generation: BindingGeneration::from_persisted(1).unwrap(),
+        credential: RefreshCredential {
+            enrollment_id: "019f0000-0000-7000-8000-000000000556".parse().unwrap(),
+            refresh_token: SecretValue::new("fixture-first-refresh".to_owned()).unwrap(),
+        },
+        owner_person_id: None,
+    };
+    assert_eq!(
+        store
+            .replace(BindingGeneration::EMPTY, &binding)
+            .await
+            .unwrap(),
+        ConditionalWrite::Applied
+    );
+    store
+}
+
+pub(crate) async fn enrolled_operator_socket_root() -> tempfile::TempDir {
+    let root = operator_socket_root();
+    write_approval_enrollment(root.path())
+        .await
+        .close()
+        .await
+        .unwrap();
+    root
 }
 
 pub(crate) fn snapshot() -> HostSnapshot {

@@ -105,6 +105,7 @@ async fn capture_turns() -> CaptureResult<()> {
     }
     let runtime = CollaborationRuntime::start_with_external_providers(
         CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
             owner_human_id: Some(message_board::HumanId::try_from(OWNER.to_owned())?),
             directory: service_directory.clone(),
             codex_home: private_child(&options.runtime_dir, "empty-codex-catalog")?,

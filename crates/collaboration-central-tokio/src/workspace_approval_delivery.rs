@@ -14,8 +14,8 @@ use central_link_protocol::{
     },
 };
 use collaboration_central_core::{
-    LinkCallCompletion, MachineLinkRequestAuthority, TYPED_LINK_CALL_TIMEOUT, WorkspaceRuntime,
-    finish_mac_call,
+    CommittedSessionAdmissionApproval, LinkCallCompletion, MachineLinkRequestAuthority,
+    TYPED_LINK_CALL_TIMEOUT, WorkspaceRuntime, finish_mac_call,
 };
 use fleet_rpc::{CallFailure, Envelope};
 use router_clock::RuntimeClock;
@@ -26,6 +26,21 @@ use std::{
 };
 
 type Runtime = WorkspaceRuntime<ObjectStorage, TokioWorkspaceStores>;
+
+async fn push_session_admission_approved(
+    approval: CommittedSessionAdmissionApproval,
+    registry: MachinePushRegistry,
+    clock: Arc<dyn RuntimeClock>,
+) {
+    let organization = approval.organization_id.clone();
+    let call = approval.into_mac_call();
+    let address = MacCallAddress::from(&call);
+    let correlation = FreshCorrelationId::mint_at(clock.now().unix_millis());
+    let deadline = clock.monotonic_now().after(TYPED_LINK_CALL_TIMEOUT);
+    if let Ok(pending) = registry.queue_call(&organization, correlation, call, address, deadline) {
+        let _ = pending.wait(clock.as_ref()).await;
+    }
+}
 
 #[derive(Clone, Default)]
 pub(super) struct ApprovalDeadlineTasks {
@@ -43,6 +58,21 @@ impl ApprovalDeadlineTasks {
                 () = completion => {}
             }
         });
+    }
+
+    pub(super) fn session_admission_approval_observer(
+        &self,
+        registry: MachinePushRegistry,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Arc<dyn Fn(CommittedSessionAdmissionApproval) + Send + Sync> {
+        let tasks = self.clone();
+        Arc::new(move |approval| {
+            tasks.schedule(Box::pin(push_session_admission_approved(
+                approval,
+                registry.clone(),
+                clock.clone(),
+            )));
+        })
     }
 
     #[cfg(feature = "test-support")]

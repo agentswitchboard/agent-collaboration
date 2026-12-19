@@ -55,6 +55,26 @@ impl CollaborationRuntime {
         start: MessageSystemTestStart,
         worker_clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> io::Result<Self> {
+        Self::start_message_fixture(inputs, providers, start, worker_clock, false).await
+    }
+
+    /// Serves the same authenticated callers and raw ACP refusal as a production Host.
+    pub async fn runtime_test_start_with_authenticated_message_system(
+        inputs: CollaborationRuntimeInputs,
+        providers: Vec<crate::ExternalProviderStartup>,
+        start: MessageSystemTestStart,
+        worker_clock: Arc<dyn router_clock::RuntimeClock>,
+    ) -> io::Result<Self> {
+        Self::start_message_fixture(inputs, providers, start, worker_clock, true).await
+    }
+
+    async fn start_message_fixture(
+        inputs: CollaborationRuntimeInputs,
+        providers: Vec<crate::ExternalProviderStartup>,
+        start: MessageSystemTestStart,
+        worker_clock: Arc<dyn router_clock::RuntimeClock>,
+        enforce_mcp_session_auth: bool,
+    ) -> io::Result<Self> {
         let MessageSystemTestStart {
             router_root,
             message_system,
@@ -100,9 +120,17 @@ impl CollaborationRuntime {
             worker_clock,
             Some(startup),
             None,
-            false,
+            enforce_mcp_session_auth,
         ))
         .await
+    }
+
+    /// The enrolled runtime's real registrar for seeding an ordinary operator-created parent.
+    #[cfg(feature = "test-support")]
+    pub fn registration_for_test(
+        &self,
+    ) -> Option<&switchboard_session_registration::ProviderSessionRegistration> {
+        self.registration.as_ref()?.get()
     }
 
     /// The runtime's managed provider supervisor, for tests that start sessions through it.

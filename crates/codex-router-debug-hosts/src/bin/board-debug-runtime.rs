@@ -58,6 +58,7 @@ async fn run_board_runtime() -> Result<(), Box<dyn Error>> {
     // Keep the normal Codex state path. No native process or stored-session read
     // is requested by this launcher; the native endpoint remains unavailable.
     let inputs = CollaborationRuntimeInputs {
+        mcp_stdio_bridge: None,
         owner_human_id: None,
         directory: directory.clone(),
         codex_home: home.join(".codex"),

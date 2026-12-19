@@ -224,6 +224,7 @@ impl AcpBusyHost {
         let runtime = Box::pin(
             CollaborationRuntime::runtime_test_start_with_provider_clock(
                 CollaborationRuntimeInputs {
+                    mcp_stdio_bridge: None,
                     owner_human_id: Some(owner),
                     directory: root.path().to_owned(),
                     codex_home: root.path().to_owned(),

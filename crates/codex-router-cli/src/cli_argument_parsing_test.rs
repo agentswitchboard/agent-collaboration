@@ -5,6 +5,53 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 #[test]
+fn documented_top_level_subcommands_match_the_router_parser() {
+    let table: std::collections::BTreeMap<String, Vec<String>> = serde_json::from_str(
+        include_str!("../../../verification/tooling/cli-subcommands.json"),
+    )
+    .expect("CLI subcommand table should be a JSON map");
+    let (_, parser) = include_str!("cli_argument_parsing.rs")
+        .split_once("fn parse_after_binary(")
+        .expect("entrypoint for top-level command dispatch");
+    let (_, dispatch) = parser
+        .split_once("match command.as_str() {\n")
+        .expect("top-level command match");
+    let (arms, _) = dispatch
+        .split_once("\n        }\n")
+        .expect("end of the top-level command match");
+
+    // The documented vocabulary covers all platform branches and bare aliases.
+    // Nested subcommands and option spellings are validated by their own parsers.
+    let mut commands = Vec::new();
+    for line in arms.lines() {
+        let Some(arm) = line.strip_prefix("            ") else {
+            continue;
+        };
+        if arm.starts_with(' ') {
+            continue;
+        }
+        let Some((pattern, _)) = arm.split_once(" =>") else {
+            continue;
+        };
+        if pattern == "unknown" {
+            continue;
+        }
+        for alternative in pattern.split(" | ") {
+            let name = alternative
+                .strip_prefix('"')
+                .and_then(|literal| literal.strip_suffix('"'))
+                .expect("top-level command match uses literal alternatives");
+            if !name.starts_with('-') {
+                commands.push(name);
+            }
+        }
+    }
+    commands.sort_unstable();
+
+    assert_eq!(commands, table["codex-router"]);
+}
+
+#[test]
 fn serve_session_pin_idle_ttl_defaults_to_75_minutes_and_accepts_override() {
     let mut default_parser = ArgumentParser::new(Vec::new());
     let default_command = ServeCommand::parse(&mut default_parser)

@@ -13,7 +13,8 @@ use codex_router_host::{
 };
 
 use crate::session_approval_wait::{
-    CHECK_REQUEST_DEADLINE, approval_link, approved, session_approval_over_socket, wait_for_owner,
+    CHECK_REQUEST_DEADLINE, approval_link, approved, resolve_approval_origin,
+    session_approval_over_socket, wait_for_owner,
 };
 use crate::session_command_contract::SessionCommandError;
 
@@ -116,7 +117,14 @@ pub(crate) async fn run_request_full_access<W: std::io::Write>(
         CHECK_REQUEST_DEADLINE,
     )
     .await?;
-    write_raised(stdout, &raised, &arguments).map_err(SessionCommandError::Output)?;
+    if arguments.json {
+        write_approval_json(stdout, &raised).map_err(SessionCommandError::Output)?;
+    } else {
+        let origin = resolve_approval_origin(&router_root).await?;
+        let approval_url = approval_link(&origin, &raised.approval_id)?;
+        write_raised(stdout, &raised, &arguments, &approval_url)
+            .map_err(SessionCommandError::Output)?;
+    }
     if !arguments.wait || raised.standing.is_settled() {
         return Ok(());
     }
@@ -134,10 +142,7 @@ pub(crate) async fn run_request_full_access<W: std::io::Write>(
     })
     .await?;
     if arguments.json {
-        serde_json::to_writer(&mut *stdout, &settled)
-            .map_err(std::io::Error::other)
-            .map_err(SessionCommandError::Output)?;
-        writeln!(stdout).map_err(SessionCommandError::Output)?;
+        write_approval_json(stdout, &settled).map_err(SessionCommandError::Output)?;
     }
     let approval_id = approved(settled)?;
     if !arguments.json {
@@ -158,15 +163,20 @@ fn target_label(target: &FullAccessTargetRequest) -> &'static str {
     }
 }
 
+fn write_approval_json<W: std::io::Write>(
+    stdout: &mut W,
+    approval: &SessionApprovalSummary,
+) -> std::io::Result<()> {
+    serde_json::to_writer(&mut *stdout, approval)?;
+    writeln!(stdout)
+}
+
 fn write_raised<W: std::io::Write>(
     stdout: &mut W,
     raised: &SessionApprovalSummary,
     arguments: &FullAccessRequestArguments,
+    approval_url: &str,
 ) -> std::io::Result<()> {
-    if arguments.json {
-        serde_json::to_writer(&mut *stdout, raised)?;
-        return writeln!(stdout);
-    }
     let what = match &arguments.target {
         FullAccessTargetRequest::Create { operation_id } => {
             format!("start {operation_id} in full access")
@@ -177,11 +187,7 @@ fn write_raised<W: std::io::Write>(
     };
     writeln!(stdout, "This Mac's owner must approve: {what}.")?;
     writeln!(stdout, "  approval id:        {}", raised.approval_id)?;
-    writeln!(
-        stdout,
-        "  approve in Switchboard: {}",
-        approval_link(&raised.approval_id)
-    )?;
+    writeln!(stdout, "  approve in Switchboard: {approval_url}")?;
     writeln!(stdout, "  workspace:          {}", raised.workspace_id)?;
     writeln!(stdout, "  expires at:         {}", raised.expires_at)?;
     match (raised.standing, arguments.wait) {

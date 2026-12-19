@@ -98,8 +98,16 @@ const repositoryFiles: Readonly<Record<string, string>> = {
   ".github/workflows/ci.yml": [
     "run: node verification/tooling/check-tui-input-ownership.ts",
     "run: node verification/tooling/prepare-sqlx.ts --check",
+    "run: node verification/tooling/check-agent-skills-drift.ts",
   ].join("\n"),
   "verification/tooling/check-tui-input-ownership.ts": 'import "./rust-source-mask.ts";\n',
+  "verification/tooling/check-agent-skills-drift.ts":
+    'import "./cli-subcommands.json" with { type: "json" };\n',
+  "verification/tooling/cli-subcommands.json": "{}\n",
+  "crates/codex-router-cli/src/cli_argument_parsing_test.rs":
+    'include_str!("../../../verification/tooling/cli-subcommands.json");',
+  "crates/agent-collaboration/src/link_command_groups_test.rs":
+    'include_str!("../../../verification/tooling/cli-subcommands.json");',
   "verification/tooling/rust-source-mask.ts": "export {};\n",
   "verification/tooling/prepare-sqlx.ts": "export {};\n",
   "verification/tooling/proof.test.ts": "export {};\n",
@@ -152,12 +160,33 @@ test("documentation-only changes need neither Cargo nor any job beyond the gate"
   assert.deepEqual(
     evaluatePrecheck(
       "pull_request",
-      ["docs/specs/foo.md", "agent-skills/agent-collaboration/SKILL.md"],
+      ["docs/specs/foo.md", "docs/agent-guidance-notes/foo.md"],
       verificationInputs,
     ),
     { needsCargo: false, docsOnly: true, tsOnly: false },
   );
   assert.equal(plan(["docs/specs/foo.md"]).mode, "docs");
+});
+
+test("each agent guidance tree reaches the TypeScript checks alongside ordinary docs", (): void => {
+  for (const guidancePath of [
+    "agent-skills/agent-collaboration/SKILL.md",
+    "docs/agent-guidance/agent-collaboration.md",
+    ".agents/skills/verify-codex-router/references/interactive-session-admission.md",
+  ]) {
+    const changedPaths = ["docs/specs/foo.md", guidancePath];
+    assert.equal(isPureDocPath(guidancePath), false, guidancePath);
+    assert.deepEqual(evaluatePrecheck("pull_request", changedPaths, verificationInputs), {
+      needsCargo: false,
+      docsOnly: false,
+      tsOnly: true,
+    });
+    const guidancePlan = plan(changedPaths);
+    assert.equal(guidancePlan.mode, "ts_only", guidancePath);
+    assert.equal(guidancePlan.runTs, true, guidancePath);
+    assert.equal(guidancePlan.runRust, false, guidancePath);
+    assert.equal(guidancePlan.runTests, false, guidancePath);
+  }
 });
 
 test("isolated TypeScript tooling with no Rust consumer or CI guard stays TypeScript-only", (): void => {
@@ -247,6 +276,7 @@ test("CI guard scripts and the modules they import run the Rust jobs that execut
     "verification/tooling/check-tui-input-ownership.ts",
     "verification/tooling/rust-source-mask.ts",
     "verification/tooling/prepare-sqlx.ts",
+    "verification/tooling/check-agent-skills-drift.ts",
   ]) {
     assert.equal(evaluatePrecheck("pull_request", [guard], verificationInputs).needsCargo, true);
     const guardPlan = plan([guard]);
@@ -274,6 +304,14 @@ test("CI guard scripts and the modules they import run the Rust jobs that execut
       guard,
     );
   }
+});
+
+test("subcommand table changes reach the Rust tests for both of its CLI consumers", (): void => {
+  const tablePlan = plan(["verification/tooling/cli-subcommands.json"]);
+  assert.equal(tablePlan.mode, "scoped");
+  assert.equal(tablePlan.runRust, true);
+  assert.equal(tablePlan.runTests, true);
+  assert.deepEqual(tablePlan.testPackages, ["agent-collaboration", "codex-router-cli"]);
 });
 
 test("offline SQLx metadata runs SQLx checks, Worker conformance and the quota stage together", (): void => {

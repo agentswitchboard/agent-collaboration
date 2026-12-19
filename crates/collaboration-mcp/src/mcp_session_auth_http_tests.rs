@@ -59,6 +59,69 @@ fn tool_call(id: u64, name: &str, arguments: Value) -> Value {
     })
 }
 
+#[tokio::test]
+async fn codex_create_tools_refuse_unproven_callers_and_missing_lifecycle() {
+    let directory = tempfile::tempdir().unwrap();
+    let registry = Arc::new(SessionMcpTokenRegistry::new());
+    let parent = test_session("codex-parent");
+    let bearer = registry.mint_bound(parent.clone(), None).unwrap();
+    let auth = format!("Bearer {}", bearer.bearer_token());
+    let endpoint = json!({"serviceId":TEST_SERVICE_ID,"endpointId":"codex-local"});
+    let description = serde_json::from_value(json!({
+        "endpoint":endpoint,"label":"Codex auth fixture",
+        "availability":{"state":"available","observedAt":"2026-09-19T00:00:00Z"},
+        "channels":[{"kind":"acp","transport":"unixJsonLines","path":"absent.sock",
+            "schemaDigest":format!("sha256:{}", collaboration_protocol::ACP_SCHEMA_DIGEST)}]
+    }))
+    .unwrap();
+    let application = test_identity()
+        .with_endpoints(vec![description])
+        .unwrap()
+        .build();
+    let mut config = api_config(application, directory.path());
+    config.mcp_token_authenticator = Some(registry);
+    let api = ServedApi::tcp(&config).await;
+    let url = api.url(McpEndpoint::Session);
+    let create = json!({
+        "operationId":OperationId::generate(), "endpoint":endpoint,
+        "workingDirectory":directory.path(), "access":"workspace-write",
+        "createdBy":parent,"model":"gpt-5.6-sol","effort":"low"
+    });
+    let tools = [
+        ("conversation_create", create.clone()),
+        (
+            "conversation_create_and_prompt",
+            json!({
+                "create":create,"message":{"kind":"agent","sender":parent,"text":"first input"}
+            }),
+        ),
+    ];
+    for (name, arguments) in tools {
+        for (authorization, expected) in [
+            (None, "authenticationRequired"),
+            (Some(auth.as_str()), "unavailable"),
+        ] {
+            let (status, body) =
+                post_mcp(&url, authorization, tool_call(1, name, arguments.clone())).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["result"]["isError"], true);
+            let error = &body["result"]["structuredContent"];
+            assert_eq!(error["kind"], expected, "{body}");
+            assert_eq!(error["effect"], "none");
+            if authorization.is_some() {
+                assert_eq!(error["stage"], "admission");
+                assert!(
+                    error["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Central session start admission is not configured on this Host")
+                );
+            }
+        }
+    }
+    api.stop().await;
+}
+
 /// Serves the API with a registry holding one token minted for a creation that has not
 /// settled.
 async fn served_with_pending_token(

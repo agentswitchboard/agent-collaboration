@@ -89,6 +89,7 @@ async fn start_isolated_host(path: &Path) -> (CollaborationRuntime, Collaboratio
     binding.antigravity_root = Some(path.to_owned());
     let host = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
             directory: path.into(),
             codex_home: path.into(),
             backend_socket: path.join("unused.sock"),

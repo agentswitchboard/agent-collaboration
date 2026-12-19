@@ -526,6 +526,9 @@ mod s4b_schedules;
 #[path = "workspace_remote_create.rs"]
 mod workspace_remote_create;
 
+#[path = "workspace_session_admission_push.rs"]
+mod workspace_session_admission_push;
+
 #[path = "workspace_alarm_owner.rs"]
 mod workspace_alarm_owner;
 #[cfg(feature = "test-support")]

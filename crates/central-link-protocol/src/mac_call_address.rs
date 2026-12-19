@@ -1,7 +1,7 @@
 //! Expected receiver and reply for an outbound machine-link call.
 
 use crate::{
-    MacCall, MacCallReply, TypedCallResult,
+    MacCall, MacCallReply, SessionAdmissionApprovedTarget, TypedCallResult,
     approval_rpc::{ApprovalHolderTarget, ApprovalNoticeTarget},
     schedule_rpc::ScheduleRunTarget,
     session_create_rpc::CreateSessionTarget,
@@ -16,6 +16,7 @@ pub enum MacCallAddress {
     ApprovalNotice(ApprovalNoticeTarget),
     StartScheduleRun(ScheduleRunTarget),
     CreateSession(CreateSessionTarget),
+    SessionAdmissionApproved(SessionAdmissionApprovedTarget),
     #[cfg(any(test, feature = "test-support"))]
     MacProbe(MachineId),
 }
@@ -27,6 +28,9 @@ impl From<&MacCall> for MacCallAddress {
             MacCall::ApprovalNotice(call) => Self::ApprovalNotice(call.target.clone()),
             MacCall::StartScheduleRun(call) => Self::StartScheduleRun(call.target.clone()),
             MacCall::CreateSession(call) => Self::CreateSession(call.target.clone()),
+            MacCall::SessionAdmissionApproved(call) => {
+                Self::SessionAdmissionApproved(call.target.clone())
+            }
             #[cfg(any(test, feature = "test-support"))]
             MacCall::MacProbe(call) => Self::MacProbe(call.target.clone()),
         }
@@ -40,6 +44,7 @@ impl MacCallAddress {
             Self::ApprovalNotice(target) => Some(&target.organization_id),
             Self::StartScheduleRun(target) => Some(&target.organization_id),
             Self::CreateSession(target) => Some(&target.organization_id),
+            Self::SessionAdmissionApproved(target) => Some(&target.organization_id),
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(_) => None,
         }
@@ -51,6 +56,7 @@ impl MacCallAddress {
             Self::ApprovalNotice(target) => &target.machine_id,
             Self::StartScheduleRun(target) => &target.machine_id,
             Self::CreateSession(target) => &target.machine_id,
+            Self::SessionAdmissionApproved(target) => &target.machine_id,
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(machine_id) => machine_id,
         }
@@ -65,7 +71,10 @@ impl MacCallAddress {
         }
         match self {
             Self::DeliverEnding(target) => &target.router_run == run,
-            Self::ApprovalNotice(_) | Self::StartScheduleRun(_) | Self::CreateSession(_) => true,
+            Self::ApprovalNotice(_)
+            | Self::StartScheduleRun(_)
+            | Self::CreateSession(_)
+            | Self::SessionAdmissionApproved(_) => true,
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(_) => true,
         }
@@ -101,6 +110,11 @@ impl MacCallAddress {
                     && &target.machine_id == machine
                     && &target.enrollment_id == enrollment
             }
+            Self::SessionAdmissionApproved(target) => {
+                &target.organization_id == organization
+                    && &target.machine_id == machine
+                    && &target.enrollment_id == enrollment
+            }
         }
     }
 
@@ -110,51 +124,26 @@ impl MacCallAddress {
         let TypedCallResult::Answered { reply } = result else {
             return true;
         };
-        match (self, reply) {
-            (Self::DeliverEnding(expected), MacCallReply::DeliverEnding(envelope)) => {
-                &envelope.target == expected
+        match reply {
+            MacCallReply::DeliverEnding(envelope) => {
+                matches!(self, Self::DeliverEnding(expected) if &envelope.target == expected)
             }
-            (Self::ApprovalNotice(expected), MacCallReply::ApprovalNotice(envelope)) => {
-                &envelope.target == expected
+            MacCallReply::ApprovalNotice(envelope) => {
+                matches!(self, Self::ApprovalNotice(expected) if &envelope.target == expected)
             }
-            (Self::StartScheduleRun(expected), MacCallReply::StartScheduleRun(envelope)) => {
-                &envelope.target == expected
+            MacCallReply::StartScheduleRun(envelope) => {
+                matches!(self, Self::StartScheduleRun(expected) if &envelope.target == expected)
             }
-            (Self::CreateSession(expected), MacCallReply::CreateSession(envelope)) => {
-                &envelope.target == expected
+            MacCallReply::CreateSession(envelope) => {
+                matches!(self, Self::CreateSession(expected) if &envelope.target == expected)
             }
-            (
-                Self::ApprovalNotice(_) | Self::StartScheduleRun(_) | Self::CreateSession(_),
-                MacCallReply::DeliverEnding(_),
-            )
-            | (
-                Self::DeliverEnding(_) | Self::StartScheduleRun(_) | Self::CreateSession(_),
-                MacCallReply::ApprovalNotice(_),
-            )
-            | (
-                Self::DeliverEnding(_) | Self::ApprovalNotice(_) | Self::CreateSession(_),
-                MacCallReply::StartScheduleRun(_),
-            )
-            | (
-                Self::DeliverEnding(_) | Self::ApprovalNotice(_) | Self::StartScheduleRun(_),
-                MacCallReply::CreateSession(_),
-            ) => false,
-            #[cfg(any(test, feature = "test-support"))]
-            (Self::MacProbe(expected), MacCallReply::MacProbe(envelope)) => {
-                &envelope.target == expected
+            MacCallReply::SessionAdmissionApproved(envelope) => {
+                matches!(self, Self::SessionAdmissionApproved(expected) if &envelope.target == expected)
             }
             #[cfg(any(test, feature = "test-support"))]
-            (Self::MacProbe(_), MacCallReply::DeliverEnding(_))
-            | (Self::MacProbe(_), MacCallReply::ApprovalNotice(_))
-            | (Self::MacProbe(_), MacCallReply::StartScheduleRun(_))
-            | (Self::MacProbe(_), MacCallReply::CreateSession(_))
-            | (
-                Self::DeliverEnding(_)
-                | Self::ApprovalNotice(_)
-                | Self::StartScheduleRun(_)
-                | Self::CreateSession(_),
-                MacCallReply::MacProbe(_),
-            ) => false,
+            MacCallReply::MacProbe(envelope) => {
+                matches!(self, Self::MacProbe(expected) if &envelope.target == expected)
+            }
         }
     }
 }

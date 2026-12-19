@@ -13,7 +13,7 @@ through `verify-codex-router`.
 | Workflow and job | Trigger | Evidence and limits | Failure signal | Owning skills |
 | --- | --- | --- | --- | --- |
 | `ci.yml` · `Select CI plan` | Every PR and `main` push | Path precheck, then Cargo workspace graph closure (`select-ci-plan.ts`), chooses the mode (`docs`, `ts_only`, `scoped`, `full`) and the package selection. Proves no code; a wrong plan under-runs every later job. | Job fails, or `CI Gate` reports an invalid mode | `review-codex-router`, `debug-investigation` |
-| `ci.yml` · `Checks, SQLx and E2E` | Plan selects TypeScript, Rust or E2E | TypeScript verification, TUI and `review/` checks; Rust fmt, clippy, file size, `cargo deny`, `cargo audit`, test-support closure warning; SQLx offline metadata against native migrations; deterministic local process E2E on Linux with a `LEAK` guard. | Failing step; `rust-local-e2e-failures` artifact | `sunstack-review-checks`, `verify-codex-router`, `debug-investigation` |
+| `ci.yml` · `Checks, SQLx and E2E` | Plan selects TypeScript, Rust or E2E | TypeScript verification, TUI and `review/` checks. `check-agent-skills-drift.ts` checks stale guidance and top-level CLI examples on TypeScript and Rust plans. Rust checks cover fmt, clippy, file size, `cargo deny`, `cargo audit` and the test-support closure warning. The job also checks SQLx offline metadata against native migrations and runs deterministic local process E2E on Linux with a `LEAK` guard. | Failing step; `rust-local-e2e-failures` artifact | `sunstack-review-checks`, `verify-codex-router`, `debug-investigation` |
 | `ci.yml` · `Variants, Native Guard and Cycles` | Plan selects Rust | Specta kept out of production graphs; crate layer boundaries; module-cycle ratchet (full, or edited crates when scoped); `codex-router` variants and install shape; native fixture-SQL guard; quota-reset terminal integration when selected. Linux host only. | Failing step names the graph, layer, cycle or guard | `review-codex-router`, `debug-investigation` |
 | `ci.yml` · `Build workspace tests` | Plan selects tests | Wire-contract tests and standalone `--features wire-export` checks for selected packages; command-authority doctests and the runtime crypto ports' `compile_fail` doctest (no deterministic-nonce seal without `test-support`); nextest archive; `select-test-shards.ts` fails an unexpected empty suite, an empty full run or an empty cutover selection. | Failing step; no archive means no shards run | `review-codex-router`, `debug-investigation` |
 | `ci.yml` · `Build Central Worker WASM bundles` + `Central Worker workerd (1/2, 2/2)` | Plan selects Worker | Production `--no-default-features` and `link` bundles built without test features and checked by `check-central-worker-bundle.ts production`; test-support bundles run storage boundary conformance in local `workerd`. Not hosted Cloudflare, hibernation timing or billing. | Failing step; a `LEAK` line; a surviving `workerd` process | `review-codex-router`, `verify-codex-router` |
@@ -24,6 +24,12 @@ Owning skills: [`review-codex-router`](.agents/skills/review-codex-router/SKILL.
 [`sunstack-review-checks`](.agents/skills/sunstack-review-checks/SKILL.md),
 [`verify-codex-router`](.agents/skills/verify-codex-router/SKILL.md) and
 `sunstack-dev:debug-investigation`.
+
+Changes confined to `agent-skills/`, `docs/agent-guidance/` and `.agents/skills/`,
+including changes mixed with ordinary docs, select `ts_only` so the drift
+check runs without Cargo. A change to the guard itself selects the Rust checks
+through the workflow's guard-input routing. The two CLI crates' Rust tests
+check the guard's `cli-subcommands.json` against the command dispatchers.
 
 ## Checking CI or triaging a failure
 

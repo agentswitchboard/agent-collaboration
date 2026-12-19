@@ -35,12 +35,14 @@ mod admission_recovery;
 mod admission_retries;
 mod full_access;
 mod pins_and_isolation;
+mod push;
 pub use admission_recovery::check_session_admission_crash_recovery;
 pub use full_access::check_session_full_access;
 pub use pins_and_isolation::{
     OwnerFloorRevision, check_session_approval_revision_pins,
     check_session_approvals_are_not_join_requests,
 };
+pub use push::check_session_admission_push;
 
 /// The enrolled machine's owner and another active member of the workspace.
 pub struct SessionApprovalPeople {

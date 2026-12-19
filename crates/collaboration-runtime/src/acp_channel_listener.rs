@@ -157,6 +157,10 @@ struct GateCodexAdmissionSource {
 }
 
 impl CodexAdmissionSource for GateCodexAdmissionSource {
+    fn managed_access(&self) -> Option<&dyn codex_acp_adapter::CodexSessionAccess> {
+        self.holder.managed_access()
+    }
+
     fn acquire(&self) -> io::Result<AcpConnectionInputs> {
         let admission = self.generations.acquire()?;
         let schemas = admission

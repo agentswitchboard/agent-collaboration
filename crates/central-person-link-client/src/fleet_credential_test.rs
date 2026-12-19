@@ -1,4 +1,5 @@
 use super::*;
+use crate::RefreshUncertainty;
 use serde_json::json;
 
 #[test]
@@ -40,8 +41,33 @@ fn ready_item_round_trips_its_cached_access_and_an_item_without_one_asks_for_log
     let refused = decode_item(&serde_json::to_vec(&older).unwrap()).err();
     assert_eq!(refused, Some(FleetCredentialError::InvalidStoredCredential));
     let message = FleetCredentialError::InvalidStoredCredential.to_string();
-    assert!(message.contains("codex-router central login --target <file>"));
+    assert!(message.contains("codex-router central login [--target <file>]"));
     assert!(!message.contains("fixture"));
+}
+
+#[test]
+fn login_recovery_names_the_optional_target_and_the_session_workspace_command() {
+    for (error, expected_login) in [
+        (
+            FleetCredentialError::Missing,
+            "Central login missing from the Keychain. Run codex-router central login [--target <file>]",
+        ),
+        (
+            FleetCredentialError::InvalidStoredCredential,
+            "the saved Central login cannot be read. Run codex-router central login [--target <file>] again",
+        ),
+        (
+            FleetCredentialError::SignInAgain(RefreshUncertainty::NoSavedSuccessor),
+            "the saved Central credential may have been spent (a prior refresh has no saved successor). Run codex-router central login [--target <file>] again",
+        ),
+    ] {
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{expected_login} (for chat admission or listing this Mac's allowed workspaces without person login, run codex-router session default-workspace show --json)."
+            ),
+        );
+    }
 }
 
 #[test]

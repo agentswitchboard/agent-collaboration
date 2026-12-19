@@ -5,11 +5,19 @@ use acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment;
 use collaboration_protocol::SessionRef;
 use std::sync::Arc;
 use switchboard_approval_ports::{SessionBindingCustodyPort, SessionOwnerApprovalValues};
-use switchboard_session_registration::{
-    ApprovalSessionRecord, ProviderSessionRegistration, WakeSessionProof,
-};
+use switchboard_session_registration::{ApprovalSessionRecord, ProviderSessionRegistration};
+
+#[cfg(any(test, feature = "test-support"))]
+use switchboard_session_registration::WakeSessionProof;
 
 impl ExternalProviderSupervisor {
+    pub(crate) fn registration_slot(
+        &self,
+    ) -> Arc<std::sync::OnceLock<ProviderSessionRegistration>> {
+        Arc::clone(&self.inner.central_start_admission)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn wake_session_proof(&self) -> WakeSessionProof {
         WakeSessionProof::new(Arc::downgrade(&self.inner.central_start_admission))
     }
@@ -92,9 +100,18 @@ impl ExternalProviderSupervisor {
         });
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn start_central_registration_reconciliation(
         &self,
         status: tokio::sync::watch::Receiver<switchboard_message_system::MessageSystemObservation>,
+    ) {
+        self.start_registration_with_codex(status, |_| {}).await;
+    }
+
+    pub(crate) async fn start_registration_with_codex(
+        &self,
+        status: tokio::sync::watch::Receiver<switchboard_message_system::MessageSystemObservation>,
+        close_codex: impl Fn(&SessionRef) + Send + Sync + 'static,
     ) {
         let Some(registrar) = self.inner.central_start_admission.get().cloned() else {
             return;
@@ -114,6 +131,7 @@ impl ExternalProviderSupervisor {
                     );
                 },
                 move |target| {
+                    close_codex(&target);
                     let inner = inner.clone();
                     async move {
                         if let Some(inner) = inner.upgrade() {

@@ -43,6 +43,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
         std::fs::create_dir(&invoking_directory)?;
         let runtime = Box::pin(CollaborationRuntime::start_isolated_fixture_without_central_auth(
             CollaborationRuntimeInputs {
+                mcp_stdio_bridge: None,
                 directory: root_path.clone(),
                 codex_home: root_path.clone(),
                 backend_socket: root_path.join("unused.sock"),

@@ -68,6 +68,7 @@ async fn start_host_with_providers(
     CollaborationRuntime::start_for_host_with_router_proxy_endpoint(
         HostCollaborationInputs {
             collaboration_runtime: CollaborationRuntimeInputs {
+                mcp_stdio_bridge: None,
                 directory: root.to_owned(),
                 codex_home: root.join("codex-fixture"),
                 backend_socket: root.join("backend.sock"),

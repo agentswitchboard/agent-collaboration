@@ -39,6 +39,7 @@ async fn start_host(root: &Path) -> TestResult<CollaborationRuntime> {
     Ok(
         CollaborationRuntime::start_isolated_fixture_without_central_auth(
             CollaborationRuntimeInputs {
+                mcp_stdio_bridge: None,
                 owner_human_id: None,
                 directory: root.to_owned(),
                 codex_home: root.to_owned(),

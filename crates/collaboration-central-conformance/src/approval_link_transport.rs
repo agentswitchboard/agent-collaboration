@@ -195,7 +195,10 @@ fn ending_frame(
         MacCall::ApprovalNotice(_) => {
             Err("received a notice while expecting a holder ending".into())
         }
-        MacCall::MacProbe(_) | MacCall::StartScheduleRun(_) | MacCall::CreateSession(_) => {
+        MacCall::MacProbe(_)
+        | MacCall::StartScheduleRun(_)
+        | MacCall::CreateSession(_)
+        | MacCall::SessionAdmissionApproved(_) => {
             Err("received an unrelated call while expecting a holder ending".into())
         }
     }

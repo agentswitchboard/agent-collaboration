@@ -10,7 +10,9 @@ use super::{
     ListApprovalsForSessionReply, MessageCallerRefusal, MessageFrontRefusal, PassOnApprovalReply,
     ReadApprovalForSessionReply, RequestSummary,
 };
-use crate::message_tools::{SESSION_NOT_ADMITTED_NEXT_STEP, SESSION_NOT_ADMITTED_STATE};
+use crate::message_tools::{
+    SESSION_NOT_ADMITTED_NEXT_STEP, SESSION_NOT_ADMITTED_STATE, UNKNOWN_SESSION_ADMIT_NEXT_STEP,
+};
 use approval_request_protocol::{ApprovalDestination, ApprovalSummaryState};
 use serde::Serialize;
 
@@ -207,7 +209,10 @@ impl std::fmt::Display for ApprovalToolRefusal {
                     "Report your current session id: set SWITCHBOARD_SESSION_ID and verify with `agent-collaboration whoami`."
                 }
                 MessageCallerRefusal::UnknownSession => {
-                    "No session on this Mac matches the reported id."
+                    return write!(
+                        formatter,
+                        "No session on this Mac matches the reported id. {UNKNOWN_SESSION_ADMIT_NEXT_STEP}"
+                    );
                 }
                 MessageCallerRefusal::AmbiguousSession => {
                     "Two sessions on this Mac match the reported id. Set SWITCHBOARD_SESSION_ID to a unique session id."

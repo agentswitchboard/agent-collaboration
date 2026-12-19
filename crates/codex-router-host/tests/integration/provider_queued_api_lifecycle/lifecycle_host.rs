@@ -143,6 +143,7 @@ impl LifecycleHost {
             panic!("declare test-owned global Claude executable: {error}");
         }
         let inputs = CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
             directory: root.path().to_owned(),
             codex_home: root.path().to_owned(),
             backend_socket: root.path().join("backend.sock"),

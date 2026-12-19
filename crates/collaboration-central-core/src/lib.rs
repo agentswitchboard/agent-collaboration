@@ -82,8 +82,8 @@ pub const LIST_SHARED_THREADS_BY_INVITED_AFTER_SQL: &str =
 mod workspace_runtime;
 #[cfg(feature = "test-support")]
 pub use machine_login_test_control::{MachineLoginControl, machine_login_control};
-pub use workspace_runtime::WorkspaceRuntime;
 pub use workspace_runtime::mcp_portal_entry::McpPortalEntryAnswer;
+pub use workspace_runtime::{CommittedSessionAdmissionApproval, WorkspaceRuntime};
 mod applying_request_failure;
 mod organization_workspace_plans;
 mod organization_workspace_reads;

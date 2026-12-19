@@ -2,10 +2,20 @@
 
 use serde_json::Value;
 use serde_json::json;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::PermissionsExt as _;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+/// Keep the service socket below SUN_LEN even in a worktree-local TMPDIR.
+fn conversation_socket_root() -> std::io::Result<std::path::PathBuf> {
+    tempfile::Builder::new()
+        .prefix("")
+        .rand_bytes(4)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .map(tempfile::TempDir::keep)
+}
 
 #[expect(
     clippy::expect_used,
@@ -138,11 +148,7 @@ async fn standalone_create_manifest_preflight_reports_no_effect_without_acp_disp
 
 #[tokio::test]
 async fn fork_response_loss_after_session_new_reports_unknown_without_replay() {
-    let root = std::path::PathBuf::from(format!("/tmp/cfl-{}", uuid::Uuid::now_v7()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .expect("private fixture directory");
+    let root = conversation_socket_root().expect("private fixture directory");
     let service_id = "00000000-0000-4000-8000-000000000001";
     let epoch = "00000000-0000-4000-8000-000000000002";
     let endpoint = json!({"serviceId":service_id,"endpointId":"codex-local"});
@@ -184,6 +190,10 @@ async fn fork_response_loss_after_session_new_reports_unknown_without_replay() {
         )
         .expect("new JSON");
         assert_eq!(creation["method"], "session/new");
+        assert_eq!(
+            creation["params"]["_meta"]["codexRouter"]["forkThreadId"],
+            "source-thread"
+        );
         assert_eq!(
             creation["params"]["_meta"]["codexRouter"]["operationId"],
             "019c6e27-e55b-73d1-87d8-4e01f1f75131"
@@ -271,11 +281,7 @@ async fn fork_rejects_uninspectable_prompt_operation_id() {
 
 #[tokio::test]
 async fn acp_initialize_response_loss_reports_no_effect_before_conversation_creation() {
-    let root = std::path::PathBuf::from(format!("/tmp/cil-{}", uuid::Uuid::now_v7()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .expect("private fixture directory");
+    let root = conversation_socket_root().expect("private fixture directory");
     let service_id = "00000000-0000-4000-8000-000000000001";
     let epoch = "00000000-0000-4000-8000-000000000002";
     let description = serde_json::from_value(json!({
@@ -352,14 +358,7 @@ async fn compiled_cli_conversation_records_deserialize_for_success_errors_deadli
     // This is deliberately a compiled-CLI test. Each outcome comes from a real
     // API discovery plus a deterministic ACP peer, then is decoded through
     // the public closed DTO rather than constructed as a fixture record.
-    let root = std::path::PathBuf::from(format!(
-        "/tmp/conversation-records-{}",
-        uuid::Uuid::now_v7()
-    ));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .expect("private fixture directory");
+    let root = conversation_socket_root().expect("private fixture directory");
     let service_id = "00000000-0000-4000-8000-0000c0dec001";
     let epoch = "00000000-0000-4000-8000-0000c0dec002";
     let endpoint = json!({"serviceId":service_id,"endpointId":"codex-local"});
@@ -722,11 +721,7 @@ async fn resumed_prompt_load_rejection_retains_target_code_and_data_without_prom
     reason = "Fixed test inputs and bounded fixture setup must fail the test when invalid."
 )]
 async fn run_resumed_prompt_after_load(load_error: Option<Value>) -> std::process::Output {
-    let root = std::path::PathBuf::from(format!("/tmp/clr-{}", uuid::Uuid::now_v7()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .expect("private fixture directory");
+    let root = conversation_socket_root().expect("private fixture directory");
     let service_id = "00000000-0000-4000-8000-000000000001";
     let epoch = "00000000-0000-4000-8000-000000000002";
     let description = serde_json::from_value(json!({

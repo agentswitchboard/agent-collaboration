@@ -5,7 +5,9 @@ use std::sync::Mutex as StdMutex;
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess};
 use serde_json::json;
 use switchboard_credentials_store::{SessionCredentialWrite, StoredCredentialHarness};
-use switchboard_session_store::{ProviderSessionRecord, ProviderSessionResumeInputs};
+use switchboard_session_store::{
+    ProviderSessionRecord, ProviderSessionResumeInputs, StoredHarness,
+};
 
 use super::*;
 
@@ -59,8 +61,19 @@ impl Rig {
     }
 
     async fn record(&self, session_id: &str) -> SessionRef {
+        let registered = (session_id == "in-workspace").then_some(StoredHarness::Claude);
+        self.record_at_endpoint(session_id, ENDPOINT, registered)
+            .await
+    }
+
+    async fn record_at_endpoint(
+        &self,
+        session_id: &str,
+        endpoint: &str,
+        registered: Option<StoredHarness>,
+    ) -> SessionRef {
         let target: SessionRef = serde_json::from_value(json!({
-            "endpoint": { "endpointId": ENDPOINT, "serviceId": SERVICE },
+            "endpoint": { "endpointId": endpoint, "serviceId": SERVICE },
             "sessionId": session_id,
         }))
         .expect("target");
@@ -79,11 +92,10 @@ impl Rig {
             resume: ProviderSessionResumeInputs::default(),
         };
         let mut sessions = self.sessions.lock().await;
-        if session_id == "in-workspace" {
+        if let Some(agent_program) = registered {
             use switchboard_session_store::{
                 ProviderRegistrationAttachment, ProviderRegistrationCreator,
-                ProviderRegistrationLaunch, ProviderSessionBinding, StoredHarness,
-                StoredSessionKind,
+                ProviderRegistrationLaunch, ProviderSessionBinding, StoredSessionKind,
             };
             let attachment = ProviderRegistrationAttachment {
                 machine_id: "019abcde-f001-7a23-8b45-6789abcdef21".parse().unwrap(),
@@ -96,7 +108,7 @@ impl Rig {
                     &record,
                     &attachment,
                     &ProviderRegistrationLaunch {
-                        agent_program: StoredHarness::Claude,
+                        agent_program,
                         session_kind: StoredSessionKind::Ordinary {},
                         creator: ProviderRegistrationCreator::RouterOperator,
                     },
@@ -121,11 +133,22 @@ impl Rig {
     }
 
     async fn bind_to_workspace(&self, session_id: &str, attachment_generation: i64) {
-        self.save_credential(session_id, attachment_generation, ENDPOINT)
-            .await;
+        self.save_credential(
+            session_id,
+            attachment_generation,
+            ENDPOINT,
+            StoredCredentialHarness::Claude,
+        )
+        .await;
     }
 
-    async fn save_credential(&self, session_id: &str, attachment_generation: i64, endpoint: &str) {
+    async fn save_credential(
+        &self,
+        session_id: &str,
+        attachment_generation: i64,
+        endpoint: &str,
+        harness: StoredCredentialHarness,
+    ) {
         let write = SessionCredentialWrite::new(
             "019abcde-f001-7a23-8b45-6789abcdef25"
                 .parse()
@@ -138,7 +161,7 @@ impl Rig {
             "019abcde-f001-7a23-8b45-6789abcdef24"
                 .parse()
                 .expect("workspace"),
-            StoredCredentialHarness::parse("claude").expect("harness"),
+            harness,
             SERVICE.to_owned(),
             endpoint.to_owned(),
             session_id.parse().expect("session id"),
@@ -158,6 +181,43 @@ impl Rig {
 
 fn read_id(text: &str) -> SessionId {
     text.parse().expect("session id")
+}
+
+#[tokio::test]
+async fn registered_codex_session_is_readable_by_its_native_endpoint() {
+    let rig = Rig::open().await;
+    let id = read_id("native-codex-thread");
+    let target = rig
+        .record_at_endpoint(id.as_str(), "codex-local", Some(StoredHarness::Codex))
+        .await;
+    rig.save_credential(
+        id.as_str(),
+        2,
+        "codex-local",
+        StoredCredentialHarness::Codex,
+    )
+    .await;
+
+    let saved = rig
+        .directory
+        .saved_session(&id)
+        .await
+        .expect("saved session");
+    let located = rig.directory.locate(&id).await.expect("directory entry");
+
+    assert_eq!(saved.target, target);
+    assert_eq!(
+        located.log_key.hub_session(),
+        Some((SERVICE, "codex-local", id.as_str()))
+    );
+    assert_eq!(
+        located.attachment_generation,
+        AttachmentGeneration::try_from(2_u64).unwrap()
+    );
+    assert_eq!(
+        located.workspace_id,
+        Some("019abcde-f001-7a23-8b45-6789abcdef24".parse().unwrap())
+    );
 }
 
 #[tokio::test]
@@ -314,7 +374,8 @@ async fn committed_endpoint_disagreement_and_withdrawal_hide_the_same_binding_fr
         1
     );
     for (endpoint, visible) in [("codex-local", false), (ENDPOINT, true)] {
-        rig.save_credential(id.as_str(), 2, endpoint).await;
+        rig.save_credential(id.as_str(), 2, endpoint, StoredCredentialHarness::Claude)
+            .await;
         assert!(credentials.has_changed().unwrap());
         credentials.borrow_and_update();
         assert_eq!(rig.directory.locate(&id).await.is_some(), visible);

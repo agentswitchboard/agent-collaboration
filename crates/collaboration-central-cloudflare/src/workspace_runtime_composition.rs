@@ -1,4 +1,5 @@
 //! Construct the organization runtime once and resume its persisted subscriptions.
+use super::workspace_session_admission_push::SessionAdmissionPush;
 use super::{
     CentralObject, ColdAlarmStart, OrgRuntime, WorkspaceTransport, s4b_schedules,
     workspace_machine_link, workspace_person_socket, workspace_remote_create, workspace_typed_link,
@@ -123,10 +124,19 @@ impl CentralObject {
         let state_for_person_revision = self.state.clone();
         let calls_for_person_revision = self.pending_mac_calls.clone();
         let deadline_state = self.state.clone();
+        let admission_push = Arc::new(SessionAdmissionPush::new(
+            self.state.clone(),
+            self.clock.clone(),
+            self.pending_mac_calls.clone(),
+        ));
+        let admission_observer = admission_push.clone();
         let central = Arc::new(
             central
                 .with_approval_delivery_completion(Arc::new(move |work| {
                     deadline_state.wait_until(work)
+                }))
+                .with_session_admission_approved_observer(Arc::new(move |approval| {
+                    admission_observer.schedule(approval);
                 }))
                 .with_mail_delivery_observer(Arc::new(move |message| {
                     mail_pushes
@@ -165,6 +175,7 @@ impl CentralObject {
         ending_transport.install_runtime(&central);
         schedule_transactions.install_runtime(&central);
         remote_create_transport.install_runtime(&central);
+        admission_push.install_runtime(&central);
         self.ticket_feeds.install_runtime(&central);
         self.ticket_feeds.rehydrate_after_cold_start(&central).await;
         match startup {

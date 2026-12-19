@@ -427,12 +427,15 @@ impl TokioWorkspaceHost {
         let revocation_registry = self.push_registry.clone();
         let revocation_org = organization.clone();
         let deadline_tasks = self.approval_deadline_tasks.clone();
+        let admission_observer = deadline_tasks
+            .session_admission_approval_observer(self.push_registry.clone(), self.clock.clone());
         let person_sockets = self.person_sockets.clone();
         let central = Arc::new(
             central
                 .with_approval_delivery_completion(Arc::new(move |work| {
                     deadline_tasks.schedule(work)
                 }))
+                .with_session_admission_approved_observer(admission_observer)
                 .with_mail_delivery_observer(Arc::new(move |delivery| {
                     registry.offer(&organization_key, &delivery.machine_id, delivery.message_id);
                 }))
@@ -535,6 +538,12 @@ impl TokioWorkspaceHost {
         target: &R::Target,
         call: central_link_protocol::MacCall,
     ) -> MacCallResult<R> {
+        if matches!(
+            call,
+            central_link_protocol::MacCall::SessionAdmissionApproved(_)
+        ) {
+            return Err(CallFailure::NeverReached);
+        }
         let deadline = self.clock.monotonic_now().after(TYPED_LINK_CALL_TIMEOUT);
         let address = MacCallAddress::from(&call);
         let addressed_organization = address.organization_id().unwrap_or(organization);

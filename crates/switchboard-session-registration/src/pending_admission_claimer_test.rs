@@ -1,7 +1,7 @@
 //! Exercise the actual SQLite queue, locked admission and sealed credentials with
 //! Central's answers controlled at the call lane. The Host tests own file custody.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock, atomic::Ordering},
     time::Duration,
 };
@@ -20,12 +20,16 @@ use fleet_identity_protocol::{
 use fleet_rpc::Envelope;
 use hegel::generators as gs;
 use router_clock::RuntimeClock as _;
-use switchboard_message_system::pending_session_admission_store::{
-    NewPendingSessionAdmission, StoredInteractiveHarness,
+use switchboard_message_system::{
+    SessionAdmissionApprovedPort,
+    pending_session_admission_store::{NewPendingSessionAdmission, StoredInteractiveHarness},
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{ClaimSchedule, Failure, Refusal, Selection, is_transient_claim_failure};
+use super::{
+    ClaimSchedule, Failure, Refusal, Selection, SessionAdmissionPushWake,
+    is_transient_claim_failure,
+};
 use crate::{
     InteractiveSessionAdmissionService,
     interactive_session_admission::tests::RecordingBearers,
@@ -81,6 +85,135 @@ fn generated_claim_outcomes_keep_only_retryable_work() {
 async fn an_earlier_sweep_leaves_each_new_card_its_full_first_poll_interval() {
     check_claim(Response::Pending, 0).await;
     check_claim(Response::Approved, 2).await;
+}
+
+#[tokio::test]
+async fn pushed_approval_bypasses_both_poll_gates_but_pending_sibling_waits() {
+    for has_scheduled_poll in [false, true] {
+        check_pushed_claim(has_scheduled_poll).await;
+    }
+}
+
+async fn check_pushed_claim(has_scheduled_poll: bool) {
+    let fixture = RegistrationFixture::new().await;
+    let registrar = fixture.open_registrar().await;
+    let credentials = registrar.interactive_sessions();
+    let clock = fixture.clock.as_ref();
+    let now = clock.utc_now();
+    let root = tempfile::tempdir().unwrap();
+    let service = InteractiveSessionAdmissionService::new(
+        Arc::new(OnceLock::from(credentials.clone())),
+        Arc::new(RecordingBearers::default()),
+        parent().endpoint.service_id,
+        CancellationToken::new(),
+    )
+    .with_pending_admission_store(root.path());
+    service.reload_bearers().await.unwrap();
+    let queue = service.pending.as_ref().unwrap();
+    let enrollment = fixture.link().enrollment().clone();
+    let owner: workspace_ids::PersonId = OTHER_ID.parse().unwrap();
+    let pushed = NewPendingSessionAdmission {
+        approval_id: CHILD_ID.parse().unwrap(),
+        agent_session_id: "pushed".parse().unwrap(),
+        endpoint_service_id: String::from(parent().endpoint.service_id),
+        endpoint_id: "claude-local".to_owned(),
+        harness: StoredInteractiveHarness::Claude,
+        workspace_id: fixture.attachment.workspace_id.clone(),
+        machine_id: enrollment.machine_id.clone(),
+        enrollment_id: enrollment.enrollment_id.as_str().to_owned(),
+        organization_id: enrollment.organization_id.as_str().to_owned(),
+        expires_at: now + chrono::Duration::minutes(15),
+    };
+    let waiting = NewPendingSessionAdmission {
+        approval_id: OTHER_ID.parse().unwrap(),
+        agent_session_id: "waiting".parse().unwrap(),
+        ..pushed.clone()
+    };
+    let approved = SessionActionApprovalRecord {
+        approval_id: pushed.approval_id.clone(),
+        workspace_id: pushed.workspace_id.clone(),
+        workspace_name: "Design".to_owned().try_into().unwrap(),
+        machine_id: enrollment.machine_id.clone(),
+        enrollment_id: enrollment.enrollment_id.clone(),
+        owner_person_id: owner.clone(),
+        subject: SessionApprovalSubject::SessionAdmission {
+            agent_session_id: pushed.agent_session_id.clone(),
+            harness: HarnessKind::Claude,
+        },
+        state: JoinRequestState::Approved,
+        resolution_reason: Some(JoinRequestResolution::ManagerApproved),
+        decided_by_person_id: Some(owner),
+        decided_at: Some(now),
+        consumed_at: None,
+        created_at: now,
+        updated_at: now,
+        expires_at: pushed.expires_at,
+    };
+    queue.enqueue(pushed.clone(), now).await;
+    queue.enqueue(waiting.clone(), now).await;
+    assert_eq!(queue.unexpired(now).await.unwrap().len(), 2);
+
+    let mut schedule = ClaimSchedule::default();
+    let first_poll = clock.monotonic_now().after(Duration::from_secs(3));
+    if has_scheduled_poll {
+        let due = fixture
+            .drive(
+                schedule.sweep(queue, &service, clock, false, BTreeSet::new()),
+                no_central_call,
+            )
+            .await
+            .unwrap();
+        assert_eq!(due, Some(first_poll));
+    }
+    let wake = SessionAdmissionPushWake::default();
+    wake.notify_approved(pushed.approval_id.clone());
+    wake.notify_approved(PARENT_ID.parse().unwrap()); // No queued row for this hint.
+    let due = fixture.drive(
+        schedule.sweep(queue, &service, clock, false, wake.take_notified_approvals().await),
+        |call| match call {
+            CentralCall::SessionActionApproval(call) => {
+                assert!(matches!(&call.body, SessionActionApprovalOp::CheckSessionActionApproval { approval_id } if approval_id == &pushed.approval_id));
+                CentralCallReply::SessionActionApproval(Envelope {
+                    target: call.target.clone(),
+                    body: SessionActionApprovalReply::Status {
+                        approval: Box::new(approved.clone()),
+                    },
+                })
+            }
+            CentralCall::RegisterFleetSession(call) => {
+                assert!(matches!(&call.body.creator, SessionCreator::SessionAdmissionApproval { approval_id } if approval_id == &pushed.approval_id));
+                CentralCallReply::RegisterFleetSession(Envelope {
+                    target: call.target.clone(),
+                    body: RegisterFleetSessionReply::Registered {
+                        central_session_id: PARENT_ID.parse().unwrap(),
+                        address: workspace_ids::SessionRef {
+                            machine_id: enrollment.machine_id.clone(),
+                            session_id: pushed.agent_session_id.clone(),
+                        },
+                        secret: parent_secret(),
+                    },
+                })
+            }
+            _ => no_central_call(call),
+        },
+    ).await.unwrap();
+    assert_eq!(clock.utc_now(), now);
+    assert_eq!(due, Some(first_poll));
+    assert!(
+        credentials
+            .holds_credential(&pushed.agent_session_id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !credentials
+            .holds_credential(&waiting.agent_session_id)
+            .await
+            .unwrap()
+    );
+    let rows = queue.unexpired(now).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.first().unwrap().approval_id, waiting.approval_id);
 }
 
 async fn check_claim(response: Response, age: i64) {
@@ -170,7 +303,7 @@ async fn check_claim(response: Response, age: i64) {
         let remaining = Duration::from_secs(u64::try_from(3 - age).unwrap());
         let due = fixture
             .drive(
-                schedule.sweep(queue, &service, clock, false),
+                schedule.sweep(queue, &service, clock, false, BTreeSet::new()),
                 no_central_call,
             )
             .await
@@ -180,7 +313,7 @@ async fn check_claim(response: Response, age: i64) {
     }
     let mut registrations = 0;
     let mut checks = 0;
-    let deadline = fixture.drive(schedule.sweep(queue, &service, clock, false), |call| match call {
+    let deadline = fixture.drive(schedule.sweep(queue, &service, clock, false, BTreeSet::new()), |call| match call {
         CentralCall::SessionActionApproval(call) => {
             checks += 1;
             assert!(matches!(&call.body, SessionActionApprovalOp::CheckSessionActionApproval {approval_id} if approval_id == &approval.approval_id));

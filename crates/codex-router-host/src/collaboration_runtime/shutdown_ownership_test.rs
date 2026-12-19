@@ -100,6 +100,7 @@ async fn pause_retired_queue_settlement() -> PausedQueueSettlement {
     let runtime = Box::pin(
         CollaborationRuntime::start_with_optional_router_proxy_endpoint(
             CollaborationRuntimeInputs {
+                mcp_stdio_bridge: None,
                 directory: root.path().to_owned(),
                 codex_home: root.path().to_owned(),
                 backend_socket: root.path().join("backend.sock"),

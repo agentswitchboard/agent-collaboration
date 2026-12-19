@@ -46,7 +46,7 @@ impl ConversationClient {
         let operation_id = input.operation_id.clone();
         self.validate_operation_id(&target.endpoint, operation_id.as_ref(), "load")?;
         match &mut self {
-            Self::CodexAcp(acp) => {
+            Self::CodexAcp(codex) => {
                 if input.requested_by.session().is_none() {
                     return Err(unsupported(
                         &target.endpoint,
@@ -76,6 +76,7 @@ impl ConversationClient {
                     mode: None,
                 };
                 let mut emit = |_event| Ok(());
+                let mut acp = codex.connect_acp().await?;
                 let loaded = acp
                     .open_session_with_context(
                         &request,
@@ -186,7 +187,7 @@ impl ConversationClient {
         let operation_id = input.operation_id.clone();
         self.validate_operation_id(&target.endpoint, operation_id.as_ref(), "prompt")?;
         match &mut self {
-            Self::CodexAcp(acp) => {
+            Self::CodexAcp(codex) => {
                 if requested_by.session().is_none() {
                     return Err(unsupported(
                         &target.endpoint,
@@ -218,6 +219,7 @@ impl ConversationClient {
                         "prompt working directory must be absolute",
                     ));
                 }
+                let mut acp = codex.connect_acp().await?;
                 let prompted = acp
                     .prompt_existing_on_connection(
                         ExistingConversationPromptRequest {

@@ -495,6 +495,7 @@ async fn active_inventory_uses_the_existing_claude_local_discovery() {
     .expect("Claude endpoint fixture");
     let runtime = Box::pin(CollaborationRuntime::start_with_external_providers(
         CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
             directory: service_directory.clone(),
             codex_home: root.path().to_owned(),
             backend_socket: root.path().join("backend.sock"),

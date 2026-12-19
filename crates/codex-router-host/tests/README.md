@@ -66,6 +66,16 @@ the shipping runtime, is the library case
 `collaboration_runtime::message_startup_cases::interactive_admission_startup`;
 it also reads Central's answer to the admitted Cursor chat's direct message and
 its `workspace_list` on `/mcp/workspace`.
+The joined approval push case in `interactive_admission_cases::reconciliation`
+observes the Mac's wake receipt on the machine link, its saved session
+credential, and its private bearer file without advancing the fixture clock.
+The `v10_session_read_serving::managed_codex_admission` journey serves
+authenticated Codex creation on an enrolled Host with zero external providers.
+Its native WebSocket fixture observes the three stdio bridges. A machine-link
+tap holds the first registration while the local row is `Launched`.
+The case checks the registered row and Central credential, a managed caller's
+create-and-prompt, the absence of new approval cards, and fresh CLI bearer
+custody after a Host restart and ACP load.
 
 The same two-Mac root holds the parent-approval cases (`approvals/DEL-15`). A
 live parent on Mac A is served by its real link, Hop 1 MCP listener, approval

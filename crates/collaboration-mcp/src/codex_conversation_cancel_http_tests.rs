@@ -4,7 +4,6 @@ use collaboration_protocol::McpEndpoint;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[tokio::test]
 async fn codex_conversation_cancel_names_turn_interrupt_without_sending_acp_cancel() {
@@ -29,40 +28,14 @@ async fn codex_conversation_cancel_names_turn_interrupt_without_sending_acp_canc
     let application = (identity).build();
     let acp =
         tokio::net::UnixListener::bind(root.path().join("codex-acp.sock")).expect("ACP listener");
+    // All six requests must be rejected before opening the ACP socket.
+    // Check for a connection first if both it and shutdown are ready.
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
     let acp_peer = tokio::spawn(async move {
-        for operation in [
-            "cancel",
-            "prompt",
-            "load",
-            "human load",
-            "human prompt",
-            "human cancel",
-        ] {
-            let (stream, _) = acp.accept().await.expect("ACP accept");
-            let (reader, mut writer) = stream.into_split();
-            let mut lines = BufReader::new(reader).lines();
-            let initialize: Value = serde_json::from_str(
-                &lines
-                    .next_line()
-                    .await
-                    .expect("ACP initialize read")
-                    .expect("ACP initialize frame"),
-            )
-            .expect("ACP initialize JSON");
-            assert_eq!(initialize["method"], "initialize");
-            writer
-            .write_all(format!("{}\n", json!({"jsonrpc":"2.0","id":initialize["id"],
-                "result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[]}})).as_bytes())
-            .await
-            .expect("ACP initialize response");
-            assert!(
-                tokio::time::timeout(std::time::Duration::from_secs(2), lines.next_line())
-                    .await
-                    .expect("ACP caller closes promptly")
-                    .expect("ACP EOF read")
-                    .is_none(),
-                "unsupported {operation} must not send ACP input"
-            );
+        tokio::select! {
+            biased;
+            _ = acp.accept() => panic!("unsupported Codex operation must not connect to codex-acp.sock"),
+            _ = &mut stop_rx => {}
         }
     });
     let listener = ServedApi::tcp(&api_config(application, root.path())).await;
@@ -261,8 +234,7 @@ async fn codex_conversation_cancel_names_turn_interrupt_without_sending_acp_canc
         assert_eq!(refusal["result"]["structuredContent"]["field"], field);
         assert_eq!(refusal["result"]["structuredContent"]["effect"], "none");
     }
-    // The ACP peer above observes EOF after initialize for every branch,
-    // including Human Load: rejection must precede native session effects.
-    acp_peer.await.expect("ACP peer");
     listener.stop().await;
+    let _ = stop_tx.send(());
+    acp_peer.await.expect("ACP peer");
 }

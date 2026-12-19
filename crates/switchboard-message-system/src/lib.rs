@@ -22,6 +22,7 @@ mod schedule_run_driver;
 pub mod schedule_run_port;
 mod schedule_run_reporter;
 pub mod schedule_tool_port;
+mod session_admission_approved_driver;
 mod status;
 mod status_reason;
 mod stop_part;
@@ -48,6 +49,7 @@ pub use protocol::{
     Generation, LeaseStopResult, Metadata, OrganizationId, PairError, ReadId, StopBudgets,
     StopReport, StopResult, StopTarget, UnitPiece,
 };
+pub use session_admission_approved_driver::SessionAdmissionApprovedPort;
 pub use status::{MessageSystemObservation, MessageSystemStatus, message_system_status};
 pub use status_reason::MessageSystemReason;
 pub use teardown::{EnrollmentDuringDrain, QuiesceReason, Quiescing};

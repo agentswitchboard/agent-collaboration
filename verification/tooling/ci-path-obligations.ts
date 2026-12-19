@@ -21,11 +21,14 @@ export type ChangedPathObligations =
       readonly ciGuard: boolean;
     };
 
-const docDirectories = ["docs", "agent-skills", ".agents/skills", ".claude", "tmp"] as const;
+const docDirectories = ["docs", ".claude", "tmp"] as const;
 const docFiles = new Set(["LICENSE"]);
 // SQLx checked query macros read the offline descriptions the quota harness compiles.
 const quotaSupportDirectories = ["scripts/verification/tui", ".sqlx"] as const;
 const tsOnlyDirectories = [
+  "agent-skills",
+  "docs/agent-guidance",
+  ".agents/skills",
   "review",
   "scripts/verification",
   "scripts/tests",
@@ -73,7 +76,10 @@ function underAnyDirectory(path: string, directories: readonly string[]): boolea
 }
 
 export function isPureDocPath(path: string): boolean {
-  return docFiles.has(path) || underAnyDirectory(path, docDirectories) || /^[^/]+\.md$/i.test(path);
+  return (
+    !underAnyDirectory(path, ["docs/agent-guidance"]) &&
+    (docFiles.has(path) || underAnyDirectory(path, docDirectories) || /^[^/]+\.md$/i.test(path))
+  );
 }
 
 export function isWorkerToolingPath(path: string): boolean {

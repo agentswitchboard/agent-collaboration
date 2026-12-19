@@ -37,6 +37,7 @@ async fn host_router_selects_peer_and_provider_without_cross_loading() {
     let (export, native) = native_delivery_fixture(root.path()).await;
     let mut runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
             directory: root.path().to_owned(),
             codex_home: root.path().to_owned(),
             backend_socket: root.path().join("backend.sock"),

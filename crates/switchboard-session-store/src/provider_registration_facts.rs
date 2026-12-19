@@ -2,6 +2,7 @@
 
 use crate::ProviderOperationStoreError;
 use chrono::{DateTime, SecondsFormat, Utc};
+use collaboration_protocol::ProviderKind;
 use serde::{Deserialize, Serialize, de::Visitor};
 use uuid::{Uuid, Variant};
 use workspace_ids::CentralSessionId;
@@ -52,6 +53,42 @@ pub enum StoredHarness {
     Claude,
     Cursor,
     Antigravity,
+}
+
+/// The endpoints that can own a durable Router-managed session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ManagedEndpoint {
+    Provider(ProviderKind),
+    CodexLocal,
+}
+
+impl ManagedEndpoint {
+    #[must_use]
+    pub fn parse(endpoint_id: &str) -> Option<Self> {
+        if endpoint_id == Self::CodexLocal.as_str() {
+            Some(Self::CodexLocal)
+        } else {
+            ProviderKind::from_canonical_endpoint_id(endpoint_id).map(Self::Provider)
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Provider(provider) => provider.canonical_endpoint_id(),
+            Self::CodexLocal => "codex-local",
+        }
+    }
+
+    #[must_use]
+    pub const fn expected_harness(&self) -> StoredHarness {
+        match self {
+            Self::Provider(ProviderKind::ClaudeCode) => StoredHarness::Claude,
+            Self::Provider(ProviderKind::Cursor) => StoredHarness::Cursor,
+            Self::Provider(ProviderKind::Antigravity) => StoredHarness::Antigravity,
+            Self::CodexLocal => StoredHarness::Codex,
+        }
+    }
 }
 
 struct NamedFacts<Decoder>(Decoder);

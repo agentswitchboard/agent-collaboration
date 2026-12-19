@@ -11,7 +11,9 @@ mod conversation_operation_recorder;
 mod final_reply_selection;
 mod history_projection;
 mod lazy_codex_session_route;
+mod managed_codex_launch;
 mod mcp_configuration;
+pub use managed_codex_launch::{ManagedCodexLaunch, PendingCodexBinding};
 mod native_prompt_execution;
 mod permission_translation;
 mod prompt_connection_task;
@@ -33,7 +35,9 @@ pub use acp_connection_transport::{
     AcpRouterChannels, AcpWireChannels, acp_connection_channels, run_acp_transport,
 };
 pub use acp_frame_transport::{read_acp_frame, write_acp_frame};
-pub use lazy_codex_session_route::{CodexAdmissionSource, lazy_codex_session_route};
+pub use lazy_codex_session_route::{
+    CodexAdmissionSource, CodexSessionAccess, lazy_codex_session_route,
+};
 pub use prompt_connection_task::{
     PromptCommand, PromptTaskCompletion, PromptTaskInputs, run_prompt_task,
 };

@@ -47,7 +47,7 @@ pub(crate) use session_operations::{
 };
 
 use approval_operations::ApprovalOperations;
-use collaboration_contracts::RouterIdentity;
+use collaboration_contracts::{CodexConversationCreatePort, RouterIdentity};
 use keep_warm_operations::KeepWarmOperations;
 use link_tool_operations::LinkToolOperations;
 use message_operations::MessageOperations;
@@ -59,6 +59,7 @@ use wake_operations::WakeOperations;
 pub struct CollaborationApplication {
     identity: RouterIdentity,
     conversations: std::sync::Arc<ConversationOperations>,
+    codex_conversation_create: Option<std::sync::Arc<dyn CodexConversationCreatePort>>,
     observation: std::sync::Arc<ObservationOperations>,
     sessions: std::sync::Arc<SessionOperations>,
     messages: MessageOperations,
@@ -79,6 +80,7 @@ impl CollaborationApplication {
         Self {
             identity,
             conversations: std::sync::Arc::new(conversations),
+            codex_conversation_create: None,
             observation: std::sync::Arc::new(observation),
             sessions: std::sync::Arc::new(sessions),
             messages: MessageOperations::default(),
@@ -172,6 +174,18 @@ impl CollaborationApplication {
     #[must_use]
     pub fn conversations(&self) -> &ConversationOperations {
         &self.conversations
+    }
+    #[must_use]
+    pub fn with_codex_conversation_create(
+        mut self,
+        port: std::sync::Arc<dyn CodexConversationCreatePort>,
+    ) -> Self {
+        self.codex_conversation_create = Some(port);
+        self
+    }
+    #[must_use]
+    pub fn codex_conversation_create_port(&self) -> Option<&dyn CodexConversationCreatePort> {
+        self.codex_conversation_create.as_deref()
     }
     #[must_use]
     pub fn observation(&self) -> &ObservationOperations {

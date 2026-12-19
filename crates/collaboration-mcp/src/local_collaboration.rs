@@ -3,16 +3,22 @@
 //! The conversation and observation tools run the same carrier clients the CLIs do. Inside
 //! the Host those clients discover carriers and run provider operations here, in process,
 //! instead of calling the API over its socket.
-use collaboration_client::{ClientError, LocalCollaboration, LocalFuture};
-use collaboration_contracts::AuthenticatedSessionCreator;
+use collaboration_client::{
+    ClientError, ConversationClientError, LocalCodexCreateFuture, LocalCollaboration, LocalFuture,
+};
+use collaboration_contracts::{
+    AuthenticatedSessionCreator, CodexConversationCreate, CodexConversationCreateError,
+};
 use collaboration_protocol::{
     BoundedObservationRequest, BoundedObservationResult, ConversationCancelRequest,
     ConversationCreateRequest, ConversationLoadRequest, ConversationOperationSubmission,
     ConversationOperationWaitRequest, ConversationOperationWaitResult, ConversationPromptRequest,
-    EndpointInventory, UuidIdentity, WorkspaceId,
+    EndpointInventory, ProviderRequestedPolicy, ProviderRequestedSettings,
+    ProviderWorkingDirectory, RouterAccess, UuidIdentity, WorkspaceId,
 };
 use collaboration_service::CollaborationApplication;
 use collaboration_service::collaboration_rejection::CollaborationRejection;
+use std::{path::Path, time::Duration};
 
 pub(crate) struct ApplicationCollaboration {
     application: CollaborationApplication,
@@ -58,6 +64,90 @@ impl LocalCollaboration for ApplicationCollaboration {
             .sessions()
             .endpoints_list()
             .map_err(|failure| rejected(&failure))
+    }
+
+    fn create_codex_conversation<'a>(
+        &'a self,
+        request: collaboration_client::ConversationCreateRequest,
+        access: RouterAccess,
+        service_directory: &'a Path,
+        timeout: Duration,
+    ) -> Option<LocalCodexCreateFuture<'a>> {
+        let port = self.application.codex_conversation_create_port();
+        if port.is_none() && self.authenticated_create.is_none() {
+            // Fixtures without admission use their advertised ACP peer.
+            return None;
+        }
+        Some(Box::pin(async move {
+            let port = port.ok_or_else(|| ConversationClientError::AdapterFailure {
+                failure: Box::new(collaboration_client::OperationFailure {
+                    kind: collaboration_client::OperationFailureKind::Unavailable,
+                    service_kind: None,
+                    stage: "admission".to_owned(),
+                    effect: collaboration_client::OperationEffect::None,
+                    message: "Central session start admission is not configured on this Host"
+                        .to_owned(),
+                    code: None,
+                    data: None,
+                }),
+                target: None,
+                turn_id: None,
+            })?;
+            let session_new =
+                collaboration_client::codex_session_new_params(service_directory, &request)?;
+            let working_directory = request
+                .cwd
+                .into_os_string()
+                .into_string()
+                .ok()
+                .and_then(|path| ProviderWorkingDirectory::try_from(path).ok())
+                .ok_or(ConversationClientError::InvalidInput(
+                    "working directory must be an absolute UTF-8 path",
+                ))?;
+            let created_by = request
+                .created_by
+                .ok_or(ConversationClientError::InvalidInput(
+                    "Codex create requires a Session creator",
+                ))?;
+            let approver = request.approver.unwrap_or_else(|| created_by.clone());
+            let request = ConversationCreateRequest {
+                operation_id: request.operation_id,
+                endpoint: request.endpoint,
+                generation: None,
+                working_directory,
+                created_by: created_by.into(),
+                approver: approver.into(),
+                requested_policy: ProviderRequestedPolicy { access },
+                settings: Some(ProviderRequestedSettings {
+                    mode: request.mode,
+                    model: request.model,
+                    effort: request.effort,
+                    fast: None,
+                }),
+                work_roots: Vec::new(),
+                target_machine_id: None,
+                full_access_approval_id: None,
+            };
+            port.create(CodexConversationCreate {
+                request,
+                session_new,
+                authority: self.authenticated_create.clone(),
+                timeout,
+            })
+            .await
+            .map_err(|error| match error {
+                CodexConversationCreateError::Adapter(failure) => {
+                    ConversationClientError::AdapterFailure {
+                        failure,
+                        target: None,
+                        turn_id: None,
+                    }
+                }
+                CodexConversationCreateError::Admission(failure) => {
+                    ConversationClientError::OperationFailure(failure)
+                }
+            })
+        }))
     }
 
     fn create_provider_conversation(

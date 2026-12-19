@@ -12,7 +12,7 @@ use switchboard_message_system::{CentralWorkNextMove, CentralWorkRefusalStatus};
 
 use crate::{AdmittedProviderStart, PreparedRegistration, ProviderSessionRegistration};
 
-fn validation_failure(
+pub(crate) fn validation_failure(
     kind: ConversationOperationFailureKind,
     message: &str,
     operation_id: OperationId,

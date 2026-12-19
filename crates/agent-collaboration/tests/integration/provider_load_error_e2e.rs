@@ -81,6 +81,7 @@ async fn acp_load_failure_correlation_matches_direct_route_result() {
         .expect("private Host root");
     let runtime = Box::pin(CollaborationRuntime::start_with_external_providers(
         CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
             directory: root.path().to_owned(),
             codex_home: root.path().to_owned(),
             backend_socket: root.path().join("backend.sock"),

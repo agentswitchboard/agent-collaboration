@@ -79,6 +79,10 @@ pub enum SessionCommandError {
     #[error("the Host reported success without the session approval")]
     MissingSessionApproval,
     #[error(
+        "no active Switchboard Sign-in origin is available for this Mac. Run codex-router enrollment status"
+    )]
+    MissingApprovalOrigin,
+    #[error(
         "approval {0} is still waiting for the Mac owner; run the command again to keep waiting"
     )]
     StillPending(String),

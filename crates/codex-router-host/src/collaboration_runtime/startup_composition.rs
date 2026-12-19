@@ -304,8 +304,29 @@ impl CollaborationRuntime {
             endpoint,
             gate: publication.admission_gate(),
         };
-        let unmaterialized_threads =
-            std::sync::Arc::new(collaboration_runtime::UnmaterializedThreadHolder::new());
+        use super::managed_codex_composition::{
+            CodexAccess, CodexBearers, CodexCreateAdapter, RegistrationSlot,
+        };
+        use std::sync::Arc;
+        let registration: RegistrationSlot = external_provider_supervisor
+            .as_ref()
+            .map_or_else(Arc::default, |supervisor| supervisor.registration_slot());
+        let codex_lifecycle = enforce_mcp_session_auth.then(|| Arc::new(
+            switchboard_session_registration::managed_codex_lifecycle::ManagedCodexSessionLifecycle::new(
+                registration.clone(), CodexBearers(mcp_tokens.clone()), shutdown.clone(),
+            ),
+        ));
+        let unmaterialized_threads = Arc::new(match &codex_lifecycle {
+            Some(lifecycle) => {
+                collaboration_runtime::UnmaterializedThreadHolder::with_managed_access(Arc::new(
+                    CodexAccess {
+                        endpoint: native_backend.endpoint.clone(),
+                        lifecycle: lifecycle.clone(),
+                    },
+                ))
+            }
+            None => collaboration_runtime::UnmaterializedThreadHolder::new(),
+        });
         let open_scratch_scopes =
             std::sync::Arc::new(collaboration_runtime::OpenScratchScopes::new());
         let peer_registry_directory = inputs.peer_registry_directory.clone().map_or_else(
@@ -365,13 +386,30 @@ impl CollaborationRuntime {
             inputs.codex_home.clone(),
             String::from(service_id.clone()),
         ));
+        let recorder =
+            crate::codex_conversation_recording_composition::adapter_recorder(codex_recorder);
+        let application = match codex_lifecycle {
+            Some(lifecycle) => {
+                application.with_codex_conversation_create(Arc::new(CodexCreateAdapter {
+                    lifecycle,
+                    holder: unmaterialized_threads.clone(),
+                    gate: publication.admission_gate(),
+                    recorder: recorder.clone(),
+                    scopes: open_scratch_scopes.clone(),
+                    servers: harness_mcp_servers,
+                    bridge: inputs.mcp_stdio_bridge,
+                    clock: worker_clock.clone(),
+                }))
+            }
+            None => application,
+        };
         let acp = collaboration_runtime::AcpChannelListener::bind(
             &inputs.directory.join("codex-acp.sock"),
             service_id.clone(),
             publication.admission_gate(),
             stored,
             unmaterialized_threads.clone(),
-            crate::codex_conversation_recording_composition::adapter_recorder(codex_recorder),
+            recorder,
             std::sync::Arc::clone(&open_scratch_scopes)
                 as std::sync::Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
         )?
@@ -433,6 +471,7 @@ impl CollaborationRuntime {
             message_roots,
             worker_clock.clone(),
             HostMessageInventory {
+                registration: registration.clone(),
                 codex_home: inputs.codex_home.clone(),
                 unmaterialized_threads: unmaterialized_threads.clone(),
                 native_gate: publication.admission_gate(),
@@ -498,6 +537,7 @@ impl CollaborationRuntime {
                 switchboard_session_registration::run_interactive_admission_reconciler(
                     system.status(),
                     std::sync::Arc::clone(admission),
+                    message_services.session_admission_push_wake,
                     worker_clock.clone(),
                     shutdown.clone(),
                 ),
@@ -518,6 +558,7 @@ impl CollaborationRuntime {
             message_system,
             installation_peer,
             owner_human_id,
+            registration: Some(registration),
             provider_store,
             #[cfg(feature = "runtime-test-support")]
             provider_test_hub,

@@ -186,7 +186,7 @@ async fn d136_pending_is_flushed_before_approval_and_restart_keeps_one_binding()
             let id = pending["approvalId"].as_str().unwrap();
             assert_eq!(
                 pending["approvalUrl"],
-                format!("https://app.getagentswitchboard.com/approvals/{id}")
+                format!("https://sign-in.example/approvals/{id}")
             );
             assert!(
                 !sessions

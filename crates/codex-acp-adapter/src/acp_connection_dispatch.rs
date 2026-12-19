@@ -359,7 +359,7 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 fn busy_error(id: Value, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":message,"data":{"kind":"busy"}}})
 }
-fn setup_error(id: Value, failure: &crate::SessionSetupError) -> Value {
+pub(crate) fn setup_error(id: Value, failure: &crate::SessionSetupError) -> Value {
     if matches!(failure, crate::SessionSetupError::Busy) {
         return busy_error(id, "Native session has an active turn");
     }
