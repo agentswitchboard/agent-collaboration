@@ -18,7 +18,7 @@ For each changed path, identify who supplies the runtime dependency, who consume
 
 Trace every changed manifest, signature, key, ticket, JWT, TLS or digest path through creation and verification. Check both direct and transitive dependencies.
 
-- Reject new internal `ED25519`, `Ed25519KeyPair`, `ed25519`, `ECDSA_P256`, `ECDSA_P384`, ES256, RSA and `SHA256` signing or integrity digests. The Ed25519 and SHA-256 in `switchboard-router-broker`'s `cdhash_manifest.rs` are debt pending ML-DSA-65 replacement. Reject reuse or expansion. Exclude ML-KEM-512 and SLH-DSA.
+- Reject new internal `ED25519`, `Ed25519KeyPair`, `ed25519`, `ECDSA_P256`, `ECDSA_P384`, ES256, RSA and `SHA256` signing or integrity digests. Reject reuse or expansion. Exclude ML-KEM-512 and SLH-DSA.
 - Require ML-DSA-65 (`ML_DSA_65`, `aws-lc-rs` `PqdsaKeyPair`), empty context, explicit `alg` and `kid`, and 32-byte FIPS 204 seeds. Require `Zeroizing` buffers and check for plaintext in PEM files, SQLite, WAL, SHM and backups. Verify SHA-512, HKDF-SHA512 and HMAC-SHA512, with constant-time `hmac::verify` for MACs.
 - Check Central's 99-byte AES-256-GCM signing-seed envelope. Changing header or row identity must fail AAD validation. Preserve existing XChaCha20-Poly1305 stores. Keep `KekLedger` outside the organization store. After rotation, check the monotonic in-store `kek_floor` rejects an old writer with `StaleKekWriter` on Tokio and Cloudflare.
 - Verify the expiry watermark commits before signing. Revoke during signing and check the post-sign recheck withholds release on revocation or less than 60 seconds remaining. Exercise limits and one byte over for ticket (16,384 B) and DPoP header (12,288 B).
