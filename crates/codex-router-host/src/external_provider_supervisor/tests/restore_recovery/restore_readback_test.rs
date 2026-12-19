@@ -77,10 +77,10 @@ async fn a_ready_host_restore_publishes_the_setters_catalogue_and_keeps_saved_se
     host.shutdown().await.expect("fixture shutdown");
 }
 
-#[derive(Clone, Copy)]
 enum RestoreModeReplyTiming {
     BeforeDeadline,
     AtDeadline,
+    AfterReplacement(Arc<tokio::sync::Notify>),
 }
 
 struct RestoreModeReplyClock {
@@ -96,10 +96,18 @@ impl ProviderBehavior for RestoreModeReplyClock {
     }
 
     fn can_reuse_setting_confirmation(&self, kind: ProviderSettingKind) -> bool {
+        if matches!(self.timing, RestoreModeReplyTiming::AfterReplacement(_)) {
+            return StandardAcpBehavior.can_reuse_setting_confirmation(kind);
+        }
         CursorAcpBehavior.can_reuse_setting_confirmation(kind)
     }
 
     fn model_metadata_source(&self) -> ModelMetadataSource {
+        if let RestoreModeReplyTiming::AfterReplacement(decoded) = &self.timing {
+            // Only the final reply can arrive once the test arms its listener.
+            decoded.notify_waiters();
+            return StandardAcpBehavior.model_metadata_source();
+        }
         let mode_was_written = std::fs::read(&self.wire_receipt)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -129,6 +137,9 @@ impl ProviderBehavior for RestoreModeReplyClock {
     }
 
     fn auto_permission_mode(&self) -> AutoPermissionMode {
+        if matches!(self.timing, RestoreModeReplyTiming::AfterReplacement(_)) {
+            return StandardAcpBehavior.auto_permission_mode();
+        }
         CursorAcpBehavior.auto_permission_mode()
     }
 
@@ -318,7 +329,7 @@ async fn a_stale_restore_activation_failure_leaves_the_newer_run_live() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn late_mode_answer_for_retired_and_replaced_run_through_moved_path_frees_only_old_fence() {
     use crate::{
         provider_test_support::{AcpFixtureScript, bind_scripted_provider},
@@ -365,17 +376,24 @@ async fn late_mode_answer_for_retired_and_replaced_run_through_moved_path_frees_
         .expect_request("first", "session/load", session.clone())
         .respond("first", catalogue("ask", &["ask", "plan"]))
         .expect_recorded_request("old-mode", "session/set_config_option", json!({"sessionId": rig.target.session_id,"configId":"mode","value":"plan"}), &receipt)
+        .wait_for_socket_signal(&socket)
         .expect_request("retire", "session/close", session.clone())
         .respond("retire", json!({}))
         .expect_request("second", "session/load", session)
         .respond("second", catalogue("ask", &["ask"]))
         .wait_for_socket_signal(&socket)
         .respond("old-mode", catalogue("plan", &["ask", "plan"]));
+    let decoded = Arc::new(tokio::sync::Notify::new());
     let (host, hub) = bind_scripted_provider(
         binding(),
         script.launch(),
         Arc::new(tokio::sync::Mutex::new(store)),
-        Arc::new(StandardAcpBehavior),
+        Arc::new(RestoreModeReplyClock {
+            manual: rig.clock.clone(),
+            wire_receipt: receipt.clone(),
+            timing: RestoreModeReplyTiming::AfterReplacement(decoded.clone()),
+            decoded_mode_reply: AtomicBool::new(false),
+        }),
         rig.clock.clone(),
     )
     .await
@@ -391,7 +409,7 @@ async fn late_mode_answer_for_retired_and_replaced_run_through_moved_path_frees_
     });
     tokio::pin!(first_wait);
     tokio::select! {
-        () = async { while std::fs::read_to_string(&receipt).is_err() { tokio::task::yield_now().await; } } => {}
+        connected = gate.accept() => drop(connected.expect("peer recorded the first Mode request")),
         result = &mut first_wait => panic!("first run settled before writing Mode: {result:?}"),
     }
     rig.clock.not_due_check_now(deadline).await;
@@ -490,22 +508,18 @@ async fn late_mode_answer_for_retired_and_replaced_run_through_moved_path_frees_
         Err(error) if is_fenced(&error)),
         "old Mode is still fenced"
     );
+    // Clearing a retired fence leaves the snapshot identical. The decoder
+    // queues the Mode completion in the same poll on this current-thread
+    // runtime, and the owner drains completions before commands.
+    let late_reply = decoded.notified();
     drop(release);
-    let mut released = None;
-    for _ in 0..4096 {
-        match owner.settle(operation, probe.clone()).await {
-            Ok(outcome) => {
-                released = Some(outcome);
-                break;
-            }
-            Err(error) if is_fenced(&error) => tokio::task::yield_now().await,
-            Err(error) => panic!("unexpected Mode probe refusal: {error:?}"),
-        }
-    }
-    assert!(
-        matches!(released.expect("the old reply releases its fence").reply,
-        SessionOwnerReply::SettingFinished { setting: exact, remote: RemoteEffect::Applied, saved: false } if exact == setting)
-    );
+    late_reply.await;
+    let released = owner
+        .settle(operation, probe)
+        .await
+        .expect("the old reply releases its fence");
+    assert!(matches!(released.reply,
+        SessionOwnerReply::SettingFinished { setting: exact, remote: RemoteEffect::Applied, saved: false } if exact == setting));
     assert_eq!(*snapshots.borrow(), replacement);
     assert_eq!(
         owner.catalog().await.expect("same live catalogue"),

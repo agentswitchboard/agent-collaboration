@@ -460,7 +460,7 @@ fn v2_case6_restore_withheld_mode_usable_and_uncertain_live_setting_holds_prompt
         "live_setting_refused_clears_hold",
         "live_setting_applied_allows_prompt",
         "live_setting_deadline_unknown_holds_prompt",
-        "unconfirmed_restore_permits_nothing",
+        "unconfirmed_restore_keeps_mode_unknown",
     ]);
     hegel::Hegel::new(|case| setting_history(&case, &mut reach))
         .settings(hegel::Settings::new().test_cases(300))
@@ -522,7 +522,7 @@ fn setting_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         Some(&mode_evidence)
     );
     if !confirmed {
-        reach.mark("unconfirmed_restore_permits_nothing");
+        reach.mark("unconfirmed_restore_keeps_mode_unknown");
     }
     usable_prompt(&mut owner, &owner_input(run.generation, serial + 2), Direct);
     reach.mark(restore_label);

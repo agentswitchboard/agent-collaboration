@@ -1,8 +1,6 @@
 use super::*;
 use crate::{
     binding_dispatch_permit::UnknownRecovery,
-    session_owner_door::SessionOwnerDoor,
-    session_owner_scripted_harness_test::harness_refusing_first_activation,
     session_store_lane::{SessionStoreSettlement, SessionStoreWrite, tests::StoreFixture},
 };
 use collaboration_protocol::{
@@ -21,9 +19,12 @@ use provider_session_machines::{
 };
 use reach_test_support::ReachTracker;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
-use switchboard_session_events::ProviderSessionEventHub;
 use switchboard_session_store::ProviderOperationAdmission;
 use tokio::{runtime, sync::Barrier};
+
+#[path = "session_owner_admission_test_support.rs"]
+mod admission;
+use admission::{AdmissionFixture, RequestKind};
 
 fn fixture_id(sequence: u64) -> Uuid {
     Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0000_0000 | u128::from(sequence))
@@ -200,9 +201,9 @@ fn v2_case2_controller_failure_replacement_and_late_results_match_oracle() {
         "fail_omitted_slot_unknown",
         "competing_replacement_losers_refused",
         "late_result_from_dead_incarnation_ignored",
-        "replacement_takes_new_work",
+        "contested_replacement_reads_saved_setup",
         "mixed_taken_and_unsent_inputs",
-        "oracle_agrees_every_step",
+        "recovery_matches_completed_and_held_marks",
     ]);
     hegel::Hegel::new(|case| {
         let challengers = case.draw(gs::integers::<usize>().min_value(1).max_value(4));
@@ -310,6 +311,13 @@ async fn check_failed_owner(cuts: Vec<FailureCut>, challengers: usize, reach: &m
         })
         .collect();
     assert_eq!(settled.inputs, expected);
+    if !expected.is_empty()
+        && inputs
+            .iter()
+            .any(|entry| entry.cut == FailureCut::Completed)
+    {
+        reach.mark("recovery_matches_completed_and_held_marks");
+    }
     assert!(matches!(
         session.lane.read_setup(old.incarnation),
         Err(SessionStoreOfferError::Replaced)
@@ -367,8 +375,10 @@ async fn check_failed_owner(cuts: Vec<FailureCut>, challengers: usize, reach: &m
         matches!(read.settlement().await, Ok(SessionStoreSettlement::Setup(Some(record)))
         if record.target == target && record.resume.requested_mode.as_deref() == Some("original"))
     );
-    reach.mark("replacement_takes_new_work");
-    reach.mark("oracle_agrees_every_step");
+    if challengers > 1 {
+        reach.mark("contested_replacement_reads_saved_setup");
+    }
+
     stop.cancel();
     lane_worker.await.expect("drain the store lane");
 }
@@ -434,8 +444,8 @@ async fn assert_recovered_rows(
 #[derive(Clone, Copy)]
 enum LookupRequest {
     UpdateKnown(usize),
-    Missing(u8),
-    Removed,
+    Missing(u8, RequestKind),
+    Removed(RequestKind),
 }
 
 #[test]
@@ -448,6 +458,10 @@ fn v2_case4_unknown_session_requests_refused_and_store_unchanged() {
         "store_unchanged_after_unknown",
         "known_session_mutates_only_own_records",
         "multiple_unknown_ids_distinct",
+        "unknown_prompt_refused",
+        "unknown_load_refused",
+        "unknown_close_refused",
+        "unknown_settings_set_refused",
     ]);
     hegel::Hegel::new(|case| {
         let length = case.draw(gs::integers::<u8>().min_value(1).max_value(12));
@@ -455,8 +469,11 @@ fn v2_case4_unknown_session_requests_refused_and_store_unchanged() {
             .map(|_| match case.draw(gs::integers::<u8>().max_value(3)) {
                 0 => LookupRequest::UpdateKnown(0),
                 1 => LookupRequest::UpdateKnown(1),
-                2 => LookupRequest::Missing(case.draw(gs::integers::<u8>())),
-                _ => LookupRequest::Removed,
+                2 => LookupRequest::Missing(
+                    case.draw(gs::integers::<u8>()),
+                    RequestKind::draw(&case),
+                ),
+                _ => LookupRequest::Removed(RequestKind::draw(&case)),
             })
             .collect();
         runtime.block_on(check_session_lookups(requests, &mut reach));
@@ -476,18 +493,8 @@ async fn check_session_lookups(requests: Vec<LookupRequest>, reach: &mut ReachTr
     let removed = fixture.record_session("removed-owner").await;
     let registry = fixture_registry(&fixture);
     let stop = CancellationToken::new();
-    let door = Arc::new(SessionOwnerDoor::new(
-        None,
-        harness_refusing_first_activation,
-        fixture.clock.clone(),
-        fixture.store.clone(),
-        Arc::new(ProviderSessionEventHub::new(
-            fixture.store.clone(),
-            fixture.clock.clone(),
-        )),
-        stop.clone(),
-        Default::default(),
-    ));
+    let admission = AdmissionFixture::start(&fixture).await;
+    let door = &admission.door;
     let mut expected_owners = Vec::new();
     let mut lane_workers = Vec::new();
     for target in &targets {
@@ -507,9 +514,10 @@ async fn check_session_lookups(requests: Vec<LookupRequest>, reach: &mut ReachTr
             .address,
         removed_owner.session.owner.address
     );
-    // Stage a missing live owner with retained setup. The registry does not
-    // expose removal of a registered session as a production operation.
+    // Retire both pieces of setup. A removed ID must also be absent from
+    // the durable directory consulted by the supervisor.
     assert!(registry.entries().sessions.remove(&removed).is_some());
+    admission.remove_record(&fixture, &removed).await;
 
     let mut sqlite = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
@@ -521,7 +529,7 @@ async fn check_session_lookups(requests: Vec<LookupRequest>, reach: &mut ReachTr
     let mut observed_missing = BTreeSet::new();
     for (step, request) in requests.into_iter().enumerate() {
         let before = read_lookup_rows(&mut sqlite).await;
-        let target = match request {
+        let (target, kind) = match request {
             LookupRequest::UpdateKnown(index) => {
                 let target = &targets[index];
                 let owner = registry.session(target).expect("known registry owner");
@@ -532,17 +540,22 @@ async fn check_session_lookups(requests: Vec<LookupRequest>, reach: &mut ReachTr
                 reach.mark("known_session_mutates_only_own_records");
                 continue;
             }
-            LookupRequest::Missing(index) => SessionRef {
-                endpoint: fixture.binding.endpoint.clone(),
-                session_id: SessionId::try_from(format!("absent-{index}")).expect("unknown ID"),
-            },
-            LookupRequest::Removed => removed.clone(),
+            LookupRequest::Missing(index, kind) => (
+                SessionRef {
+                    endpoint: fixture.binding.endpoint.clone(),
+                    session_id: SessionId::try_from(format!("absent-{index}")).expect("unknown ID"),
+                },
+                kind,
+            ),
+            LookupRequest::Removed(kind) => (removed.clone(), kind),
         };
+        admission.assert_not_found(&target, kind).await;
         assert!(registry.session(&target).is_none());
         assert!(door.existing(&target).is_none());
         assert_eq!(read_lookup_rows(&mut sqlite).await, before);
+        reach.mark(kind.reach_label());
         reach.mark("store_unchanged_after_unknown");
-        if matches!(request, LookupRequest::Removed) {
+        if matches!(request, LookupRequest::Removed(_)) {
             reach.mark("unknown_after_remove_refused");
         } else {
             reach.mark("unknown_session_refused");
@@ -552,7 +565,7 @@ async fn check_session_lookups(requests: Vec<LookupRequest>, reach: &mut ReachTr
     if observed_missing.len() >= 2 {
         reach.mark("multiple_unknown_ids_distinct");
     }
-    door.shutdown().await;
+    admission.shutdown().await;
     stop.cancel();
     for worker in lane_workers {
         worker.await.expect("drain the known store lane");
