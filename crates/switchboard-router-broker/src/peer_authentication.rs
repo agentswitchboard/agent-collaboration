@@ -102,9 +102,9 @@ impl LocalPeerAuthenticator for FixtureUidAuthenticator {
     }
 }
 
-/// Provisioned alongside the off-machine TUI-D3 ML-DSA-65 signing seed at release cutover.
+/// Provisioned ML-DSA-65 verifying key for release TUI CDHash manifests (`keyId = f71d7ab80cb82f09`).
 pub const RELEASE_TUI_MANIFEST_VERIFYING_KEY: Option<&'static [u8; ML_DSA_65_PUBLIC_KEY_BYTES]> =
-    None;
+    Some(&crate::release_verifying_key::RELEASE_TUI_MANIFEST_VERIFYING_KEY_BYTES);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReleaseTrustError {
