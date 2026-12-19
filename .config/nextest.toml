@@ -151,6 +151,13 @@ priority = 50
 filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=process_restart::retirement::retirement_resumes_its_stored_step_after_the_server_process_dies)"
 priority = 50
 
+# The 100 Hegel restart cases can exceed five minutes on CI runners.
+# Give this test eight minutes to exercise every commit boundary.
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & test(=external_provider_supervisor::provider_conversation_backend::tests::startup_save_resolution::process_restart::stopped_host_reopens_each_commit_boundary_without_replaying_create)"
+priority = 50
+slow-timeout = { period = "60s", terminate-after = 8 }
+
 # Each modern Worker case owns an isolated workerd child and private SQLite state.
 [[profile.default.overrides]]
 filter = "package(=collaboration-central-cloudflare) & binary(=integration)"
