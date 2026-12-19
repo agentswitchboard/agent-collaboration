@@ -16,6 +16,8 @@ All five tiers must be **declared up front in the design before implementation**
 
 ## 2. Hegel / `proptest` campaign reachability and `turmoil` simulation
 
+- For bounded state, inspect a reached limit and the first overflow. Compare the result with an independent oracle. A campaign shorter than the capacity needs a populated starting state.
+
 - **Campaign reachability is mandatory.** In stateful or multi-branch `hegel` (`#[hegel::test]`, `hegeltest = "=0.52.6"`) and `proptest` suites, generators can starve rare transitions (e.g., stale-attempt delivery, expiry edge, retry-window cutoff, exclusive-thread refusal) so a green suite silently tests only trivial branches.
   - Require **campaign-recorded reachability observations** from the configured generated campaign itself proving generated sequences actually hit each claimed rule and its accepting, timing, fault, and refusal boundaries.
   - **Standalone deterministic witnesses do NOT substitute for campaign reachability.** Unit/example tests (like `s4b_run_machine_window_test.rs` alongside `s4b_run_machine_property_test.rs`) are targeted oracles, not proof that the property campaign reaches those states.
@@ -24,6 +26,8 @@ All five tiers must be **declared up front in the design before implementation**
 - **Local fixtures stay local.** Passing Tiers 1–3 with controlled Central, fake/fixture ACP providers, or local `workerd` never proves hosted Cloudflare, separate-Mac Tailnet, or live Claude/Codex/Cursor provider behavior.
 
 ## 3. Behavioral red/restore for added or modified high-risk guards
+
+For [custody, signing and session changes](di-and-pq-cryptography.md), identify each affected guard and its failing and restored observations. Match the executed case names to the production feature set.
 
 - **Static checks are not behavioral proof.** Distinguishing evidence classes is mandatory:
   - *Static / stored-literal checks* (grep scans, constant-equality tests, `check-rust-file-size.ts`, `check-central-worker-bundle.ts`, `prepare-sqlx.ts --check`, `crate_layer_policy.rs`) prove structural properties or literal values — not runtime rejection of bad behavior.
@@ -54,6 +58,9 @@ Check against `AGENTS.md` ("Rust Test Layout" and "Test Ownership And Proof"):
 
 ## 5. Automated `review/` checks, apparatus packages, and `verify-codex-router` upkeep
 
+- For a nextest timeout increase, compare the same case and profile on base and target before attributing a slowdown to infrastructure. Check the diagnostics wrapper's environment, including `CCACHE_DISABLE=1` where required, before interpreting absent output.
+- Reconstruct ordering from the full CI run, including setup, cancellation and skipped steps. Failed-only excerpts cannot establish which gate ran first. Separate credential-free apparatus results from keyed nudges.
+
 - **Automated `review/` checks (`review/**`, `REVIEW.md`).**
   - Any edit to `REVIEW.md` or `review/**` must preserve all four rule markers (`R001`–`R004`), their rule statements, and examples (unless a rule is deliberately revised via the measured process in `REVIEW.md#adding-a-rule`) and pass:
     ```sh
@@ -75,6 +82,8 @@ Check against `AGENTS.md` ("Rust Test Layout" and "Test Ownership And Proof"):
   - **Never drop or falsely mark closed any open or draft journey** when closing an unrelated slice. Preserve the explicit draft/open/unavailable status of unverified surfaces in `.agents/skills/verify-codex-router/SKILL.md` (including draft `Schema audit`, `D1 auto mode`, `Restore recovery`, `Ordinary MCP control`, `Private Tailnet`, `Selected-machine actions (R16)`, `Native Claude background launch (R15)`, `Durable Object hibernation` C2 target, unexecuted `Codex vs Router comparison (O5)`, unavailable `Cross-machine`, open `Codex ACP` cases, and staging-only `Central staging` obligations) until shipped behavior and declared-target proof exist together.
 
 ## 6. Three-surface public/privacy hygiene, skills, and runtime leftovers
+
+- Match PR counts and timings to the tested head SHA. Check the diff, commit messages, PR text and attached screenshots for private repository names, deployment labels, organization identifiers and hostnames.
 
 - **Redaction across ALL THREE surfaces.** Inspect:
   1. **Added diff lines:** `git diff <merge-base>..<target> -U0`

@@ -2,6 +2,8 @@
 
 Load this reference from `<merge-base>` when a change touches runtime, clock/automation, Host, CLI, proxy/auth/quota, collaboration/MCP, provider harnesses, link/switchboard/fleet architecture, TUI crates (`*-tui`, `prototypes/ux_prototype`), `workspace-architecture-check`, `architecture/**`, workspace manifests/lints, signing scripts, `docs/upstream-workarounds/**`, `verification/tooling/check-rust-file-size.ts`, or `verification/tooling/check-tui-input-ownership.ts`.
 
+For a changed protocol, provider, authentication path or session lifecycle, apply [the portability and signing checks](di-and-pq-cryptography.md) as well. Trace each port to the host that supplies it and record the consumer feature set.
+
 ## 1. Time, determinism, and timezones (`R001`–`R003`, UW-21)
 
 - **Single injected clock.** Per `AGENTS.md` ("Time"), time comes from one injected clock (`RuntimeClock` in `crates/router-clock`), created once and passed down. New code takes every clock read, sleep, and bounded wait (`router_clock::timeout`) from that clock.
@@ -39,6 +41,8 @@ Load this reference from `<merge-base>` when a change touches runtime, clock/aut
   - Refuse any migration/reader for old stored state, remembered old installation/machine/session identity, backward-compatibility shim/flag for old request forms, or upgrade test from an older store. Wires and doors change once and refuse old forms with a message stating what to send instead.
   - Refuse any stand-in or interim rule bypassing a decided system (approval system, sessions in central, session secrets) or asking to ship a smaller subset of approvals. Build complete components in order and hold dependent steps until ready.
   - Do not design or build the production cutover/backup/enrollment procedure unless explicitly requested.
+
+For a new SQLite join, qualify shared columns in projections, filters and ordering. Exercise each affected reader against real tables with overlapping names. Follow a raw `Option<u16>` limit into the validated domain type. Test omitted, zero, malformed and over-limit inputs separately. Reject silent clamping where the contract requires refusal.
 
 ## 4. Feature-unification hazard, debug signing, and production safety
 
