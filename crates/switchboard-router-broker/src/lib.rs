@@ -12,6 +12,7 @@ mod peer_authentication;
 mod peer_pop;
 pub mod person_mint;
 mod rate_limiter;
+mod release_verifying_key;
 pub mod session_binding;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
