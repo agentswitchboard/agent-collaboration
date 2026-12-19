@@ -1,6 +1,9 @@
 use crate::{
     BrokerRole,
-    cdhash_manifest::{CdhashManifest, TEAM},
+    cdhash_manifest::{
+        CdhashManifest, ML_DSA_65_PUBLIC_KEY_BYTES, TEAM, TUI_CDHASH_MANIFEST_FILE,
+        TUI_CDHASH_MANIFEST_SIG_FILE,
+    },
 };
 use std::{io, os::fd::AsFd};
 use switchboard_local_peer_auth::{PeerPolicy, verify_connected_peer};
@@ -99,8 +102,10 @@ impl LocalPeerAuthenticator for FixtureUidAuthenticator {
     }
 }
 
-/// Provisioned alongside the off-machine TUI-D3 signing key at release cutover.
-pub const RELEASE_TUI_MANIFEST_VERIFYING_KEY: Option<[u8; 32]> = None;
+/// Provisioned alongside the off-machine TUI-D3 ML-DSA-65 signing seed at release cutover.
+pub const RELEASE_TUI_MANIFEST_VERIFYING_KEY: Option<&'static [u8; ML_DSA_65_PUBLIC_KEY_BYTES]> =
+    None;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ReleaseTrustError {
     #[error("TUI manifest key not provisioned")]
@@ -113,15 +118,15 @@ pub enum ReleaseTrustError {
 
 pub fn load_release_authenticator(
     manifest_dir: &std::path::Path,
-    verifying_key: Option<&[u8; 32]>,
+    verifying_key: Option<&[u8; ML_DSA_65_PUBLIC_KEY_BYTES]>,
 ) -> Result<MacOsPeerAuthenticator, ReleaseTrustError> {
     let key = verifying_key.ok_or(ReleaseTrustError::UnprovisionedKey)?;
     let read = |name: &str| {
         std::fs::read(manifest_dir.join(name)).map_err(|_| ReleaseTrustError::MissingManifest)
     };
     let manifest = CdhashManifest::verify(
-        &read("tui-cdhash-manifest.json")?,
-        &read("tui-cdhash-manifest.sig.json")?,
+        &read(TUI_CDHASH_MANIFEST_FILE)?,
+        &read(TUI_CDHASH_MANIFEST_SIG_FILE)?,
         key,
         crate::cdhash_manifest::MIN_TUI_RELEASE_VERSION,
     )
