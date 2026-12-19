@@ -155,18 +155,10 @@ impl ExternalProviderSupervisor {
         target: &SessionRef,
     ) -> provider_session_machines::ProviderSessionActivity {
         use provider_session_machines::ProviderSessionActivity;
-        use provider_session_machines::{
-            session_lifecycle_machine::SessionLifecycle, session_turn_machine::SessionTurn,
-        };
-        match self.owner_session_snapshot(target) {
-            Some(snapshot) if matches!(snapshot.lifecycle, SessionLifecycle::Live { .. }) => {
-                match snapshot.turn {
-                    SessionTurn::Idle => ProviderSessionActivity::Idle,
-                    _ => ProviderSessionActivity::Running,
-                }
-            }
-            _ => ProviderSessionActivity::NotLoaded,
-        }
+        self.owner_session_snapshot(target)
+            .map_or(ProviderSessionActivity::NotLoaded, |snapshot| {
+                snapshot.activity()
+            })
     }
 
     pub(crate) async fn cancel_waiting_owner_inputs(&self) {

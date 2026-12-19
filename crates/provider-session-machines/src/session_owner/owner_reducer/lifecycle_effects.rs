@@ -535,6 +535,7 @@ impl OwnerTransition {
             attempt: run.attempt,
         })?;
         self.next.restore = None;
+        self.next.ports.unattributed_running = false;
         self.release(SessionOwnerEffect::Publish(SessionPublication::Activated {
             run,
             via,
@@ -884,6 +885,7 @@ impl OwnerTransition {
     }
 
     pub(super) fn retire_generation(&mut self, generation: SessionGeneration) -> OwnerResult {
+        self.next.ports.unattributed_running = false;
         self.retire_previous_prompts(generation);
         self.finish_retired_store_work(generation)?;
         self.retire_queued_settings(generation);

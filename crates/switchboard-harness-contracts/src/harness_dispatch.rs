@@ -131,6 +131,14 @@ pub enum DispatchResult {
         drain: CancelDrainReport,
     },
     Taken(DispatchAuthorization),
+    /// The only acknowledgement this harness provides. No turn or effect is confirmed.
+    Received(DispatchAuthorization),
+    /// One response covers the primary prompt and exactly the listed additional inputs.
+    InputsFinished {
+        primary: DispatchAuthorization,
+        outcome: WireOutcome<PromptCompletion>,
+        credited: Vec<(DispatchAuthorization, WireOutcome<()>)>,
+    },
     Revoked(DispatchAuthorization),
     AlreadyTaken(DispatchAuthorization),
     PromptRequired {

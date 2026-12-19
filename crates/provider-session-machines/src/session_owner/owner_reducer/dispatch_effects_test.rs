@@ -1,5 +1,13 @@
 use super::*;
 use crate::session_owner::FastReadback;
+use crate::session_owner::{
+    EffectOutcome, OwnerEvent, OwnerMailboxEvent, RemoteEffect, SessionOwnerCommand,
+    SessionOwnerMachine, SessionOwnerReply, SessionOwnerState, SessionStoreResult,
+    tests::{
+        apply, authorization, command, end_turn, enqueue_prompt, fresh, input, mark_prompt,
+        restore_live, send_prompt,
+    },
+};
 use crate::session_setting_machine::SettingValueId;
 use crate::{
     ModelReasoningMetadata, ModelReasoningUnknown, ProviderConfigOption, ProviderConfigValue,
@@ -73,4 +81,239 @@ fn refused_setting_rebuilds_the_entire_catalogue_record() {
     assert_eq!(current, Some(value));
     assert_eq!(&**rebuilt, &record);
     assert!(std::ptr::eq(&**rebuilt, provider_record.as_ref()));
+}
+
+fn offer_steer(
+    state: &mut SessionOwnerState,
+    prompt: &OwnerInput,
+    number: u64,
+) -> (OwnerInput, DispatchAuthorization) {
+    let steer = OwnerInput {
+        turn: prompt.turn,
+        ..input(prompt.generation, number)
+    };
+    command(
+        state,
+        SessionOwnerCommand::Steer {
+            input: steer.clone(),
+            supported: true,
+            origin: SteerOrigin::Named,
+        },
+    );
+    let effects = apply(
+        state,
+        OwnerEvent::Store(SessionStoreResult::SteerDispatch {
+            input: steer.clone(),
+            outcome: EffectOutcome::Applied,
+        }),
+    );
+    (steer, authorization(&effects))
+}
+
+fn assert_rejected_unchanged(state: &SessionOwnerState, result: DispatchResult) {
+    let mut machine = SessionOwnerMachine {
+        state: state.clone(),
+    };
+    let event = OwnerMailboxEvent {
+        owner: state.snapshot().owner,
+        event: OwnerEvent::Dispatch(result),
+    };
+    assert!(matches!(
+        machine.handle(event, 0),
+        Err(OwnerRejection::IgnoredLate)
+    ));
+    assert_eq!(&machine.state, state);
+}
+
+#[test]
+fn received_steer_settles_unknown_without_crediting_it_or_ending_the_prompt() {
+    let mut state = fresh();
+    let run = restore_live(&mut state, 1);
+    let prompt = input(run.generation, 2);
+    let primary = send_prompt(&mut state, &prompt);
+    let (steer, key) = offer_steer(&mut state, &prompt, 3);
+
+    let effects = apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::Received(key.clone())),
+    );
+
+    assert!(
+        effects.contains(&OwnerEffect::Reply(SessionOwnerReply::InputFinished {
+            input: steer,
+            remote: RemoteEffect::Unknown
+        }))
+    );
+    assert!(state.steer.is_none());
+    assert_eq!(state.snapshot().foreground, Some(prompt));
+    assert!(!effects.iter().any(|effect| matches!(
+        effect,
+        OwnerEffect::SteerSubmitted(_) | OwnerEffect::Publish(_)
+    )));
+    assert_rejected_unchanged(&state, DispatchResult::Taken(key));
+    end_turn(&mut state, primary);
+}
+
+#[test]
+fn received_while_revoking_retires_provisional_turn_without_sending_cancel() {
+    let mut state = fresh();
+    let run = restore_live(&mut state, 1);
+    let prompt = input(run.generation, 2);
+    enqueue_prompt(&mut state, &prompt);
+    let key = authorization(&apply(&mut state, mark_prompt(&prompt)));
+    let cancel = command(
+        &mut state,
+        SessionOwnerCommand::CancelTurn {
+            generation: run.generation,
+            turn: prompt.turn,
+        },
+    );
+    assert!(cancel.contains(&OwnerEffect::Revoke {
+        authorization: key.clone(),
+        reason: RevokeReason::Cancelled
+    }));
+
+    let effects = apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::Received(key.clone())),
+    );
+
+    assert!(
+        effects.contains(&OwnerEffect::CallbackMembership(TurnMembership::End {
+            run: run.generation,
+            turn: prompt.turn
+        }))
+    );
+    assert!(
+        effects.contains(&OwnerEffect::Reply(SessionOwnerReply::InputFinished {
+            input: prompt,
+            remote: RemoteEffect::Unknown
+        }))
+    );
+    assert!(!effects.iter().any(|effect| matches!(
+        effect,
+        OwnerEffect::PromptTaken(_) | OwnerEffect::DrainCancel(_) | OwnerEffect::Publish(_)
+    )));
+    assert_eq!(state.turn(), SessionTurn::Idle);
+    assert_rejected_unchanged(&state, DispatchResult::Revoked(key));
+}
+
+fn combined(primary: &DispatchAuthorization, credits: &[&DispatchAuthorization]) -> DispatchResult {
+    DispatchResult::InputsFinished {
+        primary: primary.clone(),
+        outcome: WireOutcome::Refused,
+        credited: credits
+            .iter()
+            .map(|key| ((*key).clone(), WireOutcome::Confirmed(())))
+            .collect(),
+    }
+}
+
+#[test]
+fn received_after_take_and_invalid_credits_leave_the_exact_authorizations_usable() {
+    let mut state = fresh();
+    let run = restore_live(&mut state, 1);
+    let prompt = input(run.generation, 2);
+    let primary = send_prompt(&mut state, &prompt);
+    let (_, key) = offer_steer(&mut state, &prompt, 3);
+    assert_rejected_unchanged(&state, DispatchResult::Received(primary.clone()));
+    assert_rejected_unchanged(&state, combined(&primary, &[&key]));
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::Taken(key.clone())),
+    );
+    assert_rejected_unchanged(&state, DispatchResult::Received(key.clone()));
+    let unknown = DispatchAuthorization {
+        authorization_seq: key.authorization_seq + 1,
+        ..key.clone()
+    };
+    for credits in [
+        vec![&primary],
+        vec![&unknown],
+        vec![&key, &key],
+        vec![&key, &unknown],
+    ] {
+        assert_rejected_unchanged(&state, combined(&primary, &credits));
+    }
+    let effects = apply(
+        &mut state,
+        OwnerEvent::Dispatch(combined(&primary, &[&key])),
+    );
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|effect| matches!(
+                effect,
+                OwnerEffect::Reply(SessionOwnerReply::InputFinished { .. })
+            ))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn previous_prompt_cannot_credit_a_steer_on_the_provider_started_turn() {
+    let mut state = fresh();
+    let run = restore_live(&mut state, 1);
+    let prompt = input(run.generation, 2);
+    let primary = send_prompt(&mut state, &prompt);
+    let (_, first) = offer_steer(&mut state, &prompt, 3);
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::Taken(first.clone())),
+    );
+    let successor = input(run.generation, 4);
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::SteerStartedNewTurn {
+            authorization: first,
+            turn: successor.turn,
+        }),
+    );
+    let (_, key) = offer_steer(&mut state, &successor, 5);
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::Taken(key.clone())),
+    );
+
+    assert_rejected_unchanged(&state, combined(&primary, &[&key]));
+    apply(&mut state, OwnerEvent::Dispatch(combined(&primary, &[])));
+    assert_eq!(
+        state.turn(),
+        SessionTurn::Running {
+            turn: successor.turn
+        }
+    );
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::SteerFinished {
+            authorization: key,
+            outcome: WireOutcome::Confirmed(()),
+        }),
+    );
+}
+
+#[test]
+fn current_prompt_cannot_credit_a_still_pending_steer_from_an_ended_turn() {
+    let mut state = fresh();
+    let run = restore_live(&mut state, 1);
+    let prompt = input(run.generation, 2);
+    let primary = send_prompt(&mut state, &prompt);
+    let (_, key) = offer_steer(&mut state, &prompt, 3);
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::Taken(key.clone())),
+    );
+    end_turn(&mut state, primary);
+    let successor = send_prompt(&mut state, &input(run.generation, 4));
+
+    assert_rejected_unchanged(&state, combined(&successor, &[&key]));
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::SteerFinished {
+            authorization: key,
+            outcome: WireOutcome::Confirmed(()),
+        }),
+    );
+    end_turn(&mut state, successor);
 }
