@@ -6,12 +6,17 @@
 
 ## Reviews, Automations, And Skills
 
+Before judging any diff, every reviewer (Claude, OpenAI, Gemini or human) must load
+`AGENTS.md`, [REVIEW.md](REVIEW.md) and the entire
+[review-codex-router](.agents/skills/review-codex-router/SKILL.md) skill, including its references,
+from the destination commit before the change's own commits (`<merge-base>`).
+Follow “Where the rules are read from” in that copy of `REVIEW.md`.
+
 - Read [REVIEW.md](REVIEW.md) before opening a PR, preparing proof, or
   reviewing any diff. It defines the merge bar, the automated `R001`–`R004`
   rulebook, the blocking invariants, and the changed-path routing to
   `.agents/skills/review-codex-router/SKILL.md` and
-  `.agents/skills/sunstack-review-checks/SKILL.md`. During review, load it
-  from `<merge-base>`.
+  `.agents/skills/sunstack-review-checks/SKILL.md`.
 - Read [AUTOMATIONS.md](AUTOMATIONS.md) whenever checking CI, investigating a
   CI or release failure, editing `.github/workflows/`, or deciding which
   evidence CI supplies and what still needs local Apple Silicon or
@@ -20,6 +25,34 @@
   diagnostic procedures live in `.agents/skills/` (`verify-codex-router`,
   `review-codex-router`, `sunstack-review-checks`) and in
   `sunstack-dev:debug-investigation`.
+
+## Dependency injection and cross-platform portability (D175)
+
+Shared protocol, identity, DTO and state-machine crates serve macOS, Linux,
+embedded iOS clients and Cloudflare Workers (`wasm32-unknown-unknown`). Keep
+them free of OS calls, ambient clocks and randomness (including `Uuid::now_v7()`), automation and board
+dependencies. Platform adapters and `codex-router-host` inject custody, peer
+authentication, TLS trust, transport and IPC, time, environment, paths and
+entropy through traits. Explicit policy governs enforcement. Missing resources
+or enrollment must fail closed without a local fallback.
+
+## Post-quantum cryptography (D130)
+
+Use ML-DSA-65 (32-byte FIPS 204 seeds and explicit `alg` and `kid` headers),
+ML-KEM-768 in hybrid TLS 1.3 (`X25519MLKEM768`), AES-256-GCM for AAD-bound
+envelopes and SHA-512, HKDF-SHA512 and HMAC-SHA512 on Switchboard-controlled
+surfaces. Reject new Ed25519/EdDSA, ECDSA (P-256/P-384), RSA, SHA-256 signing
+or integrity digests, and `ring`. Leave existing XChaCha20-Poly1305 stores intact.
+Scope signing and digest exceptions to SecCode CDHash digests, external RFC
+fields (PKCE S256, DPoP `jkt` and `ath`, TOTP and WebAuthn), mitigated Web Push VAPID ES256/P-256
+(D169) and tracked pre-PQ2 compatibility pending removal.
+
+For native outbound TLS (R11), rustls with `aws-lc-rs` and
+`prefer-post-quantum` leads with `X25519MLKEM768`. Keep `X25519` and
+`secp256r1` (P-256) reachable via HelloRetryRequest for classical-only peers.
+Verify the negotiated group and a fresh-client P-256 HelloRetryRequest.
+This key exchange rule never permits classical signing or weaker gateway
+daemon pin checks.
 
 ## Module Cycle Ratchet
 
