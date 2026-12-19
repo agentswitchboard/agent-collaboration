@@ -1,5 +1,6 @@
 use super::*;
 use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
+use hegel::generators as gs;
 use serde_json::json;
 
 type FixturePublicKey = Box<[u8; ML_DSA_65_PUBLIC_KEY_BYTES]>;
@@ -199,4 +200,127 @@ fn assert_signed_manifest_rejected(manifest: &serde_json::Value) {
             "accepted {manifest} with floor {floor:?}"
         );
     }
+}
+
+#[test]
+fn hegel_manifest_and_signature_tampering_are_refused() {
+    let (raw, detached, public) = signed_fixture();
+    let sig_struct: DetachedSignature = serde_json::from_slice(&detached).unwrap();
+    let sig_bytes = STANDARD.decode(&sig_struct.signature_base64).unwrap();
+    let mut reach = [0; 7];
+
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        let flip_byte = |bytes: &mut [u8]| {
+            let index = case.draw(gs::integers::<usize>().max_value(bytes.len() - 1));
+            let mask = case.draw(gs::integers::<u8>().min_value(1));
+            bytes[index] ^= mask;
+        };
+        let verify = |manifest: &[u8], signature: &[u8], floor| {
+            CdhashManifest::verify(manifest, signature, &public, floor)
+        };
+        match case.draw(gs::integers::<u8>().max_value(3)) {
+            0 => {
+                let mut tampered = raw.clone();
+                flip_byte(&mut tampered);
+                assert!(verify(&tampered, &detached, MIN_TUI_RELEASE_VERSION).is_err());
+                reach[0] += 1;
+            }
+            1 => {
+                let mut tampered_sig = sig_bytes.clone();
+                flip_byte(&mut tampered_sig);
+                let altered_detached = serde_json::to_vec(&DetachedSignature {
+                    schema_version: sig_struct.schema_version,
+                    algorithm: sig_struct.algorithm.clone(),
+                    key_id: sig_struct.key_id.clone(),
+                    signature_base64: STANDARD.encode(tampered_sig),
+                })
+                .unwrap();
+                assert!(verify(&raw, &altered_detached, MIN_TUI_RELEASE_VERSION).is_err());
+                reach[1] += 1;
+            }
+            2 => {
+                let component = case.draw(gs::integers::<usize>().max_value(2));
+                let floor = match component {
+                    0 => ReleaseVersion {
+                        major: case.draw(gs::integers::<u64>().min_value(1)),
+                        minor: 0,
+                        patch: 0,
+                    },
+                    1 => ReleaseVersion {
+                        major: 0,
+                        minor: case.draw(gs::integers::<u64>().min_value(2)),
+                        patch: 0,
+                    },
+                    _ => ReleaseVersion {
+                        major: 0,
+                        minor: 1,
+                        patch: case.draw(gs::integers::<u64>().min_value(1)),
+                    },
+                };
+                assert!(
+                    verify(&raw, &detached, floor).is_err(),
+                    "accepted below {floor:?}"
+                );
+                reach[2] += 1;
+                reach[4 + component] += 1;
+            }
+            _ => {
+                let verified = verify(&raw, &detached, MIN_TUI_RELEASE_VERSION).unwrap();
+                assert_eq!(
+                    verified.pin("dev.shravansunder.agentstudio-gateway"),
+                    Some(&[0xab; 20])
+                );
+                reach[3] += 1;
+            }
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(512))
+    .run();
+    eprintln!(
+        "manifest tamper, signature tamper, rollback, trusted pin, major, minor, patch {reach:?}"
+    );
+    assert!(reach.iter().all(|count| *count > 0));
+}
+
+#[test]
+fn hegel_decode_hex_accepts_only_exact_lowercase_hex() {
+    let mut reach = [0; 8];
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        let bytes20: [u8; 20] = case
+            .draw(gs::binary().min_size(20).max_size(20))
+            .try_into()
+            .unwrap();
+        let bytes64: [u8; 64] = case
+            .draw(gs::binary().min_size(64).max_size(64))
+            .try_into()
+            .unwrap();
+        let mut encoded = lowercase_hex(&bytes20);
+        assert_eq!(decode_hex::<20>(&encoded), Some(bytes20));
+        reach[0] += 1;
+        assert_eq!(decode_hex::<64>(&lowercase_hex(&bytes64)), Some(bytes64));
+        reach[1] += 1;
+
+        let mutation = case.draw(gs::integers::<usize>().max_value(5));
+        match mutation {
+            0 => encoded.truncate(encoded.len() - 1),
+            1 => encoded.truncate(encoded.len() - 2),
+            2 => encoded.push('a'),
+            3 => encoded.push_str("bc"),
+            _ => {
+                let index = case.draw(gs::integers::<usize>().max_value(encoded.len() - 1));
+                let replacement = if mutation == 4 {
+                    case.draw(gs::integers::<u8>().min_value(b'A').max_value(b'F'))
+                } else {
+                    case.draw(gs::sampled_from(b"gz/: "))
+                };
+                encoded.replace_range(index..=index, &char::from(replacement).to_string());
+            }
+        }
+        assert_eq!(decode_hex::<20>(&encoded), None, "accepted {encoded:?}");
+        reach[2 + mutation] += 1;
+    })
+    .settings(hegel::Settings::new().test_cases(1_000))
+    .run();
+    eprintln!("hex 20, 64, short 1, short 2, long 1, long 2, uppercase, non-hex {reach:?}");
+    assert!(reach.iter().all(|count| *count > 0));
 }
