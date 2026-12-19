@@ -2,7 +2,9 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const licensor = "Shravan Sunder, doing business as AskLuna";
+const copyrightGrant = `You grant to ${licensor}, and his successors and assigns, a perpetual, worldwide, non-exclusive, royalty-free, irrevocable copyright license to use, reproduce, modify, prepare derivative works of, publicly display, publicly perform, distribute, and sublicense your contributions — including the right to sublicense under any license, including proprietary or commercial licenses.`;
 const recipientLimit = `Recipients of software distributed by ${licensor}, receive rights to your contributions strictly under the license applicable to the relevant repository or package.`;
+const retainedOwnership = "You retain full copyright ownership of your contributions.";
 const patentGrant = `You grant to ${licensor}, and to recipients of software distributed under the applicable repository license, a perpetual, worldwide, non-exclusive, royalty-free, irrevocable patent license to make, have made, use, offer to sell, sell, import, and otherwise transfer your contributions, where such license applies only to patents you own or have the right to license.`;
 const assent = `## Contributor License Agreement
 
@@ -26,7 +28,6 @@ const requiredFiles = [
   "scripts/verification/tui/package.json",
   "verification/package.json",
   rubric,
-  "AGENTS.md",
 ];
 const optionalLicenses = ["LICENSE", "LICENSE-APACHE", "LICENSE-MIT"];
 const deferredLicense = "FSL-1.1-ALv2";
@@ -35,9 +36,10 @@ function checkAgreement(source: string): string[] {
   const findings: string[] = [];
   const license = source.split("**1. License Grant**")[1]?.split("**2. Patent Grant**")[0] ?? "";
   const patent = source.split("**2. Patent Grant**")[1]?.split("**3. Representations**")[0] ?? "";
-  if (!license.includes(`You grant to ${licensor}, and his successors and assigns,`))
-    findings.push("incorrect copyright licensor");
+  if (!license.includes(copyrightGrant)) findings.push("incorrect copyright grant in section 1");
   if (!license.includes(recipientLimit)) findings.push("missing recipient limitation");
+  if (!license.includes(retainedOwnership))
+    findings.push("missing retained ownership in section 1");
   if (/and to recipients of software distributed as\b/i.test(license.replace(/\s+/g, " ")))
     findings.push("broad recipient sublicensing in section 1");
   if (!patent.includes(patentGrant)) findings.push("incorrect patent grant in section 2");
@@ -117,18 +119,6 @@ export function checkLicenseFile(repoRoot: string, path: string, source: string)
     return /cdhash_manifest\.rs.*debt pending/i.test(source.replace(/\s+/g, " "))
       ? ["obsolete manifest signing debt"]
       : [];
-  if (path === "AGENTS.md") {
-    const release = source.split("## Release And Homebrew Distribution")[1]?.split("\n## ")[0];
-    return release
-      ?.split("\n- ")
-      .some(
-        (bullet) =>
-          bullet.includes("BLESS_PROVIDER_OBSERVATION_SCHEMA=1 ") &&
-          bullet.includes("provider_observation.schema.json"),
-      )
-      ? []
-      : ["missing provider schema blessing guidance"];
-  }
 
   const findings: string[] = [];
   if (source.includes(deferredLicense)) findings.push("premature license stamp");

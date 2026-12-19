@@ -29,15 +29,7 @@ test("each required input is checked, while root license files are optional", ()
   const missing = checkLicenseHygiene(
     join(repoRoot, "verification/tooling/check-license-hygiene.test.ts.missing"),
   );
-  const required = [
-    "CLA.md",
-    template,
-    "CONTRIBUTING.md",
-    notices,
-    rubric,
-    "AGENTS.md",
-    ...manifests,
-  ];
+  const required = ["CLA.md", template, "CONTRIBUTING.md", notices, rubric, ...manifests];
   assert.deepEqual(
     missing.sort(),
     required.map((path) => `${path}: missing repository file`).sort(),
@@ -49,7 +41,25 @@ const mutations = [
     "CLA.md",
     "Shravan Sunder, doing business as AskLuna",
     "another author",
-    "incorrect copyright licensor",
+    "incorrect copyright grant in section 1",
+  ],
+  [
+    "CLA.md",
+    "irrevocable copyright license",
+    "revocable copyright license",
+    "incorrect copyright grant in section 1",
+  ],
+  [
+    "CLA.md",
+    " — including the right to sublicense under any license, including proprietary or commercial licenses",
+    "",
+    "incorrect copyright grant in section 1",
+  ],
+  [
+    "CLA.md",
+    "You retain full copyright ownership of your contributions.",
+    "",
+    "missing retained ownership in section 1",
   ],
   ["CLA.md", "strictly under", "also under", "missing recipient limitation"],
   [
@@ -74,18 +84,6 @@ const mutations = [
     "](THIRD_PARTY_NOTICES.md)",
     "](other.md)",
     "missing link to THIRD_PARTY_NOTICES.md",
-  ],
-  [
-    "AGENTS.md",
-    "BLESS_PROVIDER_OBSERVATION_SCHEMA=1",
-    "BLESS_PROVIDER_OBSERVATION_SCHEMA=0",
-    "missing provider schema blessing guidance",
-  ],
-  [
-    "AGENTS.md",
-    "provider_observation.schema.json",
-    "unrelated.json",
-    "missing provider schema blessing guidance",
   ],
 ] as const;
 
