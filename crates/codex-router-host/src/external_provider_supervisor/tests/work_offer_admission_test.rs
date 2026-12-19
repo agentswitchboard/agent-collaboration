@@ -143,3 +143,56 @@ async fn a_taken_offer_keeps_the_preinstalled_approval_lease_with_the_run() {
 async fn a_full_writer_keeps_the_approval_lease_until_the_exact_enqueue_cutoff() {
     check_approval_lease_at_offer(OfferPath::FullWriter).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn approval_lease_setup_failure_prevents_offer_and_writes_nothing() {
+    let rig = managed_notice_fixture(
+        Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        NoticeScript::NoWrite,
+        collaboration_protocol::ProviderKind::ClaudeCode,
+    )
+    .await;
+    let runtime =
+        crate::provider_test_support::fixture_runtime_for(&rig.supervisor, &rig.target.endpoint)
+            .expect("provider runtime");
+    let request = prompt_request(&rig);
+    let (before_owner, release_owner) = rig
+        .supervisor
+        .pause_before_owner_prompt(request.operation_id.clone());
+    let offer = runtime
+        .pause_work_handover_for_test(HandoverPausePoint::BeforeOffer, request.input_id.clone());
+    let (loss, release_loss) = runtime.preparation_fixture.pause_harness_loss();
+    let supervisor = Arc::clone(&rig.supervisor);
+    let pending =
+        tokio::spawn(async move { supervisor.submit_owned_direct_delivery(request).await });
+    before_owner
+        .await
+        .expect("Host retained the prompt for the owner");
+
+    // The ACP approval port sees retirement while the owner still sees its live run.
+    runtime.retirement().cancel();
+    loss.await
+        .expect("connection loss is held outside the owner");
+    release_owner.send(()).expect("deliver the retained prompt");
+    let acceptance = tokio::select! {
+        reached = offer.reached => panic!("approval refusal reached the offer boundary: {reached:?}"),
+        result = pending => result.expect("prompt task joined").expect("typed admission"),
+    };
+    drop(offer.release);
+    assert_eq!(
+        acceptance,
+        InputAcceptance::Unsent {
+            reason: Some(RevokeReason::EnqueueExpired)
+        }
+    );
+    assert_eq!(runtime.active_approval_count(), 0);
+    release_loss
+        .send(())
+        .expect("deliver actual connection loss");
+    rig.supervisor.shutdown().await.expect("fixture shutdown");
+    assert!(!rig.receipt.with_extension("prompt").exists());
+    assert!(
+        !rig.receipt.exists(),
+        "the rejected prompt reached the peer"
+    );
+}

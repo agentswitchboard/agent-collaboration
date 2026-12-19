@@ -37,12 +37,35 @@ pub(super) struct ScriptedLineAgent {
     prompt_sessions: Arc<Mutex<Vec<String>>>,
     hold_next_prompt: Arc<AtomicBool>,
     held_prompt_reply: Arc<Mutex<Option<Value>>>,
+    next_fault: Arc<Mutex<Option<AgentFault>>>,
     mode_reply: Arc<Mutex<Option<ModeReply>>>,
     writer: Arc<Mutex<Option<AgentWriter>>>,
     responses: Arc<Mutex<Vec<Value>>>,
 }
 
 type AgentWriter = Arc<tokio::sync::Mutex<WriteHalf<tokio::io::DuplexStream>>>;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum WireFault {
+    Exit,
+    Silence,
+    MalformedPromptReply,
+    InvalidUtf8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum FaultPoint {
+    Prompt,
+    AfterStreamingChunk,
+    Cancel,
+    Close,
+}
+
+#[derive(Debug)]
+struct AgentFault {
+    point: FaultPoint,
+    effect: WireFault,
+}
 
 #[derive(Clone)]
 pub(super) enum ModeReply {
@@ -215,6 +238,42 @@ impl ScriptedLineAgent {
         self.hold_next_prompt.store(true, Ordering::SeqCst);
     }
 
+    pub(super) fn fault_at(&self, point: FaultPoint, effect: WireFault) {
+        let pending = self
+            .next_fault
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(AgentFault { point, effect });
+        assert!(pending.is_none(), "one pending wire fault");
+    }
+
+    pub(super) async fn send_uncorrelated_malformed_json(&self) -> Value {
+        let writer = self
+            .writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .expect("the agent is serving");
+        assert!(write_bytes(&writer, b"{not-json\n").await);
+        self.wait_for_response(&Value::Null).await
+    }
+
+    fn take_fault(&self, method: &str) -> Option<AgentFault> {
+        let mut fault = self
+            .next_fault
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if fault.as_ref().is_some_and(|armed| match armed.point {
+            FaultPoint::Prompt | FaultPoint::AfterStreamingChunk => method == "session/prompt",
+            FaultPoint::Cancel => method == "session/cancel",
+            FaultPoint::Close => method == "session/close",
+        }) {
+            fault.take()
+        } else {
+            None
+        }
+    }
+
     pub(super) async fn wait_for_held_prompt(&self) {
         loop {
             let changed = self.changed.notified();
@@ -285,6 +344,10 @@ impl ScriptedLineAgent {
     ) -> Value {
         self.send_frame(&json!({"jsonrpc":"2.0","id":request_id,"method":method,"params":params}))
             .await;
+        self.wait_for_response(&json!(request_id)).await
+    }
+
+    async fn wait_for_response(&self, request_id: &Value) -> Value {
         loop {
             let changed = self.changed.notified();
             if let Some(response) = self
@@ -292,7 +355,7 @@ impl ScriptedLineAgent {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .iter()
-                .find(|response| response.get("id") == Some(&json!(request_id)))
+                .find(|response| response.get("id") == Some(request_id))
                 .cloned()
             {
                 return response;
@@ -362,6 +425,37 @@ impl ScriptedLineAgent {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(method.to_owned());
             self.changed.notify_waiters();
+            if let Some(fault) = self.take_fault(method) {
+                if matches!(fault.point, FaultPoint::AfterStreamingChunk) {
+                    let session_id = frame
+                        .pointer("/params/sessionId")
+                        .and_then(Value::as_str)
+                        .expect("prompt session");
+                    self.send_replay_chunk(session_id, "before the wire fault")
+                        .await;
+                }
+                match fault.effect {
+                    WireFault::Exit => break,
+                    WireFault::Silence => continue,
+                    WireFault::InvalidUtf8 => {
+                        assert!(write_bytes(&writer, &[0xff, 0xfe, b'\n']).await);
+                        continue;
+                    }
+                    WireFault::MalformedPromptReply => {
+                        let held = self
+                            .held_prompt_reply
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take();
+                        let prompt_id = frame
+                            .get("id")
+                            .or_else(|| held.as_ref()?.get("id"))
+                            .expect("pending prompt request ID");
+                        assert!(write_line(&writer, &json!({"jsonrpc":"2.0", "id":prompt_id, "result":{"stopReason":false}})).await);
+                        continue;
+                    }
+                }
+            }
             let Some(id) = frame.get("id") else {
                 continue;
             };
@@ -548,6 +642,13 @@ impl ScriptedLineAgent {
                 self.record_setting_answer();
             }
         }
+        // Script controls may still own the split writer. Explicit shutdown
+        // delivers EOF even while the test retains its handle to the agent.
+        let _closed = writer.lock().await.shutdown().await;
+        self.writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
 
     fn record_setting_answer(&self) {
@@ -613,6 +714,10 @@ fn mode_and_effort_options(mode: &str) -> Value {
 async fn write_line(writer: &AgentWriter, reply: &Value) -> bool {
     let mut encoded = reply.to_string();
     encoded.push('\n');
+    write_bytes(writer, encoded.as_bytes()).await
+}
+
+async fn write_bytes(writer: &AgentWriter, frame: &[u8]) -> bool {
     let mut writer = writer.lock().await;
-    writer.write_all(encoded.as_bytes()).await.is_ok() && writer.flush().await.is_ok()
+    writer.write_all(frame).await.is_ok() && writer.flush().await.is_ok()
 }

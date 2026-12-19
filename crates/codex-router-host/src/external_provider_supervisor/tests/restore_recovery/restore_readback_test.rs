@@ -316,3 +316,210 @@ async fn a_stale_restore_activation_failure_leaves_the_newer_run_live() {
     ));
     host.shutdown().await.expect("stop Host");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn late_mode_answer_for_retired_and_replaced_run_through_moved_path_frees_only_old_fence() {
+    use crate::{
+        provider_test_support::{AcpFixtureScript, bind_scripted_provider},
+        session_owner_door::OwnerDoorError,
+    };
+    use provider_session_machines::{
+        session_lifecycle_machine::SessionLifecycle,
+        session_owner::{
+            OwnerSetting, RemoteEffect, RunAttempt, SessionOwnerCommand, SessionOwnerRefusal,
+            SessionOwnerRejection, SessionOwnerReply, SettingEffectInProgress,
+        },
+        session_setting_machine::{SettingApplication, SettingValueId},
+    };
+    use serde_json::json;
+    use session_event_model::{InputId, SessionEvent};
+
+    let rig = RestoreRig::new();
+    rig.seed_session().await;
+    let mut store = rig.store().await;
+    let mut saved = store
+        .session_record(&rig.target)
+        .await
+        .expect("read setup")
+        .expect("seeded session");
+    saved.resume.requested_mode = Some("plan".to_owned());
+    store
+        .record_session(&saved)
+        .await
+        .expect("request Plan on restore");
+    let receipt = rig.root.path().join("mode.jsonl");
+    let socket = rig.root.path().join("m.sock");
+    let gate = tokio::net::UnixListener::bind(&socket).expect("bind the late-reply gate");
+    let catalogue = |current, modes: &[&str]| {
+        json!({"configOptions": [{
+            "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": current,
+            "options": modes.iter().map(|mode| json!({"value": mode, "name": mode})).collect::<Vec<_>>(),
+        }]})
+    };
+    let session = json!({"sessionId": rig.target.session_id});
+    let script = AcpFixtureScript::new()
+        .expect_request("init", "initialize", json!({"protocolVersion": 1}))
+        .respond("init", json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"close": {}}}}))
+        .expect_request("first", "session/load", session.clone())
+        .respond("first", catalogue("ask", &["ask", "plan"]))
+        .expect_recorded_request("old-mode", "session/set_config_option", json!({"sessionId": rig.target.session_id,"configId":"mode","value":"plan"}), &receipt)
+        .expect_request("retire", "session/close", session.clone())
+        .respond("retire", json!({}))
+        .expect_request("second", "session/load", session)
+        .respond("second", catalogue("ask", &["ask"]))
+        .wait_for_socket_signal(&socket)
+        .respond("old-mode", catalogue("plan", &["ask", "plan"]));
+    let (host, hub) = bind_scripted_provider(
+        binding(),
+        script.launch(),
+        Arc::new(tokio::sync::Mutex::new(store)),
+        Arc::new(StandardAcpBehavior),
+        rig.clock.clone(),
+    )
+    .await
+    .expect("compose real ACP and owner ports");
+    let first = OperationId::generate();
+    let deadline = rig.clock.monotonic_now().after(Duration::from_secs(30));
+    host.load(rig.load_request(first.clone()))
+        .await
+        .expect("first restore admitted");
+    let first_wait = host.wait(collaboration_protocol::ConversationOperationWaitRequest {
+        operation_id: first,
+        timeout_seconds: 60.try_into().expect("wait beyond the Mode deadline"),
+    });
+    tokio::pin!(first_wait);
+    tokio::select! {
+        () = async { while std::fs::read_to_string(&receipt).is_err() { tokio::task::yield_now().await; } } => {}
+        result = &mut first_wait => panic!("first run settled before writing Mode: {result:?}"),
+    }
+    rig.clock.not_due_check_now(deadline).await;
+    rig.clock
+        .advance(Duration::from_secs(30))
+        .expect("expire the first restore's Mode wait");
+    assert!(matches!(
+        first_wait
+            .await
+            .expect("first run settles without Mode answer")
+            .output,
+        ConversationOperationWaitOutput::Available {
+            settlement: ConversationOperationSettlement::Loaded { .. }
+        }
+    ));
+    let owner = host.session_owner_for(&rig.target).expect("stable owner");
+    let snapshots = owner.snapshots();
+    let first = snapshots
+        .borrow()
+        .last_restore
+        .clone()
+        .expect("first restore result");
+    assert_eq!(
+        first.observed[&ProviderSettingKind::Mode].cause,
+        Some(ObservationCause::NoAnswer)
+    );
+    let close = OperationId::generate();
+    host.close(ConversationCloseRequest {
+        operation_id: close.clone(),
+        target: rig.target.clone(),
+        generation: Some(generation()),
+        requested_by: rig.target.clone().into(),
+        approver: rig.target.clone().into(),
+    })
+    .await
+    .expect("retire the first run");
+    assert!(matches!(
+        host.wait(wait_request(close))
+            .await
+            .expect("peer confirms close")
+            .output,
+        ConversationOperationWaitOutput::Available {
+            settlement: ConversationOperationSettlement::Closed {
+                router_closed: false,
+                ..
+            }
+        }
+    ));
+    rig.assert_loads(&host).await;
+    let (release, _) = gate
+        .accept()
+        .await
+        .expect("peer waits to send the old reply");
+    let replacement = snapshots.borrow().clone();
+    let SessionLifecycle::Live { generation } = replacement.lifecycle else {
+        panic!("restore did not activate the replacement run");
+    };
+    assert!(generation > first.attempt.generation);
+    let board = collaboration_protocol::ProviderIdentity::session_to_board(&rig.target)
+        .expect("board session");
+    let prior_catalogue = owner.catalog().await.expect("replacement catalogue");
+    assert_eq!(
+        prior_catalogue.effective_settings().mode.as_deref(),
+        Some("ask")
+    );
+    let operation = uuid::Uuid::now_v7();
+    let setting = OwnerSetting {
+        change: RunAttempt {
+            generation,
+            attempt: SettingApplication(operation),
+        },
+        kind: ProviderSettingKind::Mode,
+    };
+    let probe = SessionOwnerCommand::SetInContext {
+        input: InputId::generate(),
+        setting,
+        value: SettingValueId("ask".into()),
+        expected_model: None,
+        reuse_confirmed: true,
+    };
+    let is_fenced = |error: &OwnerDoorError| {
+        matches!(
+            error,
+            OwnerDoorError::Refused {
+                rejection: SessionOwnerRejection::Refused(
+                    SessionOwnerRefusal::SettingEffectInProgress(
+                        SettingEffectInProgress::FencedSetting(_)
+                    )
+                ),
+                ..
+            }
+        )
+    };
+    assert!(
+        matches!(owner.settle(operation, probe.clone()).await,
+        Err(error) if is_fenced(&error)),
+        "old Mode is still fenced"
+    );
+    drop(release);
+    let mut released = None;
+    for _ in 0..4096 {
+        match owner.settle(operation, probe.clone()).await {
+            Ok(outcome) => {
+                released = Some(outcome);
+                break;
+            }
+            Err(error) if is_fenced(&error) => tokio::task::yield_now().await,
+            Err(error) => panic!("unexpected Mode probe refusal: {error:?}"),
+        }
+    }
+    assert!(
+        matches!(released.expect("the old reply releases its fence").reply,
+        SessionOwnerReply::SettingFinished { setting: exact, remote: RemoteEffect::Applied, saved: false } if exact == setting)
+    );
+    assert_eq!(*snapshots.borrow(), replacement);
+    assert_eq!(
+        owner.catalog().await.expect("same live catalogue"),
+        prior_catalogue
+    );
+    assert!(!hub.attach(board).await.expect("published history").snapshot.iter().any(|fact| {
+        matches!(&fact.event, SessionEvent::SettingsChanged { settings } if settings.mode.as_deref() == Some("plan"))
+    }));
+    assert_eq!(
+        std::fs::read_to_string(&receipt)
+            .expect("recorded mode traffic")
+            .lines()
+            .count(),
+        1
+    );
+    host.shutdown().await.expect("stop fixture Host");
+}

@@ -2,8 +2,10 @@
 
 use super::*;
 use provider_session_machines::{
-    session_lifecycle_machine::SessionLifecycle, session_owner::OwnerEvent,
+    session_lifecycle_machine::{CloseOrigin, ClosePhase, SessionLifecycle},
+    session_owner::{CloseOutcome, OwnerEvent, SessionOwnerCommand},
 };
+use tokio::sync::oneshot;
 
 enum RetirementTrigger {
     ReaderProjectionError,
@@ -124,5 +126,212 @@ async fn check_run_retirement(trigger: RetirementTrigger) {
     );
     assert_eq!(recorded_requests(&fixture.receipt, "session/load"), 2);
     assert_eq!(recorded_requests(&fixture.receipt, "session/close"), 0);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn stream_lost_after_go_live_keeps_prior_success_and_settles_waiting_untaken_prompt_unsent() {
+    use crate::provider_test_support::AcpFixtureScript;
+    use serde_json::json;
+    let session = "reactive-session-1";
+    let fixture = hub_runtime_with_launch(|receipt| {
+        AcpFixtureScript::new()
+            .expect_request("init", "initialize", json!({"protocolVersion": 1}))
+            .respond(
+                "init",
+                json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}}),
+            )
+            .expect_recorded_request(
+                "load",
+                "session/load",
+                json!({"sessionId":session}),
+                receipt,
+            )
+            .respond("load", json!({}))
+            .launch()
+    })
+    .await;
+    let runtime = &fixture.runtime;
+    runtime
+        .load_session(session.into(), fixture._root.path().to_owned())
+        .await
+        .expect("caller receives successful load");
+    assert_eq!(
+        wait_for_hub_state(&fixture, session, SessionState::Idle).await,
+        Ok(SessionState::Idle)
+    );
+    let owner = runtime
+        .owner_door_slot
+        .get()
+        .expect("composed door")
+        .existing_provider_session(session)
+        .expect("activated owner");
+    let mut snapshots = owner.snapshots();
+    let live = snapshots.borrow().clone();
+    let SessionLifecycle::Live { generation } = live.lifecycle else {
+        panic!("successful restore is not live");
+    };
+    let restore = live.last_restore.expect("the prior load succeeded");
+    let writer = owner
+        .hold_provider_writer_capacity()
+        .expect("hold the real writer capacity");
+    let (dispatch, dispatched) = oneshot::channel();
+    let pending = tokio::spawn({
+        let runtime = Arc::clone(runtime);
+        async move {
+            runtime
+                .prompt_for_operation(
+                    session.into(),
+                    Some(OperationId::generate()),
+                    "never taken".into(),
+                    Some(dispatch),
+                )
+                .await
+        }
+    });
+    while runtime.held_work_approval_for_test(session).is_none() && !pending.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !pending.is_finished(),
+        "the full writer must leave the prompt waiting"
+    );
+    let load = std::fs::read_to_string(&fixture.receipt).expect("wire load");
+    assert_eq!(load.lines().count(), 1);
+    // The reader's projection failure is covered in check_run_retirement.
+    // Here, inject its exact run-loss report while the writer is full.
+    owner
+        .report_event(OwnerEvent::RunLost(generation))
+        .expect("report loss of the live stream");
+    assert_eq!(
+        dispatched.await.expect("dispatch observer settles"),
+        ProviderPromptDispatchObservation::NotSubmitted
+    );
+    assert!(pending.await.expect("prompt task joins").is_err());
+    drop(writer);
+    let retired = snapshots
+        .wait_for(|snapshot| snapshot.lifecycle == SessionLifecycle::NotLoaded { last: generation })
+        .await
+        .expect("the exact run is retired")
+        .clone();
+    assert_eq!(retired.owner, live.owner);
+    assert_eq!(retired.last_restore, Some(restore));
+    assert!(!runtime.retirement().is_cancelled());
+    assert_eq!(
+        wait_for_hub_state(&fixture, session, SessionState::Unloaded).await,
+        Ok(SessionState::Unloaded)
+    );
+    runtime.shutdown().await;
+    assert_eq!(
+        std::fs::read_to_string(&fixture.receipt).expect("final wire traffic"),
+        load
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stream_lost_while_close_waits_still_publishes_closed_when_close_confirms() {
+    check_inflight_close(true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn connection_lost_during_inflight_close_settles_by_close_deadline_outcome() {
+    check_inflight_close(false).await;
+}
+
+#[cfg(unix)]
+async fn check_inflight_close(confirm: bool) {
+    use crate::external_provider_runtime::acp_scripted_fixture::AcpFixtureScript;
+    use serde_json::json;
+
+    let session = "reactive-session-1";
+    let mut gate = None;
+    let fixture = hub_runtime_with_launch(|receipt| {
+        let socket = receipt.with_file_name("c.sock");
+        gate = Some(tokio::net::UnixListener::bind(&socket).expect("bind the taken-close gate"));
+        let script = AcpFixtureScript::new()
+            .expect_request("init", "initialize", json!({"protocolVersion": 1}))
+            .respond("init", json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"close": {}}}}))
+            .expect_request("load", "session/load", json!({"sessionId": session}))
+            .respond("load", json!({}))
+            .expect_recorded_request("close", "session/close", json!({"sessionId": session}), receipt)
+            .wait_for_socket_signal(&socket);
+        if confirm { script.respond("close", json!({})) } else { script.exit() }.launch()
+    }).await;
+    let runtime = &fixture.runtime;
+    runtime
+        .load_session(session.into(), fixture._root.path().to_owned())
+        .await
+        .expect("activate the restored session");
+    let owner = runtime
+        .owner_door_slot
+        .get()
+        .expect("composed door")
+        .existing_provider_session(session)
+        .expect("live owner");
+    let snapshots = owner.snapshots();
+    let SessionLifecycle::Live { generation } = snapshots.borrow().lifecycle else {
+        panic!("close requires a live run");
+    };
+    let clock = runtime.client.runtime_clock();
+    let started = clock.monotonic_now();
+    let closing = tokio::spawn({
+        let runtime = Arc::clone(runtime);
+        async move { runtime.close_session(session.into()).await }
+    });
+    let (release, _) = gate
+        .expect("socket listener")
+        .accept()
+        .await
+        .expect("peer read the close");
+    let inflight = snapshots.borrow().lifecycle;
+    assert!(matches!(inflight, SessionLifecycle::Closing {
+        generation: run,
+        from: CloseOrigin::Live,
+        phase: ClosePhase::Freeing,
+        ..
+    } if run == generation));
+    assert!(!closing.is_finished());
+    if confirm {
+        owner
+            .report_event(OwnerEvent::RunLost(generation))
+            .expect("offer the stream-loss fact");
+        // The owner's completion mailbox is serviced before the command mailbox.
+        let _barrier = owner
+            .admit(SessionOwnerCommand::AcceptSettings { generation })
+            .await;
+        assert_eq!(snapshots.borrow().lifecycle, inflight);
+        assert!(!runtime.retirement().is_cancelled());
+    }
+    drop(release);
+    let result = closing.await.expect("close caller settles");
+    if confirm {
+        result.expect("interface confirms the close after stream loss");
+        assert_eq!(
+            wait_for_hub_state(&fixture, session, SessionState::Closed).await,
+            Ok(SessionState::Closed)
+        );
+    } else {
+        assert!(
+            matches!(result, Err(ExternalProviderRuntimeError::Operation(answer))
+            if answer == CloseOutcome::OutcomeUnknown.human_phrase())
+        );
+        assert!(
+            runtime.retirement().is_cancelled(),
+            "the peer exited during the close"
+        );
+        assert_eq!(
+            wait_for_hub_state(&fixture, session, SessionState::Unloaded).await,
+            Ok(SessionState::Unloaded)
+        );
+    }
+    assert_eq!(
+        snapshots.borrow().lifecycle,
+        SessionLifecycle::NotLoaded { last: generation }
+    );
+    assert_eq!(clock.monotonic_now(), started);
+    let traffic = std::fs::read_to_string(&fixture.receipt).expect("wire close receipt");
+    assert_eq!(traffic.lines().count(), 1);
     runtime.shutdown().await;
 }
