@@ -1,0 +1,231 @@
+//! Connect the registration owner to native ACP launch and the Host's token registry.
+use acp_client_runtime::{McpHttpServer, McpStdioBridge};
+use codex_acp_adapter::{
+    CodexSessionAccess, ManagedCodexLaunch, PendingCodexBinding, UnmaterializedBindingStore,
+};
+use collaboration_contracts::{
+    CodexConversationCreate, CodexConversationCreateError, CodexConversationCreateFuture,
+    CodexConversationCreatePort,
+};
+use collaboration_protocol::{
+    AdapterOperationFailure, ConversationCreateOutcome, ConversationOperationFailure, EndpointRef,
+    OperationId, SessionRef,
+};
+use collaboration_runtime::{NativeGenerationGate, UnmaterializedThreadHolder};
+use collaboration_service::{PendingCreateTokenCustody, SessionMcpTokenRegistry};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
+use switchboard_session_registration::{
+    ProviderSessionRegistration,
+    managed_codex_lifecycle::{
+        ManagedCodexBearerPort, ManagedCodexFailure, ManagedCodexLaunchPort,
+        ManagedCodexSessionLifecycle,
+    },
+};
+
+pub(super) type RegistrationSlot = Arc<OnceLock<ProviderSessionRegistration>>;
+
+pub(super) struct CodexBearers(pub Arc<SessionMcpTokenRegistry>);
+impl ManagedCodexBearerPort for CodexBearers {
+    type Pending = PendingCreateTokenCustody;
+    fn mint_pending(
+        &self,
+        endpoint: EndpointRef,
+        operation: OperationId,
+    ) -> io::Result<(Self::Pending, PathBuf)> {
+        let (credential, pending) =
+            PendingCreateTokenCustody::mint_for_create(Some(&self.0), endpoint, operation)?;
+        let file = credential
+            .and_then(|credential| credential.stdio_token_file)
+            .ok_or_else(|| io::Error::other("missing Codex stdio credential"))?;
+        Ok((pending, file))
+    }
+
+    fn settle_for_activation(&self, pending: Self::Pending, target: &SessionRef) -> bool {
+        pending
+            .settle_for_activation(target.clone(), true)
+            .is_some()
+            && self.0.has_managed_token_file(target)
+    }
+
+    fn ensure_bound_if_missing(&self, target: &SessionRef) -> io::Result<()> {
+        self.0.ensure_managed_token_file(target)
+    }
+
+    fn revoke_session(&self, target: &SessionRef) {
+        self.0.revoke_session(target);
+    }
+}
+
+pub(super) struct CodexAccess {
+    pub endpoint: EndpointRef,
+    pub lifecycle: Arc<ManagedCodexSessionLifecycle<CodexBearers>>,
+}
+
+impl CodexSessionAccess for CodexAccess {
+    fn refuse_unproven(&self, operation: OperationId) -> ConversationOperationFailure {
+        self.lifecycle.refuse_unproven(operation)
+    }
+
+    fn restore<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, io::Result<()>> {
+        Box::pin(async move {
+            let target = SessionRef {
+                endpoint: self.endpoint.clone(),
+                session_id: session_id.to_owned().try_into().map_err(io::Error::other)?,
+            };
+            self.lifecycle
+                .ensure_bearer_if_registered(&target)
+                .await
+                .map_err(|failure| io::Error::other(failure.message()))
+        })
+    }
+}
+
+pub(super) fn codex_retirement(
+    holder: &Arc<UnmaterializedThreadHolder>,
+    tokens: &Arc<SessionMcpTokenRegistry>,
+) -> impl Fn(&SessionRef) + Send + Sync + 'static {
+    let holder = Arc::downgrade(holder);
+    let tokens = Arc::downgrade(tokens);
+    move |target| {
+        if let Some(tokens) = tokens.upgrade() {
+            tokens.revoke_session(target);
+        }
+        if let Some(holder) = holder.upgrade() {
+            holder.evict_codex(target);
+        }
+    }
+}
+
+pub(super) struct CodexCreateAdapter {
+    pub lifecycle: Arc<ManagedCodexSessionLifecycle<CodexBearers>>,
+    pub holder: Arc<UnmaterializedThreadHolder>,
+    pub gate: NativeGenerationGate,
+    pub recorder: Arc<dyn codex_acp_adapter::ConversationOperationRecorder>,
+    pub scopes: Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
+    pub servers: Vec<McpHttpServer>,
+    pub bridge: Option<McpStdioBridge>,
+    pub clock: Arc<dyn router_clock::RuntimeClock>,
+}
+
+impl CodexConversationCreatePort for CodexCreateAdapter {
+    fn create(&self, create: CodexConversationCreate) -> CodexConversationCreateFuture<'_> {
+        Box::pin(async move {
+            let authority = create
+                .authority
+                .map(|(caller, workspace)| (caller.session().clone(), workspace));
+            let launch = NativeLaunch {
+                params: create.session_new,
+                servers: self.servers.clone(),
+                bridge: self.bridge.clone(),
+                gate: self.gate.clone(),
+                recorder: self.recorder.clone(),
+                scopes: self.scopes.clone(),
+                operation: create.request.operation_id.clone(),
+                endpoint: create.request.endpoint.clone(),
+                holder: self.holder.clone(),
+                native: None,
+            };
+            self.lifecycle
+                .clone()
+                .create_tracked(
+                    create.request,
+                    authority,
+                    launch,
+                    &self.holder.host_tasks(),
+                    self.clock.as_ref(),
+                    create.timeout,
+                )
+                .await
+                .map_err(|failure| match failure {
+                    ManagedCodexFailure::Admission(error) => {
+                        CodexConversationCreateError::Admission(error)
+                    }
+                    ManagedCodexFailure::Adapter(error) => {
+                        CodexConversationCreateError::Adapter(error)
+                    }
+                })
+        })
+    }
+}
+
+struct NativeLaunch {
+    params: serde_json::Value,
+    servers: Vec<McpHttpServer>,
+    bridge: Option<McpStdioBridge>,
+    gate: NativeGenerationGate,
+    operation: OperationId,
+    endpoint: EndpointRef,
+    holder: Arc<UnmaterializedThreadHolder>,
+    recorder: Arc<dyn codex_acp_adapter::ConversationOperationRecorder>,
+    scopes: Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
+    native: Option<ManagedCodexLaunch>,
+}
+
+fn unavailable() -> Box<AdapterOperationFailure> {
+    Box::new(AdapterOperationFailure {
+        kind: collaboration_protocol::OperationFailureKind::Unavailable,
+        service_kind: None,
+        stage: "initialize".to_owned(),
+        effect: collaboration_protocol::OperationEffect::None,
+        message: "Codex backend or Router stdio bridge unavailable".to_owned(),
+        code: None,
+        data: None,
+    })
+}
+
+impl ManagedCodexLaunchPort for NativeLaunch {
+    type Binding = PendingCodexBinding;
+
+    async fn launch(
+        &mut self,
+        token_file: PathBuf,
+    ) -> Result<(SessionRef, Self::Binding), Box<AdapterOperationFailure>> {
+        let bridge = self.bridge.as_ref().ok_or_else(unavailable)?;
+        let admission = self.gate.acquire().map_err(|_| unavailable())?;
+        let schemas = admission
+            .schemas()
+            .filter(|schemas| schemas.supports_server_messages())
+            .ok_or_else(unavailable)?;
+        collaboration_client::prepare_codex_session_new(&self.params)
+            .await
+            .map_err(|error| Box::new(error.into_parts().0))?;
+        *self.params.get_mut("mcpServers").ok_or_else(unavailable)? = serde_json::Value::Array(
+            self.servers
+                .iter()
+                .map(|server| server.codex_stdio(bridge, &token_file))
+                .collect(),
+        );
+        let native = self.native.insert(ManagedCodexLaunch {
+            backend_path: admission.backend_path().to_owned(),
+            generation: admission.generation().clone(),
+            retirement: admission.retirement(),
+            schemas,
+            holder: self.holder.clone(),
+            recorder: self.recorder.clone(),
+            scratch_scopes: self.scopes.clone(),
+            operation: self.operation.clone(),
+            endpoint: self.endpoint.clone(),
+        });
+        native.launch(self.params.take()).await
+    }
+
+    async fn discard(self) {
+        if let Some(native) = self.native {
+            native.discard().await;
+        }
+    }
+
+    async fn activate(
+        self,
+        binding: Self::Binding,
+    ) -> Result<ConversationCreateOutcome, Box<AdapterOperationFailure>> {
+        self.native.ok_or_else(unavailable)?.activate(binding).await
+    }
+}

@@ -17,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
+    time::Duration,
 };
 use zeroize::Zeroizing;
 
@@ -24,11 +25,33 @@ use zeroize::Zeroizing;
 pub type LocalFuture<'a, TResult> =
     Pin<Box<dyn Future<Output = Result<TResult, ClientError>> + Send + 'a>>;
 
+pub type LocalCodexCreateFuture<'a> = Pin<
+    Box<
+        dyn Future<
+                Output = Result<
+                    collaboration_protocol::ConversationCreateOutcome,
+                    crate::ConversationClientError,
+                >,
+            > + Send
+            + 'a,
+    >,
+>;
+
 /// The Router's own collaboration operations, for carrier clients running inside the Host.
 /// A failure is the rejection the Router published, as `ClientError::Rejected`.
 pub trait LocalCollaboration: Send + Sync {
     fn service_id(&self) -> UuidIdentity;
     fn endpoints(&self) -> Result<EndpointInventory, ClientError>;
+    /// An in-process Codex create, when hosted by the managed-create lifecycle.
+    fn create_codex_conversation<'a>(
+        &'a self,
+        _request: crate::ConversationCreateRequest,
+        _access: collaboration_protocol::RouterAccess,
+        _service_directory: &'a Path,
+        _timeout: Duration,
+    ) -> Option<LocalCodexCreateFuture<'a>> {
+        None
+    }
     fn create_provider_conversation(
         &self,
         request: ConversationCreateRequest,

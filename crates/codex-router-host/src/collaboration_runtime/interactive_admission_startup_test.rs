@@ -201,6 +201,14 @@ pub(super) fn token_files(root: &Path) -> usize {
     std::fs::read_dir(root.join("mcp-tokens")).map_or(0, Iterator::count)
 }
 
+/// Observe the automatic claim before asking the operator socket to confirm it.
+pub(super) async fn wait_for_admission_token(root: &Path, session_id: &str) {
+    let files = interactive_session_token_file::InteractiveSessionTokenFiles::new(root);
+    while files.read(session_id).unwrap().is_none() {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// D119 P1: a first admit over `host.sock` only raises the Mac owner's approval and
 /// writes no token; once the owner approves at Central, admitting with that approval
 /// id registers the chat.
@@ -224,6 +232,7 @@ async fn admit_with_owner_approval(
     );
     let approval = pending.approval_id.as_str();
     central.approve_session_as_owner(approval).await.unwrap();
+    wait_for_admission_token(root, session_id).await;
     let id = Some(approval);
     admitted(&admit_over_operator_socket(root, runtime, session_id, harness, id).await)
 }
@@ -454,7 +463,7 @@ async fn direct_chats_admitted_over_the_operator_socket_reach_central_and_surviv
     let cursor = admit_with_owner_approval(&central, &root, &runtime, CURSOR_CHAT, "cursor").await;
 
     // Assert: each chat reaches Central with its own bearer token.
-    assert!(!claude.already_admitted && !cursor.already_admitted);
+    assert!(claude.already_admitted && cursor.already_admitted);
     assert_eq!(cursor.endpoint_id, "cursor-local");
     let claude_client = client_with_token(&root, clock.clone(), &claude.token_file_path).await;
     let cursor_client = client_with_token(&root, clock.clone(), &cursor.token_file_path).await;

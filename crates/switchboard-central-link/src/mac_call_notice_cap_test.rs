@@ -113,6 +113,7 @@ fn every_kind() -> HandledMacCalls {
         MacCallKind::ApprovalNotice,
         MacCallKind::StartScheduleRun,
         MacCallKind::CreateSession,
+        MacCallKind::SessionAdmissionApproved,
     ])
 }
 

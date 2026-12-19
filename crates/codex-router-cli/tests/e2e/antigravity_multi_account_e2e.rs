@@ -194,6 +194,7 @@ async fn isolated_provider_host() {
     binding.antigravity_root = Some(root.clone());
     let runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
             directory: root.clone(),
             codex_home: root.clone(),
             backend_socket: root.join("backend.sock"),

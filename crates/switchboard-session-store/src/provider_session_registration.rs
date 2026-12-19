@@ -2,7 +2,7 @@
 //! Encrypted session secrets live exclusively in `credentials.sqlite`.
 
 use crate::ProviderOperationStoreError;
-use collaboration_protocol::{ProviderKind, SessionRef};
+use collaboration_protocol::SessionRef;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
 
@@ -10,8 +10,8 @@ use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
 mod facts;
 
 pub use facts::{
-    RegistrationEnrollmentId, RegistrationOrganizationId, StoredEndCause, StoredHarness,
-    StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
+    ManagedEndpoint, RegistrationEnrollmentId, RegistrationOrganizationId, StoredEndCause,
+    StoredHarness, StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -117,6 +117,9 @@ impl StoredProviderRegistration {
         self,
         target: &SessionRef,
     ) -> Result<ProviderRegistrationState, ProviderOperationStoreError> {
+        let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
+        let endpoint = ManagedEndpoint::parse(&endpoint_id)
+            .ok_or(ProviderOperationStoreError::InvalidRecord)?;
         match (
             self.registration_phase.as_deref(),
             self.registration_attachment_json.as_deref(),
@@ -127,7 +130,7 @@ impl StoredProviderRegistration {
             (None, None, None, None, None) => Ok(ProviderRegistrationState::Legacy),
             (Some("launched"), Some(attachment), Some(launch), None, None) => {
                 let launch: ProviderRegistrationLaunch = decode_json(launch)?;
-                launch.validate_target(target)?;
+                launch.validate_harness(&endpoint)?;
                 Ok(ProviderRegistrationState::Launched {
                     attachment: decode_json(attachment)?,
                     launch,
@@ -188,14 +191,17 @@ impl ProviderRegistrationLaunch {
         &self,
         target: &SessionRef,
     ) -> Result<(), ProviderOperationStoreError> {
-        let endpoint = String::from(target.endpoint.endpoint_id.clone());
-        let provider = ProviderKind::from_canonical_endpoint_id(&endpoint);
-        if matches!(
-            (&self.agent_program, provider),
-            (StoredHarness::Claude, Some(ProviderKind::ClaudeCode))
-                | (StoredHarness::Cursor, Some(ProviderKind::Cursor))
-                | (StoredHarness::Antigravity, Some(ProviderKind::Antigravity))
-        ) {
+        let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
+        let endpoint = ManagedEndpoint::parse(&endpoint_id)
+            .ok_or(ProviderOperationStoreError::InvalidRecord)?;
+        self.validate_harness(&endpoint)
+    }
+
+    fn validate_harness(
+        &self,
+        endpoint: &ManagedEndpoint,
+    ) -> Result<(), ProviderOperationStoreError> {
+        if self.agent_program == endpoint.expected_harness() {
             Ok(())
         } else {
             Err(ProviderOperationStoreError::InvalidRecord)

@@ -116,6 +116,7 @@ impl CollaborationRuntime {
         {
             failure.get_or_insert(io::Error::other("scratch sweep shutdown failed"));
         }
+        self.registration.take();
         if let Some(store) = self.provider_store.take() {
             match std::sync::Arc::try_unwrap(store) {
                 Ok(store) => {

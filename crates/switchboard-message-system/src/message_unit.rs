@@ -9,6 +9,9 @@ use crate::{
     schedule_attempt_book::BoundedAttemptStore,
     schedule_run_driver::run_schedule_calls,
     schedule_run_port::ScheduleRunExecutionPort,
+    session_admission_approved_driver::{
+        SessionAdmissionApprovedPort, run_session_admission_approved_calls,
+    },
 };
 use central_link_protocol::{HandledMacCalls, MacCallKind, schedule_rpc::ScheduleRunTarget};
 
@@ -65,6 +68,7 @@ pub(crate) struct UnitBuildInputs {
     pub(crate) approval_link: Option<ApprovalLinkBridge>,
     pub(crate) remote_create_executor: Option<Arc<dyn RemoteCreateExecutionPort>>,
     pub(crate) approval_notice_delivery: Option<Arc<dyn ApprovalNoticeDeliveryPort>>,
+    pub(crate) session_admission_approved: Option<Arc<dyn SessionAdmissionApprovedPort>>,
     pub(crate) ticket_authority: Arc<dyn TicketAuthoritySink>,
     pub(crate) link_status: watch::Sender<LinkStatus>,
 }
@@ -176,6 +180,7 @@ impl MessageUnit {
             approval_link,
             remote_create_executor,
             approval_notice_delivery,
+            session_admission_approved,
             ticket_authority,
             link_status,
         } = inputs;
@@ -244,6 +249,9 @@ impl MessageUnit {
         if approval_notice_delivery.is_some() {
             handled_kinds.push(MacCallKind::ApprovalNotice);
         }
+        if session_admission_approved.is_some() {
+            handled_kinds.push(MacCallKind::SessionAdmissionApproved);
+        }
         let handled = HandledMacCalls::try_from(handled_kinds).unwrap_or_default();
         let (lane, driver_lane) = link_lane_channel_with_handled_calls(handled);
         // Every connection subscribes to the ticket authority feed (`sessions/DEL-23`).
@@ -300,6 +308,7 @@ impl MessageUnit {
         let schedule_shutdown = driver_shutdown.clone();
         let approval_shutdown = driver_shutdown.clone();
         let remote_create_shutdown = driver_shutdown.clone();
+        let admission_approved_shutdown = driver_shutdown.clone();
         let mut unit_stop_requested = notice_shutdown.clone();
         let demux_shutdown = driver_shutdown.clone();
         let approval_central_calls = central_calls.clone();
@@ -352,10 +361,21 @@ impl MessageUnit {
         } else {
             (None, None)
         };
+        let (admission_approved_feeder, admission_approved_calls) =
+            if session_admission_approved.is_some() {
+                let (feeder, handle) = mac_call_channel(
+                    HandledMacCalls::try_from(vec![MacCallKind::SessionAdmissionApproved])
+                        .unwrap_or_default(),
+                );
+                (Some(feeder), Some(handle))
+            } else {
+                (None, None)
+            };
         let needs_demux = approval_feeder.is_some()
             || notice_feeder.is_some()
             || schedule_feeder.is_some()
-            || remote_create_feeder.is_some();
+            || remote_create_feeder.is_some()
+            || admission_approved_feeder.is_some();
         let demux_registered = registered_watch.clone();
         let demux_task = needs_demux.then(|| {
             run_mac_call_demux(
@@ -364,6 +384,7 @@ impl MessageUnit {
                 MacCallDemuxFeeders {
                     approvals: approval_feeder,
                     approval_notices: notice_feeder,
+                    session_admission_approved: admission_approved_feeder,
                     schedules: schedule_feeder,
                     remote_create: remote_create_feeder,
                 },
@@ -379,6 +400,16 @@ impl MessageUnit {
                     port,
                     NoticeGate::default(),
                     notice_shutdown,
+                )
+            });
+        let admission_approved_task = session_admission_approved
+            .zip(admission_approved_calls)
+            .map(|(port, calls)| {
+                run_session_admission_approved_calls(
+                    calls,
+                    central_calls.clone(),
+                    port,
+                    admission_approved_shutdown,
                 )
             });
         let approval_task = approval_link
@@ -441,6 +472,11 @@ impl MessageUnit {
                     task.await;
                 }
             };
+            let admission_approved = async move {
+                if let Some(task) = admission_approved_task {
+                    task.await;
+                }
+            };
             // Stage one, then stage two: the link stops only after the unit was asked to stop
             // and the notice lane has settled everything it took. A link that already ended
             // on its own has nothing left to stop, and its lanes end with their inputs.
@@ -454,7 +490,14 @@ impl MessageUnit {
                 }
                 link_stop.send_replace(true);
             };
-            tokio::join!(demux, schedule, approvals, remote_create, notices_then_link);
+            tokio::join!(
+                demux,
+                schedule,
+                approvals,
+                remote_create,
+                admission_approved,
+                notices_then_link
+            );
         };
         let driver = spawn_driver_task(
             driver_stop,

@@ -8,15 +8,43 @@ mod s4b_dispatch;
 
 use crate::person_approval_application::{PersonApprovalAnswer, PersonApprovalApplication};
 use crate::{ApplyingRequestFailure, ValidatedMachineConnection, WorkspaceCaller};
-use central_link_protocol::{LinkRequest, ReplyPayload, RequestPayload};
+use central_link_protocol::{
+    LinkRequest, MacCall, MacLinkRpc, ReplyPayload, RequestPayload, SessionAdmissionApproved,
+    SessionAdmissionApprovedRpc, SessionAdmissionApprovedTarget,
+};
 use central_storage::StoreFailure;
 use fleet_contracts::MailDeliveryReady;
-use fleet_identity_protocol::SessionProofRefusal;
+use fleet_identity_protocol::{EnrollmentId, OrganizationId, SessionProofRefusal};
+use fleet_rpc::Envelope;
 use fleet_runtime::{FleetRuntime, TurnGuard};
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_workspace_access::WorkspaceAccess;
 use std::sync::Arc;
+use workspace_ids::{MachineId, SessionApprovalId};
 use workspace_model::RefusalReason;
+
+/// The live wake signal a fresh session admission approval may release after commit.
+pub struct CommittedSessionAdmissionApproval {
+    pub organization_id: OrganizationId,
+    pub machine_id: MachineId,
+    pub enrollment_id: EnrollmentId,
+    pub approval_id: SessionApprovalId,
+}
+
+impl CommittedSessionAdmissionApproval {
+    pub fn into_mac_call(self) -> MacCall {
+        SessionAdmissionApprovedRpc::request(Envelope {
+            target: SessionAdmissionApprovedTarget {
+                organization_id: self.organization_id,
+                machine_id: self.machine_id,
+                enrollment_id: self.enrollment_id,
+            },
+            body: SessionAdmissionApproved {
+                approval_id: self.approval_id,
+            },
+        })
+    }
+}
 
 /// Composes one Fleet runtime with the retained organization features.
 pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
@@ -30,6 +58,8 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
         Arc<dyn Fn(central_person_link::PersonRevision) + Send + Sync>,
     pub(crate) enrollment_invalidated:
         Arc<dyn Fn(fleet_contracts::EnrollmentInvalidation) + Send + Sync>,
+    pub(crate) session_admission_approved:
+        Arc<dyn Fn(CommittedSessionAdmissionApproval) + Send + Sync>,
     pub(crate) approval_delivery_completion:
         Option<Arc<dyn Fn(crate::LinkCallCompletion) + Send + Sync>>,
     pub(crate) link_call_dispatcher: Option<Arc<dyn crate::CentralLinkDispatcher>>,
@@ -94,6 +124,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             mail_backlog_ready: Arc::new(|_| {}),
             mail_claim_retired: Arc::new(|_| {}),
             enrollment_invalidated: Arc::new(|_| {}),
+            session_admission_approved: Arc::new(|_| {}),
             person_revision_committed: Arc::new(|_| {}),
             ticket_custody: None,
             revocation_feed_advanced: Arc::new(|| {}),
@@ -218,6 +249,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         observer: Arc<dyn Fn(fleet_contracts::EnrollmentInvalidation) + Send + Sync>,
     ) -> Self {
         self.enrollment_invalidated = observer;
+        self
+    }
+
+    /// Schedule a best-effort notification while the decision still holds the turn.
+    pub fn with_session_admission_approved_observer(
+        mut self,
+        observer: Arc<dyn Fn(CommittedSessionAdmissionApproval) + Send + Sync>,
+    ) -> Self {
+        self.session_admission_approved = observer;
         self
     }
     /// Expose answers and hand holder effects off only after the owning transaction commits.

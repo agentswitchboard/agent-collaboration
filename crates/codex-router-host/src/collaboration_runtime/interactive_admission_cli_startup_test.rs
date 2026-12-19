@@ -176,10 +176,7 @@ async fn the_compiled_admit_raises_the_owner_approval_then_admits_with_it() {
     let pending: PendingSessionAdmissionSummary = serde_json::from_value(wire).unwrap();
     assert_eq!(
         url,
-        format!(
-            "https://app.getagentswitchboard.com/approvals/{}",
-            pending.approval_id
-        )
+        format!("https://sign-in.example/approvals/{}", pending.approval_id)
     );
 
     // Assert: it only raised the approval; nothing can prove the chat.
@@ -198,6 +195,10 @@ async fn the_compiled_admit_raises_the_owner_approval_then_admits_with_it() {
         .approve_session_as_owner(&pending.approval_id)
         .await
         .unwrap();
+    // The approved push claims immediately. Confirm the same card through the CLI
+    // after the Host has published the credential, with the manual clock still held.
+    super::interactive_admission_startup::wait_for_admission_token(&root, CURSOR_CHAT).await;
+    assert!(holds_credential(&root).await);
     let printed = compiled_admit(&binary, &root, &runtime, Some(&pending.approval_id)).await;
     let mut wire: serde_json::Value = serde_json::from_str(&printed).unwrap();
     assert_eq!(
@@ -210,7 +211,7 @@ async fn the_compiled_admit_raises_the_owner_approval_then_admits_with_it() {
     let admitted: AdmittedSessionSummary = serde_json::from_value(wire).unwrap();
 
     // Assert: registered once, with a credential and a private token file.
-    assert!(!admitted.already_admitted);
+    assert!(admitted.already_admitted);
     assert_eq!(admitted.session_id, CURSOR_CHAT);
     assert!(holds_credential(&root).await);
     assert_eq!(token_files(&root), 1);
@@ -277,7 +278,7 @@ async fn the_compiled_request_full_access_raises_and_consumes_through_host_sock(
         .to_owned();
     assert!(
         printed.contains(&format!(
-            "approve in Switchboard: https://app.getagentswitchboard.com/approvals/{approval_id}"
+            "approve in Switchboard: https://sign-in.example/approvals/{approval_id}"
         )),
         "{printed}"
     );

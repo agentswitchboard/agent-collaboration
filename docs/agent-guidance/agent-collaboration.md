@@ -199,7 +199,7 @@ Use `workspace`, `area`, `project`, `deliverable`, `issue`, `thread`, `post`,
 under `agent-collaboration`. Start with `agent-collaboration workspace list --limit 20 --json`.
 Board participation grants no filesystem access or authority over another session.
 
-The retired `agent-collaboration board`, `addresses` and `journal` commands
+The retired `board`, `addresses` and `journal` commands
 report “not available in this build” and exit 2.
 
 ## Approvals, prompts, interruption and other protocols

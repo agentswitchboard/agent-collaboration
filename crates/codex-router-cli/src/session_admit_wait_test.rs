@@ -9,11 +9,10 @@ use codex_router_host::{
 };
 
 use super::{SessionAdmitArguments, run_session_admit};
-use crate::session_approval_wait::approval_link;
 use crate::session_command_contract::SessionCommandError;
 use crate::session_test_host::{
-    APPROVAL, ScriptedAnswer, WORKSPACE, approval, manual_clock, operator_socket_root,
-    serve_script, snapshot, with_socket_polls_driven,
+    APPROVAL, APPROVAL_URL, ScriptedAnswer, WORKSPACE, approval, enrolled_operator_socket_root,
+    manual_clock, serve_script, snapshot, with_socket_polls_driven,
 };
 
 const ADMISSION: SessionApprovalAction = SessionApprovalAction::SessionAdmission;
@@ -114,7 +113,7 @@ async fn admit_waiting(
     String,
     Result<(), crate::CliError>,
 ) {
-    let root = operator_socket_root();
+    let root = enrolled_operator_socket_root().await;
     let mut answers = script(root.path());
     answers.insert(0, Box::new(crate::session_test_host::select));
     let server = serve_script(root.path(), answers);
@@ -175,7 +174,10 @@ async fn admit_wait_finishes_the_admission_with_the_approved_id() {
             admit_request(Some(APPROVAL)),
         ]
     );
-    assert!(printed.contains(&approval_link(APPROVAL)), "{printed}");
+    assert!(
+        printed.contains(&format!("  approve in Switchboard: {APPROVAL_URL}\n")),
+        "{printed}"
+    );
     assert!(
         printed.contains("Waiting for the owner's decision"),
         "{printed}"

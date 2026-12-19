@@ -36,6 +36,11 @@ pub(super) fn conversation_tool_result<TValue: Serialize>(
             let (failure, target, turn_id) = error.into_parts();
             operation_error_result(failure, target, turn_id)
         }
+        Err(ConversationClientError::AdapterFailure {
+            failure,
+            target,
+            turn_id,
+        }) => operation_error_result(*failure, target.map(|target| *target), turn_id),
         Err(ConversationClientError::CallerCancelled { operation_id }) => {
             conversation_call_cancelled(OperationEffect::Unknown, Some(&operation_id))
         }

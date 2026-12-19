@@ -5,7 +5,7 @@
 //! composition runs here over the Router's own operations.
 use crate::api_connection::rejection_from_tool_failure;
 use crate::{ClientError, CollaborationClient, ConversationClientError, LocalCollaboration};
-use collaboration_protocol::McpEndpoint;
+use collaboration_protocol::{AdapterOperationFailure, McpEndpoint};
 use collaboration_protocol::{
     ConversationCancelRequest, ConversationCreateRequest, ConversationLoadRequest,
     ConversationOperationSnapshot, ConversationOperationSubmission,
@@ -81,7 +81,25 @@ pub(crate) async fn composite_call<TResult: DeserializeOwned>(
 }
 
 /// The conversation error a composite tool reported.
-fn conversation_failure(failure: Value) -> ConversationClientError {
+fn conversation_failure(mut failure: Value) -> ConversationClientError {
+    let after_create = failure.as_object_mut().and_then(|fields| {
+        let operation_id = fields.remove("createOperationId")?;
+        let operation_id = serde_json::from_value::<OperationId>(operation_id).ok()?;
+        let target = serde_json::from_value(fields.get("target")?.clone()).ok()?;
+        Some((operation_id, target))
+    });
+    let source = conversation_failure_source(failure);
+    match after_create {
+        Some((create_operation_id, target)) => ConversationClientError::AfterCreate {
+            create_operation_id,
+            target,
+            source: Box::new(source),
+        },
+        None => source,
+    }
+}
+
+fn conversation_failure_source(failure: Value) -> ConversationClientError {
     if failure.get("kind").and_then(Value::as_str) == Some("callerCancelled")
         && let Some(operation_id) = failure
             .get("operationId")
@@ -89,6 +107,30 @@ fn conversation_failure(failure: Value) -> ConversationClientError {
             .and_then(|value| serde_json::from_value::<OperationId>(value).ok())
     {
         return ConversationClientError::CallerCancelled { operation_id };
+    }
+    // serviceKind is always present in an AdapterOperationFailure, including when null.
+    // Decode its payload before a general tool rejection rewrites kind, code or effect.
+    if let Some(mut fields) = failure
+        .as_object()
+        .filter(|fields| fields.contains_key("serviceKind"))
+        .cloned()
+    {
+        fields.remove("mcpResult");
+        let target = fields
+            .remove("target")
+            .and_then(|value| serde_json::from_value(value).ok());
+        let turn_id = fields
+            .remove("turnId")
+            .and_then(|value| serde_json::from_value(value).ok());
+        if let Ok(failure) =
+            serde_json::from_value::<AdapterOperationFailure>(Value::Object(fields))
+        {
+            return ConversationClientError::AdapterFailure {
+                failure: Box::new(failure),
+                target,
+                turn_id,
+            };
+        }
     }
     ConversationClientError::Client(rejection_from_tool_failure(failure))
 }

@@ -134,6 +134,12 @@ pub enum ConversationClientError {
     Client(#[from] ClientError),
     #[error(transparent)]
     Codex(Box<crate::OperationError>),
+    #[error("{}", failure.message)]
+    AdapterFailure {
+        failure: Box<collaboration_protocol::AdapterOperationFailure>,
+        target: Option<Box<SessionRef>>,
+        turn_id: Option<NonEmptyText>,
+    },
     #[error("{field} is unsupported by {endpoint:?}; {fix}")]
     UnsupportedInput {
         endpoint: EndpointRef,
@@ -173,8 +179,38 @@ impl From<crate::OperationError> for ConversationClientError {
 }
 
 pub enum ConversationClient {
-    CodexAcp(Box<AcpConversation>),
+    CodexAcp(Box<CodexConversationClient>),
     ExternalProvider(ProviderConversations),
+}
+
+pub struct CodexConversationClient {
+    access: CollaborationAccess,
+    endpoint: EndpointRef,
+    directory: crate::collaboration_access::EndpointDirectoryReader,
+}
+
+impl CodexConversationClient {
+    pub(crate) async fn connect_acp(&self) -> Result<AcpConversation, ConversationClientError> {
+        let acp =
+            AcpConversation::connect_with_context(&self.access, self.endpoint.endpoint_id.clone())
+                .await?;
+        if acp.endpoint() != &self.endpoint {
+            return Err(
+                ClientError::Protocol("conversation endpoint changed during connect").into(),
+            );
+        }
+        Ok(acp)
+    }
+
+    fn create_api(&self) -> Option<&CollaborationClient> {
+        if String::from(self.endpoint.endpoint_id.clone()) != "codex-local" {
+            return None;
+        }
+        match &self.directory {
+            crate::collaboration_access::EndpointDirectoryReader::Api(client) => Some(client),
+            crate::collaboration_access::EndpointDirectoryReader::Local(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -215,6 +251,27 @@ impl ConversationClient {
         timeout: Duration,
         cancel: CancellationToken,
     ) -> Result<ConversationCreatePromptOutcome, ConversationClientError> {
+        Self::create_and_prompt_with_transport(access, input, timeout, cancel, true).await
+    }
+
+    /// Keeps the CLI attached to its Codex prompt so Ctrl-C can report the known running target.
+    /// Creation still uses the same authenticated collaboration API call.
+    pub async fn create_then_prompt(
+        access: &CollaborationAccess,
+        input: ConversationCreatePromptInput,
+        timeout: Duration,
+        cancel: CancellationToken,
+    ) -> Result<ConversationCreatePromptOutcome, ConversationClientError> {
+        Self::create_and_prompt_with_transport(access, input, timeout, cancel, false).await
+    }
+
+    async fn create_and_prompt_with_transport(
+        access: &CollaborationAccess,
+        input: ConversationCreatePromptInput,
+        timeout: Duration,
+        cancel: CancellationToken,
+        use_composite_codex_tool: bool,
+    ) -> Result<ConversationCreatePromptOutcome, ConversationClientError> {
         if input.create.fork.is_some() {
             return Err(ConversationClientError::InvalidInput(
                 "create-and-prompt requires a fresh destination",
@@ -238,6 +295,29 @@ impl ConversationClient {
             input.prompt_operation_id.as_ref(),
             "prompt",
         )?;
+        if use_composite_codex_tool
+            && let Self::CodexAcp(codex) = &create_client
+            && let Some(client) = codex.create_api()
+        {
+            validate_codex_create(&input.create)?;
+            let arguments = composite_arguments(&input, timeout)?;
+            return match composite_call(
+                client,
+                "conversation_create_and_prompt",
+                arguments,
+                timeout,
+                Some((&cancel, &create_operation_id)),
+            )
+            .await?
+            {
+                CompositeAnswer::Settled(outcome) => Ok(outcome),
+                CompositeAnswer::StillRunning => {
+                    Ok(ConversationCreatePromptOutcome::CreatePending {
+                        operation_id: create_operation_id,
+                    })
+                }
+            };
+        }
         let created = tokio::select! {
             _ = cancel.cancelled() => return Err(ConversationClientError::CallerCancelled { operation_id: create_operation_id }),
             result = create_client.create(input.create, timeout) => result?,
@@ -402,16 +482,11 @@ impl ConversationClient {
         }
         match advertised_conversation_transport(&endpoint)? {
             ConversationTransport::CodexAcp => {
-                let acp = AcpConversation::connect_with_context(access, target.endpoint_id.clone())
-                    .await
-                    .map_err(ConversationClientError::from)?;
-                if acp.endpoint() != target {
-                    return Err(ClientError::Protocol(
-                        "conversation endpoint changed during connect",
-                    )
-                    .into());
-                }
-                Ok(Self::CodexAcp(Box::new(acp)))
+                Ok(Self::CodexAcp(Box::new(CodexConversationClient {
+                    access: access.clone(),
+                    endpoint: target.clone(),
+                    directory: endpoints,
+                })))
             }
             ConversationTransport::ExternalProvider => Ok(Self::ExternalProvider(match access {
                 CollaborationAccess::Local { router, .. } => {
@@ -445,35 +520,16 @@ impl ConversationClient {
         Self::validate_create_input(&input, timeout)?;
         let operation_id = input.operation_id.clone();
         match &mut self {
-            Self::CodexAcp(acp) => {
-                let (created_by, approver) = codex_create_actors(&input)?;
-                codex_mode_accepted(&input.endpoint, input.mode.as_deref())?;
-                codex_fast_accepted(input.fast.as_deref())?;
-                if acp.endpoint() != &input.endpoint {
+            Self::CodexAcp(codex) => {
+                if codex.endpoint != input.endpoint {
                     return Err(ConversationClientError::InvalidInput(
                         "Codex ACP endpoint changed",
                     ));
                 }
-                if input.generation.is_some() {
-                    return Err(unsupported(
-                        &input.endpoint,
-                        "generation",
-                        "omit the generation guard for this Codex ACP create",
-                    ));
-                }
-                if !input.work_roots.is_empty() {
-                    return Err(unsupported(
-                        &input.endpoint,
-                        "workRoots",
-                        "omit work roots for a Codex create",
-                    ));
-                }
-                if input.full_access_approval_id.is_some() {
-                    return Err(unsupported(
-                        &input.endpoint,
-                        "fullAccessApprovalId",
-                        "omit the full-access approval for a Codex create",
-                    ));
+                let (created_by, approver) = validate_codex_create(&input)?;
+                if let Some(client) = codex.create_api() {
+                    let arguments = composite_arguments(&input, timeout)?;
+                    return create_through_api(client, arguments, timeout, operation_id).await;
                 }
                 let request = crate::ConversationCreateRequest {
                     operation_id: operation_id.clone(),
@@ -492,6 +548,19 @@ impl ConversationClient {
                     root_message_id: input.root_message_id,
                     mode: input.mode,
                 };
+                if let crate::collaboration_access::EndpointDirectoryReader::Local(router) =
+                    &codex.directory
+                    && String::from(request.endpoint.endpoint_id.clone()) == "codex-local"
+                    && let Some(create) = router.create_codex_conversation(
+                        request.clone(),
+                        input.access,
+                        codex.access.directory(),
+                        timeout,
+                    )
+                {
+                    return create.await;
+                }
+                let mut acp = codex.connect_acp().await?;
                 let mut emit = |_event| Ok(());
                 match tokio::time::timeout(
                     timeout,
@@ -692,6 +761,36 @@ impl ConversationClient {
             }
         }
     }
+}
+
+fn validate_codex_create(
+    input: &ConversationCreateInput,
+) -> Result<(SessionRef, Option<SessionRef>), ConversationClientError> {
+    let actors = codex_create_actors(input)?;
+    codex_mode_accepted(&input.endpoint, input.mode.as_deref())?;
+    codex_fast_accepted(input.fast.as_deref())?;
+    for (field, fix, present) in [
+        (
+            "generation",
+            "omit the generation guard for this Codex ACP create",
+            input.generation.is_some(),
+        ),
+        (
+            "workRoots",
+            "omit work roots for a Codex create",
+            !input.work_roots.is_empty(),
+        ),
+        (
+            "fullAccessApprovalId",
+            "omit the full-access approval for a Codex create",
+            input.full_access_approval_id.is_some(),
+        ),
+    ] {
+        if present {
+            return Err(unsupported(&input.endpoint, field, fix));
+        }
+    }
+    Ok(actors)
 }
 
 /// Creates a provider conversation with one composite call to the collaboration API.

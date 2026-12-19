@@ -4,17 +4,20 @@
 //! only on the fixture's one injected clock.
 use super::fixture::signed_clock;
 use super::typed_calls::connect;
-use central_link_protocol::{DataFrame, LinkFrame};
+use central_link_protocol::{DataFrame, LinkFrame, SessionAdmissionApprovedTarget};
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     session_approval_scenarios::{
         OwnerFloorRevision, SessionApprovalPeople, check_session_admission,
-        check_session_admission_crash_recovery, check_session_approval_revision_pins,
-        check_session_approvals_are_not_join_requests, check_session_full_access,
+        check_session_admission_crash_recovery, check_session_admission_push,
+        check_session_approval_revision_pins, check_session_approvals_are_not_join_requests,
+        check_session_full_access,
     },
     signin_fixtures as signed,
 };
-use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
+use collaboration_central_tokio::test_support::{
+    MACHINE_LINK_FIXTURE_MACHINE, MachineLinkFixture, start_session_link_fixture,
+};
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
 use serde_json::json;
 
@@ -86,6 +89,45 @@ fn people() -> Result<SessionApprovalPeople> {
         owner: signed::OWNER.parse()?,
         member: signed::MEMBER.parse()?,
     })
+}
+
+#[tokio::test]
+async fn tokio_session_admission_push_requires_commit_and_a_capable_link() -> Result<()> {
+    let fixture = start_session_link_fixture(signed_clock()?).await?;
+    let observed = async {
+        floors(&fixture).await?;
+        let target = SessionAdmissionApprovedTarget {
+            organization_id: fixture.organization_id.clone(),
+            machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse()?,
+            enrollment_id: fixture.enrollment_id.clone(),
+        };
+        let owner = signed::OWNER.parse()?;
+        let central = fixture.host.central(&fixture.organization_id).await?;
+        let store = central.runtime().statement_host();
+        check_session_admission_push(
+            &target,
+            &owner,
+            async || connect(&fixture).await,
+            async |batch| store.run_batch(batch).await,
+            async |op| {
+                let caller = central.governance_caller(&owner, Vec::new(), true).await?;
+                Ok(central.execute_person_session_approval(&caller, op).await?)
+            },
+            async |operation_id| {
+                store.inject_engine_commit_fault(fleet_runtime::EngineCommitFault {
+                    key: collaboration_central_core::engine_probe::InstanceKey(
+                        operation_id.to_string(),
+                    ),
+                    kind: fleet_runtime::EngineCommitFaultKind::Unavailable,
+                });
+                Ok(())
+            },
+        )
+        .await
+    }
+    .await;
+    fixture.close().await?;
+    observed
 }
 
 #[tokio::test]

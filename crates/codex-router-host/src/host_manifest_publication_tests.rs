@@ -4,6 +4,7 @@ use std::{net::SocketAddr, os::unix::fs::PermissionsExt as _};
 
 fn runtime_inputs(directory: &std::path::Path) -> CollaborationRuntimeInputs {
     CollaborationRuntimeInputs {
+        mcp_stdio_bridge: None,
         directory: directory.to_owned(),
         codex_home: directory.to_owned(),
         backend_socket: directory.join("backend.sock"),

@@ -18,10 +18,6 @@ use router_clock::RuntimeClock;
 use crate::host_command::operator_client::{OperatorClientError, request_operator_terminal};
 use crate::session_command_contract::SessionCommandError;
 
-/// Where the Mac owner opens and decides approvals: Switchboard's app
-/// origin (D156 / R13).
-pub(crate) const SWITCHBOARD_ORIGIN: &str = "https://app.getagentswitchboard.com";
-
 /// How long `--wait` lets pass between two reads of the approval.
 pub(crate) const APPROVAL_POLL_INTERVAL: Duration = Duration::from_secs(3);
 
@@ -32,9 +28,58 @@ pub(crate) const APPROVAL_WAIT_LIMIT: Duration = Duration::from_secs(16 * 60);
 /// The longest one Central exchange through the Host may take.
 pub(crate) const CHECK_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 
+/// Reads the active Sign-in origin from this Router's enrollment metadata.
+#[cfg(unix)]
+pub(crate) async fn resolve_approval_origin(
+    router_root: &Path,
+) -> Result<String, SessionCommandError> {
+    use switchboard_machine_enrollment::EnrollmentMetadata;
+    use switchboard_machine_enrollment_store::{
+        MachineEnrollmentStatus, read_machine_enrollment_status_in_directory,
+    };
+
+    match read_machine_enrollment_status_in_directory(router_root).await {
+        Ok(MachineEnrollmentStatus::Present {
+            metadata: EnrollmentMetadata::Active { deployment, .. },
+            ..
+        }) => Ok(deployment
+            .origin()
+            .as_str()
+            .trim_end_matches('/')
+            .to_owned()),
+        _ => Err(SessionCommandError::MissingApprovalOrigin),
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) async fn resolve_approval_origin(
+    _router_root: &Path,
+) -> Result<String, SessionCommandError> {
+    Err(SessionCommandError::MissingApprovalOrigin)
+}
+
 /// The page where the Mac owner approves or declines `approval_id`.
-pub(crate) fn approval_link(approval_id: &str) -> String {
-    format!("{SWITCHBOARD_ORIGIN}/approvals/{approval_id}")
+#[cfg(unix)]
+pub(crate) fn approval_link(
+    origin: &str,
+    approval_id: &str,
+) -> Result<String, SessionCommandError> {
+    use switchboard_machine_enrollment::SignInDeployment;
+
+    let origin =
+        reqwest::Url::parse(origin).map_err(|_| SessionCommandError::MissingApprovalOrigin)?;
+    let deployment =
+        SignInDeployment::new(origin).map_err(|_| SessionCommandError::MissingApprovalOrigin)?;
+    let canonical_origin = deployment.origin().as_str().trim_end_matches('/');
+    Ok(format!("{canonical_origin}/approvals/{approval_id}"))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn approval_link(
+    _origin: &str,
+    _approval_id: &str,
+) -> Result<String, SessionCommandError> {
+    Err(SessionCommandError::MissingApprovalOrigin)
 }
 
 /// Ask the Host for `request`'s session approval, a raised full-access

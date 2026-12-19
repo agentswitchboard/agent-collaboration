@@ -102,6 +102,9 @@ pub(super) fn report_create_client_error(
 ) -> i32 {
     match error {
         ConversationClientError::Codex(error) => report_create_failure(*error, json_output),
+        ConversationClientError::AdapterFailure {
+            failure, target, ..
+        } => report_conversation_failure(*failure, target.map(|target| *target), json_output),
         ConversationClientError::Client(error) => {
             if let Some(exit) = crate::permission_diagnostic_reporting::report_actionable_client_error(
                 &error,
@@ -195,6 +198,10 @@ pub(super) fn report_create_client_error(
             let (source_detail, exit_code) = match *source {
                 ConversationClientError::Codex(error) => {
                     let (failure, _, _) = error.into_parts();
+                    let exit_code = operation_failure_exit(&failure);
+                    (serde_json::json!(failure), exit_code)
+                }
+                ConversationClientError::AdapterFailure { failure, .. } => {
                     let exit_code = operation_failure_exit(&failure);
                     (serde_json::json!(failure), exit_code)
                 }

@@ -74,6 +74,7 @@ pub struct HostConfig {
     coordination_paths: HostCoordinationPaths,
     router_endpoint: SocketAddr,
     mcp_bind: SocketAddr,
+    pub(crate) mcp_stdio_bridge: Option<crate::McpStdioBridge>,
     remote_access: Option<crate::RemoteAccess>,
     port_selection: Option<crate::HostPortSelection>,
     isolated_debug_ports: bool,
@@ -114,6 +115,7 @@ impl HostConfig {
             coordination_paths: inputs.coordination_paths,
             router_endpoint: inputs.router_endpoint,
             mcp_bind: inputs.mcp_bind,
+            mcp_stdio_bridge: None,
             remote_access: None,
             port_selection: None,
             isolated_debug_ports: false,
@@ -137,6 +139,12 @@ impl HostConfig {
     pub(crate) fn message_system_fixture(&self) -> Option<crate::HostMessageSystemFixture> {
         self.message_system_fixture.clone()
     }
+    #[must_use]
+    pub fn with_mcp_stdio_bridge(mut self, bridge: crate::McpStdioBridge) -> Self {
+        self.mcp_stdio_bridge = Some(bridge);
+        self
+    }
+
     #[must_use]
     pub fn with_owner_human_id(mut self, owner_human_id: message_board::HumanId) -> Self {
         self.owner_human_id = Some(owner_human_id);

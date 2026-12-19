@@ -141,6 +141,15 @@ impl NativeScheduledPromptRunner {
             retired: admission.retirement(),
             deadline,
         };
+        attempt
+            .before_start(async {
+                self.holder
+                    .restore_managed_bearer(&thread)
+                    .await
+                    .map_err(|_| Error::OutcomeUnknown)
+            })
+            .await
+            .map_err(|_| Refusal::SessionBusy)?;
         match self.holder.checkout(&thread) {
             HeldBindingCheckout::Busy => Err(Refusal::SessionBusy),
             HeldBindingCheckout::Ready(mut binding) => {

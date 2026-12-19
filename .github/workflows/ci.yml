@@ -154,6 +154,9 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: verification/package.json
+      - name: Check agent skills and CLI guidance drift
+        if: needs.plan.outputs.run_ts == 'true' || needs.plan.outputs.run_rust == 'true'
+        run: node verification/tooling/check-agent-skills-drift.ts
       - name: Check TypeScript verification harness
         run: |
           pnpm --dir verification install --frozen-lockfile

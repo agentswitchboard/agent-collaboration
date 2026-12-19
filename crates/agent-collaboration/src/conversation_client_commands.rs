@@ -14,8 +14,11 @@ use super::{
     validate_choice_value,
 };
 
+#[path = "conversation_fork_command.rs"]
+mod fork_command;
 #[path = "conversation_client_command_reporting.rs"]
 mod reporting;
+pub(super) use fork_command::run_fork_prompt;
 use reporting::{
     emit_cancel_submission, emit_create_outcome, emit_create_start, emit_operation_outcome,
     emit_operation_start, endpoint_has_provider_channel, operation_result_exit,
@@ -480,7 +483,7 @@ pub(super) fn run_new_prompt(args: PromptArguments) -> i32 {
             let _signal = tokio::signal::ctrl_c().await;
             signal.cancel();
         });
-        let result = ConversationClient::create_and_prompt(&access, input, timeout, cancel).await;
+        let result = ConversationClient::create_then_prompt(&access, input, timeout, cancel).await;
         signal_task.abort();
         let _joined = signal_task.await;
         match result {

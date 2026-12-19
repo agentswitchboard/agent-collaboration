@@ -9,16 +9,24 @@ use codex_router_host::{
     decode_operator_request,
 };
 use router_clock::RuntimeClock as _;
+use switchboard_credentials_store::CredentialsStore;
+use switchboard_machine_enrollment::{
+    BindingGeneration, ConditionalWrite, CredentialStore as _, EnrollmentEnd, EnrollmentMetadata,
+};
+use switchboard_machine_enrollment_store::{
+    MachineEnrollmentStatus, read_machine_enrollment_status_in_directory,
+};
 use tokio::{io::AsyncReadExt as _, net::UnixListener};
 
 use super::{
     APPROVAL_POLL_INTERVAL, APPROVAL_WAIT_LIMIT, ApprovalPollError, CHECK_REQUEST_DEADLINE,
-    approval_link, session_approval_over_socket, wait_for_owner,
+    approval_link, resolve_approval_origin, session_approval_over_socket, wait_for_owner,
 };
 use crate::host_command::operator_client::OperatorClientError;
 use crate::session_command_contract::SessionCommandError;
 use crate::session_test_host::{
-    APPROVAL, approval, manual_clock, operator_socket_root, with_clock_driven,
+    APPROVAL, APPROVAL_URL, approval, enrolled_operator_socket_root, manual_clock,
+    operator_socket_root, with_clock_driven, write_approval_enrollment,
 };
 
 fn pending() -> codex_router_host::SessionApprovalSummary {
@@ -28,12 +36,95 @@ fn pending() -> codex_router_host::SessionApprovalSummary {
     )
 }
 
-#[test]
-fn the_approval_link_opens_the_owners_switchboard_page_for_that_id() {
+#[tokio::test]
+async fn the_approval_link_uses_the_enrolled_sign_in_origin_without_a_double_slash() {
+    let root = enrolled_operator_socket_root().await;
+    let origin = resolve_approval_origin(root.path()).await.unwrap();
+
+    assert_eq!(origin, "https://sign-in.example");
+    assert_eq!(approval_link(&origin, APPROVAL).unwrap(), APPROVAL_URL);
     assert_eq!(
-        approval_link(APPROVAL),
-        format!("https://app.getagentswitchboard.com/approvals/{APPROVAL}")
+        approval_link("https://sign-in.example/", APPROVAL).unwrap(),
+        APPROVAL_URL
     );
+}
+
+#[test]
+fn the_approval_link_refuses_malformed_and_non_origin_urls() {
+    for origin in [
+        "not a URL",
+        "http://sign-in.example/",
+        "https://user@sign-in.example/",
+        "https://sign-in.example/account",
+        "https://sign-in.example/?account=other",
+        "https://sign-in.example/#approval",
+    ] {
+        assert!(
+            matches!(
+                approval_link(origin, APPROVAL),
+                Err(SessionCommandError::MissingApprovalOrigin)
+            ),
+            "{origin}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_approval_origin_requires_active_enrollment_metadata() {
+    let root = operator_socket_root();
+    assert!(matches!(
+        read_machine_enrollment_status_in_directory(root.path())
+            .await
+            .unwrap(),
+        MachineEnrollmentStatus::DatabaseAbsent
+    ));
+    assert!(matches!(
+        resolve_approval_origin(root.path()).await,
+        Err(SessionCommandError::MissingApprovalOrigin)
+    ));
+
+    CredentialsStore::open_in_directory_with_clock(root.path(), &manual_clock())
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    assert!(matches!(
+        read_machine_enrollment_status_in_directory(root.path())
+            .await
+            .unwrap(),
+        MachineEnrollmentStatus::MachineAbsent
+    ));
+    assert!(matches!(
+        resolve_approval_origin(root.path()).await,
+        Err(SessionCommandError::MissingApprovalOrigin)
+    ));
+
+    let store = write_approval_enrollment(root.path()).await;
+    assert_eq!(
+        store
+            .remove(
+                BindingGeneration::from_persisted(1).unwrap(),
+                EnrollmentEnd::Revoked
+            )
+            .await
+            .unwrap(),
+        ConditionalWrite::Applied
+    );
+    store.close().await.unwrap();
+    assert!(matches!(
+        read_machine_enrollment_status_in_directory(root.path())
+            .await
+            .unwrap(),
+        MachineEnrollmentStatus::Present {
+            metadata: EnrollmentMetadata::Ended { .. },
+            ..
+        }
+    ));
+    assert!(matches!(
+        resolve_approval_origin(root.path()).await,
+        Err(SessionCommandError::MissingApprovalOrigin)
+    ));
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@ use crate::provider_session_registration::{
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationState,
     ProviderSessionBinding, ProviderSessionEnding, StoredProviderRegistration,
 };
-use crate::{ProviderOperationStore, ProviderOperationStoreError};
+use crate::{ManagedEndpoint, ProviderOperationStore, ProviderOperationStoreError};
 use collaboration_protocol::{
     ConversationBindingIdentity, EndpointRef, OperationId, ProviderIdentity, ProviderKind,
     ProviderOperationEffect, ProviderOperationKind, ProviderOperationStage,
@@ -95,14 +95,13 @@ impl ProviderSessionResumeInputs {
 impl ProviderSessionRecord {
     fn is_legacy_unpinned_antigravity(&self) -> bool {
         self.antigravity_account_id.is_none()
-            && ProviderKind::from_canonical_endpoint_id(&String::from(
-                self.target.endpoint.endpoint_id.clone(),
-            )) == Some(ProviderKind::Antigravity)
+            && ManagedEndpoint::parse(&String::from(self.target.endpoint.endpoint_id.clone()))
+                == Some(ManagedEndpoint::Provider(ProviderKind::Antigravity))
     }
 
-    fn validate_common(&self) -> Result<ProviderKind, ProviderOperationStoreError> {
+    fn validate_common(&self) -> Result<ManagedEndpoint, ProviderOperationStoreError> {
         let endpoint_id = String::from(self.target.endpoint.endpoint_id.clone());
-        let kind = ProviderKind::from_canonical_endpoint_id(&endpoint_id)
+        let endpoint = ManagedEndpoint::parse(&endpoint_id)
             .ok_or(ProviderOperationStoreError::InvalidRecord)?;
         if self
             .antigravity_account_id
@@ -117,12 +116,13 @@ impl ProviderSessionRecord {
         {
             return Err(ProviderOperationStoreError::InvalidRecord);
         }
-        Ok(kind)
+        Ok(endpoint)
     }
 
     fn validate(&self) -> Result<(), ProviderOperationStoreError> {
-        let kind = self.validate_common()?;
-        if (kind == ProviderKind::Antigravity) != self.antigravity_account_id.is_some() {
+        let endpoint = self.validate_common()?;
+        let needs_account_pin = endpoint == ManagedEndpoint::Provider(ProviderKind::Antigravity);
+        if needs_account_pin != self.antigravity_account_id.is_some() {
             return Err(ProviderOperationStoreError::InvalidRecord);
         }
         Ok(())

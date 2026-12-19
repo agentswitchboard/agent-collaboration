@@ -1,6 +1,9 @@
 //! Real approval, durable pending work, a restarted admission service and Hop 1.
 use std::{os::unix::fs::PermissionsExt as _, sync::Arc, time::Duration};
 
+use central_link_protocol::{
+    MacCallKind, MacCallReply, SessionAdmissionApprovedReply, TypedCallResult,
+};
 use collaboration_contracts::{McpTokenAuthOutcome, SessionMcpTokenAuthenticator as _};
 use collaboration_service::SessionMcpTokenRegistry;
 use interactive_session_token_file::InteractiveSessionTokenFiles;
@@ -12,8 +15,8 @@ use switchboard_message_system::{
     session_proof::{RequestSessionProofProvider as _, RequestSessionProofRefusal},
 };
 use switchboard_session_registration::{
-    InteractiveAdmissionInput, InteractiveSessionAdmissionService, WakeSessionProof,
-    run_interactive_admission_reconciler,
+    InteractiveAdmissionInput, InteractiveSessionAdmissionService, SessionAdmissionPushWake,
+    WakeSessionProof, run_interactive_admission_reconciler,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -105,6 +108,82 @@ async fn wait_for_empty_pending_store(store: &mut PendingSessionAdmissionStore) 
 }
 
 #[tokio::test]
+async fn owner_approval_push_claims_and_issues_the_bearer_without_clock_advance() {
+    let wake = Arc::new(SessionAdmissionPushWake::default());
+    let stack = TwoMacRemoteCreateStack::start_with_admission_push(wake.clone()).await;
+    let mac = &stack.mac_a;
+    let id = "pushed-chat";
+    let service = queued_service(mac);
+    let approval = raise_admission_approval(&service, input(&stack, id))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut queue =
+        PendingSessionAdmissionStore::open(&mac.router_root.join(MACHINE_LOCAL_DATABASE))
+            .await
+            .unwrap();
+    assert_eq!(queue.list().await.unwrap().len(), 1);
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(run_interactive_admission_reconciler(
+        mac.mac.system.status(),
+        service,
+        Some(wake),
+        stack.clock.clone(),
+        stop.clone(),
+    ));
+    let before = stack.clock.monotonic_now();
+    stack
+        .clock
+        .not_due_check_now(before.after(Duration::from_secs(3)))
+        .await;
+    assert!(
+        InteractiveSessionTokenFiles::new(&mac.router_root)
+            .read(id)
+            .unwrap()
+            .is_none()
+    );
+    stack
+        .central
+        .approve_session_as_owner(&approval)
+        .await
+        .unwrap();
+
+    let kind = MacCallKind::SessionAdmissionApproved;
+    let wire = mac
+        .wire
+        .until(|log| {
+            log.mac_calls(kind)
+                .first()
+                .is_some_and(|call| log.mac_reply(call).is_some())
+        })
+        .await;
+    let calls = wire.mac_calls(kind);
+    assert_eq!(calls.len(), 1);
+    assert!(matches!(
+        wire.mac_reply(calls.first().unwrap()),
+        Some(TypedCallResult::Answered { reply: MacCallReply::SessionAdmissionApproved(envelope) })
+            if matches!(envelope.body, SessionAdmissionApprovedReply::Received {})
+    ));
+    assert!(stack.mac_b.wire.log().mac_calls(kind).is_empty());
+    wait_for_empty_pending_store(&mut queue).await;
+    assert!(
+        mac.credentials
+            .lock()
+            .await
+            .lookup_session_credential_by_agent_session_id(&id.parse().unwrap())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_hop_one(mac, mac.mcp_tokens.clone(), id).await;
+    assert_eq!(stack.clock.monotonic_now(), before);
+    stop.cancel();
+    task.await.unwrap().unwrap();
+    queue.close().await.unwrap();
+    stack.close().await;
+}
+
+#[tokio::test]
 async fn wait_confirmation_and_reconciler_converge_in_both_claim_orders() {
     use switchboard_session_registration::{
         InteractiveAdmissionDisposition, SessionApprovalStanding, WorkspaceAction, WorkspaceReply,
@@ -123,6 +202,7 @@ async fn wait_confirmation_and_reconciler_converge_in_both_claim_orders() {
         let task = tokio::spawn(run_interactive_admission_reconciler(
             mac.mac.system.status(),
             service.clone(),
+            None,
             stack.clock.clone(),
             stop.clone(),
         ));
@@ -268,6 +348,7 @@ async fn automatic_claim_after_restart_saves_the_credential_and_protects_the_fil
     let task = tokio::spawn(run_interactive_admission_reconciler(
         mac.mac.system.status(),
         queued_service(mac),
+        None,
         stack.clock.clone(),
         stop.clone(),
     ));
@@ -324,6 +405,7 @@ async fn closed_proof_wakes_reload_without_waiting_for_its_own_bearerless_call()
     let task = tokio::spawn(run_interactive_admission_reconciler(
         observed,
         service,
+        None,
         stack.clock.clone(),
         stop.clone(),
     ));
@@ -370,6 +452,7 @@ async fn unreadable_store_reloads_on_capped_backoff_without_a_reconnect() {
     let task = tokio::spawn(run_interactive_admission_reconciler(
         observed,
         service,
+        None,
         stack.clock.clone(),
         stop.clone(),
     ));

@@ -568,3 +568,7 @@ fn same_enrollment(first: &RegisteredWorkLink, second: &RegisteredWorkLink) -> b
 #[cfg(test)]
 #[path = "provider_registration_recovery_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "provider_registration_codex_recovery_test.rs"]
+mod codex_recovery_tests;

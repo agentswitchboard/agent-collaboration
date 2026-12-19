@@ -17,6 +17,10 @@ use crate::{
     request_commands, role_commands, thread_commands, work_trail_commands, workspace_commands,
 };
 
+#[cfg(test)]
+#[path = "link_command_groups_test.rs"]
+mod tests;
+
 /// One group: its name, the commands it carries, and its runner.
 struct LinkCommandGroup {
     name: &'static str,

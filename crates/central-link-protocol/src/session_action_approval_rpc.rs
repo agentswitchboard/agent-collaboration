@@ -5,18 +5,61 @@
 //! A `session_admission` approval is used by `RegisterFleetSession` with
 //! `SessionCreator::SessionAdmissionApproval`, never here.
 
-use crate::person_link_rpc::person_wire_codec::person_wire_union;
+use crate::person_link_rpc::person_wire_codec::{person_wire_record, person_wire_union};
 use crate::person_link_rpc::{SessionActionApprovalRecord, SessionFullAccessTarget};
-use fleet_identity_protocol::{HarnessKind, OrganizationId};
-use fleet_rpc::{IndependentReplyRpc, Rpc};
+use fleet_identity_protocol::{EnrollmentId, HarnessKind, OrganizationId};
+use fleet_rpc::{Envelope, IndependentReplyRpc, Rpc};
 use workspace_ids::{
-    CentralSessionId, PersonId, RequestId, SessionApprovalId, SessionId, WorkspaceId,
+    CentralSessionId, MachineId, PersonId, RequestId, SessionApprovalId, SessionId, WorkspaceId,
 };
 use workspace_model::Timestamp;
 use workspace_model::workspace_membership::JoinNote;
 
 /// Central allows 24 hours from the request to decide and use a session approval.
 pub const SESSION_APPROVAL_LIFETIME_SECONDS: i64 = 86_400;
+
+person_wire_record! {
+    /// Exact enrolled Mac that can be woken for a committed session admission.
+    pub struct SessionAdmissionApprovedTarget {
+        pub organization_id: OrganizationId,
+        pub machine_id: MachineId,
+        pub enrollment_id: EnrollmentId,
+    }
+}
+
+person_wire_record! {
+    /// Wakes the Mac to read the approval from Central.
+    pub struct SessionAdmissionApproved {
+        pub approval_id: SessionApprovalId,
+    }
+}
+
+person_wire_union! {
+    tag = "result";
+    /// Acknowledges receipt of the wake.
+    pub enum SessionAdmissionApprovedReply {
+        Received {},
+    }
+}
+
+pub struct SessionAdmissionApprovedRpc;
+
+impl IndependentReplyRpc for SessionAdmissionApprovedRpc {}
+
+impl Rpc for SessionAdmissionApprovedRpc {
+    type Target = SessionAdmissionApprovedTarget;
+    type Request = SessionAdmissionApproved;
+    type Reply = SessionAdmissionApprovedReply;
+}
+
+impl crate::MacCallReply {
+    pub fn session_admission_approved(
+        target: SessionAdmissionApprovedTarget,
+        body: SessionAdmissionApprovedReply,
+    ) -> Self {
+        Self::SessionAdmissionApproved(Envelope { target, body })
+    }
+}
 
 /// The machine link call that carries [`SessionActionApprovalOp`].
 pub struct SessionActionApprovalRpc;
@@ -107,3 +150,7 @@ person_wire_union! {
         OperationConflict {},
     }
 }
+
+#[cfg(test)]
+#[path = "session_action_approval_rpc_test.rs"]
+mod tests;

@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 use super::{
     ApprovalDecideArguments, ApprovalListArguments, ApprovalLostAnswer, ApprovalOperationId,
     ApprovalPassOnArguments, ApprovalToolRefusal, ApprovalToolResult, DecideApprovalAsSessionReply,
-    ListApprovalsForSessionReply, PassOnApprovalReply,
+    ListApprovalsForSessionReply, MessageCallerRefusal, PassOnApprovalReply,
+};
+use crate::message_tools::{
+    SESSION_NOT_ADMITTED_NEXT_STEP, SESSION_NOT_ADMITTED_STATE, UNKNOWN_SESSION_ADMIT_NEXT_STEP,
 };
 
 const REQUEST: &str = "019f0000-0000-7000-8000-000000000001";
@@ -206,6 +209,23 @@ fn every_refusal_stage_has_its_own_wire_kind() {
             json!({"kind": kind})
         );
     }
+}
+
+#[test]
+fn approval_refusals_give_distinct_identity_and_admission_guidance() {
+    let unknown = ApprovalToolRefusal::Caller(MessageCallerRefusal::UnknownSession);
+    let unadmitted = ApprovalToolRefusal::SessionNotAdmitted;
+
+    assert_eq!(
+        unknown.to_string(),
+        format!(
+            "No session on this Mac matches the reported id. {UNKNOWN_SESSION_ADMIT_NEXT_STEP}"
+        )
+    );
+    assert_eq!(
+        unadmitted.to_string(),
+        format!("{SESSION_NOT_ADMITTED_STATE}. {SESSION_NOT_ADMITTED_NEXT_STEP}")
+    );
 }
 
 #[test]

@@ -42,9 +42,12 @@ mod interactive_session_credentials;
 #[path = "provider_live_save_resolution.rs"]
 mod live_save_resolution;
 mod local_approval_records;
+pub mod managed_codex_lifecycle;
 mod pending_admission_claimer;
 mod pending_admission_queue;
-pub use pending_admission_claimer::run_interactive_admission_reconciler;
+pub use pending_admission_claimer::{
+    SessionAdmissionPushWake, run_interactive_admission_reconciler,
+};
 mod provider_start_facts;
 #[path = "provider_registration_recovery.rs"]
 mod recovery;

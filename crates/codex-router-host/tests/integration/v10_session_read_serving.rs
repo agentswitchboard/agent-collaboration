@@ -22,6 +22,7 @@
 mod host_socket_owner_proof;
 mod live_session;
 mod live_session_items;
+mod managed_codex_admission;
 mod read_client;
 mod real_tailscale;
 mod seeded_session;

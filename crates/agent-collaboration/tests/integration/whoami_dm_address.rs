@@ -334,7 +334,11 @@ async fn whoami_names_the_enrollment_state_and_still_succeeds_when_the_mac_is_no
 #[tokio::test]
 async fn whoami_for_an_unknown_session_points_at_session_admit() {
     // Arrange
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let directory = tempfile::Builder::new()
+        .prefix("")
+        .rand_bytes(4)
+        .tempdir()
+        .unwrap();
     let api = serve(directory.path(), Arc::new(DmFixture::default()));
 
     // Act

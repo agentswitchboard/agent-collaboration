@@ -361,6 +361,18 @@ fn an_unadmitted_sender_is_told_to_admit_the_session_not_that_central_is_unavail
     );
     assert_eq!(
         text,
-        "Session not admitted: this session is not registered with Central on this Mac. In this directly opened chat run `codex-router session admit --wait --json` and ask the Mac owner to approve the Switchboard card."
+        "Session not admitted: this session is not registered with Central on this Mac. In this directly opened chat run `codex-router session admit --wait --json` (or `codex-router session default-workspace show --json` if workspace selection is ambiguous) and ask the Mac owner to approve the Switchboard card."
+    );
+}
+
+#[test]
+fn an_unknown_sender_is_told_to_check_session_identity_before_admission() {
+    let refused = MessageToolResult::<MessageSendOutcome>::Refused(MessageToolRefusal::Caller(
+        MessageCallerRefusal::UnknownSession,
+    ));
+
+    assert_eq!(
+        message_send_text(&refused),
+        "No session on this Mac matches the reported id. Check SWITCHBOARD_SESSION_ID or CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID with `agent-collaboration whoami`. If this is a directly opened chat, run `codex-router session admit --wait --json` (or `codex-router session default-workspace show --json` if workspace selection is ambiguous)."
     );
 }

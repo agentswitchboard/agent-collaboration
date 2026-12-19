@@ -31,6 +31,7 @@ use tokio_tungstenite::{
         http::{HeaderValue, header::AUTHORIZATION},
     },
 };
+use tokio_util::sync::CancellationToken;
 use workspace_ids::ApprovalRequestId;
 
 /// One decoded link frame as it crossed the tap, on the relayed connection it crossed (the
@@ -289,8 +290,27 @@ impl WireLog {
     }
 }
 
+/// Hold one session's registration on the wire until the test inspects the local launch.
+pub(crate) struct RegistrationHold {
+    pub(crate) session: workspace_ids::SessionId,
+    pub(crate) reached: CancellationToken,
+    pub(crate) release: CancellationToken,
+}
+
+impl RegistrationHold {
+    async fn before_forwarding(&self, frame: &LinkFrame) {
+        if let LinkFrame::Data(DataFrame::CallCentral { request, .. }) = frame
+            && let CentralCall::RegisterFleetSession(envelope) = request.as_ref()
+            && envelope.body.agent_session_id == self.session
+        {
+            self.reached.cancel();
+            self.release.cancelled().await;
+        }
+    }
+}
+
 /// The tap: a loopback listener relaying each accepted socket to Central.
-pub(in super::super) struct WireTap {
+pub(crate) struct WireTap {
     address: SocketAddr,
     upstream_origin: String,
     log: Arc<watch::Sender<WireLog>>,
@@ -300,6 +320,13 @@ pub(in super::super) struct WireTap {
 impl WireTap {
     /// Starts relaying to the Central link served at `upstream_origin` (`http://host:port`).
     pub(super) async fn start(upstream_origin: &str) -> Self {
+        Self::start_with_hold(upstream_origin, None).await
+    }
+
+    pub(crate) async fn start_with_hold(
+        upstream_origin: &str,
+        registration_hold: Option<Arc<RegistrationHold>>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .unwrap_or_else(|error| panic!("the wire tap could not bind: {error}"));
@@ -311,7 +338,12 @@ impl WireTap {
             .unwrap_or_else(|| panic!("Central's origin is not loopback HTTP: {upstream_origin}"))
             .to_owned();
         let log = Arc::new(watch::channel(WireLog::default()).0);
-        let accepting = tokio::spawn(accept(listener, upstream, Arc::clone(&log)));
+        let accepting = tokio::spawn(accept(
+            listener,
+            upstream,
+            Arc::clone(&log),
+            registration_hold,
+        ));
         Self {
             address,
             upstream_origin: upstream_origin.to_owned(),
@@ -321,7 +353,7 @@ impl WireTap {
     }
 
     /// The tap's own address for Central's link URL `central_url`.
-    pub(super) fn dial_url(&self, central_url: &str) -> String {
+    pub(crate) fn dial_url(&self, central_url: &str) -> String {
         let path = central_url
             .strip_prefix(&self.upstream_origin)
             .unwrap_or_else(|| panic!("{central_url} is not served at {}", self.upstream_origin));
@@ -355,15 +387,30 @@ impl Drop for WireTap {
     }
 }
 
-async fn accept(listener: TcpListener, upstream: String, log: Arc<watch::Sender<WireLog>>) {
+async fn accept(
+    listener: TcpListener,
+    upstream: String,
+    log: Arc<watch::Sender<WireLog>>,
+    registration_hold: Option<Arc<RegistrationHold>>,
+) {
     while let Ok((socket, _)) = listener.accept().await {
-        tokio::spawn(relay(socket, upstream.clone(), Arc::clone(&log)));
+        tokio::spawn(relay(
+            socket,
+            upstream.clone(),
+            Arc::clone(&log),
+            registration_hold.clone(),
+        ));
     }
 }
 
 /// Completes the Mac's upgrade, dials Central with the same path and bearer, and relays until
 /// either side closes. A refused upstream dial closes the Mac's socket.
-async fn relay(socket: TcpStream, upstream: String, log: Arc<watch::Sender<WireLog>>) {
+async fn relay(
+    socket: TcpStream,
+    upstream: String,
+    log: Arc<watch::Sender<WireLog>>,
+    registration_hold: Option<Arc<RegistrationHold>>,
+) {
     let mut path = None;
     let mut bearer: Option<HeaderValue> = None;
     #[expect(
@@ -397,12 +444,12 @@ async fn relay(socket: TcpStream, upstream: String, log: Arc<watch::Sender<WireL
     let cause = loop {
         let relayed = tokio::select! {
             from_router = router.next() => match from_router {
-                Some(Ok(message)) => forward(&log, connection, &mut central, message, FrameDirection::ToCentral).await,
+                Some(Ok(message)) => forward(&log, connection, &mut central, message, FrameDirection::ToCentral, registration_hold.as_deref()).await,
                 Some(Err(error)) => Err(format!("the Mac's socket failed: {error}")),
                 None => Err("the Mac's socket ended".to_owned()),
             },
             from_central = central.next() => match from_central {
-                Some(Ok(message)) => forward(&log, connection, &mut router, message, FrameDirection::ToRouter).await,
+                Some(Ok(message)) => forward(&log, connection, &mut router, message, FrameDirection::ToRouter, None).await,
                 Some(Err(error)) => Err(format!("Central's socket failed: {error}")),
                 None => Err("Central's socket ended".to_owned()),
             },
@@ -427,6 +474,7 @@ async fn forward<Socket>(
     to: &mut WebSocketStream<Socket>,
     message: Message,
     direction: FrameDirection,
+    registration_hold: Option<&RegistrationHold>,
 ) -> Result<(), String>
 where
     WebSocketStream<Socket>:
@@ -435,6 +483,9 @@ where
     let relayed = match message {
         Message::Text(text) => {
             let decoded = decode_text(text.as_str(), direction);
+            if let (Some(hold), Ok(frame)) = (registration_hold, &decoded) {
+                hold.before_forwarding(frame).await;
+            }
             let relayed = to.send(Message::Text(text)).await;
             if let Ok(frame) = decoded {
                 log.send_modify(|log| {

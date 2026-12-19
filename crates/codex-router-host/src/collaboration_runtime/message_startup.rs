@@ -32,10 +32,13 @@ use switchboard_message_system::{MessageFront, MessageRoots, MessageSystem, Mess
 use switchboard_message_system::{
     schedule_run_port::ScheduleRunExecutionPort, schedule_tool_port::ScheduleCoordinator,
 };
-use switchboard_session_registration::InteractiveSessionAdmissionService;
+use switchboard_session_registration::{
+    InteractiveSessionAdmissionService, SessionAdmissionPushWake,
+};
 
 pub(super) struct HostMessageInventory {
     pub(super) codex_home: PathBuf,
+    pub(super) registration: super::managed_codex_composition::RegistrationSlot,
     pub(super) unmaterialized_threads: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
     pub(super) native_gate: collaboration_runtime::NativeGenerationGate,
     pub(super) service_id: collaboration_protocol::UuidIdentity,
@@ -74,6 +77,7 @@ pub(super) struct HostMessageServices {
     pub(super) keep_warm: KeepWarmOperations,
     pub(super) approvals: ApprovalOperations,
     pub(super) interactive_admission: Option<Arc<InteractiveSessionAdmissionService>>,
+    pub(super) session_admission_push_wake: Option<Arc<SessionAdmissionPushWake>>,
     /// The session read tools, when this Mac is enrolled at Host start (`mac-cutover/DEL-15`).
     pub(super) session_read: Option<collaboration_mcp::SessionReadServing>,
     /// The command owner beside them, when managed providers run (`session-stream/DEL-15`).
@@ -125,7 +129,7 @@ pub(super) async fn start_message_services(
         CombinedRecipientSessionDirectory::new(RecipientSessionSources {
             codex: Arc::new(CodexSessionInventory::new(
                 inventories.codex_home,
-                inventories.unmaterialized_threads,
+                inventories.unmaterialized_threads.clone(),
                 inventories.native_gate,
             )),
             managed_providers: Arc::new(
@@ -148,12 +152,15 @@ pub(super) async fn start_message_services(
         )),
     );
     let proof_provider = Arc::new(
-        inventories
-            .provider_supervisor
-            .as_deref()
+        provider_store_for_warm
+            .as_ref()
             .map_or_else(
                 switchboard_session_registration::WakeSessionProof::default,
-                crate::ExternalProviderSupervisor::wake_session_proof,
+                |_| {
+                    switchboard_session_registration::WakeSessionProof::new(Arc::downgrade(
+                        &inventories.registration,
+                    ))
+                },
             )
             .with_interactive_sessions(Arc::downgrade(&interactive_sessions)),
     );
@@ -201,9 +208,11 @@ pub(super) async fn start_message_services(
         gate = gate.with_observer(bound.authority.clone());
     }
     let ticket_authority = Arc::new(gate);
+    let session_admission_push_wake = Arc::new(SessionAdmissionPushWake::default());
     let mut events = MessageSystemEvents::new(events, ticket_authority.clone())
         .with_request_session_proofs(proof_provider.clone())
-        .with_schedule_run_executor(inventories.schedule_executor);
+        .with_schedule_run_executor(inventories.schedule_executor)
+        .with_session_admission_approved(session_admission_push_wake.clone());
     if let Some(bound) = &broker {
         events = events.with_outbox_store(bound.store.clone());
     }
@@ -284,7 +293,7 @@ pub(super) async fn start_message_services(
         InteractiveSessionAdmissionService::new(
             interactive_sessions,
             Arc::new(crate::HostInteractiveSessionBearers::new(
-                inventories.mcp_tokens,
+                inventories.mcp_tokens.clone(),
                 router_root.clone(),
             )),
             service_id,
@@ -294,6 +303,10 @@ pub(super) async fn start_message_services(
         .with_pending_admission_store(&router_root),
     );
     log_bearer_reload(interactive_admission.reload_bearers().await);
+    let close_codex = super::managed_codex_composition::codex_retirement(
+        &inventories.unmaterialized_threads,
+        &inventories.mcp_tokens,
+    );
     if let Some(supervisor) = &inventories.provider_supervisor {
         supervisor.require_central_start_authority(
             system.central_calls(),
@@ -309,8 +322,35 @@ pub(super) async fn start_message_services(
             );
         }
         supervisor
-            .start_central_registration_reconciliation(system.status())
+            .start_registration_with_codex(system.status(), close_codex)
             .await;
+    } else if let Some(store) = &provider_store_for_warm {
+        use codex_acp_adapter::UnmaterializedBindingStore as _;
+        let registrar = inventories.registration.get_or_init(|| {
+            switchboard_session_registration::ProviderSessionRegistration::new(
+                system.central_calls(),
+                key_custody,
+                store.clone(),
+                credentials_store,
+                clock.clone(),
+                Some(crate::router_settings::workspace_preferences(&router_root)),
+            )
+        });
+        if let Err(error) = registrar
+            .start_reconciliation(
+                system.status(),
+                inventories.shutdown.clone(),
+                &inventories.unmaterialized_threads.host_tasks(),
+                |error| tracing::warn!(?error, "Codex registration snapshot retry failed"),
+                move |session| {
+                    close_codex(&session);
+                    std::future::ready(())
+                },
+            )
+            .await
+        {
+            tracing::warn!(?error, "Codex registration startup scan will retry");
+        }
     }
     let front = system.front();
     let admission = v0_message_admission(front.clone(), directory, clock.clone());
@@ -367,6 +407,7 @@ pub(super) async fn start_message_services(
         approvals: ApprovalOperations::new(admission.clone(), Arc::new(approval), clock),
         keep_warm: KeepWarmOperations::new(admission, Arc::new(keep_warm)),
         interactive_admission: Some(interactive_admission),
+        session_admission_push_wake: Some(session_admission_push_wake),
         session_read,
         session_commands,
     })

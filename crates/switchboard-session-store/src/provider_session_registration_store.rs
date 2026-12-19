@@ -6,7 +6,7 @@ use super::{
     ProviderSessionBinding, ProviderSessionEnding, ProviderSessionRecord, SessionRef,
     StoredProviderRegistration, encode_json,
 };
-use collaboration_protocol::{EndpointId, EndpointRef, ProviderKind, SessionId, UuidIdentity};
+use collaboration_protocol::{EndpointId, EndpointRef, SessionId, UuidIdentity};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 
 #[derive(Eq, PartialEq)]
@@ -183,9 +183,6 @@ impl ProviderOperationStore {
             return Ok(None);
         };
 
-        if ProviderKind::from_canonical_endpoint_id(&row.target_endpoint_id).is_none() {
-            return Err(ProviderOperationStoreError::InvalidRecord);
-        }
         let target = decode_provider_target(
             row.target_service_id,
             row.target_endpoint_id,

@@ -242,6 +242,31 @@ fn managed_discovery_works_with_a_custom_service_directory() {
 }
 
 #[test]
+fn codex_thread_id_selects_its_managed_session_token() {
+    let router = RouterRoot::new();
+    let service = router.service_directory();
+    router.write_token(OTHER_SESSION, HARNESS_TOKEN, 0o600);
+    let managed = ManagedSessionTokenFiles::new(&service)
+        .write_atomic_replace(SESSION, TOKEN)
+        .unwrap();
+
+    let sidekick =
+        caller_bearer_token(&service, environment(&[("CODEX_THREAD_ID", SESSION)])).unwrap();
+    let interactive =
+        caller_bearer_token(&service, environment(&[("CODEX_THREAD_ID", OTHER_SESSION)])).unwrap();
+
+    assert_eq!(
+        managed,
+        service.join("mcp-tokens/managed-199e6eaad11cf1df5f24013fd2e094543179953527a8f70b4a073b1d1748370e.token")
+    );
+    assert_eq!(sidekick.as_deref().map(String::as_str), Some(TOKEN));
+    assert_eq!(
+        interactive.as_deref().map(String::as_str),
+        Some(HARNESS_TOKEN)
+    );
+}
+
+#[test]
 fn switchboard_session_id_override_selects_that_sessions_file() {
     // Arrange: the harness names one session, the override another; each has its own token.
     let router = RouterRoot::new();

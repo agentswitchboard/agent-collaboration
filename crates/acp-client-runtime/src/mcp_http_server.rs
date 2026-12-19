@@ -60,6 +60,22 @@ impl McpHttpServer {
         self
     }
 
+    /// Codex accepts plain ACP stdio entries and never receives the bearer itself.
+    pub fn codex_stdio(
+        &self,
+        bridge: &McpStdioBridge,
+        token_file: &std::path::Path,
+    ) -> serde_json::Value {
+        let mut args = bridge.arguments.clone();
+        args.extend([
+            "--url".to_owned(),
+            self.url.clone(),
+            "--bearer-token-file".to_owned(),
+            token_file.to_string_lossy().into_owned(),
+        ]);
+        serde_json::json!({"name":self.name, "command":bridge.executable, "args":args, "env":[]})
+    }
+
     fn http_with_auth(
         &self,
         patterns: McpToolSchemaPatterns,

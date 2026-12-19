@@ -506,6 +506,34 @@ impl SessionMcpTokenRegistry {
         }
     }
 
+    /// Restore only a registered managed session. The caller serializes publication
+    /// with retirement by holding the registration store during this call.
+    pub fn ensure_managed_token_file(&self, session: &SessionRef) -> io::Result<()> {
+        if !self.session_requires_bearer_token(&session.session_id) {
+            let bound = self.mint_bound(session.clone(), None)?;
+            if !self.has_managed_token_file(session) {
+                self.revoke_lease(session, &bound.lease());
+                return Err(io::Error::other("managed bearer file unavailable"));
+            }
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn has_managed_token_file(&self, session: &SessionRef) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        matches!(
+            state
+                .bound_by_session
+                .get(session)
+                .and_then(|digest| state.by_digest.get(digest)),
+            Some(TokenEntry::Bound {
+                managed_token_file: Some(_),
+                ..
+            })
+        )
+    }
+
     #[must_use]
     pub fn has_bound_token(&self, session: &SessionRef) -> bool {
         self.state

@@ -1,4 +1,9 @@
 //! Shared collaboration vocabulary and capability ports; no runtime resource ownership.
+mod codex_conversation_create;
+pub use codex_conversation_create::{
+    CodexConversationCreate, CodexConversationCreateError, CodexConversationCreateFuture,
+    CodexConversationCreatePort,
+};
 mod machine_identity;
 pub use machine_identity::MachineIdentity;
 mod mcp_session_auth;

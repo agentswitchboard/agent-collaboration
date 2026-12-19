@@ -31,6 +31,7 @@ impl HeldThread {
 
 #[derive(Default)]
 pub struct UnmaterializedThreadHolder {
+    access: Option<std::sync::Arc<dyn codex_acp_adapter::CodexSessionAccess>>,
     threads: Mutex<BTreeMap<String, HeldThread>>,
     session_presence: CodexSessionPresence,
     host_tasks: tokio_util::task::TaskTracker,
@@ -54,6 +55,37 @@ impl UnmaterializedThreadHolder {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session_id)
             .is_some_and(|thread| !thread.is_retired())
+    }
+
+    pub fn with_managed_access(
+        access: std::sync::Arc<dyn codex_acp_adapter::CodexSessionAccess>,
+    ) -> Self {
+        Self {
+            access: Some(access),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn managed_access(&self) -> Option<&dyn codex_acp_adapter::CodexSessionAccess> {
+        self.access.as_deref()
+    }
+
+    pub(crate) async fn restore_managed_bearer(&self, session: &str) -> std::io::Result<()> {
+        if let Some(access) = self.managed_access() {
+            access.restore(session).await?;
+        }
+        Ok(())
+    }
+
+    pub fn evict_codex(&self, target: &collaboration_protocol::SessionRef) {
+        if String::from(target.endpoint.endpoint_id.clone()) != "codex-local" {
+            return;
+        }
+        let session = String::from(target.session_id.clone());
+        self.threads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&session);
     }
 
     pub async fn drain_host_tasks(&self) {

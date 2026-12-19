@@ -115,56 +115,8 @@ impl AcpConversation {
             })?;
             target
         } else {
-            // An absent model or effort is omitted, not sent as null: on fork the
-            // adapter reads the source thread to fill it.
-            let mut router_metadata = serde_json::Map::new();
-            if let Some(model) = &request.model {
-                router_metadata.insert("model".to_owned(), json!(model));
-            }
-            if let Some(effort) = &request.effort {
-                router_metadata.insert("effort".to_owned(), json!(effort));
-            }
-            router_metadata.extend([
-                ("access".to_owned(), json!(request.access)),
-                ("createdBy".to_owned(), json!(request.created_by)),
-                ("approver".to_owned(), json!(request.approver)),
-            ]);
-            let scratch_scope = request
-                .root_message_id
-                .as_ref()
-                .map(|value| String::from(value.clone()))
-                .unwrap_or_else(session_scratch_scope);
-            let scratch_path = self
-                .service_directory
-                .parent()
-                .ok_or(ClientError::Protocol("service directory has no owner root"))
-                .map_err(|source| {
-                    crate::OperationError::before_dispatch("preparation", None, source)
-                })?
-                .join("scratch")
-                .join(&scratch_scope);
-            prepare_project_write_areas(&request.cwd, request.access.as_deref())
-                .map_err(ClientError::from)
-                .map_err(|source| {
-                    crate::OperationError::before_dispatch("preparation", None, source)
-                })?;
-            prepare_session_scratch(&scratch_path)
-                .await
-                .map_err(|source| {
-                    crate::OperationError::before_dispatch("preparation", None, source)
-                })?;
-            router_metadata.insert("rootMessageId".into(), json!(request.root_message_id));
-            router_metadata.insert("scratchScope".into(), json!(scratch_scope));
-            router_metadata.insert("scratchPath".into(), json!(scratch_path));
-            router_metadata.insert("operationId".into(), json!(request.operation_id));
-            if let Some(source_thread_id) = &request.fork {
-                router_metadata.insert("forkThreadId".into(), json!(source_thread_id));
-            }
-            if let Some(mode) = &request.mode {
-                router_metadata.insert("mode".into(), json!(mode));
-            }
-            let params =
-                json!({"cwd":request.cwd,"mcpServers":[],"_meta":{"codexRouter":router_metadata}});
+            let params = codex_session_new_params(&self.service_directory, request)?;
+            prepare_codex_session_new(&params).await?;
             let stage = if request.fork.is_some() {
                 "fork"
             } else {
@@ -228,6 +180,85 @@ impl AcpConversation {
         self.session_ready = true;
         Ok(target)
     }
+}
+
+/// Builds session/new parameters for a fresh thread or a fork.
+pub fn codex_session_new_params(
+    service_directory: &std::path::Path,
+    request: &ConversationCreateRequest,
+) -> Result<Value, crate::OperationError> {
+    validate_conversation_create_request(request)
+        .map_err(|source| crate::OperationError::before_dispatch("validation", None, source))?;
+    if request.session.is_some() {
+        return Err(crate::OperationError::before_dispatch(
+            "validation",
+            None,
+            ClientError::InvalidRequest("session/new requires a fresh thread or fork"),
+        ));
+    }
+    // On fork, the adapter fills omitted model and effort from the source thread.
+    let mut metadata = serde_json::Map::new();
+    if let Some(model) = &request.model {
+        metadata.insert("model".to_owned(), json!(model));
+    }
+    if let Some(effort) = &request.effort {
+        metadata.insert("effort".to_owned(), json!(effort));
+    }
+    let scratch_scope = request
+        .root_message_id
+        .as_ref()
+        .map(|value| String::from(value.clone()))
+        .unwrap_or_else(session_scratch_scope);
+    let scratch_path = service_directory
+        .parent()
+        .ok_or(ClientError::Protocol("service directory has no owner root"))
+        .map_err(|source| crate::OperationError::before_dispatch("preparation", None, source))?
+        .join("scratch")
+        .join(&scratch_scope);
+    metadata.extend([
+        ("access".into(), json!(request.access)),
+        ("createdBy".into(), json!(request.created_by)),
+        ("approver".into(), json!(request.approver)),
+        ("rootMessageId".into(), json!(request.root_message_id)),
+        ("scratchScope".into(), json!(scratch_scope)),
+        ("scratchPath".into(), json!(scratch_path)),
+        ("operationId".into(), json!(request.operation_id)),
+    ]);
+    if let Some(source_thread_id) = &request.fork {
+        metadata.insert("forkThreadId".into(), json!(source_thread_id));
+    }
+    if let Some(mode) = &request.mode {
+        metadata.insert("mode".into(), json!(mode));
+    }
+    Ok(json!({"cwd":request.cwd,"mcpServers":[],"_meta":{"codexRouter":metadata}}))
+}
+
+/// Prepares directories from parameters assembled by `codex_session_new_params`.
+/// The in-process launch port calls this after admission authorizes the create.
+pub async fn prepare_codex_session_new(params: &Value) -> Result<(), crate::OperationError> {
+    let preparation_error =
+        |source| crate::OperationError::before_dispatch("preparation", None, source);
+    let cwd = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(std::path::Path::new)
+        .ok_or(ClientError::Protocol("ACP cwd missing"))
+        .map_err(preparation_error)?;
+    let scratch = params
+        .pointer("/_meta/codexRouter/scratchPath")
+        .and_then(Value::as_str)
+        .map(std::path::Path::new)
+        .ok_or(ClientError::Protocol("ACP scratch path missing"))
+        .map_err(preparation_error)?;
+    let access = params
+        .pointer("/_meta/codexRouter/access")
+        .and_then(Value::as_str);
+    prepare_project_write_areas(cwd, access)
+        .map_err(ClientError::from)
+        .map_err(preparation_error)?;
+    prepare_session_scratch(scratch)
+        .await
+        .map_err(preparation_error)
 }
 
 fn permission_mode(

@@ -16,7 +16,7 @@ Inside a directly opened Antigravity, Claude Code, Codex or Cursor chat on an en
 codex-router session admit --wait --json
 ```
 
-Before the owner decides, read one flushed pending line with the original chat, workspace, `workspaceSource`, approval ID and `https://app.getagentswitchboard.com/approvals/<id>` as `approvalUrl`. Expect no credential row or token. A new chat can choose `--workspace <id>` explicitly. The source is one of `explicit`, `singleAllowed`, `folderDefault`, `macDefault`, `approval` or `existingAdmission`.
+Before the owner decides, read one flushed pending line with the original chat, workspace, `workspaceSource`, approval ID and `<enrolled-sign-in-origin>/approvals/<id>` as `approvalUrl`. Match the origin to the `Sign-in` line in `codex-router enrollment status`. Expect no credential row or token. A new chat can choose `--workspace <id>` explicitly. The source is one of `explicit`, `singleAllowed`, `folderDefault`, `macDefault`, `approval` or `existingAdmission`.
 
 Have the enrolled owner verify the chat and workspace in Switchboard and approve with a fresh second factor and active machine-use permission. Observe a second line confirming admission. If interrupted after receiving the ID, resume in that chat with `codex-router session admit --approval-id <id> --wait --json`. Verify the original workspace even if defaults changed. A mismatched workspace, chat, harness or enrollment must fail. Decline and expiry must issue nothing.
 

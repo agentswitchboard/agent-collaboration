@@ -1,16 +1,21 @@
 //! Retry bearer protection and claim approved interactive sessions independently.
 //! A queued row identifies work to check. Only Central can authorize registration.
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc};
 use router_clock::{ClockInstant, RuntimeClock};
 use switchboard_message_system::{
-    MessageSystemObservation, MessageSystemStatus,
+    MessageSystemObservation, MessageSystemStatus, SessionAdmissionApprovedPort,
     pending_session_admission_store::PendingSessionAdmissionRow,
 };
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+use workspace_ids::SessionApprovalId;
 
 use crate::{
     AdmissionSelection, InteractiveAdmissionFailure as Failure, InteractiveAdmissionInput,
@@ -23,10 +28,45 @@ use crate::{
 const FIRST_RELOAD: Duration = Duration::from_secs(2);
 const FIRST_POLL: Duration = Duration::from_secs(3);
 const MAX_DELAY: Duration = Duration::from_secs(30);
+const MAX_PUSHED_APPROVALS: usize = 256;
 
 #[cfg(test)]
 #[path = "pending_admission_claimer_test.rs"]
 mod tests;
+
+/// In-memory hints shared by the message lane and the local admission reconciler.
+/// SQLite and Central remain the owners of pending work and approval.
+#[derive(Default)]
+pub struct SessionAdmissionPushWake {
+    approvals: Mutex<BTreeSet<SessionApprovalId>>,
+    changed: Notify,
+}
+
+impl SessionAdmissionPushWake {
+    async fn take_notified_approvals(&self) -> BTreeSet<SessionApprovalId> {
+        self.changed.notified().await;
+        std::mem::take(
+            &mut *self
+                .approvals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+}
+
+impl SessionAdmissionApprovedPort for SessionAdmissionPushWake {
+    fn notify_approved(&self, approval_id: SessionApprovalId) {
+        let mut approvals = self
+            .approvals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // The durable poller still checks any hint dropped during a burst.
+        if approvals.len() < MAX_PUSHED_APPROVALS && approvals.insert(approval_id) {
+            drop(approvals);
+            self.changed.notify_one();
+        }
+    }
+}
 
 fn poll_delay(created: DateTime<Utc>, now: DateTime<Utc>) -> Duration {
     match (now - created).num_seconds() {
@@ -158,25 +198,28 @@ impl ClaimSchedule {
         admission: &InteractiveSessionAdmissionService,
         clock: &dyn RuntimeClock,
         immediate_reconnect: bool,
+        immediate_approvals: BTreeSet<SessionApprovalId>,
     ) -> Result<Option<ClockInstant>, ()> {
         let rows = queue.unexpired(clock.utc_now()).await?;
         let mut next = BTreeMap::new();
         for row in rows {
             let id = row.pending_admission_id;
-            if let Some(&deadline) = self.due.get(&id) {
-                if deadline > clock.monotonic_now() {
-                    next.insert(id, deadline);
-                    continue;
-                }
-            } else if !immediate_reconnect {
-                // An older card's deadline can bring this sweep forward. Central
-                // already reported Pending when the new card was raised.
-                let age = (clock.utc_now() - row.created_at)
-                    .to_std()
-                    .unwrap_or_default();
-                if age < FIRST_POLL {
-                    next.insert(id, clock.monotonic_now().after(FIRST_POLL - age));
-                    continue;
+            if !immediate_approvals.contains(&row.approval_id) {
+                if let Some(&deadline) = self.due.get(&id) {
+                    if deadline > clock.monotonic_now() {
+                        next.insert(id, deadline);
+                        continue;
+                    }
+                } else if !immediate_reconnect {
+                    // Another card's poll or push can bring this sweep forward.
+                    // Central already reported Pending when this card was raised.
+                    let age = (clock.utc_now() - row.created_at)
+                        .to_std()
+                        .unwrap_or_default();
+                    if age < FIRST_POLL {
+                        next.insert(id, clock.monotonic_now().after(FIRST_POLL - age));
+                        continue;
+                    }
                 }
             }
             let retry = match admission.claim_pending_admission(&row).await {
@@ -203,6 +246,7 @@ impl ClaimSchedule {
 pub async fn run_interactive_admission_reconciler(
     mut status: watch::Receiver<MessageSystemObservation>,
     admission: Arc<InteractiveSessionAdmissionService>,
+    push_wake: Option<Arc<SessionAdmissionPushWake>>,
     clock: Arc<dyn RuntimeClock>,
     shutdown: CancellationToken,
 ) -> std::io::Result<()> {
@@ -210,7 +254,7 @@ pub async fn run_interactive_admission_reconciler(
         biased;
         () = shutdown.cancelled() => {}
         () = admission.retired.cancelled() => {}
-        () = reconcile(&mut status, &admission, clock.as_ref()) => {
+        () = reconcile(&mut status, &admission, push_wake.as_deref(), clock.as_ref()) => {
             // The Host owns task lifetime even after the status publisher retires.
             shutdown.cancelled().await;
         }
@@ -221,6 +265,7 @@ pub async fn run_interactive_admission_reconciler(
 async fn reconcile(
     status: &mut watch::Receiver<MessageSystemObservation>,
     admission: &InteractiveSessionAdmissionService,
+    push_wake: Option<&SessionAdmissionPushWake>,
     clock: &dyn RuntimeClock,
 ) {
     let Some(credentials) = admission.credentials.get() else {
@@ -228,6 +273,7 @@ async fn reconcile(
     };
     let mut connected = false;
     let mut schedule = ClaimSchedule::default();
+    let mut immediate_approvals = BTreeSet::new();
     let mut claim_due = None;
     let mut reload_delay = FIRST_RELOAD;
     let mut reload_due =
@@ -263,10 +309,12 @@ async fn reconcile(
             reload_due = None;
         }
         if claim_due.is_some_and(|at| at <= clock.monotonic_now()) {
+            // A hint is used once, even if its approval no longer has a queued row.
+            let approvals = std::mem::take(&mut immediate_approvals);
             claim_due = match &admission.pending {
                 None => None,
                 Some(queue) => schedule
-                    .sweep(queue, admission, clock, reconnect)
+                    .sweep(queue, admission, clock, reconnect, approvals)
                     .await
                     .unwrap_or_else(|()| {
                         tracing::warn!("could not reconcile stored pending session admissions");
@@ -289,6 +337,16 @@ async fn reconcile(
             }, if online => {
                 let first_due = clock.monotonic_now().after(FIRST_POLL);
                 claim_due = Some(claim_due.map_or(first_due, |existing| existing.min(first_due)));
+            }
+            approvals = async {
+                if let Some(push_wake) = push_wake {
+                    push_wake.take_notified_approvals().await
+                } else {
+                    std::future::pending().await
+                }
+            }, if online => {
+                immediate_approvals = approvals;
+                claim_due = Some(clock.monotonic_now());
             }
             () = async {
                 if let Some(at) = deadline {

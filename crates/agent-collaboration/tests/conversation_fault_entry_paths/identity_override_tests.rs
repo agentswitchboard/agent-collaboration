@@ -2,11 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn conversation_create_without_identity_or_from_reports_unavailable() {
-    let root = std::path::PathBuf::from(format!("/tmp/cfl-identity-{}", uuid::Uuid::now_v7()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .expect("private fixture directory");
+    let root = conversation_socket_root().expect("private fixture directory");
     let service_id = "00000000-0000-4000-8000-0000000000aa";
     let epoch = "00000000-0000-4000-8000-0000000000ab";
     let endpoint = json!({"serviceId":service_id,"endpointId":"codex-local"});
@@ -68,11 +64,7 @@ async fn conversation_create_without_identity_or_from_reports_unavailable() {
 
 #[tokio::test]
 async fn conversation_create_from_supplies_created_by_without_env() {
-    let root = std::path::PathBuf::from(format!("/tmp/cfl-from-{}", uuid::Uuid::now_v7()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .expect("private fixture directory");
+    let root = conversation_socket_root().expect("private fixture directory");
     let service_id = "00000000-0000-4000-8000-0000000000ac";
     let epoch = "00000000-0000-4000-8000-0000000000ad";
     let endpoint = json!({"serviceId":service_id,"endpointId":"codex-local"});
@@ -92,7 +84,8 @@ async fn conversation_create_from_supplies_created_by_without_env() {
             .expect("serve collaboration API");
     let acp = tokio::net::UnixListener::bind(root.join("acp.sock")).expect("ACP bind");
     let peer = tokio::spawn(async move {
-        for outcome in ["create", "cancel", "load", "prompt", "prompt-id", "load-id"] {
+        // Unsupported commands and invalid operation IDs must fail before dialing ACP.
+        for outcome in ["create", "load", "prompt"] {
             let (stream, _) = acp.accept().await.expect("ACP accept");
             let (reader, mut writer) = stream.into_split();
             let mut lines = BufReader::new(reader).lines();
@@ -115,13 +108,6 @@ async fn conversation_create_from_supplies_created_by_without_env() {
                 )
                 .await
                 .expect("init response");
-            if matches!(outcome, "cancel" | "prompt-id" | "load-id") {
-                assert!(
-                    lines.next_line().await.expect("cancel read").is_none(),
-                    "Codex cancel must not send ACP work"
-                );
-                continue;
-            }
             if outcome == "load" || outcome == "prompt" {
                 let load: Value = serde_json::from_str(
                     &lines
@@ -175,6 +161,7 @@ async fn conversation_create_from_supplies_created_by_without_env() {
                 .await
                 .expect("new response");
         }
+        acp
     });
     let from = format!(
         r#"{{"endpoint":{{"serviceId":"{service_id}","endpointId":"codex-local"}},"sessionId":"cursor-conversation"}}"#
@@ -399,7 +386,16 @@ async fn conversation_create_from_supplies_created_by_without_env() {
         "omit the operation ID for Codex prompts; it is not inspectable"
     );
 
-    peer.await.expect("peer join");
+    let listener = peer
+        .await
+        .expect("peer join")
+        .into_std()
+        .expect("nonblocking listener");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "a rejected Codex command opened an ACP connection"
+    );
     served.stop().await.expect("collaboration API stops");
     let _ = std::fs::remove_file(root.join("acp.sock"));
     std::fs::remove_dir(&root).expect("fixture cleanup");

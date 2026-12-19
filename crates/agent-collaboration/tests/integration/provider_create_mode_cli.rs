@@ -24,6 +24,7 @@ async fn start_host(root: &Path, fixture: &str, arguments: Vec<String>) -> Colla
     Box::pin(
         CollaborationRuntime::start_isolated_fixture_without_central_auth(
             CollaborationRuntimeInputs {
+                mcp_stdio_bridge: None,
                 directory: root.to_owned(),
                 codex_home: root.to_owned(),
                 backend_socket: root.join("backend.sock"),

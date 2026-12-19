@@ -3,7 +3,8 @@
 //! Host-supplied delivery ports for a message system.
 
 use crate::{
-    approval_link::ApprovalLinkBridge, approval_notice_driver::ApprovalNoticeDeliveryPort,
+    SessionAdmissionApprovedPort, approval_link::ApprovalLinkBridge,
+    approval_notice_driver::ApprovalNoticeDeliveryPort,
     remote_create_port::RemoteCreateExecutionPort, schedule_run_port::ScheduleRunExecutionPort,
 };
 use std::sync::Arc;
@@ -32,6 +33,7 @@ pub struct MessageSystemEvents {
     pub(crate) approval_link: Option<ApprovalLinkBridge>,
     pub(crate) remote_create_executor: Option<Arc<dyn RemoteCreateExecutionPort>>,
     pub(crate) approval_notice_delivery: Option<Arc<dyn ApprovalNoticeDeliveryPort>>,
+    pub(crate) session_admission_approved: Option<Arc<dyn SessionAdmissionApprovedPort>>,
     #[cfg(all(feature = "test-support", debug_assertions))]
     pub(crate) status_publication_hold: Option<crate::status::StatusPublicationHold>,
 }
@@ -53,6 +55,7 @@ impl MessageSystemEvents {
             approval_link: None,
             remote_create_executor: None,
             approval_notice_delivery: None,
+            session_admission_approved: None,
             #[cfg(all(feature = "test-support", debug_assertions))]
             status_publication_hold: None,
         }
@@ -139,6 +142,16 @@ impl MessageSystemEvents {
         port: Arc<dyn ApprovalNoticeDeliveryPort>,
     ) -> Self {
         self.approval_notice_delivery = Some(port);
+        self
+    }
+
+    /// Announce approval wake support and forward fenced calls to the local claimer.
+    #[must_use]
+    pub fn with_session_admission_approved(
+        mut self,
+        port: Arc<dyn SessionAdmissionApprovedPort>,
+    ) -> Self {
+        self.session_admission_approved = Some(port);
         self
     }
 }

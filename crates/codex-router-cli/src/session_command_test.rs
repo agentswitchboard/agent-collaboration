@@ -10,10 +10,9 @@ use super::{
     ResolvedAdmission, SessionAdmitArguments, SessionCommand, SessionCommandError,
     resolve_admission, run_session_admit,
 };
-use crate::session_test_host::operator_socket_root;
-
-const WORKSPACE: &str = "019f0000-0000-7000-8000-000000000701";
-const APPROVAL: &str = "019f0000-0000-7000-8000-000000000a01";
+use crate::session_test_host::{
+    APPROVAL, APPROVAL_URL, WORKSPACE, enrolled_operator_socket_root, operator_socket_root,
+};
 
 fn arguments(raw: &[&str]) -> Vec<OsString> {
     raw.iter().map(OsString::from).collect()
@@ -412,7 +411,7 @@ fn pending_summary() -> PendingSessionAdmissionSummary {
 
 /// An admit the Host answers with a pending owner approval, as `--json` or text.
 async fn admit_pending(json: bool) -> (OperatorRequest, String) {
-    let root = operator_socket_root();
+    let root = enrolled_operator_socket_root().await;
     let server = serve_one_exchange(root.path(), |request| {
         HostTerminalResponse::new(
             request,
@@ -466,14 +465,12 @@ async fn a_pending_admission_prints_the_approval_and_the_next_command() {
         "{printed}"
     );
     assert!(
-        printed.contains(&format!(
-            "  approve in Switchboard: https://app.getagentswitchboard.com/approvals/{APPROVAL}\n"
-        )),
+        printed.contains(&format!("  approve in Switchboard: {APPROVAL_URL}\n")),
         "{printed}"
     );
     assert!(
         printed.contains(&format!(
-            "codex-router session admit --workspace {WORKSPACE} --session chat-9 --harness claude --approval-id {APPROVAL}"
+            "codex-router session admit --approval-id {APPROVAL} --wait --json\n"
         )),
         "{printed}"
     );
@@ -495,7 +492,7 @@ async fn a_pending_admission_prints_the_approval_and_the_next_command() {
             .unwrap()
             .remove("approvalUrl")
             .unwrap(),
-        crate::session_approval_wait::approval_link(APPROVAL)
+        APPROVAL_URL
     );
     let printed: PendingSessionAdmissionSummary = serde_json::from_value(value).unwrap();
     assert_eq!(printed, pending_summary());

@@ -1,7 +1,6 @@
 //! Setup metadata survives the public client without requiring a model turn.
 use collaboration_client::{
-    AcpConversation, CollaborationAccess, ConversationClient, ConversationCreateInput,
-    ConversationLoadInput,
+    CollaborationAccess, ConversationClient, ConversationCreateInput, ConversationLoadInput,
 };
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_service::ApplicationFixture;
@@ -13,8 +12,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 async fn create_and_load_return_permission_differences_from_acp_setup() {
     for creating in [true, false] {
         // Arrange: discovery and ACP sockets are real; only the upstream peer is scripted.
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().join("service");
+        let directory = tempfile::Builder::new()
+            .prefix("")
+            .rand_bytes(4)
+            .tempdir()
+            .unwrap();
+        let root = directory.path().join("s");
         std::fs::create_dir(&root).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
         let service_id = "00000000-0000-4000-8000-000000000001";
@@ -60,13 +63,10 @@ async fn create_and_load_return_permission_differences_from_acp_setup() {
                 .await
                 .unwrap();
         });
-        let acp = AcpConversation::connect(
-            &CollaborationAccess::api(&root),
-            "codex-local".to_owned().try_into().unwrap(),
-        )
-        .await
-        .unwrap();
-        let client = ConversationClient::CodexAcp(Box::new(acp));
+        let endpoint_ref = serde_json::from_value(endpoint.clone()).unwrap();
+        let client = ConversationClient::connect(&CollaborationAccess::api(&root), &endpoint_ref)
+            .await
+            .unwrap();
         // Act: no prompt is needed to obtain setup evidence.
         let result = if creating {
             let input: ConversationCreateInput = serde_json::from_value(json!({
@@ -120,8 +120,12 @@ async fn codex_create_reports_requested_and_actual_permission_mode() {
         ),
     ] {
         // Arrange: discovery and ACP sockets are real; only the upstream peer is scripted.
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().join("service");
+        let directory = tempfile::Builder::new()
+            .prefix("")
+            .rand_bytes(4)
+            .tempdir()
+            .unwrap();
+        let root = directory.path().join("s");
         std::fs::create_dir(&root).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
         let service_id = "00000000-0000-4000-8000-000000000001";
@@ -165,13 +169,10 @@ async fn codex_create_reports_requested_and_actual_permission_mode() {
                 .unwrap();
             sent_mode
         });
-        let acp = AcpConversation::connect(
-            &CollaborationAccess::api(&root),
-            "codex-local".to_owned().try_into().unwrap(),
-        )
-        .await
-        .unwrap();
-        let client = ConversationClient::CodexAcp(Box::new(acp));
+        let endpoint_ref = serde_json::from_value(endpoint.clone()).unwrap();
+        let client = ConversationClient::connect(&CollaborationAccess::api(&root), &endpoint_ref)
+            .await
+            .unwrap();
         let mut input = json!({
             "operationId":"01900000-0000-7000-8000-000000000001","endpoint":endpoint,"workingDirectory":root,
             "access":"workspace-write","createdBy":actor,"approver":actor,"model":"gpt-6-luna","effort":"low"

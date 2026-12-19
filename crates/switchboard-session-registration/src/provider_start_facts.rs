@@ -7,7 +7,7 @@ use super::{
     registration_state::OpenBindingFailure,
 };
 use central_link_protocol::session_lifecycle_rpc::CheckSessionStartEligibilityRpc;
-use collaboration_protocol::{ConversationCreateRequest, ProviderKind, RouterAccess};
+use collaboration_protocol::{ConversationCreateRequest, RouterAccess};
 use fleet_identity_protocol::{
     CheckSessionStartEligibility, RegisterSessionRefusal, RemoteSessionAccess,
     SessionStartEligibility, SessionStartExecution, StartAuthority,
@@ -18,8 +18,8 @@ use fleet_identity_protocol::{
 use switchboard_message_system::CentralWorkOutcome;
 use switchboard_message_system::RegisteredWorkLink;
 use switchboard_session_store::{
-    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
-    ProviderRegistrationState, StoredHarness, StoredSessionKind,
+    ManagedEndpoint, ProviderRegistrationAttachment, ProviderRegistrationCreator,
+    ProviderRegistrationLaunch, ProviderRegistrationState, StoredHarness, StoredSessionKind,
 };
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
@@ -36,15 +36,10 @@ impl ProviderSessionRegistration {
         if self.registered_link().as_ref().ok() != Some(&link) {
             return Err(RegistrationFailure::LinkChanged);
         }
-        let provider = String::from(request.endpoint.endpoint_id.clone());
-        let agent_program = match ProviderKind::from_canonical_endpoint_id(&provider) {
-            Some(ProviderKind::ClaudeCode) => StoredHarness::Claude,
-            Some(ProviderKind::Cursor) => StoredHarness::Cursor,
-            Some(ProviderKind::Antigravity) => StoredHarness::Antigravity,
-            None => {
-                return Err(RegistrationFailure::UnsupportedProgram);
-            }
-        };
+        let endpoint_id = String::from(request.endpoint.endpoint_id.clone());
+        let endpoint =
+            ManagedEndpoint::parse(&endpoint_id).ok_or(RegistrationFailure::UnsupportedProgram)?;
+        let agent_program = endpoint.expected_harness();
         let WorkStartFacts {
             workspace,
             creator,
@@ -65,12 +60,12 @@ impl ProviderSessionRegistration {
             }
         };
         if let Some(authority) = authority {
-            let execution = execution_for_start(&request)?;
+            let execution = execution_for_endpoint(&request, &endpoint)?;
             let agent_program = match agent_program {
                 StoredHarness::Claude => fleet_identity_protocol::HarnessKind::Claude,
                 StoredHarness::Antigravity => fleet_identity_protocol::HarnessKind::Antigravity,
                 StoredHarness::Cursor => fleet_identity_protocol::HarnessKind::Cursor,
-                StoredHarness::Codex => return Err(RegistrationFailure::UnsupportedProgram),
+                StoredHarness::Codex => fleet_identity_protocol::HarnessKind::Codex,
             };
             self.check_start(
                 &link,
@@ -288,11 +283,25 @@ fn session_start_facts(
 pub(super) fn execution_for_start(
     request: &ConversationCreateRequest,
 ) -> Result<SessionStartExecution, RegistrationFailure> {
-    let mode = request
+    let endpoint_id = String::from(request.endpoint.endpoint_id.clone());
+    let endpoint =
+        ManagedEndpoint::parse(&endpoint_id).ok_or(RegistrationFailure::UnsupportedProgram)?;
+    execution_for_endpoint(request, &endpoint)
+}
+
+fn execution_for_endpoint(
+    request: &ConversationCreateRequest,
+    endpoint: &ManagedEndpoint,
+) -> Result<SessionStartExecution, RegistrationFailure> {
+    let requested_mode = request
         .settings
         .as_ref()
-        .and_then(|settings| settings.mode.clone())
-        .ok_or(RegistrationFailure::Authority)?;
+        .and_then(|settings| settings.mode.clone());
+    let mode = match (requested_mode, endpoint) {
+        (Some(mode), _) => mode,
+        (None, ManagedEndpoint::CodexLocal) => "auto".to_owned(),
+        (None, ManagedEndpoint::Provider(_)) => return Err(RegistrationFailure::Authority),
+    };
     let access = match request.requested_policy.access {
         RouterAccess::WriteRestricted => RemoteSessionAccess::WriteRestricted,
         RouterAccess::WorkspaceWrite => RemoteSessionAccess::WorkspaceWrite,

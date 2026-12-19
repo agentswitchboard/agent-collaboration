@@ -109,6 +109,9 @@ impl SocketMacCallState {
             MacCall::ApprovalNotice(_) => self.check_kind(MacCallKind::ApprovalNotice),
             MacCall::StartScheduleRun(_) => self.check_kind(MacCallKind::StartScheduleRun),
             MacCall::CreateSession(_) => self.check_kind(MacCallKind::CreateSession),
+            MacCall::SessionAdmissionApproved(_) => {
+                self.check_kind(MacCallKind::SessionAdmissionApproved)
+            }
             #[cfg(feature = "test-support")]
             MacCall::MacProbe(_) => Ok(()),
             #[cfg(all(test, not(feature = "test-support")))]

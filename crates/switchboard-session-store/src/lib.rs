@@ -19,9 +19,9 @@ pub use provider_session_record::{
     ReadableProviderRegistration,
 };
 pub use provider_session_registration::{
-    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
-    ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
-    RegistrationEnrollmentId, RegistrationOrganizationId, StoredEndCause, StoredHarness,
-    StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
+    ManagedEndpoint, ProviderRegistrationAttachment, ProviderRegistrationCreator,
+    ProviderRegistrationLaunch, ProviderRegistrationState, ProviderSessionBinding,
+    ProviderSessionEnding, RegistrationEnrollmentId, RegistrationOrganizationId, StoredEndCause,
+    StoredHarness, StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
 };
 pub use provider_store_error::ProviderOperationStoreError;

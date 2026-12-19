@@ -70,7 +70,10 @@ pub async fn call_machine<R: MacLinkRpc>(
     let call = R::request(request);
     if matches!(
         call,
-        MacCall::DeliverEnding(_) | MacCall::ApprovalNotice(_) | MacCall::StartScheduleRun(_)
+        MacCall::DeliverEnding(_)
+            | MacCall::ApprovalNotice(_)
+            | MacCall::StartScheduleRun(_)
+            | MacCall::SessionAdmissionApproved(_)
     ) {
         return Err(CallFailure::NeverReached);
     }
@@ -386,7 +389,9 @@ impl CentralObject {
         let fixture_ending = request.path() == FIXTURE_ENDING_CALL_PATH;
         let is_service_owned = matches!(
             &*invocation.request,
-            MacCall::ApprovalNotice(_) | MacCall::StartScheduleRun(_)
+            MacCall::ApprovalNotice(_)
+                | MacCall::StartScheduleRun(_)
+                | MacCall::SessionAdmissionApproved(_)
         );
         let result = if is_service_owned || is_raw_ending && !fixture_ending {
             Err(CallFailure::NeverReached)

@@ -702,3 +702,4 @@ mod tests;
 
 #[path = "acp_session_setup.rs"]
 mod acp_session_setup;
+pub use acp_session_setup::{codex_session_new_params, prepare_codex_session_new};

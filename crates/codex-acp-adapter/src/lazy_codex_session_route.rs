@@ -17,6 +17,22 @@ use tokio_util::sync::CancellationToken;
 /// The Host owns the generation gate and constructs one admitted Codex view.
 pub trait CodexAdmissionSource: Send + Sync {
     fn acquire(&self) -> io::Result<AcpConnectionInputs>;
+    fn managed_access(&self) -> Option<&dyn CodexSessionAccess> {
+        None
+    }
+}
+
+/// The private ACP socket has no proof of the creating session. Authenticated starts
+/// arrive in process, while a load can restore the registered thread's own credential.
+pub trait CodexSessionAccess: Send + Sync {
+    fn refuse_unproven(
+        &self,
+        operation: collaboration_protocol::OperationId,
+    ) -> collaboration_protocol::ConversationOperationFailure;
+    fn restore<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>>;
 }
 
 pub fn lazy_codex_session_route(
@@ -134,6 +150,31 @@ async fn serve_lazy_codex_sessions(
                 let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
                 let id = frame.get("id").cloned();
                 let session_id = frame.pointer("/params/sessionId").and_then(Value::as_str);
+                if let Some(access) = admission.managed_access() {
+                    if method == "session/new" {
+                        if let Some(id) = id {
+                            let operation = frame.pointer("/params/_meta/codexRouter/operationId")
+                                .and_then(Value::as_str)
+                                .and_then(|raw| collaboration_protocol::OperationId::try_from(raw.to_owned()).ok());
+                            let reply = match operation {
+                                Some(operation) => {
+                                    let refusal = access.refuse_unproven(operation);
+                                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":refusal.message,"data":refusal}})
+                                }
+                                None => unavailable(id, "Create requires a UUIDv7 operation ID"),
+                            };
+                            router.output.send(reply).await?;
+                        }
+                        continue;
+                    }
+                    if matches!(method, "session/load" | "session/resume") && let Some(session) = session_id
+                        && access.restore(session).await.is_err() {
+                        if let Some(id) = id {
+                            router.output.send(unavailable(id, "Codex session credentials unavailable")).await?;
+                        }
+                        continue;
+                    }
+                }
                 let admission_request = matches!(method, "session/new" | "session/load" | "session/resume" | "session/list");
                 if !admission_request && session_id.is_some_and(|id| retired_sessions.contains(id)) {
                     if let Some(id) = id { router.output.send(unavailable(id, "Codex session generation retired")).await?; }

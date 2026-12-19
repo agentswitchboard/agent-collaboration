@@ -5,16 +5,16 @@
 //! the 24-hour request log is consulted. Writes replay from that log.
 use super::replay::{Retained, digest};
 use super::session_approval_lifecycle::{OwnerStanding, owner_standing};
-use crate::WorkspaceRuntime;
 use crate::governance_list_turn::{ExpiryPass, ListTurn};
 use crate::workspace_governance_store::caller::{GovernanceCaller, second_factor_window};
 use crate::workspace_governance_store::join_request_store::GovernanceActor;
 use crate::workspace_governance_store::session_approval_store::{
     SessionApprovalRow, read_for_owner, read_owner_page, read_session_approval,
 };
+use crate::{CommittedSessionAdmissionApproval, WorkspaceRuntime};
 use central_link_protocol::person_link_rpc::{
     JoinRequestDecision, PersonSessionApprovalOp as Op, PersonSessionApprovalRefusal as Refusal,
-    PersonSessionApprovalReply as Reply, SessionApprovalCursor,
+    PersonSessionApprovalReply as Reply, SessionApprovalCursor, SessionApprovalSubject,
 };
 use central_storage::{GuardedStatement, StoreFailure};
 use fleet_contracts::WorkspaceDirectory;
@@ -260,6 +260,22 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         };
         self.commit_governance(operation, &actor.actor, &digest, &answer, now, statements)
             .await?;
+        if let (
+            SessionApprovalEvent::Decide(SessionApprovalDecision::Approve),
+            Reply::Decided { approval },
+        ) = (event, &answer)
+            && matches!(
+                &approval.subject,
+                SessionApprovalSubject::SessionAdmission { .. }
+            )
+        {
+            (self.session_admission_approved)(CommittedSessionAdmissionApproval {
+                organization_id: caller.organization().clone(),
+                machine_id: approval.machine_id.clone(),
+                enrollment_id: approval.enrollment_id.clone(),
+                approval_id: approval.approval_id.clone(),
+            });
+        }
         Ok(answer)
     }
 }

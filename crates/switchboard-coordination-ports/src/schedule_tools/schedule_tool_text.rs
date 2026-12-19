@@ -10,7 +10,9 @@
 use super::{
     LostAnswer, MessageCallerRefusal, MessageFrontRefusal, ScheduleToolRefusal, ScheduleToolResult,
 };
-use crate::message_tools::{SESSION_NOT_ADMITTED_NEXT_STEP, SESSION_NOT_ADMITTED_STATE};
+use crate::message_tools::{
+    SESSION_NOT_ADMITTED_NEXT_STEP, SESSION_NOT_ADMITTED_STATE, UNKNOWN_SESSION_ADMIT_NEXT_STEP,
+};
 use serde::Serialize;
 use workspace_model::Timestamp;
 use workspace_model::s4b_schedule_wire::{
@@ -389,7 +391,10 @@ impl std::fmt::Display for ScheduleToolRefusal {
                     "Report your current session id: set SWITCHBOARD_SESSION_ID and verify with `agent-collaboration whoami`."
                 }
                 MessageCallerRefusal::UnknownSession => {
-                    "No session on this Mac matches the reported id. A directly opened chat must first be admitted with `codex-router session admit --workspace <workspace-id> --session <session-id>`."
+                    return write!(
+                        formatter,
+                        "No session on this Mac matches the reported id. {UNKNOWN_SESSION_ADMIT_NEXT_STEP}"
+                    );
                 }
                 MessageCallerRefusal::AmbiguousSession => {
                     "Two sessions on this Mac match the reported id. Set SWITCHBOARD_SESSION_ID to a unique session id."

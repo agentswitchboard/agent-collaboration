@@ -209,6 +209,7 @@ impl CacheWarmHost {
         let runtime = Box::pin(
             CollaborationRuntime::runtime_test_start_with_provider_clock(
                 CollaborationRuntimeInputs {
+                    mcp_stdio_bridge: None,
                     directory: root.path().to_owned(),
                     codex_home: root.path().to_owned(),
                     backend_socket: root.path().join("backend.sock"),

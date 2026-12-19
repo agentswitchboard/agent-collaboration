@@ -8,10 +8,17 @@ use codex_router_host::{
     SessionApprovalSummary, TerminalClassification, decode_operator_request, encode_operator_frame,
 };
 use router_clock::RuntimeClock as _;
+use std::{path::Path, sync::Arc};
+use switchboard_machine_enrollment_store::{
+    MachineEnrollmentStore,
+    test_support::{open_fixture_store, write_fixture_enrollment_for_owner},
+};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 pub(crate) const WORKSPACE: &str = "019f0000-0000-7000-8000-000000000701";
 pub(crate) const APPROVAL: &str = "019f0000-0000-7000-8000-000000000a01";
+pub(crate) const APPROVAL_URL: &str =
+    "https://sign-in.example/approvals/019f0000-0000-7000-8000-000000000a01";
 
 /// One scripted Host answer to the request it received.
 pub(crate) type ScriptedAnswer = Box<dyn FnOnce(OperatorRequest) -> HostTerminalResponse + Send>;
@@ -23,6 +30,39 @@ pub(crate) fn operator_socket_root() -> tempfile::TempDir {
         .rand_bytes(4)
         .tempdir()
         .unwrap()
+}
+
+pub(crate) async fn write_approval_enrollment(root: &Path) -> MachineEnrollmentStore {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let clock = Arc::new(manual_clock());
+    let machine = switchboard_credentials_store::load_or_create_machine_id_with_clock(
+        root,
+        clock.as_ref(),
+        clock.utc_now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
+    let store = open_fixture_store(root, machine.clone(), clock).await;
+    write_fixture_enrollment_for_owner(
+        &store,
+        machine,
+        "019f0000-0000-7000-8000-000000000557".parse().unwrap(),
+        "019f0000-0000-7000-8000-000000000556".parse().unwrap(),
+        None,
+    )
+    .await;
+    store
+}
+
+pub(crate) async fn enrolled_operator_socket_root() -> tempfile::TempDir {
+    let root = operator_socket_root();
+    write_approval_enrollment(root.path())
+        .await
+        .close()
+        .await
+        .unwrap();
+    root
 }
 
 pub(crate) fn snapshot() -> HostSnapshot {

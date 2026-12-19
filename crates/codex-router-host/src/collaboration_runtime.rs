@@ -19,6 +19,7 @@ pub struct CollaborationRuntimeInputs {
     pub codex_home: PathBuf,
     pub backend_socket: PathBuf,
     pub mcp_bind: std::net::SocketAddr,
+    pub mcp_stdio_bridge: Option<crate::McpStdioBridge>,
     /// An actual executable-bound export, or metadata-only schema admission.
     pub native_schema: Option<std::sync::Arc<codex_native_integration::NativeSchemaExport>>,
     /// Fixture override; normal Host starts read the owner's ~/.claude/sessions.
@@ -37,6 +38,7 @@ pub(crate) struct HostCollaborationInputs {
     pub provider_operation_retention_days: Option<std::num::NonZeroU32>,
 }
 
+mod managed_codex_composition;
 mod message_startup;
 pub(crate) use message_startup::HostMessageStartup;
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
@@ -188,6 +190,7 @@ pub struct CollaborationRuntime {
     clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
     message_system: Option<switchboard_message_system::MessageSystem>,
     owner_human_id: Option<message_board::HumanId>,
+    registration: Option<managed_codex_composition::RegistrationSlot>,
     provider_store: Option<
         std::sync::Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
     >,

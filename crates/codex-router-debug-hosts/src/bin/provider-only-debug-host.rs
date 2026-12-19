@@ -181,6 +181,7 @@ async fn serve_provider_only(
         .await?;
     let mut runtime = CollaborationRuntime::start_with_external_providers(
         CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
             owner_human_id: None,
             directory: service_directory.clone(),
             codex_home: empty_catalog,

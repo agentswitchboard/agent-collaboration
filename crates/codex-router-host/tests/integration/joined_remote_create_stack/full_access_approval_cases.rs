@@ -606,7 +606,32 @@ async fn a_compiled_request_full_access_approval_is_consumed_once_by_the_served_
             mac_a.root.path(),
         )
         .await;
-    let operator_root = tempfile::tempdir_in("/tmp").unwrap();
+    let operator_root = collaboration_central_tokio::test_support::socket_root().unwrap();
+    // The compiled CLI reads the Sign-in origin alongside its own short operator socket.
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(operator_root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let machine = switchboard_credentials_store::load_or_create_machine_id_with_clock(
+        operator_root.path(),
+        stack.clock.as_ref(),
+        stack.clock.utc_now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
+    let enrollment = switchboard_machine_enrollment_store::test_support::open_fixture_store(
+        operator_root.path(),
+        machine.clone(),
+        stack.clock.clone(),
+    )
+    .await;
+    switchboard_machine_enrollment_store::test_support::write_fixture_enrollment_for_owner(
+        &enrollment,
+        machine,
+        stack.central.organization_id.as_str().parse().unwrap(),
+        "019a0000-0000-7000-8000-0000000045a4".parse().unwrap(),
+        None,
+    )
+    .await;
+    enrollment.close().await.unwrap();
     const APPROVED: &str = "019a0000-0000-7000-8000-0000000045a2";
     const REPLAYED: &str = "019a0000-0000-7000-8000-0000000045a3";
 
@@ -630,9 +655,7 @@ async fn a_compiled_request_full_access_approval_is_consumed_once_by_the_served_
         .unwrap_or_else(|| panic!("no approval id printed: {printed}"))
         .to_owned();
     assert!(
-        printed.contains(&format!(
-            "https://app.getagentswitchboard.com/approvals/{approval_id}"
-        )),
+        printed.contains(&format!("https://sign-in.example/approvals/{approval_id}")),
         "{printed}"
     );
     stack

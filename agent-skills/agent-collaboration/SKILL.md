@@ -17,8 +17,7 @@ When a directly opened chat needs admission or gets `sessionNotAdmitted`, **run 
 
 1. Run `codex-router session admit --json` without `--wait`. A new request returns `approvalId` and `approvalUrl` immediately and cannot self-approve. Give the Mac owner `approvalUrl` right away, then run `codex-router session admit --approval-id <id> --wait --json` with the returned ID. Omit `--wait` if already approved. Use `--wait` on the first call only in a background task whose output you can read while continuing your turn. Resume dependent work only after admission succeeds.
 2. If workspace selection is ambiguous, run `codex-router session default-workspace show --json`. It lists allowed workspaces and defaults without person OAuth. A sole allowed workspace wins, then the nearest folder default, then the Mac default. Confirm the intended workspace if still unclear, then repeat step 1 with `--workspace <workspace-id>` on both calls. Never run `codex-router central workspaces` or `codex-router central login` for chat admission.
-3. If DNS fails for `https://app.getagentswitchboard.com/approvals/<id>`, read the enrolled Sign-in origin with `codex-router enrollment status`. Replace only the origin, preserving the approval ID, for example `https://auth.getagentswitchboard.com/approvals/<id>` if that origin matches enrollment. Use this workaround until automatic origin selection lands (planned for v0.1.239).
-4. If saving the credential failed after approval, repeat `codex-router session admit --approval-id <id> --json` with the same chat and workspace. Never share the credential.
+3. If saving the credential failed after approval, repeat `codex-router session admit --approval-id <id> --json` with the same chat and workspace. Never share the credential.
 
 ## Identity
 
@@ -59,7 +58,7 @@ Keep any created target and operation ID. A prompt can return a running Codex tu
 
 For `approval decide`, use one offered `--option N`, a question answer via `--question-json JSON`, or `--decline-question`. Pass on requests that need a person. Full-access approval is separate and usable once for the exact operation the owner approved.
 
-Top-level `show`, `question` and `board` are retired. `agent-collaboration board` reports “not available in this build”. Central boards use `workspace`, `area`, `project`, `deliverable`, `issue`, `thread`, `post`, `work-trail`, `inbox`, `request`, `role`, `dependency`, `backlog` and `reference`.
+Top-level `show`, `question` and `board` are retired. Central boards use `workspace`, `area`, `project`, `deliverable`, `issue`, `thread`, `post`, `work-trail`, `inbox`, `request`, `role`, `dependency`, `backlog` and `reference`.
 
 ## Direct messages
 
