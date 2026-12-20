@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
-import { readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { test, type TestContext } from "node:test";
-import { createFixtureDirectory } from "../../test-support/fixture-directory.ts";
+import {
+  createFileFixtureDirectory,
+  createFixtureDirectory,
+} from "../../test-support/fixture-directory.ts";
 import { readObservedJson } from "../shared/evidence-models.ts";
 import {
+  qualifyCheckoutRouter,
   requireWorkerSettlement,
   runWorkerStartup,
   workerStartupPlanSchema,
@@ -85,6 +90,86 @@ test("a worker startup plan excludes protected ports and an empty claimed invent
       .success,
     false,
   );
+});
+
+const routerBytes = "owned Router bytes";
+const routerSignature = (): string =>
+  "Identifier=dev.shravansunder.codex-router.debug\nTeamIdentifier=974QD84WVC\n";
+
+/** Writes a Router under `targetDirectory/debug` and a qualification that names it. */
+function writeRouterQualification(input: {
+  readonly targetDirectory: string;
+  readonly qualificationDirectory: string;
+}): { readonly qualification: string; readonly binary: string } {
+  const debug = join(input.targetDirectory, "debug");
+  mkdirSync(debug, { recursive: true });
+  const binary = join(debug, "codex-router");
+  writeFileSync(binary, routerBytes);
+  const qualification = join(input.qualificationDirectory, "qualification.json");
+  writeFileSync(
+    qualification,
+    JSON.stringify({
+      binaries: [
+        {
+          target: "codex-router",
+          path: binary,
+          sha256: createHash("sha256").update(routerBytes).digest("hex"),
+          testGuardFeatures: [],
+        },
+      ],
+    }),
+  );
+  return { qualification, binary };
+}
+
+test("the startup Router qualifies when the declared checkout's target directory is a managed symlink", (): void => {
+  const root = createFileFixtureDirectory("worker-router-managed-target");
+  try {
+    const checkout = join(root, "checkout");
+    const managedTarget = join(root, "cache/targets/v1/checkout-digest");
+    mkdirSync(checkout);
+    const { qualification, binary } = writeRouterQualification({
+      targetDirectory: managedTarget,
+      qualificationDirectory: root,
+    });
+    symlinkSync(managedTarget, join(checkout, "target"));
+    assert.equal(
+      qualifyCheckoutRouter({
+        qualification,
+        repository: checkout,
+        signatureProbe: routerSignature,
+      }).path,
+      binary,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a correctly hashed and signed Router from a sibling worktree is rejected for the declared checkout", (): void => {
+  const root = createFileFixtureDirectory("worker-router-sibling-worktree");
+  try {
+    const declared = join(root, "declared");
+    const managedTarget = join(root, "cache/targets/v1/declared-digest");
+    mkdirSync(declared);
+    writeRouterQualification({ targetDirectory: managedTarget, qualificationDirectory: root });
+    symlinkSync(managedTarget, join(declared, "target"));
+    const { qualification } = writeRouterQualification({
+      targetDirectory: join(root, "sibling/target"),
+      qualificationDirectory: root,
+    });
+    const qualify = (): unknown =>
+      qualifyCheckoutRouter({
+        qualification,
+        repository: declared,
+        signatureProbe: routerSignature,
+      });
+    assert.throws(qualify, /use the normal signed Router build in the declared checkout/);
+    rmSync(join(declared, "target"));
+    assert.throws(qualify, /use the normal signed Router build in the declared checkout/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("Router signal termination requires its exact recorded SIGTERM and complete settlement", (): void => {

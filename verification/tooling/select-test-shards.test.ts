@@ -44,6 +44,8 @@ test("shards never outnumber the matching tests", (): void => {
     [2, 3, [1, 2]],
     [5, 3, [1, 2, 3]],
     [400, 2, [1, 2]],
+    [400, 4, [1, 2, 3, 4]],
+    [3, 4, [1, 2, 3]],
   ] as const) {
     const selection = selectTestShards({
       mode: "scoped",
@@ -59,6 +61,30 @@ test("shards never outnumber the matching tests", (): void => {
       cutoverShard: undefined,
     });
   }
+});
+
+test("variants-cycles owns architecture even when nextest omits the filtered suite", (): void => {
+  const architecture = "workspace-architecture-check";
+  const input = {
+    mode: "scoped",
+    maxShards: 4,
+    requestedPackages: [architecture],
+    cutoverTestCount: undefined,
+    compileOnly,
+  } as const;
+  for (const counts of [new Map<string, number>(), new Map([[architecture, 0]])]) {
+    assert.deepEqual(selectTestShards({ ...input, matchingTestsByPackage: counts }), {
+      kind: "no_runnable_tests",
+    });
+  }
+  assert.equal(
+    selectTestShards({ ...input, matchingTestsByPackage: new Map([[architecture, 1]]) }).kind,
+    "refused",
+  );
+  assert.equal(
+    selectTestShards({ ...input, maxShards: 5, matchingTestsByPackage: new Map() }).kind,
+    "refused",
+  );
 });
 
 test("the cutover keeps shard 2 when it exists and moves to shard 1 otherwise", (): void => {

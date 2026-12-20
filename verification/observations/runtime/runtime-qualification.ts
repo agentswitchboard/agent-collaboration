@@ -54,6 +54,24 @@ export function qualifyNormalBinaries(
   return verified;
 }
 
+/**
+ * The canonical file at `relativePath` inside the declared checkout, following every
+ * symlink on the way (including a managed `target` directory), or `undefined` when no
+ * such file exists. Callers compare it with the canonical path of the binary they were
+ * given, so only a build reached through this checkout qualifies.
+ */
+export function canonicalCheckoutBinary(
+  repository: string,
+  relativePath: string,
+): string | undefined {
+  try {
+    return realpathSync(join(realpathSync(repository), relativePath));
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 /** The declared proof Host carries its real Cargo feature list, unlike a product binary. */
 export function qualifyWorkerHost(input: {
   readonly qualification: string;
@@ -65,8 +83,15 @@ export function qualifyWorkerHost(input: {
   );
   const host = records.binaries.find((item) => item.target === "provider-only-debug-host");
   if (host === undefined) throw new Error("qualified provider-only proof Host missing");
-  const expected = join(realpathSync(input.repository), "target/debug/provider-only-debug-host");
-  if (realpathSync(host.path) !== expected || sha256(host.path) !== host.sha256)
+  const expected = canonicalCheckoutBinary(
+    input.repository,
+    "target/debug/provider-only-debug-host",
+  );
+  if (
+    expected === undefined ||
+    realpathSync(host.path) !== expected ||
+    sha256(host.path) !== host.sha256
+  )
     throw new Error("proof Host source/build path or hash mismatch");
   requireSigningIdentity(
     host.path,

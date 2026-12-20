@@ -21,8 +21,9 @@ if [[ "$prune_mode" == --apply ]]; then
   cache_jobs="$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
     --attempt "$GITHUB_RUN_ATTEMPT" --json jobs)"
   writers_started_at="$(printf '%s\n' "$cache_jobs" | jq -er '
-    [.jobs[] | select(.name == "Checks, SQLx and E2E" or .name == "Build workspace tests"
-      or .name == "Build Central Worker WASM bundles" or .name == "Static validation"
+    [.jobs[] | select(.name == "Checks: Clippy, Lint and TS" or .name == "Checks: SQLx and Local E2E"
+      or .name == "Build workspace tests" or .name == "Build Central Worker test bundles"
+      or .name == "Static validation"
       or (.name | startswith("Test Rust workspace (")) or .name == "Rust local end-to-end"
       or (.name | startswith("Central Worker build and local workerd conformance (")))
       | select(.conclusion != "skipped" and .startedAt != null and .startedAt != "0001-01-01T00:00:00Z")
@@ -43,7 +44,7 @@ fi
 # v1 key can finish retiring v0 keys after an interrupted prune.
 # A restore-only job can still use a different v1 prefix without saving a key.
 # The release workflow saves its own Apple Silicon cache from manual main
-# dispatches; GitHub expires older entries, so this job leaves that family alone.
+# dispatches. Only prune-release-caches.sh may retire those keys.
 cache_plan="$(printf '%s\n' "$cache_inventory" | jq -e --arg since "$writers_started_at" '
   def timestamp:
     (capture("^(?<whole>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\\.(?<fraction>[0-9]{1,9}))?Z$")
@@ -60,7 +61,8 @@ cache_plan="$(printf '%s\n' "$cache_inventory" | jq -e --arg since "$writers_sta
       end
     else
       ["Linux-X64-rust-tools-sqlx-", "Linux-X64-rust-tools-",
-       "Linux-X64-worker-build-", "node-cache-Linux-x64-pnpm-"]
+       "Linux-X64-worker-build-", "Linux-X64-sqlite-scan-", "Linux-X64-central-node-tools-",
+       "node-cache-Linux-X64-pnpm-", "node-cache-Linux-x64-pnpm-"]
       | map(. as $prefix | select($key | startswith($prefix))) | first
     end;
   def restore_prefix: sub("-[0-9a-f]{8}$"; "");

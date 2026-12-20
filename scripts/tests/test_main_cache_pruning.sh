@@ -4,7 +4,7 @@ set -euo pipefail
 repository_root="$(git rev-parse --show-toplevel)"
 prune_script="$repository_root/scripts/tooling/prune-main-caches.sh"
 cache_command="$repository_root/scripts/tooling/ci-rust-cache-command.sh"
-fixture_root="$(mktemp -d)"
+fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/main-caches.XXXXXX")"
 trap 'rm -rf "$fixture_root"' EXIT
 writers_started_at=2026-10-27T01:00:00Z
 
@@ -169,6 +169,17 @@ bash "$prune_script" --plan "$writers_started_at" < "$fixture_root/fresh-pnpm.js
   jq -e '([.[].delete[].id] | sort) == [100,101,102,103,104,105,106,301]
     and any(.[]; .family == "node-cache-Linux-x64-pnpm-" and .keepKey == "node-cache-Linux-x64-pnpm-old-a")' > /dev/null
 
+# Exercise the exact runner.arch spelling used by the explicit cache actions.
+for prefix in Linux-X64-sqlite-scan- Linux-X64-central-node-tools- node-cache-Linux-X64-pnpm-; do
+  jq -n --arg prefix "$prefix" '[
+    {id: 1, key: ($prefix + "old"), ref: "refs/heads/main", createdAt: "2026-10-26T01:00:00Z"},
+    {id: 2, key: ($prefix + "current"), ref: "refs/heads/main", createdAt: "2026-10-27T01:00:01Z"},
+    {id: 3, key: ($prefix + "pr"), ref: "refs/pull/1/merge", createdAt: "2026-10-26T01:00:00Z"}
+  ]' | bash "$prune_script" --plan "$writers_started_at" |
+    jq -e --arg prefix "$prefix" 'length == 1 and .[0].keepKey == ($prefix + "current")
+      and [.[].delete[].id] == [1]' > /dev/null
+done
+
 # Stub only the remote service; run the actual apply guard, plan and delete loop.
 cat > "$fixture_root/gh" <<'GH'
 #!/usr/bin/env bash
@@ -257,11 +268,11 @@ fi
 # Each current cache writer alone decides the writer-start boundary: the other
 # writers are skipped, and a non-writer job that started earlier never counts
 # (counting it would mark the old keys as saved and refuse the plan).
-consolidated_writers=('Checks, SQLx and E2E' 'Build workspace tests' 'Build Central Worker WASM bundles')
+consolidated_writers=('Checks: Clippy, Lint and TS' 'Checks: SQLx and Local E2E' 'Build workspace tests' 'Build Central Worker test bundles' 'Test Rust workspace (1/4)')
 for deciding_writer in "${consolidated_writers[@]}"; do
   jq -n --arg deciding "$deciding_writer" '{createdAt: "2026-10-26T00:00:00Z", jobs: (
     [{name: "Prune superseded main caches", startedAt: "2026-10-27T02:00:00Z", conclusion: null},
-     {name: "Variants, Native Guard and Cycles", startedAt: "2026-10-26T00:00:00Z", conclusion: "success"},
+     {name: "Variants: Layers, Cycles and TLS", startedAt: "2026-10-26T00:00:00Z", conclusion: "success"},
      {name: $deciding, startedAt: "2026-10-27T01:00:00Z", conclusion: "success"}]
     + [$ARGS.positional[] | select(. != $deciding)
        | {name: ., startedAt: "0001-01-01T00:00:00Z", conclusion: "skipped"}])}' \
@@ -276,7 +287,7 @@ done
 # A run whose only started jobs are non-writers has no boundary and deletes nothing.
 printf '%s\n' '{"createdAt":"2026-10-26T00:00:00Z","jobs":[
   {"name":"Prune superseded main caches","startedAt":"2026-10-27T02:00:00Z","conclusion":null},
-  {"name":"Variants, Native Guard and Cycles","startedAt":"2026-10-27T01:00:00Z","conclusion":"success"},
+  {"name":"Variants: Layers, Cycles and TLS","startedAt":"2026-10-27T01:00:00Z","conclusion":"success"},
   {"name":"Build workspace tests","startedAt":"0001-01-01T00:00:00Z","conclusion":"skipped"}
 ]}' > "$fixture_root/non-writers.json"
 : > "$GH_CALLS"
@@ -287,4 +298,4 @@ if GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=example/r
 fi
 [[ "$(wc -l < "$GH_CALLS" | tr -d ' ')" == 1 ]]
 
-printf 'Main cache pruning: 44 checks passed\n'
+printf 'Main cache pruning: all checks passed\n'
