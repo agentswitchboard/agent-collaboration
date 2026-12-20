@@ -359,11 +359,15 @@ function signInWorkers(
       ...workerOptions(signIn.linkBundle),
       name: "verification-private-link",
       durableObjects: {
-        FLEET_REGISTRY: {
-          className: "FleetRegistryObject",
-          scriptName: "verification-central",
-          useSQLite: true,
-        },
+        ...(bundle.durableObjects.FLEET_REGISTRY === undefined
+          ? {}
+          : {
+              FLEET_REGISTRY: {
+                className: bundle.durableObjects.FLEET_REGISTRY,
+                scriptName: "verification-central",
+                useSQLite: true,
+              },
+            }),
         CENTRAL: { className, scriptName: "verification-central", useSQLite: true },
       },
     },
