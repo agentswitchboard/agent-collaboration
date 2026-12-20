@@ -56,27 +56,57 @@ Check:
 [Blocking manual rule](../../../../REVIEW.md#central-sec-01-blocking-manual-rule)
 adopted in Owner Review `47554f68` under `D-PH-1` and `D-PH-4 Option A`.
 
-1. Set `target` to the commit under review and run `git grep -nF '.secret(' "$target" -- crates/collaboration-central-cloudflare/src/`. For `central` (`build`) and `central-link` (`build-link`, feature `link`), trace each build's entry point and Durable Object bindings to identify which reads it can reach.
-2. Resolve each constant identifier to its string literal at the same commit.
-   Record secret names only in the private receipt under
-   [RELEASE.md §1.5](../../../../RELEASE.md#15-code-derived-required-secrets-and-release-receipt).
-3. Require `derived_required_secrets ⊆ target_worker_secrets` per Worker and
-   target environment. For newly required names, confirm provisioning before
-   deployment and bounded `GET /secrets` verification with backoff and at
-   least three attempts available. `D-PH-3` remains pending Owner ruling.
-   Keep external KEK backups out of the procedure.
-4. Apply [RELEASE.md §3.4](../../../../RELEASE.md#34-live-staging-key-custody-verification).
-   Require live steady-state issuance on every Central staging cutover. For
-   custody changes, inspect the positive staging round-trip or the written
-   Owner Waiver for the unverified boundary. While the
+**At PR review**
+
+1. For code or config changes touching `.secret(...)` calls or paths
+   reaching them, require the PR description or linked receipt to list
+   every newly required or changed secret name per Worker (`central` or
+   `central-link`), with zero values. State the operator provisioning
+   step before deployment and keep external KEK backups out of the
+   procedure while `D-PH-3` is pending. Note the downstream obligations
+   in [RELEASE.md §1.5](../../../../RELEASE.md#15-code-derived-required-secrets-and-release-receipt),
+   [§3.4](../../../../RELEASE.md#34-live-staging-key-custody-verification) and
+   [§3.6](../../../../RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity).
+2. For docs-only `RELEASE.md` edits, check consistency with this rule and
+   the release requirements in §1.5, §3.4, §3.6 and
+   [§4](../../../../RELEASE.md#4-production-cloudflare-cutover-explicit-owner-go-required).
+   Live staging and production cutover evidence belongs to release review.
+
+**At release / cutover evidence**
+
+1. Derive required names from the pinned source for each Worker and target
+   environment. Require
+   `derived_required_secrets ⊆ target_worker_secrets` and, on production,
+   `staging_only_secrets ∩ prod_worker_secrets = ∅`. Record names only
+   in the private `0600` receipt.
+2. For each newly required secret, require operator provisioning before
+   deployment and bounded `GET /secrets` readback with backoff and at least
+   three attempts available. Keep external KEK backups out of the procedure
+   while `D-PH-3` is pending.
+3. Require steady-state `IssueMachineCapabilityTicket` at every Central
+   staging cutover. When key-custody code or `TICKET_KEY_WRAP_KEKS` changes,
+   require staging `Stage -> Activate -> IssueMachineCapabilityTicket` with
+   the uniform 10-minute `STAGE_INTERVAL_MS` for genesis and rotations.
+   While the
    [scripted driver is `draft`](../../verify-codex-router/references/central-staging.md#positive-key-custody-round-trip),
-   require owner-present staging passkey execution for the positive route.
-   Under `D-PH-4 Option A`, Signing Keys belongs under Security in the
-   `auth./me` tabs, and `STAGE_INTERVAL_MS` stays at 10 minutes for genesis
-   and rotations.
-5. Verify live joined `collaboration-central-tokio`, `sign-in-host-node`
-   and `tool-host-node` Tier 3 proof alongside Cloudflare staging whenever
-   full parity is claimed. See [RELEASE.md §3.6](../../../../RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity).
+   record the gap alongside actual owner-present staging passkey execution,
+   or cite an explicit written Owner Waiver under
+   [RELEASE.md §3.7](../../../../RELEASE.md#37-cutover-unverified-boundary-reconciliation).
+4. For every staging cutover whose candidates include shared Central or
+   Sign-in code, require live self-hosted Tokio and Node Tier 3 proof
+   alongside Cloudflare staging under
+   [RELEASE.md §3.6](../../../../RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity).
+   While the cross-repo cutover wrapper is `draft`, require a manual
+   joined run or an explicit written §3.7 Owner Waiver.
+
+To derive the names, set `target` to the pinned commit and run
+`git grep -nF '.secret(' "$target" -- crates/collaboration-central-cloudflare/src/`.
+Trace the entry points and Durable Object bindings separately for `central`
+(`build`) and `central-link` (`build-link`, feature `link`). Resolve each
+constant to its string literal at the same commit.
+
+Under `D-PH-4 Option A`, Signing Keys belongs under Security in the
+`auth./me` tabs.
 
 ## 5. `wire-export` TypeScript contract parity and Specta isolation
 

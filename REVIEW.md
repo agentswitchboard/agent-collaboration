@@ -607,28 +607,55 @@ crate's `lib.rs` and test files.
   `crates/collaboration-central-cloudflare/cloudflare-link.config.ts` or
   `RELEASE.md`.
   It also triggers when the diff changes which entry points, handlers or other code paths reach an existing `.secret(...)` read or KEK accessor in `crates/collaboration-central-cloudflare/src/**`, including `kek_ledger_object.rs` and `worker_ticket_custody.rs`.
-- **Check (Blocking).** Inspect the PR or release evidence against these gates.
+- **Check (Blocking).**
+
+  **At PR review**
+
+  1. For code or config changes touching `.secret(...)` calls or paths
+     reaching them, require the PR description or linked receipt to list
+     every newly required or changed secret name per Worker (`central` or
+     `central-link`), with zero values. State the operator provisioning
+     step before deployment and keep external KEK backups out of the
+     procedure while `D-PH-3` is pending. Note the downstream obligations
+     in [RELEASE.md §1.5](RELEASE.md#15-code-derived-required-secrets-and-release-receipt),
+     [§3.4](RELEASE.md#34-live-staging-key-custody-verification) and
+     [§3.6](RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity).
+  2. For docs-only `RELEASE.md` edits, check consistency with this rule and
+     the release requirements in §1.5, §3.4, §3.6 and
+     [§4](RELEASE.md#4-production-cloudflare-cutover-explicit-owner-go-required).
+     Live staging and production cutover evidence belongs to release review.
+
+  **At release / cutover evidence**
+
   1. Derive required names from the pinned source for
      [each Worker](.agents/skills/review-codex-router/references/storage-and-central-parity.md#central-sec-01)
      and target environment. Require
-     `derived_required_secrets ⊆ target_worker_secrets` with names only in
-     the private receipt.
-  2. For each newly required secret, require an operator provisioning step
-     before deployment and bounded `GET /secrets` readback with backoff and
-     at least three attempts available. Keep external KEK backups out of the
-     procedure while `D-PH-3` is pending.
-  3. Require steady-state ticket issuance at every Central staging cutover.
-     When key-custody code or `TICKET_KEY_WRAP_KEKS` changes, require staging
-     `Stage -> Activate -> IssueMachineCapabilityTicket` with the uniform
-     10-minute `STAGE_INTERVAL_MS` for genesis and rotations. While the
+     `derived_required_secrets ⊆ target_worker_secrets` and, on production,
+     `staging_only_secrets ∩ prod_worker_secrets = ∅`. Record names only
+     in the private `0600` receipt.
+  2. For each newly required secret, require operator provisioning before
+     deployment and bounded `GET /secrets` readback with backoff and at least
+     three attempts available. Keep external KEK backups out of the procedure
+     while `D-PH-3` is pending.
+  3. Require steady-state `IssueMachineCapabilityTicket` at every Central
+     staging cutover. When key-custody code or `TICKET_KEY_WRAP_KEKS` changes,
+     require staging `Stage -> Activate -> IssueMachineCapabilityTicket` with
+     the uniform 10-minute `STAGE_INTERVAL_MS` for genesis and rotations.
+     While the
      [scripted driver is `draft`](.agents/skills/verify-codex-router/references/central-staging.md#positive-key-custody-round-trip),
-     record that gap alongside actual owner-present staging passkey
-     execution. Cite an explicit written Owner Waiver under
-     [RELEASE.md §3.7](RELEASE.md#37-cutover-unverified-boundary-reconciliation)
-     for any crossed boundary that remains unverified.
-  4. When Central staging or cutover parity is claimed, require live
-     self-hosted Tokio and Node Tier 3 proof alongside Cloudflare staging
-     under [RELEASE.md §3.6](RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity).
+     record the gap alongside actual owner-present staging passkey execution,
+     or cite an explicit written Owner Waiver under
+     [RELEASE.md §3.7](RELEASE.md#37-cutover-unverified-boundary-reconciliation).
+  4. For every staging cutover whose candidates include shared Central or
+     Sign-in code, require live self-hosted Tokio and Node Tier 3 proof
+     alongside Cloudflare staging under
+     [RELEASE.md §3.6](RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity).
+     While the cross-repo cutover wrapper is `draft`, require a manual
+     joined run or an explicit written §3.7 Owner Waiver.
+
+- **Basis.** In the 2026-12-19 production deployment, production lacked
+  `TICKET_KEY_WRAP_KEKS` despite equal binding counts (`before == after`),
+  and Owner Review `47554f68` promoted this rule to blocking.
 - **What does not satisfy it.** Equal binding counts alone cannot prove the
   required names are present. Neither a read-only `list` nor a fail-closed
   `stage` refusal without a passkey proves custody.
@@ -639,17 +666,24 @@ crate's `lib.rs` and test files.
 ##### CLI-AUTH-01 (blocking manual rule)
 
 - **Source.** Owner Review `47554f68` (2026-12-20, `D-PH-2`, `B1 = 1a + 2a`, Strictest).
-- **Trigger (repo-local only).** The diff adds or modifies user-facing CLI
-  authentication or login code under `crates/codex-router-cli/src/central_command/**`
-  or `crates/central-person-link-client/src/**`, or adds a user-facing CLI login
-  command under `crates/**`.
-- **Check (Blocking).** Every added or modified user-facing CLI login flow
-  must support remote or headless sign-in via RFC 8628 `/device` when the
-  browser cannot reach `127.0.0.1` on the CLI host. Enforce `B1 = 1a + 2a`
-  (Strictest) with passkey/2FA step-up within 15 minutes before approval and
-  manual entry of the 8-character `user_code`. Omit `verification_uri_complete`
-  and require manual entry for every approval. The in-flight device-flow
-  deliverable owns replacement of untouched legacy loopback login.
+- **Trigger (repo-local only).** The diff adds or modifies Switchboard /
+  Central user-facing CLI authentication or login code under
+  `crates/codex-router-cli/src/central_command/**` or
+  `crates/central-person-link-client/src/**`, or adds a new Switchboard /
+  Central user-facing CLI login command under `crates/**` (third-party
+  provider account logins such as `provider_account_login.rs` are out of scope).
+- **Check (Blocking).** Every added or modified Switchboard / Central
+  user-facing CLI login flow must support remote or headless sign-in via
+  RFC 8628 `/device` when the browser cannot reach `127.0.0.1` on the CLI host.
+  Enforce `B1 = 1a + 2a` (Strictest) with passkey/2FA step-up within 15 minutes
+  before approval and manual entry of the 8-character `user_code`, omitting
+  `verification_uri_complete` on every approval. Repo-local proof must show
+  the CLI never prints or encodes `verification_uri_complete`, prompts for
+  manual 8-character `user_code` entry, and links to the `switchboard`
+  sign-in server proof for the 15-minute passkey/2FA step-up window. While
+  the in-flight device-flow deliverable replaces untouched legacy loopback
+  login, bug fixes to existing legacy loopback code that do not add or
+  expand loopback-only login behavior are not blocked by this rule.
 - **What does not satisfy it.** Same-machine Chromium tests that exercise
   only a `127.0.0.1` loopback callback.
 - **Retires when** loopback-only user CLI login is retired and CI requires an
@@ -657,6 +691,8 @@ crate's `lib.rs` and test files.
 
 #### Watch items (non-blocking until adopted)
 Report watch-item observations under `Advisory (watch: <ID>)`, separate from `Blocking` and `Non-blocking` findings; advisory watch items never block merge.
+
+*(None currently.)*
 
 ## What a nudge means
 

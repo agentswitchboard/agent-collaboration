@@ -8,6 +8,15 @@ Switchboard ships as one coupled cross-repository system across:
 
 **Every staging cutover, production Cloudflare deploy, GitHub release tag, Homebrew publication, and local TUI or Router client cutover MUST follow this document.** Skipping a gate, testing only an empty org, or deploying a producer ahead of a strict consumer causes live production outages.
 
+Sections 2, 3.2 and 4.2 define the build and deploy order for
+`switchboard-auth`, `switchboard-central` and `switchboard-central-link`.
+`app-host-cloudflare` and `composer-proxy` follow
+[§1.5 required secrets](#15-code-derived-required-secrets-and-release-receipt),
+[§3.7 boundary reconciliation](#37-cutover-unverified-boundary-reconciliation)
+and their package-specific deploy procedures in `switchboard`. The self-hosted
+`collaboration-central-tokio`, `sign-in-host-node` and `tool-host-node` stack
+follows [§3.6](#36-self-hosted-tokio-and-node-tier-3-parity).
+
 Private cloud Workers follow their owning private repository's deployment procedure, applying the same code-derived required-secrets gate and cutover unverified-boundary reconciliation against their owning private verification skill.
 
 ---
@@ -183,15 +192,20 @@ Apply this gate to Central releases and [§5b client cutovers](#5b-tui--client-c
      `gateway.sock` bind and read-only session listing and single-session
      read in `agstui`. Keep session creation, admission and approval writes,
      key-custody mutations, Keychain changes and production Router restarts
-     at zero. Reconcile any remaining staging gap under §3.7.
+     at zero. Run this smoke after deploy for a Central release, and before
+     declaring cutover complete for a TUI or client cutover. Reconcile any
+     remaining staging gap under §3.7.
 
 ### 3.6 Self-hosted Tokio and Node Tier 3 parity
 
-Before claiming full release or cutover parity, record both Cloudflare
-staging proof and a live joined Tier 3 smoke on the self-hosted stack.
-Start `collaboration-central-tokio`, `sign-in-host-node` and `tool-host-node`
-together at the pinned candidates and exercise an end-to-end journey through
-the joined deployment. The automated cross-repo cutover wrapper is `draft`.
+Every staging cutover whose candidates include shared Central or Sign-in
+code **MUST** pair Cloudflare staging proof with a live joined Tier 3 smoke
+on the self-hosted stack. Start `collaboration-central-tokio`,
+`sign-in-host-node` and `tool-host-node` together at the pinned candidates
+and exercise an end-to-end journey through the joined deployment. While the
+automated cross-repo cutover wrapper is `draft`, satisfy this gate with a
+manual joined live Tier 3 smoke or an explicit written
+[§3.7 Owner Waiver](#37-cutover-unverified-boundary-reconciliation).
 
 ### 3.7 Cutover unverified-boundary reconciliation
 
@@ -211,7 +225,10 @@ blocks cutover.
 
 Stop the direct child Host process, remove its ephemeral temp root, confirm ephemeral ports are free, confirm zero leftover LaunchAgents, and confirm running production Mac `codex-router` processes were untouched.
 
-**Stop if any staging check fails.** Fix the defect via normal reviewed PRs and re-run staging from Step 1.
+---
+
+**Stop if any staging check (§3.1–§3.7) fails.** Fix the defect via normal
+reviewed PRs and re-run staging from Step 1.
 
 ---
 
@@ -228,8 +245,12 @@ Execute ONLY after a 100% PASS staging receipt and an explicit owner authorizati
      after provisioning. Before deployment, assert
      `derived_required_secrets ⊆ before_worker_secrets` and
      `staging_only_secrets ∩ before_worker_secrets = ∅`.
-   - Confirm [§3.7 reconciliation](#37-cutover-unverified-boundary-reconciliation)
-     is complete.
+   - If any `staging_only_secrets` name is present on production, remove it
+     under a §0.1 grant and refresh the pre-deploy inventory before retrying deploy.
+   - Confirm [§3.6 self-hosted Tier 3 parity](#36-self-hosted-tokio-and-node-tier-3-parity)
+     (for shared Central or Sign-in candidates) and
+     [§3.7 reconciliation](#37-cutover-unverified-boundary-reconciliation)
+     are complete.
    - Confirm D1 migration parity and re-verify exact SHA-256 digests match the staging-proven bundles.
 2. **Ordered Production Deploy (Deploy only the owner-authorized Workers; when deploying multiple, preserve strict order):**
    1. **`switchboard-auth` FIRST:**
@@ -263,6 +284,8 @@ Execute ONLY after a 100% PASS staging receipt and an explicit owner authorizati
    - Once the build job has published the GitHub release asset, optionally run `node verification/tooling/publish-homebrew-tap-local.ts` from the repository root on Apple Silicon to verify the digest, update `ShravanSunder/homebrew-taps`, test a real Homebrew install, and push without waiting for a second CI runner. Confirm `.github/workflows/release.yml` completes green on both jobs.
    - Do **not** `cargo install` release binaries into `~/.cargo/bin` (they shadow `/opt/homebrew/bin`).
    - Installing or upgrading Homebrew (`brew update && brew upgrade codex-router`) never authorizes restarting the running production `codex-router` process.
+   - Complete [§3.7 Cutover unverified-boundary reconciliation](#37-cutover-unverified-boundary-reconciliation)
+     before declaring a Homebrew release cutover complete.
 
 ## 5b. TUI / Client Cutover & Remote-First CLI Auth Policy
 

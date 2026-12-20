@@ -77,17 +77,24 @@ For a new SQLite join, qualify shared columns in projections, filters and orderi
 [Blocking manual rule](../../../../REVIEW.md#cli-auth-01-blocking-manual-rule).
 
 - **Source.** Owner Review `47554f68` (2026-12-20, `D-PH-2`, `B1 = 1a + 2a`, Strictest).
-- **Trigger (repo-local only).** The diff adds or modifies user-facing CLI
-  authentication or login code under `crates/codex-router-cli/src/central_command/**`
-  or `crates/central-person-link-client/src/**`, or adds a user-facing CLI login
-  command under `crates/**`.
-- **Check (Blocking).** Every added or modified user-facing CLI login flow
-  must support remote or headless sign-in via RFC 8628 `/device` when the
-  browser cannot reach `127.0.0.1` on the CLI host. Enforce `B1 = 1a + 2a`
-  (Strictest) with passkey/2FA step-up within 15 minutes before approval and
-  manual entry of the 8-character `user_code`. Omit `verification_uri_complete`
-  and require manual entry for every approval. The in-flight device-flow
-  deliverable owns replacement of untouched legacy loopback login.
+- **Trigger (repo-local only).** The diff adds or modifies Switchboard /
+  Central user-facing CLI authentication or login code under
+  `crates/codex-router-cli/src/central_command/**` or
+  `crates/central-person-link-client/src/**`, or adds a new Switchboard /
+  Central user-facing CLI login command under `crates/**` (third-party
+  provider account logins such as `provider_account_login.rs` are out of scope).
+- **Check (Blocking).** Every added or modified Switchboard / Central
+  user-facing CLI login flow must support remote or headless sign-in via
+  RFC 8628 `/device` when the browser cannot reach `127.0.0.1` on the CLI host.
+  Enforce `B1 = 1a + 2a` (Strictest) with passkey/2FA step-up within 15 minutes
+  before approval and manual entry of the 8-character `user_code`, omitting
+  `verification_uri_complete` on every approval. Repo-local proof must show
+  the CLI never prints or encodes `verification_uri_complete`, prompts for
+  manual 8-character `user_code` entry, and links to the `switchboard`
+  sign-in server proof for the 15-minute passkey/2FA step-up window. While
+  the in-flight device-flow deliverable replaces untouched legacy loopback
+  login, bug fixes to existing legacy loopback code that do not add or
+  expand loopback-only login behavior are not blocked by this rule.
 - **What does not satisfy it.** Same-machine Chromium tests that exercise
   only a `127.0.0.1` loopback callback.
 - **Retires when** loopback-only user CLI login is retired and CI requires an
