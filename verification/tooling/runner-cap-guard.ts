@@ -1,7 +1,9 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const fallbackRunner = "ubuntu-latest";
+const maxJobFetchesPerTick = 200;
 const manualFix = "gh variable set TEST_BUILDER_RUNNER --body ubuntu-latest";
 type GuardVariable = "TEST_BUILDER_RUNNER" | "UBICLOUD_CAP_TRIPPED_MONTH";
 
@@ -15,8 +17,32 @@ export interface GuardJob {
   readonly completed_at: string | null;
 }
 
+export interface GuardLedgerEntry {
+  readonly updatedAt: string;
+  readonly microUsd: number;
+  readonly warnings: readonly string[];
+}
+
+export interface GuardLedger {
+  readonly version: 1;
+  readonly month: string;
+  readonly settledRuns: Record<string, GuardLedgerEntry>;
+}
+
+interface MonthlyUsage {
+  readonly ledger: GuardLedger;
+  readonly partialBackfill: boolean;
+  readonly microUsd: number;
+  readonly stuckRunIds: readonly number[];
+  readonly warnings: readonly string[];
+}
+
 export interface GitHubGuardClient {
-  listJobs(nowMs: number): Promise<readonly GuardJob[]>;
+  listMonthlyUsage(
+    nowMs: number,
+    settings: GuardSettings,
+    ledger: GuardLedger,
+  ): Promise<MonthlyUsage>;
   setVariable(name: GuardVariable, value: string): Promise<void>;
   deleteVariable(name: GuardVariable): Promise<void>;
   cancelAndRerun(runId: number): Promise<void>;
@@ -35,6 +61,10 @@ export function guardSettings(env: NodeJS.ProcessEnv) {
   const monthlyCapUsd = positiveNumber("UBICLOUD_MONTHLY_CAP_USD", 32);
   const guardFraction = positiveNumber("UBICLOUD_GUARD_FRACTION", 0.85);
   const stuckQueueSeconds = positiveNumber("UBICLOUD_STUCK_QUEUE_SECONDS", 300);
+  const minRateLimitRemaining = positiveNumber("UBICLOUD_MIN_RATELIMIT_REMAINING", 200);
+  if (!Number.isSafeInteger(minRateLimitRemaining)) {
+    throw new Error("UBICLOUD_MIN_RATELIMIT_REMAINING must be a whole number");
+  }
   if (guardFraction > 1) throw new Error("UBICLOUD_GUARD_FRACTION must be at most 1");
   if (!Number.isSafeInteger(stuckQueueSeconds)) {
     throw new Error("UBICLOUD_STUCK_QUEUE_SECONDS must be whole seconds");
@@ -43,6 +73,7 @@ export function guardSettings(env: NodeJS.ProcessEnv) {
     monthlyCapUsd,
     guardFraction,
     stuckQueueSeconds,
+    minRateLimitRemaining,
     hasWriteToken: Boolean(env.CAP_GUARD_GH_TOKEN?.trim()),
     currentRunner: env.UBICLOUD_TEST_BUILDER_RUNNER ?? "",
     preferredRunner: env.UBICLOUD_PREFERRED_RUNNER ?? "",
@@ -70,15 +101,15 @@ function timestamp(value: string): number {
   return parsed;
 }
 
-export function evaluateGuard(jobs: readonly GuardJob[], nowMs: number, settings: GuardSettings) {
+export function measureJobs(jobs: readonly GuardJob[], nowMs: number, settings: GuardSettings) {
   let microUsd = 0;
   const stuck = new Set<number>();
   const warnings = new Set<string>();
   for (const job of jobs) {
     let rate = 0;
     for (const label of job.labels) {
-      if (!label.startsWith("ubicloud-")) continue;
-      const size = /^ubicloud-standard-(\d+)(?:-|$)/.exec(label)?.[1];
+      if (label !== "ubicloud" && !label.startsWith("ubicloud-")) continue;
+      const size = label === "ubicloud" ? "2" : /^ubicloud-standard-(\d+)(?:-|$)/.exec(label)?.[1];
       const knownRate = standardRates.get(size ?? "");
       if (knownRate === undefined) {
         warnings.add(`Unknown Ubicloud label on run ${job.run_id}. Using $0.010/min.`);
@@ -98,12 +129,21 @@ export function evaluateGuard(jobs: readonly GuardJob[], nowMs: number, settings
     microUsd += Math.ceil(Math.max(1, durationSeconds) / 60) * rate;
   }
 
-  const estimatedMtdUsd = microUsd / 1_000_000;
+  return { microUsd, stuckRunIds: [...stuck], warnings: [...warnings] };
+}
+
+export function evaluateGuard(usage: MonthlyUsage, nowMs: number, settings: GuardSettings) {
+  const estimatedMtdUsd = usage.microUsd / 1_000_000;
   const currentMonth = utcMonth(nowMs);
   const overBudget = estimatedMtdUsd >= settings.monthlyCapUsd * settings.guardFraction;
-  const tripReason = overBudget ? "budget-cap-85pct" : stuck.size ? "stuck-queue" : null;
+  const tripReason = overBudget
+    ? "budget-cap-85pct"
+    : usage.stuckRunIds.length
+      ? "stuck-queue"
+      : null;
   const restore =
     !tripReason &&
+    !usage.partialBackfill &&
     settings.hasWriteToken &&
     settings.currentRunner === fallbackRunner &&
     settings.preferredRunner.startsWith("ubicloud-") &&
@@ -111,22 +151,30 @@ export function evaluateGuard(jobs: readonly GuardJob[], nowMs: number, settings
     settings.trippedMonth < currentMonth &&
     estimatedMtdUsd < settings.monthlyCapUsd * 0.5;
   return {
+    ...usage,
     currentMonth,
     estimatedMtdUsd,
     tripReason,
-    stuckRunIds: [...stuck],
-    warnings: [...warnings],
     restore,
   };
 }
 
-export async function runGuard(client: GitHubGuardClient, nowMs: number, settings: GuardSettings) {
-  const decision = evaluateGuard(await client.listJobs(nowMs), nowMs, settings);
+export async function runGuard(
+  client: GitHubGuardClient,
+  nowMs: number,
+  settings: GuardSettings,
+  ledger = emptyLedger(nowMs),
+) {
+  const usage = await client.listMonthlyUsage(nowMs, settings, ledger);
+  const decision = evaluateGuard(usage, nowMs, settings);
   const { currentMonth, estimatedMtdUsd, tripReason, stuckRunIds, warnings, restore } = decision;
   const remaining = Math.max(0, settings.monthlyCapUsd - estimatedMtdUsd);
   const lines = [
-    `## Ubicloud runner guard — ${tripReason ?? "healthy"}`,
-    `UTC ${currentMonth} MTD estimate: $${estimatedMtdUsd.toFixed(5)} of $${settings.monthlyCapUsd}. Remaining: $${remaining.toFixed(5)}.`,
+    `## Ubicloud runner guard — ${tripReason ?? (usage.partialBackfill ? "partial backfill" : "healthy")}`,
+    `UTC ${currentMonth} MTD estimate: $${estimatedMtdUsd.toFixed(5)} of $${settings.monthlyCapUsd}.`,
+    usage.partialBackfill
+      ? "Warning: Partial backfill. The request limit stopped historical job reads. Spend is a lower bound and automatic restoration is paused."
+      : `Remaining: $${remaining.toFixed(5)}.`,
     `Guard threshold: $${(settings.monthlyCapUsd * settings.guardFraction).toFixed(2)}.`,
     ...warnings.map((warning) => `Warning: ${warning}`),
   ];
@@ -134,8 +182,18 @@ export async function runGuard(client: GitHubGuardClient, nowMs: number, setting
   if (stuckRunIds.length)
     lines.push(`Stuck queue (≥ ${settings.stuckQueueSeconds}s), runs: ${stuckRunIds.join(", ")}.`);
   if (tripReason && !settings.hasWriteToken) {
-    lines.push(`Read-only alert. Switch to GitHub with \`${manualFix}\`.`);
-    exitCode = 1;
+    if (
+      tripReason === "budget-cap-85pct" &&
+      !stuckRunIds.length &&
+      (!settings.currentRunner || settings.currentRunner === fallbackRunner)
+    ) {
+      lines.push(
+        "Budget cap reached. TEST_BUILDER_RUNNER is already on ubuntu-latest (no action needed).",
+      );
+    } else {
+      lines.push(`Read-only alert. Switch to GitHub with \`${manualFix}\`.`);
+      exitCode = 1;
+    }
   } else if (tripReason) {
     await client.setVariable("TEST_BUILDER_RUNNER", fallbackRunner);
     lines.push("Set TEST_BUILDER_RUNNER to ubuntu-latest.");
@@ -172,6 +230,57 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function emptyLedger(nowMs: number): GuardLedger {
+  return { version: 1, month: utcMonth(nowMs), settledRuns: {} };
+}
+
+function isUtcTimestamp(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value))
+    return false;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19);
+}
+
+function isLedgerEntry(value: unknown): value is GuardLedgerEntry {
+  return (
+    isRecord(value) &&
+    Object.keys(value).length === 3 &&
+    isUtcTimestamp(value.updatedAt) &&
+    typeof value.microUsd === "number" &&
+    Number.isSafeInteger(value.microUsd) &&
+    value.microUsd >= 0 &&
+    Array.isArray(value.warnings) &&
+    value.warnings.every((warning) => typeof warning === "string")
+  );
+}
+
+export function loadLedger(path: string | undefined, nowMs: number): GuardLedger {
+  const ledger = emptyLedger(nowMs);
+  if (!path) return ledger;
+  let data: unknown;
+  try {
+    data = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    if (error instanceof SyntaxError || (isRecord(error) && error.code === "ENOENT")) return ledger;
+    throw error;
+  }
+  if (
+    !isRecord(data) ||
+    Object.keys(data).length !== 3 ||
+    data.version !== 1 ||
+    data.month !== ledger.month ||
+    !isRecord(data.settledRuns)
+  )
+    return ledger;
+  for (const [id, entry] of Object.entries(data.settledRuns)) {
+    if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)) || !isLedgerEntry(entry)) {
+      return emptyLedger(nowMs);
+    }
+    ledger.settledRuns[id] = entry;
+  }
+  return ledger;
+}
+
 function nullableString(value: unknown): value is string | null {
   return value === null || typeof value === "string";
 }
@@ -203,9 +312,15 @@ function readJob(value: unknown, runId: number): GuardJob {
 
 type GetJson = (path: string) => Promise<unknown>;
 
-async function listPages(get: GetJson, query: string, key: "workflow_runs" | "jobs") {
+async function listPages(
+  get: GetJson,
+  query: string,
+  key: "workflow_runs" | "jobs",
+  allowPage?: () => boolean,
+) {
   const entries: unknown[] = [];
   for (let page = 1; ; page++) {
+    if (allowPage && !allowPage()) return null;
     const data = await get(`${query}&per_page=100&page=${page}`);
     if (
       !isRecord(data) ||
@@ -223,12 +338,18 @@ async function listPages(get: GetJson, query: string, key: "workflow_runs" | "jo
   }
 }
 
+interface CiRun {
+  readonly id: number;
+  readonly status: string;
+  readonly updatedAt: string;
+}
+
 async function listCiRuns(
   get: GetJson,
   startMs: number,
   endMs: number,
   wholeMonth = true,
-): Promise<number[]> {
+): Promise<CiRun[]> {
   const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
   const created = wholeMonth ? `>=${iso(startMs)}` : `${iso(startMs)}..${iso(endMs)}`;
   const runs = await listPages(
@@ -245,39 +366,87 @@ async function listCiRuns(
       ...(await listCiRuns(get, midpoint + 1000, endMs, false)),
     ];
   }
-  const ids: number[] = [];
+  const summaries: CiRun[] = [];
   for (const run of runs) {
     if (
       !isRecord(run) ||
       typeof run.id !== "number" ||
       !Number.isSafeInteger(run.id) ||
       run.id <= 0 ||
-      (typeof run.path !== "string" && typeof run.name !== "string")
+      !isUtcTimestamp(run.updated_at) ||
+      typeof run.status !== "string" ||
+      !run.status
     ) {
       throw new Error("Invalid workflow run");
     }
-    if (run.path === ".github/workflows/ci.yml" || run.name === "Validate changes")
-      ids.push(run.id);
+    if (run.path && run.path !== ".github/workflows/ci.yml" && run.name !== "Validate changes")
+      continue;
+    summaries.push({ id: run.id, status: run.status, updatedAt: run.updated_at });
   }
-  return ids;
+  return summaries;
 }
 
-async function listMonthlyJobs(get: GetJson, nowMs: number): Promise<GuardJob[]> {
+async function listMonthlyUsage(
+  get: GetJson,
+  nowMs: number,
+  settings: GuardSettings,
+  previous: GuardLedger,
+  remaining: () => number,
+): Promise<MonthlyUsage> {
   const startMs = Date.parse(`${utcMonth(nowMs)}-01T00:00:00Z`);
-  const ids = [...new Set(await listCiRuns(get, startMs, Math.floor(nowMs / 1000) * 1000))];
-  const jobs: GuardJob[] = [];
-  // Bound concurrent requests and include billed attempts superseded by reruns.
-  for (let offset = 0; offset < ids.length; offset += 5) {
-    const batch = await Promise.all(
-      ids.slice(offset, offset + 5).map(async (id) => {
-        const rows = await listPages(get, `/actions/runs/${id}/jobs?filter=all`, "jobs");
-        if (!rows) throw new Error("Incomplete job inventory");
-        return rows.map((row) => readJob(row, id));
-      }),
-    );
-    jobs.push(...batch.flat());
+  const runs = await listCiRuns(get, startMs, Math.floor(nowMs / 1000) * 1000);
+  const unique = new Map(runs.map((run) => [run.id, run]));
+  const ledger = emptyLedger(nowMs);
+  const activeJobs: GuardJob[] = [];
+  const pending: CiRun[] = [];
+  for (const run of unique.values()) {
+    const saved = previous.settledRuns[run.id];
+    if (run.status !== "completed") {
+      const rows = await listPages(get, `/actions/runs/${run.id}/jobs?filter=all`, "jobs");
+      if (!rows) throw new Error("Incomplete active job inventory");
+      activeJobs.push(...rows.map((row) => readJob(row, run.id)));
+    } else if (previous.month === ledger.month && saved?.updatedAt === run.updatedAt) {
+      ledger.settledRuns[run.id] = saved;
+    } else {
+      pending.push(run);
+    }
   }
-  return jobs;
+
+  // Check the last response before each historical request, including later pages.
+  // Never settle an incomplete run or combine a rerun with its old attempts.
+  let fetches = 0;
+  function allowBackfillPage() {
+    if (remaining() < settings.minRateLimitRemaining || fetches >= maxJobFetchesPerTick)
+      return false;
+    fetches++;
+    return true;
+  }
+  let partialBackfill = false;
+  pending.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.id - a.id);
+  for (const run of pending) {
+    const rows = await listPages(
+      get,
+      `/actions/runs/${run.id}/jobs?filter=all`,
+      "jobs",
+      allowBackfillPage,
+    );
+    if (!rows) {
+      partialBackfill = true;
+      break;
+    }
+    const { microUsd, warnings } = measureJobs(
+      rows.map((row) => readJob(row, run.id)),
+      nowMs,
+      settings,
+    );
+    ledger.settledRuns[run.id] = { updatedAt: run.updatedAt, microUsd, warnings };
+  }
+  const usage = measureJobs(activeJobs, nowMs, settings);
+  for (const entry of Object.values(ledger.settledRuns)) {
+    usage.microUsd += entry.microUsd;
+    usage.warnings.push(...entry.warnings);
+  }
+  return { ...usage, ledger, partialBackfill };
 }
 
 export function githubClient(
@@ -291,6 +460,7 @@ export function githubClient(
   if (!repository || !/^[\w.-]+\/[\w.-]+$/.test(repository) || !actionsToken) {
     throw new Error("GITHUB_REPOSITORY and GITHUB_TOKEN are required");
   }
+  let remaining = Infinity;
   async function api(path: string, method = "GET", body?: string) {
     if (method !== "GET" && !variableToken) throw new Error("Guard is read-only");
     const token = path.startsWith("/actions/variables") ? variableToken : actionsToken;
@@ -304,6 +474,11 @@ export function githubClient(
       },
       ...(body === undefined ? {} : { body }),
     });
+    const header = response.headers.get("x-ratelimit-remaining");
+    if (header !== null) {
+      const count = Number(header);
+      remaining = Number.isSafeInteger(count) ? Math.min(remaining, count) : 0;
+    }
     const accepted =
       method === "DELETE"
         ? response.status === 204 || response.status === 404
@@ -315,7 +490,10 @@ export function githubClient(
   }
   const get: GetJson = async (path) => (await api(path)).json();
   return {
-    listJobs: (nowMs) => listMonthlyJobs(get, nowMs),
+    listMonthlyUsage(nowMs, settings, ledger) {
+      remaining = Infinity;
+      return listMonthlyUsage(get, nowMs, settings, ledger, () => remaining);
+    },
     async setVariable(name, value) {
       const body = JSON.stringify({ name, value });
       const update = await api(`/actions/variables/${name}`, "PATCH", body);
@@ -342,12 +520,22 @@ export function githubClient(
   };
 }
 
-async function main(env: NodeJS.ProcessEnv): Promise<number> {
+export async function main(
+  env: NodeJS.ProcessEnv,
+  nowMs: number,
+  request: typeof fetch = fetch,
+): Promise<number> {
   let summary: string;
   let exitCode: number;
   try {
     const settings = guardSettings(env);
-    const outcome = await runGuard(githubClient(env), Date.now(), settings);
+    const previous = loadLedger(env.UBICLOUD_GUARD_LEDGER_IN, nowMs);
+    const outcome = await runGuard(githubClient(env, request), nowMs, settings, previous);
+    const output = env.UBICLOUD_GUARD_LEDGER_OUT;
+    if (output) {
+      mkdirSync(dirname(output), { recursive: true });
+      writeFileSync(output, JSON.stringify(outcome.ledger));
+    }
     summary = outcome.summary;
     exitCode = outcome.exitCode;
   } catch (error) {
@@ -363,4 +551,4 @@ async function main(env: NodeJS.ProcessEnv): Promise<number> {
   return exitCode;
 }
 
-if (import.meta.main) process.exitCode = await main(process.env);
+if (import.meta.main) process.exitCode = await main(process.env, Date.now());

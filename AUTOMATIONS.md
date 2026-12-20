@@ -38,27 +38,45 @@ pull requests can queue when the available runner pool is smaller.
 
 Only **Build workspace tests** (`test-builder`) reads `vars.TEST_BUILDER_RUNNER`.
 It defaults to GitHub Free `ubuntu-latest`. External fork PRs always use that
-runner. To target a 3.5–4.5 minute build, set the repository or organization
-variable to `ubicloud-standard-8` (8 vCPU, 32 GB, $0.005/min), turn Premium
-OFF and set a **$32 console cutoff** in Ubicloud. To return to GitHub without
-a commit, set `TEST_BUILDER_RUNNER` to `ubuntu-latest`.
+runner. Set the repository or organization variable to `ubicloud-standard-8`
+(8 vCPU, 32 GB) and set a **$32 console cutoff** in Ubicloud. A 3.5–4.5 minute
+build is the expected target. It has not yet been measured live on Ubicloud.
+To return to GitHub without a commit, set `TEST_BUILDER_RUNNER` to `ubuntu-latest`.
+
+**The guard assumes Ubicloud Premium is OFF.** It prices `ubicloud-standard-8`
+at $0.005/min. Premium raises the real rate to $0.008/min without changing
+runner labels, so the guard would underestimate spend.
 
 On the upstream repository, [Ubicloud runner cap guard](.github/workflows/runner-cap-guard.yml)
 runs every 30 minutes or by manual dispatch. It estimates UTC month-to-date
 spend from GitHub Actions runs of **Validate changes**, counting all attempts,
 rounding each started job up to whole minutes and subtracting no credits.
-Unknown Ubicloud labels warn and cost $0.010/min in the estimate. The console
-cutoff still matters because spend can grow between checks.
+The guard prices the bare `ubicloud` label at $0.00125/min and warns when it
+uses $0.010/min for an unknown Ubicloud label. The console cutoff still
+matters because spend can grow between checks.
+
+Each check downloads the last successful guard run's `ubicloud-guard-ledger`
+artifact. It reuses costs for completed CI runs whose update times match,
+checks active runs first, then fills in new and changed runs newest first.
+Missing, invalid or prior-month ledgers start empty. The guard saves
+`ledger.json` for two days even on a read-only alert. The next check selects
+only a successful run, so it may repeat work after an alert.
+
+Backfill stops after 200 historical job requests or when GitHub reports
+fewer than `UBICLOUD_MIN_RATELIMIT_REMAINING` requests left (default 200).
+A partial estimate can still trigger failover. Restoration waits for a
+complete estimate.
 
 - At **85% ($27.20 of $32)** the guard switches the builder to GitHub and
   records the UTC month in `UBICLOUD_CAP_TRIPPED_MONTH`. A Ubicloud job
   queued for **five minutes** at a check also triggers failover. The guard
   cancels and reruns affected workflows. Check the summary for any pending
   cancellations or reruns that need manual recovery.
-- Without the optional `CAP_GUARD_GH_TOKEN` secret, either trigger fails the
-  check and reports the spend and manual fix in the step summary. With the
-  secret, grant it repository Variables write access. The workflow uses
-  `GITHUB_TOKEN` for Actions reads, cancellations and reruns.
+- Without the optional `CAP_GUARD_GH_TOKEN` secret, the guard reports the spend
+  and fails the check when intervention is needed. A budget alert clears once
+  the builder is on GitHub, including by default. Stuck jobs still alert.
+  For automatic changes, give the token repository Variables write access.
+  The workflow uses `GITHUB_TOKEN` for Actions reads, cancellations and reruns.
 - Set `UBICLOUD_PREFERRED_RUNNER` to `ubicloud-standard-8` to opt into
   restoration after a budget trip. In a later UTC month, with no active trip,
   spend below half the cap and the builder still on `ubuntu-latest`, the guard
@@ -84,9 +102,11 @@ the `wasm` cache, worker-build and the pinned workerd/Miniflare directory.
 cache. On Ubicloud the builder's transparent 30 GB NVMe cache is isolated
 from GitHub's 10 GB cache. `wire-contracts-doctests` therefore owns its own
 `wire-contracts` family on GitHub, saved only on main pushes. Pruning waits
-for both writers and can retire older GitHub keys even when the builder
-saves no new `test` key there. The two pruning scripts manage disjoint key
-families. Actions write access also lets the runner guard recover stuck runs.
+for both writers. When the builder saves no new `test` key on GitHub, pruning
+retires older GitHub keys in other families. Existing GitHub `test` keys
+remain until GitHub expires them after 7 days without use.
+The two pruning scripts manage disjoint key families. Actions write access
+also lets the runner guard recover stuck runs.
 
 For CI failures use the review checks and investigation skills below. For
 process journeys, Worker tests and release evidence use the verification skill.

@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   evaluateGuard,
   githubClient,
   guardSettings,
+  loadLedger,
+  main,
+  measureJobs,
   runGuard,
   type GitHubGuardClient,
   type GuardJob,
+  type GuardLedger,
 } from "./runner-cap-guard.ts";
 
 const nowMs = Date.parse("2026-12-19T12:00:00Z");
@@ -16,6 +23,23 @@ const monthChange = ["UBICLOUD_CAP_TRIPPED_MONTH", "2026-12"];
 const writeEnv = { CAP_GUARD_GH_TOKEN: "variable-fixture", UBICLOUD_TEST_BUILDER_RUNNER: standard };
 const apiEnv = { ...writeEnv, GITHUB_REPOSITORY: "example/repo", GITHUB_TOKEN: "actions-fixture" };
 const settings = guardSettings(writeEnv);
+const updatedAt = "2026-12-18T12:00:00Z";
+
+function ciRun(id: number, status = "completed", updated_at = updatedAt) {
+  return { id, status, created_at: updated_at, updated_at, path: ".github/workflows/ci.yml" };
+}
+
+function usageFor(jobs: GuardJob[], now = nowMs, config = settings) {
+  return {
+    ...measureJobs(jobs, now, config),
+    ledger: loadLedger(undefined, now),
+    partialBackfill: false,
+  };
+}
+
+function evaluateJobs(jobs: GuardJob[], now: number, config: typeof settings) {
+  return evaluateGuard(usageFor(jobs, now, config), now, config);
+}
 
 function job(seconds: number, overrides: Partial<GuardJob> = {}): GuardJob {
   const start = new Date(nowMs - seconds * 1000).toISOString();
@@ -45,9 +69,9 @@ function queued(age: number, runId = 17): GuardJob {
 async function exercise(jobs: GuardJob[], env: NodeJS.ProcessEnv = writeEnv) {
   const calls: (string | number)[][] = [];
   const client: GitHubGuardClient = {
-    async listJobs(now) {
+    async listMonthlyUsage(now, config) {
       assert.equal(now, nowMs);
-      return jobs;
+      return usageFor(jobs, now, config);
     },
     async setVariable(name, value) {
       calls.push([name, value]);
@@ -64,13 +88,13 @@ async function exercise(jobs: GuardJob[], env: NodeJS.ProcessEnv = writeEnv) {
 }
 
 test("rounds each started job up separately, including partial minutes and active jobs", () => {
-  const cost = (...jobs: GuardJob[]) => evaluateGuard(jobs, nowMs, settings).estimatedMtdUsd;
+  const cost = (...jobs: GuardJob[]) => evaluateJobs(jobs, nowMs, settings).estimatedMtdUsd;
   for (const seconds of [0, 1, 60]) assert.equal(cost(job(seconds)), 0.005);
   assert.equal(cost(job(61)), 0.01);
   assert.equal(cost(job(1), job(1)), 0.01);
   const active = job(61, { status: "in_progress", completed_at: null, conclusion: null });
   assert.equal(cost(active), 0.01);
-  assert.equal(evaluateGuard([active], nowMs - 1000, settings).estimatedMtdUsd, 0.005);
+  assert.equal(evaluateJobs([active], nowMs - 1000, settings).estimatedMtdUsd, 0.005);
   assert.equal(cost(job(61, { conclusion: "cancelled" })), 0.01);
   assert.equal(
     cost(
@@ -92,15 +116,15 @@ test("prices standard sizes and suffixes, ignores GitHub, warns on unknown Ubicl
   ] as const) {
     for (const suffix of ["", "-arm"]) {
       const labels = ["linux", `ubicloud-standard-${size}${suffix}`];
-      const result = evaluateGuard([job(60, { labels })], nowMs, settings);
+      const result = evaluateJobs([job(60, { labels })], nowMs, settings);
       assert.equal(result.estimatedMtdUsd, rate);
       assert.deepEqual(result.warnings, []);
     }
   }
-  const unknown = evaluateGuard([job(60, { labels: ["ubicloud-standard-80"] })], nowMs, settings);
+  const unknown = evaluateJobs([job(60, { labels: ["ubicloud-standard-80"] })], nowMs, settings);
   assert.equal(unknown.estimatedMtdUsd, 0.01);
   assert.match(unknown.warnings.join(" "), /Unknown Ubicloud.*0\.010/);
-  const hosted = evaluateGuard(
+  const hosted = evaluateJobs(
     [{ ...queued(900), labels: ["ubuntu-latest"] }, job(80, { labels: ["ubuntu-latest"] })],
     nowMs,
     settings,
@@ -139,7 +163,7 @@ test("299s is healthy, 300s fails over before recovering each stuck run once", a
 
 test("read-only mode alerts on either trip, never mutates, and reports healthy spend", async () => {
   for (const trigger of [atCap, queued(300)]) {
-    const result = await exercise([trigger], {});
+    const result = await exercise([trigger], { UBICLOUD_TEST_BUILDER_RUNNER: standard });
     assert.equal(result.exitCode, 1);
     assert.deepEqual(result.calls, []);
     assert.ok(result.summary.includes(trigger === atCap ? "budget-cap-85pct" : "stuck-queue"));
@@ -178,7 +202,7 @@ test("only a prior UTC budget trip restores the preferred runner below half the 
   }
   assert.deepEqual((await exercise([job(3200 * 60)], prior)).calls, []);
   assert.deepEqual((await exercise([queued(300)], prior)).calls, [runnerChange, ["recover", 17]]);
-  const rollover = evaluateGuard(
+  const rollover = evaluateJobs(
     [],
     Date.parse("2026-12-31T19:00:00-05:00"),
     guardSettings({ ...prior, UBICLOUD_CAP_TRIPPED_MONTH: "2026-12" }),
@@ -192,6 +216,7 @@ test("numeric overrides are validated before decisions", () => {
     "UBICLOUD_MONTHLY_CAP_USD",
     "UBICLOUD_GUARD_FRACTION",
     "UBICLOUD_STUCK_QUEUE_SECONDS",
+    "UBICLOUD_MIN_RATELIMIT_REMAINING",
   ]) {
     for (const value of [
       "",
@@ -209,13 +234,14 @@ test("numeric overrides are validated before decisions", () => {
   }
   assert.throws(() => guardSettings({ UBICLOUD_GUARD_FRACTION: "1.1" }), /FRACTION/);
   assert.throws(() => guardSettings({ UBICLOUD_STUCK_QUEUE_SECONDS: "0.1" }), /SECONDS/);
+  assert.throws(() => guardSettings({ UBICLOUD_MIN_RATELIMIT_REMAINING: "1.5" }), /REMAINING/);
   const custom = guardSettings({
     UBICLOUD_MONTHLY_CAP_USD: "1",
     UBICLOUD_GUARD_FRACTION: "0.5",
     UBICLOUD_STUCK_QUEUE_SECONDS: "20",
   });
-  assert.equal(evaluateGuard([job(100 * 60)], nowMs, custom).tripReason, "budget-cap-85pct");
-  assert.equal(evaluateGuard([queued(20)], nowMs, custom).tripReason, "stuck-queue");
+  assert.equal(evaluateJobs([job(100 * 60)], nowMs, custom).tripReason, "budget-cap-85pct");
+  assert.equal(evaluateJobs([queued(20)], nowMs, custom).tripReason, "stuck-queue");
 });
 
 test("GitHub paginates UTC run and all-attempt job inventories, skipping unrelated workflows", async () => {
@@ -230,8 +256,11 @@ test("GitHub paginates UTC run and all-attempt job inventories, skipping unrelat
       assert.equal(url.searchParams.get("created"), ">=2026-12-01T00:00:00Z");
       const workflow_runs =
         page === "1"
-          ? Array.from({ length: 100 }, (_, i) => ({ id: i + 100, name: "Other" }))
-          : [{ id: 17, path: ".github/workflows/ci.yml" }];
+          ? Array.from({ length: 100 }, (_, i) => ({
+              ...ciRun(i + 100),
+              path: ".github/workflows/other.yml",
+            }))
+          : [ciRun(17, "in_progress")];
       return Response.json({ total_count: 101, workflow_runs });
     }
     assert.equal(url.searchParams.get("filter"), "all");
@@ -240,14 +269,13 @@ test("GitHub paginates UTC run and all-attempt job inventories, skipping unrelat
       jobs: page === "1" ? Array(100).fill(job(1)) : [queued(300)],
     });
   });
-  const jobs = await client.listJobs(nowMs);
+  const result = await runGuard(client, nowMs, guardSettings({}));
   assert.deepEqual(
     pages,
     ["workflows/ci.yml/runs", "runs/17/jobs"].flatMap((path) =>
       [1, 2].map((page) => `/repos/example/repo/actions/${path}:${page}`),
     ),
   );
-  const result = evaluateGuard(jobs, nowMs, settings);
   assert.equal(result.estimatedMtdUsd, 0.5);
   assert.deepEqual(result.stuckRunIds, [17]);
 });
@@ -260,10 +288,10 @@ test("large months are split into disjoint search windows instead of losing olde
     assert.equal(url.pathname, "/repos/example/repo/actions/workflows/ci.yml/runs");
     windows.push(url.searchParams.get("created"));
     if (windows.length === 1) return Response.json({ total_count: 1001, workflow_runs: [] });
-    const workflow_runs = windows.length === 2 ? [{ id: 17, name: "Validate changes" }] : [];
+    const workflow_runs = windows.length === 2 ? [ciRun(17)] : [];
     return Response.json({ total_count: workflow_runs.length, workflow_runs });
   });
-  assert.deepEqual(await client.listJobs(nowMs), [atCap]);
+  assert.equal((await runGuard(client, nowMs, guardSettings({}))).estimatedMtdUsd, 27.2);
   assert.deepEqual(windows, [
     ">=2026-12-01T00:00:00Z",
     "2026-12-01T00:00:00Z..2026-12-10T06:00:00Z",
@@ -344,16 +372,16 @@ test("failed reads or writes cannot trigger a blind cancellation or disclose cre
     message: /^GitHub GET [^ ]+ returned HTTP 403$/,
   });
   await assert.rejects(
-    runGuard({ ...client, listJobs: async () => [queued(300)] }, nowMs, settings),
+    runGuard({ ...client, listMonthlyUsage: async () => usageFor([queued(300)]) }, nowMs, settings),
     { message: /^GitHub PATCH [^ ]+ returned HTTP 403$/ },
   );
   assert.deepEqual(methods, ["GET", "PATCH"]);
   const invalid = githubClient(apiEnv, async () =>
     Response.json({ total_count: 1, workflow_runs: [] }),
   );
-  await assert.rejects(invalid.listJobs(nowMs), /Incomplete/);
+  await assert.rejects(runGuard(invalid, nowMs, settings), /Incomplete/);
   assert.throws(
-    () => evaluateGuard([job(1, { started_at: "invalid" })], nowMs, settings),
+    () => evaluateJobs([job(1, { started_at: "invalid" })], nowMs, settings),
     /timestamp/,
   );
 });
@@ -362,8 +390,8 @@ test("a failed month marker alerts but still recovers a stuck run after failover
   const calls: string[] = [];
   const result = await runGuard(
     {
-      async listJobs() {
-        return [atCap, queued(300, 19)];
+      async listMonthlyUsage() {
+        return usageFor([atCap, queued(300, 19)]);
       },
       async setVariable(name) {
         calls.push(name);
@@ -404,8 +432,8 @@ test("a failed rerun alerts with manual recovery and does not strand the other s
   const attempted: number[] = [];
   const result = await runGuard(
     {
-      async listJobs() {
-        return [queued(300), queued(310, 21)];
+      async listMonthlyUsage() {
+        return usageFor([queued(300), queued(310, 21)]);
       },
       async setVariable() {},
       async deleteVariable() {
@@ -422,4 +450,226 @@ test("a failed rerun alerts with manual recovery and does not strand the other s
   assert.deepEqual(attempted, [17, 21]);
   assert.equal(result.exitCode, 1);
   assert.match(result.summary, /gh run rerun 17/);
+});
+
+test("bare ubicloud bills as Standard 2 and participates in queue failover", async () => {
+  const labels = ["ubicloud"];
+  const result = await exercise([job(60, { labels }), { ...queued(300, 21), labels }]);
+  assert.equal(result.microUsd, 1250);
+  assert.equal(result.estimatedMtdUsd, 0.00125);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.stuckRunIds, [21]);
+  assert.equal(result.tripReason, "stuck-queue");
+});
+
+test("read-only budget alerts stop on fallback unless a job is stuck", async () => {
+  for (const runner of ["", "ubuntu-latest", standard]) {
+    const env = { UBICLOUD_TEST_BUILDER_RUNNER: runner };
+    const result = await exercise([atCap], env);
+    assert.equal(result.exitCode, runner === standard ? 1 : 0);
+    assert.deepEqual(result.calls, []);
+    if (runner !== standard)
+      assert.match(result.summary, /already on ubuntu-latest.*no action needed/);
+    assert.equal((await exercise([atCap, queued(300, 18)], env)).exitCode, 1);
+  }
+});
+
+function inventory(
+  runs: ReturnType<typeof ciRun>[],
+  jobs: (id: number) => Response,
+  remaining = 1000,
+) {
+  const fetched: number[] = [];
+  const request: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    assert.equal(init?.method, "GET");
+    const page = Number(url.searchParams.get("page"));
+    if (url.pathname.endsWith("/actions/workflows/ci.yml/runs")) {
+      const created = url.searchParams.get("created") ?? "";
+      const [from, to] = created.replace(/^>=/, "").split("..");
+      const window = runs.filter(
+        (run) => run.created_at >= (from ?? "") && (!to || run.created_at <= to),
+      );
+      return Response.json(
+        {
+          total_count: window.length,
+          workflow_runs: window.slice((page - 1) * 100, page * 100),
+        },
+        { headers: { "x-ratelimit-remaining": String(remaining) } },
+      );
+    }
+    const match = /\/actions\/runs\/(\d+)\/jobs$/.exec(url.pathname);
+    assert.ok(match);
+    assert.equal(url.searchParams.get("filter"), "all");
+    const id = Number(match[1]);
+    fetched.push(id);
+    return jobs(id);
+  };
+  return { request, fetched };
+}
+
+function jobPage(jobs: GuardJob[], remaining = 1000, total = jobs.length) {
+  return Response.json(
+    { total_count: total, jobs },
+    { headers: { "x-ratelimit-remaining": String(remaining) } },
+  );
+}
+
+test("1,000 settled CI runs need only two job reads for two new runs and one for a later rerun", async () => {
+  const ledger: GuardLedger = loadLedger(undefined, nowMs);
+  const runs = Array.from({ length: 1002 }, (_, i) =>
+    ciRun(i + 1, "completed", i < 500 ? "2026-12-04T01:00:00Z" : updatedAt),
+  );
+  for (const run of runs.slice(0, 1000)) {
+    ledger.settledRuns[run.id] = {
+      updatedAt: run.updated_at,
+      microUsd: 1250,
+      warnings: run.id === 1 ? ["cached warning"] : [],
+    };
+  }
+  const { request, fetched } = inventory(runs, (id) =>
+    jobPage(Array.from({ length: id === 1 ? 2 : 1 }, () => job(60, { run_id: id }))),
+  );
+  const client = githubClient(apiEnv, request);
+  const first = await runGuard(client, nowMs, settings, ledger);
+  assert.deepEqual(fetched, [1002, 1001]);
+  assert.equal(first.microUsd, 1_260_000);
+  assert.equal(first.estimatedMtdUsd, 1.26);
+  assert.deepEqual(first.warnings, ["cached warning"]);
+  assert.equal(first.partialBackfill, false);
+  assert.equal(Object.keys(first.ledger.settledRuns).length, 1002);
+  const unchanged = await runGuard(client, nowMs, settings, first.ledger);
+  assert.deepEqual(fetched, [1002, 1001]);
+  assert.ok(runs[0]);
+  runs[0].updated_at = "2026-12-19T01:00:00Z";
+  const rerun = await runGuard(client, nowMs, settings, unchanged.ledger);
+  assert.deepEqual(fetched, [1002, 1001, 1]);
+  assert.equal(rerun.microUsd, 1_268_750);
+  assert.deepEqual(rerun.warnings, []);
+  assert.deepEqual(rerun.ledger.settledRuns[1], {
+    updatedAt: runs[0].updated_at,
+    microUsd: 10000,
+    warnings: [],
+  });
+});
+
+test("active runs precede newest backfill, the floor stops reads, and an alert saves progress", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "guard-ledger-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, "guard-ledger", "ledger.json");
+  const summary = join(root, "summary.md");
+  const runs = [
+    ciRun(21, "completed", "2026-12-02T00:00:00Z"),
+    ciRun(5),
+    ciRun(6, "queued"),
+    ciRun(7, "in_progress"),
+  ];
+  const { request, fetched } = inventory(runs, (id) => {
+    if (id === 6) return jobPage([queued(300, id)], 201);
+    if (id === 7)
+      return jobPage(
+        [job(61, { run_id: id, status: "in_progress", completed_at: null, conclusion: null })],
+        200,
+      );
+    return jobPage([job(60, { run_id: id })], 199);
+  });
+  const env = {
+    ...apiEnv,
+    CAP_GUARD_GH_TOKEN: "",
+    UBICLOUD_GUARD_LEDGER_IN: path,
+    UBICLOUD_GUARD_LEDGER_OUT: path,
+    GITHUB_STEP_SUMMARY: summary,
+  };
+  assert.equal(await main(env, nowMs, request), 1);
+  assert.deepEqual(fetched, [6, 7, 5]);
+  assert.match(readFileSync(summary, "utf8"), /stuck-queue.*0\.01500.*Partial backfill.*runs: 6/s);
+  const saved = loadLedger(path, nowMs);
+  assert.deepEqual(saved.settledRuns, { 5: { updatedAt, microUsd: 5000, warnings: [] } });
+  const next = inventory(runs, (id) => jobPage([job(60, { run_id: id })]));
+  const resumed = await runGuard(githubClient(env, next.request), nowMs, guardSettings(env), saved);
+  assert.deepEqual(next.fetched, [6, 7, 21]);
+  assert.equal(resumed.partialBackfill, false);
+  assert.deepEqual(Object.keys(resumed.ledger.settledRuns), ["5", "21"]);
+});
+
+test("low quota on the summary still checks active reruns and reuses unchanged costs", async () => {
+  const previous = loadLedger(undefined, nowMs);
+  const entry = { updatedAt, microUsd: 1250, warnings: [] };
+  previous.settledRuns[1] = entry;
+  previous.settledRuns[2] = entry;
+  const { request, fetched } = inventory(
+    [ciRun(1), ciRun(2, "in_progress"), ciRun(3)],
+    (id) => Response.json({ total_count: 1, jobs: [queued(300, id)] }),
+    199,
+  );
+  const result = await runGuard(githubClient(apiEnv, request), nowMs, guardSettings({}), previous);
+  assert.deepEqual(fetched, [2]);
+  assert.deepEqual(result.stuckRunIds, [2]);
+  assert.equal(result.microUsd, 1250);
+  assert.deepEqual(result.ledger.settledRuns, { 1: entry });
+  assert.equal(result.partialBackfill, true);
+});
+
+test("the 200-request backfill cap pauses restoration and resumes on the next tick", async () => {
+  const runs = Array.from({ length: 201 }, (_, i) => ciRun(i + 1));
+  const { request, fetched } = inventory(runs, (id) => jobPage([job(60, { run_id: id })]));
+  const prior = {
+    ...settings,
+    currentRunner: "ubuntu-latest",
+    preferredRunner: standard,
+    trippedMonth: "2026-11",
+  };
+  const client = githubClient(apiEnv, request);
+  const result = await runGuard(client, nowMs, prior);
+  assert.equal(fetched.length, 200);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.partialBackfill, true);
+  assert.equal(result.restore, false);
+  assert.match(result.summary, /Partial backfill/);
+  assert.equal(Object.keys(result.ledger.settledRuns).length, 200);
+  const resumed = await runGuard(client, nowMs, settings, result.ledger);
+  assert.equal(fetched.length, 201);
+  assert.equal(resumed.partialBackfill, false);
+  assert.equal(resumed.microUsd, 1_005_000);
+});
+
+test("configured floor prevents another page without settling a partial job inventory", async () => {
+  const { request, fetched } = inventory([ciRun(9)], (id) =>
+    jobPage([job(60, { run_id: id })], 249, 2),
+  );
+  const config = guardSettings({ UBICLOUD_MIN_RATELIMIT_REMAINING: "250" });
+  const result = await runGuard(githubClient(apiEnv, request), nowMs, config);
+  assert.deepEqual(fetched, [9]);
+  assert.equal(result.partialBackfill, true);
+  assert.deepEqual(result.ledger.settledRuns, {});
+});
+
+test("invalid, corrupt or prior-month ledgers reset as a whole", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "guard-ledger-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, "ledger.json");
+  const entry = { updatedAt, microUsd: 1250, warnings: [] };
+  const valid = { version: 1, month: "2026-12", settledRuns: { 1: entry } };
+  const empty = { version: 1, month: "2026-12", settledRuns: {} };
+  for (const raw of [
+    "{",
+    "null",
+    JSON.stringify({ ...valid, month: "2026-11" }),
+    JSON.stringify({ ...valid, version: 2 }),
+    JSON.stringify({ ...valid, settledRuns: [] }),
+    JSON.stringify({ ...valid, settledRuns: { "01": entry } }),
+    ...[
+      { microUsd: -1 },
+      { microUsd: 1.1 },
+      { microUsd: 2 ** 53 },
+      { updatedAt: "invalid" },
+      { warnings: [123] },
+      { extra: 1 },
+    ].map((bad) =>
+      JSON.stringify({ ...valid, settledRuns: { 1: entry, 2: { ...entry, ...bad } } }),
+    ),
+  ]) {
+    writeFileSync(path, raw);
+    assert.deepEqual(loadLedger(path, nowMs), empty);
+  }
 });
