@@ -53,12 +53,30 @@ Check:
 
 ### CENTRAL-SEC-01
 
-This [watch item](../../../../REVIEW.md#watch-items-non-blocking-until-adopted) is advisory and non-blocking until adopted.
+[Blocking manual rule](../../../../REVIEW.md#central-sec-01-blocking-manual-rule)
+adopted in Owner Review `47554f68` under `D-PH-1` and `D-PH-4 Option A`.
 
 1. Set `target` to the commit under review and run `git grep -nF '.secret(' "$target" -- crates/collaboration-central-cloudflare/src/`. For `central` (`build`) and `central-link` (`build-link`, feature `link`), trace each build's entry point and Durable Object bindings to identify which reads it can reach.
-2. Resolve each constant identifier to its string literal at the same commit. Record only secret names in the PR or release proof receipt. Never print values.
-3. For each Worker in the target environment, check `derived_required_secrets ⊆ target_worker_secrets`. Equal binding counts (`before == after`) can hide a missing name. For each newly required secret, check that the receipt names the operator's provisioning step before deployment.
-4. Before a staging or production deployment that touches key-custody secrets, check whether the receipt shows a positive key-custody round-trip on staging or names the [`draft` passkey gap](../../verify-codex-router/references/central-staging.md#positive-key-custody-round-trip).
+2. Resolve each constant identifier to its string literal at the same commit.
+   Record secret names only in the private receipt under
+   [RELEASE.md §1.5](../../../../RELEASE.md#15-code-derived-required-secrets-and-release-receipt).
+3. Require `derived_required_secrets ⊆ target_worker_secrets` per Worker and
+   target environment. For newly required names, confirm provisioning before
+   deployment and bounded `GET /secrets` verification with backoff and at
+   least three attempts available. `D-PH-3` remains pending Owner ruling.
+   Keep external KEK backups out of the procedure.
+4. Apply [RELEASE.md §3.4](../../../../RELEASE.md#34-live-staging-key-custody-verification).
+   Require live steady-state issuance on every Central staging cutover. For
+   custody changes, inspect the positive staging round-trip or the written
+   Owner Waiver for the unverified boundary. While the
+   [scripted driver is `draft`](../../verify-codex-router/references/central-staging.md#positive-key-custody-round-trip),
+   require owner-present staging passkey execution for the positive route.
+   Under `D-PH-4 Option A`, Signing Keys belongs under Security in the
+   `auth./me` tabs, and `STAGE_INTERVAL_MS` stays at 10 minutes for genesis
+   and rotations.
+5. Verify live joined `collaboration-central-tokio`, `sign-in-host-node`
+   and `tool-host-node` Tier 3 proof alongside Cloudflare staging whenever
+   full parity is claimed. See [RELEASE.md §3.6](../../../../RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity).
 
 ## 5. `wire-export` TypeScript contract parity and Specta isolation
 

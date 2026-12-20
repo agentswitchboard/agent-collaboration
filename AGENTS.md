@@ -267,6 +267,10 @@ agents kept designing and building against it.
 
 ## Cargo Build Storage
 
+- On APFS, use the shared copy-on-write build cache via `mise` and `mbx`.
+  Put the mise shims on PATH with `export PATH="$HOME/.local/share/mise/shims:$PATH"`.
+  Use `mbx build`, `mbx check`, `mbx clippy`, and `mbx nextest run` with
+  the applicable package and test selectors.
 - Periodically check `target/debug` size with `du -sh target/debug`, especially
   after dependency/toolchain changes or extensive build and test runs.
 - When retained artifacts have grown substantially, run

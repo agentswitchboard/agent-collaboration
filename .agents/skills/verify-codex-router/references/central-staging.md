@@ -39,16 +39,27 @@ When the recipient driver is armed, it emits the path to `sender-intent.json`. R
 
 ### Positive key-custody round-trip
 
-The scripted `Stage -> Activate -> IssueMachineCapabilityTicket` journey is `draft`.
-Neither a read-only `list` nor a fail-closed `stage` refusal without a passkey
-proves `TICKET_KEY_WRAP_KEKS` custody or ticket issuance.
+[RELEASE.md §3.4](../../../../RELEASE.md#34-live-staging-key-custody-verification)
+requires live key-custody proof under `D-PH-1`. The scripted positive driver
+remains `draft` pending an automated staging passkey route and a live run.
 
-1. Staging sign-in requires the owner to touch a staging passkey in person
-   until a CDP virtual authenticator or an approved staging passkey driver is available.
-2. The driver must account for the propagation wait between `Stage` and
-   `Activate` (at least ten minutes, per `STAGE_INTERVAL_MS`). An already-active
-   staging key can verify steady-state `IssueMachineCapabilityTicket` only.
-3. No one has built the scripted driver or run it against live staging.
+1. At every Central staging cutover, check the required secret names, including
+   `TICKET_KEY_WRAP_KEKS`. Confirm the organization has an active ticket-signing
+   key and observe a successful real `IssueMachineCapabilityTicket` on the
+   declared staging target.
+2. When key-custody code or `TICKET_KEY_WRAP_KEKS` changes, execute
+   `Stage -> Activate -> IssueMachineCapabilityTicket` on staging with the
+   owner present to use the staging passkey. Record successful Stage,
+   Activate and ticket issuance in the private receipt. A read-only `list`
+   or a fail-closed `stage` refusal without a passkey leaves the positive
+   round-trip unverified.
+3. Under `D-PH-4 Option A` (Owner Review `47554f68`), Signing Keys belongs
+   under Security in the `auth./me` tabs. Honor the uniform 10-minute
+   `STAGE_INTERVAL_MS` between Stage and Activate for the genesis key and
+   rotations.
+
+`D-PH-3` remains pending Owner ruling. Keep external KEK backup steps out of
+the runbook.
 
 ## Retained obligations and historical evidence
 
