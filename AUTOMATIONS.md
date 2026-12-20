@@ -48,15 +48,16 @@ at $0.005/min. Premium raises the real rate to $0.008/min without changing
 runner labels, so the guard would underestimate spend.
 
 On the upstream repository, [Ubicloud runner cap guard](.github/workflows/runner-cap-guard.yml)
-runs every 30 minutes or by manual dispatch. It estimates UTC month-to-date
+runs every 2 hours or by manual dispatch. It estimates UTC month-to-date
 spend from GitHub Actions runs of **Validate changes**, counting all attempts,
 rounding each started job up to whole minutes and subtracting no credits.
 The guard prices the bare `ubicloud` label at $0.00125/min and warns when it
 uses $0.010/min for an unknown Ubicloud label. The console cutoff still
 matters because spend can grow between checks.
 
-Each check downloads the last successful guard run's `ubicloud-guard-ledger`
-artifact. It reuses costs for completed CI runs whose update times match,
+Each check looks through the 20 most recent successful guard runs and loads
+`ubicloud-guard-ledger` only from the latest scheduled or manual run on
+upstream `main`. It reuses costs for completed CI runs whose update times match,
 checks active runs first, then fills in new and changed runs newest first.
 Missing, invalid or prior-month ledgers start empty. The guard saves
 `ledger.json` for two days even on a read-only alert. The next check selects

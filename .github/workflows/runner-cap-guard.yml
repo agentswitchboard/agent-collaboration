@@ -2,7 +2,7 @@ name: Ubicloud runner cap guard
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '0 */2 * * *'
   workflow_dispatch: {}
 
 permissions:
@@ -30,7 +30,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow runner-cap-guard.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId // ""')"
+          set -o pipefail
+          run_id="$(
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/runner-cap-guard.yml/runs?status=success&per_page=20" |
+              jq -r --arg repo "$GITHUB_REPOSITORY" '
+                [.workflow_runs[] | select(
+                  (.event == "schedule" or .event == "workflow_dispatch") and
+                  .head_branch == "main" and .head_repository.full_name == $repo
+                )][0].id // ""'
+          )"
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
       - name: Download previous guard ledger
         if: steps.prev.outputs.run_id != ''
