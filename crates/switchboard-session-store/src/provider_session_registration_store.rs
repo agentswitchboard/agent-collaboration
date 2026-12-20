@@ -66,6 +66,43 @@ impl ProviderOperationStore {
         self.registration_read_scope = Some(Box::new(current_enrollment));
     }
 
+    /// Even an unreadable or ambiguous provider record rules out interactive admission.
+    pub async fn has_any_provider_session_record(
+        &mut self,
+        session_id: &workspace_ids::SessionId,
+    ) -> Result<bool, ProviderOperationStoreError> {
+        Ok(sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM provider_session_records WHERE target_session_id = ? LIMIT 1",
+        )
+        .bind(session_id.as_str())
+        .fetch_optional(&mut self.connection)
+        .await?
+        .is_some())
+    }
+
+    /// All phases, including legacy and ended rows, reserve their session ids.
+    pub async fn managed_session_ids(
+        &mut self,
+    ) -> Result<std::collections::BTreeSet<String>, ProviderOperationStoreError> {
+        let ids = sqlx::query_scalar::<_, String>(
+            "SELECT target_session_id FROM provider_session_records",
+        )
+        .fetch_all(&mut self.connection)
+        .await?;
+        Ok(ids.into_iter().collect())
+    }
+
+    #[must_use]
+    pub fn allows_attachment_read(
+        &self,
+        target: &SessionRef,
+        attachment: &ProviderRegistrationAttachment,
+    ) -> bool {
+        self.registration_read_scope
+            .as_ref()
+            .is_none_or(|admits| admits(target, attachment))
+    }
+
     /// Resolve the exact registered row without returning its binding outside the read scope.
     pub async fn lookup_provider_registration(
         &mut self,
