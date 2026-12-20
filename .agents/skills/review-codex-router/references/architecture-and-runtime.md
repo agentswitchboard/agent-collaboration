@@ -89,8 +89,9 @@ For a new SQLite join, qualify shared columns in projections, filters and orderi
   Enforce `B1 = 1a + 2a` (Strictest) with passkey/2FA step-up within 15 minutes
   before approval and manual entry of the 8-character `user_code`, omitting
   `verification_uri_complete` on every approval. Repo-local proof must show
-  the CLI never prints or encodes `verification_uri_complete`, prompts for
-  manual 8-character `user_code` entry, and links to the `switchboard`
+  the CLI never prints or encodes `verification_uri_complete`, shows the
+  8-character `user_code` and directs manual entry at the verification URI,
+  and links to the `switchboard`
   sign-in server proof for the 15-minute passkey/2FA step-up window. While
   the in-flight device-flow deliverable replaces untouched legacy loopback
   login, bug fixes to existing legacy loopback code that do not add or

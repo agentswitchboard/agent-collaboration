@@ -600,7 +600,8 @@ crate's `lib.rs` and test files.
 ##### CENTRAL-SEC-01 (blocking manual rule)
 
 - **Source.** Owner Review `47554f68` (2026-12-20, `D-PH-1` and
-  `D-PH-4 Option A`). `D-PH-3` remains pending Owner ruling.
+  `D-PH-4 Option A`) and Owner Decision `D181` (`D-PH-3`, zero-escrow
+  dual-slot custody for Central and Sign-in signing-key KEKs).
 - **Trigger (repo-local only).** The diff adds, renames or removes a
   `.secret(...)` call in `crates/collaboration-central-cloudflare/src/**`, or
   edits `crates/collaboration-central-cloudflare/cloudflare.config.ts`,
@@ -615,8 +616,9 @@ crate's `lib.rs` and test files.
      reaching them, require the PR description or linked receipt to list
      every newly required or changed secret name per Worker (`central` or
      `central-link`), with zero values. State the operator provisioning
-     step before deployment and keep external KEK backups out of the
-     procedure while `D-PH-3` is pending. Note the downstream obligations
+     step before deployment. Under `D181`, keep Central and Sign-in signing-key
+     KEKs zero-escrow and write-only. Keep external KEK backup steps out of
+     the procedure. Note the downstream obligations
      in [RELEASE.md §1.5](RELEASE.md#15-code-derived-required-secrets-and-release-receipt),
      [§3.4](RELEASE.md#34-live-staging-key-custody-verification) and
      [§3.6](RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity).
@@ -635,8 +637,9 @@ crate's `lib.rs` and test files.
      in the private `0600` receipt.
   2. For each newly required secret, require operator provisioning before
      deployment and bounded `GET /secrets` readback with backoff and at least
-     three attempts available. Keep external KEK backups out of the procedure
-     while `D-PH-3` is pending.
+     three attempts available. Under `D181`, keep Central and Sign-in signing-key
+     KEKs zero-escrow and write-only. Keep external KEK backup steps out of
+     the procedure.
   3. Require steady-state `IssueMachineCapabilityTicket` at every Central
      staging cutover. When key-custody code or `TICKET_KEY_WRAP_KEKS` changes,
      require staging `Stage -> Activate -> IssueMachineCapabilityTicket` with
@@ -646,6 +649,12 @@ crate's `lib.rs` and test files.
      record the gap alongside actual owner-present staging passkey execution,
      or cite an explicit written Owner Waiver under
      [RELEASE.md §3.7](RELEASE.md#37-cutover-unverified-boundary-reconciliation).
+     Production cutover of `D181` seven-state dual-slot (`SLOT_A` / `SLOT_B`)
+     signing-key KEK custody also requires closure of `P0-1` through `P0-8`,
+     live staging dual-slot rotation and disaster-recovery drills (both
+     `draft` until implemented and exercised on live staging), and full D171
+     Trio Security Counsel approval under
+     [RELEASE.md §3.4](RELEASE.md#34-live-staging-key-custody-verification).
   4. For every staging cutover whose candidates include shared Central or
      Sign-in code, require live self-hosted Tokio and Node Tier 3 proof
      alongside Cloudflare staging under
@@ -678,8 +687,9 @@ crate's `lib.rs` and test files.
   Enforce `B1 = 1a + 2a` (Strictest) with passkey/2FA step-up within 15 minutes
   before approval and manual entry of the 8-character `user_code`, omitting
   `verification_uri_complete` on every approval. Repo-local proof must show
-  the CLI never prints or encodes `verification_uri_complete`, prompts for
-  manual 8-character `user_code` entry, and links to the `switchboard`
+  the CLI never prints or encodes `verification_uri_complete`, shows the
+  8-character `user_code` and directs manual entry at the verification URI,
+  and links to the `switchboard`
   sign-in server proof for the 15-minute passkey/2FA step-up window. While
   the in-flight device-flow deliverable replaces untouched legacy loopback
   login, bug fixes to existing legacy loopback code that do not add or

@@ -36,9 +36,18 @@ Private cloud Workers follow their owning private repository's deployment proced
    `GET /secrets` using a bounded retry with backoff that allows at least three
    attempts. Retry an immediate miss within that budget and stop deployment if
    a required name is still missing after it.
-   `D-PH-3` (whether rotatable Worker KEKs allow disaster-recovery vault
-   backups or remain strictly write-only/KMS-backed) remains pending Owner
-   ruling. Keep external KEK backup steps out of runbooks until settled.
+
+   Owner Decision `D181` (`D-PH-3`) applies to Central and Sign-in signing-key
+   KEKs. Keep these KEKs zero-escrow and write-only. Keep external vault and
+   backup steps out of their runbooks.
+
+   The target is verifiable dual-slot custody (`SLOT_A` / `SLOT_B`) with a
+   seven-state machine. The rotation path is
+   `Steady -> Prepared -> Promoted -> Fenced -> Sweeping -> Drained -> Steady`.
+   Use `RecoveryFenced` for disaster recovery. Select the writer from durable
+   state alone, regardless of the highest populated slot. Enforce independent
+   recovery authority and restore fencing. Close all eight security-audit
+   blockers (`P0-1` through `P0-8`) before production cutover.
 
 ---
 
@@ -150,6 +159,11 @@ Every production Cloudflare candidate **MUST** pass a full staging cutover on th
   staging using the owner-present staging passkey step. The
   [scripted driver](.agents/skills/verify-codex-router/references/central-staging.md#positive-key-custody-round-trip)
   stays `draft` pending an automated staging passkey route and live proof.
+- **`D181` production readiness.** Before production cutover of Central and
+  Sign-in zero-escrow dual-slot signing-key KEK custody, require a live staging
+  dual-slot rotation drill, a live staging disaster-recovery drill and full
+  D171 Trio Security Counsel approval. Both drills remain `draft` until
+  implemented and exercised on live staging.
 
 Owner Review `47554f68` adopted `D-PH-4 Option A`. Signing Keys belongs under
 **Security** in the `auth./me` tabs with the existing hostnames.

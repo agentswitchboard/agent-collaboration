@@ -58,8 +58,16 @@ remains `draft` pending an automated staging passkey route and a live run.
    `STAGE_INTERVAL_MS` between Stage and Activate for the genesis key and
    rotations.
 
-`D-PH-3` remains pending Owner ruling. Keep external KEK backup steps out of
-the runbook.
+Owner Decision `D181` (`D-PH-3`) requires zero-escrow, write-only dual-slot
+(`SLOT_A` / `SLOT_B`) seven-state custody for Central and Sign-in signing-key
+KEKs. Keep external KEK backup steps out of the runbook. See
+[RELEASE.md §0.4](../../../../RELEASE.md#0-authorization--safety-boundaries) and
+[§3.4](../../../../RELEASE.md#34-live-staging-key-custody-verification).
+
+The live staging dual-slot rotation drill and the live staging
+disaster-recovery drill both remain `draft` until implemented and exercised
+on live staging. Full D171 Trio Security Counsel approval is required
+before production cutover.
 
 ## Retained obligations and historical evidence
 
