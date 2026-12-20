@@ -30,6 +30,7 @@ fn genesis_failure_kind(error: &crate::ticket_key_custody::TicketKeyCustodyError
             error: EnvelopeCustodyError::CryptoFailure,
             ..
         } => "crypto_failure",
+        Failure::OrgNotInRoster { .. } => "org_not_in_roster",
         Failure::Ledger { .. } => "ledger",
         Failure::StaleKekWriter { .. } => "stale_kek_writer",
         Failure::Store {
@@ -58,6 +59,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 .check()
                 .map(|check| -> Arc<dyn StampVerification> { check }),
         )
+        .with_organization_roster_recorder(self.organization_roster.clone())
     }
 
     pub(crate) async fn prepare_signin_authority(&self) -> Result<(), StoreFailure> {

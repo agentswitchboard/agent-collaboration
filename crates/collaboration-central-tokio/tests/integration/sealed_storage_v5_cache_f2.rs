@@ -13,7 +13,7 @@ use collaboration_central_core::ticket_key_custody::{
 };
 use collaboration_central_core::ticket_key_envelope::KekDocument;
 use collaboration_central_tokio::{
-    NativeKekLedger, NativeMlDsa65, NativeMlDsa65SigningKey, NativeSeedKeyWrap,
+    NativeFleetRegistry, NativeMlDsa65, NativeMlDsa65SigningKey, NativeSeedKeyWrap,
     open_tokio_org_store,
 };
 use fleet_identity_protocol::OrganizationId;
@@ -68,7 +68,7 @@ async fn v5_f2_in_flight_snapshot_and_issuance_never_resurrect_revoked_or_retire
     let ids = Arc::new(ClockIds::new(clock.clone()));
     let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
     let keks = Arc::new(kek_doc_v1());
-    let ledger = Arc::new(NativeKekLedger::open_under_root(
+    let ledger = Arc::new(NativeFleetRegistry::open_under_root(
         root.path(),
         clock_arc.clone(),
         ids.clone(),

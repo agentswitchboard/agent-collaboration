@@ -1,6 +1,6 @@
 //! Native composition of org cores over the statement-only SQLite capability.
 use crate::{
-    kek_ledger::{NativeKekLedger, kek_floor_sync_hook},
+    fleet_registry::{NativeFleetRegistry, fleet_registry_floor_sync_hook},
     machine_push_registry::MachinePushRegistry,
     object_storage::{
         ObjectStorage,
@@ -159,7 +159,7 @@ impl Transport<WorkspaceServiceProtocol> for TokioWorkspaceStores {
 pub struct TokioWorkspaceHost {
     root: PathBuf,
     clock: Arc<dyn RuntimeClock>,
-    kek_ledger: Arc<NativeKekLedger>,
+    fleet_registry: Arc<NativeFleetRegistry>,
     sign_in: Option<Arc<NativeSignInTrust>>,
     stores: TokioWorkspaceStores,
     orgs:
@@ -243,7 +243,7 @@ impl TokioWorkspaceHost {
         let ledger_clock_handle = ClockHandle(clock.clone());
         let ledger_ids: Arc<dyn IdSource> = Arc::new(ClockIds::new(ledger_clock_handle.clone()));
         let ledger_clock: Arc<dyn Clock> = Arc::new(ledger_clock_handle);
-        let kek_ledger = Arc::new(NativeKekLedger::open_under_root(
+        let fleet_registry = Arc::new(NativeFleetRegistry::open_under_root(
             root,
             ledger_clock,
             ledger_ids,
@@ -251,7 +251,7 @@ impl TokioWorkspaceHost {
         let host = Self {
             root: root.to_owned(),
             clock,
-            kek_ledger,
+            fleet_registry,
             sign_in,
             stores: TokioWorkspaceStores {
                 root: root.join("workspace-stores"),
@@ -294,6 +294,11 @@ impl TokioWorkspaceHost {
         }
         Ok(host)
     }
+    #[must_use]
+    pub fn fleet_registry(&self) -> &Arc<NativeFleetRegistry> {
+        &self.fleet_registry
+    }
+
     pub async fn central(
         &self,
         organization: &OrganizationId,
@@ -313,8 +318,9 @@ impl TokioWorkspaceHost {
                     .join(format!("{}.sqlite", organization.as_str())),
                 Arc::new(fleet_storage_schema::workspace_migrations::central_migrator()),
             )
-            .with_post_open_hook(kek_floor_sync_hook(
-                self.kek_ledger.clone(),
+            .with_post_open_hook(fleet_registry_floor_sync_hook(
+                organization.clone(),
+                self.fleet_registry.clone(),
                 clock.clone(),
                 ids.clone(),
             ))
@@ -348,14 +354,12 @@ impl TokioWorkspaceHost {
                 clock.clone(),
             )),
         )
-        .with_s4a_wake_transactions(Arc::new(NativeS4aWakeTransactions::new(
-            storage.clone(),
-            {
-                let registry = self.push_registry.clone();
-                let organization = organization.clone();
-                Arc::new(move |machine| registry.is_connected(&organization, machine))
-            },
-        )));
+        .with_organization_roster_recorder(self.fleet_registry.clone())
+        .with_s4a_wake_transactions(Arc::new(NativeS4aWakeTransactions::new(storage.clone(), {
+            let registry = self.push_registry.clone();
+            let organization = organization.clone();
+            Arc::new(move |machine| registry.is_connected(&organization, machine))
+        })));
         let central = central.with_s4b_schedule_transactions(Arc::new(
             crate::object_storage::s4b_schedules::NativeScheduleTransactions {
                 storage: storage.clone(),
@@ -369,7 +373,7 @@ impl TokioWorkspaceHost {
         let custody = NativeTicketCustody::new(
             storage.clone(),
             self.ticket_keys.clone(),
-            self.kek_ledger.clone(),
+            self.fleet_registry.clone(),
             observer.clone(),
             organization.clone(),
             clock.clone(),
@@ -593,6 +597,6 @@ impl TokioWorkspaceHost {
         for store in self.stores.stores.lock().await.values() {
             store.close().await;
         }
-        self.kek_ledger.close().await;
+        self.fleet_registry.close().await;
     }
 }

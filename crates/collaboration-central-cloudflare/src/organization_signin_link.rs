@@ -55,6 +55,47 @@ mod private_entry {
         Ok(response.with_headers(headers))
     }
 
+    async fn forward_roster(request: Request, env: &Env) -> Result<Response> {
+        use crate::fleet_registry_object::{
+            FLEET_REGISTRY_BINDING, FLEET_REGISTRY_GLOBAL_NAME, FLEET_REGISTRY_TARGET_HEADER,
+            roster::bounded_body,
+        };
+        use central_link_protocol::mcp_control_plane_rpc::PRIVATE_MCP_PORTAL_ENTRY;
+        if request.method() != worker::Method::Post {
+            return refused_unread(405);
+        }
+        let bytes = match bounded_body(request).await {
+            Ok(bytes) => bytes,
+            Err(status) => return refused_unread(status),
+        };
+        let forwarded = async {
+            let stub = env
+                .durable_object(FLEET_REGISTRY_BINDING)?
+                .id_from_name(FLEET_REGISTRY_GLOBAL_NAME)?
+                .get_stub()?;
+            let headers = worker::Headers::new();
+            headers.set("content-type", "application/json")?;
+            headers.set(
+                crate::workspace_link_entry::ENTRY_HEADER,
+                PRIVATE_MCP_PORTAL_ENTRY,
+            )?;
+            headers.set(FLEET_REGISTRY_TARGET_HEADER, FLEET_REGISTRY_GLOBAL_NAME)?;
+            let mut init = worker::RequestInit::new();
+            init.with_method(worker::Method::Post)
+                .with_headers(headers)
+                .with_body(Some(
+                    worker::js_sys::Uint8Array::from(bytes.as_slice()).into(),
+                ));
+            let forwarded = Request::new_with_init(
+                "https://fleet-registry.internal/internal/organization-roster",
+                &init,
+            )?;
+            stub.fetch_with_request(forwarded).await
+        }
+        .await;
+        forwarded.or_else(|_| crate::workspace_link_entry::empty(503))
+    }
+
     async fn forward(request: Request, env: &Env) -> Result<Response> {
         use central_link_protocol::mcp_control_plane_rpc::{
             MCP_PORTAL_ROUTE, PRIVATE_MCP_PORTAL_ENTRY,
@@ -62,6 +103,9 @@ mod private_entry {
         // Route and method are judged before any body is read, so no caller can
         // make the entry buffer a 2 MiB upload it will refuse.
         let path = request.path();
+        if path == central_link_protocol::organization_roster_rpc::ORGANIZATION_ROSTER_ROUTE {
+            return forward_roster(request, env).await;
+        }
         let entry = if is_signin_path(&path) {
             super::PRIVATE_SIGNIN_ENTRY
         } else if path == MCP_PORTAL_ROUTE {

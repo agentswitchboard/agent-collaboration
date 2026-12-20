@@ -70,6 +70,9 @@ zeroize.workspace = true
 
 [dev-dependencies]
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+
+# The native integration driver launches workerd and connects to it over loopback.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 runtime-primitives.workspace = true
 base64 = "0.22.1"
 central-link-client = { path = "../central-link-client", version = "0.1.152" }

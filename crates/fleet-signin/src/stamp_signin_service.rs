@@ -51,10 +51,18 @@ pub enum OrganizationProvisioningOutcome {
     RepairReplay,
 }
 
+pub trait OrganizationRosterRecorder: Send + Sync {
+    fn record_provisioned_organization<'a>(
+        &'a self,
+        organization_id: &'a fleet_identity_protocol::OrganizationId,
+    ) -> BoxFuture<'a, Result<(), StoreFailure>>;
+}
+
 pub struct SignInService<'owner, Host: CentralStore, Stores: WorkspaceStores> {
     execution: &'owner FleetRuntime<Host, Stores>,
     store: &'owner dyn StampStore,
     standing: &'owner StandingCache,
+    roster: Option<Arc<dyn OrganizationRosterRecorder>>,
     verify: Option<Arc<dyn StampVerification>>,
 }
 
@@ -70,7 +78,17 @@ impl<'owner, H: CentralStore, S: WorkspaceStores> SignInService<'owner, H, S> {
             store,
             standing,
             verify,
+            roster: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_organization_roster_recorder(
+        mut self,
+        recorder: Option<Arc<dyn OrganizationRosterRecorder>>,
+    ) -> Self {
+        self.roster = recorder;
+        self
     }
 
     pub async fn prepare_standing(&self) -> Result<(), StoreFailure> {
@@ -192,6 +210,14 @@ impl<'owner, H: CentralStore, S: WorkspaceStores> SignInService<'owner, H, S> {
             }
             TransitionError::NotAllowed { .. } | TransitionError::Stale => Failure::Unavailable,
         })?;
+        // A verified entry can outlive a failed local write. A committed stamp
+        // must never precede its global entry, including on alarm repair.
+        if let Some(roster) = &self.roster {
+            roster
+                .record_provisioned_organization(self.execution.organization())
+                .await
+                .map_err(|_| Failure::Unavailable)?;
+        }
         let stamp = match application {
             StampApplication::Write(stamp) => stamp,
             StampApplication::RepairReplay => {

@@ -28,6 +28,7 @@ use std::future::Future;
 mod org_kek_floor;
 pub use org_kek_floor::{
     OrgFloorState, install_org_commit_floor, read_org_floor_state, sync_org_floor_from_ledger,
+    verify_stamped_organization_in_roster,
 };
 const CLEAR_NEEDS_RESWEEP_SQL: &str = "UPDATE org_kek_commit_floor SET needs_resweep = 0, updated_at = ? WHERE singleton_slot = 'org' AND kek_commit_floor_generation >= ?";
 

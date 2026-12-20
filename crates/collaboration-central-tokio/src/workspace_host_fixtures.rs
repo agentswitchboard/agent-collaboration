@@ -1,7 +1,7 @@
 //! The native host's test-support controls: fixture stores, the KEK ledger, fixture link calls,
 //! and read-only observations of already opened organizations.
 
-use super::{NativeKekLedger, ObjectStorage, TokioWorkspaceHost};
+use super::{NativeFleetRegistry, ObjectStorage, TokioWorkspaceHost};
 use central_link_protocol::MacLinkRpc;
 use central_storage::StoreFailure;
 use collaboration_central_core::MacCallResult;
@@ -21,8 +21,8 @@ impl TokioWorkspaceHost {
     }
 
     /// The host's KEK ledger, so a ticket case can stage a signing key through custody.
-    pub fn fixture_kek_ledger(&self) -> Arc<NativeKekLedger> {
-        self.kek_ledger.clone()
+    pub fn fixture_fleet_registry(&self) -> Arc<NativeFleetRegistry> {
+        self.fleet_registry.clone()
     }
 
     pub(crate) fn with_fixture_link_calls(mut self) -> Self {

@@ -10,6 +10,11 @@ export default {
     workersDev: false,
     previewUrls: false,
     env: {
+      FLEET_REGISTRY: {
+        type: "durable-object",
+        worker: "replace-central-worker-name",
+        exportName: "FleetRegistryObject",
+      },
       CENTRAL: {
         type: "durable-object",
         worker: "replace-central-worker-name",
