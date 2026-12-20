@@ -13,9 +13,11 @@ live providers or hosted Cloudflare behavior.
 ## Validation jobs in `ci.yml`
 
 A full run starts up to eight jobs in Wave 1. As the two archives arrive,
-Wave 2 starts up to four workspace shards, four workerd partitions and
-`worker-ts`. Plan for roughly 13 concurrent runners during overlap. Concurrent
-pull requests can queue when the available runner pool is smaller.
+Wave 2 starts up to six Rust workspace test shards, six workerd partitions
+and `worker-ts`. With `test-builder` on Ubicloud, that gives Wave 2 up to
+13 GitHub Free jobs (6+6 plus `worker-ts`). Plan for roughly 15 concurrent
+jobs total when the waves overlap. Concurrent pull requests can queue when
+the available runner pool is smaller.
 
 | Job | When it runs | What to check on failure |
 | --- | --- | --- |
@@ -26,11 +28,11 @@ pull requests can queue when the available runner pool is smaller.
 | Variants: Binaries, Native SQL and Quota | Rust | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion and selected quota integration. This checks binary shape without installing the CLI. |
 | Wire contracts and command authority doctests | Full or affected test packages | Standalone wire exports, TypeScript fixtures, authority and runtime crypto compile-fail doctests. Runs alongside the test builder. |
 | Build workspace tests | Tests | Archive binaries and count non-empty slices. Unexpected empty suites, empty full runs and missing cutover tests fail selection. |
-| Test Rust workspace (n/N) | Runnable selection | Up to four archive slices, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. Offline dependency metadata still requires a fetch. |
+| Test Rust workspace (n/N) | Runnable selection | Up to six non-empty archive slices for full runs and up to four for scoped runs, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. Offline dependency metadata still requires a fetch. |
 | Build production Central Worker WASM | Worker | Standalone wasm Clippy, portable conformance and both optimized production bundles with the production guard. Runs independently of test bundles. |
 | Build Central Worker test bundles | Worker | Check the bridge, build both test-support bundles and upload them with the native integration archive. |
-| Central Worker workerd (n/4) | Worker builder succeeds | Four nextest partitions verify archive digests and run local storage conformance. A leak or surviving workerd fails the partition. |
-| Test TypeScript workerd targets | Worker builder succeeds | Verify the bundle digest and run `test:workerd` alongside the four partitions. |
+| Central Worker workerd (n/6) | Worker builder succeeds | Six nextest partitions verify archive digests and run local storage conformance. A leak or surviving workerd fails the partition. |
+| Test TypeScript workerd targets | Worker builder succeeds | Verify the bundle digest and run `test:workerd` alongside the six partitions. |
 | CI Gate | Always | Reject invalid plans, missing Rust coverage for Worker or tests, and unsuccessful required jobs in both waves. |
 | Prune superseded main caches | Rust pushes to main after writers and gate | Check writer start times, replacement keys and the repository-wide 10 GB budget. |
 

@@ -24,9 +24,10 @@ env:
   WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e)) & not(package(=workspace-architecture-check))'
   CUTOVER_TEST_FILTER: 'package(=codex-router-cli) & binary(=e2e)'
 
-# Full runs start up to 8 Wave 1 jobs. Wave 2 starts as each archive arrives:
-# up to 4 workspace shards, 4 workerd partitions and worker-ts. With both
-# waves overlapping, expect roughly 13 concurrent runners per full run.
+# Full runs start up to 8 Wave 1 jobs. As each archive arrives, Wave 2 starts
+# up to 6 Rust workspace shards, 6 workerd partitions and worker-ts.
+# With test-builder on Ubicloud, Wave 2 peaks at 13 GitHub Free jobs.
+# Plan for roughly 15 concurrent jobs total when the two waves overlap.
 # ci-gate joins both waves, including the independent production WASM build.
 jobs:
   plan:
@@ -1307,7 +1308,7 @@ jobs:
           key: ${{ steps.node_tools.outputs.cache-primary-key }}
 
   worker-shards:
-    name: Central Worker workerd (${{ matrix.partition }}/4)
+    name: Central Worker workerd (${{ matrix.partition }}/6)
     needs: [plan, wasm-test-builder]
     if: always() && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
     runs-on: ubuntu-latest
@@ -1315,7 +1316,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2, 3, 4]
+        partition: [1, 2, 3, 4, 5, 6]
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -1388,7 +1389,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo nextest run --profile worker-ci --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --partition "count:${{ matrix.partition }}/4" --color never 2>&1 | tee "$RUNNER_TEMP/central-worker-nextest.log"
+          cargo nextest run --profile worker-ci --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --partition "count:${{ matrix.partition }}/6" --color never 2>&1 | tee "$RUNNER_TEMP/central-worker-nextest.log"
           if grep -Eq '^[[:space:]]*LEAK[[:space:]]' "$RUNNER_TEMP/central-worker-nextest.log"; then
             echo "Worker child lifecycle leak detected" >&2
             exit 1

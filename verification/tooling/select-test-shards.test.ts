@@ -63,6 +63,28 @@ test("shards never outnumber the matching tests", (): void => {
   }
 });
 
+test("full runs select up to six non-empty shards and keep the cutover on shard 2", (): void => {
+  for (const [total, expected] of [
+    [5, [1, 2, 3, 4, 5]],
+    [6, [1, 2, 3, 4, 5, 6]],
+    [7, [1, 2, 3, 4, 5, 6]],
+  ] as const) {
+    const selection = selectTestShards({
+      mode: "full",
+      maxShards: 6,
+      matchingTestsByPackage: new Map([["codex-router-cli", total]]),
+      cutoverTestCount: 1,
+      compileOnly,
+    });
+    assert.deepEqual(selection, {
+      kind: "shards",
+      shards: expected,
+      shardCount: expected.length,
+      cutoverShard: 2,
+    });
+  }
+});
+
 test("variants-cycles owns architecture even when nextest omits the filtered suite", (): void => {
   const architecture = "workspace-architecture-check";
   const input = {
@@ -81,10 +103,17 @@ test("variants-cycles owns architecture even when nextest omits the filtered sui
     selectTestShards({ ...input, matchingTestsByPackage: new Map([[architecture, 1]]) }).kind,
     "refused",
   );
-  assert.equal(
-    selectTestShards({ ...input, maxShards: 5, matchingTestsByPackage: new Map() }).kind,
-    "refused",
-  );
+});
+
+test("shard limits above six are refused even for a small selection", (): void => {
+  const selection = selectTestShards({
+    mode: "full",
+    maxShards: 7,
+    matchingTestsByPackage: new Map([["codex-router-cli", 1]]),
+    cutoverTestCount: undefined,
+    compileOnly,
+  });
+  assert.deepEqual(selection, { kind: "refused", reason: "invalid shard limit 7" });
 });
 
 test("the cutover keeps shard 2 when it exists and moves to shard 1 otherwise", (): void => {

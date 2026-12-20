@@ -114,7 +114,7 @@ function buildStaticPlan(mode: "docs" | "ts_only" | "full"): CiPlan {
       needsKeychainFeature: true,
       cyclePackages: [],
       testPackages: [],
-      maxTestShards: 4,
+      maxTestShards: 6,
     };
   }
   return {
