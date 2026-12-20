@@ -53,6 +53,7 @@ trap 'rm -rf "$fixture"' EXIT
 export PATH="$fixture:$PATH" GH_CALLS="$fixture/calls" GH_INVENTORY="$inventory"
 export GITHUB_REPOSITORY=example/repo GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2
 export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main
+export GH_JOBS='{"jobs":[{"name":"Apple Silicon release","conclusion":"success","startedAt":"2026-12-19T12:00:00.10Z"}]}'
 cat > "$fixture/gh" <<'CLI'
 #!/usr/bin/env bash
 set -eu
@@ -60,7 +61,7 @@ echo "$*" >> "$GH_CALLS"
 case "$1 $2" in
   'run view')
     [[ "$*" == 'run view 42 --repo example/repo --attempt 2 --json jobs' ]]
-    echo '{"jobs":[{"name":"Apple Silicon release","conclusion":"success","startedAt":"2026-12-19T12:00:00.10Z"}]}' ;;
+    printf '%s\n' "$GH_JOBS" ;;
   'cache list') echo "$GH_INVENTORY" ;;
   'cache delete') exit "${DELETE_STATUS:-0}" ;;
   *) exit 99 ;;
@@ -70,6 +71,19 @@ chmod +x "$fixture/gh"
 if GITHUB_EVENT_NAME=push bash "$script" --apply 2>/dev/null; then exit 1; fi
 if GITHUB_REF=refs/tags/v1 bash "$script" --apply 2>/dev/null; then exit 1; fi
 [[ ! -e "$GH_CALLS" ]]
+# A successful unrelated job or a failed release cannot establish the writer boundary.
+for jobs in \
+  "$(jq '.jobs[0].name = "Other job"' <<< "$GH_JOBS")" \
+  "$(jq '.jobs[0].conclusion = "failure"' <<< "$GH_JOBS")"; do
+  : > "$GH_CALLS"
+  if output="$(GH_JOBS="$jobs" bash "$script" --apply 2>&1)"; then
+    echo 'Release pruning succeeded without a successful writer' >&2
+    exit 1
+  fi
+  [[ "$output" == *"Missing successful release writer"* ]]
+  [[ "$(cat "$GH_CALLS")" == 'run view 42 --repo example/repo --attempt 2 --json jobs' ]]
+done
+: > "$GH_CALLS"
 bash "$script" --apply >/dev/null
 [[ "$(grep '^cache delete' "$GH_CALLS")" == $'cache delete 1 --repo example/repo\ncache delete 2 --repo example/repo' ]]
 : > "$GH_CALLS"
@@ -78,4 +92,4 @@ if GH_INVENTORY='[{}]' bash "$script" --apply >/dev/null 2>&1; then exit 1; fi
 status=0
 DELETE_STATUS=9 bash "$script" --apply >/dev/null || status=$?
 [[ "$status" == 9 && "$(grep -c '^cache delete' "$GH_CALLS")" == 1 ]]
-printf 'Release cache pruning: %d planner checks and 5 apply checks passed\n' "$checks"
+printf 'Release cache pruning: %d planner checks and 7 apply checks passed\n' "$checks"

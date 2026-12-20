@@ -12,6 +12,11 @@ live providers or hosted Cloudflare behavior.
 
 ## Validation jobs in `ci.yml`
 
+A full run starts up to eight jobs in Wave 1. As the two archives arrive,
+Wave 2 starts up to four workspace shards, four workerd partitions and
+`worker-ts`. Plan for roughly 13 concurrent runners during overlap. Concurrent
+pull requests can queue when the available runner pool is smaller.
+
 | Job | When it runs | What to check on failure |
 | --- | --- | --- |
 | Select CI plan | Every run | Path precheck and Cargo graph select docs, TS only, scoped or full. Inspect the selected packages and flags first. |
@@ -40,7 +45,9 @@ PR jobs restore caches only. On main pushes the Clippy job saves the static
 Rust cache, pinned Rust tools and the pnpm store keyed by all four lockfiles.
 SQLx owns its tools. The workspace builder saves the test cache and the first
 workspace slice saves the pinned SQLite shell. The Worker test builder saves
-the wasm cache, worker-build and the pinned workerd/Miniflare directory.
+the `wasm` cache, worker-build and the pinned workerd/Miniflare directory.
+**Build production Central Worker WASM** owns the separate `wasm-release`
+cache. Wire contracts and doctests restore the workspace builder's `test` cache.
 Other jobs read those caches. Only the Linux pruning jobs have Actions write
 permission. The two pruning scripts manage disjoint key families.
 

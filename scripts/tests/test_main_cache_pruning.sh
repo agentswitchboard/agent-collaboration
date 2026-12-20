@@ -115,6 +115,17 @@ expect_plan_failure "$fixture_root/duplicate.json" 'Invalid or duplicate cache i
 jq -n '[range(1000) | {id: (1 + .), key: "unrelated", ref: "refs/heads/main"}]' > "$fixture_root/truncated.json"
 expect_plan_failure "$fixture_root/truncated.json" 'Cache inventory must be a complete array with fewer than 1000 entries'
 
+# Production and test WASM saves supersede only their own predecessors.
+jq '[.[] | select(.id == 103 or .id == 203)]
+  | . + map(.id += 1 | .key |= sub("-wasm-"; "-wasm-release-"))' "$fixture_root/inventory.json" |
+  bash "$prune_script" --plan "$writers_started_at" |
+  jq -e 'length == 2
+    and any(.[]; .family == "v1-rust-wasm-Linux-x64"
+      and [.delete[].id] == [103])
+    and any(.[]; .family == "v1-rust-wasm-release-Linux-x64"
+      and .keepKey == "v1-rust-wasm-release-Linux-x64-aaaaaaaa-22222222"
+      and [.delete[].id] == [104])' > /dev/null
+
 # A fresh Static save must preserve a restore-only reader's different prefix.
 printf '%s\n' '[
   {"id":90,"key":"v1-rust-static-Linux-x64-46306b92-415577a5","ref":"refs/heads/main","createdAt":"2026-11-19T14:33:10Z","sizeInBytes":10},
@@ -268,7 +279,10 @@ fi
 # Each current cache writer alone decides the writer-start boundary: the other
 # writers are skipped, and a non-writer job that started earlier never counts
 # (counting it would mark the old keys as saved and refuse the plan).
-consolidated_writers=('Checks: Clippy, Lint and TS' 'Checks: SQLx and Local E2E' 'Build workspace tests' 'Build Central Worker test bundles' 'Test Rust workspace (1/4)')
+consolidated_writers=(
+  'Checks: Clippy, Lint and TS' 'Checks: SQLx and Local E2E' 'Build workspace tests'
+  'Build Central Worker test bundles' 'Build production Central Worker WASM' 'Test Rust workspace (1/4)'
+)
 for deciding_writer in "${consolidated_writers[@]}"; do
   jq -n --arg deciding "$deciding_writer" '{createdAt: "2026-10-26T00:00:00Z", jobs: (
     [{name: "Prune superseded main caches", startedAt: "2026-10-27T02:00:00Z", conclusion: null},

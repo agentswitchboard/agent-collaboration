@@ -24,7 +24,9 @@ env:
   WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e)) & not(package(=workspace-architecture-check))'
   CUTOVER_TEST_FILTER: 'package(=codex-router-cli) & binary(=e2e)'
 
-# The archive consumers start as soon as their own producer finishes.
+# Full runs start up to 8 Wave 1 jobs. Wave 2 starts as each archive arrives:
+# up to 4 workspace shards, 4 workerd partitions and worker-ts. With both
+# waves overlapping, expect roughly 13 concurrent runners per full run.
 # ci-gate joins both waves, including the independent production WASM build.
 jobs:
   plan:
@@ -801,7 +803,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.run_tests == 'true' && needs.plan.outputs.run_wire_contracts == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       CARGO_TERM_COLOR: always
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -848,7 +850,7 @@ jobs:
         with:
           prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
           cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: static
+          shared-key: test
           save-if: false
       - name: Fetch dependencies for offline workspace checks
         run: cargo fetch --locked
@@ -1096,10 +1098,10 @@ jobs:
         with:
           prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
           cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: wasm
+          shared-key: wasm-release
           workspaces: |
             . -> target
-          save-if: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
           node-version-file: verification/package.json
@@ -1222,7 +1224,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/central-node-tools
-          key: ${{ runner.os }}-${{ runner.arch }}-central-node-tools-miniflare-5.20261012.0-beta-${{ hashFiles('verification/package.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-central-node-tools-workerd-1.20261012.1-miniflare-5.20261012.0-beta-${{ hashFiles('verification/package.json') }}
       - name: Install pinned workerd and Miniflare
         if: steps.node_tools.outputs.cache-hit != 'true'
         run: |
@@ -1332,7 +1334,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/central-node-tools
-          key: ${{ runner.os }}-${{ runner.arch }}-central-node-tools-miniflare-5.20261012.0-beta-${{ hashFiles('verification/package.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-central-node-tools-workerd-1.20261012.1-miniflare-5.20261012.0-beta-${{ hashFiles('verification/package.json') }}
       - name: Install pinned workerd and Miniflare
         if: steps.node_tools.outputs.cache-hit != 'true'
         run: |
@@ -1421,7 +1423,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/central-node-tools
-          key: ${{ runner.os }}-${{ runner.arch }}-central-node-tools-miniflare-5.20261012.0-beta-${{ hashFiles('verification/package.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-central-node-tools-workerd-1.20261012.1-miniflare-5.20261012.0-beta-${{ hashFiles('verification/package.json') }}
       - name: Install pinned workerd and Miniflare
         if: steps.node_tools.outputs.cache-hit != 'true'
         run: |
@@ -1552,7 +1554,7 @@ jobs:
     name: Prune superseded main caches
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.run_rust == 'true'
     # Waits for all main rust-cache producers and gate before pruning.
-    needs: [plan, checks-clippy-ts, checks-sqlx-e2e, test-builder, wasm-test-builder, ci-gate]
+    needs: [plan, checks-clippy-ts, checks-sqlx-e2e, test-builder, wasm-test-builder, deploy-wasm, ci-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

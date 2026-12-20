@@ -23,7 +23,7 @@ if [[ "$prune_mode" == --apply ]]; then
   writers_started_at="$(printf '%s\n' "$cache_jobs" | jq -er '
     [.jobs[] | select(.name == "Checks: Clippy, Lint and TS" or .name == "Checks: SQLx and Local E2E"
       or .name == "Build workspace tests" or .name == "Build Central Worker test bundles"
-      or .name == "Static validation"
+      or .name == "Build production Central Worker WASM" or .name == "Static validation"
       or (.name | startswith("Test Rust workspace (")) or .name == "Rust local end-to-end"
       or (.name | startswith("Central Worker build and local workerd conformance (")))
       | select(.conclusion != "skipped" and .startedAt != null and .startedAt != "0001-01-01T00:00:00Z")
@@ -55,7 +55,7 @@ cache_plan="$(printf '%s\n' "$cache_inventory" | jq -e --arg since "$writers_sta
       if $key | test("^v[01]-rust-release-[A-Za-z0-9-]+-Darwin-arm64-[0-9a-f]{8}-[0-9a-f]{8}$") then null
       else
         # Group by family to find replacements for retired v0 entries.
-        ($key | capture("^v[01]-rust-(?<ci_family>(static|test|e2e|wasm)-Linux-x64)-[0-9a-f]{8}-[0-9a-f]{8}$")
+        ($key | capture("^v[01]-rust-(?<ci_family>(static|test|e2e|wasm-release|wasm)-Linux-x64)-[0-9a-f]{8}-[0-9a-f]{8}$")
          | "v1-rust-" + .ci_family)
         // error("Unexpected rust-cache key: " + $key)
       end

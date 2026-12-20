@@ -269,12 +269,29 @@ jobs:
           security list-keychains -d user | sed -E 's/^[[:space:]]*"([^"]+)"$/\1/' > "$RUNNER_TEMP/original-keychains"
           test -s "$RUNNER_TEMP/original-default"
           test -s "$RUNNER_TEMP/original-keychains"
+          test ! -e "$HOME/Library/Keychains/signing_temp.keychain"
           test ! -e "$HOME/Library/Keychains/signing_temp.keychain-db"
           echo "SIGNING_KEYCHAINS_RECORDED=true" >> "$GITHUB_ENV"
+
+      # The workflow owns cleanup before Homebrew runs. The import action must
+      # leave the existing keychain alone in its post-job hook.
+      - name: Create temporary signing keychain
+        id: signing_keychain
+        shell: bash
+        run: |
+          set -euo pipefail
+          keychain_password="$(openssl rand -hex 24)"
+          printf '::add-mask::%s\n' "${keychain_password}"
+          security create-keychain -p "${keychain_password}" signing_temp.keychain
+          security set-keychain-settings -lut 21600 signing_temp.keychain
+          printf 'password=%s\n' "${keychain_password}" >> "${GITHUB_OUTPUT}"
 
       - name: Import the Developer ID certificate
         uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466 # v7.0.0
         with:
+          keychain: signing_temp
+          create-keychain: false
+          keychain-password: ${{ steps.signing_keychain.outputs.password }}
           p12-file-base64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
 
@@ -305,9 +322,9 @@ jobs:
           if [[ "${SIGNING_KEYCHAINS_RECORDED:-}" == true ]]; then
             security default-keychain -d user -s "$(cat "$RUNNER_TEMP/original-default")"
             security list-keychains -d user | sed -E 's/^[[:space:]]*"([^"]+)"$/\1/' > "$RUNNER_TEMP/signing-keychains"
-            # Only keychains added during import are disposable. The named file
-            # can survive a partial import without appearing on the search list.
-            echo "$HOME/Library/Keychains/signing_temp.keychain-db" >> "$RUNNER_TEMP/signing-keychains"
+            # A partial import can leave the keychain off the search list.
+            printf '%s\n' "$HOME/Library/Keychains/signing_temp.keychain" \
+              "$HOME/Library/Keychains/signing_temp.keychain-db" >> "$RUNNER_TEMP/signing-keychains"
             while IFS= read -r keychain; do
               case "$keychain" in
                 */login.keychain*|*/System.keychain*|/System/*|/Library/Keychains/*) continue ;;
@@ -318,6 +335,7 @@ jobs:
                 test ! -e "$keychain"
               fi
             done < "$RUNNER_TEMP/signing-keychains"
+            security list-keychains -d user -s login.keychain
           fi
           identities="$(security find-identity -v -p codesigning || true)"
           if grep -q "Developer ID Application:.*(${DEVELOPER_ID_TEAM})" <<< "$identities"; then
