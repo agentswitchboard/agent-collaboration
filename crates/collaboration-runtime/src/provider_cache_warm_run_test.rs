@@ -178,6 +178,7 @@ async fn check_warm_history(
         .map(|_| ExpectedSessionRun::default())
         .collect();
     let mut current_tasks = HashSet::new();
+    let mut reached = Vec::new();
     for (index, owner_seq, generation, action) in steps {
         let session = &sessions[index];
         let oracle = &mut expected[index];
@@ -189,9 +190,9 @@ async fn check_warm_history(
             WarmHistoryAction::Settings(model) => {
                 if admitted {
                     if oracle.live.is_some_and(|live| order > live) {
-                        reach.mark("new run begun by settings");
+                        reached.push("new run begun by settings");
                         if model.is_none() && oracle.model.is_some() {
-                            reach.mark("new run without model preserves previous entry");
+                            reached.push("new run without model preserves previous entry");
                         }
                     }
                     oracle.live = Some(order);
@@ -199,18 +200,18 @@ async fn check_warm_history(
                     if let Some(model) = model {
                         oracle.model = Some((order, model));
                     } else if oracle.model.is_some_and(|(known, _)| known == order) {
-                        reach.mark("same-run settings clear");
+                        reached.push("same-run settings clear");
                         oracle.forget(order);
                     }
                 } else if let Some((current_owner, current_gen)) = oracle.live {
                     if owner_seq < current_owner && generation > current_gen {
-                        reach.mark("earlier owner with higher generation");
+                        reached.push("earlier owner with higher generation");
                     }
                     if owner_seq == current_owner && generation < current_gen {
-                        reach.mark("earlier generation of same owner");
+                        reached.push("earlier generation of same owner");
                     }
                 } else if oracle.unloaded == Some(order) {
-                    reach.mark("settings for an unloaded run");
+                    reached.push("settings for an unloaded run");
                 }
                 harness
                     .warm
@@ -218,7 +219,7 @@ async fn check_warm_history(
             }
             WarmHistoryAction::Forget => {
                 if oracle.model.is_some_and(|(known, _)| known == order) {
-                    reach.mark("same-run forget");
+                    reached.push("same-run forget");
                 }
                 oracle.forget(order);
                 harness.warm.forget_session_model_for_run(session, run);
@@ -231,7 +232,7 @@ async fn check_warm_history(
                     oracle.unloaded = None;
                 } else {
                     if oracle.unloaded.is_some() {
-                        reach.mark("delayed event after unload");
+                        reached.push("delayed event after unload");
                     }
                     stale_timer =
                         history_cell(&harness, session).and_then(|cell| lock(&cell).timer.clone());
@@ -241,14 +242,14 @@ async fn check_warm_history(
             WarmHistoryAction::Unloaded => {
                 if admitted {
                     if oracle.live.is_some_and(|live| live < order) {
-                        reach.mark("newer unload retires previous run");
+                        reached.push("newer unload retires previous run");
                     } else if oracle.live.is_none() && oracle.unloaded.is_none() {
-                        reach.mark("unload before first observation");
+                        reached.push("unload before first observation");
                     }
                     oracle.live = None;
                     oracle.unloaded = Some(order);
                 } else if oracle.live.is_some_and(|live| live > order) {
-                    reach.mark("stale unload");
+                    reached.push("stale unload");
                 }
                 oracle.forget(order);
                 unload_history_session(&harness, session, run);
@@ -273,7 +274,7 @@ async fn check_warm_history(
                         WarmHistoryAction::RealTurn,
                     );
                     unload_history_session(&harness, session, conflicting);
-                    reach.mark("equal order key from a different owner");
+                    reached.push("equal order key from a different owner");
                 }
             }
             WarmHistoryAction::Notice => harness.warm.notify_policy_changed(&WarmChangeNotice {
@@ -283,7 +284,7 @@ async fn check_warm_history(
             WarmHistoryAction::Advance => harness.clock.advance(Duration::from_secs(1)).unwrap(),
         }
         if let Some(timer) = stale_timer {
-            reach.mark("stale turn with armed timer");
+            reached.push("stale turn with armed timer");
             assert!(
                 !timer.is_cancelled(),
                 "{session} {order:?}: stale turn cancelled the live timer"
@@ -292,7 +293,7 @@ async fn check_warm_history(
         join_history_policy_tasks(&harness, &mut current_tasks).await;
         while let Ok((target, asked_model)) = observed_queries.try_recv() {
             if matches!(action, WarmHistoryAction::Notice) {
-                reach.mark("policy notice with live lookup");
+                reached.push("policy notice with live lookup");
             }
             let target_index = sessions
                 .iter()
@@ -321,6 +322,9 @@ async fn check_warm_history(
                     .map(|(_, model)| SettingValueId(model.to_owned())),
                 "{id} after {session} {action:?} {order:?}",
             );
+        }
+        for label in reached.drain(..) {
+            reach.mark(label);
         }
     }
 
@@ -359,9 +363,9 @@ async fn check_warm_history(
             .expect("the fire timer rechecks policy"),
         (session.clone(), None)
     );
-    reach.mark("due timer for newest run");
     harness.warm.shutdown().await;
     assert_eq!(harness.attempts(), 1);
+    reach.mark("due timer for newest run");
 }
 
 fn unload_history_session(harness: &Harness, session: &str, run: WarmRun) {

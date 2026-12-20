@@ -5,18 +5,13 @@
     reason = "A missing fixture account, control signal, or admitted operation must fail the test."
 )]
 
+use central_engine_test_support::reach::ReachTracker;
 use codex_router_antigravity_pool::profile_lock::lock_file;
-const GEMINI: &str = "gemini-4-neon";
-const OPUS: &str = "claude-opus";
-fn sid(target: &SessionRef) -> String {
-    String::from(target.session_id.clone())
-}
-use collaboration_protocol::{OperationId, SessionRef};
-
+use collaboration_protocol::SessionRef;
 use hegel::generators as gs;
+use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use std::{
     fs::TryLockError,
-    path::PathBuf,
     sync::{Arc, Barrier, Mutex},
     time::Duration,
 };
@@ -24,6 +19,12 @@ use switchboard_message_custody::wake_handover::WakeHandoverOutcome;
 use tokio::sync::oneshot;
 
 const SEED: u64 = 0xa676;
+const GEMINI: &str = "gemini-4-neon";
+const OPUS: &str = "claude-opus";
+
+fn sid(target: &SessionRef) -> String {
+    String::from(target.session_id.clone())
+}
 
 async fn drain(supervisor: &codex_router_host::ExternalProviderSupervisor) {
     supervisor.drain_fixture_operation_tasks().await;
@@ -289,13 +290,13 @@ fn draw(case: &hegel::TestCase) -> Action {
     }
 }
 
-async fn generated_history(count: usize, actions: Vec<(usize, Action)>) {
+async fn generated_history(count: usize, actions: Vec<(usize, Action)>, reach: &mut ReachTracker) {
     let (_root, mut history) = start_history!(count, true);
 
-    history
-        .host
-        .set_work_roots(vec![history.root.join("boot-root")]);
+    let boot_root = history.root.join("boot-root");
+    history.host.set_work_roots(vec![boot_root]);
     history.host.attach_approval_probe();
+    let mut last_runs = Vec::with_capacity(count);
     for index in 0..history.accounts.len() {
         let account = history.accounts[index];
         let target = history.target(index);
@@ -303,7 +304,7 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>) {
             assert!(history.pool.runtime_retired(account), "I9: boot retired");
             history.reauth(account).await;
         }
-        history.load(&target).await;
+        last_runs.push(history.load(&target).await);
         assert!(
             history.host.received_approval_hook(account),
             "I9: revival inherits endpoint hooks"
@@ -342,11 +343,7 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>) {
     );
     let roots = vec![history.root.join("new-root")];
     history.host.set_work_roots(roots.clone());
-    assert_eq!(
-        history.host.work_roots(),
-        roots,
-        "I4: work roots after replacement"
-    );
+    assert_eq!(history.host.work_roots(), roots, "I4: updated roots");
     assert_eq!(
         history.host.inspected_mode(&first).await.as_deref(),
         Some("auto"),
@@ -354,7 +351,7 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>) {
     );
     history.assert_suppressed(&first, &second, true).await;
     drain(&history.host.supervisor).await;
-    history.load(&first).await;
+    last_runs[0] = history.load(&first).await;
     history.warm(&first).await;
 
     // Two different suppression mechanisms are exercised before generated policy changes.
@@ -389,60 +386,65 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>) {
     history.assert_suppressed(&first, &second, true).await;
     drain(&history.host.supervisor).await;
     history.reauth(first_account).await;
-    history.load(&first).await;
+    last_runs[0] = history.load(&first).await;
 
-    let mut held: Option<(SessionRef, OperationId)> = None;
+    let models = Arc::clone(&history.host.models);
+    let mut held = None;
     let mut created = Vec::new();
-    let mut roots: Vec<PathBuf> = history.host.work_roots();
-    for (index, action) in actions {
+    let mut roots = history.host.work_roots();
+    let mut actions = actions.into_iter().peekable();
+    while let Some((index, action)) = actions.next() {
         let target = history.target(index);
         let account = history.accounts[index];
-        let is_live = history.host.supervisor.owner_session_snapshot_for_test(&target)
-            .is_some_and(|snapshot| matches!(snapshot.lifecycle, provider_session_machines::session_lifecycle_machine::SessionLifecycle::Live { .. }));
+        let current_model = || models.model_for_local_session(&sid(&target));
+        let supervisor = &history.host.supervisor;
+        let is_live = supervisor
+            .owner_session_snapshot_for_test(&target)
+            .is_some_and(|snapshot| matches!(snapshot.lifecycle, SessionLifecycle::Live { .. }));
+        let mut reached = None;
         match action {
             Action::Create if held.is_none() && !history.pool.is_endpoint_retired() => {
                 created.push(history.create().await);
+                reached = Some("create");
             }
             Action::RealPrompt { hold } if held.is_none() && is_live => {
                 let operation = history.prompt(&target, hold).await;
                 if hold {
                     held = Some((target.clone(), operation));
                 }
+                reached = Some(if hold { "prompt_hold" } else { "prompt_idle" });
             }
             Action::Release => {
                 if let Some((target, operation)) = held.take() {
                     history.host.release_turn(&target);
                     history.settled(operation).await;
+                    reached = Some("release_busy");
                 }
             }
-            Action::Advance(minutes) => history
-                .clock
-                .advance(Duration::from_secs(u64::from(minutes) * 60))
-                .expect("manual advance"),
+            Action::Advance(minutes) => {
+                let elapsed = Duration::from_secs(u64::from(minutes) * 60);
+                history.clock.advance(elapsed).expect("manual advance");
+                reached = Some("advance");
+            }
             Action::Reauth { fail } if held.is_none() && !history.pool.is_endpoint_retired() => {
-                history
-                    .host
-                    .supervisor
-                    .drain_fixture_operation_tasks()
-                    .await;
-
+                drain(supervisor).await;
                 history.reauth(account).await;
-
                 if fail {
                     history.host.fail_next_child_start(account);
-                    assert!(!history.host.fence_dispatch(&target).await);
-
+                }
+                assert_eq!(history.host.fence_dispatch(&target).await, !fail);
+                assert_eq!(current_model(), None, "I5: reauth");
+                if fail {
                     assert!(history.pool.runtime_retired(account));
+                    history.assert_passive(&target, last_runs[index]).await;
+                    reached = Some("reauth_fail_retires");
                 } else {
-                    assert!(history.host.fence_dispatch(&target).await);
-                    assert!(
-                        history
-                            .host
-                            .models
-                            .model_for_local_session(&sid(&target))
-                            .is_none()
-                    );
-                    history.load(&target).await;
+                    // Let a generated reload on this account exercise the unloaded door.
+                    if !matches!(actions.peek(), Some((next, Action::ReloadOrClose { close: false })) if *next == index)
+                    {
+                        last_runs[index] = history.load(&target).await;
+                    }
+                    reached = Some("reauth_ok");
                 }
                 for created in &created {
                     assert_eq!(
@@ -453,7 +455,10 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>) {
                 }
             }
             Action::Exit if held.is_none() && history.pool.passive_live_door(account).is_ok() => {
-                history.exit(account).await
+                history.exit(account).await;
+                assert_eq!(current_model(), None, "I5: exit");
+                history.assert_passive(&target, last_runs[index]).await;
+                reached = Some("exit_live");
             }
             Action::Wake if held.is_none() => {
                 let answer = history.host.wake(&history.wake_request(&target)).await;
@@ -463,62 +468,59 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>) {
                         WakeHandoverOutcome::Accepted { .. } | WakeHandoverOutcome::Deferred
                     ))
                 ));
-                history
-                    .host
-                    .supervisor
-                    .drain_fixture_operation_tasks()
-                    .await;
+                drain(supervisor).await;
+                reached = Some("wake");
             }
-            Action::Policy { disabled } => history.disable_session(&target, disabled),
+            Action::Policy { disabled } => {
+                history.disable_session(&target, disabled);
+                reached = Some("policy_toggle");
+            }
             Action::Model { opus } if held.is_none() && is_live => {
                 let expected = if opus { OPUS } else { GEMINI };
-                if history
-                    .host
-                    .models
-                    .model_for_local_session(&sid(&target))
-                    .is_some_and(|model| model.0 != expected)
-                {
+                if current_model().is_some_and(|model| model.0 != expected) {
                     history.set_model(&target, expected).await;
+                    reached = Some("model_switch");
                 }
             }
             Action::LateRoots => {
                 roots = vec![history.root.join(format!("later-root-{index}"))];
                 history.host.set_work_roots(roots.clone());
+                reached = Some("late_roots");
             }
             Action::LateObserver => {
                 let _secondary = history.host.observe_owners();
+                reached = Some("late_observer");
             }
             Action::ReloadOrClose { close: true } if held.is_none() => {
                 if let Some(target) = created.pop()
-                    && history
-                        .host
-                        .supervisor
+                    && supervisor
                         .owner_session_snapshot_for_test(&target)
                         .is_some()
                 {
                     history.close(&target).await;
+                    reached = Some("close_created");
                 }
             }
             Action::ReloadOrClose { close: false }
                 if held.is_none() && !is_live && !history.pool.runtime_retired(account) =>
             {
-                history.load(&target).await;
+                last_runs[index] = history.load(&target).await;
+                reached = Some("reload_unloaded");
             }
             _ => {}
         }
         while let Ok(frame) = history.host.provider_frames.try_recv() {
             history.check_frame(&frame);
         }
-        assert_eq!(
-            history.host.work_roots(),
-            roots,
-            "I4/M4: endpoint's latest work roots"
-        );
+        assert_eq!(history.host.work_roots(), roots, "I4/M4: latest work roots");
         assert_eq!(
             history.host.schedule_is_active(&target),
             !history.pool.is_endpoint_retired(),
             "I3/M3: active iff pool not retired"
         );
+        if let Some(label) = reached {
+            reach.mark(label);
+        }
     }
     if let Some((target, operation)) = held {
         history.host.release_turn(&target);
@@ -531,22 +533,42 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>) {
 #[test]
 fn multi_account_cache_warm_histories() {
     eprintln!("multi-account cache warm seed {SEED:#x}");
+    let mut reach = ReachTracker::new(&[
+        "create",
+        "prompt_idle",
+        "prompt_hold",
+        "release_busy",
+        "advance",
+        "reauth_ok",
+        "reauth_fail_retires",
+        "exit_live",
+        "wake",
+        "policy_toggle",
+        "model_switch",
+        "late_roots",
+        "late_observer",
+        "close_created",
+        "reload_unloaded",
+    ]);
     hegel::Hegel::new(|case| {
         let accounts = case.draw(gs::integers::<usize>().min_value(3).max_value(4));
         let steps = case.draw(gs::integers::<usize>().min_value(25).max_value(45));
-        let actions = (0..steps)
-            .map(|_| {
-                (
-                    case.draw(gs::integers::<usize>().max_value(accounts - 1)),
-                    draw(&case),
-                )
-            })
-            .collect();
+        let mut actions = Vec::with_capacity(steps);
+        while actions.len() < steps {
+            let index = case.draw(gs::integers::<usize>().max_value(accounts - 1));
+            let action = draw(&case);
+            let pair_reload =
+                matches!(action, Action::Reauth { fail: false }) && case.draw(gs::booleans());
+            actions.push((index, action));
+            if pair_reload && actions.len() < steps {
+                actions.push((index, Action::ReloadOrClose { close: false }));
+            }
+        }
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("history runtime")
-            .block_on(generated_history(accounts, actions));
+            .block_on(generated_history(accounts, actions, &mut reach));
     })
     .settings(
         hegel::Settings::new()
@@ -555,6 +577,8 @@ fn multi_account_cache_warm_histories() {
             .suppress_health_check([hegel::HealthCheck::TooSlow]),
     )
     .run();
+    eprintln!("{reach:?}");
+    reach.assert_all_reached();
 }
 
 #[tokio::test]
