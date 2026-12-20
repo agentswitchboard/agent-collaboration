@@ -67,14 +67,16 @@ impl ProviderOperationStore {
     }
 
     /// Even an unreadable or ambiguous provider record rules out interactive admission.
+    /// We never delete `provider_session_records` rows. Future deletions must preserve the managed ID reservation.
     pub async fn has_any_provider_session_record(
         &mut self,
         session_id: &workspace_ids::SessionId,
     ) -> Result<bool, ProviderOperationStoreError> {
-        Ok(sqlx::query_scalar::<_, i64>(
+        let target_session_id = session_id.as_str();
+        Ok(sqlx::query_scalar!(
             "SELECT 1 FROM provider_session_records WHERE target_session_id = ? LIMIT 1",
+            target_session_id,
         )
-        .bind(session_id.as_str())
         .fetch_optional(&mut self.connection)
         .await?
         .is_some())
@@ -84,11 +86,9 @@ impl ProviderOperationStore {
     pub async fn managed_session_ids(
         &mut self,
     ) -> Result<std::collections::BTreeSet<String>, ProviderOperationStoreError> {
-        let ids = sqlx::query_scalar::<_, String>(
-            "SELECT target_session_id FROM provider_session_records",
-        )
-        .fetch_all(&mut self.connection)
-        .await?;
+        let ids = sqlx::query_scalar!("SELECT target_session_id FROM provider_session_records")
+            .fetch_all(&mut self.connection)
+            .await?;
         Ok(ids.into_iter().collect())
     }
 

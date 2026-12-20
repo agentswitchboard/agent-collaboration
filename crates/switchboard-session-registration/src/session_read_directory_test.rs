@@ -6,7 +6,8 @@ use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAc
 use serde_json::json;
 use switchboard_credentials_store::{SessionCredentialWrite, StoredCredentialHarness};
 use switchboard_session_store::{
-    ProviderSessionRecord, ProviderSessionResumeInputs, StoredHarness,
+    ProviderRegistrationCreator, ProviderRegistrationLaunch, ProviderSessionBinding,
+    ProviderSessionRecord, ProviderSessionResumeInputs, StoredHarness, StoredSessionKind,
 };
 
 use super::*;
@@ -70,12 +71,7 @@ impl Rig {
             .await
     }
 
-    async fn record_at_endpoint(
-        &self,
-        session_id: &str,
-        endpoint: &str,
-        registered: Option<StoredHarness>,
-    ) -> SessionRef {
+    fn provider_record(session_id: &str, endpoint: &str) -> ProviderSessionRecord {
         let target: SessionRef = serde_json::from_value(json!({
             "endpoint": { "endpointId": endpoint, "serviceId": SERVICE },
             "sessionId": session_id,
@@ -83,9 +79,9 @@ impl Rig {
         .expect("target");
         let authority: ProviderIdentity =
             serde_json::from_value(json!({"humanId": "fixture-owner"})).expect("identity");
-        let record = ProviderSessionRecord {
+        ProviderSessionRecord {
             antigravity_account_id: None,
-            target: target.clone(),
+            target,
             working_directory: "/fixture/project".to_owned().try_into().expect("dir"),
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
@@ -94,34 +90,51 @@ impl Rig {
             approver: authority,
             updated_at_ms: 10,
             resume: ProviderSessionResumeInputs::default(),
+        }
+    }
+
+    async fn record_launch(
+        &self,
+        record: &ProviderSessionRecord,
+        agent_program: StoredHarness,
+    ) -> ProviderRegistrationAttachment {
+        let attachment = ProviderRegistrationAttachment {
+            machine_id: MACHINE.parse().unwrap(),
+            organization_id: ORG.parse().unwrap(),
+            enrollment_id: ENROLLMENT.parse().unwrap(),
+            workspace_id: WORKSPACE.parse().unwrap(),
         };
-        let mut sessions = self.sessions.lock().await;
+        self.sessions
+            .lock()
+            .await
+            .record_provider_launch(
+                record,
+                &attachment,
+                &ProviderRegistrationLaunch {
+                    agent_program,
+                    session_kind: StoredSessionKind::Ordinary {},
+                    creator: ProviderRegistrationCreator::RouterOperator,
+                },
+            )
+            .await
+            .unwrap();
+        attachment
+    }
+
+    async fn record_at_endpoint(
+        &self,
+        session_id: &str,
+        endpoint: &str,
+        registered: Option<StoredHarness>,
+    ) -> SessionRef {
+        let record = Self::provider_record(session_id, endpoint);
         if let Some(agent_program) = registered {
-            use switchboard_session_store::{
-                ProviderRegistrationAttachment, ProviderRegistrationCreator,
-                ProviderRegistrationLaunch, ProviderSessionBinding, StoredSessionKind,
-            };
-            let attachment = ProviderRegistrationAttachment {
-                machine_id: MACHINE.parse().unwrap(),
-                organization_id: ORG.parse().unwrap(),
-                enrollment_id: ENROLLMENT.parse().unwrap(),
-                workspace_id: WORKSPACE.parse().unwrap(),
-            };
-            sessions
-                .record_provider_launch(
-                    &record,
-                    &attachment,
-                    &ProviderRegistrationLaunch {
-                        agent_program,
-                        session_kind: StoredSessionKind::Ordinary {},
-                        creator: ProviderRegistrationCreator::RouterOperator,
-                    },
-                )
+            let attachment = self.record_launch(&record, agent_program).await;
+            self.sessions
+                .lock()
                 .await
-                .unwrap();
-            sessions
                 .save_provider_registration(
-                    &target,
+                    &record.target,
                     &attachment,
                     &ProviderSessionBinding::new(
                         "019abcde-f001-7a23-8b45-6789abcdef25".parse().unwrap(),
@@ -131,9 +144,14 @@ impl Rig {
                 .await
                 .unwrap();
         } else {
-            sessions.record_session(&record).await.expect("recorded");
+            self.sessions
+                .lock()
+                .await
+                .record_session(&record)
+                .await
+                .expect("recorded");
         }
-        target
+        record.target
     }
 
     async fn bind_to_workspace(&self, session_id: &str, attachment_generation: i64) {
@@ -334,14 +352,18 @@ async fn interactive_reads_require_the_current_enrollment_and_target() {
     let rig = Rig::open().await;
     let id = read_id("interactive");
     rig.bind_to_workspace(id.as_str(), 1).await;
-    for (enrollment, visible) in [(ENROLLMENT, true), (SERVICE, false)] {
+    for (enrollment, endpoint, visible) in [
+        (ENROLLMENT, ENDPOINT, true),
+        (SERVICE, ENDPOINT, false),
+        (ENROLLMENT, "codex-local", false),
+    ] {
         rig.sessions
             .lock()
             .await
             .restrict_registered_reads(move |target, attachment| {
                 attachment.enrollment_id.as_str() == enrollment
                     && String::from(target.session_id.clone()) == "interactive"
-                    && String::from(target.endpoint.endpoint_id.clone()) == ENDPOINT
+                    && String::from(target.endpoint.endpoint_id.clone()) == endpoint
                     && String::from(target.endpoint.service_id.clone()) == SERVICE
             });
         assert_eq!(rig.directory.locate(&id).await.is_some(), visible);
@@ -414,6 +436,18 @@ async fn ambiguous_provider_id_never_falls_back_to_the_credential() {
         .await;
     rig.bind_to_workspace("duplicate", 1).await;
     assert!(rig.directory.locate(&read_id("duplicate")).await.is_none());
+    assert!(rig.workspaces().await.is_empty());
+}
+
+#[tokio::test]
+async fn launched_provider_with_credential_cannot_become_interactive() {
+    let rig = Rig::open().await;
+    let id = read_id("pending-registration");
+    let record = Rig::provider_record(id.as_str(), ENDPOINT);
+    rig.record_launch(&record, StoredHarness::Claude).await;
+    rig.bind_to_workspace(id.as_str(), 1).await;
+
+    assert!(rig.directory.locate(&id).await.is_none());
     assert!(rig.workspaces().await.is_empty());
 }
 
