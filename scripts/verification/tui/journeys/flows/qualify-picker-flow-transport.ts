@@ -84,6 +84,8 @@ export async function qualifyPickerFlowTransport(plan: AuthoredFlowPlan): Promis
 				checkpoint: 'startup',
 				bytes: frame.bytes,
 				grid: frame.grid,
+				initialColumns: driver.initialColumns,
+				initialRows: driver.initialRows,
 				resizes: frame.resizes,
 				columns: 120,
 				rows: 36,

@@ -278,6 +278,8 @@ export function quotaOptionBindings(
 						rows,
 						bytes: final.bytes,
 						grid: final.grid,
+						initialColumns: context.driver.initialColumns,
+						initialRows: context.driver.initialRows,
 						resizes: final.resizes,
 					});
 					if (!help) marked = await verifySelected({ ...context, frame: final });
