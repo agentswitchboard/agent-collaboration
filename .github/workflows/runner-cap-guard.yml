@@ -1,0 +1,39 @@
+name: Ubicloud runner cap guard
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: runner-cap-guard
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    if: github.repository == 'agentswitchboard/agent-collaboration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - name: Check Ubicloud spend and queued jobs
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CAP_GUARD_GH_TOKEN: ${{ secrets.CAP_GUARD_GH_TOKEN }}
+          UBICLOUD_MONTHLY_CAP_USD: ${{ vars.UBICLOUD_MONTHLY_CAP_USD || '32' }}
+          UBICLOUD_GUARD_FRACTION: ${{ vars.UBICLOUD_GUARD_FRACTION || '0.85' }}
+          UBICLOUD_STUCK_QUEUE_SECONDS: ${{ vars.UBICLOUD_STUCK_QUEUE_SECONDS || '300' }}
+          UBICLOUD_TEST_BUILDER_RUNNER: ${{ vars.TEST_BUILDER_RUNNER || '' }}
+          UBICLOUD_PREFERRED_RUNNER: ${{ vars.UBICLOUD_PREFERRED_RUNNER || '' }}
+          UBICLOUD_CAP_TRIPPED_MONTH: ${{ vars.UBICLOUD_CAP_TRIPPED_MONTH || '' }}
+        run: node verification/tooling/runner-cap-guard.ts

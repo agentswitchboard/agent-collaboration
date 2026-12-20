@@ -34,6 +34,40 @@ pull requests can queue when the available runner pool is smaller.
 | CI Gate | Always | Reject invalid plans, missing Rust coverage for Worker or tests, and unsuccessful required jobs in both waves. |
 | Prune superseded main caches | Rust pushes to main after writers and gate | Check writer start times, replacement keys and the repository-wide 10 GB budget. |
 
+## Workspace test runner and spending guard
+
+Only **Build workspace tests** (`test-builder`) reads `vars.TEST_BUILDER_RUNNER`.
+It defaults to GitHub Free `ubuntu-latest`. External fork PRs always use that
+runner. To target a 3.5–4.5 minute build, set the repository or organization
+variable to `ubicloud-standard-8` (8 vCPU, 32 GB, $0.005/min), turn Premium
+OFF and set a **$32 console cutoff** in Ubicloud. To return to GitHub without
+a commit, set `TEST_BUILDER_RUNNER` to `ubuntu-latest`.
+
+On the upstream repository, [Ubicloud runner cap guard](.github/workflows/runner-cap-guard.yml)
+runs every 30 minutes or by manual dispatch. It estimates UTC month-to-date
+spend from GitHub Actions runs of **Validate changes**, counting all attempts,
+rounding each started job up to whole minutes and subtracting no credits.
+Unknown Ubicloud labels warn and cost $0.010/min in the estimate. The console
+cutoff still matters because spend can grow between checks.
+
+- At **85% ($27.20 of $32)** the guard switches the builder to GitHub and
+  records the UTC month in `UBICLOUD_CAP_TRIPPED_MONTH`. A Ubicloud job
+  queued for **five minutes** at a check also triggers failover. The guard
+  cancels and reruns affected workflows. Check the summary for any pending
+  cancellations or reruns that need manual recovery.
+- Without the optional `CAP_GUARD_GH_TOKEN` secret, either trigger fails the
+  check and reports the spend and manual fix in the step summary. With the
+  secret, grant it repository Variables write access. The workflow uses
+  `GITHUB_TOKEN` for Actions reads, cancellations and reruns.
+- Set `UBICLOUD_PREFERRED_RUNNER` to `ubicloud-standard-8` to opt into
+  restoration after a budget trip. In a later UTC month, with no active trip,
+  spend below half the cap and the builder still on `ubuntu-latest`, the guard
+  restores the preference and clears the month. Clear the month when switching
+  manually to keep GitHub selected. Queue failover alone sets no month.
+
+Repository variables `UBICLOUD_MONTHLY_CAP_USD`, `UBICLOUD_GUARD_FRACTION` and
+`UBICLOUD_STUCK_QUEUE_SECONDS` override the defaults of 32, 0.85 and 300.
+
 ## Release and cache ownership
 
 | Job in `release.yml` | When it runs | What to check on failure |
@@ -47,9 +81,12 @@ SQLx owns its tools. The workspace builder saves the test cache and the first
 workspace slice saves the pinned SQLite shell. The Worker test builder saves
 the `wasm` cache, worker-build and the pinned workerd/Miniflare directory.
 **Build production Central Worker WASM** owns the separate `wasm-release`
-cache. Wire contracts and doctests restore the workspace builder's `test` cache.
-Other jobs read those caches. Only the Linux pruning jobs have Actions write
-permission. The two pruning scripts manage disjoint key families.
+cache. On Ubicloud the builder's transparent 30 GB NVMe cache is isolated
+from GitHub's 10 GB cache. `wire-contracts-doctests` therefore owns its own
+`wire-contracts` family on GitHub, saved only on main pushes. Pruning waits
+for both writers and can retire older GitHub keys even when the builder
+saves no new `test` key there. The two pruning scripts manage disjoint key
+families. Actions write access also lets the runner guard recover stuck runs.
 
 For CI failures use the review checks and investigation skills below. For
 process journeys, Worker tests and release evidence use the verification skill.

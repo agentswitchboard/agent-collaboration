@@ -126,6 +126,27 @@ jq '[.[] | select(.id == 103 or .id == 203)]
       and .keepKey == "v1-rust-wasm-release-Linux-x64-aaaaaaaa-22222222"
       and [.delete[].id] == [104])' > /dev/null
 
+# Ubicloud saves the builder's test cache off GitHub. Even with identical key
+# suffixes, each GitHub writer must replace only its own predecessor.
+jq '[.[] | select(.key | startswith("v1-rust-"))]
+  | . + [.[] | select(.id == 103 or .id == 203)
+      | (.id += 1 | .key |= sub("-wasm-"; "-wasm-release-")),
+        (.id += 2 | .key |= sub("-wasm-"; "-wire-contracts-"))]
+  | map(select(.id != 201))' "$fixture_root/inventory.json" |
+  bash "$prune_script" --plan "$writers_started_at" |
+  jq -e 'length == 6
+    and any(.[]; .family == "v1-rust-test-Linux-x64" and .keepKey == null
+      and .reason == "No key saved in this run" and .delete == [])
+    and ([.[] | select(.keepKey != null)
+      | select(.keepKey == (.family + "-aaaaaaaa-22222222"))
+      | {key: .family, value: [.delete[].id]}] | from_entries) == {
+        "v1-rust-static-Linux-x64": [100],
+        "v1-rust-e2e-Linux-x64": [102],
+        "v1-rust-wasm-Linux-x64": [103],
+        "v1-rust-wasm-release-Linux-x64": [104],
+        "v1-rust-wire-contracts-Linux-x64": [105]
+      }' > /dev/null
+
 # A fresh Static save must preserve a restore-only reader's different prefix.
 printf '%s\n' '[
   {"id":90,"key":"v1-rust-static-Linux-x64-46306b92-415577a5","ref":"refs/heads/main","createdAt":"2026-11-19T14:33:10Z","sizeInBytes":10},
@@ -281,6 +302,7 @@ fi
 # (counting it would mark the old keys as saved and refuse the plan).
 consolidated_writers=(
   'Checks: Clippy, Lint and TS' 'Checks: SQLx and Local E2E' 'Build workspace tests'
+  'Wire contracts and command authority doctests'
   'Build Central Worker test bundles' 'Build production Central Worker WASM' 'Test Rust workspace (1/4)'
 )
 for deciding_writer in "${consolidated_writers[@]}"; do
