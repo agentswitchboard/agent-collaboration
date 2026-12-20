@@ -93,6 +93,7 @@ async fn refuses_a_warm_prompt_authorized_for_another_model(
         .submit_warm_owner_prompt(
             request,
             crate::provider_cache_warm::WarmRun {
+                owner_seq: 1,
                 owner: snapshot.owner,
                 generation,
             },

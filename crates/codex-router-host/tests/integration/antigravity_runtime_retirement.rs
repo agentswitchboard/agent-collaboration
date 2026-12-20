@@ -8,6 +8,9 @@ use collaboration_client::{ClientError, ConversationClientError};
 use collaboration_protocol::EndpointAvailability;
 use rustix::process::{Pid, Signal, kill_process};
 
+#[path = "antigravity_cache_warm.rs"]
+mod antigravity_cache_warm;
+
 fn child_pids(rig: &Rig, index: usize) -> Vec<Pid> {
     fs::read_to_string(rig.profile(index).join("starts"))
         .unwrap()

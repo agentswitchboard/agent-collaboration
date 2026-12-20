@@ -32,18 +32,11 @@ pub(super) async fn inspect(
     .map_err(|_| failure(ProviderInspectFailureKind::Unavailable, &target))?
     .map_err(|_| failure(ProviderInspectFailureKind::Unavailable, &target))?
     .ok_or_else(|| failure(ProviderInspectFailureKind::NotFound, &target))?;
-    if let Some(profile) = supervisor
+    supervisor
         .inner
-        .bindings
-        .get(&target.endpoint)
-        .and_then(|b| b.profile.as_ref())
-        && let Some(id) = record.antigravity_account_id
-    {
-        profile
-            .pool
-            .record_pin(String::from(target.session_id.clone()), id)
-            .map_err(|_| failure(ProviderInspectFailureKind::Unavailable, &target))?;
-    }
+        .ensure_session_pin(&target)
+        .await
+        .map_err(|_| failure(ProviderInspectFailureKind::Unavailable, &target))?;
     let binding = supervisor
         .inner
         .for_session(&target)
@@ -87,7 +80,7 @@ pub(super) async fn inspect(
     } else {
         ProviderHistoryAvailability::HistoryUnavailable
     };
-    let work_roots = effective_work_roots(&binding.session_setup.work_roots(), &record);
+    let work_roots = effective_work_roots(&supervisor.work_roots_for(&target.endpoint), &record);
     let requested_mode = record.resume.requested_mode.or_else(|| {
         binding
             .session_setup

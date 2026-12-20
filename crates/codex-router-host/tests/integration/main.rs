@@ -36,6 +36,7 @@ mod joined_wake_stack;
 mod journal_failure_isolation;
 mod maintenance_authority;
 mod managed_codex_admission;
+mod multi_account_cache_warm_fuzz;
 mod native_claude_catalogue;
 #[path = "../support/operator_client.rs"]
 mod operator_client;
@@ -120,4 +121,5 @@ async fn provider_socket_event(
 }
 
 #[cfg(test)]
+// The real-stdio Antigravity cache-warm journeys share this root's account rig.
 mod antigravity_stateful_pbt;

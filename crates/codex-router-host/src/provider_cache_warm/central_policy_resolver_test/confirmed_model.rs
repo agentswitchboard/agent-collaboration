@@ -49,6 +49,43 @@ async fn resolved_cadence(
     resolved.cadence
 }
 
+#[test]
+fn a_coalesced_reload_clears_the_previous_generations_confirmed_model() {
+    let (sent, _prompts) = mpsc::unbounded_channel();
+    let warm = ProviderCacheWarm::for_managed_provider(
+        ProviderKind::ClaudeCode,
+        None,
+        claude_endpoint(),
+        Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        Arc::new(RecordingSubmitter {
+            attempts: AtomicUsize::new(0),
+            sent,
+        }),
+        Arc::default(),
+    )
+    .expect("Claude has a warm adapter");
+    let run = fixture_run();
+    let not_live = SessionOwnerMachine::new(run.owner).snapshot();
+    let model = SettingValueId(OVERRIDDEN_MODEL.to_owned());
+    let confirmed = live_snapshot(ObservedSetting::Confirmed(model.clone()));
+    warm.observe(LOCAL_SESSION, run.owner_seq, &not_live, &confirmed);
+    assert_eq!(
+        warm.model_ledger().model_for_local_session(LOCAL_SESSION),
+        Some(model)
+    );
+
+    let mut reloaded = live_snapshot(ObservedSetting::Unknown);
+    reloaded.lifecycle = SessionLifecycle::Live {
+        generation: SessionGeneration::from_number(run.generation.number() + 1),
+    };
+    warm.observe(LOCAL_SESSION, run.owner_seq, &confirmed, &reloaded);
+
+    assert_eq!(
+        warm.model_ledger().model_for_local_session(LOCAL_SESSION),
+        None
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_runtime_lookup_names_the_model_the_owner_confirmed() {
     // Arrange: the owner disables Claude on this machine for one model only.
@@ -99,8 +136,8 @@ async fn the_runtime_lookup_names_the_model_the_owner_confirmed() {
     let confirmed = live_snapshot(ObservedSetting::Confirmed(SettingValueId(
         " Claude-Opus-4.5 ".to_owned(),
     )));
-    warm.observe(LOCAL_SESSION, &not_live, &confirmed);
     let run = fixture_run();
+    warm.observe(LOCAL_SESSION, run.owner_seq, &not_live, &confirmed);
     warm.observe_live_event(
         LOCAL_SESSION,
         run,
@@ -130,7 +167,7 @@ async fn the_runtime_lookup_names_the_model_the_owner_confirmed() {
 
     // Act: the owner no longer knows the model.
     let unknown = live_snapshot(ObservedSetting::Unknown);
-    warm.observe(LOCAL_SESSION, &confirmed, &unknown);
+    warm.observe(LOCAL_SESSION, run.owner_seq, &confirmed, &unknown);
 
     // Assert: the change alone re-resolves the idle session, now harness-wide.
     assert_eq!(

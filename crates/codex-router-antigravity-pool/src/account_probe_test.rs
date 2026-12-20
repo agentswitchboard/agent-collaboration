@@ -1,6 +1,7 @@
 use super::{
-    AntigravityAccountPool, AntigravityCliPort, AsyncSqliteStateStore, EnrolledPrincipal,
-    ModelFamily, PoolError, PromptFenceAction, lock,
+    AccountSlotEffect, AccountSlotEvent, AccountSlotMachine, AccountSlotRefusal, AccountSlotTable,
+    AntigravityAccountPool, AntigravityCliPort, AsyncSqliteStateStore, DoorEpoch,
+    EnrolledPrincipal, ModelFamily, PoolError, PromptFenceAction, lock,
 };
 use acp_provider_adapters::antigravity_profile_adapter::{
     Probe, ProbeUnavailable, Usage, UsageBucket,
@@ -19,6 +20,7 @@ use provider_session_machines::{
     },
 };
 use router_clock::{ManualClock, RuntimeClock};
+use state_machine_core::TransitionError;
 use std::{
     path::Path,
     sync::{
@@ -362,8 +364,12 @@ async fn last_current_runtime_retires_endpoint_and_selection_excludes_dead_profi
         enrolled_profiles(test_clock(), Arc::new(ProfileProbes::default())).await;
     let retired = pool.wait_endpoint_retired();
     tokio::pin!(retired);
-    let a = pool.register_live_runtime(first);
-    let b = pool.register_live_runtime(second);
+    let a = DoorEpoch(1);
+    let b = DoorEpoch(2);
+    for (id, epoch) in [(first, a), (second, b)] {
+        pool.record_boot_state(id, AccountSlotMachine::live_at_boot(0, epoch, 0))
+            .unwrap();
+    }
     assert_eq!(
         pool.select_and_reserve(ModelFamily::Gemini)
             .await
@@ -371,7 +377,10 @@ async fn last_current_runtime_retires_endpoint_and_selection_excludes_dead_profi
             .id(),
         first
     );
-    assert!(pool.retire_runtime_if_current(first, a));
+    assert!(
+        pool.transition_slot(first, AccountSlotEvent::ProcessExited { door_epoch: a })
+            .is_ok()
+    );
     assert!(futures_util::poll!(retired.as_mut()).is_pending());
     assert_eq!(
         pool.select_and_reserve(ModelFamily::Gemini)
@@ -380,9 +389,23 @@ async fn last_current_runtime_retires_endpoint_and_selection_excludes_dead_profi
             .id(),
         second
     );
-    assert!(pool.retire_runtime_if_current(second, b));
+    assert!(
+        pool.transition_slot(second, AccountSlotEvent::ProcessExited { door_epoch: b })
+            .is_ok()
+    );
     assert!(futures_util::poll!(retired.as_mut()).is_ready());
     assert!(pool.wait_endpoint_retired().now_or_never().is_some());
+    assert_eq!(
+        pool.transition_slot(
+            first,
+            AccountSlotEvent::DispatchRequested {
+                revision: 1,
+                next_door_epoch: DoorEpoch(3),
+                endpoint_retired: false,
+            }
+        ),
+        Err(TransitionError::Domain(AccountSlotRefusal::EndpointRetired))
+    );
     let Err(PoolError::NoEligible(reasons)) = pool.select_and_reserve(ModelFamily::Gemini).await
     else {
         panic!("no runtime should be available")
@@ -399,15 +422,51 @@ async fn stale_exit_cannot_retire_a_pending_or_replaced_runtime_but_failed_repla
         enrolled_profiles(test_clock(), Arc::new(ProfileProbes::default())).await;
     let retired = pool.wait_endpoint_retired();
     tokio::pin!(retired);
-    let original = pool.register_live_runtime(first);
-    let peer = pool.register_live_runtime(second);
-    assert!(pool.retire_runtime_if_current(second, peer));
-    let pending = pool.begin_runtime_replacement(first);
-    assert!(!pool.retire_runtime_if_current(first, original));
+    let original = DoorEpoch(1);
+    let peer = DoorEpoch(2);
+    for (id, epoch) in [(first, original), (second, peer)] {
+        pool.record_boot_state(id, AccountSlotMachine::live_at_boot(0, epoch, 0))
+            .unwrap();
+    }
+    let exit =
+        |id, door_epoch| pool.transition_slot(id, AccountSlotEvent::ProcessExited { door_epoch });
+    let dispatch = |revision, next_door_epoch| {
+        pool.transition_slot(
+            first,
+            AccountSlotEvent::DispatchRequested {
+                revision,
+                next_door_epoch,
+                endpoint_retired: false,
+            },
+        )
+    };
+    assert!(exit(second, peer).is_ok());
+    let replacement = DoorEpoch(3);
+    assert_eq!(
+        dispatch(1, replacement).unwrap(),
+        [
+            AccountSlotEffect::RetireDoor {
+                door_epoch: original
+            },
+            AccountSlotEffect::StartReplacement {
+                target_revision: 1,
+                next_door_epoch: replacement
+            },
+        ]
+    );
+    assert_eq!(exit(first, original), Err(TransitionError::Stale));
     assert!(futures_util::poll!(retired.as_mut()).is_pending());
-    let replacement = pool.register_live_runtime(first);
-    assert!(!pool.retire_runtime_if_current(first, pending));
-    assert!(!pool.retire_runtime_if_current(first, original));
+    assert!(
+        pool.transition_slot(
+            first,
+            AccountSlotEvent::ReplacementSucceeded {
+                door_epoch: replacement,
+                attachment_generation: 0,
+            }
+        )
+        .is_ok()
+    );
+    assert_eq!(exit(first, original), Err(TransitionError::Stale));
     assert_eq!(
         pool.select_and_reserve(ModelFamily::Gemini)
             .await
@@ -415,10 +474,69 @@ async fn stale_exit_cannot_retire_a_pending_or_replaced_runtime_but_failed_repla
             .id(),
         first
     );
-    let failed = pool.begin_runtime_replacement(first);
-    assert!(!pool.retire_runtime_if_current(first, replacement));
+    let failed = DoorEpoch(4);
+    assert!(dispatch(2, failed).is_ok());
+    assert_eq!(exit(first, replacement), Err(TransitionError::Stale));
     assert!(futures_util::poll!(retired.as_mut()).is_pending());
-    assert!(pool.retire_runtime_if_current(first, failed));
+    assert!(
+        pool.transition_slot(
+            first,
+            AccountSlotEvent::ReplacementFailed { door_epoch: failed }
+        )
+        .is_ok()
+    );
     assert!(futures_util::poll!(retired.as_mut()).is_ready());
     assert!(pool.wait_endpoint_retired().now_or_never().is_some());
+}
+
+#[tokio::test]
+async fn panicked_starter_retires_only_its_slot_and_shutdown_drains_live_doors() {
+    let clock = test_clock();
+    let (root, pool, [first, second]) =
+        enrolled_profiles(clock.clone(), Arc::new(ProfileProbes::default())).await;
+    let (retired, mut retired_events) = tokio::sync::mpsc::unbounded_channel();
+    let table = Arc::new(AccountSlotTable::new(
+        pool.clone(),
+        (),
+        |(), _| {},
+        move |door| {
+            let retired = retired.clone();
+            async move { retired.send(door).unwrap() }
+        },
+    ));
+    table.install_boot(first, 0, Arc::new(first)).unwrap();
+    table.install_boot(second, 0, Arc::new(second)).unwrap();
+    let account = AntigravityAccountId::try_from(first).unwrap();
+    let now = clock.utc_now();
+    let attempt = new_identity(now).unwrap();
+    let exclusive = super::profile_lock::lock_file(root.path(), first).unwrap();
+    fs2::FileExt::try_lock_exclusive(&exclusive).unwrap();
+    pool.store
+        .begin_reauth(account, attempt, false, now)
+        .await
+        .unwrap();
+    pool.store
+        .finish_reauth(account, attempt, ReauthResult::Valid, now)
+        .await
+        .unwrap();
+    drop(exclusive);
+
+    let lease = pool.dispatch_lease(first).await.unwrap();
+    let result = table
+        .ensure_door_for_revision(first, &lease, |_| async {
+            panic!("starter panicked");
+        })
+        .await;
+    assert!(matches!(result, Err(PoolError::Unavailable)));
+    assert!(pool.runtime_retired(first));
+    assert!(!pool.is_endpoint_retired());
+    assert!(table.get(first).is_none());
+    assert_eq!(retired_events.try_recv().unwrap().as_ref(), &first);
+    assert_eq!(table.live_doors(), vec![Arc::new(second)]);
+
+    table.shutdown().await;
+    assert!(table.live_doors().is_empty());
+    assert!(pool.is_endpoint_retired());
+    assert_eq!(retired_events.try_recv().unwrap().as_ref(), &second);
+    assert!(retired_events.try_recv().is_err());
 }

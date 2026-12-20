@@ -42,6 +42,8 @@ tracing.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+central-engine-test-support.workspace = true
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 codex-acp-adapter = { path = "../codex-acp-adapter", version = "0.1.14", features = ["test-support"] }
 switchboard-session-events = { workspace = true, features = ["test-support"] }
 acp-provider-adapters = { path = "../acp-provider-adapters", version = "0.1.114", features = ["test-support"] }

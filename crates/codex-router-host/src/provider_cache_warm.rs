@@ -180,7 +180,7 @@ impl ProviderCacheWarm {
     }
 }
 
-/// Composes cache-warm adapters for started managed endpoints (`ClaudeCode` and `Cursor`).
+/// Composes cache-warm adapters for Claude Code, Cursor, and Antigravity endpoints.
 pub(crate) fn compose_provider_cache_warms(
     endpoints: Vec<(ProviderKind, EndpointRef, Option<CacheWarmSetting>)>,
     has_central: bool,
@@ -230,28 +230,35 @@ impl crate::session_owner_door::SessionOwnerSnapshotObserver for ProviderCacheWa
     fn observe(
         &self,
         session: &str,
+        owner_seq: u64,
         previous: &provider_session_machines::session_owner::SessionSnapshot,
         current: &provider_session_machines::session_owner::SessionSnapshot,
     ) {
         use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 
+        // A watch may coalesce an unload and reload into a direct generation change.
+        if previous.lifecycle != current.lifecycle
+            && let SessionLifecycle::Live { generation } = previous.lifecycle
+        {
+            let run = WarmRun {
+                owner_seq,
+                owner: previous.owner,
+                generation,
+            };
+            self.runtime.observe_live_event(
+                session,
+                run,
+                &SessionEvent::StateChanged {
+                    state: SessionState::Unloaded,
+                },
+            );
+            self.runtime.forget_session_model_for_run(session, run);
+        }
         let SessionLifecycle::Live { generation } = current.lifecycle else {
-            self.runtime.forget_session_model(session);
-            if let SessionLifecycle::Live { generation } = previous.lifecycle {
-                self.runtime.observe_live_event(
-                    session,
-                    WarmRun {
-                        owner: previous.owner,
-                        generation,
-                    },
-                    &SessionEvent::StateChanged {
-                        state: SessionState::Unloaded,
-                    },
-                );
-            }
             return;
         };
         let run = WarmRun {
+            owner_seq,
             owner: current.owner,
             generation,
         };
@@ -311,8 +318,97 @@ impl crate::session_owner_door::SessionOwnerSnapshotObserver for ProviderCacheWa
             );
         }
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn model_ledger_for_test(&self) -> Option<Arc<SessionModelLedger>> {
+        Some(self.model_ledger())
+    }
 }
 
 #[cfg(test)]
 #[path = "provider_cache_warm_test.rs"]
 mod tests;
+
+#[cfg(any(test, feature = "test-support"))]
+mod fixture_composition {
+    use super::{
+        EndpointRef, KeepWarmChangeNotice, ProviderCacheWarm, ProviderKind, RuntimeClock,
+        SessionModelLedger, SupervisorWarmPromptSubmitter, WarmPolicyResolver, WarmPromptSubmitter,
+    };
+    use crate::{
+        ExternalProviderSupervisor,
+        external_provider_supervisor::supervisor_named_points::{
+            CacheWarmHistory, ConnectMockAcp, WarmFixturePorts,
+        },
+    };
+    use std::{
+        path::PathBuf,
+        pin::Pin,
+        sync::{Arc, OnceLock},
+    };
+
+    impl ExternalProviderSupervisor {
+        pub async fn cache_warm_history_for_test(
+            root: PathBuf,
+            count: usize,
+            last_boot_retired: bool,
+            connect: ConnectMockAcp,
+        ) -> CacheWarmHistory {
+            CacheWarmHistory::new(
+                Arc::new(OnceLock::<Arc<ProviderCacheWarm>>::new()),
+                root,
+                count,
+                last_boot_retired,
+                connect,
+            )
+            .await
+        }
+    }
+    impl WarmFixturePorts for OnceLock<Arc<ProviderCacheWarm>> {
+        fn submitter(
+            &self,
+            supervisor: Arc<ExternalProviderSupervisor>,
+            store: Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
+        ) -> Arc<dyn WarmPromptSubmitter> {
+            Arc::new(SupervisorWarmPromptSubmitter::new(supervisor, store))
+        }
+        #[expect(
+            clippy::expect_used,
+            reason = "The test requires a managed Antigravity endpoint"
+        )]
+        fn install(
+            &self,
+            supervisor: &ExternalProviderSupervisor,
+            endpoint: EndpointRef,
+            clock: Arc<dyn RuntimeClock>,
+            submitter: Arc<dyn WarmPromptSubmitter>,
+            models: Arc<SessionModelLedger>,
+            resolver: Arc<dyn WarmPolicyResolver>,
+        ) {
+            let warm = ProviderCacheWarm::for_managed_provider(
+                ProviderKind::Antigravity,
+                None,
+                endpoint.clone(),
+                clock,
+                submitter,
+                models,
+            )
+            .expect("managed harness");
+            warm.install_policy_resolver(resolver);
+            assert!(supervisor.install_owner_snapshot_observer(&endpoint, warm.clone()));
+            assert!(self.set(warm).is_ok());
+        }
+        fn notify_policy_changed(&self, notice: &KeepWarmChangeNotice) {
+            if let Some(warm) = self.get() {
+                warm.notify_policy_changed(notice);
+            }
+        }
+        fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async move {
+                if let Some(warm) = self.get() {
+                    warm.shutdown().await;
+                }
+            })
+        }
+    }
+}

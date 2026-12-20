@@ -1,9 +1,5 @@
-//! What a binding's sessions are set up with, kept on the binding's runtime
-//! for its whole life (D1 R18; owner Decision 3): the work-roots rule the
-//! binding was configured with, and for each session the mode its create
-//! asked for and why the agent's mode differs. A create builds a session's
-//! folders from them; a load or resume rebuilds them from the session's
-//! record, whichever path restores it.
+//! An endpoint retains each requested mode across connection replacements.
+//! Create and restore derive session folders from endpoint roots and the stored request.
 
 pub(crate) mod session_work_roots;
 
@@ -36,25 +32,10 @@ impl RequestedModeRecord {
 
 #[derive(Debug, Default)]
 pub(crate) struct BindingSessionSetup {
-    work_roots: Mutex<ProviderWorkRoots>,
     requested_modes: Mutex<HashMap<String, RequestedModeRecord>>,
 }
 
 impl BindingSessionSetup {
-    pub(crate) fn set_work_roots(&self, work_roots: ProviderWorkRoots) {
-        *self
-            .work_roots
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = work_roots;
-    }
-
-    pub(crate) fn work_roots(&self) -> ProviderWorkRoots {
-        self.work_roots
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
     pub(crate) fn record_requested_mode(
         &self,
         provider_session_id: &str,

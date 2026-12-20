@@ -63,13 +63,15 @@ impl ProfileInspector {
                 .map(|m| ModelFamily::for_model(Some(m)))
                 .or_else(|| state.family.get(session).copied())
                 .unwrap_or(ModelFamily::Gemini);
-            state.profiles.entry(self.id).or_default().marks.insert(
-                family,
-                ExhaustionMark {
-                    observed_at: now,
-                    reset_at: refusal.reset_at,
-                },
-            );
+            if let Some(profile) = state.profiles.get_mut(&self.id) {
+                profile.marks.insert(
+                    family,
+                    ExhaustionMark {
+                        observed_at: now,
+                        reset_at: refusal.reset_at,
+                    },
+                );
+            }
             let reset = refusal
                 .reset_at
                 .map_or_else(String::new, |at| format!(", resets {}", at.to_rfc3339()));
@@ -145,12 +147,9 @@ impl TurnQuotaInspector for ProfileInspector {
                         .get(session)
                         .copied()
                         .unwrap_or(ModelFamily::Gemini);
-                    state
-                        .profiles
-                        .entry(self.id)
-                        .or_default()
-                        .marks
-                        .remove(&family);
+                    if let Some(profile) = state.profiles.get_mut(&self.id) {
+                        profile.marks.remove(&family);
+                    }
                     None
                 }
                 _ if quota_banner(response) => Some(self.failure(session, None)),

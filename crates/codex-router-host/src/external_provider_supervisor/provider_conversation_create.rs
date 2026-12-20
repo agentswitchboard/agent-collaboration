@@ -37,16 +37,16 @@ impl ExternalProviderSupervisor {
         workspace: Option<WorkspaceId>,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
         let is_full_access = self
-            .runtime_binding(&request.endpoint, &request.operation_id, None)
+            .endpoint_identity(&request.endpoint, &request.operation_id)
             .ok()
-            .and_then(|(binding, _)| {
+            .and_then(|entry| {
                 request
                     .settings
                     .as_ref()
                     .and_then(|settings| settings.mode.as_deref())
                     .map(|mode| {
                         super::provider_full_access_guard::is_full_access_mode(
-                            binding.runtime.provider,
+                            entry.identity.runtime.provider,
                             mode,
                         )
                     })
@@ -151,8 +151,8 @@ impl ExternalProviderSupervisor {
         let deadline = self.admission_deadline();
         let backend = self.clone();
         self.retain_operation(operation_id, None, async move {
-            let (binding, runtime) =
-                backend.runtime_binding(&request.endpoint, &request.operation_id, None)?;
+            let entry = backend.endpoint_identity(&request.endpoint, &request.operation_id)?;
+            let binding = entry.identity.clone();
             // Owner, 2026-11-15: "default shodu lbe -> error force agent to ask
             // -- mode auto". A Claude or Cursor start names its mode (D1 R1).
             if request
@@ -227,16 +227,19 @@ impl ExternalProviderSupervisor {
             let family = codex_router_antigravity_pool::ModelFamily::for_model(
                 request.settings.as_ref().and_then(|settings| settings.model.as_deref()),
             );
-            let (runtime, reserved) = if let Some(profile) = &runtime.profile {
+            let (runtime, reserved) = if let Some(pool) = entry.pool() {
                 let reject = |error| super::account_doors::pool_failure(error, &request.operation_id, None);
                 let held = backend.within_admission(
-                    deadline, &request.operation_id, None, profile.pool.select_and_reserve(family),
+                    deadline, &request.operation_id, None, pool.select_and_reserve(family),
                 ).await?.map_err(reject)?;
-                let selected = backend.inner.account_door(held.id(), held.lease.revision)
+                let selected = backend.inner.account_door(entry, held.id(), &held.lease)
                     .await.map_err(reject)?;
                 (selected, Some(Arc::new(held)))
             } else {
-                (runtime, None)
+                let door = entry.single().cloned().ok_or_else(|| {
+                    super::unavailable_failure(request.operation_id.clone(), None)
+                })?;
+                (door, None)
             };
             let reservation = reserved.as_ref().map(Arc::downgrade);
             let account = reserved.as_ref().map(|held| held.id());

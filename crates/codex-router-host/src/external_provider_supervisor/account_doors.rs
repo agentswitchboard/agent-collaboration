@@ -8,14 +8,242 @@ use crate::provider_session_setup::BindingSessionSetup;
 use codex_router_antigravity_pool::{DispatchLease, PoolError};
 use std::sync::Arc;
 
-pub(super) type AttachAccount = dyn Fn(&RuntimeBinding) + Send + Sync;
+use crate::external_provider_supervisor::{AccountDoorStarter, ProfileLaunch};
+use crate::provider_session_setup::session_work_roots::ProviderWorkRoots;
+use crate::session_owner_door::SessionOwnerSnapshotObserver;
+use codex_router_antigravity_pool::{AccountSlotTable, AntigravityAccountPool};
+use collaboration_protocol::ProviderBindingIdentity;
+use std::sync::{
+    Mutex as StdMutex, PoisonError,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+use uuid::Uuid;
 
+pub(super) type AttachDoorHook = dyn Fn(&RuntimeBinding) + Send + Sync;
+type DoorTable = AccountSlotTable<RuntimeBinding, EndpointAttachments>;
+
+#[derive(Default)]
+pub(super) struct EndpointAttachments {
+    pub(super) work_roots: ProviderWorkRoots,
+    pub(super) snapshot_observers: Vec<Arc<dyn SessionOwnerSnapshotObserver>>,
+    pub(super) approval_hook: Option<Arc<AttachDoorHook>>,
+}
+
+// Publication and hook installation share one lock. A door receives only
+// observers appended since it was last visited.
+fn apply_attachments_to_door(hooks: &EndpointAttachments, door: &RuntimeBinding) {
+    if let Some(attach) = &hooks.approval_hook {
+        door.approval_installed.get_or_init(|| attach(door));
+    }
+    let installed = door.observers_installed.load(Ordering::Relaxed);
+    for observer in hooks.snapshot_observers.iter().skip(installed) {
+        door.owners.install_snapshot_observer(observer.clone());
+    }
+    door.observers_installed
+        .store(hooks.snapshot_observers.len(), Ordering::Relaxed);
+}
+
+enum EndpointTopology {
+    Single {
+        door: Arc<RuntimeBinding>,
+        hooks: StdMutex<EndpointAttachments>,
+    },
+    MultiAccount {
+        pool: Arc<AntigravityAccountPool>,
+        starter: Arc<dyn AccountDoorStarter>,
+        table: Arc<DoorTable>,
+        join_failed: Arc<AtomicBool>,
+    },
+}
+
+pub(super) struct EndpointEntry {
+    pub(super) identity: ProviderBindingIdentity,
+    pub(super) requested_modes: Arc<BindingSessionSetup>,
+    owner_sequence: Arc<AtomicU64>,
+    topology: EndpointTopology,
+}
+
+impl EndpointEntry {
+    pub(super) fn new(
+        door: Arc<RuntimeBinding>,
+        owner_sequence: Arc<AtomicU64>,
+    ) -> Result<Self, &'static str> {
+        let topology = if let Some(profile) = &door.profile {
+            let join_failed = Arc::new(AtomicBool::new(false));
+            let failed = join_failed.clone();
+            let table = Arc::new(DoorTable::new(
+                profile.pool.clone(),
+                EndpointAttachments::default(),
+                apply_attachments_to_door,
+                move |door| {
+                    let failed = failed.clone();
+                    async move {
+                        door.retirement.cancel();
+                        door.owners.shutdown().await;
+                        if matches!(
+                            door.connection.shutdown().await,
+                            super::ConnectionShutdown::OwnerFailedToJoin
+                        ) {
+                            failed.store(true, Ordering::Release);
+                        }
+                    }
+                },
+            ));
+            EndpointTopology::MultiAccount {
+                pool: profile.pool.clone(),
+                starter: profile.starter.clone(),
+                table,
+                join_failed,
+            }
+        } else {
+            EndpointTopology::Single {
+                door: door.clone(),
+                hooks: StdMutex::default(),
+            }
+        };
+        let entry = Self {
+            identity: door.identity.clone(),
+            requested_modes: door.session_setup.clone(),
+            owner_sequence,
+            topology,
+        };
+        if door.profile.is_some() {
+            entry.install_boot(door)?;
+        }
+        Ok(entry)
+    }
+    pub(super) fn install_boot(&self, door: Arc<RuntimeBinding>) -> Result<(), &'static str> {
+        let EndpointTopology::MultiAccount { pool, table, .. } = &self.topology else {
+            return Err("external provider endpoint binding must be unique");
+        };
+        let profile = door.profile.as_ref().ok_or("expected account profile")?;
+        if !Arc::ptr_eq(&profile.pool, pool) || self.identity != door.identity {
+            return Err("account does not belong to this provider endpoint");
+        }
+        let id = profile.id;
+        let epoch = table
+            .install_boot(id, profile.revision, door.clone())
+            .map_err(|_| "invalid account slot")?;
+        let retirement = door.retirement.clone();
+        let weak = Arc::downgrade(table);
+        tokio::spawn(async move {
+            retirement.cancelled().await;
+            if let Some(table) = weak.upgrade() {
+                table.on_exit(id, epoch);
+            }
+        });
+        Ok(())
+    }
+    pub(super) fn owner_sequence(&self) -> Arc<AtomicU64> {
+        self.owner_sequence.clone()
+    }
+    pub(super) fn pool(&self) -> Option<&Arc<AntigravityAccountPool>> {
+        match &self.topology {
+            EndpointTopology::Single { .. } => None,
+            EndpointTopology::MultiAccount { pool, .. } => Some(pool),
+        }
+    }
+    pub(super) fn table(&self) -> Option<&Arc<DoorTable>> {
+        match &self.topology {
+            EndpointTopology::Single { .. } => None,
+            EndpointTopology::MultiAccount { table, .. } => Some(table),
+        }
+    }
+    pub(super) fn is_active(&self) -> bool {
+        match &self.topology {
+            EndpointTopology::Single { door, .. } => !door.retirement.is_cancelled(),
+            EndpointTopology::MultiAccount { pool, .. } => !pool.is_endpoint_retired(),
+        }
+    }
+    pub(super) fn single(&self) -> Option<&Arc<RuntimeBinding>> {
+        match &self.topology {
+            EndpointTopology::Single { door, .. } => Some(door),
+            EndpointTopology::MultiAccount { .. } => None,
+        }
+    }
+    pub(super) fn live_doors(&self) -> Vec<Arc<RuntimeBinding>> {
+        let mut doors = match &self.topology {
+            EndpointTopology::Single { door, .. } => vec![door.clone()],
+            EndpointTopology::MultiAccount { table, .. } => table.live_doors(),
+        };
+        doors.retain(|d| !d.retirement.is_cancelled());
+        doors
+    }
+    pub(super) fn install_attachment(&self, record: impl FnOnce(&mut EndpointAttachments)) {
+        match &self.topology {
+            EndpointTopology::Single { door, hooks } => {
+                let mut hooks = hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                record(&mut hooks);
+                if !door.retirement.is_cancelled() {
+                    apply_attachments_to_door(&hooks, door);
+                }
+            }
+            EndpointTopology::MultiAccount { table, .. } => table.install_attachment(record),
+        }
+    }
+    fn with_hooks<T>(&self, read: impl FnOnce(&EndpointAttachments) -> T) -> T {
+        match &self.topology {
+            EndpointTopology::Single { hooks, .. } => {
+                read(&hooks.lock().unwrap_or_else(PoisonError::into_inner))
+            }
+            EndpointTopology::MultiAccount { table, .. } => table.with_hooks(read),
+        }
+    }
+    pub(super) fn work_roots(&self) -> ProviderWorkRoots {
+        self.with_hooks(|h| h.work_roots.clone())
+    }
+
+    pub(super) async fn shutdown(&self) -> super::ConnectionShutdown {
+        match &self.topology {
+            EndpointTopology::Single { door, .. } => {
+                door.owners.shutdown().await;
+                door.connection.shutdown().await
+            }
+            EndpointTopology::MultiAccount {
+                table, join_failed, ..
+            } => {
+                table.shutdown().await;
+                if join_failed.load(Ordering::Acquire) {
+                    super::ConnectionShutdown::OwnerFailedToJoin
+                } else {
+                    super::ConnectionShutdown::Stopped
+                }
+            }
+        }
+    }
+
+    async fn ensure_session_pin(
+        &self,
+        store: &super::Mutex<super::ProviderOperationStore>,
+        target: &SessionRef,
+    ) -> Result<Option<Uuid>, PoolError> {
+        let Some(pool) = self.pool() else {
+            return Ok(None);
+        };
+        let session = String::from(target.session_id.clone());
+        if let Ok(id) = pool.pin(&session) {
+            return Ok(Some(id));
+        }
+        let id = store
+            .lock()
+            .await
+            .session_record(target)
+            .await
+            .map_err(|_| PoolError::Unavailable)?
+            .and_then(|row| row.antigravity_account_id)
+            .ok_or(PoolError::Unavailable)?;
+        pool.record_pin(session, id)?;
+        Ok(Some(id))
+    }
+}
 pub(super) fn compose_door(
     binding: ExternalProviderBinding,
     clock: &Arc<dyn router_clock::RuntimeClock>,
     store: &Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
     owner_hub: &Arc<switchboard_session_events::ProviderSessionEventHub>,
     mcp_tokens: &Option<Arc<collaboration_service::SessionMcpTokenRegistry>>,
+    owner_sequence: Arc<AtomicU64>,
+    requested_modes: Arc<BindingSessionSetup>,
 ) -> Arc<RuntimeBinding> {
     #[cfg(any(test, feature = "test-support"))]
     let owner_door_slot = binding.test_support.owner_door_slot.clone();
@@ -32,6 +260,7 @@ pub(super) fn compose_door(
             #[cfg(any(test, feature = "test-support"))]
             binding.test_support.preparation_fixture,
         )
+        .with_owner_sequence(owner_sequence)
         .with_mcp_tokens(door_tokens);
         #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
         let owners = owners.with_work_observer(binding.work_observer);
@@ -53,7 +282,9 @@ pub(super) fn compose_door(
         profile: binding.profile,
         connection: binding.connection,
         retirement: binding.retirement,
-        session_setup: BindingSessionSetup::default(),
+        session_setup: requested_modes,
+        approval_installed: Default::default(),
+        observers_installed: Default::default(),
         #[cfg(any(test, feature = "test-support"))]
         owner_door_slot,
         owners,
@@ -62,85 +293,143 @@ pub(super) fn compose_door(
 
 impl SupervisorInner {
     pub(super) fn for_session(&self, target: &SessionRef) -> Option<Arc<RuntimeBinding>> {
-        let binding = self.bindings.get(&target.endpoint)?;
-        let Some(profile) = &binding.profile else {
-            return Some(binding.clone());
-        };
-        let id = profile
-            .pool
+        let entry = self.endpoints.get(&target.endpoint)?;
+        if let Some(door) = entry.single() {
+            return Some(door.clone());
+        }
+        entry.table()?.get(self.pin(target)?)
+    }
+    pub(super) fn live_doors(&self) -> Vec<Arc<RuntimeBinding>> {
+        self.endpoints
+            .values()
+            .flat_map(EndpointEntry::live_doors)
+            .collect()
+    }
+    pub(super) fn pin(&self, target: &SessionRef) -> Option<Uuid> {
+        self.endpoints
+            .get(&target.endpoint)?
+            .pool()?
             .pin(&String::from(target.session_id.clone()))
-            .ok()?;
-        self.accounts.get(id)
+            .ok()
     }
-    pub(super) fn all_doors(&self) -> Vec<Arc<RuntimeBinding>> {
-        let mut entries = self.accounts.all();
-        entries.extend(
-            self.bindings
-                .values()
-                .filter(|binding| binding.profile.is_none())
-                .cloned(),
-        );
-        entries
-    }
-    pub(super) fn pin(&self, target: &SessionRef) -> Option<uuid::Uuid> {
-        self.for_session(target)?
-            .profile
-            .as_ref()
-            .map(|profile| profile.id)
+    pub(super) async fn ensure_session_pin(
+        &self,
+        target: &SessionRef,
+    ) -> Result<Option<Uuid>, PoolError> {
+        let Some(entry) = self.endpoints.get(&target.endpoint) else {
+            return Ok(None);
+        };
+        entry.ensure_session_pin(&self.store, target).await
     }
     pub(super) async fn account_door(
         &self,
-        id: uuid::Uuid,
-        revision: i64,
+        entry: &EndpointEntry,
+        id: Uuid,
+        lease: &DispatchLease,
     ) -> Result<Arc<RuntimeBinding>, PoolError> {
-        self.accounts
-            .for_revision(id, revision, |old| async move {
-                let mut profile = old.profile.clone().ok_or(PoolError::Unavailable)?;
-                let pending = profile.pool.begin_runtime_replacement(id);
-                old.retirement.cancel();
-                old.owners.shutdown().await;
-                old.connection.shutdown().await;
-                let runtime = profile.start().await.inspect_err(|_| {
-                    profile.pool.retire_runtime_if_current(id, pending);
-                })?;
-                profile.revision = revision;
-                let mut binding = runtime.into_binding(old.identity.clone());
+        let EndpointTopology::MultiAccount {
+            pool,
+            table,
+            starter,
+            ..
+        } = &entry.topology
+        else {
+            return Err(PoolError::Unavailable);
+        };
+        let weak = Arc::downgrade(table);
+        let profile = ProfileLaunch {
+            pool: pool.clone(),
+            id,
+            revision: lease.revision,
+            starter: starter.clone(),
+        };
+        let identity = entry.identity.clone();
+        let permit = self.uncertainty.slot(&identity.endpoint);
+        let clock = self.clock.clone();
+        let store = self.store.clone();
+        let hub = self.owner_hub.clone();
+        let tokens = self.mcp_tokens.clone();
+        let sequence = entry.owner_sequence();
+        let modes = entry.requested_modes.clone();
+        table
+            .ensure_door_for_revision(id, lease, move |epoch| async move {
+                let on_exit = Arc::new(move |id, epoch| {
+                    if let Some(table) = weak.upgrade() {
+                        table.on_exit(id, epoch);
+                    }
+                });
+                let started = profile
+                    .starter
+                    .start_account_door(id, epoch, on_exit)
+                    .await?;
+                let mut binding = started(identity);
                 binding.profile = Some(profile);
-                let next = compose_door(
-                    binding,
-                    &self.clock,
-                    &self.store,
-                    &self.owner_hub,
-                    &self.mcp_tokens,
-                );
-                next.session_setup
-                    .set_work_roots(old.session_setup.work_roots());
-                next.owners
-                    .install_binding_permit(self.uncertainty.slot(&old.identity.endpoint));
-                if let Some(attach) = self.attach_account.get() {
-                    attach(&next);
-                }
-                Ok(next)
+                let door = compose_door(binding, &clock, &store, &hub, &tokens, sequence, modes);
+                door.owners.install_binding_permit(permit);
+                Ok(door)
             })
             .await
     }
 }
 
 impl ExternalProviderSupervisor {
-    #[cfg(feature = "runtime-test-support")]
+    #[cfg(any(test, feature = "runtime-test-support"))]
     pub fn antigravity_pool_for_test(
         &self,
         endpoint: &collaboration_protocol::EndpointRef,
-    ) -> Option<Arc<codex_router_antigravity_pool::AntigravityAccountPool>> {
-        Some(
-            self.inner
-                .bindings
-                .get(endpoint)?
-                .profile
-                .as_ref()?
-                .pool
-                .clone(),
-        )
+    ) -> Option<Arc<AntigravityAccountPool>> {
+        self.inner.endpoints.get(endpoint)?.pool().cloned()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn provider_cache_warm_model_for_test(
+        &self,
+        target: &SessionRef,
+    ) -> Option<provider_session_machines::session_setting_machine::SettingValueId> {
+        let ledger = self
+            .inner
+            .endpoints
+            .get(&target.endpoint)?
+            .with_hooks(|h| {
+                h.snapshot_observers
+                    .iter()
+                    .find_map(|o| o.model_ledger_for_test())
+            })?;
+        ledger.model_for_local_session(&String::from(target.session_id.clone()))
+    }
+
+    pub(super) async fn passive_warm_door(
+        &self,
+        target: &SessionRef,
+    ) -> Option<(Arc<RuntimeBinding>, Option<DispatchLease>)> {
+        let entry = self.inner.endpoints.get(&target.endpoint)?;
+        if let Some(door) = entry.single() {
+            return entry.is_active().then(|| (door.clone(), None));
+        }
+        let id = self.inner.pin(target)?;
+        let table = entry.table()?;
+        let (revision, epoch, _) = table.passive_live_door(id)?;
+        let lease = entry
+            .pool()?
+            .try_live_dispatch_lease(id, revision)
+            .await
+            .ok()?;
+        let (current, active, door) = table.passive_live_door(id)?;
+        (epoch == active && current == revision && !door.retirement.is_cancelled())
+            .then_some((door, Some(lease)))
+    }
+
+    #[expect(clippy::result_large_err, reason = "Retain the typed dispatch refusal")]
+    pub(super) async fn hydrate_dispatch_pin(
+        &self,
+        target: &SessionRef,
+        operation: &OperationId,
+    ) -> Result<(), ConversationOperationFailure> {
+        self.inner
+            .ensure_session_pin(target)
+            .await
+            .map(|_| ())
+            .map_err(|err| pool_failure(err, operation, Some(target.clone())))
     }
 
     #[expect(clippy::result_large_err, reason = "Retain the typed dispatch refusal")]
@@ -195,40 +484,32 @@ impl ExternalProviderSupervisor {
         target: &SessionRef,
         operation: &OperationId,
     ) -> Result<Option<DispatchLease>, ConversationOperationFailure> {
-        let Some(binding) = self.inner.bindings.get(&target.endpoint) else {
-            return Ok(None);
-        };
-        let Some(profile) = &binding.profile else {
-            return Ok(None);
-        };
         let refusal = |error| pool_failure(error, operation, Some(target.clone()));
+        let Some(id) = self
+            .inner
+            .ensure_session_pin(target)
+            .await
+            .map_err(refusal)?
+        else {
+            return Ok(None);
+        };
+        let entry = self
+            .inner
+            .endpoints
+            .get(&target.endpoint)
+            .ok_or_else(|| refusal(PoolError::Unavailable))?;
+        let pool = entry
+            .pool()
+            .ok_or_else(|| refusal(PoolError::Unavailable))?;
         let session = String::from(target.session_id.clone());
-        if profile.pool.pin(&session).is_err() {
-            let record = self
-                .inner
-                .store
-                .lock()
-                .await
-                .session_record(target)
-                .await
-                .map_err(|_| refusal(PoolError::Unavailable))?;
-            let id = record
-                .and_then(|row| row.antigravity_account_id)
-                .ok_or_else(|| refusal(PoolError::Unavailable))?;
-            profile
-                .pool
-                .record_pin(session.clone(), id)
-                .map_err(refusal)?;
-        }
-        let id = profile.pool.pin(&session).map_err(refusal)?;
-        let lease = profile.pool.dispatch_lease(id).await.map_err(refusal)?;
+        let lease = pool.dispatch_lease(id).await.map_err(refusal)?;
         let door = self
             .inner
-            .account_door(id, lease.revision)
+            .account_door(entry, id, &lease)
             .await
             .map_err(refusal)?;
         if door.retirement.is_cancelled() {
-            let account = profile.pool.account(id).map_err(refusal)?;
+            let account = pool.account(id).map_err(refusal)?;
             return Err(refusal(PoolError::RuntimeRetired(
                 account.label.as_str().to_owned(),
             )));
@@ -236,7 +517,7 @@ impl ExternalProviderSupervisor {
         if let Some(catalog) = self.owner_session_catalog(target).await
             && let Some(model) = catalog.effective_settings().model
         {
-            profile.pool.set_session_family(
+            pool.set_session_family(
                 session,
                 codex_router_antigravity_pool::ModelFamily::for_model(Some(&model)),
             );

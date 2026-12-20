@@ -73,7 +73,7 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
 
     fn binding(&self, endpoint: &EndpointRef) -> Option<ProviderBindingIdentity> {
         self.inner
-            .bindings
+            .endpoints
             .get(endpoint)
             .map(|binding| binding.identity.clone())
     }
@@ -236,6 +236,9 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
         let backend = self.clone();
         self.retain_operation(operation_id, failure_target, async move {
             let target = request.target.clone();
+            backend
+                .hydrate_dispatch_pin(&target, &request.operation_id)
+                .await?;
             let (binding, _runtime) = backend.runtime_binding(
                 &target.endpoint,
                 &request.operation_id,

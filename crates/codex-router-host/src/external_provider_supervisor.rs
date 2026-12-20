@@ -3,6 +3,7 @@
 mod account_doors;
 mod binding_reconciliation;
 mod harness_connection;
+pub(crate) use harness_connection::{AccountDoorStarter, ProfileLaunch, StartedAccountDoor};
 mod provider_admission_policy;
 pub use harness_connection::{
     ConnectionShutdown, ExternalProviderBinding, HarnessConnection, PromptRefusal,
@@ -60,7 +61,7 @@ pub(crate) mod restore_failure_text;
 #[cfg(test)]
 pub(crate) use provider_settings_control::snapshot_settings;
 #[cfg(any(test, feature = "test-support"))]
-mod supervisor_named_points;
+pub(crate) mod supervisor_named_points;
 #[cfg(test)]
 mod supervisor_test_pauses;
 #[cfg(test)]
@@ -121,9 +122,7 @@ pub struct ExternalProviderSupervisor {
 }
 
 struct SupervisorInner {
-    accounts: codex_router_antigravity_pool::RuntimeSlots<RuntimeBinding>,
-    attach_account: std::sync::OnceLock<Arc<account_doors::AttachAccount>>,
-    bindings: HashMap<EndpointRef, Arc<RuntimeBinding>>,
+    endpoints: HashMap<EndpointRef, account_doors::EndpointEntry>,
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn router_clock::RuntimeClock>,
     central_start_admission:
@@ -185,11 +184,13 @@ struct AdmissionTestPause {
 }
 
 struct RuntimeBinding {
-    profile: Option<crate::provider_startup_composition::ProfileLaunch>,
+    profile: Option<ProfileLaunch>,
     identity: ProviderBindingIdentity,
     connection: Arc<dyn HarnessConnection>,
     retirement: CancellationToken,
-    session_setup: BindingSessionSetup,
+    session_setup: Arc<BindingSessionSetup>,
+    approval_installed: std::sync::OnceLock<()>,
+    observers_installed: std::sync::atomic::AtomicUsize,
     #[cfg(any(test, feature = "test-support"))]
     owner_door_slot: FixtureOwnerDoorSlot,
     owners: Arc<crate::session_owner_door::SessionOwnerDoor>,
@@ -202,8 +203,8 @@ impl ExternalProviderSupervisor {
         endpoint: &EndpointRef,
         observer: Arc<dyn crate::session_owner_door::SessionOwnerSnapshotObserver>,
     ) -> bool {
-        self.inner.bindings.get(endpoint).is_some_and(|binding| {
-            binding.owners.install_snapshot_observer(observer);
+        self.inner.endpoints.get(endpoint).is_some_and(|entry| {
+            entry.install_attachment(|hooks| hooks.snapshot_observers.push(observer));
             true
         })
     }
@@ -212,27 +213,56 @@ impl ExternalProviderSupervisor {
         clippy::result_large_err,
         reason = "The typed failure retains the full published operation payload."
     )]
+    fn endpoint_identity(
+        &self,
+        endpoint: &EndpointRef,
+        operation: &OperationId,
+    ) -> Result<&account_doors::EndpointEntry, ConversationOperationFailure> {
+        let entry = self.inner.endpoints.get(endpoint).ok_or_else(|| {
+            failure(
+                ConversationOperationFailureKind::NotFound,
+                ConversationOperationFailureStage::Binding,
+                ProviderOperationEffect::None,
+                "external provider binding was not found",
+                operation.clone(),
+                None,
+            )
+        })?;
+        if !entry.is_active() {
+            return Err(failure(
+                ConversationOperationFailureKind::Unavailable,
+                ConversationOperationFailureStage::Binding,
+                ProviderOperationEffect::None,
+                "external provider binding is retired",
+                operation.clone(),
+                None,
+            ));
+        }
+        Ok(entry)
+    }
+
+    #[expect(clippy::result_large_err, reason = "Retain the typed binding refusal")]
     fn runtime_binding(
         &self,
         endpoint: &EndpointRef,
         operation_id: &OperationId,
         target: Option<SessionRef>,
     ) -> Result<(ProviderBindingIdentity, Arc<RuntimeBinding>), ConversationOperationFailure> {
-        let binding = match &target {
-            Some(session) => self.inner.for_session(session),
-            None => self.inner.bindings.get(endpoint).cloned(),
-        }
-        .ok_or_else(|| {
-            failure(
-                ConversationOperationFailureKind::NotFound,
-                ConversationOperationFailureStage::Binding,
-                ProviderOperationEffect::None,
-                "external provider binding was not found",
-                operation_id.clone(),
-                target.clone(),
-            )
-        })?;
-        if binding.retirement.is_cancelled() && binding.profile.is_none() {
+        let binding = target
+            .as_ref()
+            .filter(|session| &session.endpoint == endpoint)
+            .and_then(|session| self.inner.for_session(session))
+            .ok_or_else(|| {
+                failure(
+                    ConversationOperationFailureKind::NotFound,
+                    ConversationOperationFailureStage::Binding,
+                    ProviderOperationEffect::None,
+                    "external provider binding was not found",
+                    operation_id.clone(),
+                    target.clone(),
+                )
+            })?;
+        if binding.retirement.is_cancelled() {
             return Err(failure(
                 ConversationOperationFailureKind::Unavailable,
                 ConversationOperationFailureStage::Binding,

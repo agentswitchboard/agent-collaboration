@@ -42,13 +42,8 @@ impl ExternalProviderSupervisor {
         endpoint: &EndpointRef,
         work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
     ) {
-        for binding in self
-            .inner
-            .all_doors()
-            .into_iter()
-            .filter(|entry| &entry.identity.endpoint == endpoint)
-        {
-            binding.session_setup.set_work_roots(work_roots.clone());
+        if let Some(entry) = self.inner.endpoints.get(endpoint) {
+            entry.install_attachment(|hooks| hooks.work_roots = work_roots);
         }
     }
 
@@ -57,9 +52,9 @@ impl ExternalProviderSupervisor {
         endpoint: &EndpointRef,
     ) -> crate::provider_session_setup::session_work_roots::ProviderWorkRoots {
         self.inner
-            .bindings
+            .endpoints
             .get(endpoint)
-            .map(|binding| binding.session_setup.work_roots())
+            .map(|binding| binding.work_roots())
             .unwrap_or_default()
     }
 
@@ -69,7 +64,7 @@ impl ExternalProviderSupervisor {
         endpoint: &EndpointRef,
     ) -> Option<collaboration_protocol::ProviderKind> {
         self.inner
-            .bindings
+            .endpoints
             .get(endpoint)
             .map(|entry| entry.identity.runtime.provider)
     }
@@ -80,9 +75,10 @@ impl ExternalProviderSupervisor {
         endpoint: &EndpointRef,
     ) -> Option<&FixtureOwnerDoorSlot> {
         self.inner
-            .bindings
+            .endpoints
             .get(endpoint)
-            .map(|entry| &entry.owner_door_slot)
+            .and_then(|entry| entry.single())
+            .map(|door| &door.owner_door_slot)
     }
 
     pub(crate) fn session_owner_for(
@@ -98,7 +94,7 @@ impl ExternalProviderSupervisor {
             .ok_or(crate::session_owner_door::OwnerDoorError::Unavailable)?;
         binding
             .owners
-            .open(target.clone(), binding.session_setup.work_roots())
+            .open(target.clone(), self.work_roots_for(&target.endpoint))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -107,9 +103,10 @@ impl ExternalProviderSupervisor {
         endpoint: &EndpointRef,
     ) -> Option<Arc<crate::session_owner_door::SessionOwnerDoor>> {
         self.inner
-            .bindings
+            .endpoints
             .get(endpoint)
-            .map(|binding| binding.owners.clone())
+            .and_then(|entry| entry.live_doors().into_iter().next())
+            .map(|door| door.owners.clone())
     }
 
     pub(crate) fn owner_session_snapshot(
@@ -122,7 +119,7 @@ impl ExternalProviderSupervisor {
     }
 
     pub(crate) fn has_binding(&self, endpoint: &EndpointRef) -> bool {
-        self.inner.bindings.contains_key(endpoint)
+        self.inner.endpoints.contains_key(endpoint)
     }
 
     pub(crate) fn clock(&self) -> Arc<dyn router_clock::RuntimeClock> {
@@ -170,7 +167,7 @@ impl ExternalProviderSupervisor {
     }
 
     pub(crate) async fn cancel_waiting_owner_inputs(&self) {
-        for binding in self.inner.all_doors() {
+        for binding in self.inner.live_doors() {
             binding.owners.cancel_waiting_inputs().await;
         }
     }
@@ -304,8 +301,8 @@ impl ExternalProviderSupervisor {
             ))
         });
         let title_hub = Arc::clone(&owner_hub);
-        let mut runtimes = HashMap::with_capacity(bindings.len());
-        let accounts = codex_router_antigravity_pool::RuntimeSlots::default();
+        let mut endpoints: HashMap<_, super::account_doors::EndpointEntry> =
+            HashMap::with_capacity(bindings.len());
         let live_operations = Arc::new(StdMutex::new(LiveOperations::default()));
         let completions = tokio::sync::watch::channel(0_u64).0;
         let on_custody_end: Arc<dyn Fn() + Send + Sync> = {
@@ -325,7 +322,7 @@ impl ExternalProviderSupervisor {
         let settings_catalogs = Arc::new(Mutex::new(HashMap::new()));
         for binding in bindings {
             let endpoint = binding.identity.endpoint.clone();
-            if runtimes.contains_key(&endpoint) && binding.profile.is_none() {
+            if endpoints.contains_key(&endpoint) && binding.profile.is_none() {
                 return Err("external provider endpoint binding must be unique");
             }
             let permit = uncertainty.slot(&endpoint);
@@ -385,24 +382,36 @@ impl ExternalProviderSupervisor {
                     index.lane_mark_conflict(&dispatch_binding, request, ended_turn)
                 })
             });
+            let sequence = endpoints
+                .get(&endpoint)
+                .map(|entry| entry.owner_sequence())
+                .unwrap_or_default();
+            let modes = endpoints
+                .get(&endpoint)
+                .map(|entry| entry.requested_modes.clone())
+                .unwrap_or_default();
             let runtime = super::account_doors::compose_door(
                 binding,
                 &clock,
                 &store,
                 &owner_hub,
                 &mcp_tokens,
+                sequence.clone(),
+                modes,
             );
             runtime.owners.install_binding_permit(permit);
-            if let Some(profile) = &runtime.profile {
-                accounts.install(profile.id, profile.revision, runtime.clone());
+            match endpoints.entry(endpoint) {
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    entry.get().install_boot(runtime)?
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(super::account_doors::EndpointEntry::new(runtime, sequence)?);
+                }
             }
-            runtimes.entry(endpoint).or_insert(runtime);
         }
         let supervisor = Self {
             inner: Arc::new(SupervisorInner {
-                bindings: runtimes,
-                accounts,
-                attach_account: Default::default(),
+                endpoints,
                 store,
                 clock,
                 central_start_admission: Arc::default(),
@@ -453,17 +462,17 @@ impl ExternalProviderSupervisor {
             tokens.revoke_all();
         }
         let _cancel_operation_cleanup = self.inner.operation_cleanup_cancel.clone().drop_guard();
-        for binding in self.inner.all_doors() {
+        for binding in self.inner.live_doors() {
             binding.retirement.cancel();
         }
-        for binding in self.inner.all_doors() {
-            let shutdown =
-                router_clock::timeout(self.inner.clock.as_ref(), Duration::from_secs(10), async {
-                    binding.owners.shutdown().await;
-                    binding.connection.shutdown().await
-                })
-                .await
-                .map_err(|_| "external provider runtime shutdown timed out")?;
+        for entry in self.inner.endpoints.values() {
+            let shutdown = router_clock::timeout(
+                self.inner.clock.as_ref(),
+                Duration::from_secs(10),
+                entry.shutdown(),
+            )
+            .await
+            .map_err(|_| "external provider runtime shutdown timed out")?;
             if matches!(shutdown, ConnectionShutdown::OwnerFailedToJoin) {
                 return Err("external provider runtime owner failed to join");
             }

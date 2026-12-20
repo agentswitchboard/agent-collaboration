@@ -197,6 +197,7 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
             busy: PromptBusyPolicy::RefuseBusy,
         };
         let run = crate::provider_cache_warm::WarmRun {
+            owner_seq: 1,
             owner: snap.owner,
             generation,
         };

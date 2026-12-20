@@ -1,5 +1,13 @@
 //! Local native account selection, reservation custody and dispatch fencing.
 #![forbid(unsafe_code)]
+mod account_pool_slots;
+mod account_slot_machine;
+mod account_slot_table;
+pub use account_slot_machine::{
+    AccountSlotEffect, AccountSlotEvent, AccountSlotMachine, AccountSlotRefusal, AccountSlotState,
+    DoorEpoch,
+};
+pub use account_slot_table::AccountSlotTable;
 pub mod native_sign_in;
 pub mod profile_lock;
 mod prompt_fence;
@@ -8,7 +16,6 @@ pub use prompt_fence::PromptFenceAction;
 #[cfg(test)]
 #[path = "account_probe_test.rs"]
 mod probe_tests;
-mod runtime_slots;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
@@ -24,7 +31,6 @@ use codex_router_state::{
 };
 use provider_session_machines::session_owner::SessionOwnerReply;
 use router_clock::RuntimeClock;
-pub use runtime_slots::RuntimeSlots;
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
@@ -39,6 +45,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 const PROBE_LIMIT: Duration = Duration::from_secs(12);
+// Profiles start selection-eligible before a table exists. Real doors have nonzero epochs.
+const UNBOUND_DOOR_EPOCH: DoorEpoch = DoorEpoch(0);
 
 #[derive(Debug, thiserror::Error)]
 pub enum PoolError {
@@ -58,15 +66,25 @@ pub enum PoolError {
     Unavailable,
 }
 
-#[derive(Default)]
 struct Health {
     snapshot: Option<AccountQuotaSnapshot>,
     marks: HashMap<ModelFamily, ExhaustionMark>,
     live: HashSet<String>,
     creating: bool,
-    retired: bool,
-    runtime_generation: u64,
+    slot: AccountSlotState,
     verified_revision: Option<i64>,
+}
+impl Health {
+    fn enrolled(revision: i64) -> Self {
+        Self {
+            snapshot: None,
+            marks: HashMap::new(),
+            live: HashSet::new(),
+            creating: false,
+            slot: AccountSlotMachine::live_at_boot(revision, UNBOUND_DOOR_EPOCH, 0),
+            verified_revision: None,
+        }
+    }
 }
 #[derive(Default)]
 struct PoolState {
@@ -87,7 +105,19 @@ pub struct AntigravityAccountPool {
 
 pub struct DispatchLease {
     _lock: File,
+    account_id: Uuid,
     pub revision: i64,
+}
+
+impl DispatchLease {
+    /// Duplicate the file descriptor that holds the shared profile lock.
+    pub fn try_clone_lock(&self) -> Result<Self, PoolError> {
+        Ok(Self {
+            _lock: self._lock.try_clone().map_err(|_| PoolError::Unavailable)?,
+            account_id: self.account_id,
+            revision: self.revision,
+        })
+    }
 }
 
 pub struct AccountReservationGuard {
@@ -119,15 +149,13 @@ impl AccountReservationGuard {
 impl Drop for AccountReservationGuard {
     fn drop(&mut self) {
         let mut state = lock(&self.pool.state);
-        state.profiles.entry(self.id).or_default().creating = false;
+        let Some(profile) = state.profiles.get_mut(&self.id) else {
+            return;
+        };
+        profile.creating = false;
         if let Some(session) = lock(&self.session).take() {
             if self.survived.load(std::sync::atomic::Ordering::Acquire) {
-                state
-                    .profiles
-                    .entry(self.id)
-                    .or_default()
-                    .live
-                    .insert(session);
+                profile.live.insert(session);
                 return;
             }
             state.pins.remove(&session);
@@ -163,12 +191,16 @@ impl AntigravityAccountPool {
             AsyncSqliteStateStore::open(&codex_router_state::provider_proxy_database_path(&root))
                 .await
                 .map_err(|_| PoolError::Unavailable)?;
-        let accounts = store
+        let accounts: HashMap<_, _> = store
             .antigravity_accounts()
             .await
             .map_err(|_| PoolError::Unavailable)?
             .into_iter()
             .map(|account| (account.account_id.uuid(), account))
+            .collect();
+        let profiles = accounts
+            .iter()
+            .map(|(&id, account)| (id, Health::enrolled(account.fence.revision)))
             .collect();
         Ok(Arc::new(Self {
             accounts,
@@ -176,7 +208,10 @@ impl AntigravityAccountPool {
             store: Arc::new(store),
             clock,
             cli,
-            state: Mutex::default(),
+            state: Mutex::new(PoolState {
+                profiles,
+                ..PoolState::default()
+            }),
             endpoint_retired: watch::Sender::new(false),
         }))
     }
@@ -204,12 +239,9 @@ impl AntigravityAccountPool {
         lock(&self.state).family.insert(session, family);
     }
     pub fn record_live(&self, id: Uuid, session: String) {
-        lock(&self.state)
-            .profiles
-            .entry(id)
-            .or_default()
-            .live
-            .insert(session);
+        if let Some(profile) = lock(&self.state).profiles.get_mut(&id) {
+            profile.live.insert(session);
+        }
     }
     fn was_live(&self, id: Uuid, session: &str) -> bool {
         lock(&self.state)
@@ -237,52 +269,11 @@ impl AntigravityAccountPool {
     }
     pub fn retire_session(&self, session: &str) {
         let mut state = lock(&self.state);
-        if let Some(id) = state.pins.get(session).copied() {
-            state.profiles.entry(id).or_default().live.remove(session);
+        if let Some(id) = state.pins.get(session).copied()
+            && let Some(profile) = state.profiles.get_mut(&id)
+        {
+            profile.live.remove(session);
         }
-    }
-    pub async fn wait_endpoint_retired(&self) {
-        let mut retired = self.endpoint_retired.subscribe();
-        // The pool owns the sender for the lifetime of this wait.
-        let _observed = retired.wait_for(|ready| *ready).await;
-    }
-
-    pub fn register_live_runtime(&self, id: Uuid) -> u64 {
-        let mut state = lock(&self.state);
-        let health = state.profiles.entry(id).or_default();
-        health.runtime_generation += 1;
-        health.retired = false;
-        health.runtime_generation
-    }
-
-    /// Invalidate the old exit watcher before stopping its child.
-    pub fn begin_runtime_replacement(&self, id: Uuid) -> u64 {
-        let mut state = lock(&self.state);
-        let health = state.profiles.entry(id).or_default();
-        health.runtime_generation += 1;
-        health.runtime_generation
-    }
-
-    pub fn retire_runtime_if_current(&self, id: Uuid, generation: u64) -> bool {
-        let mut state = lock(&self.state);
-        let Some(health) = state.profiles.get_mut(&id) else {
-            return false;
-        };
-        if health.runtime_generation != generation {
-            return false;
-        }
-        health.retired = true;
-        // Unvisited profiles may still start. A failed last startup must also
-        // account for any earlier child that exited during initialization.
-        if self.accounts.keys().all(|key| {
-            state
-                .profiles
-                .get(key)
-                .is_some_and(|profile| profile.retired)
-        }) {
-            self.endpoint_retired.send_replace(true);
-        }
-        true
     }
     pub fn take_detail(&self, correlation: Uuid) -> Option<String> {
         lock(&self.state).details.remove(&correlation)
@@ -291,15 +282,38 @@ impl AntigravityAccountPool {
         self.probe_account(id, None).await
     }
 
-    async fn probe_account(
+    /// Reuse principal verification for this exact revision without running a CLI probe.
+    pub async fn try_live_dispatch_lease(
         &self,
         id: Uuid,
-        selection: Option<ModelFamily>,
+        expected_revision: i64,
     ) -> Result<DispatchLease, PoolError> {
         let account = self.account(id)?;
+        let file = self.lock_dispatch_profile(id, account).await?;
+        let revision = self.read_dispatch_fence(account).await?;
+        if revision != expected_revision
+            || lock(&self.state)
+                .profiles
+                .get(&id)
+                .and_then(|health| health.verified_revision)
+                != Some(expected_revision)
+        {
+            return Err(PoolError::Unavailable);
+        }
+        Ok(DispatchLease {
+            _lock: file,
+            account_id: id,
+            revision,
+        })
+    }
+
+    async fn lock_dispatch_profile(
+        &self,
+        id: Uuid,
+        account: &AntigravityAccount,
+    ) -> Result<File, PoolError> {
         let root = self.root.clone();
-        let label = || account.label.as_str().to_owned();
-        let file = router_clock::timeout(
+        router_clock::timeout(
             &*self.clock,
             PROBE_LIMIT,
             tokio::task::spawn_blocking(move || profile_lock::lock_shared(&root, id)),
@@ -307,21 +321,33 @@ impl AntigravityAccountPool {
         .await
         .map_err(|_| PoolError::Unavailable)?
         .map_err(|_| PoolError::Unavailable)?
-        .map_err(|_| PoolError::Reauthenticating(label()))?;
+        .map_err(|_| PoolError::Reauthenticating(account.label.as_str().to_owned()))
+    }
+
+    async fn read_dispatch_fence(&self, account: &AntigravityAccount) -> Result<i64, PoolError> {
         let fence = self
             .store
             .read_auth_fence(account.account_id)
             .await
             .map_err(|_| PoolError::Unavailable)?;
+        let label = || account.label.as_str().to_owned();
         match fence.state {
-            AccountAuthState::Valid => {}
-            AccountAuthState::Reauthenticating(_) => {
-                return Err(PoolError::Reauthenticating(label()));
-            }
+            AccountAuthState::Valid => Ok(fence.revision),
+            AccountAuthState::Reauthenticating(_) => Err(PoolError::Reauthenticating(label())),
             AccountAuthState::PrincipalMismatch | AccountAuthState::NeedsSignIn => {
-                return Err(PoolError::Authentication(label()));
+                Err(PoolError::Authentication(label()))
             }
         }
+    }
+
+    async fn probe_account(
+        &self,
+        id: Uuid,
+        selection: Option<ModelFamily>,
+    ) -> Result<DispatchLease, PoolError> {
+        let account = self.account(id)?;
+        let file = self.lock_dispatch_profile(id, account).await?;
+        let revision = self.read_dispatch_fence(account).await?;
         let now = self.clock.utc_now();
         let refresh = selection.is_some_and(|family| {
             let state = lock(&self.state);
@@ -339,7 +365,7 @@ impl AntigravityAccountPool {
                     .profiles
                     .get(&id)
                     .and_then(|health| health.verified_revision)
-                    == Some(fence.revision)
+                    == Some(revision)
             {
                 return Ok(());
             }
@@ -353,12 +379,12 @@ impl AntigravityAccountPool {
             .map_err(|_| PoolError::Unavailable)?
             .and_then(|v| EnrolledPrincipal::from_status(&v).ok());
             let mut state = lock(&self.state);
-            let health = state.profiles.entry(id).or_default();
+            let health = state.profiles.get_mut(&id).ok_or(PoolError::Unavailable)?;
             if principal.as_ref() != Some(&account.principal) {
                 health.verified_revision = None;
-                return Err(PoolError::Authentication(label()));
+                return Err(PoolError::Authentication(account.label.as_str().to_owned()));
             }
-            health.verified_revision = Some(fence.revision);
+            health.verified_revision = Some(revision);
             Ok(())
         };
         if refresh {
@@ -379,7 +405,8 @@ impl AntigravityAccountPool {
         }
         Ok(DispatchLease {
             _lock: file,
-            revision: fence.revision,
+            account_id: id,
+            revision,
         })
     }
 
@@ -390,7 +417,9 @@ impl AntigravityAccountPool {
         usage: Option<acp_provider_adapters::antigravity_profile_adapter::Usage>,
     ) {
         let mut state = lock(&self.state);
-        let health = state.profiles.entry(id).or_default();
+        let Some(health) = state.profiles.get_mut(&id) else {
+            return;
+        };
         if health.snapshot.as_ref().is_some_and(|s| s.read_at > now) {
             return;
         }
@@ -436,24 +465,24 @@ impl AntigravityAccountPool {
         let now = self.clock.utc_now();
         let candidates = leases
             .keys()
-            .map(|&id| {
-                let health = state.profiles.entry(id).or_default();
+            .filter_map(|&id| {
+                let health = state.profiles.get(&id)?;
                 let capacity = family_capacity(
                     health.snapshot.as_ref(),
                     health.marks.get(&family).copied(),
                     family,
                     now,
                 );
-                Candidate {
+                Some(Candidate {
                     account_id: id,
-                    eligibility: if health.retired {
+                    eligibility: if matches!(health.slot, AccountSlotState::Retired { .. }) {
                         AccountEligibility::RuntimeUnavailable
                     } else {
                         AccountEligibility::Available(capacity)
                     },
                     live_sessions: health.live.len(),
                     create_in_flight: health.creating,
-                }
+                })
             })
             .collect::<Vec<_>>();
         let id = match select_antigravity_account(&candidates) {
@@ -475,7 +504,11 @@ impl AntigravityAccountPool {
             }
         };
         let lease = leases.remove(&id).ok_or(PoolError::Unavailable)?;
-        state.profiles.entry(id).or_default().creating = true;
+        state
+            .profiles
+            .get_mut(&id)
+            .ok_or(PoolError::Unavailable)?
+            .creating = true;
         Ok(AccountReservationGuard {
             pool: self.clone(),
             id,
