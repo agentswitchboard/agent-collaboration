@@ -83,6 +83,12 @@ filter = "(package(=agent-collaboration) & binary(=e2e)) | (package(=collaborati
 test-group = "process-runtime"
 threads-required = "num-test-threads"
 
+# Serialize the two multiprocess Antigravity histories on a shared CI shard.
+[[profile.ci.overrides]]
+filter = "(package(=codex-router-cli) & binary(=e2e) & test(=antigravity_multi_account_e2e::profile_actions::generated_profile_histories)) | (package(=codex-router-host) & binary(=integration) & test(=antigravity_stateful_pbt::concurrent_histories::generated_create_interleavings_match_the_idle_slot_oracle))"
+test-group = "heavy-tests"
+priority = 50
+
 # Drain existing process reservations first, then overlap the heavy lane and
 # long shared tests. These overrides only set priority; the rules above retain
 # their groups, slot reservations, retries and deadlines. The 50 band comes
