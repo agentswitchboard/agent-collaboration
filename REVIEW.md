@@ -593,6 +593,41 @@ excludes `**/*_test.rs`, `**/*_tests.rs`, `**/*_tests/**`, `**/test_support/**`
 and `**/lib.rs`. Manually review the files it excludes, including the Host
 crate's `lib.rs` and test files.
 
+### Manual rules and watch items (no automated check)
+
+#### Watch items (non-blocking until adopted)
+
+##### CENTRAL-SEC-01 (watch item, non-blocking until adopted)
+
+- **Trigger (repo-local only).** The diff adds, renames or removes a
+  `.secret(...)` call in `crates/collaboration-central-cloudflare/src/**`, or
+  edits `crates/collaboration-central-cloudflare/cloudflare.config.ts`,
+  `crates/collaboration-central-cloudflare/cloudflare-link.config.ts` or
+  `RELEASE.md`.
+- **Check (advisory until adopted).** Record whether the PR or release proof
+  receipt covers each point.
+  1. It derives every runtime secret name from the target commit's
+     `.secret(...)` reads for [each Worker](.agents/skills/review-codex-router/references/storage-and-central-parity.md#central-sec-01).
+     Resolve Rust constants such as `TICKET_KEY_WRAP_KEKS_SECRET` to
+     `"TICKET_KEY_WRAP_KEKS"` in
+     `crates/collaboration-central-cloudflare/src/kek_ledger_object.rs`.
+     Never print secret values.
+  2. For each newly required secret, it names the step the operator must take
+     to provision it before deployment.
+  3. Before a staging or production deployment that touches key-custody secrets,
+     it shows a positive key-custody round-trip on staging or identifies the
+     [open `draft` passkey gap](.agents/skills/verify-codex-router/references/central-staging.md#positive-key-custody-round-trip).
+- **Basis.** In one observed deployment, production lacked `TICKET_KEY_WRAP_KEKS`
+  despite equal binding counts (`before == after`). Keep this item non-blocking
+  until the owner adopts it or a second qualifying miss occurs. Cite any
+  owner decision to adopt it as `Source`.
+- **What does not satisfy it.** Equal binding counts alone cannot prove the
+  required names are present. Neither a read-only `list` nor a fail-closed
+  `stage` refusal without a passkey proves custody.
+- **Retires when** CI requires automated static `.secret(...)` parity in
+  `verification/tooling/check-central-worker-bundle.ts` and the deployment
+  gate automatically blocks deployment if a required secret is missing.
+
 ## What a nudge means
 
 A nudge is a reason to look, not a verdict. It points at a line and names the
