@@ -596,6 +596,7 @@ crate's `lib.rs` and test files.
 ### Manual rules and watch items (no automated check)
 
 #### Watch items (non-blocking until adopted)
+Report watch-item observations under `Advisory (watch: <ID>)`, separate from `Blocking` and `Non-blocking` findings; advisory watch items never block merge.
 
 ##### CENTRAL-SEC-01 (watch item, non-blocking until adopted)
 
@@ -604,6 +605,7 @@ crate's `lib.rs` and test files.
   edits `crates/collaboration-central-cloudflare/cloudflare.config.ts`,
   `crates/collaboration-central-cloudflare/cloudflare-link.config.ts` or
   `RELEASE.md`.
+  It also triggers when the diff changes which entry points, handlers or other code paths reach an existing `.secret(...)` read or KEK accessor in `crates/collaboration-central-cloudflare/src/**`, including `kek_ledger_object.rs` and `worker_ticket_custody.rs`.
 - **Check (advisory until adopted).** Record whether the PR or release proof
   receipt covers each point.
   1. It derives every runtime secret name from the target commit's
