@@ -74,6 +74,13 @@ Central and Sign-in signing-key KEKs.
    the release requirements in §1.5, §3.4, §3.6 and
    [§4](../../../../RELEASE.md#4-production-cloudflare-cutover-explicit-owner-go-required).
    Live staging and production cutover evidence belongs to release review.
+3. When the diff implements or modifies `D181` dual-slot signing-key KEK
+   custody (transitions, writer selection, recovery or restore fencing),
+   require a three-lineage security review (`D171`) on that PR, Hegel
+   generated-history and Turmoil interruption proof over the seven-state
+   `state-machine-core` model, and an explicit record of which of `P0-1`
+   through `P0-8` ([RELEASE.md §0.4](../../../../RELEASE.md#0-authorization--safety-boundaries))
+   the PR closes.
 
 **At release / cutover evidence**
 
@@ -97,10 +104,11 @@ Central and Sign-in signing-key KEKs.
    or cite an explicit written Owner Waiver under
    [RELEASE.md §3.7](../../../../RELEASE.md#37-cutover-unverified-boundary-reconciliation).
    Production cutover of `D181` seven-state dual-slot (`SLOT_A` / `SLOT_B`)
-   signing-key KEK custody also requires closure of `P0-1` through `P0-8`,
-   live staging dual-slot rotation and disaster-recovery drills (both
-   `draft` until implemented and exercised on live staging), and full D171
-   Trio Security Counsel approval under
+   signing-key KEK custody also requires Hegel generated-history and Turmoil
+   interruption proof over the `state-machine-core` model, closure of `P0-1`
+   through `P0-8`, live staging dual-slot rotation and disaster-recovery drills
+   (both `draft` until implemented and exercised on live staging), and full
+   three-lineage security review (`D171`) approval under
    [RELEASE.md §3.4](../../../../RELEASE.md#34-live-staging-key-custody-verification).
 4. For every staging cutover whose candidates include shared Central or
    Sign-in code, require live self-hosted Tokio and Node Tier 3 proof

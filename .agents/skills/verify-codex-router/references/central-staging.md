@@ -64,10 +64,13 @@ KEKs. Keep external KEK backup steps out of the runbook. See
 [RELEASE.md §0.4](../../../../RELEASE.md#0-authorization--safety-boundaries) and
 [§3.4](../../../../RELEASE.md#34-live-staging-key-custody-verification).
 
-The live staging dual-slot rotation drill and the live staging
-disaster-recovery drill both remain `draft` until implemented and exercised
-on live staging. Full D171 Trio Security Counsel approval is required
-before production cutover.
+For `D181`, require Hegel generated-history and Turmoil interruption proof
+over the seven-state `state-machine-core` model and closure of `P0-1` through
+`P0-8` before production cutover. Require a live staging dual-slot rotation
+drill and a live staging disaster-recovery drill. Both drills remain `draft`
+until implemented and exercised on live staging. Require three-lineage
+security review (`D171`) approval on the implementing PR and before production
+cutover.
 
 ## Retained obligations and historical evidence
 
