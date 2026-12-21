@@ -35,14 +35,24 @@ mod replay;
 #[path = "session_owner_scripted_truthfulness_test.rs"]
 mod truthfulness;
 
-struct ScriptedSession {
+pub(crate) struct ScriptedSession {
     fixture: StoreFixture,
-    door: Arc<SessionOwnerDoor>,
+    pub(crate) door: Arc<SessionOwnerDoor>,
     script: Arc<ScriptedHarness>,
     observations: mpsc::UnboundedReceiver<ScriptObservation>,
-    target: SessionRef,
-    hub: Arc<ProviderSessionEventHub>,
-    preparation: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
+    pub(crate) target: SessionRef,
+    pub(crate) hub: Arc<ProviderSessionEventHub>,
+    pub(crate) preparation: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
+}
+
+impl SessionOwnerDoor {
+    pub(crate) async fn scripted_watcher_fixture() -> ScriptedSession {
+        ScriptedSession::load_saved(ScriptControls {
+            work: ScriptedWork::HoldPromptReply,
+            ..Default::default()
+        })
+        .await
+    }
 }
 
 impl ScriptedSession {
@@ -95,7 +105,7 @@ impl ScriptedSession {
         setup
     }
 
-    fn owner(&self) -> Arc<SessionOwnerAddress> {
+    pub(crate) fn owner(&self) -> Arc<SessionOwnerAddress> {
         self.door
             .existing(&self.target)
             .expect("the registered owner")
@@ -119,7 +129,7 @@ impl ScriptedSession {
         );
     }
 
-    async fn restore_settlement(&self, owner: &SessionOwnerAddress) -> OwnedSettlement {
+    pub(crate) async fn restore_settlement(&self, owner: &SessionOwnerAddress) -> OwnedSettlement {
         let load = record_operation(
             &self.fixture,
             &self.target,
@@ -175,6 +185,32 @@ impl ScriptedSession {
             },
         );
         operation_id
+    }
+
+    pub(crate) async fn start_watcher_turn(
+        &self,
+        owner: &SessionOwnerAddress,
+    ) -> (OwnerInput, OwnerDeliveryHandle) {
+        let input = self.input(owner, TurnId(Uuid::now_v7())).await;
+        let caller = start_delivery(
+            owner,
+            input.clone(),
+            SessionOwnerCommand::Prompt {
+                input: input.clone(),
+                admission: PromptAdmission::Direct,
+            },
+        )
+        .await;
+        (input, caller)
+    }
+}
+
+impl SessionOwnerAddress {
+    pub(crate) async fn fail_scripted_owner_for_watcher(
+        &self,
+        generation: provider_session_machines::SessionGeneration,
+    ) {
+        force_owner_failure(self, generation).await;
     }
 }
 
@@ -267,6 +303,9 @@ async fn bound_owner_receives_harness_loss_before_its_first_opening() {
     );
     setup.door.shutdown().await;
 }
+
+#[path = "session_owner_mixed_recovery_test.rs"]
+mod session_owner_mixed_recovery;
 
 #[tokio::test]
 async fn scripted_owner_replacement_keeps_no_evidence_unknown_at_both_callers_and_on_disk() {

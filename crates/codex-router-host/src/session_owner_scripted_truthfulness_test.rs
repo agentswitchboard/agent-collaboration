@@ -1,14 +1,23 @@
 //! Settlement through the owner door when the harness supplies incomplete evidence.
 use super::*;
+use crate::session_owner_publication::rebase_baseline_for_test;
+use collaboration_protocol::ProviderPromptStopReason;
 use provider_session_machines::{
-    ProviderSettingKind, SessionGeneration,
+    ProviderSessionActivity, ProviderSettingKind, SessionGeneration,
+    harness_lifecycle::{EventRefusal, ObservedRunActivity},
     session_owner::{
-        CancelDrainReport, CloseRequest, DispatchAuthorization, OwnerSetting, SessionOwnerRefusal,
-        SessionOwnerRejection,
+        ApprovalContext, CancelDrainReport, CloseRequest, DispatchAuthorization, EffectInProgress,
+        ExactScope, OwnerEvent, OwnerSetting, SessionOwnerRefusal, SessionOwnerRejection,
+        SessionSnapshot, SettingEffectInProgress,
     },
     session_setting_machine::{SettingApplication, SettingValueId},
 };
-use script::ScriptedSetting;
+use script::{
+    ScriptedSetting, assert_pending, assert_prompt_end, exact_prompt_offer, exact_prompt_take,
+    refuse_session_request, replay_after_stream_marker, send_activity,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use switchboard_session_store::ProviderOperationRecord;
 
 fn live_generation(owner: &SessionOwnerAddress) -> SessionGeneration {
     let SessionLifecycle::Live { generation } = owner.snapshots().borrow().lifecycle else {
@@ -263,22 +272,9 @@ async fn held_prompt(
     let input = setup.input(owner, TurnId(Uuid::now_v7())).await;
     let caller = start_delivery(owner, input.clone(), prompt(&input)).await;
     assert_eq!(caller.accepted.await.unwrap(), InputAcceptance::Started);
-    let seen = observations(setup);
-    let [
-        ScriptObservation::PromptOffered(offered),
-        ScriptObservation::PromptTaken(taken),
-    ] = seen.as_slice()
-    else {
-        panic!("expected one writer take: {seen:?}")
-    };
-    assert_eq!(taken, offered);
-    assert_eq!(taken.input_id, input.input);
-    assert_eq!(
-        taken.incarnation,
-        owner.snapshots().borrow().owner.incarnation
-    );
-    assert_eq!(taken.run, input.generation);
-    (input, taken.clone(), caller.terminal)
+    let incarnation = owner.snapshots().borrow().owner.incarnation;
+    let taken = exact_prompt_take(&mut setup.observations, incarnation, &input).await;
+    (input, taken, caller.terminal)
 }
 
 async fn check_reopened_operation(
@@ -288,19 +284,22 @@ async fn check_reopened_operation(
     effect: ProviderOperationEffect,
     reconciliation: ProviderReconciliationState,
 ) {
-    let id = OperationId::try_from(operation.to_string()).unwrap();
-    let mut store = ProviderOperationStore::open(&setup.fixture.path)
-        .await
-        .unwrap();
-    let saved = store
-        .inspect(&id)
-        .await
-        .unwrap()
-        .expect("reopened operation");
+    let saved = reopened_operation(setup, operation).await;
     assert_eq!(
         (saved.stage, saved.effect, saved.reconciliation_state),
         (stage, effect, reconciliation)
     );
+}
+
+async fn reopened_operation(setup: &ScriptedSession, operation: Uuid) -> ProviderOperationRecord {
+    let id = OperationId::try_from(operation.to_string()).unwrap();
+    ProviderOperationStore::open(&setup.fixture.path)
+        .await
+        .expect("reopen SQLite operation store")
+        .inspect(&id)
+        .await
+        .expect("inspect reopened operation")
+        .expect("reopened operation")
 }
 
 #[tokio::test]
@@ -439,3 +438,122 @@ async fn scripted_bridge_loss_after_writer_take_keeps_input_unknown_never_not_se
     .await;
     setup.door.shutdown().await;
 }
+
+#[tokio::test]
+async fn scripted_received_only_prompt_never_shows_started_applied_closed_or_interrupted() {
+    let mut setup = ScriptedSession::load_saved(ScriptControls {
+        work: ScriptedWork::ReceivedOnly,
+        ..Default::default()
+    })
+    .await;
+    let owner = setup.owner();
+    let input = setup.input(&owner, TurnId(Uuid::now_v7())).await;
+    let incarnation = owner.snapshots().borrow().owner.incarnation;
+    let board = ProviderIdentity::session_to_board(&setup.target).unwrap();
+    let events = setup.script.run_events(incarnation).unwrap();
+    let original_epoch = replay_after_stream_marker(&setup.hub, &board, &events, input.generation)
+        .await
+        .epoch;
+
+    let caller = start_delivery(&owner, input.clone(), prompt(&input)).await;
+    assert_eq!(caller.accepted.await.unwrap(), InputAcceptance::Unknown);
+    let result = caller.terminal.await.expect("received-only prompt settles");
+    assert_eq!(
+        result.reply,
+        SessionOwnerReply::InputFinished {
+            input: input.clone(),
+            remote: RemoteEffect::Unknown,
+        }
+    );
+    let seen = observations(&mut setup);
+    assert!(
+        matches!(seen.as_slice(), [
+        ScriptObservation::PromptOffered(offered),
+        ScriptObservation::PromptReceived(received),
+    ] if offered == received && received.input_id == input.input
+        && received.run == input.generation && received.incarnation == incarnation),
+        "{seen:?}"
+    );
+    let saved = reopened_operation(&setup, input.operation).await;
+    assert_eq!(saved.stage, ProviderOperationStage::Terminal);
+    assert_eq!(saved.effect, ProviderOperationEffect::Unknown);
+    assert_eq!(
+        saved.reconciliation_state,
+        ProviderReconciliationState::Unresolved
+    );
+    assert_eq!(saved.terminal_stop_reason, None);
+
+    let replay = replay_after_stream_marker(&setup.hub, &board, &events, input.generation).await;
+    assert_eq!(replay.epoch, original_epoch);
+    assert_eq!(setup.hub.state(board).await.unwrap(), SessionState::Idle);
+    assert_eq!(owner.snapshots().borrow().turn, SessionTurn::Idle);
+    assert!(replay.snapshot.iter().all(|entry| !matches!(
+        entry.event,
+        SessionEvent::TurnStarted { .. }
+            | SessionEvent::TurnEnded { .. }
+            | SessionEvent::StateChanged {
+                state: SessionState::Closed
+            }
+    )));
+    setup.door.shutdown().await;
+}
+
+#[tokio::test]
+async fn scripted_running_without_turn_id_shows_running_without_inventing_a_turn() {
+    let setup = ScriptedSession::load_saved(ScriptControls::default()).await;
+    let owner = setup.owner();
+    let run = live_generation(&owner);
+    let events = setup
+        .script
+        .run_events(owner.snapshots().borrow().owner.incarnation)
+        .unwrap();
+    let board = ProviderIdentity::session_to_board(&setup.target).unwrap();
+
+    send_activity(&events, run, ObservedRunActivity::Running).await;
+    let replay = replay_after_stream_marker(&setup.hub, &board, &events, run).await;
+    let snapshot = owner.snapshots().borrow().clone();
+    assert_unattributed_running(&snapshot);
+    assert_eq!(snapshot.activity(), ProviderSessionActivity::Running);
+    assert_eq!(
+        setup.hub.state(board.clone()).await.unwrap(),
+        SessionState::Running
+    );
+    assert_eq!(
+        replay
+            .snapshot
+            .iter()
+            .filter(|entry| matches!(
+                entry.event,
+                SessionEvent::StateChanged {
+                    state: SessionState::Running
+                }
+            ))
+            .count(),
+        1
+    );
+    assert!(
+        replay
+            .snapshot
+            .iter()
+            .all(|entry| !matches!(entry.event, SessionEvent::TurnStarted { .. }))
+    );
+    let baseline = rebase_baseline_for_test(snapshot).expect("rebase stays a rebase");
+    assert!(baseline.turn_running);
+    assert_eq!(baseline.active_turn_id, None);
+
+    send_activity(&events, run, ObservedRunActivity::Idle).await;
+    replay_after_stream_marker(&setup.hub, &board, &events, run).await;
+    assert_eq!(setup.hub.state(board).await.unwrap(), SessionState::Idle);
+    assert!(!owner.snapshots().borrow().unattributed_running);
+    setup.door.shutdown().await;
+}
+
+fn assert_unattributed_running(snapshot: &SessionSnapshot) {
+    assert_eq!(snapshot.projection.state, SessionState::Running);
+    assert_eq!(snapshot.turn, SessionTurn::Idle);
+    assert!(snapshot.unattributed_running);
+    assert_eq!(snapshot.foreground, None);
+}
+
+#[path = "session_owner_scripted_credit_test.rs"]
+mod session_owner_scripted_credit;

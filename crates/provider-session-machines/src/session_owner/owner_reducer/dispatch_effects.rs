@@ -4,9 +4,9 @@ use crate::session_cell_machine::SessionCellEvent;
 use crate::session_owner::{
     AuthorizationStatus, AuthorizationTarget, AuthorizedWork, CancelDrainReport,
     DispatchAuthorization, DispatchResult, EffectInProgress, InputWait, OwnerDeadline, OwnerEffect,
-    OwnerInput, PendingAuthorization, RevokeReason, SessionOwnerEffect, SessionOwnerRefusal,
-    SessionPublication, SessionTurn, SettingObservation, SettingReadback, SteerOrigin, TurnId,
-    TurnMembership, WireOutcome,
+    OwnerInput, PendingAuthorization, RemoteEffect, RevokeReason, SessionOwnerEffect,
+    SessionOwnerRefusal, SessionPublication, SessionTurn, SettingObservation, SettingReadback,
+    SteerOrigin, TurnId, TurnMembership, WireOutcome,
 };
 use crate::{ProviderSettingsCatalog, SessionGeneration};
 use session_event_model::InputId;
@@ -243,6 +243,46 @@ impl OwnerTransition {
             DispatchResult::Taken(key) | DispatchResult::AlreadyTaken(key) => {
                 self.authorization_taken(&key, None)
             }
+            DispatchResult::Received(key) => self.received_only(&key),
+            DispatchResult::InputsFinished {
+                primary,
+                outcome,
+                credited,
+            } => {
+                let AuthorizedWork::Prompt(input) = self.pending_wire(&primary)?.work else {
+                    return Err(OwnerRejection::IgnoredLate);
+                };
+                // The controller can have only one steer on the wire. A detached
+                // prompt can still finish, but cannot credit the new turn's steer.
+                match credited.as_slice() {
+                    [] => {}
+                    [(key, result)] => {
+                        if matches!(outcome, WireOutcome::Refused)
+                            && matches!(result, WireOutcome::Confirmed(()))
+                        {
+                            return Err(OwnerRejection::IgnoredLate);
+                        }
+                        self.prompt_sequence(&input, InputWait::Wire)?;
+                        let AuthorizedWork::Steer { input: steer, .. } =
+                            self.pending_wire(key)?.work
+                        else {
+                            return Err(OwnerRejection::IgnoredLate);
+                        };
+                        if steer.turn != input.turn
+                            || steer.generation != input.generation
+                            || !self.steer_is_pending(&steer, InputWait::Wire)
+                        {
+                            return Err(OwnerRejection::IgnoredLate);
+                        }
+                        // Publish the accepted input while its turn is still active.
+                        self.next.ports.authorizations.remove(key);
+                        self.finish_steer(&steer, result.clone())?;
+                    }
+                    _ => return Err(OwnerRejection::IgnoredLate),
+                }
+                self.next.ports.authorizations.remove(&primary);
+                self.finish_prompt(&input, outcome)
+            }
             DispatchResult::Revoked(key) => self.authorization_unsent(&key, Unsent::Revoked),
             DispatchResult::DefinitelyUnsent(key) => {
                 self.authorization_unsent(&key, Unsent::Transport)
@@ -381,6 +421,45 @@ impl OwnerTransition {
                 self.setting_kept(setting, reason)?;
                 self.continue_close()
             }
+        }
+    }
+
+    // Even a revoking offer settles Unknown. A receipt alone identifies no turn to cancel.
+    fn received_only(&mut self, key: &DispatchAuthorization) -> OwnerResult {
+        let pending = self
+            .next
+            .ports
+            .authorizations
+            .remove(key)
+            .filter(|pending| {
+                matches!(
+                    pending.status,
+                    AuthorizationStatus::Offered | AuthorizationStatus::Revoking(_)
+                )
+            })
+            .ok_or(OwnerRejection::IgnoredLate)?;
+        match pending.work {
+            AuthorizedWork::Prompt(input) => {
+                self.prompt_sequence(&input, InputWait::Enqueue)?;
+                self.effects
+                    .push(OwnerEffect::CallbackMembership(TurnMembership::End {
+                        run: input.generation,
+                        turn: input.turn,
+                    }));
+                self.finish_turn(&input, SentOutcome::Unknown, None, false)?;
+                self.continue_close()?;
+                self.retire_waiting_inputs(RevokeReason::EarlierOutcomeUnknown {
+                    operation: input.operation,
+                })
+            }
+            AuthorizedWork::Steer { input, .. }
+                if self.steer_is_pending(&input, InputWait::Enqueue) =>
+            {
+                self.next.steer = None;
+                self.reply_input(input, RemoteEffect::Unknown);
+                Ok(())
+            }
+            _ => Err(OwnerRejection::IgnoredLate),
         }
     }
 

@@ -575,6 +575,9 @@ impl OwnerAcpWire {
 }
 mod route_handover;
 
+#[cfg(feature = "test-support")]
+pub mod recovery_fixture;
+
 #[cfg(test)]
 #[path = "owner_wire/owner_output_stop_test.rs"]
 pub(crate) mod output_stop_tests;

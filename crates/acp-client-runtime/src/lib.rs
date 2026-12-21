@@ -58,7 +58,7 @@ mod fixture_legacy_client;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "test_support/fixture_policy.rs"]
 mod fixture_policy;
-#[cfg(all(debug_assertions, feature = "test-observation"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-observation")))]
 pub mod handover_test_control;
 mod in_folder_allowance;
 mod interaction_port;

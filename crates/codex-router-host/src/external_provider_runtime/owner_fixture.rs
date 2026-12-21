@@ -255,12 +255,7 @@ impl ExternalProviderRuntime {
         let Some(owner) = fixture.door.existing(&fixture.target(provider_id)?) else {
             return Ok(ProviderSessionActivity::NotLoaded);
         };
-        let snapshot = owner.snapshots().borrow().clone();
-        Ok(match (snapshot.lifecycle, snapshot.turn) {
-            (SessionLifecycle::Live { .. }, SessionTurn::Idle) => ProviderSessionActivity::Idle,
-            (SessionLifecycle::Live { .. }, _) => ProviderSessionActivity::Running,
-            _ => ProviderSessionActivity::NotLoaded,
-        })
+        Ok(owner.snapshots().borrow().activity())
     }
 
     pub async fn prompt(

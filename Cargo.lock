@@ -1465,6 +1465,7 @@ dependencies = [
  "opentelemetry",
  "owned-process-test-support",
  "provider-session-machines",
+ "reach-test-support",
  "reqwest 0.12.28",
  "reqwest-websocket",
  "router-clock",
@@ -4999,6 +5000,7 @@ version = "0.1.247"
 dependencies = [
  "central-engine-test-support",
  "hegeltest",
+ "reach-test-support",
  "serde",
  "session-event-model",
  "state-machine-core",

@@ -252,7 +252,7 @@ impl OwnerTransition {
     }
 
     fn prompt_blocker(&self) -> Option<EffectInProgress> {
-        if self.next.turn() != SessionTurn::Idle {
+        if self.next.turn() != SessionTurn::Idle || self.next.ports.unattributed_running {
             return Some(EffectInProgress::TurnInProgress);
         }
         self.next
@@ -709,6 +709,12 @@ impl OwnerTransition {
                 outcome: observed,
                 idle,
             }));
+            if idle
+                && self.next.ports.unattributed_running
+                && self.shows_unattributed_running_event()
+            {
+                self.publish_fact(self.activity_fact(input.generation));
+            }
         }
         self.apply_entry_effects(effects)?;
         self.clear_cancel_confirmation(input);

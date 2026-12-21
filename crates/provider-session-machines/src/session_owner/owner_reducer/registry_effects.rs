@@ -104,6 +104,7 @@ impl OwnerTransition {
                 let Some(run) = self.next.cell.run_generation() else {
                     return Err(OwnerRejection::IgnoredLate);
                 };
+                self.next.ports.unattributed_running = false;
                 self.next.ports.observed = facts.observed;
                 self.next.ports.settings_catalogue = Some(facts.catalogue);
                 self.next.ports.router_auto_requested = facts.router_auto_requested;
@@ -222,6 +223,7 @@ impl OwnerTransition {
             return Err(OwnerRejection::IgnoredLate);
         }
         self.next.ports.connection_alive = false;
+        self.next.ports.unattributed_running = false;
         self.lose_transport_authorizations()?;
         if let Some(pending) = self.next.ports.create {
             self.expire_create(pending.operation())?;

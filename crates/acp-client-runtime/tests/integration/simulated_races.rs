@@ -9,6 +9,7 @@
 )]
 
 mod actor_exit_handoff;
+mod agent_faults;
 mod held_session_mailbox;
 mod restore_fast_off;
 mod scripted_line_agent;
