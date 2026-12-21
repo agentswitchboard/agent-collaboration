@@ -25,12 +25,54 @@ const preservedCases: Readonly<Record<string, string>> = {
 	'quota-32x24': '95a145d59d6b3ccd701fe0ccd77f7618c85e7b8d94ca723e697bd34083cf1d13',
 };
 
-test('screen journeys retain the four declared grids and frozen checkpoint/action order', () => {
-	expect(Object.keys(journeyCatalogue).toSorted()).toEqual(Object.keys(preservedCases).toSorted());
+test('the original 16 journeys retain their frozen checkpoint and action order', () => {
+	expect(Object.keys(preservedCases)).toHaveLength(16);
 	for (const [journeyName, digest] of Object.entries(preservedCases)) {
 		expect(
 			createHash('sha256').update(canonicalJson(journeyCatalogue[journeyName])).digest('hex'),
 			journeyName,
 		).toBe(digest);
 	}
+});
+
+test('all four screens have complete journeys at all six adopted sizes', () => {
+	const sizes = ['120x36', '76x30', '48x24', '48x12', '40x24', '32x24'];
+	expect(Object.keys(journeyCatalogue)).toHaveLength(24);
+	for (const screen of ['sessions', 'normal', 'hard', 'quota']) {
+		for (const size of sizes) {
+			const name = `${screen}-${size}`;
+			const journey = journeyCatalogue[name];
+			expect(journey?.name, name).toBe(name);
+			expect(journey?.groups.length, name).toBeGreaterThan(0);
+			expect(journey?.finish.length, name).toBeGreaterThan(0);
+		}
+	}
+});
+
+test.each(['48x24', '40x24'])('%s uses the full-height sessions and hard checkpoints', (size) => {
+	const details = journeyCatalogue[`sessions-${size}`]?.groups.filter((group) =>
+		group.checkpoint.startsWith('compact-sessions-details'),
+	);
+	expect(details?.map((group) => group.checkpoint)).toEqual([
+		'compact-sessions-details',
+		'compact-sessions-details-path',
+		'compact-sessions-details-title',
+	]);
+	expect(details?.[0]?.actions).toEqual([{ kind: 'key', key: 'F4', repeat: 1 }]);
+	const steps = size === '48x24' ? [1, 3] : [4, 4];
+	for (const [index, count] of steps.entries()) {
+		expect(details?.[index + 1]?.actions).toEqual(
+			Array.from({ length: count }, () => ({ kind: 'key', key: 'Down', repeat: 1 })),
+		);
+	}
+	const hard = journeyCatalogue[`hard-${size}`]?.groups.map((group) => group.checkpoint);
+	expect(hard).toEqual(
+		expect.arrayContaining([
+			'component-quota-hard-browse',
+			'component-quota-hard-beta-windows',
+			'component-quota-hard-pool-closed',
+		]),
+	);
+	expect(hard).not.toContain('component-quota-hard-browse-top');
+	expect(hard).not.toContain('component-quota-hard-pool-closed-top');
 });

@@ -5,10 +5,14 @@ import type { ScreenJourney } from '../journey-definition.ts';
 export default {
 	screen: 'hard',
 	groups: [
-		{ checkpoint: 'component-quota-hard-browse', grids: ['120x36', '76x30', '32x24'], actions: [] },
+		{
+			checkpoint: 'component-quota-hard-browse',
+			grids: ['120x36', '76x30', '48x24', '40x24', '32x24'],
+			actions: [],
+		},
 		{
 			checkpoint: 'component-quota-hard-beta-windows',
-			grids: ['120x36', '76x30', '32x24'],
+			grids: ['120x36', '76x30', '48x24', '40x24', '32x24'],
 			actions: [keyPress('Down')],
 		},
 		{ checkpoint: 'component-quota-hard-browse-top', grids: ['48x12'], actions: [] },
@@ -83,7 +87,7 @@ export default {
 		{ checkpoint: 'component-quota-hard-pool-details-bottom', actions: [keyPress('Down', 256)] },
 		{
 			checkpoint: 'component-quota-hard-pool-closed',
-			grids: ['120x36', '76x30', '32x24'],
+			grids: ['120x36', '76x30', '48x24', '40x24', '32x24'],
 			actions: [keyPress('Escape')],
 		},
 		{

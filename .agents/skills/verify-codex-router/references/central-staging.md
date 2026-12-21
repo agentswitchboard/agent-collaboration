@@ -35,6 +35,21 @@ After the local positives, allocate a distinct already-enrolled debug Mac, its s
 
 When the recipient driver is armed, it emits the path to `sender-intent.json`. Relay it through the authorized operator channel. The sender operator uses the exact `to`, `body`, and `requestId` for one signed `agent-collaboration message send --json` from its debug service before `sendBefore`. Relay its CLI response as `<requestId>-send.json` in the private handoff directory. The driver grants four minutes for the relay while still requiring evidence that the send itself met its original deadline. Poll the same signed CLI's `message status --json --request-id` on the sender and relay changing outcomes through `<requestId>-status.json`. Each file is an atomic private publication with `requestId`, `machineId`, `sender`, UTC `observedAt`, process `exit`, and the actual CLI JSON as `output`. Use `null` if the send exit was lost but the exact structured reply survived. Completion still requires sender status with exit zero and the matching Central message ID. Do not retry uncertain sends or substitute a local sender. A missing allocation, timely send or matching sender readback blocks the two-Mac result. This route uses two authenticated operators and needs no SSH access.
 
+## Draft (not yet driven)
+
+### Positive key-custody round-trip
+
+The scripted `Stage -> Activate -> IssueMachineCapabilityTicket` journey is `draft`.
+Neither a read-only `list` nor a fail-closed `stage` refusal without a passkey
+proves `TICKET_KEY_WRAP_KEKS` custody or ticket issuance.
+
+1. Staging sign-in requires the owner to touch a staging passkey in person
+   until a CDP virtual authenticator or an approved staging passkey driver is available.
+2. The driver must account for the propagation wait between `Stage` and
+   `Activate` (at least ten minutes, per `STAGE_INTERVAL_MS`). An already-active
+   staging key can verify steady-state `IssueMachineCapabilityTicket` only.
+3. No one has built the scripted driver or run it against live staging.
+
 ## Retained obligations and historical evidence
 
 The sections below preserve the governing obligations and earlier qualification limits. Descriptions of retired wrappers and their inputs are historical; they are not current command contracts. Use the retained source above to determine actual coverage, and report any obligation without a current route as unavailable. This documentation change supplies no new runtime proof or operating authority.

@@ -51,6 +51,15 @@ Check:
   - Production bundles must contain zero test-support routes (`worker-test-support-markers.ts`), zero fixture SQL (`central-engine-fixture-markers.ts`), zero `_cf_test_directory_updates`, zero temporary `central depth measurement` instrumentation, zero retired credential/override markers (`ADMIN_CREDENTIAL_HASH`, `ACCESS_TEST_JWKS_URL`, `worker-retired-markers.ts`), and zero fault-conformance markers.
 - **Native production artifact guard (`verification/tooling/check-central-native-artifacts.ts`).** CI runs `node verification/tooling/check-central-native-artifacts.ts <temp-dir>` (passing an existing temporary directory such as `"$RUNNER_TEMP"` in CI; bare invocation without a directory exits `2`) to verify that declared fixture SQL markers never leak into the native `codex-router-cli` / `codex-router` production binary or workspace archives. Both `check-central-worker-bundle.ts` and `check-central-native-artifacts.ts` scan their declared marker sets on the checked artifacts; any bypass or relaxation of either artifact guard is Blocking.
 
+### CENTRAL-SEC-01
+
+This [watch item](../../../../REVIEW.md#watch-items-non-blocking-until-adopted) is advisory and non-blocking until adopted.
+
+1. Set `target` to the commit under review and run `git grep -nF '.secret(' "$target" -- crates/collaboration-central-cloudflare/src/`. For `central` (`build`) and `central-link` (`build-link`, feature `link`), trace each build's entry point and Durable Object bindings to identify which reads it can reach.
+2. Resolve each constant identifier to its string literal at the same commit. Record only secret names in the PR or release proof receipt. Never print values.
+3. For each Worker in the target environment, check `derived_required_secrets ⊆ target_worker_secrets`. Equal binding counts (`before == after`) can hide a missing name. For each newly required secret, check that the receipt names the operator's provisioning step before deployment.
+4. Before a staging or production deployment that touches key-custody secrets, check whether the receipt shows a positive key-custody round-trip on staging or names the [`draft` passkey gap](../../verify-codex-router/references/central-staging.md#positive-key-custody-round-trip).
+
 ## 5. `wire-export` TypeScript contract parity and Specta isolation
 
 - **Generated wire contract parity.** Crates with a `wire-export` feature (`approval-request-protocol`, `central-link-protocol`, `collaboration-central-core`, `fleet-contracts`, `fleet-engine`, `fleet-identity-protocol`, `fleet-runtime-ports`, `fleet-signin`, `message-board`, `workspace-ids`, `workspace-model`) export TypeScript types via `specta` (`=2.0.0-rc.28`) / `specta-serde` / `specta-typescript`.

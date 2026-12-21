@@ -38,7 +38,7 @@ export type JourneyAction = z.infer<typeof journeyActionSchema>;
 export type JourneyDefinition = z.infer<typeof journeyDefinitionSchema>;
 
 /** The owner-adopted viewport matrix, shared by screen, flow and input journeys. */
-export const journeyGridSizes = ['120x36', '76x30', '48x12', '32x24'] as const;
+export const journeyGridSizes = ['120x36', '76x30', '48x24', '48x12', '40x24', '32x24'] as const;
 export type JourneyGridSize = (typeof journeyGridSizes)[number];
 
 interface ScreenJourneyGroup {

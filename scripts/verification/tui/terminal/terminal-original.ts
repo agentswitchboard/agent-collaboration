@@ -27,6 +27,8 @@ export interface OriginalCapture {
 	readonly bytes: Uint8Array;
 	readonly columns: number;
 	readonly rows: number;
+	readonly initialColumns?: number;
+	readonly initialRows?: number;
 	readonly checkpoint: string;
 	readonly sourceHead: string;
 	readonly binarySha256: string;
@@ -39,7 +41,35 @@ const evaluationSchema = z.object({
 });
 const hash = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
+function validDimension(value: number | undefined): value is number {
+	return value !== undefined && Number.isSafeInteger(value) && value >= 1 && value <= 65535;
+}
+
+export function resolveOriginalInitialDimensions(
+	options: Pick<OriginalCapture, 'columns' | 'rows' | 'initialColumns' | 'initialRows' | 'resizes'>,
+): { readonly initialColumns: number; readonly initialRows: number } {
+	const { columns, rows, initialColumns, initialRows, resizes = [] } = options;
+	if (!validDimension(columns) || !validDimension(rows))
+		throw new Error('renderOriginal columns and rows must be integers from 1 to 65535');
+	if (resizes.length > 0) {
+		if (!validDimension(initialColumns) || !validDimension(initialRows))
+			throw new Error(
+				'renderOriginal requires explicit initialColumns and initialRows when resizes is non-empty',
+			);
+		return { initialColumns, initialRows };
+	}
+	if (
+		(initialColumns !== undefined || initialRows !== undefined) &&
+		(initialColumns !== columns || initialRows !== rows)
+	)
+		throw new Error(
+			'renderOriginal initialColumns and initialRows must match columns and rows without resizes',
+		);
+	return { initialColumns: columns, initialRows: rows };
+}
+
 export async function renderOriginal(options: OriginalCapture): Promise<unknown> {
+	const { initialColumns, initialRows } = resolveOriginalInitialDimensions(options);
 	const packageRoots = Object.fromEntries(
 		['core', 'dom', 'ghostty'].map((name) => [
 			name,
@@ -104,8 +134,6 @@ export async function renderOriginal(options: OriginalCapture): Promise<unknown>
 		]);
 		const payload = Buffer.from(options.bytes).toString('base64');
 		const resizes = options.resizes ?? [];
-		const initialColumns = resizes.length === 0 ? options.columns : 120;
-		const initialRows = resizes.length === 0 ? options.rows : 36;
 		// Parsing is synchronous in GhosttyCore. Two animation frames drain
 		// WTerm's scheduled paint; no time-based screenshot delay is used.
 		const script = `(async()=>{
@@ -185,7 +213,7 @@ export async function renderOriginal(options: OriginalCapture): Promise<unknown>
 			pngSha256: hash(png),
 			rendered,
 			chromeBinarySha256: hash(readFileSync(options.chrome)),
-			renderer: '@wterm/dom0.5.7 + @wterm/ghostty0.5.7',
+			renderer: '@wterm/dom0.6.1 + @wterm/ghostty0.6.1',
 			physicalTerminal: false,
 			node: process.version,
 			wasmSha256: hash(ghosttyWasmBytes()),

@@ -2,6 +2,8 @@
 import { z } from 'zod';
 
 import { sourceBindingSchema } from '../evidence/evidence-schema.ts';
+import { viewports } from '../evidence/scene-contracts.ts';
+
 export const scenarioIds = [
 	'SC01',
 	'SC02',
@@ -32,12 +34,7 @@ export const scenarioIds = [
 	'SC27',
 ] as const;
 export type ScenarioId = (typeof scenarioIds)[number];
-export const adoptedGrids = [
-	{ columns: 120, rows: 36 },
-	{ columns: 76, rows: 30 },
-	{ columns: 48, rows: 12 },
-	{ columns: 32, rows: 24 },
-] as const;
+export const adoptedGrids = viewports;
 const artifact = z.strictObject({ path: z.string(), sha256: z.string().regex(/^[a-f0-9]{64}$/u) });
 export const showcasePlanSchema = z.strictObject({
 	kind: z.literal('component-showcase'),
