@@ -22,7 +22,7 @@ use switchboard_session_registration::{
     ProviderSessionRegistration,
     managed_codex_lifecycle::{
         ManagedCodexBearerPort, ManagedCodexFailure, ManagedCodexLaunchPort,
-        ManagedCodexSessionLifecycle,
+        ManagedCodexSessionLifecycle, PanicCleanupHandle,
     },
 };
 
@@ -147,8 +147,8 @@ impl CodexConversationCreatePort for CodexCreateAdapter {
                     ManagedCodexFailure::Admission(error) => {
                         CodexConversationCreateError::Admission(error)
                     }
-                    ManagedCodexFailure::Adapter(error) => {
-                        CodexConversationCreateError::Adapter(error)
+                    ManagedCodexFailure::Adapter { failure, target } => {
+                        CodexConversationCreateError::Adapter { failure, target }
                     }
                 })
         })
@@ -182,6 +182,16 @@ fn unavailable() -> Box<AdapterOperationFailure> {
 
 impl ManagedCodexLaunchPort for NativeLaunch {
     type Binding = PendingCodexBinding;
+
+    fn panic_cleanup_handle(&self) -> Option<PanicCleanupHandle> {
+        let recorder = Arc::clone(&self.recorder);
+        Some(Arc::new(move |operation| {
+            let recorder = Arc::clone(&recorder);
+            Box::pin(async move {
+                let _ = recorder.record_failure(&operation, false).await;
+            })
+        }))
+    }
 
     async fn launch(
         &mut self,

@@ -79,7 +79,7 @@ pub(crate) async fn serve_session_reads(
     let Ok(bytes) = axum::body::to_bytes(body, intercept.max_request_body_bytes).await else {
         return payload_too_large(intercept.max_request_body_bytes);
     };
-    let Some(call) = intercepted_call(&bytes, serving.commands.as_ref()) else {
+    let Some(call) = intercepted_call(parts.uri.path(), &bytes, serving.commands.as_ref()) else {
         return next
             .run(Request::from_parts(parts, Body::from(bytes)))
             .await;
@@ -118,9 +118,22 @@ enum InterceptedCall<'serving> {
     },
 }
 
+pub(crate) fn is_intercepted_session_tool_call(
+    path: &str,
+    name: &str,
+    serves_reads: bool,
+    serves_commands: bool,
+) -> bool {
+    path == McpEndpoint::Session.path()
+        && serves_reads
+        && (SessionReadTool::named(name).is_some_and(|tool| SERVED_READ_TOOLS.contains(&tool))
+            || (serves_commands && SessionCommandTool::named(name).is_some()))
+}
+
 /// The session read or command tool call `bytes` carries, if it is one this intercept answers:
 /// a command tool call only while the Router serves `commands`.
 fn intercepted_call<'serving>(
+    path: &str,
     bytes: &Bytes,
     commands: Option<&'serving SessionCommandService>,
 ) -> Option<InterceptedCall<'serving>> {
@@ -131,12 +144,14 @@ fn intercepted_call<'serving>(
         return None;
     };
     let name = call.params.name.as_ref();
+    if !is_intercepted_session_tool_call(path, name, true, commands.is_some()) {
+        return None;
+    }
     let arguments = call
         .params
         .arguments
         .map_or(serde_json::Value::Null, serde_json::Value::Object);
-    if let Some(tool) = SessionReadTool::named(name).filter(|tool| SERVED_READ_TOOLS.contains(tool))
-    {
+    if let Some(tool) = SessionReadTool::named(name) {
         return Some(InterceptedCall::Read(ReadCall {
             id: request.id,
             tool,

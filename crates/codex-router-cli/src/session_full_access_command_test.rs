@@ -151,36 +151,64 @@ async fn a_request_prints_the_owners_link_and_the_id_to_pass() {
 
 #[tokio::test]
 async fn a_request_without_an_enrolled_origin_can_print_only_the_json_summary() {
-    for json in [false, true] {
-        let root = operator_socket_root();
-        let pending = approval(FULL_ACCESS, SessionApprovalStanding::Pending);
-        let server = serve_script(root.path(), vec![answer_approval(pending.clone())]);
-        let mut arguments = create_arguments(false, root.path());
-        arguments.json = json;
-        let mut stdout = Vec::new();
+    assert_no_raise(false).await;
+    let root = operator_socket_root();
+    let pending = approval(FULL_ACCESS, SessionApprovalStanding::Pending);
+    let server = serve_script(root.path(), vec![answer_approval(pending.clone())]);
+    let mut arguments = create_arguments(false, root.path());
+    arguments.json = true;
+    let mut stdout = Vec::new();
+    run_request_full_access(arguments, &manual_clock(), &mut stdout)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&stdout).unwrap(),
+        serde_json::to_value(pending).unwrap()
+    );
+    assert!(matches!(
+        server.await.unwrap().as_slice(),
+        [OperatorRequest::RequestFullAccess { .. }]
+    ));
+}
 
-        let outcome = run_request_full_access(arguments, &manual_clock(), &mut stdout).await;
+#[tokio::test]
+async fn corrupt_enrollment_prevents_full_access_raise_in_text_mode() {
+    assert_no_raise(true).await;
+}
 
-        if json {
-            outcome.unwrap();
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&stdout).unwrap(),
-                serde_json::to_value(pending).unwrap()
-            );
-        } else {
-            assert!(matches!(
-                outcome,
-                Err(crate::CliError::Session(
-                    SessionCommandError::MissingApprovalOrigin
-                ))
-            ));
-            assert!(stdout.is_empty());
-        }
-        assert!(matches!(
-            server.await.unwrap().as_slice(),
-            [OperatorRequest::RequestFullAccess { .. }]
-        ));
+async fn assert_no_raise(corrupt: bool) {
+    let root = operator_socket_root();
+    if corrupt {
+        std::fs::write(
+            root.path().join("credentials.sqlite"),
+            b"invalid sqlite database",
+        )
+        .unwrap();
     }
+    let paths = codex_router_host::HostCoordinationPaths::for_router_root(root.path());
+    let listener = tokio::net::UnixListener::bind(paths.operator_socket()).unwrap();
+    let mut stdout = Vec::new();
+    let clock = manual_clock();
+    let outcome = tokio::select! {
+        biased;
+        _ = listener.accept() => panic!("connected to the Host before validating enrollment"),
+        result = run_request_full_access(create_arguments(false, root.path()), &clock, &mut stdout) => result,
+    };
+    assert!(stdout.is_empty());
+    assert!(matches!(
+        (corrupt, outcome),
+        (
+            false,
+            Err(crate::CliError::Session(
+                SessionCommandError::MissingApprovalOrigin
+            ))
+        ) | (
+            true,
+            Err(crate::CliError::Session(
+                SessionCommandError::EnrollmentRead(_)
+            ))
+        )
+    ));
 }
 
 #[tokio::test]

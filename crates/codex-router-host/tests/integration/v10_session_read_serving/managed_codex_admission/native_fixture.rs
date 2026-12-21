@@ -22,6 +22,7 @@ use super::{FIRST_MANAGED_CHAT, SECOND_MANAGED_CHAT};
 pub(super) struct NativeFixture {
     pub(super) export: Arc<NativeSchemaExport>,
     requests: Arc<Mutex<Vec<Value>>>,
+    hold_turn: CancellationToken,
     stop: CancellationToken,
     task: JoinHandle<()>,
 }
@@ -32,19 +33,26 @@ impl NativeFixture {
         let listener = UnixListener::bind(root.join("b.sock")).expect("native socket");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let stop = CancellationToken::new();
+        let hold_turn = CancellationToken::new();
         let task = tokio::spawn(serve(
             listener,
             workspace.canonicalize().expect("fixture workspace"),
             service.to_owned(),
             requests.clone(),
+            hold_turn.clone(),
             stop.clone(),
         ));
         Self {
             export,
             requests,
+            hold_turn,
             stop,
             task,
         }
+    }
+
+    pub(super) fn hold_turn(&self) {
+        self.hold_turn.cancel();
     }
 
     pub(super) async fn requests(&self) -> Vec<Value> {
@@ -99,6 +107,7 @@ async fn serve(
     workspace: PathBuf,
     service: PathBuf,
     requests: Arc<Mutex<Vec<Value>>>,
+    hold_turn: CancellationToken,
     stop: CancellationToken,
 ) {
     let mut peers = JoinSet::new();
@@ -110,7 +119,7 @@ async fn serve(
             }
             accepted = listener.accept() => {
                 let (stream, _) = accepted.expect("native client socket");
-                peers.spawn(serve_peer(stream, workspace.clone(), service.clone(), requests.clone()));
+                peers.spawn(serve_peer(stream, workspace.clone(), service.clone(), requests.clone(), hold_turn.clone()));
             }
         }
     }
@@ -124,6 +133,7 @@ async fn serve_peer(
     workspace: PathBuf,
     service: PathBuf,
     requests: Arc<Mutex<Vec<Value>>>,
+    hold_turn: CancellationToken,
 ) {
     let mut socket = accept_async(stream).await.expect("native WebSocket");
     while let Some(Ok(Message::Text(text))) = socket.next().await {
@@ -171,15 +181,20 @@ async fn serve_peer(
             }
             Some("thread/read") => json!({"thread":thread(&params["threadId"])}),
             Some("turn/start") => {
-                assert_eq!(params["threadId"], SECOND_MANAGED_CHAT);
+                let session = if hold_turn.is_cancelled() {
+                    FIRST_MANAGED_CHAT
+                } else {
+                    SECOND_MANAGED_CHAT
+                };
+                assert_eq!(params["threadId"], session);
                 let files = interactive_session_token_file::ManagedSessionTokenFiles::new(&service);
                 assert!(
-                    files
-                        .read(SECOND_MANAGED_CHAT)
-                        .expect("managed token file")
-                        .is_some(),
+                    files.read(session).expect("managed token file").is_some(),
                     "the composite prompt reached Codex before bearer activation"
                 );
+                if hold_turn.is_cancelled() {
+                    continue;
+                }
                 json!({"turn":{"id":"fixture-turn","items":[],"status":"inProgress"}})
             }
             _ => panic!("unexpected native method: {}", request["method"]),

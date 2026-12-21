@@ -82,10 +82,14 @@ pub enum SessionCommandError {
         "no active Switchboard Sign-in origin is available for this Mac. Run codex-router enrollment status"
     )]
     MissingApprovalOrigin,
-    #[error(
-        "approval {0} is still waiting for the Mac owner; run the command again to keep waiting"
-    )]
-    StillPending(String),
+    #[error("could not read machine enrollment metadata to build the approval link: {0}")]
+    EnrollmentRead(String),
+    #[error("{}", format_still_pending(approval_id, last_failure.as_deref()))]
+    StillPending {
+        approval_id: String,
+        #[source]
+        last_failure: Option<Box<SessionCommandError>>,
+    },
     #[error("approval {approval_id} is {standing:?}, not approved; nothing was done with it")]
     NotApproved {
         approval_id: String,
@@ -93,4 +97,15 @@ pub enum SessionCommandError {
     },
     #[error("writing the admission result failed: {0}")]
     Output(#[source] std::io::Error),
+}
+
+fn format_still_pending(approval_id: &str, last_failure: Option<&SessionCommandError>) -> String {
+    match last_failure {
+        None => format!(
+            "approval {approval_id} is still waiting for the Mac owner; run the command again to keep waiting"
+        ),
+        Some(cause) => format!(
+            "approval {approval_id} could not be confirmed before stopping (last error: {cause}); check the Host and Central connection, then run the command again to keep waiting"
+        ),
+    }
 }
