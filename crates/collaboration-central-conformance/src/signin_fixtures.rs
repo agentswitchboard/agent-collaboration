@@ -143,8 +143,8 @@ pub fn tamper_signature(statement: &str) -> ConformanceResult<String> {
 }
 
 pub fn digest(statement: &str) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(statement.as_bytes()))
+    use sha2::{Digest, Sha512};
+    format!("{:x}", Sha512::digest(statement.as_bytes()))
 }
 
 /// Another valid first statement for `organization`, issued `issued_offset`

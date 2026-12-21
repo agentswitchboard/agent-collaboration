@@ -41,6 +41,25 @@ fn rows(record: &OrganizationChangeRecord) -> ReadOutcome {
 }
 
 #[test]
+fn signin_renewal_rejects_a_legacy_digest_on_write_and_restore() {
+    let mut renewal = record(OrganizationChangeKind::StampRenewed);
+    renewal.origin = OrganizationChangeOrigin::SignInProvisioning {};
+    renewal.request_id = "a".repeat(128).try_into().unwrap();
+    let mut stored = rows(&renewal);
+    assert_eq!(
+        decode(&stored, &stored.rows[0]).unwrap(),
+        StoredOrganizationChange::TargetedChange(renewal.clone())
+    );
+    renewal.request_id = "a".repeat(64).try_into().unwrap();
+    assert!(insert(&renewal).is_err());
+    stored.rows[0][1] = text(renewal.request_id.as_str());
+    assert_eq!(
+        decode(&stored, &stored.rows[0]),
+        Err(bad_value("signin_change_records.request_id"))
+    );
+}
+
+#[test]
 fn machine_kinds_and_automatic_origin_round_trip_through_the_production_row_codec() {
     for kind in [
         OrganizationChangeKind::MachineEnrolled,

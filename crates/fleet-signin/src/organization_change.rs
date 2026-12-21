@@ -245,7 +245,21 @@ struct AuditAllowanceFields<'record> {
 }
 
 impl OrganizationChangeRecord {
+    fn validate_renewal_digest(&self) -> Result<(), StoreFailure> {
+        // Only a sign-in renewal identifies the request by the new compact's digest.
+        if self.kind == OrganizationChangeKind::StampRenewed
+            && matches!(self.origin, OrganizationChangeOrigin::SignInProvisioning {})
+        {
+            fleet_contracts::OrganizationStatementDigest::try_from(
+                self.request_id.as_str().to_owned(),
+            )
+            .map_err(|_| bad_value("signin_change_records.request_id"))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn insert_values(&self) -> Result<AuditInput<'_>, StoreFailure> {
+        self.validate_renewal_digest()?;
         let id = self.id.to_string();
         private_id(&id)?;
         let (origin, person, permission) = origin_values(&self.origin)?;
@@ -510,16 +524,16 @@ impl StoredChangeRow {
         if self.allowance_state.is_some() {
             return Err(corrupt("allowance_state", "unexpected allowance state"));
         }
-        Ok(StoredOrganizationChange::TargetedChange(
-            OrganizationChangeRecord {
-                id,
-                request_id,
-                kind,
-                origin,
-                target_id,
-                created_at_millis,
-            },
-        ))
+        let record = OrganizationChangeRecord {
+            id,
+            request_id,
+            kind,
+            origin,
+            target_id,
+            created_at_millis,
+        };
+        record.validate_renewal_digest()?;
+        Ok(StoredOrganizationChange::TargetedChange(record))
     }
 }
 mod change_reads;

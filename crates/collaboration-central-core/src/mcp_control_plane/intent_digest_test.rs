@@ -12,7 +12,7 @@ const TS_FROZEN_TEXT: &str = concat!(
     r#""connectorUrl":"https://mcp.linear.example/mcp","toolName":"create_issue","#,
     r#""workspaceId":"01900000-0000-7000-8000-00000000005a"}"#
 );
-const TS_FROZEN_DIGEST: &str = "aa6ecca1d7c5553e6b4ae64e6aabc0d26ab0158d0c9556c3144d3609717cbef1";
+const TS_FROZEN_DIGEST: &str = "4f408448d9acd524f2ad0d1d6fa7bd8eecdf400dc67f66fab11d3e996ed9f9a8f318ab03f224789c49a455b280510dcceab46f4d237bda3cdb83d3804a8b1580";
 
 /// Key order by UTF-16 code unit (the emoji's high surrogate sorts before
 /// U+FF5E, the reverse of code-point order), `JSON.stringify` numbers (`1e+21`,
@@ -23,7 +23,7 @@ const TS_EDGE_TEXT: &str = concat!(
     r#""é":1e+21,"😀":"x","～":"y"},"connectorUrl":"https://mcp.example/mcp","toolName":"send_email","#,
     r#""workspaceId":"01900000-0000-7000-8000-00000000005a"}"#
 );
-const TS_EDGE_DIGEST: &str = "a8c2058832ef9bc693ac2c491f5614fba5f83edfc53413eff1759853e5519211";
+const TS_EDGE_DIGEST: &str = "fba8accc2a494dc564838f3aca60bf8418c499edd455c6b40ba4bfb5cb1c6d40e059af3bf7bffc6f1ee064cec672d4d9b37df283b72292179a5f117c169256e1";
 
 struct Fields {
     workspace: workspace_ids::WorkspaceId,
@@ -74,7 +74,10 @@ fn rust_and_ts_produce_byte_identical_canonical_text_and_digest() {
         String::from_utf8(frozen_intent.canonical_bytes().unwrap()).unwrap(),
         TS_FROZEN_TEXT
     );
-    assert_eq!(frozen_intent.digest().unwrap(), TS_FROZEN_DIGEST);
+    assert_eq!(
+        frozen_intent.digest().unwrap().to_string(),
+        TS_FROZEN_DIGEST
+    );
 
     let edge = fields(None, "https://mcp.example/mcp", "send_email");
     let edge_arguments = json!({
@@ -89,7 +92,7 @@ fn rust_and_ts_produce_byte_identical_canonical_text_and_digest() {
         String::from_utf8(edge_intent.canonical_bytes().unwrap()).unwrap(),
         TS_EDGE_TEXT
     );
-    assert_eq!(edge_intent.digest().unwrap(), TS_EDGE_DIGEST);
+    assert_eq!(edge_intent.digest().unwrap().to_string(), TS_EDGE_DIGEST);
 }
 
 /// R5 / V3: a one-byte change to arguments, tool, account, generation or host

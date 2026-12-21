@@ -37,11 +37,25 @@ async fn floors_rise_acknowledge_older_pushes_refuse_equal_conflicts_and_never_r
             .status,
         409
     );
+    let mut legacy = organization_floor(A, 4, "active");
+    signed::set_claim(&mut legacy, "permissionPolicyDigest", json!("a".repeat(64)))?;
+    assert_eq!(f.post(REVISIONS, &legacy).await?.status, 400);
+    assert_eq!(
+        f.rows(
+            A,
+            "SELECT permission_policy_digest FROM signin_authorization_floors",
+            vec![]
+        )
+        .await?,
+        vec![vec![text(
+            "cae0eb3716ec9729e3f61674ef53306e0ac7119f626d93e01ec205fd79d30d7bd1dcede94530a6b1c094d6d2dacfd1089a99941ac76db009911a24011ad2bf4d"
+        )]]
+    );
     let mut other_policy = organization_floor(A, 3, "active");
     signed::set_claim(
         &mut other_policy,
         "permissionPolicyDigest",
-        json!("0000000000000000000000000000000000000000000000000000000000000000"),
+        json!("0".repeat(128)),
     )?;
     assert_eq!(f.post(REVISIONS, &other_policy).await?.status, 409);
     for revision in [4, 4, 2] {

@@ -4,6 +4,60 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
+fn is_sha512_hex(value: &str) -> bool {
+    value.len() == 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Lowercase hex SHA-512 of the sign-in service's canonical permission policy.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
+pub struct PermissionPolicyDigest(String);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("permission policy digest must be 128 lowercase hexadecimal digits")]
+pub struct PermissionPolicyDigestShapeError;
+
+impl TryFrom<String> for PermissionPolicyDigest {
+    type Error = PermissionPolicyDigestShapeError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if !is_sha512_hex(&value) {
+            return Err(PermissionPolicyDigestShapeError);
+        }
+        Ok(Self(value))
+    }
+}
+
+impl From<PermissionPolicyDigest> for String {
+    fn from(value: PermissionPolicyDigest) -> Self {
+        value.0
+    }
+}
+
+impl PermissionPolicyDigest {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl JsonSchema for PermissionPolicyDigest {
+    fn schema_name() -> Cow<'static, str> {
+        "PermissionPolicyDigest".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({"type": "string", "pattern": "^[0-9a-f]{128}$"})
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 #[cfg_attr(
@@ -13,17 +67,13 @@ use std::borrow::Cow;
 pub struct OrganizationStatementDigest(String);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("organization statement digest must be 64 lowercase hexadecimal digits")]
+#[error("organization statement digest must be 128 lowercase hexadecimal digits")]
 pub struct StatementDigestShapeError;
 
 impl TryFrom<String> for OrganizationStatementDigest {
     type Error = StatementDigestShapeError;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        if value.len() != 64
-            || !value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
+        if !is_sha512_hex(&value) {
             return Err(StatementDigestShapeError);
         }
         Ok(Self(value))
@@ -36,8 +86,8 @@ impl From<OrganizationStatementDigest> for String {
     }
 }
 
-impl From<[u8; 32]> for OrganizationStatementDigest {
-    fn from(bytes: [u8; 32]) -> Self {
+impl From<[u8; 64]> for OrganizationStatementDigest {
+    fn from(bytes: [u8; 64]) -> Self {
         let digit = |nibble| {
             char::from(if nibble < 10 {
                 b'0' + nibble
@@ -67,7 +117,7 @@ impl JsonSchema for OrganizationStatementDigest {
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({"type": "string", "pattern": "^[0-9a-f]{64}$"})
+        json_schema!({"type": "string", "pattern": "^[0-9a-f]{128}$"})
     }
 }
 

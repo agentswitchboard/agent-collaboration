@@ -118,7 +118,7 @@ pub struct ReadOrganizationStatementDigest {
     derive(specta::Type)
 )]
 pub struct OrganizationStatementDigestReply {
-    /// Lowercase hex SHA-256 of the stored statement's compact bytes.
+    /// Lowercase hex SHA-512 of the stored statement's compact bytes.
     pub digest: OrganizationStatementDigest,
     /// The verified statement's `exp`, in integer seconds.
     pub expires_at: StatementSeconds,

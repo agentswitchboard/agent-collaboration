@@ -6,6 +6,7 @@ use super::sql_columns::{
     StoredRow, decode_one, integer_value, optional_integer_value, optional_text_value, text_value,
     time_value,
 };
+use central_link_protocol::mcp_control_plane_rpc::McpIntentDigest;
 use central_storage::{GuardedStatement, SqlValue, Statement, StoreFailure};
 use fleet_runtime_ports::CentralStore;
 use fleet_runtime_ports::guarded_statements::exact;
@@ -32,7 +33,7 @@ pub(crate) struct OperationRow {
     pub account: Option<McpAccountId>,
     pub account_generation: i64,
     pub tool_name: McpToolName,
-    pub intent_digest: String,
+    pub intent_digest: McpIntentDigest,
     /// The exact canonical arguments approved; purged at `result_expired`.
     pub canonical_arguments: Option<serde_json::Value>,
     pub result: Option<serde_json::Value>,
@@ -125,7 +126,7 @@ fn decode_operation(row: &StoredRow<'_>) -> Result<OperationRow, StoreFailure> {
         account: row.optional_parsed("account_id")?,
         account_generation: row.counter("account_generation")?,
         tool_name: row.validated("tool_name")?,
-        intent_digest: row.text("intent_digest")?.to_owned(),
+        intent_digest: row.validated("intent_digest")?,
         canonical_arguments,
         result,
         backend: row.code("backend_kind", McpBackendKind::from_stored)?,
@@ -187,7 +188,7 @@ pub(crate) async fn read_pending_stock_operation(
     workspace: &WorkspaceId,
     principal: &str,
     attachment: &McpAttachmentId,
-    digest: &str,
+    digest: &McpIntentDigest,
 ) -> Result<Option<OperationRow>, StoreFailure> {
     let rows = host
         .read(Statement {

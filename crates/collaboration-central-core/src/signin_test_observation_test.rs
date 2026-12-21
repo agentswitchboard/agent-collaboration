@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use central_storage::{ReadOutcome, SqlValue};
 use fleet_identity_protocol::OrganizationId;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use sqlx::sqlite::{Sqlite, SqliteConnectOptions, SqliteConnection};
 use sqlx_core::{
     connection::ConnectOptions, executor::Executor, query::query, query_scalar::query_scalar,
@@ -18,8 +18,8 @@ const SUBJECT: &str = "019f0000-0000-7000-8000-00000000ab04";
 const SESSION: &str = "019f0000-0000-7000-8000-00000000ab05";
 const NOW: i64 = 1_800_000_000_000;
 const TIME: &str = "2027-01-15T08:00:00Z";
-// switchboard@b1c9f6f6: src/organizations/fleet-permission-policy-digest.ts
-const POLICY: &str = "af40ec7fb999c4ef7f9611f322bab013e05666b56cd1d3101fac1e9e001d074a";
+// Switchboard Stage 3: src/organizations/fleet-permission-policy-digest.ts
+const POLICY: &str = "cae0eb3716ec9729e3f61674ef53306e0ac7119f626d93e01ec205fd79d30d7bd1dcede94530a6b1c094d6d2dacfd1089a99941ac76db009911a24011ad2bf4d";
 
 fn organization() -> OrganizationId {
     ORGANIZATION.to_owned().try_into().unwrap()
@@ -148,7 +148,7 @@ async fn one_snapshot_reads_all_modern_rows_and_writes_nothing() {
     let stamp = observed.stamp.as_ref().unwrap();
     assert_eq!(
         stamp.digest,
-        format!("{:x}", Sha256::digest(statement().as_bytes()))
+        format!("{:x}", Sha512::digest(statement().as_bytes()))
     );
     assert_eq!(
         stamp.key_id.as_deref(),
@@ -158,7 +158,7 @@ async fn one_snapshot_reads_all_modern_rows_and_writes_nothing() {
     assert_eq!(
         serde_json::to_value(stamp).unwrap(),
         json!({
-            "digest":format!("{:x}",Sha256::digest(statement().as_bytes())),
+            "digest":format!("{:x}",Sha512::digest(statement().as_bytes())),
             "keyId":"019f0000-0000-7000-8000-00000000aa07","expiresAt":1_800_003_600
         })
     );
@@ -226,6 +226,8 @@ async fn empty_existing_store_is_a_complete_read_only_observation() {
 #[tokio::test]
 async fn malformed_stored_domains_and_foreign_binding_never_become_complete_observations() {
     for sql in [
+        "UPDATE signin_change_records SET kind='stampRenewed', request_id=lower(hex(zeroblob(32)))",
+        "UPDATE signin_authorization_floors SET permission_policy_digest=lower(hex(zeroblob(32)))",
         "UPDATE signin_authorization_floors SET minimum_revision=0",
         "UPDATE signin_authorization_floors SET state='paused'",
         "UPDATE signin_person_authorization_floors SET state='gone'",

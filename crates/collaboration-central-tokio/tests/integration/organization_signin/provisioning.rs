@@ -5,6 +5,38 @@ type PersistentStoreFiles = Vec<(&'static str, Option<Vec<std::path::PathBuf>>)>
 
 #[expect(
     clippy::panic_in_result_fn,
+    reason = "Cold recovery must refuse a legacy predecessor without changing the identity or audit."
+)]
+#[tokio::test]
+async fn legacy_predecessor_blocks_renewal_and_cold_recovery() -> Result {
+    let mut f = Fixture::new().await?;
+    let initial = signed::stamp(A, signed::NOW_SECONDS)?;
+    assert_eq!(f.provision(A, &initial).await?.status, 200);
+    let before = f.snapshot().await?;
+    let mut claims = signed::claims(A, signed::NOW_SECONDS);
+    signed::set_claim(&mut claims, "replaces", json!("a".repeat(64)))?;
+    let legacy = signed::sign(&signed::stamp_header(), &claims, 7)?;
+    assert_eq!(f.provision(A, &legacy).await?.status, 422);
+    assert!(f.snapshot().await? == before);
+
+    f.apply(
+        A,
+        "UPDATE signin_organization_identity SET organization_statement=?",
+        vec![text(&legacy)],
+    )
+    .await?;
+    let restored = f.snapshot().await?;
+    f.reopen().await?;
+    assert_eq!(f.digest(A).await?.status, 503);
+    assert_eq!(f.provision(A, &initial).await?.status, 503);
+    let successor = signed::renewal(A, &legacy, signed::NOW_SECONDS, 10)?;
+    assert_eq!(f.provision(A, &successor).await?.status, 503);
+    assert!(f.snapshot().await? == restored);
+    f.close().await
+}
+
+#[expect(
+    clippy::panic_in_result_fn,
     reason = "Route and stored-state assertions retain B2 behavior while fixture errors propagate."
 )]
 #[tokio::test]

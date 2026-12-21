@@ -18,8 +18,8 @@ pub use mcp_portal_rpc::{
 pub use mcp_views::{
     AccountOwnership, AccountView, ArmedDispatch, AttachmentBinding, AttachmentView,
     ConnectorDefaults, ConnectorScope, ConnectorView, ExposedTool, McpCallerProvenance,
-    McpToolApprovalCard, PolicyProposalView, PreparedCeremony, SubjectGrantView, ToolRuleChange,
-    ToolRuleSetting, ToolRuleView,
+    McpIntentDigest, McpToolApprovalCard, PolicyProposalView, PreparedCeremony, SubjectGrantView,
+    ToolRuleChange, ToolRuleSetting, ToolRuleView,
 };
 
 #[cfg(test)]

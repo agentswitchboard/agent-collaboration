@@ -72,7 +72,7 @@ fn person_claims_json() -> Value {
         "authorization_subject_id": "019f0000-0000-7000-8000-00000000d203",
         "person_revision": 4,
         "organization_revision": 3,
-        "permission_policy_digest": "af40ec7fb999c4ef7f9611f322bab013e05666b56cd1d3101fac1e9e001d074a",
+        "permission_policy_digest": "cae0eb3716ec9729e3f61674ef53306e0ac7119f626d93e01ec205fd79d30d7bd1dcede94530a6b1c094d6d2dacfd1089a99941ac76db009911a24011ad2bf4d",
         "permissions": ["approval:decide", "organization:view"],
         "second_factor_at": null,
         "second_factor_method": null,

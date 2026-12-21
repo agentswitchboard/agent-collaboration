@@ -30,48 +30,8 @@ pub enum PersonFenceState {
     Inactive,
 }
 
+pub use fleet_contracts::PermissionPolicyDigest;
 pub use fleet_signin::{FenceRevision, FenceRevisionError};
-
-/// Lowercase hex SHA-256 of the sign-in service's canonical permission policy.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-#[cfg_attr(
-    all(feature = "wire-export", not(target_arch = "wasm32")),
-    derive(specta::Type)
-)]
-pub struct PermissionPolicyDigest(String);
-impl TryFrom<String> for PermissionPolicyDigest {
-    type Error = FenceRevisionError;
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        if value.len() != 64
-            || !value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err(FenceRevisionError);
-        }
-        Ok(Self(value))
-    }
-}
-impl From<PermissionPolicyDigest> for String {
-    fn from(value: PermissionPolicyDigest) -> Self {
-        value.0
-    }
-}
-impl PermissionPolicyDigest {
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-impl JsonSchema for PermissionPolicyDigest {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "PermissionPolicyDigest".into()
-    }
-    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({"type":"string","pattern":"^[0-9a-f]{64}$"})
-    }
-}
 
 /// A sign-in person or subject identity (UUIDv7).
 pub type FencePersonId = message_board::RecordId;

@@ -16,7 +16,7 @@ use fleet_signin::organization_change::{
     ChangeRequestId, MachineAllowanceState, OrganizationChangeKind,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use uuid::Uuid;
 use workspace_model::{PersonId, RequestId, ResourceName, Timestamp, WorkspaceId, WorkspaceState};
 
@@ -309,7 +309,7 @@ fn stamp_facts(statement: &str) -> ObservedStamp {
     let header = part(0);
     let claims = part(1);
     ObservedStamp {
-        digest: format!("{:x}", Sha256::digest(statement.as_bytes())),
+        digest: format!("{:x}", Sha512::digest(statement.as_bytes())),
         key_id: header
             .as_ref()
             .and_then(|value| value.get("kid")?.as_str().map(str::to_owned)),
@@ -340,6 +340,15 @@ fn decode_snapshot(
             }
             SnapshotRow::Record(row) => {
                 check_times(row.created_at, row.updated_at)?;
+                if matches!(row.origin, StoredChangeOrigin::SignInProvisioning)
+                    && row.kind
+                        == ObservedChangeKind::Targeted(OrganizationChangeKind::StampRenewed)
+                {
+                    fleet_contracts::OrganizationStatementDigest::try_from(
+                        row.request_id.as_str().to_owned(),
+                    )
+                    .map_err(|_| corrupt("signin_change_records.request_id"))?;
+                }
                 match (row.origin, row.actor_person_id, row.permission_checked) {
                     (
                         StoredChangeOrigin::SignInProvisioning | StoredChangeOrigin::Automatic,
@@ -380,10 +389,8 @@ fn decode_snapshot(
                 if observation.organization_floor.is_some() || row.id != *organization {
                     return Err(corrupt("signin_authorization_floors.id"));
                 }
-                non_empty(
-                    &row.policy_digest,
-                    "signin_authorization_floors.permission_policy_digest",
-                )?;
+                fleet_contracts::PermissionPolicyDigest::try_from(row.policy_digest)
+                    .map_err(|_| corrupt("signin_authorization_floors.permission_policy_digest"))?;
                 if row.reject_through_ms.get() < 0 {
                     return Err(corrupt(
                         "signin_authorization_floors.request_reject_through_ms",

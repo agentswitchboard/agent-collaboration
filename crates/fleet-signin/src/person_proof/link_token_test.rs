@@ -103,7 +103,7 @@ fn claims(client: PersonClientType) -> Value {
         "iat":NOW-1, "exp":NOW+59, "jti":"019f0000-0000-7000-8000-00000000e004",
         "token_profile":client.token_profile(), "organization_id":ORGANIZATION,
         "authorization_subject_id":"019f0000-0000-7000-8000-00000000e005",
-        "person_revision":1, "organization_revision":1, "permission_policy_digest":"policy",
+        "person_revision":1, "organization_revision":1, "permission_policy_digest":"cae0eb3716ec9729e3f61674ef53306e0ac7119f626d93e01ec205fd79d30d7bd1dcede94530a6b1c094d6d2dacfd1089a99941ac76db009911a24011ad2bf4d",
         "permissions":["organization:view"], "session_expires_at_ms":(NOW+120)*1000,
         "authorization_snapshot_at_ms":NOW*1000, "authorization_snapshot_valid_until_ms":(NOW+100)*1000,
         "second_factor_at":null, "second_factor_method":null,
@@ -135,6 +135,22 @@ fn expectation<'a>(fixture: &'a Fixture, client: PersonClientType) -> PersonLink
         },
         organization: &fixture.organization,
     }
+}
+
+#[tokio::test]
+async fn link_token_refuses_legacy_policy_digest_before_key_fetch() {
+    let fixture = fixture();
+    let mut token = claims(PersonClientType::Cli);
+    token["permission_policy_digest"] = json!("a".repeat(64));
+    let result = fixture
+        .verifier
+        .verify_person_link(
+            &sign(&fixture.key, &token),
+            expectation(&fixture, PersonClientType::Cli),
+        )
+        .await;
+    assert_eq!(result.unwrap_err(), PersonRequestRefusal::PersonClaims);
+    assert_eq!(fixture.fetches.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

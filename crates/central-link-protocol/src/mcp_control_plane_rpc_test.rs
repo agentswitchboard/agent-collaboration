@@ -5,6 +5,29 @@ const WORKSPACE: &str = "019f0000-0000-7000-8000-00000000000a";
 const OPERATION: &str = "019f0000-0000-7000-8000-00000000000b";
 const KEY: &str = "019f0000-0000-7000-8000-00000000000c";
 
+#[test]
+fn armed_dispatch_refuses_legacy_and_noncanonical_intent_digests() {
+    let mut dispatch = json!({
+        "orgId": KEY, "workspaceId": WORKSPACE, "operationId": OPERATION,
+        "dispatchLeaseId": KEY, "armedDeadline":"2026-12-10T10:00:00Z",
+        "attachmentId": KEY, "accountId": null, "accountGeneration": 0,
+        "connectorUrl":"https://mcp.example/mcp", "toolName":"create_issue",
+        "canonicalArguments": {}, "backendKind":"remoteMcp",
+        "intentDigest":"a".repeat(128), "allowedHosts":[]
+    });
+    let accepted: super::ArmedDispatch = serde_json::from_value(dispatch.clone()).unwrap();
+    assert_eq!(serde_json::to_value(accepted).unwrap(), dispatch);
+    for invalid in [
+        "a".repeat(64),
+        "F".repeat(128),
+        "g".repeat(128),
+        "0".repeat(129),
+    ] {
+        dispatch["intentDigest"] = json!(invalid);
+        assert!(serde_json::from_value::<super::ArmedDispatch>(dispatch.clone()).is_err());
+    }
+}
+
 fn evaluate() -> serde_json::Value {
     json!({
         "operation": "evaluateAndStart",

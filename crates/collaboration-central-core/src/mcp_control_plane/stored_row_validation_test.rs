@@ -32,6 +32,53 @@ async fn run(
         .await
 }
 
+#[tokio::test]
+async fn stored_operations_and_approvals_refuse_legacy_intent_digests() {
+    use super::operation_rows::read_operation;
+    use super::tool_approval_rows::read_tool_approval;
+
+    let world = org_world().await;
+    let started = world
+        .plane()
+        .evaluate_and_start(
+            &world.session_caller(),
+            "linear__create_issue",
+            json!({"title":"Bug"}),
+            None,
+            at(1),
+        )
+        .await
+        .unwrap();
+    let call = pending(&started.reply);
+    assert!(
+        read_operation(&world.store, &call.operation)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        read_tool_approval(&world.store, &call.approval)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    world
+        .store
+        .seed(
+            "UPDATE mcp_operations SET intent_digest=lower(hex(zeroblob(32)));
+         UPDATE mcp_tool_approval_details SET intent_digest=lower(hex(zeroblob(32)));",
+        )
+        .await;
+    assert!(matches!(
+        read_operation(&world.store, &call.operation).await,
+        Err(StoreFailure::Corrupt { .. })
+    ));
+    assert!(matches!(
+        read_tool_approval(&world.store, &call.approval).await,
+        Err(StoreFailure::Corrupt { .. })
+    ));
+}
+
 fn is_corrupt(answer: &Result<McpPersonReply, StoreFailure>) -> bool {
     matches!(answer, Err(StoreFailure::Corrupt { .. }))
 }

@@ -231,7 +231,10 @@ impl<Ml: MlDsa65Verification, Es: Es256Verification, Keys: IssuerKeySource>
                 .0
                 .checked_sub(claims.iat.0)
                 .is_none_or(|lifetime| !(1..=MAX_UPGRADE_LIFETIME_SECONDS).contains(&lifetime))
-            || claims.permission_policy_digest.is_empty()
+            || fleet_contracts::PermissionPolicyDigest::try_from(
+                claims.permission_policy_digest.clone(),
+            )
+            .is_err()
         {
             return Err(PersonRequestRefusal::PersonClaims);
         }

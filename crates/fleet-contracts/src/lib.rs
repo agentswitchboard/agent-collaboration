@@ -60,7 +60,9 @@ mod stamp_failures;
 pub use stamp_failures::{DigestFailure, ProvisionFailure};
 
 mod stamp_values;
-pub use stamp_values::{IssuerKeyId, OrganizationStatementDigest, StatementSeconds};
+pub use stamp_values::{
+    IssuerKeyId, OrganizationStatementDigest, PermissionPolicyDigest, StatementSeconds,
+};
 
 mod machine_login;
 pub use machine_login::*;

@@ -208,7 +208,9 @@ impl<'owner, H: CentralStore, S: WorkspaceStores> SignInService<'owner, H, S> {
             TransitionError::Domain(StampRefusal::StaleOrganizationStatement) => {
                 Failure::StaleStatement
             }
-            TransitionError::NotAllowed { .. } | TransitionError::Stale => Failure::Unavailable,
+            TransitionError::Domain(StampRefusal::MalformedStoredStatement)
+            | TransitionError::NotAllowed { .. }
+            | TransitionError::Stale => Failure::Unavailable,
         })?;
         // A verified entry can outlive a failed local write. A committed stamp
         // must never precede its global entry, including on alarm repair.

@@ -73,11 +73,9 @@ impl OrganizationFloorRow {
         if self.id != organization {
             return Err(corrupt("signin_authorization_floors.id"));
         }
-        if self.permission_policy_digest.is_empty() {
-            return Err(corrupt(
-                "signin_authorization_floors.permission_policy_digest",
-            ));
-        }
+        let policy_digest =
+            fleet_contracts::PermissionPolicyDigest::try_from(self.permission_policy_digest)
+                .map_err(|_| corrupt("signin_authorization_floors.permission_policy_digest"))?;
         if self.request_reject_through_ms < 0 {
             return Err(corrupt(
                 "signin_authorization_floors.request_reject_through_ms",
@@ -86,7 +84,7 @@ impl OrganizationFloorRow {
         Ok(OrganizationFloor {
             revision: FloorRevision::try_from(self.minimum_revision)?,
             state: OrganizationFloorState::parse(&self.state)?,
-            policy_digest: self.permission_policy_digest,
+            policy_digest: policy_digest.into(),
             reject_through_ms: self.request_reject_through_ms,
         })
     }

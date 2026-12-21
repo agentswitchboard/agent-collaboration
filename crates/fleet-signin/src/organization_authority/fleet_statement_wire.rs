@@ -3,10 +3,10 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use fleet_contracts::{OrganizationStatementDigest, StatementSeconds, StoredStatementRefusal};
 use fleet_identity_protocol::OrganizationId;
 use serde::{Deserialize, Deserializer, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 
 pub(super) fn digest_compact_statement(statement: &str) -> OrganizationStatementDigest {
-    let bytes: [u8; 32] = Sha256::digest(statement.as_bytes()).into();
+    let bytes: [u8; 64] = Sha512::digest(statement.as_bytes()).into();
     bytes.into()
 }
 
@@ -99,13 +99,4 @@ fn decode(value: &str) -> Result<Vec<u8>, StoredStatementRefusal> {
     URL_SAFE_NO_PAD
         .decode(value)
         .map_err(|_| StoredStatementRefusal::Malformed)
-}
-
-/// A stored statement's expiry guard only; this does not establish signature trust.
-pub(super) fn stored_statement_unexpired(
-    compact: &str,
-    now: fleet_runtime_ports::SyncTime,
-) -> bool {
-    ParsedFleetStatement::parse(compact)
-        .is_ok_and(|parsed| now.unix_millis().div_euclid(1000) < parsed.claims.exp.unix_seconds().0)
 }
