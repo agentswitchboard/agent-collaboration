@@ -62,6 +62,11 @@ CI builds this bundle (and `build-link-test-support`) with `CARGO_PROFILE_DEV_OP
 each workerd test compiles the test wasm at boot, and the smaller optimized bundle
 roughly halves the suite's time. Prefix the same variable locally for the same effect.
 
+`test:workerd` also runs `targets/workerd-production-bundle-smoke.test.ts`.
+Before running the suite, build and optimize both production bundles (`build/`
+and `build-link/`) with Binaryen as described in the
+[Central Worker README](../crates/collaboration-central-cloudflare/README.md).
+
 `workerd-central-storage.test.ts` covers the storage boundary on the Cloudflare host
 (Verification O1): batch atomicity, constraint kinds with foreign keys enforced,
 `SetFromQuery` alarms, in-transaction migrations, clock-minted id order,

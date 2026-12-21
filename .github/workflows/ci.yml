@@ -1155,7 +1155,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/central-worker-tools
-          key: ${{ runner.os }}-${{ runner.arch }}-worker-build-0.8.7-binaryen-123-${{ env.RUST_TOOLCHAIN }}
+          key: ${{ runner.os }}-${{ runner.arch }}-production-worker-tools-worker-build-0.8.7-binaryen-123-${{ env.RUST_TOOLCHAIN }}
       # worker-build publishes no prebuilt release asset at this version.
       - name: Compile pinned Worker build tool
         if: steps.worker_tools.outputs.cache-hit != 'true'
