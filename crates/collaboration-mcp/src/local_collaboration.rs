@@ -136,10 +136,10 @@ impl LocalCollaboration for ApplicationCollaboration {
             })
             .await
             .map_err(|error| match error {
-                CodexConversationCreateError::Adapter(failure) => {
+                CodexConversationCreateError::Adapter { failure, target } => {
                     ConversationClientError::AdapterFailure {
                         failure,
-                        target: None,
+                        target: target.map(Box::new),
                         turn_id: None,
                     }
                 }

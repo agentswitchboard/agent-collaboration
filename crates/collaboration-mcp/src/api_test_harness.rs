@@ -115,16 +115,42 @@ impl ServedApi {
         grace: Option<Duration>,
         proxy_authority: Option<crate::ProxyAuthority>,
     ) -> Self {
+        Self::tcp_with_limits(
+            config,
+            address,
+            grace,
+            proxy_authority,
+            crate::collaboration_api_router::DEFAULT_PENDING_BEARER_WAITERS,
+        )
+        .await
+    }
+
+    pub(crate) async fn tcp_with_pending_waiters(
+        config: &CollaborationApiConfig,
+        limit: usize,
+    ) -> Self {
+        Self::tcp_with_limits(config, "127.0.0.1:0", None, None, limit).await
+    }
+
+    async fn tcp_with_limits(
+        config: &CollaborationApiConfig,
+        address: &str,
+        grace: Option<Duration>,
+        proxy_authority: Option<crate::ProxyAuthority>,
+        limit: usize,
+    ) -> Self {
         let listener = TcpListener::bind(address).await.expect("bind loopback TCP");
         let address = listener.local_addr().expect("loopback address");
-        let mut api = collaboration_api_router(
-            config,
-            CollaborationApiListener::LoopbackTcp {
-                allow_switchboard_ticket: true,
-                address,
-                proxy_authority,
-            },
-        );
+        let mut api =
+            crate::collaboration_api_router::collaboration_api_router_with_pending_waiters(
+                config,
+                CollaborationApiListener::LoopbackTcp {
+                    allow_switchboard_ticket: true,
+                    address,
+                    proxy_authority,
+                },
+                limit,
+            );
         if let Some(grace) = grace {
             api = api.with_call_grace(grace);
         }

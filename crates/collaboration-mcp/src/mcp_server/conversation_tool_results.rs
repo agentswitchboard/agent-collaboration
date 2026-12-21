@@ -51,12 +51,20 @@ pub(super) fn conversation_tool_result<TValue: Serialize>(
         }) => {
             let mut result =
                 conversation_tool_result::<TValue>(Err(*source), Some(create_operation_id.clone()));
-            if let Some(serde_json::Value::Object(fields)) = result.structured_content.as_mut() {
+            if let Some(structured) = result.structured_content.as_mut()
+                && let Some(fields) = structured.as_object_mut()
+            {
                 fields.insert(
                     "createOperationId".to_owned(),
                     serde_json::json!(create_operation_id),
                 );
+                fields.insert(
+                    "effect".to_owned(),
+                    serde_json::json!(OperationEffect::Unknown),
+                );
                 fields.insert("target".to_owned(), serde_json::json!(target));
+                // rmcp snapshots the JSON in a text block when constructing the error.
+                result.content = vec![rmcp::model::ContentBlock::text(structured.to_string())];
             }
             result
         }

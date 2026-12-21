@@ -193,53 +193,67 @@ pub(super) fn report_create_client_error(
             create_operation_id,
             target,
             source,
-        } => {
-            let message = "conversation was created, but its prompt did not complete; inspect both operation IDs before retrying";
-            let (source_detail, exit_code) = match *source {
-                ConversationClientError::Codex(error) => {
-                    let (failure, _, _) = error.into_parts();
-                    let exit_code = operation_failure_exit(&failure);
-                    (serde_json::json!(failure), exit_code)
-                }
-                ConversationClientError::AdapterFailure { failure, .. } => {
-                    let exit_code = operation_failure_exit(&failure);
-                    (serde_json::json!(failure), exit_code)
-                }
-                ConversationClientError::Client(ClientError::Rejected {
-                    data: Some(data), ..
-                }) => (data, 4),
-                // The prompt was shed at the API's request limit: not run, safe to retry.
-                ConversationClientError::Client(error @ ClientError::Overloaded { .. }) => {
-                    (serde_json::json!(error.conversation_failure()), 3)
-                }
-                ConversationClientError::OperationFailure(failure) => {
-                    (serde_json::json!(failure), 4)
-                }
-                ConversationClientError::CallerCancelled { operation_id } => (
-                    serde_json::json!({"kind":"callerCancelled","operationId":operation_id}),
-                    130,
-                ),
-                other => (serde_json::json!({"message":other.to_string()}), 5),
-            };
-            if json_output {
-                let _written = writeln!(
-                    io::stdout(),
-                    "{}",
-                    serde_json::json!({
-                        "kind":"error","error":{"kind":"afterCreate","createOperationId":create_operation_id,
-                            "target":target,"message":message,"source":source_detail}
-                    })
-                );
-            } else {
-                let _written = writeln!(
-                    io::stderr(),
-                    "{message}: {} ({source_detail})",
-                    String::from(create_operation_id)
-                );
-            }
-            exit_code
-        }
+        } => report_after_create_to(
+            &mut io::stdout(),
+            &mut io::stderr(),
+            create_operation_id,
+            target,
+            *source,
+            json_output,
+        ),
     }
+}
+
+pub(super) fn report_after_create_to(
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+    create_operation_id: OperationId,
+    target: SessionRef,
+    source: ConversationClientError,
+    json_output: bool,
+) -> i32 {
+    let message = "conversation was created, but its prompt did not complete; inspect the create operation ID and target before retrying";
+    let (source_detail, exit_code) = match source {
+        ConversationClientError::Codex(error) => {
+            let (failure, _, _) = error.into_parts();
+            let exit_code = operation_failure_exit(&failure);
+            (serde_json::json!(failure), exit_code)
+        }
+        ConversationClientError::AdapterFailure { failure, .. } => {
+            let exit_code = operation_failure_exit(&failure);
+            (serde_json::json!(failure), exit_code)
+        }
+        ConversationClientError::Client(ClientError::Rejected {
+            data: Some(data), ..
+        }) => (data, 4),
+
+        ConversationClientError::Client(error @ ClientError::Overloaded { .. }) => {
+            (serde_json::json!(error.conversation_failure()), 5)
+        }
+        ConversationClientError::OperationFailure(failure) => (serde_json::json!(failure), 4),
+        ConversationClientError::CallerCancelled { operation_id } => (
+            serde_json::json!({"kind":"callerCancelled","operationId":operation_id}),
+            130,
+        ),
+        other => (serde_json::json!({"message":other.to_string()}), 5),
+    };
+    if json_output {
+        let _written = writeln!(
+            stdout,
+            "{}",
+            serde_json::json!({
+                "kind":"error","error":{"kind":"afterCreate","effect":"unknown","createOperationId":create_operation_id,
+                    "target":target,"message":message,"source":source_detail}
+            })
+        );
+    } else {
+        let _written = writeln!(
+            stderr,
+            "{message}: {} target {target:?} ({source_detail})",
+            String::from(create_operation_id)
+        );
+    }
+    exit_code
 }
 
 pub(super) fn report_create_operation_failure(

@@ -8,6 +8,10 @@ use super::super::{
     conversation_end_exit, conversation_target, current_session_ref, emit_record, io, prepare,
 };
 use super::reporting::{emit_create_outcome, parse_cli_operation_id, report_create_client_error};
+use collaboration_client::{
+    CollaborationAccess,
+    protocol::{OperationId, SessionRef},
+};
 
 pub(in super::super) fn run_fork_prompt(args: PromptArguments) -> i32 {
     if args.prompt_operation_id.is_some() {
@@ -126,16 +130,54 @@ async fn fork_and_stream_prompt(
     let created = client
         .create(request, Duration::from_secs(args.timeout_seconds))
         .await?;
-    let ConversationCreateOutcome::Created { target, .. } = created else {
-        return Ok(
-            emit_create_outcome(&created, args.json).map_or(3, |()| match created {
-                ConversationCreateOutcome::CreatedWithoutSettings { .. } => 4,
-                _ => 0,
-            }),
-        );
-    };
+    match created {
+        ConversationCreateOutcome::Pending { operation_id } => {
+            Ok(report_fork_create_pending(&operation_id, args.json))
+        }
+        ConversationCreateOutcome::CreatedWithoutSettings { .. } => {
+            Ok(emit_create_outcome(&created, args.json).map_or(3, |()| 4))
+        }
+        ConversationCreateOutcome::Created {
+            target,
+            operation_id,
+            ..
+        } => prompt_created_fork(
+            args,
+            &caller,
+            cwd,
+            operation_id.clone(),
+            target.clone(),
+            prompt,
+            cancel,
+        )
+        .await
+        .map_err(|source| wrap_after_create(operation_id, target, source)),
+    }
+}
+
+fn wrap_after_create(
+    create_operation_id: OperationId,
+    target: SessionRef,
+    source: ConversationClientError,
+) -> ConversationClientError {
+    ConversationClientError::AfterCreate {
+        create_operation_id,
+        target,
+        source: Box::new(source),
+    }
+}
+
+async fn prompt_created_fork(
+    args: &PromptArguments,
+    caller: &CollaborationAccess,
+    cwd: std::path::PathBuf,
+    operation_id: OperationId,
+    target: SessionRef,
+    prompt: ConversationPromptRequest,
+    cancel: CancellationToken,
+) -> Result<i32, ConversationClientError> {
     let mut client =
-        AcpConversation::connect_with_context(&caller, target.endpoint.endpoint_id.clone())
+        AcpConversation::connect_with_context(caller, target.endpoint.endpoint_id.clone())
             .await
             .map_err(|error| error.with_known_target(target.clone()))?;
     if client.endpoint() != &target.endpoint {
@@ -183,3 +225,34 @@ async fn fork_and_stream_prompt(
     writeln!(io::stdout(), "{output}").map_err(ClientError::from)?;
     Ok(0)
 }
+
+fn report_fork_create_pending(operation_id: &OperationId, json: bool) -> i32 {
+    write_fork_create_pending(&mut io::stdout(), &mut io::stderr(), operation_id, json)
+}
+
+fn write_fork_create_pending(
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+    operation_id: &OperationId,
+    json: bool,
+) -> i32 {
+    let guidance = "the prompt was not sent. Inspect this operation ID before prompting the forked conversation.";
+    if json {
+        let error = serde_json::json!({"kind":"error","error":{
+            "kind":"forkCreatePending","operationId":operation_id,"promptSent":false,
+            "message":format!("fork creation is still pending; {guidance}")
+        }});
+        let _written = writeln!(stdout, "{error}");
+    } else {
+        let _written = writeln!(
+            stderr,
+            "fork creation is still pending ({}); {guidance}",
+            String::from(operation_id.clone())
+        );
+    }
+    5
+}
+
+#[cfg(test)]
+#[path = "conversation_fork_command_test.rs"]
+mod tests;
