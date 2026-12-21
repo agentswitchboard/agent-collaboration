@@ -167,14 +167,14 @@ importers:
   .:
     dependencies:
       '@wterm/core':
-        specifier: 0.5.7
-        version: 0.5.7
+        specifier: 0.6.1
+        version: 0.6.1
       '@wterm/dom':
-        specifier: 0.5.7
-        version: 0.5.7
+        specifier: 0.6.1
+        version: 0.6.1
       '@wterm/ghostty':
-        specifier: 0.5.7
-        version: 0.5.7
+        specifier: 0.6.1
+        version: 0.6.1
       zod:
         specifier: 4.4.3
         version: 4.4.3
@@ -732,14 +732,14 @@ packages:
   '@vitest/spy@5.0.4':
     resolution: {integrity: sha512-MZKk/gSkm2q+ICobMxCpH1mA+cCAWm8WV7UhxlqGjq/sJ3AGc1BqFOs5CRVXxH78wQtme9q/NAAgBquj4AcyMw==}
 
-  '@wterm/core@0.5.7':
-    resolution: {integrity: sha512-Dc12KwlWaCrTLABYNqm2OIxlC8vFsTejcJb8uql9oNucn5hj/YVldNOuBDddtSXJCasLBTPJQxdCnhnGZRYHKg==}
+  '@wterm/core@0.6.1':
+    resolution: {integrity: sha512-eMA3w6mmkl1s37CdQ66Hw8Q86wbBtsOsnh+gfSD5nPkUZxegXL/5ewRZIjyyyE3BPnBsxCbPZfTVZSxEd7HxDw==}
 
-  '@wterm/dom@0.5.7':
-    resolution: {integrity: sha512-yqnn43PnPdexno0ZHEC94iYIOBhximQBTVDr3qhRuhO3IQ69TjbFHNf7d5+ooRaXcEmPYz38bDNV7OXG+qzV/A==}
+  '@wterm/dom@0.6.1':
+    resolution: {integrity: sha512-NjBEilwXt+UxdFmSRpbxTvtDZu7nhMiUWS03pOlB0c/TutPVzsos/eDEYpizmsgJ7pqR9DLDkduvLjPZL1lijA==}
 
-  '@wterm/ghostty@0.5.7':
-    resolution: {integrity: sha512-shvpcqzIaz5QuLoTqZ0miotG9GU6/cWPm/7ntjwylhozDRX+wt7DYwvXQenJJ2WtaSSn+wmoMJYplHXDFLjHIQ==}
+  '@wterm/ghostty@0.6.1':
+    resolution: {integrity: sha512-cVettxrATTlL4yf/1d9dSoWYI1pLnCw8NjVW9jpDLEzCMFkOiOxNHvHTNr2jYVR8PkgibS0SPjRkh533cNvkKQ==}
 
   assertion-error@2.0.1:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
@@ -1311,15 +1311,15 @@ snapshots:
 
   '@vitest/spy@5.0.4': {}
 
-  '@wterm/core@0.5.7': {}
+  '@wterm/core@0.6.1': {}
 
-  '@wterm/dom@0.5.7':
+  '@wterm/dom@0.6.1':
     dependencies:
-      '@wterm/core': 0.5.7
+      '@wterm/core': 0.6.1
 
-  '@wterm/ghostty@0.5.7':
+  '@wterm/ghostty@0.6.1':
     dependencies:
-      '@wterm/core': 0.5.7
+      '@wterm/core': 0.6.1
 
   assertion-error@2.0.1: {}
 

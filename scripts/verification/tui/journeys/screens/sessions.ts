@@ -77,7 +77,7 @@ export default {
 		},
 		{
 			checkpoint: 'compact-sessions-details',
-			grids: ['120x36', '76x30', '32x24'],
+			grids: ['120x36', '76x30', '48x24', '40x24', '32x24'],
 			actions: [keyPress('F4')],
 		},
 		{
@@ -95,6 +95,8 @@ export default {
 			actions: [],
 			actionsByGrid: {
 				'76x30': [keyPress('Down'), keyPress('Down')],
+				'48x24': [keyPress('Down')],
+				'40x24': [keyPress('Down'), keyPress('Down'), keyPress('Down'), keyPress('Down')],
 				'48x12': [
 					keyPress('Down'),
 					keyPress('Down'),
@@ -115,7 +117,10 @@ export default {
 		{
 			checkpoint: 'compact-sessions-details-title',
 			actions: [keyPress('Down'), keyPress('Down'), keyPress('Down')],
-			actionsByGrid: { '120x36': [] },
+			actionsByGrid: {
+				'120x36': [],
+				'40x24': [keyPress('Down'), keyPress('Down'), keyPress('Down'), keyPress('Down')],
+			},
 		},
 		{
 			checkpoint: 'compact-sessions-folder-choice',

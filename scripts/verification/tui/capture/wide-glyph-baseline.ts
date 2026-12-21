@@ -108,6 +108,8 @@ async function observeDialog(
 				output: directory,
 				bytes: driver.bytes(),
 				grid: overlay,
+				initialColumns: driver.initialColumns,
+				initialRows: driver.initialRows,
 				resizes: driver.resizeHistory(),
 				columns: 120,
 				rows: 36,

@@ -221,6 +221,8 @@ async function observeCase(
 				output: directory,
 				bytes: current.bytes,
 				grid: current.grid,
+				initialColumns: driver.initialColumns,
+				initialRows: driver.initialRows,
 				resizes: current.resizes,
 				columns: current.grid.columns,
 				rows: current.grid.rows,

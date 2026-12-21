@@ -139,6 +139,8 @@ export async function runPublicGridCapture(
 						output,
 						bytes: driver.bytes(),
 						grid,
+						initialColumns: driver.initialColumns,
+						initialRows: driver.initialRows,
 						resizes: driver.resizeHistory(),
 						columns: viewport.columns,
 						rows: viewport.rows,
