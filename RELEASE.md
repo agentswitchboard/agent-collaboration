@@ -31,26 +31,39 @@ Private cloud Workers follow their owning private repository's deployment proced
 2. **Account isolation guard:** Before every Cloudflare API read or Wrangler command, verify the active token resolves to **exactly one** expected account (`accounts.length === 1 && accounts[0].name === "<expected-account>"` — staging vs production). Abort immediately on mismatch.
 3. **Secrets & private ops hygiene:** Real account IDs, Cloudflare tokens, private Wrangler configs, D1 IDs, and deployment receipts live strictly outside Git in owner-private `0700`/`0600` ops directories. Never commit credentials, vault paths, or personal runtime logs.
 4. **Write-only secret verification and eventual-consistency readback.**
-   Prefer `wrangler versions secret put` to provision or rotate Worker secrets.
-   It creates a version without deploying it. Verify the candidate version's
-   secret names, then deploy that version in the order specified by §3.2 or §4.2.
-   Secret values are write-only. For deployed Workers, read names with
-   `GET /secrets`. Use bounded retries with backoff allowing at least three
-   attempts for either readback. Retry an immediate miss and stop deployment
+   Prefer the versioned path. Upload the guarded §2 candidate bundle with
+   `wrangler versions upload` and record its version ID. Before each
+   `wrangler versions secret put`, confirm the candidate is still the latest
+   version of that Worker. Each secret addition or rotation creates a new
+   undeployed version. Use its returned ID as the candidate for the next step.
+
+   Verify the final candidate's secret binding names with
+   `wrangler versions view <version-id>` or the Cloudflare Versions API.
+   For already-deployed Workers, verify names with `GET /secrets`. Secret
+   values are write-only. For both readbacks, use bounded retries with backoff
+   allowing at least three attempts. Retry an immediate miss and stop deployment
    if any required name is still missing after that budget.
-   `wrangler secret put` deploys immediately. On an already-deployed production
-   Worker, direct provisioning with that command or an API secret mutation
-   is itself a production change requiring a §0.1 grant.
-   Immediately after §0.4 bounded readback, re-capture `before-full.json`
-   with the updated active rollback Version IDs before §4.2.
+
+   Confirm the candidate's code digest matches the guarded §2 bundle for
+   staging and the exact staging-proven bundle for production. Deploy only
+   the verified version ID with `wrangler versions deploy <version-id>@100%`
+   in [§3.2](#32-ordered-staging-deploy) or [§4.2](#42-ordered-production-deploy) order.
+
+   Direct `wrangler secret put` deploys immediately. On a deployed production
+   Worker, that command or an API secret mutation is itself a production
+   change requiring a §0.1 grant. For either mutation, follow
+   [§4.1](#41-preflight--before-fulljson-0600) and re-capture `before-full.json`
+   with the updated active rollback Version IDs immediately after bounded
+   readback and before §4.2.
 
    Owner Decision `D181` (`D-PH-3`) applies to Central and Sign-in signing-key
    KEKs. Keep these KEKs zero-escrow and write-only. Keep external vault and
    backup steps out of their runbooks. Losing a wrapping generation makes
    every outstanding machine capability ticket signed under the unreadable
-   key unverifiable across all machines until you revoke the key and replace
-   it under a fresh wrapping generation. Follow the same recovery procedure
-   for unreadable signing keys after a restore.
+   key unverifiable across all machines. Recovery revokes the unreadable key
+   and issues replacement tickets under a new key in a fresh wrapping
+   generation. Follow the same recovery procedure for unreadable signing keys
+   after a restore.
 
    The target is verifiable dual-slot custody (`SLOT_A` / `SLOT_B`) with a
    seven-state machine. The rotation path is
@@ -180,11 +193,16 @@ Assert `accountCount === 1` on the staging account. Diff the applied Wrangler de
   staging Central and observe a successful real `IssueMachineCapabilityTicket`.
   A read-only `list` or a fail-closed `stage` refusal without a passkey leaves
   issuance unverified.
-- **When key-custody code or `TICKET_KEY_WRAP_KEKS` changes.** Execute a
+- **When key-custody code or `TICKET_KEY_WRAP_KEKS` changes.** Require a
   positive `Stage -> Activate -> IssueMachineCapabilityTicket` round-trip on
-  staging using the owner-present staging passkey step. The
+  staging. The
   [scripted driver](.agents/skills/verify-codex-router/references/central-staging.md#positive-key-custody-round-trip)
   stays `draft` pending an automated staging passkey route and live proof.
+  While it is `draft`, satisfy this check by running the round-trip with the
+  owner present to use the staging passkey and recording the automation gap,
+  or by citing an explicit written
+  [§3.7 Owner Waiver](#37-cutover-unverified-boundary-reconciliation)
+  naming this round-trip and the accepted risk.
 - **`D181` production readiness.** Before production cutover of Central and
   Sign-in zero-escrow dual-slot signing-key KEK custody, require Hegel
   generated-history and Turmoil interruption proof over the seven-state
@@ -240,7 +258,7 @@ Apply this gate to Central releases and [§5b client cutovers](#5b-tui--client-c
      read in `agstui`. Keep session creation, admission and approval writes,
      key-custody mutations, Keychain changes and production Router restarts
      at zero. For a Central release, run this smoke after deployment under
-     [§4.3](#4-production-cloudflare-cutover-explicit-owner-go-required).
+     [§4.3](#43-post-deploy-inventory-diff--live-continuity).
      For a §5b TUI or client cutover, run it before declaring cutover
      complete. Reconcile any remaining staging gap under §3.7.
 
@@ -283,52 +301,72 @@ satisfies a `draft` surface only where §3.4–§3.6 explicitly permit it.
 
 Execute ONLY after a 100% PASS staging receipt (with any `draft` surface such as §3.5.3 explicitly reconciled via a written §3.7 Owner Waiver) and an explicit owner authorization naming the exact target Workers and commit SHAs.
 
-1. **Preflight & `before-full.json` (`0600`):**
-   - Assert `accountCount === 1` on the production account.
-   - Capture `before-full.json` (all Workers, active Version IDs for instant rollback, D1 databases, DO namespaces, custom domains, Worker bindings, and `workers_dev`/`preview_urls` settings).
-   - Apply [§1.5](#15-code-derived-required-secrets-and-release-receipt) per
-     Worker. Under a §0.1 grant, prefer `wrangler versions secret put`
-     for missing or rotated secrets so active rollback Version IDs stay
-     unchanged until the ordered §4.2 deploy. Use §0.4 bounded readback
-     to verify names on the candidate version and refresh the pre-deploy
-     inventory for that version.
-   - Direct `wrangler secret put`, API secret provisioning or removal of
-     `staging_only_secrets` on a deployed production Worker is itself a
-     production change requiring a §0.1 grant. Remove any staging-only
-     names under that grant. Immediately after §0.4 bounded readback
-     confirms each change, re-capture `before-full.json` including the
-     updated active rollback Version IDs before the §4.2 deploy.
-   - Before deployment, assert
-     `derived_required_secrets ⊆ before_worker_secrets` and
-     `staging_only_secrets ∩ before_worker_secrets = ∅`.
-   - Confirm [§3.6 self-hosted Tier 3 parity](#36-self-hosted-tokio-and-node-tier-3-parity)
-     (for shared Central or Sign-in candidates) and
-     [§3.7 reconciliation](#37-cutover-unverified-boundary-reconciliation)
-     are complete.
-   - Confirm D1 migration parity and re-verify exact SHA-256 digests match the staging-proven bundles.
-2. **Ordered Production Deploy (Deploy only the owner-authorized Workers; when deploying multiple, preserve strict order):**
-   1. **`switchboard-auth` FIRST:**
-      - Deploy via `scripts/deploy-cloudflare-sign-in.ts` / Wrangler against private prod config.
-      - Verify BEFORE moving on: `pnpm verify:sign-in:deployed --origin https://auth.getagentswitchboard.com` (**5/5 PASS**), `GET /.well-known/fleet-login` (`200`), `GET /api/auth/jwks` (`200`), `workers_dev: false`, `preview_urls: false`.
-   2. **`switchboard-central` SECOND** (when Central is part of the release):
-      - Verify `32/32` bundle guards + byte-equal `--dry-run` + required `compatibility_flags` & additive DO migrations.
-      - Deploy `switchboard-central`.
-      - Verify `GET https://central.getagentswitchboard.com/` (`404`) and `GET /v1/organizations/<org-id>/link` (`426`).
-   3. **`switchboard-central-link` THIRD** (when Central is part of the release):
-      - Verify `32/32` bundle guards + byte-equal `--dry-run` (`workers_dev: false`, `preview_urls: false`, `CENTRAL` DO binding intact).
-      - Deploy `switchboard-central-link`.
-3. **Post-Deploy Inventory Diff & Live Continuity:**
-   - Capture `after-full.json` and `inventory-diff.json` (`0600`): confirm zero unrelated Workers, D1 databases, DO namespaces, bindings, or custom domains changed, and `workers_dev: false` / `preview_urls: false` remain enforced.
-   - Assert `derived_required_secrets ⊆ after_worker_secrets` and
-     `staging_only_secrets ∩ after_worker_secrets = ∅` per Worker. Record
-     both results in `inventory-diff.json`. Equal binding counts
-     (`before == after`) leave both name checks open.
-   - Verify local production Mac `codex-router` PIDs are untouched and `codex-router enrollment status` reports `enrolled, connected`.
-   - **Read-only production TUI/gateway smoke (§3.5.3).** For a Central
-     release, run the smoke after deployment if §3.5.3 is `draft` or staging
-     cannot reproduce a production-edge defect. Require an explicit §0.1
-     owner grant naming the action and production target.
-4. **Immediate Rollback Rule:** If any post-deploy smoke, inventory invariant, or real-browser check fails, halt remaining deploys immediately and roll back the affected Worker to its prior active Version ID captured in `before-full.json`.
+### 4.1 Preflight & `before-full.json` (`0600`)
+
+- Assert `accountCount === 1` on the production account.
+- Capture `before-full.json` (all Workers, active Version IDs for [immediate rollback](#44-immediate-rollback-rule), D1 databases, DO namespaces, custom domains, Worker bindings, and `workers_dev`/`preview_urls` settings).
+- Apply [§1.5](#15-code-derived-required-secrets-and-release-receipt) per
+  Worker. Verify deployed secret names with `GET /secrets` using §0.4
+  bounded readback.
+- Direct `wrangler secret put`, API secret provisioning or removal of
+  `staging_only_secrets` on a deployed production Worker is itself a
+  production change requiring a §0.1 grant. Remove any staging-only
+  names under that grant. Immediately after §0.4 bounded readback
+  confirms each change, re-capture `before-full.json` including the
+  updated active rollback Version IDs before the §4.2 deploy.
+- Prefer the §0.4 versioned path under a §0.1 grant. Upload the guarded
+  candidate bundle with `wrangler versions upload`. Confirm the candidate
+  is still the latest version before each `wrangler versions secret put`
+  and track the new ID after each addition or rotation. Active rollback
+  Version IDs stay unchanged until deployment.
+- Read the final candidate's secret binding names with
+  `wrangler versions view <version-id>` or the Cloudflare Versions API
+  using §0.4 bounded retries with backoff allowing at least three attempts.
+  Use those names for `before_worker_secrets`. Before deployment, assert
+  `derived_required_secrets ⊆ before_worker_secrets` and
+  `staging_only_secrets ∩ before_worker_secrets = ∅`.
+- Confirm [§3.6 self-hosted Tier 3 parity](#36-self-hosted-tokio-and-node-tier-3-parity)
+  (for shared Central or Sign-in candidates) and
+  [§3.7 reconciliation](#37-cutover-unverified-boundary-reconciliation)
+  are complete.
+- Confirm D1 migration parity and match the SHA-256 digest of each final
+  candidate's code to the staging-proven bundle from §2. Record
+  the verified version ID for `wrangler versions deploy` in
+  [§4.2](#42-ordered-production-deploy).
+
+### 4.2 Ordered Production Deploy
+
+Deploy only the owner-authorized Workers in the order below. For a versioned
+candidate, the deploy action at that Worker's step is
+`wrangler versions deploy <version-id>@100%` with the exact ID verified in §4.1.
+
+1. **`switchboard-auth` FIRST:**
+   - Deploy via `scripts/deploy-cloudflare-sign-in.ts` / Wrangler against private prod config.
+   - Verify BEFORE moving on: `pnpm verify:sign-in:deployed --origin https://auth.getagentswitchboard.com` (**5/5 PASS**), `GET /.well-known/fleet-login` (`200`), `GET /api/auth/jwks` (`200`), `workers_dev: false`, `preview_urls: false`.
+2. **`switchboard-central` SECOND** (when Central is part of the release):
+   - Verify `32/32` bundle guards + byte-equal `--dry-run` + required `compatibility_flags` & additive DO migrations.
+   - Deploy `switchboard-central`.
+   - Verify `GET https://central.getagentswitchboard.com/` (`404`) and `GET /v1/organizations/<org-id>/link` (`426`).
+3. **`switchboard-central-link` THIRD** (when Central is part of the release):
+   - Verify `32/32` bundle guards + byte-equal `--dry-run` (`workers_dev: false`, `preview_urls: false`, `CENTRAL` DO binding intact).
+   - Deploy `switchboard-central-link`.
+
+### 4.3 Post-Deploy Inventory Diff & Live Continuity
+
+- Capture `after-full.json` and `inventory-diff.json` (`0600`): confirm zero unrelated Workers, D1 databases, DO namespaces, bindings, or custom domains changed, and `workers_dev: false` / `preview_urls: false` remain enforced.
+- Assert `derived_required_secrets ⊆ after_worker_secrets` and
+  `staging_only_secrets ∩ after_worker_secrets = ∅` per Worker. Record
+  both results in `inventory-diff.json`. Equal binding counts
+  (`before == after`) leave both name checks open.
+- Verify local production Mac `codex-router` PIDs are untouched and `codex-router enrollment status` reports `enrolled, connected`.
+- **Read-only production TUI/gateway smoke (§3.5.3).** For a Central
+  release, run the smoke after deployment if §3.5.3 is `draft` or staging
+  cannot reproduce a production-edge defect. Require an explicit §0.1
+  owner grant naming the action and production target.
+
+### 4.4 Immediate Rollback Rule
+
+If any post-deploy smoke, inventory invariant, or real-browser check fails, halt remaining deploys immediately and roll back the affected Worker to its prior active Version ID captured in `before-full.json`.
 
 ---
 
