@@ -51,6 +51,8 @@ pub struct OwnerApprovalBindings<P: AcpRequestPayloads> {
     retirement: CancellationToken,
     closing: Arc<AtomicBool>,
     tasks: TaskTracker,
+    #[cfg(all(debug_assertions, feature = "test-observation"))]
+    lease_installed: Arc<tokio::sync::Notify>,
     approval_custody: Arc<Mutex<Option<ConnectionApprovalScope>>>,
 }
 
@@ -62,6 +64,8 @@ impl<P: AcpRequestPayloads> Clone for OwnerApprovalBindings<P> {
             retirement: self.retirement.clone(),
             closing: Arc::clone(&self.closing),
             tasks: self.tasks.clone(),
+            #[cfg(all(debug_assertions, feature = "test-observation"))]
+            lease_installed: Arc::clone(&self.lease_installed),
             approval_custody: Arc::clone(&self.approval_custody),
         }
     }
@@ -153,6 +157,20 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
     }
 
     #[cfg(all(debug_assertions, feature = "test-observation"))]
+    pub async fn wait_for_held_turn_for_test(
+        &self,
+        session: &str,
+    ) -> provider_session_machines::session_turn_machine::TurnId {
+        loop {
+            let installed = self.lease_installed.notified();
+            if let Some(turn) = self.held_turn_for_test(session) {
+                return turn;
+            }
+            installed.await;
+        }
+    }
+
+    #[cfg(all(debug_assertions, feature = "test-observation"))]
     pub fn held_turn_for_test(
         &self,
         provider_session_id: &str,
@@ -171,6 +189,8 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
             retirement,
             closing: Arc::default(),
             tasks: TaskTracker::new(),
+            #[cfg(all(debug_assertions, feature = "test-observation"))]
+            lease_installed: Arc::default(),
             approval_custody: Arc::new(Mutex::new(None)),
         }
     }
@@ -452,6 +472,8 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
             },
         );
         drop(active);
+        #[cfg(all(debug_assertions, feature = "test-observation"))]
+        self.lease_installed.notify_waiters();
         drop(displaced);
         Ok(OwnerApprovalLease {
             _lease: ApprovalContextGuard {

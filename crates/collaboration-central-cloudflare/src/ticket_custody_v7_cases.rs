@@ -1,8 +1,8 @@
 //! Step 9 (V7, F7 & F8) test-support handlers on real `CentralObject` +
-//! `FleetRegistryObject` + `WorkerMlDsa65` + `WorkerSeedKeyWrap` in `workerd`.
+//! `KekLedgerObject` + `WorkerMlDsa65` + `WorkerSeedKeyWrap` in `workerd`.
 //! Compiled ONLY with `feature = "test-support"`.
 
-use crate::fleet_registry_object::{DoStatementStore, WorkerFleetRegistry};
+use crate::kek_ledger_object::{DoStatementStore, WorkerFleetRegistry};
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerMlDsa65SigningKey, WorkerSeedKeyWrap};
 use crate::ticket_custody_cases::{PauseGate, load_effective_kek_doc};
 use crate::workspace_central_object::CentralObject;

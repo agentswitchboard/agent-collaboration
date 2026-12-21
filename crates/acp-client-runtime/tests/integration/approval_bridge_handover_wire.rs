@@ -1,19 +1,232 @@
 //! V11 rows 5 & 8: form turn-binding, session close, connection loss, queue refusal, and no turn-stop on Central cancel/timeout.
 
-use std::sync::atomic::Ordering;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
+use acp_client_runtime::{AgentSessionClient, ApprovalPortOutcome, OwnerApprovalLease};
 use approval_request_protocol::{HolderEnding, ProviderCancellation};
-use provider_session_machines::session_owner::{AuthorizationTarget, DispatchAuthorization};
-use serde_json::json;
+use provider_session_machines::{
+    SessionGeneration,
+    session_owner::{AuthorizationTarget, DispatchAuthorization, OwnerIncarnation},
+    session_turn_machine::TurnId,
+};
+use router_clock::ManualClock;
+use serde_json::{Value, json};
+use session_event_model::{
+    ApprovalRequest, QuestionRequest, QuestionResponse,
+    managed_interaction_refusal::ManagedInteractionRefusal,
+};
 use switchboard_approval_ports::{
     ApprovalHarnessPort, LocalApprovalRefusal, MacWaitCause, ProviderAskEnding, ReplyHandoverKind,
     ReplyKind, ReplySubmissionKind,
 };
-use switchboard_harness_contracts::TurnMembership;
+use switchboard_harness_contracts::{
+    ApprovalContext, Decision, ExactScope, ExactTurn, RequestCancellation,
+    RequestCancellationSignal, RequestFuture, RequestPolicy, StopRequestsCause, TransportRun,
+    TurnMembership,
+};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::approval_bridge_support::{
-    ConnectedWireFixture, SESSION, deterministic_turn_id, setup_connected_client,
+    ConnectedWireFixture, LiveSignal, SESSION, WirePayloads, deterministic_turn_id,
+    open_scripted_wire, setup_connected_client,
 };
+
+#[derive(Default)]
+struct ManagedFormPolicy {
+    consulted: AtomicUsize,
+    cancel: Option<FormCancelProbe>,
+}
+
+struct FormCancelProbe {
+    entered: CancellationToken,
+    release: CancellationToken,
+    applied: mpsc::UnboundedSender<ApprovalContext<u64>>,
+}
+
+impl RequestPolicy<WirePayloads> for ManagedFormPolicy {
+    fn decide_approval(
+        &self,
+        _: ApprovalContext<u64>,
+        _: ApprovalRequest,
+        _: RequestCancellation,
+    ) -> RequestFuture<'_, Decision<ApprovalPortOutcome>> {
+        self.consulted.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Decision::Answer(ApprovalPortOutcome::Cancelled) })
+    }
+
+    fn decide_question(
+        &self,
+        _: ApprovalContext<u64>,
+        _: QuestionRequest,
+        _: RequestCancellation,
+    ) -> RequestFuture<'_, Decision<QuestionResponse>> {
+        self.consulted.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Decision::Answer(QuestionResponse::Cancelled) })
+    }
+
+    fn operation_id(&self, context: &u64) -> u64 {
+        *context
+    }
+
+    fn binding_retirement(&self, _: &u64) -> Arc<dyn RequestCancellationSignal> {
+        Arc::new(LiveSignal)
+    }
+
+    fn bind_owner_scope(&self, _: &mut u64, _: ExactTurn) {}
+
+    fn managed_refusal(&self) -> Option<ManagedInteractionRefusal> {
+        self.consulted.fetch_add(1, Ordering::SeqCst);
+        Some(ManagedInteractionRefusal::ApprovalsUnavailableOnBuild)
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "Dropping the cancellation observer invalidates the fixture."
+    )]
+    fn cancel_after_managed_refusal(&self, context: ApprovalContext<u64>) -> RequestFuture<'_, ()> {
+        self.consulted.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if let Some(cancel) = &self.cancel {
+                cancel.entered.cancel();
+                cancel.release.cancelled().await;
+                cancel
+                    .applied
+                    .send(context)
+                    .expect("fixture is observing the cancellation");
+            }
+        })
+    }
+
+    fn stop_all(&self, _: u64, _: ExactTurn, _: StopRequestsCause) -> RequestFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+fn form_approval_request(id: u64) -> Value {
+    json!({"jsonrpc":"2.0", "id":id, "method":"elicitation/create", "params":{
+        "mode":"form", "sessionId":SESSION, "message":"Enter a note",
+        "requestedSchema":{"type":"object", "properties":{"note":{"type":"string"}}}
+    }})
+}
+
+fn open_form_session(client: &AgentSessionClient<WirePayloads>) -> TransportRun {
+    let run = TransportRun {
+        incarnation: OwnerIncarnation(deterministic_turn_id(1).0),
+        generation: SessionGeneration::from_number(1),
+    };
+    client.owner_wire().open_route(run, SESSION.to_owned());
+    assert!(client.owner_wire().activate_route(run));
+    run
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "A missing turn lease invalidates the form fixture."
+)]
+fn install_form_turn(
+    client: &AgentSessionClient<WirePayloads>,
+    run: TransportRun,
+    turn: TurnId,
+    operation: u64,
+) -> OwnerApprovalLease<WirePayloads> {
+    client.owner_wire().apply_membership(
+        run.incarnation,
+        TurnMembership::ObservedEligible {
+            run: run.generation,
+            turn,
+        },
+    );
+    client
+        .owner_approval_bindings()
+        .install(SESSION.to_owned(), run, turn, operation)
+        .expect("approval lease for the form's turn")
+}
+
+#[tokio::test]
+async fn elicitation_form_without_running_turn_approval_refuses_without_invoking_policy() {
+    let policy = Arc::new(ManagedFormPolicy::default());
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (client, mut peer) = open_scripted_wire::<WirePayloads>(policy.clone(), clock).await;
+    let run = open_form_session(&client);
+    let turn = deterministic_turn_id(1);
+    client.owner_wire().apply_membership(
+        run.incarnation,
+        TurnMembership::ObservedEligible {
+            run: run.generation,
+            turn,
+        },
+    );
+
+    peer.send(form_approval_request(601)).await;
+
+    assert_eq!(
+        peer.read().await,
+        json!({"jsonrpc":"2.0","id":601,"result":{"action":"cancel"}})
+    );
+    peer.sync().await;
+    assert_eq!(policy.consulted.load(Ordering::SeqCst), 0);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn managed_form_refusal_cancel_targets_only_admitted_turn_after_turn_replacement() {
+    let (applied, mut cancellations) = mpsc::unbounded_channel();
+    let entered = CancellationToken::new();
+    let release = CancellationToken::new();
+    let policy = Arc::new(ManagedFormPolicy {
+        cancel: Some(FormCancelProbe {
+            entered: entered.clone(),
+            release: release.clone(),
+            applied,
+        }),
+        ..ManagedFormPolicy::default()
+    });
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (client, mut peer) = open_scripted_wire::<WirePayloads>(policy.clone(), clock).await;
+    let run = open_form_session(&client);
+    let turn_1 = deterministic_turn_id(1);
+    let turn_2 = deterministic_turn_id(2);
+    let lease_1 = install_form_turn(&client, run, turn_1, 1);
+
+    peer.send(form_approval_request(602)).await;
+    assert_eq!(
+        peer.read().await,
+        json!({"jsonrpc":"2.0","id":602,"result":{"action":"cancel"}})
+    );
+    entered.cancelled().await;
+    client.owner_wire().apply_membership(
+        run.incarnation,
+        TurnMembership::End {
+            run: run.generation,
+            turn: turn_1,
+        },
+    );
+    drop(lease_1);
+    let _lease_2 = install_form_turn(&client, run, turn_2, 2);
+    release.cancel();
+
+    let cancelled = cancellations
+        .recv()
+        .await
+        .expect("managed cancellation reaches the policy");
+    assert_eq!(
+        cancelled.scope,
+        ExactScope::Turn(ExactTurn { run, turn: turn_1 })
+    );
+    assert_eq!(cancelled.context, 1);
+    assert_eq!(client.owner_wire().current_turn(run), Some(turn_2));
+    peer.sync().await;
+    assert_eq!(policy.consulted.load(Ordering::SeqCst), 2);
+    assert!(matches!(
+        cancellations.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    client.shutdown().await;
+}
 
 #[tokio::test]
 async fn central_cancel_and_timeout_do_not_stop_turn_while_non_custody_refusal_keeps_policy() {

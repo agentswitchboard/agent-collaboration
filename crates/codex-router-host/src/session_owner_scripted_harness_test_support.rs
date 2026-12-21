@@ -4,13 +4,15 @@
 mod loss;
 #[path = "session_owner_scripted_harness_work_test_support.rs"]
 mod work;
-pub(super) use loss::PolicySignal;
+pub(super) use loss::{PolicySignal, refuse_session_request};
+pub(super) use work::{assert_pending, assert_prompt_end, exact_prompt_offer, exact_prompt_take};
 
 use crate::{
     external_provider_approval_context::ExternalProviderApprovalContext,
     host_request_policy::HostRequestPayloads,
     session_owner_lifecycle_reports::{OwnerHarnessPayloads, SessionHarnessBinding},
 };
+use collaboration_contracts::{HubEvent, SessionEventAttachment, SessionEventHub};
 use provider_session_machines::{
     SessionGeneration,
     harness_lifecycle::{
@@ -19,11 +21,11 @@ use provider_session_machines::{
         CatalogueFact, CatalogueRequest, CloseFact, CreateAttempt, CreatedSetupFact,
         CreatedSetupReport, EventRefusal, ExactTurn, HarnessOwnerEvents, HarnessOwnerRecovery,
         HarnessProvider, HarnessSessionId, Held, LifecycleRefusal, LifecycleReply,
-        ObservedTurnApprovalLeaseRefusal, OpenAttempt, OpenRequest, OpeningFact, OpeningFailure,
-        OwnerHarnessBinding, PermissionModeReport, ReplayCompleteness, RestoreLoadReadback,
-        RestoreSettingRefusal, RestoredOpening, RunRetirement, SessionCreatedSetupFact,
-        SessionLifecycleFact, SessionLifecyclePort, SessionObservation, SettingAttempt,
-        SettingFact, SetupReport, SlotEvidence, StreamTurn,
+        ObservedRunActivity, ObservedTurnApprovalLeaseRefusal, OpenAttempt, OpenRequest,
+        OpeningFact, OpeningFailure, OwnerHarnessBinding, PermissionModeReport, ReplayCompleteness,
+        RestoreLoadReadback, RestoreSettingRefusal, RestoredOpening, RunRetirement,
+        SessionCreatedSetupFact, SessionLifecycleFact, SessionLifecyclePort, SessionObservation,
+        SettingAttempt, SettingFact, SetupReport, SlotEvidence, StreamTurn,
     },
     session_lifecycle_machine::{CloseAttempt, LoadAttempt, RestoreVia},
     session_owner::{
@@ -64,6 +66,7 @@ pub(super) enum ScriptObservation {
     PromptOffered(DispatchAuthorization),
     PromptHeld(DispatchAuthorization),
     PromptTaken(DispatchAuthorization),
+    PromptReceived(DispatchAuthorization),
     SettingTaken(DispatchAuthorization),
     CloseNotOffered(RunAttempt<CloseAttempt>),
     /// The owner's local stop reached the harness's `begin_cancel`.
@@ -101,6 +104,8 @@ pub(super) enum ScriptedWork {
     Complete,
     UnavailableRecovery,
     HoldPromptReply,
+    ReceivedOnly,
+    CoalescePromptAndSteer,
     RefuseObservedLease,
 }
 
@@ -125,6 +130,7 @@ pub(super) struct ScriptControls {
     pub(super) hold_cancel_drain: bool,
     pub(super) drop_bridge_on_give_up: bool,
     pub(super) work: ScriptedWork,
+    pub(super) hold_next_prompt_take: Arc<AtomicBool>,
     pub(super) refuse_next_activation: Arc<AtomicBool>,
     pub(super) pause_replay: Arc<Mutex<Option<oneshot::Sender<PausedReplay>>>>,
     pub(super) policy: Option<
@@ -409,6 +415,7 @@ struct BindingState {
     owner_events: Option<Arc<dyn HarnessOwnerEvents<ProviderAuthStatus>>>,
     run_events: Option<SessionLifecyclePort>,
     prompt_reply: Option<(DispatchAuthorization, ReservedWorkReply)>,
+    steer_reply: Option<(DispatchAuthorization, ReservedWorkReply)>,
     approval: Option<(ExactTurn, ExternalProviderApprovalContext)>,
     pending_request: Option<loss::PendingRequest>,
     /// The opened session's projection, carried from its load into its live stream.
@@ -822,6 +829,56 @@ pub(super) fn item_event(text: &str) -> SessionEvent {
             text: Some(text.into()),
         },
     }
+}
+
+pub(super) async fn send_activity(
+    events: &SessionLifecyclePort,
+    run: SessionGeneration,
+    activity: ObservedRunActivity,
+) {
+    events
+        .send(SessionLifecycleFact::ObservedActivity { run, activity })
+        .await
+        .expect("the exact live run admits the observed activity");
+}
+
+pub(super) async fn replay_after_stream_marker(
+    hub: &switchboard_session_events::ProviderSessionEventHub,
+    board: &message_board::SessionRef,
+    events: &SessionLifecyclePort,
+    run: SessionGeneration,
+) -> SessionEventAttachment {
+    let mut attachment = hub.attach(board.clone()).await.expect("watch the live hub");
+    let marker = Uuid::now_v7().to_string();
+    events
+        .send(SessionLifecycleFact::StreamFlush {
+            run,
+            turn: StreamTurn::Observed(None),
+            observations: vec![SessionObservation::Event(item_event(&marker))],
+        })
+        .await
+        .expect("send a stream marker behind the observations");
+    loop {
+        match attachment
+            .receiver
+            .recv()
+            .await
+            .expect("observe the stream marker")
+        {
+            HubEvent {
+                event: SessionEvent::ItemStarted { item },
+                ..
+            } if item.text.as_deref() == Some(marker.as_str()) => break,
+            HubEvent {
+                event: SessionEvent::ResyncRequired { .. },
+                ..
+            } => panic!("the owner unexpectedly rebased the hub before the marker"),
+            _ => {}
+        }
+    }
+    hub.attach(board.clone())
+        .await
+        .expect("read the hub after the stream marker")
 }
 
 fn require_held(state: &Mutex<BindingState>, attempt: OpenAttempt) -> Result<(), LifecycleRefusal> {

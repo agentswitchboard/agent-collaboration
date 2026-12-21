@@ -1,7 +1,11 @@
 //! Pending policy request and three real completion ports for a scripted loss.
 
 use super::{ScriptedHarness, lock};
-use crate::{ExternalProviderApprovalContext, host_request_policy::HostRequestPayloads};
+use crate::{
+    ExternalProviderApprovalContext,
+    external_provider_approval_context::OwnerApprovalScope,
+    host_request_policy::{HostRequestPayloads, HostRequestPolicy, RefusedTurnCancellation},
+};
 use provider_session_machines::{
     SessionGeneration,
     harness_lifecycle::{EventRefusal, SessionLifecycleFact, WorkReply},
@@ -13,7 +17,7 @@ use provider_session_machines::{
 };
 use session_event_model::{
     ApprovalChoice, ApprovalEffect, ApprovalRequest, ApprovalScope, OfferedOption, OfferedOptionId,
-    OfferedOptions, OptionsOrigin,
+    OfferedOptions, OptionsOrigin, managed_interaction_refusal::ManagedInteractionRefusal,
 };
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -31,6 +35,29 @@ impl RequestCancellationSignal for PolicySignal {
     fn cancelled(&self) -> RequestFuture<'_, ()> {
         Box::pin(self.0.cancelled())
     }
+}
+
+struct UnexpectedTurnCancel;
+
+impl RefusedTurnCancellation for UnexpectedTurnCancel {
+    fn cancel_refused_turn(
+        &self,
+        _session: String,
+        _scope: OwnerApprovalScope,
+    ) -> RequestFuture<'_, ()> {
+        panic!("a session-scoped provider request must never ask to cancel a turn");
+    }
+}
+
+pub(in crate::session_owner_scripted_harness_test) async fn refuse_session_request(
+    request: ApprovalContext<ExternalProviderApprovalContext>,
+) {
+    let policy = HostRequestPolicy(Arc::new(UnexpectedTurnCancel));
+    assert_eq!(
+        policy.managed_refusal(),
+        Some(ManagedInteractionRefusal::ApprovalsUnavailableOnBuild)
+    );
+    policy.cancel_after_managed_refusal(request).await;
 }
 
 pub(super) struct PendingRequest {

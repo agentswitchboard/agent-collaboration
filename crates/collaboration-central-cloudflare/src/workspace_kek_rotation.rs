@@ -9,7 +9,7 @@ impl CentralObject {
         organization: OrganizationId,
         mut request: Request,
     ) -> Result<Response> {
-        use crate::fleet_registry_object::{WorkerFleetRegistry, load_kek_document_from_env};
+        use crate::kek_ledger_object::{WorkerFleetRegistry, load_kek_document_from_env};
         use crate::runtime_crypto::{WorkerMlDsa65, WorkerSeedKeyWrap};
         use collaboration_central_core::org_kek_fence::{
             install_org_commit_floor, rewrap_org_signing_keys, sync_org_floor_from_ledger,

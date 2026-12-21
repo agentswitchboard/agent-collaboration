@@ -21,7 +21,7 @@ struct ReopenWitness {
 
 fn database_paths(root: &Path, workspace: &m::WorkspaceId) -> [PathBuf; 3] {
     [
-        root.join("fleet_registry.sqlite"),
+        root.join("kek_ledger.sqlite"),
         root.join("central")
             .join(format!("{}.sqlite", organization().as_str())),
         root.join("workspace-stores")
@@ -33,7 +33,7 @@ async fn migration_histories(root: &Path, workspace: &m::WorkspaceId) -> [ReadOu
     let [registry, central, workspace] = database_paths(root, workspace);
     let mut histories = Vec::new();
     for (path, migrator) in [
-        (registry, workspace_migrations::fleet_registry_migrator()),
+        (registry, workspace_migrations::kek_ledger_migrator()),
         (central, workspace_migrations::central_migrator()),
         (workspace, workspace_migrations::workspace_migrator()),
     ] {
@@ -93,10 +93,10 @@ async fn the_owning_host_reopens_stored_state_with_zero_applied_migrations() {
         capture(&root).await
     };
     use fleet_storage_schema::workspace_migrations::{
-        central_migrator, fleet_registry_migrator, workspace_migrator,
+        central_migrator, kek_ledger_migrator, workspace_migrator,
     };
     for (history, migrator) in witness.histories.iter().zip([
-        fleet_registry_migrator(),
+        kek_ledger_migrator(),
         central_migrator(),
         workspace_migrator(),
     ]) {

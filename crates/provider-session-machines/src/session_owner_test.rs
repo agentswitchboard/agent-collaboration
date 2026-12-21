@@ -16,19 +16,19 @@ mod owner_steer_property;
 #[path = "session_owner/owner_typed_item_test.rs"]
 mod owner_typed_item;
 
-fn uuid(number: u64) -> Uuid {
+pub(super) fn uuid(number: u64) -> Uuid {
     // Deterministic UUIDv7 inputs keep clock reads out of the property.
     Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0000_0000 | u128::from(number))
 }
 
-fn fresh() -> SessionOwnerState {
+pub(super) fn fresh() -> SessionOwnerState {
     SessionOwnerState::new(OwnerAddress {
         incarnation: OwnerIncarnation(uuid(1000)),
         connection_epoch: ConnectionEpoch(uuid(1001)),
     })
 }
 
-fn input(generation: SessionGeneration, number: u64) -> OwnerInput {
+pub(super) fn input(generation: SessionGeneration, number: u64) -> OwnerInput {
     OwnerInput {
         generation,
         operation: uuid(20_000 + number),
@@ -44,7 +44,7 @@ fn decide(state: &SessionOwnerState, event: OwnerEvent) -> SessionOwnerDecision 
     })
 }
 
-fn apply(state: &mut SessionOwnerState, event: OwnerEvent) -> Vec<OwnerEffect> {
+pub(super) fn apply(state: &mut SessionOwnerState, event: OwnerEvent) -> Vec<OwnerEffect> {
     let mut effects = apply_pending(state, event);
     let writes: Vec<_> = effects
         .iter()
@@ -65,13 +65,16 @@ fn apply(state: &mut SessionOwnerState, event: OwnerEvent) -> Vec<OwnerEffect> {
     effects
 }
 
-fn apply_pending(state: &mut SessionOwnerState, event: OwnerEvent) -> Vec<OwnerEffect> {
+pub(super) fn apply_pending(state: &mut SessionOwnerState, event: OwnerEvent) -> Vec<OwnerEffect> {
     let decision = decide(state, event).expect("fixture event is current and permitted");
     *state = decision.next;
     decision.effects.effects
 }
 
-fn command(state: &mut SessionOwnerState, command: SessionOwnerCommand) -> Vec<OwnerEffect> {
+pub(super) fn command(
+    state: &mut SessionOwnerState,
+    command: SessionOwnerCommand,
+) -> Vec<OwnerEffect> {
     apply(state, OwnerEvent::Command(command))
 }
 
@@ -79,7 +82,7 @@ fn deadline(state: &mut SessionOwnerState, deadline: OwnerDeadline) -> Vec<Owner
     apply(state, OwnerEvent::Deadline(deadline))
 }
 
-fn assert_late(state: &SessionOwnerState, event: OwnerEvent) {
+pub(super) fn assert_late(state: &SessionOwnerState, event: OwnerEvent) {
     assert!(matches!(
         decide(state, event),
         Err(SessionOwnerRejection::IgnoredLate)
@@ -112,7 +115,7 @@ fn read_setup(state: &mut SessionOwnerState, run: RunAttempt<LoadAttempt>) -> Ve
     )
 }
 
-fn open_wire(state: &mut SessionOwnerState, number: u64) -> RunAttempt<LoadAttempt> {
+pub(super) fn open_wire(state: &mut SessionOwnerState, number: u64) -> RunAttempt<LoadAttempt> {
     let run = start_restore(state, number);
     assert!(
         read_setup(state, run).contains(&OwnerEffect::Wire(SessionWireRequest::Restore {
@@ -145,7 +148,7 @@ fn host_ready(run: RunAttempt<LoadAttempt>) -> OwnerEvent {
     })
 }
 
-fn finish_preparation(
+pub(super) fn finish_preparation(
     state: &mut SessionOwnerState,
     run: RunAttempt<LoadAttempt>,
 ) -> Vec<OwnerEffect> {
@@ -164,7 +167,7 @@ fn activated(run: RunAttempt<LoadAttempt>, result: Result<(), ActivationRefusal>
     OwnerEvent::Prepare(RestorePreparation::Activation { run, result })
 }
 
-fn restore_live(state: &mut SessionOwnerState, number: u64) -> RunAttempt<LoadAttempt> {
+pub(super) fn restore_live(state: &mut SessionOwnerState, number: u64) -> RunAttempt<LoadAttempt> {
     let run = open_wire(state, number);
     apply(state, restore_reply(run));
     finish_preparation(state, run);
@@ -194,14 +197,17 @@ fn close_reply(run: RunAttempt<CloseAttempt>, outcome: WireOutcome<()>) -> Owner
     OwnerEvent::Wire(SessionWireResult::Close { run, outcome })
 }
 
-fn mark_prompt(input: &OwnerInput) -> OwnerEvent {
+pub(super) fn mark_prompt(input: &OwnerInput) -> OwnerEvent {
     OwnerEvent::Store(SessionStoreResult::Dispatch {
         input: input.clone(),
         outcome: EffectOutcome::Applied,
     })
 }
 
-fn enqueue_prompt(state: &mut SessionOwnerState, input: &OwnerInput) -> Vec<OwnerEffect> {
+pub(super) fn enqueue_prompt(
+    state: &mut SessionOwnerState,
+    input: &OwnerInput,
+) -> Vec<OwnerEffect> {
     command(
         state,
         SessionOwnerCommand::Prompt {
@@ -213,7 +219,7 @@ fn enqueue_prompt(state: &mut SessionOwnerState, input: &OwnerInput) -> Vec<Owne
     )
 }
 
-fn authorization(effects: &[OwnerEffect]) -> DispatchAuthorization {
+pub(super) fn authorization(effects: &[OwnerEffect]) -> DispatchAuthorization {
     effects
         .iter()
         .find_map(|effect| match effect {
@@ -224,7 +230,10 @@ fn authorization(effects: &[OwnerEffect]) -> DispatchAuthorization {
         .expect("authorization")
 }
 
-fn send_prompt(state: &mut SessionOwnerState, input: &OwnerInput) -> DispatchAuthorization {
+pub(super) fn send_prompt(
+    state: &mut SessionOwnerState,
+    input: &OwnerInput,
+) -> DispatchAuthorization {
     enqueue_prompt(state, input);
     let mark = apply(state, mark_prompt(input));
     let key = authorization(&mark);
@@ -239,7 +248,7 @@ fn send_prompt(state: &mut SessionOwnerState, input: &OwnerInput) -> DispatchAut
     key
 }
 
-fn end_turn(
+pub(super) fn end_turn(
     state: &mut SessionOwnerState,
     authorization: DispatchAuthorization,
 ) -> Vec<OwnerEffect> {

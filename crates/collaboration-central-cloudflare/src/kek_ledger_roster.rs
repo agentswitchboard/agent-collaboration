@@ -1,5 +1,5 @@
 //! The global object's read-only portal and its separate internal membership calls.
-use super::{DoStatementStore, FleetRegistryObject, WorkerFleetRegistry};
+use super::{DoStatementStore, KekLedgerObject, WorkerFleetRegistry};
 use crate::{
     worker_clock::WorkspaceClock,
     workspace_link_entry::{ENTRY_HEADER, empty},
@@ -61,7 +61,7 @@ pub(crate) async fn bounded_body(request: Request) -> std::result::Result<Vec<u8
     Ok(bytes)
 }
 
-impl FleetRegistryObject {
+impl KekLedgerObject {
     pub(super) async fn handle_organization_roster(&self, request: Request) -> Result<Response> {
         if self.check_global_target(&request).is_err()
             || request

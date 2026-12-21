@@ -1,7 +1,7 @@
 //! Separate-restore-domain KEK ledger (`KekLedger`, Track 1 v5 §4.6).
 //!
-//! Lives in `<central root>/fleet_registry.sqlite` on Tokio and `FleetRegistryObject`
-//! (`FLEET_REGISTRY`, name `"global"`) on Cloudflare; never inside an `<org>.sqlite`.
+//! Lives in `<central root>/kek_ledger.sqlite` on Tokio and `KekLedgerObject`
+//! (`KEK_LEDGER`, name `"global"`) on Cloudflare; never inside an `<org>.sqlite`.
 //! Owns the monotonic global `write_floor_generation` and per-generation
 //! committed reservation counter (`Q_KEK = 2^28`).
 
@@ -124,7 +124,7 @@ impl From<StoreFailure> for KekLedgerError {
 }
 
 /// Port to the separate-restore-domain KEK ledger (Tokio SQLite file or
-/// Cloudflare `FleetRegistryObject` DO).
+/// Cloudflare `KekLedgerObject` DO).
 pub trait KekLedgerPort: Send + Sync {
     fn reserve(
         &self,
@@ -165,7 +165,8 @@ const INCREMENT_QUOTA_SQL: &str = "UPDATE kek_generation_reservations SET reserv
 const READ_QUOTA_SQL: &str =
     "SELECT reservations_committed FROM kek_generation_reservations WHERE kek_generation = ?";
 #[cfg(feature = "test-support")]
-const SEED_QUOTA_SQL: &str = "UPDATE kek_generation_reservations SET reservations_committed = ?, updated_at = ? WHERE kek_generation = ?";
+#[path = "kek_ledger_seed.rs"]
+mod kek_ledger_seed;
 
 /// Shared SQL implementation of `KekLedgerPort` over any `StatementStore`.
 pub struct KekLedgerStore<'a, S, C, I> {
@@ -343,58 +344,6 @@ where
             return Ok(0);
         };
         Ok(decode_u64_col(row.first(), "reservations_committed")?)
-    }
-}
-
-#[cfg(feature = "test-support")]
-impl<S, C, I> KekLedgerTestSupport for KekLedgerStore<'_, S, C, I>
-where
-    S: StatementStore,
-    C: Clock,
-    I: IdSource,
-{
-    async fn seed_reservation_count(
-        &self,
-        generation: u32,
-        count: u64,
-    ) -> Result<(), KekLedgerError> {
-        let now = self.timestamp()?;
-        let row_id = self.ids.new_id().hyphenated().to_string();
-        let gen_sql = sql_u32(generation)?;
-        let count_sql = sql_u64(count)?;
-        let batch = StatementBatch {
-            statements: vec![
-                GuardedStatement {
-                    statement: Statement {
-                        sql: ENSURE_QUOTA_ROW_SQL,
-                        args: vec![
-                            SqlValue::Text(row_id),
-                            gen_sql.clone(),
-                            count_sql.clone(),
-                            SqlValue::Text(now.clone()),
-                            SqlValue::Text(now.clone()),
-                        ],
-                    },
-                    expect: RowExpectation::Any,
-                },
-                GuardedStatement {
-                    statement: Statement {
-                        sql: SEED_QUOTA_SQL,
-                        args: vec![count_sql, SqlValue::Text(now), gen_sql],
-                    },
-                    expect: RowExpectation::Exactly(1),
-                },
-            ],
-            alarm: AlarmUpdate::Unchanged,
-        };
-        match self.store.run_batch(batch).await? {
-            BatchOutcome::Applied { .. } => Ok(()),
-            BatchOutcome::GuardFailed { .. }
-            | BatchOutcome::ConstraintViolated { .. }
-            | BatchOutcome::StatementRejected { .. } => Err(KekLedgerError::Store {
-                failure: StoreFailure::Unavailable,
-            }),
-        }
     }
 }
 

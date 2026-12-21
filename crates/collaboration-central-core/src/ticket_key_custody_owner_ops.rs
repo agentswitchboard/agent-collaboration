@@ -94,6 +94,7 @@ struct Stage {
     reservation: KekReservation,
 }
 enum Mutation {
+    CheckPreflight,
     CheckStage,
     Stage(Box<Stage>),
     Activate(KeyId),
@@ -222,6 +223,9 @@ impl<C: Clock + 'static> SerializedTxWork<Option<Reply>, OwnerKeyOutcome> for Ow
                 },
             )));
         }
+        if matches!(self.mutation, Mutation::CheckPreflight) {
+            return Ok(Continue(None));
+        }
         if matches!(self.mutation, Mutation::CheckStage | Mutation::Stage(_)) {
             if let Some(kid) = metadata::existing(tx, org, true).await? {
                 return Ok(Break(OwnerKeyOutcome::refused(
@@ -249,7 +253,9 @@ impl<C: Clock + 'static> SerializedTxWork<Option<Reply>, OwnerKeyOutcome> for Ow
             },
             Mutation::Retire(_) => Reply::Retired { key },
             Mutation::Revoke(_) => Reply::Revoked { key },
-            Mutation::CheckStage => return Err(StoreFailure::Unavailable),
+            Mutation::CheckPreflight | Mutation::CheckStage => {
+                return Err(StoreFailure::Unavailable);
+            }
         };
         let audit = organization_change::insert(&OrganizationChangeRecord {
             id: self.audit,
@@ -380,44 +386,46 @@ where
     .ok_or(Error::TransactionRolledBack)
 }
 
+/// Check the admitted request before ledger I/O. The write repeats these
+/// checks against the same context inside its own transaction.
+pub async fn prepare_owner_key_mutation<C: Clock + Clone + 'static>(
+    store: &impl SerializedTransactionStore,
+    org: &OrganizationId,
+    ctx: Arc<OwnerKeyCallContext>,
+    clock: &C,
+    ids: &impl IdSource,
+) -> Result<ControlFlow<OwnerKeyOutcome, ()>, Error> {
+    Ok(
+        match commit(store, org, ctx, Mutation::CheckPreflight, clock, ids).await? {
+            Some(outcome) => Break(outcome),
+            None => Continue(()),
+        },
+    )
+}
+
 pub async fn owner_activate_ticket_signing_key<C: Clock + Clone + 'static>(
     store: &impl SerializedTransactionStore,
     org: &OrganizationId,
-    ctx: OwnerKeyCallContext,
+    ctx: Arc<OwnerKeyCallContext>,
     kid: KeyId,
     clock: &C,
     ids: &impl IdSource,
 ) -> OwnerKeyResult {
-    commit(
-        store,
-        org,
-        Arc::new(ctx),
-        Mutation::Activate(kid),
-        clock,
-        ids,
-    )
-    .await?
-    .ok_or(Error::TransactionRolledBack)
+    commit(store, org, ctx, Mutation::Activate(kid), clock, ids)
+        .await?
+        .ok_or(Error::TransactionRolledBack)
 }
 
 pub async fn owner_retire_ticket_signing_key<C: Clock + Clone + 'static, K: MlDsa65SigningKey>(
     store: &impl SerializedTransactionStore,
     org: &OrganizationId,
-    ctx: OwnerKeyCallContext,
+    ctx: Arc<OwnerKeyCallContext>,
     kid: KeyId,
     clock: &C,
     ids: &impl IdSource,
     cache: &TicketKeyOwnerCache<K>,
 ) -> OwnerKeyResult {
-    let result = commit(
-        store,
-        org,
-        Arc::new(ctx),
-        Mutation::Retire(kid.clone()),
-        clock,
-        ids,
-    )
-    .await;
+    let result = commit(store, org, ctx, Mutation::Retire(kid.clone()), clock, ids).await;
     if result.is_err()
         || matches!(&result, Ok(Some(OwnerKeyOutcome::Replied(reply))) if matches!(reply.as_ref(), Reply::Retired { .. }))
     {
@@ -429,21 +437,13 @@ pub async fn owner_retire_ticket_signing_key<C: Clock + Clone + 'static, K: MlDs
 pub async fn owner_revoke_ticket_signing_key<C: Clock + Clone + 'static, K: MlDsa65SigningKey>(
     store: &impl SerializedTransactionStore,
     org: &OrganizationId,
-    ctx: OwnerKeyCallContext,
+    ctx: Arc<OwnerKeyCallContext>,
     kid: KeyId,
     clock: &C,
     ids: &impl IdSource,
     cache: &TicketKeyOwnerCache<K>,
 ) -> OwnerKeyResult {
-    let result = commit(
-        store,
-        org,
-        Arc::new(ctx),
-        Mutation::Revoke(kid.clone()),
-        clock,
-        ids,
-    )
-    .await;
+    let result = commit(store, org, ctx, Mutation::Revoke(kid.clone()), clock, ids).await;
     if result.is_err()
         || matches!(&result, Ok(Some(OwnerKeyOutcome::Replied(reply))) if matches!(reply.as_ref(), Reply::Revoked { .. }))
     {

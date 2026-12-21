@@ -14,7 +14,7 @@ impl MemSqliteStore {
             .connect_with(SqliteConnectOptions::new().filename(":memory:"))
             .await
             .expect("open memory sqlite");
-        fleet_storage_schema::workspace_migrations::fleet_registry_migrator()
+        fleet_storage_schema::workspace_migrations::kek_ledger_migrator()
             .run(&pool)
             .await
             .expect("migrate registry");

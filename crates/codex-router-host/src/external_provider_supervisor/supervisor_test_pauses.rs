@@ -18,6 +18,16 @@ impl AdmissionTestPause {
 }
 
 impl ExternalProviderSupervisor {
+    pub(crate) async fn seed_binding_for_test(
+        &self,
+        binding: &collaboration_protocol::ProviderBindingIdentity,
+    ) {
+        self.inner
+            .binding_uncertainty(binding)
+            .await
+            .expect("recover durable dispatch outcomes");
+    }
+
     pub(crate) fn hold_binding_wide_dispatch_for_test(
         &self,
         binding: &collaboration_protocol::ProviderBindingIdentity,
