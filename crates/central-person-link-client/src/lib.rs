@@ -4,6 +4,7 @@ pub mod approvals;
 pub mod bots;
 pub mod collaborations;
 mod connection_machine;
+pub mod engine;
 mod error;
 mod fleet_target;
 pub mod machines;

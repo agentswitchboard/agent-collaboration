@@ -4,6 +4,14 @@ use fleet_engine::EngineFailureClass;
 use serde::{Deserialize, Serialize};
 use workspace_ids::{PersonId, RequestId};
 
+/// The verified actor and admission writes for a repair with no retained answer.
+pub(crate) struct FreshEngineOperation {
+    pub operation: RequestId,
+    pub actor: workspace_ids::ActorIdentityId,
+    pub statements: Vec<central_storage::GuardedStatement>,
+    pub cutoff: String,
+}
+
 /// A mutation of one retired attempt in the owning organization.
 pub(crate) struct EngineAttemptCommand {
     pub organization_id: fleet_identity_protocol::OrganizationId,
@@ -16,13 +24,6 @@ pub(crate) struct EngineAttemptCommand {
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "test-support", derive(Deserialize, Serialize))]
 #[cfg_attr(feature = "test-support", serde(rename_all = "camelCase"))]
-#[cfg_attr(
-    not(feature = "test-support"),
-    expect(
-        dead_code,
-        reason = "the person link does not expose engine repair yet"
-    )
-)]
 pub enum EngineAttemptAction {
     Retry,
     Discard,

@@ -97,7 +97,7 @@ pub enum FleetLoginError {
     Deadline,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum PersonLinkError {
     #[error(transparent)]
     Credential(#[from] FleetCredentialError),
@@ -139,6 +139,14 @@ pub enum PersonLinkError {
         "the workspace allowance change reached Central but its answer was lost, so it may have been applied. Run codex-router central machines to see the machine's workspaces before changing it again"
     )]
     AllowanceAnswerLost,
+    #[error("machine removal outcome is unknown for operation {operation_id}")]
+    MachineRevocationAnswerLost {
+        operation_id: workspace_ids::RequestId,
+    },
+    #[error("engine repair outcome is unknown for operation {operation_id}")]
+    EngineRepairAnswerLost {
+        operation_id: workspace_ids::RequestId,
+    },
     #[error("the person call reached its deadline")]
     Deadline,
     #[error("could not allocate a workspace request ID")]

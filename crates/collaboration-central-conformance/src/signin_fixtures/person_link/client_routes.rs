@@ -174,7 +174,30 @@ pub async fn check_person_link_replay(host: &impl PersonLinkEdgeHost) -> Result<
     // One millisecond before the first bearer expires its record stays.
     host.advance(Duration::from_millis(58_999)).await?;
     let (second, second_jti) = minted(LinkRoute::Cli, NOW_SECONDS + 58)?;
-    dial(client, &cli, &second).await?;
+    let mut cli_socket = dial(client, &cli, &second).await?;
+    expect_answer(&mut cli_socket, organization).await?;
+    let no_floor = client_link_bearer(
+        &Person::member(organization, NOW_SECONDS + 58)?,
+        LinkRoute::Cli,
+        NOW_SECONDS + 58,
+        100,
+        140,
+    )?;
+    for (label, token) in [
+        ("CLI bearer replay", &second),
+        ("CLI person without a floor", &no_floor),
+    ] {
+        let before = owning_rows(host).await?;
+        let used = host.rows(USED_BEARERS).await?;
+        let (status, body) = refused_upgrade(client, &cli, token).await?;
+        if status != 401 || !body.is_empty() {
+            return Err(format!("{label}: expected empty 401, got {status}").into());
+        }
+        if owning_rows(host).await? != before || host.rows(USED_BEARERS).await? != used {
+            return Err(format!("{label} changed owning rows or spent a token").into());
+        }
+    }
+    expect_answer(&mut cli_socket, organization).await?;
     let mut expected = [first_jti.clone(), second_jti.clone()];
     expected.sort();
     if host

@@ -2,6 +2,7 @@ mod approvals;
 mod arguments;
 mod bots;
 mod collaborations;
+mod engine;
 mod machines;
 mod person_connection;
 #[cfg(test)]
@@ -16,7 +17,8 @@ pub(crate) use arguments::CentralCommand;
 pub use bots::BotExit;
 use collaboration_central_tokio::TokioWorkspaceServer;
 pub use collaborations::CollaborationExit;
-pub use machines::MachineAllowanceExit;
+pub use engine::EngineRepairExit;
+pub use machines::{MachineAllowanceExit, MachineRemoveExit};
 use std::{io::Write, sync::Arc};
 pub use workspace_directory::WorkspaceCreateExit;
 pub use workspace_members::WorkspaceMembershipExit;
@@ -71,6 +73,10 @@ pub enum CentralCommandError {
     #[error("{0}")]
     MachineAllowanceOutcome(MachineAllowanceExit),
     #[error("{0}")]
+    MachineRemoveOutcome(MachineRemoveExit),
+    #[error("{0}")]
+    EngineRepairOutcome(EngineRepairExit),
+    #[error("{0}")]
     CollaborationOutcome(CollaborationExit),
     #[error("{0}")]
     BotOutcome(BotExit),
@@ -89,6 +95,8 @@ impl CentralCommandError {
         match self {
             Self::ApprovalOutcome(status) => Some(status.code()),
             Self::WorkspaceOutcome(status) => Some(status.code()),
+            Self::MachineRemoveOutcome(status) => Some(status.code()),
+            Self::EngineRepairOutcome(status) => Some(status.code()),
             Self::MachineAllowanceOutcome(status) => Some(status.code()),
             Self::CollaborationOutcome(status) => Some(status.code()),
             Self::BotOutcome(status) => Some(status.code()),
@@ -129,6 +137,24 @@ pub(crate) async fn run_central_command(
                 workspace_members::run(command, &mut client, clock.as_ref(), stdout).await?;
             if status != WorkspaceMembershipExit::Done {
                 return Err(CentralCommandError::MembershipOutcome(status));
+            }
+        }
+        CentralCommand::Engine(command) => {
+            let target = command.fleet().resolve_target()?;
+            let clock = Arc::new(router_clock::SystemRuntimeClock::new());
+            let mut client = person_connection::build_person_client(&target, clock).await?;
+            let status = engine::run(command, &mut client, stdout).await?;
+            if status != EngineRepairExit::Success {
+                return Err(CentralCommandError::EngineRepairOutcome(status));
+            }
+        }
+        CentralCommand::MachineRemove(arguments) => {
+            let target = arguments.fleet.resolve_target()?;
+            let clock = Arc::new(router_clock::SystemRuntimeClock::new());
+            let mut client = person_connection::build_person_client(&target, clock).await?;
+            let status = machines::remove(arguments, &mut client, stdout).await?;
+            if status != MachineRemoveExit::Ended {
+                return Err(CentralCommandError::MachineRemoveOutcome(status));
             }
         }
         CentralCommand::Machines(arguments) => {

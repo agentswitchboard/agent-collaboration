@@ -1,4 +1,4 @@
-//! `central machines` and `central machine allow-workspace|revoke-workspace`.
+//! Organization machines, enrollment removal, and workspace allowances.
 use std::io::Write;
 
 use central_person_link_client::{
@@ -183,6 +183,117 @@ fn refusal_text(reason: SetMachineWorkspaceAllowanceRefusal) -> String {
              revoke one before allowing another"
         ),
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum MachineRemoveExit {
+    #[error("Machine enrollment ended")]
+    Ended,
+    #[error("Machine removal refused")]
+    Refused,
+    #[error("Machine removal outcome is unknown")]
+    Unknown,
+}
+
+impl MachineRemoveExit {
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Ended => 0,
+            Self::Refused => 3,
+            Self::Unknown => 8,
+        }
+    }
+}
+
+pub(super) async fn remove(
+    arguments: super::arguments::MachineRemoveArguments,
+    client: &mut PersonLinkClient,
+    stdout: &mut impl Write,
+) -> Result<MachineRemoveExit, CentralCommandError> {
+    let answer = client
+        .revoke_machine_enrollment(arguments.enrollment_id.clone(), arguments.operation_id)
+        .await;
+    write_removal(
+        arguments.enrollment_id.as_str(),
+        arguments.json,
+        answer,
+        stdout,
+    )
+}
+
+pub(super) fn write_removal(
+    enrollment: &str,
+    json: bool,
+    answer: Result<
+        central_person_link_client::machines::RevokeOrganizationMachineEnrollmentResult,
+        central_person_link_client::PersonLinkError,
+    >,
+    stdout: &mut impl Write,
+) -> Result<MachineRemoveExit, CentralCommandError> {
+    use central_person_link_client::{
+        PersonLinkError,
+        machines::{
+            RevokeOrganizationMachineEnrollmentRefusal as Refusal,
+            RevokeOrganizationMachineEnrollmentResult as Answer,
+        },
+    };
+    let status = match answer {
+        Err(PersonLinkError::MachineRevocationAnswerLost { operation_id }) => {
+            if json {
+                writeln!(
+                    stdout,
+                    "{}",
+                    serde_json::json!({"error":"answerLost","operationId":operation_id})
+                )?;
+            } else {
+                writeln!(
+                    stdout,
+                    "Machine removal outcome is unknown; retry safely with: codex-router central machine remove {enrollment} --operation-id {operation_id}"
+                )?;
+            }
+            MachineRemoveExit::Unknown
+        }
+        Err(error) => return Err(error.into()),
+        Ok(result) => {
+            let status = match result {
+                Answer::Revoked {} | Answer::AlreadyEnded {} => MachineRemoveExit::Ended,
+                Answer::NotFound {} | Answer::Refused { .. } => MachineRemoveExit::Refused,
+            };
+            if json {
+                serde_json::to_writer(&mut *stdout, &result)?;
+                writeln!(stdout)?;
+            } else {
+                match result {
+                    Answer::Revoked {} => {
+                        writeln!(stdout, "Machine enrollment {enrollment} revoked.")?
+                    }
+                    Answer::AlreadyEnded {} => writeln!(
+                        stdout,
+                        "Machine enrollment {enrollment} is ended (no longer active)."
+                    )?,
+                    Answer::NotFound {} => writeln!(
+                        stdout,
+                        "Machine enrollment {enrollment} was not found. Check the enrollment ID with codex-router central machines."
+                    )?,
+                    Answer::Refused {
+                        reason: Refusal::NotPermitted {},
+                    } => writeln!(
+                        stdout,
+                        "Machine removal requires permission to revoke enrollments."
+                    )?,
+                    Answer::Refused {
+                        reason: Refusal::SecondFactorRequired { within_seconds },
+                    } => writeln!(
+                        stdout,
+                        "Sign in with a second factor and retry within {within_seconds} seconds."
+                    )?,
+                }
+            }
+            status
+        }
+    };
+    stdout.flush()?;
+    Ok(status)
 }
 
 #[cfg(test)]

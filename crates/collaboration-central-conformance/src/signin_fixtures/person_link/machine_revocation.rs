@@ -73,6 +73,12 @@ pub async fn check_machine_revoke(
                 Answer::Revoked {},
             )?;
             expect_revoked_close(&mut machine, "the open machine link").await?;
+            // The caller may have lost the first answer. Reusing its audit key
+            // must not insert another change record or hit a uniqueness error.
+            expect(
+                revoke(&mut socket, organization, &operation, enrollment, 3).await?,
+                Answer::AlreadyEnded {},
+            )?;
             let repeat = fresh_request_id(NOW_SECONDS)?;
             expect(
                 revoke(&mut socket, organization, &repeat, enrollment, 2).await?,

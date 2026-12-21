@@ -203,18 +203,9 @@ fn machine_decision_specimens(name: &str) -> Vec<WireSpecimen> {
 }
 
 fn exported_typescript() -> String {
-    let mut types = SIGNIN_ROOTS
+    let types = SIGNIN_ROOTS
         .iter()
         .fold(Types::default(), |types, root| (root.register)(types));
-    types.iter_mut(|definition| {
-        if definition
-            .module_path
-            .starts_with("approval_request_protocol::")
-            && definition.name == "Description"
-        {
-            definition.name = "ApprovalDescription".into();
-        }
-    });
     let mut header = concat!(
         "// Phase suffixes are from Central's perspective.\n",
         "// Use _Deserialize for requests and signed payloads Central only reads.\n",
