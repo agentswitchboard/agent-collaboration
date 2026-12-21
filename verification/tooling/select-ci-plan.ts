@@ -12,6 +12,7 @@ import {
   isPureDocPath,
   isQuotaSupportPath,
   isWorkerToolingPath,
+  wireContractPackages,
 } from "./ci-path-obligations.ts";
 import {
   buildVerificationInputIndex,
@@ -87,6 +88,7 @@ export interface CiPlan {
   readonly runQuota: boolean;
   readonly runE2e: boolean;
   readonly runTests: boolean;
+  readonly runWireContracts: boolean;
   readonly needsKeychainFeature: boolean;
   readonly cyclePackages: readonly string[];
   readonly testPackages: readonly string[];
@@ -108,10 +110,11 @@ function buildStaticPlan(mode: "docs" | "ts_only" | "full"): CiPlan {
       runQuota: true,
       runE2e: true,
       runTests: true,
+      runWireContracts: true,
       needsKeychainFeature: true,
       cyclePackages: [],
       testPackages: [],
-      maxTestShards: 2,
+      maxTestShards: 4,
     };
   }
   return {
@@ -124,6 +127,7 @@ function buildStaticPlan(mode: "docs" | "ts_only" | "full"): CiPlan {
     runQuota: false,
     runE2e: false,
     runTests: false,
+    runWireContracts: false,
     needsKeychainFeature: false,
     cyclePackages: [],
     testPackages: [],
@@ -381,10 +385,11 @@ export function deriveCiPlanFromInputs(input: {
     runQuota,
     runE2e: testPackages.some((name) => e2ePackages.has(name)),
     runTests,
+    runWireContracts: testPackages.some((name) => wireContractPackages.has(name)),
     needsKeychainFeature: testPackages.includes(cliPackage),
     cyclePackages: [...editedPackages].sort(),
     testPackages,
-    maxTestShards: runTests ? (runWorker || testPackages.length <= 20 ? 2 : 3) : 1,
+    maxTestShards: runTests ? (runWorker || testPackages.length > 20 ? 4 : 2) : 1,
   };
 }
 
@@ -437,6 +442,7 @@ function writePlanOutputs(outputPath: string, plan: CiPlan): void {
     `run_quota=${plan.runQuota}`,
     `run_e2e=${plan.runE2e}`,
     `run_tests=${plan.runTests}`,
+    `run_wire_contracts=${plan.runWireContracts}`,
     `needs_keychain_feature=${plan.needsKeychainFeature}`,
     `cycle_packages=${plan.cyclePackages.join(",")}`,
     `test_packages_args=${testPackagesArgs}`,

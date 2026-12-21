@@ -369,7 +369,15 @@ test("Worker bundle dependencies run Worker conformance while main always runs f
   const mainPush = plan(["docs/readme.md"], { eventName: "push" });
   assert.equal(mainPush.mode, "full");
   assert.equal(mainPush.runWorker, true);
-  assert.equal(mainPush.maxTestShards, 2);
+  assert.equal(mainPush.maxTestShards, 4);
+  assert.equal(mainPush.runWireContracts, true);
+  assert.equal(workerPlan.maxTestShards, 4);
+  assert.equal(workerPlan.runWireContracts, true);
+  assert.equal(workerPlan.runRust, true);
+  const architecture = plan(["crates/workspace-architecture-check/src/lib.rs"]);
+  assert.equal(architecture.runTests, true);
+  assert.equal(architecture.runRust, true);
+  assert.equal(architecture.runWireContracts, false);
 });
 
 test("native Central host production inputs run both hosts' proofs; its test-only files do not", (): void => {
@@ -517,12 +525,21 @@ test("CI workflow Worker-lane guards retain runWorker through transitive imports
     ".github/workflows/ci.yml": [
       "name: Validate changes",
       "jobs:",
-      "  checks:",
+      "  checks-sqlx-e2e:",
       "    steps:",
       "      - run: node verification/tooling/prepare-sqlx.ts --check",
-      "  wasm-builder:",
+      "  deploy-wasm:",
       "    steps:",
       "      - run: node verification/tooling/check-central-worker-bundle.ts production",
+      "  wasm-test-builder:",
+      "    steps:",
+      "      - run: node verification/tooling/bridge-guard.ts",
+      "  worker-ts:",
+      "    steps:",
+      "      - run: node verification/tooling/ts-guard.ts",
+      "  worker-shards:",
+      "    steps:",
+      "      - run: node verification/tooling/shard-guard.ts",
     ].join("\n"),
     "verification/tooling/prepare-sqlx.ts": 'import { sqlxPaths } from "./sqlx-helper.ts";\n',
     "verification/tooling/sqlx-helper.ts": "export const sqlxPaths = [];\n",
@@ -543,6 +560,9 @@ test("CI workflow Worker-lane guards retain runWorker through transitive imports
   const emptyMetadata: WorkspaceMetadata = { workspace_members: [], packages: [] };
 
   for (const marker of [
+    "verification/tooling/bridge-guard.ts",
+    "verification/tooling/ts-guard.ts",
+    "verification/tooling/shard-guard.ts",
     "verification/tooling/worker-bundle-markers.ts",
     "verification/tooling/worker-retired-markers.ts",
     "verification/tooling/worker-test-support-markers.ts",

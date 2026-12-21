@@ -1,4 +1,4 @@
-//! One registered provider row and its matching credential on disk.
+//! Broker bindings over managed and interactive sessions on disk.
 use super::{MACHINE, ORG};
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef};
 use router_clock::ManualClock;
@@ -86,19 +86,7 @@ impl BindingStores {
             .await
             .unwrap();
         let binding = ProviderSessionBinding::new(CENTRAL_SESSION.parse().unwrap());
-        let credential = SessionCredentialWrite::new(
-            binding.central_session_id.clone(),
-            attachment.machine_id.clone(),
-            ORG.into(),
-            ENROLLMENT.into(),
-            attachment.workspace_id.clone(),
-            StoredCredentialHarness::parse("claude").unwrap(),
-            SERVICE.into(),
-            ENDPOINT.into(),
-            SESSION.parse().unwrap(),
-            vec![1, 2, 3],
-        )
-        .unwrap();
+        let credential = Self::credential_for(SESSION);
         credentials
             .save_session_credential(&credential, 20)
             .await
@@ -107,6 +95,30 @@ impl BindingStores {
             .save_provider_registration(&target, &attachment, &binding, 30)
             .await
             .unwrap();
+        Self::new(sessions, credentials, credential)
+    }
+
+    fn credential_for(session: &str) -> SessionCredentialWrite {
+        SessionCredentialWrite::new(
+            CENTRAL_SESSION.parse().unwrap(),
+            MACHINE.parse().unwrap(),
+            ORG.into(),
+            ENROLLMENT.into(),
+            WORKSPACE.parse().unwrap(),
+            StoredCredentialHarness::parse("claude").unwrap(),
+            SERVICE.into(),
+            ENDPOINT.into(),
+            session.parse().unwrap(),
+            vec![1, 2, 3],
+        )
+        .unwrap()
+    }
+
+    fn new(
+        sessions: ProviderOperationStore,
+        credentials: CredentialsStore,
+        credential: SessionCredentialWrite,
+    ) -> Self {
         let sessions = Arc::new(Mutex::new(sessions));
         let credentials = Arc::new(Mutex::new(credentials));
         let directory = Arc::new(StoredSessionReadDirectory::new(
@@ -163,4 +175,81 @@ impl BindingStores {
                 .unwrap()
         );
     }
+}
+
+#[tokio::test]
+async fn daemon_feed_tracks_interactive_credential_without_a_provider_record() {
+    use super::{MACHINE_LOCAL_DATABASE, Open, Pair, machine, private_root, read_feed};
+    use switchboard_router_broker::broker_wire::WorkspaceBindingBrokerEvent as Feed;
+
+    let root = private_root();
+    let mut pair = Pair::start(&root.path().join(MACHINE_LOCAL_DATABASE)).await;
+    let sessions = ProviderOperationStore::open(&root.path().join("provider-operations.sqlite"))
+        .await
+        .unwrap();
+    let mut credentials =
+        CredentialsStore::open_in_directory_with_clock(root.path(), pair.clock.as_ref())
+            .await
+            .unwrap();
+    let credential = BindingStores::credential_for("interactive");
+    credentials
+        .save_session_credential(&credential, 20)
+        .await
+        .unwrap();
+    let stores = BindingStores::new(sessions, credentials, credential);
+    let directory = stores.directory.clone();
+    let hub = pair.bindings.clone();
+    let shutdown = pair.shutdown.child_token();
+    pair.tasks.spawn(async move {
+        hub.run(directory, shutdown).await;
+        Ok(())
+    });
+    pair.bindings.wait_for_fixture_publication().await;
+    let mut socket = pair
+        .connect(
+            &pair.daemon,
+            Open::SubscribeSessionWorkspaceBindings {
+                protocol_version: 1,
+                machine_id: machine(),
+            },
+        )
+        .await;
+    let Feed::SnapshotChunk {
+        broker_epoch,
+        revision,
+        chunk_index: 0,
+        last: true,
+        bindings,
+    } = read_feed(&mut socket).await.unwrap()
+    else {
+        panic!("expected a complete binding snapshot");
+    };
+    let mut expected = Binding {
+        session_id: "interactive".into(),
+        ..BindingStores::registered_binding()
+    };
+    assert_eq!(bindings, [expected.clone()]);
+
+    stores.advance_attachment().await;
+    expected.attachment_generation = 2;
+    assert_eq!(
+        read_feed::<Feed>(&mut socket).await.unwrap(),
+        Feed::BindingChanged {
+            broker_epoch,
+            revision: revision + 1,
+            binding: expected.clone(),
+        }
+    );
+    stores.withdraw().await;
+    expected.workspace_id = None;
+    assert_eq!(
+        read_feed::<Feed>(&mut socket).await.unwrap(),
+        Feed::BindingChanged {
+            broker_epoch,
+            revision: revision + 2,
+            binding: expected,
+        }
+    );
+    drop(socket);
+    pair.stop().await;
 }

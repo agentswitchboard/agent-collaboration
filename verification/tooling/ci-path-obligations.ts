@@ -71,6 +71,21 @@ const globalFullFiles = new Set([
 ]);
 const verificationFixtureDirectory = "verification/fixtures/";
 
+/** Packages with standalone wire-export checks or doctests in wire-contracts-doctests. */
+export const wireContractPackages: ReadonlySet<string> = new Set([
+  "approval-request-protocol",
+  "central-link-protocol",
+  "collaboration-central-core",
+  "fleet-actor-identity",
+  "fleet-contracts",
+  "fleet-engine",
+  "fleet-identity-protocol",
+  "fleet-mail",
+  "fleet-runtime-ports",
+  "fleet-signin",
+  "workspace-model",
+]);
+
 function underAnyDirectory(path: string, directories: readonly string[]): boolean {
   return directories.some((directory) => path === directory || path.startsWith(`${directory}/`));
 }

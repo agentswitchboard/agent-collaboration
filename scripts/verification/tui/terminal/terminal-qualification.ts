@@ -23,14 +23,14 @@ export interface EmulatorQualification {
 
 export async function qualifyTerminal(): Promise<EmulatorQualification> {
 	const { z: zod } = await import('zod');
-	const { createTerminalCore, ghosttyWasmBytes, gridCell, snapshotGrid } =
+	const { createTerminalCore, ghosttyWasmBytes, gridCell, gridLines, snapshotGrid } =
 		await import('./terminal-grid.ts');
 	const checks: string[] = [];
 	const versions = Object.fromEntries(
 		['core', 'ghostty', 'dom'].map((name) => {
 			const root = dirname(dirname(fileURLToPath(import.meta.resolve(`@wterm/${name}`))));
 			const metadata = zod
-				.object({ version: zod.literal('0.5.7') })
+				.object({ version: zod.literal('0.6.1') })
 				.parse(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')));
 			return [`@wterm/${name}`, metadata.version];
 		}),
@@ -40,7 +40,7 @@ export async function qualifyTerminal(): Promise<EmulatorQualification> {
 		assert.equal('document' in globalThis, false);
 		checks.push('public GhosttyCore loads in Node with no DOM');
 		// Fixed host defaults make named colours independently decidable.
-		core.setThemeColors({
+		const darkTheme = {
 			foreground: 0xeeeeee,
 			background: 0x111111,
 			cursor: 0xffffff,
@@ -48,7 +48,16 @@ export async function qualifyTerminal(): Promise<EmulatorQualification> {
 				0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0, 0x808080,
 				0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
 			],
-		});
+		};
+		core.setThemeColors(darkTheme);
+		core.writeString('\x1b[?996n');
+		assert.equal(core.getResponse(), '\x1b[?997;1n');
+		core.setThemeColors({ ...darkTheme, foreground: 0x111111, background: 0xeeeeee });
+		core.writeString('\x1b[?996n');
+		assert.equal(core.getResponse(), '\x1b[?997;2n');
+		assert.equal(core.getResponse(), null);
+		core.setThemeColors(darkTheme);
+		checks.push('CSI ? 996 n reports dark and light host backgrounds');
 		core.writeRaw(Buffer.from('\x1b[31;44;1;2mN\x1b[0m\x1b[38;2;18;52;86;48;2;101;67;33mT'));
 		let grid = snapshotGrid(core);
 		assert.equal(gridCell(grid, 0, 0).fgRgb, 0x800000);
@@ -101,7 +110,10 @@ export async function qualifyTerminal(): Promise<EmulatorQualification> {
 		core.writeString('\x1b[>c');
 		assert.equal(core.getResponse(), null);
 		checks.push('DSR 6n, DA1 and OSC 10/11 replies come from the engine; DA2 is unanswered');
+		core.writeString('\x1b[2J\x1b[H1234567890abcdefghij');
 		core.resize(12, 6);
+		assert.deepEqual(gridLines(snapshotGrid(core)).slice(0, 2), ['1234567890ab', 'cdefghij    ']);
+		checks.push('soft-wrapped text reflows across a narrower viewport');
 		core.writeString('\x1b[2J\x1b[6;12HZ');
 		grid = snapshotGrid(core);
 		assert.equal(grid.columns, 12);
@@ -112,7 +124,7 @@ export async function qualifyTerminal(): Promise<EmulatorQualification> {
 		return {
 			kind: 'wterm-ghostty-qualification',
 			versions,
-			wtermRelease: 'f2016031d6381d90ed90bfbe1862a9ee1127acb0',
+			wtermRelease: '3a6dd93580e5038de4ea32db6c0802d058bf9f89',
 			libghosttySource: 'ghostty-org/ghostty v1.3.1; wterm release patches/build layer',
 			wasmSha256: createHash('sha256').update(ghosttyWasmBytes()).digest('hex'),
 			node: process.version,

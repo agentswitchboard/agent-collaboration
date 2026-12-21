@@ -208,6 +208,8 @@ export async function runGridCapture(plan: GridCapturePlan): Promise<void> {
 					output: plan.output,
 					bytes,
 					grid,
+					initialColumns: driver.initialColumns,
+					initialRows: driver.initialRows,
 					resizes: driver.resizeHistory(),
 					columns,
 					rows,
