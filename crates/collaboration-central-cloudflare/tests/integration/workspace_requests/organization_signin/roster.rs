@@ -123,7 +123,7 @@ async fn private_link_strips_headers_and_the_global_object_refuses_unmarked_call
 }
 
 #[tokio::test]
-async fn registry_outage_precedes_the_first_stamp_and_cold_replay_repairs_membership() {
+async fn registry_outage_precedes_the_first_stamp_and_cold_loss_fences_custody() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
@@ -180,6 +180,24 @@ async fn registry_outage_precedes_the_first_stamp_and_cold_replay_repairs_member
         1
     );
     assert_eq!(f.post(ROUTE, &exists(ORG)).await.1["exists"], true);
+    let audit = "SELECT * FROM signin_change_records ORDER BY id";
+    let before = f.read(audit).await;
+    assert_eq!(before.rows.len(), 1);
+    assert_eq!(
+        f.post(
+            PROVISION,
+            &json!({"organizationId":ORG,"organizationStatement":initial})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(f.post(ROUTE, &exists(ORG)).await.1["exists"], true);
+    assert_eq!(f.read(audit).await, before);
+    assert_eq!(
+        f.post(DIGEST, &json!({"organizationId":ORG})).await.1["digest"],
+        signed::digest(&retry)
+    );
     f.close().await;
     let f = Fixture::cold_persistent(directory.path(), &ticket_keks()).await;
     assert_eq!(f.post(ROUTE, &exists(ORG)).await.1["exists"], true);
@@ -203,32 +221,9 @@ async fn registry_outage_precedes_the_first_stamp_and_cold_replay_repairs_member
         .send()
         .await
         .unwrap();
-    // Stage 3 restores the open-time OrgNotInRoster refusal after backfill.
-    assert_eq!(response.status(), 200);
-    let floor: Result<
-        Option<collaboration_central_core::org_kek_fence::OrgFloorState>,
-        collaboration_central_core::org_kek_fence::OrgKekFenceError,
-    > = response.json().await.unwrap();
-    assert!(floor.unwrap().is_some());
+    assert_eq!(response.status(), 503);
+    assert_eq!(response.text().await.unwrap(), "kek floor sync unavailable");
     assert_eq!(f.post(ROUTE, &exists(ORG)).await.1["exists"], false);
-    let audit = "SELECT * FROM signin_change_records ORDER BY id";
-    let before = f.read(audit).await;
-    assert_eq!(before.rows.len(), 1);
-    assert_eq!(
-        f.post(
-            PROVISION,
-            &json!({"organizationId":ORG,"organizationStatement":initial})
-        )
-        .await
-        .0,
-        200
-    );
-    assert_eq!(f.post(ROUTE, &exists(ORG)).await.1["exists"], true);
-    assert_eq!(f.read(audit).await, before);
-    assert_eq!(
-        f.post(DIGEST, &json!({"organizationId":ORG})).await.1["digest"],
-        signed::digest(&retry)
-    );
     f.close().await;
 }
 

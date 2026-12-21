@@ -5,6 +5,7 @@ use central_link_protocol::organization_roster_rpc::{
 };
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, Statement, StatementBatch,
+    StoreFailure,
 };
 use hegel::generators as gs;
 use serde_json::{Value, json};
@@ -99,7 +100,7 @@ async fn roster_is_private_bounded_and_closed() {
 }
 
 #[tokio::test]
-async fn expand_reopens_an_unrostered_stamp_and_replay_repairs_only_membership() {
+async fn stamped_organization_cannot_reopen_after_registry_loss() {
     let mut f = Fixture::new().await.unwrap();
     let stamp = signed::stamp(A, signed::NOW_SECONDS).unwrap();
     assert_eq!(f.provision(A, &stamp).await.unwrap().status, 200);
@@ -109,8 +110,19 @@ async fn expand_reopens_an_unrostered_stamp_and_replay_repairs_only_membership()
     remove_roster_entry(&f).await.unwrap();
     f.reopen().await.unwrap();
     assert_eq!(query(&f, exists(A), 200).await.unwrap()["exists"], false);
-    // Stage 3 restores the open-time OrgNotInRoster refusal after backfill.
-    f.host.central(&org(A).unwrap()).await.unwrap();
+    assert!(matches!(
+        f.host.central(&org(A).unwrap()).await,
+        Err(StoreFailure::Unavailable)
+    ));
+    f.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn rostered_repair_replay_preserves_the_stamp_audit_and_membership() {
+    let f = Fixture::new().await.unwrap();
+    let stamp = signed::stamp(A, signed::NOW_SECONDS).unwrap();
+    assert_eq!(f.provision(A, &stamp).await.unwrap().status, 200);
+    assert_eq!(query(&f, exists(A), 200).await.unwrap()["exists"], true);
     let before = f.snapshot().await.unwrap();
     assert_eq!(before.1.len(), 1);
     let replay = signed::first_statement(A, signed::NOW_SECONDS, 1).unwrap();
@@ -163,11 +175,10 @@ async fn remove_roster_entry(f: &Fixture) -> Result {
 }
 
 #[tokio::test]
-async fn expired_unrostered_stamp_requires_the_current_digest_before_backfill() {
+async fn expired_stamp_requires_the_current_digest_before_renewal() {
     let mut f = Fixture::new().await.unwrap();
     let stamp = signed::stamp(A, signed::NOW_SECONDS).unwrap();
     assert_eq!(f.provision(A, &stamp).await.unwrap().status, 200);
-    remove_roster_entry(&f).await.unwrap();
     f.reopen().await.unwrap();
     f.clock
         .advance(std::time::Duration::from_secs(
@@ -179,7 +190,7 @@ async fn expired_unrostered_stamp_requires_the_current_digest_before_backfill() 
     let before = f.snapshot().await.unwrap();
     let setup = signed::stamp(A, now).unwrap();
     assert_eq!(f.provision(A, &setup).await.unwrap().status, 409);
-    assert_eq!(query(&f, exists(A), 200).await.unwrap()["exists"], false);
+    assert_eq!(query(&f, exists(A), 200).await.unwrap()["exists"], true);
     assert_eq!(f.snapshot().await.unwrap(), before);
     let digest = f.digest(A).await.unwrap();
     assert_eq!(digest.status, 200);
