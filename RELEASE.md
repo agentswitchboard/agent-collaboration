@@ -2,11 +2,22 @@
 
 Switchboard ships as one coupled cross-repository system across:
 
-- **`agentswitchboard/agent-collaboration`** — Rust Central Workers (`switchboard-central`, `switchboard-central-link`), wire-export contracts (`crates/central-link-protocol/contracts/`, `crates/approval-request-protocol/contracts/`), and signed macOS CLI/Host binaries (`codex-router`, `agent-collaboration`, `agent-sessions`) published via Homebrew (`ShravanSunder/homebrew-taps`).
-- **`agentswitchboard/switchboard`** — Sign-in & Web UI Cloudflare Worker (`switchboard-auth`), strict Zod person-link decoders (`packages/sign-in-core/src/person-link/`), and producer-aligned fixtures (`packages/sign-in-core/contract-fixtures/`).
-- **`getagentstudio/agentswitchboard-tui`** — Local Gateway and terminal UI (`agstui`) consuming local Router/Central surfaces.
+- **`agentswitchboard/agent-collaboration`** — Rust Central Workers (`switchboard-central`, `switchboard-central-link`), self-hosted `collaboration-central-tokio`, wire-export contracts (`crates/central-link-protocol/contracts/`, `crates/approval-request-protocol/contracts/`), and signed macOS CLI/Host binaries (`codex-router`, `agent-collaboration`, `agent-sessions`) published via Homebrew (`ShravanSunder/homebrew-taps`).
+- **`agentswitchboard/switchboard`** — Cloudflare Workers (`switchboard-auth`, `app-host-cloudflare`, `composer-proxy`), self-hosted Node services (`sign-in-host-node`, `tool-host-node`), strict Zod person-link decoders (`packages/sign-in-core/src/person-link/`), and producer-aligned fixtures (`packages/sign-in-core/contract-fixtures/`).
+- **`getagentstudio/agentswitchboard-tui`** — Local daemon, Gateway and terminal UI (`agentstudio-daemon`, `agentstudio-gateway`, `agstui`) consuming Router and Central surfaces.
 
-**Every staging cutover, production Cloudflare deploy, GitHub release tag, and Homebrew publication MUST follow this document.** Skipping a gate, testing only an empty org, or deploying a producer ahead of a strict consumer causes live production outages.
+**Every staging cutover, production Cloudflare deploy, GitHub release tag, Homebrew publication, and local TUI or Router client cutover MUST follow this document.** Skipping a gate, testing only an empty org, or deploying a producer ahead of a strict consumer causes live production outages.
+
+Sections 2, 3.2 and 4.2 define the build and deploy order for
+`switchboard-auth`, `switchboard-central` and `switchboard-central-link`.
+`app-host-cloudflare` and `composer-proxy` follow
+[§1.5 required secrets](#15-code-derived-required-secrets-and-release-receipt),
+[§3.7 boundary reconciliation](#37-cutover-unverified-boundary-reconciliation)
+and their package-specific deploy procedures in `switchboard`. The self-hosted
+`collaboration-central-tokio`, `sign-in-host-node` and `tool-host-node` stack
+follows [§3.6](#36-self-hosted-tokio-and-node-tier-3-parity).
+
+Private cloud Workers follow their owning private repository's deployment procedure, applying the same code-derived required-secrets gate and cutover unverified-boundary reconciliation against their owning private verification skill.
 
 ---
 
@@ -19,6 +30,31 @@ Switchboard ships as one coupled cross-repository system across:
    - Never stop, restart, or replace a running production Mac `codex-router` process unless the owner explicitly says: `"replace the production Codex router process"`.
 2. **Account isolation guard:** Before every Cloudflare API read or Wrangler command, verify the active token resolves to **exactly one** expected account (`accounts.length === 1 && accounts[0].name === "<expected-account>"` — staging vs production). Abort immediately on mismatch.
 3. **Secrets & private ops hygiene:** Real account IDs, Cloudflare tokens, private Wrangler configs, D1 IDs, and deployment receipts live strictly outside Git in owner-private `0700`/`0600` ops directories. Never commit credentials, vault paths, or personal runtime logs.
+4. **Write-only secret verification and eventual-consistency readback.**
+   Provision or rotate Cloudflare Worker secrets with `wrangler secret put` or
+   the Cloudflare API. Secret values are write-only. Verify name presence with
+   `GET /secrets` using a bounded retry with backoff that allows at least three
+   attempts. Retry an immediate miss within that budget and stop deployment if
+   a required name is still missing after it.
+
+   Owner Decision `D181` (`D-PH-3`) applies to Central and Sign-in signing-key
+   KEKs. Keep these KEKs zero-escrow and write-only. Keep external vault and
+   backup steps out of their runbooks. After a rare restore or loss of a
+   wrapping generation, revoke unreadable signing keys and replace them under
+   a fresh wrapping generation.
+
+   The target is verifiable dual-slot custody (`SLOT_A` / `SLOT_B`) with a
+   seven-state machine. The rotation path is
+   `Steady -> Prepared -> Promoted -> Fenced -> Sweeping -> Drained -> Steady`.
+   Use `RecoveryFenced` for disaster recovery. Select the writer from durable
+   state alone, regardless of the highest populated slot. Enforce independent
+   recovery authority and restore fencing. Close all eight security-audit
+   blockers before production cutover (`P0-1` complete live-envelope restore
+   detection, `P0-2` restore authority-history fencing, `P0-3` fleet-wide
+   overwrite recovery, `P0-4` independent recovery authentication, `P0-5`
+   restartable recovery and KEK fencing, `P0-6` restore identity/replay/primary-freshness
+   checks, `P0-7` downstream organization-statement and standing reconciliation,
+   and `P0-8` durable writer selection independent of slot population).
 
 ---
 
@@ -41,6 +77,36 @@ Because `switchboard` decodes Central person-link replies with `z.strictObject` 
 4. **Schema, Migration & Runtime-Flag Audit:**
    - Check D1 migrations (`packages/sign-in-core/drizzle/`), Central DO SQLite migrations (`0001..N`), new Durable Object classes (additive `new_sqlite_classes` migrations only; never drop/rename live DO classes), and required Wrangler `compatibility_date` / `compatibility_flags` (e.g., `webcrypto_modern_algorithms`).
    - Check new fail-closed authorization or standing rules against **existing production data** (for example, pre-existing workspaces or enrollments that predate a new membership table) and document any required operator action or backfill before deploying. This applies only to data the new system created after the owner-authorized initial change-over; legacy `0.1.125` stored state is left behind and is never migrated or backfilled.
+
+### 1.5 Code-derived required secrets and release receipt
+
+Under `D-PH-1` (Owner Review `47554f68`), for each Worker and target
+environment (staging or production), derive
+`derived_required_secrets` at the exact pinned commit SHAs. Record the source
+pins, target and secret names in an owner-private `0600`
+`required-secrets-receipt.json` outside Git. Record names only for secrets and
+derive the set again for each release.
+
+- **Rust Workers.** In `crates/collaboration-central-cloudflare/src/**`, trace
+  reachable `.secret(` reads from each target's entry points and Durable
+  Object bindings. Derive the sets separately for `central` (`build`) and
+  `central-link` (`build-link`, `--features link`). Resolve constants to string
+  literals at the pinned commit. For example, `TICKET_KEY_WRAP_KEKS_SECRET`
+  resolves to `"TICKET_KEY_WRAP_KEKS"` in
+  `crates/collaboration-central-cloudflare/src/kek_ledger_object.rs`.
+- **TypeScript Workers.** Read the target environment's `secrets.required` in
+  the corresponding `switchboard` `packages/*/wrangler.example.jsonc` (for
+  example, `sign-in-host-cloudflare`, `app-host-cloudflare` or
+  `composer-proxy`). Cross-check it against runtime `env.*` secret reads in
+  `src/**` and the actual private deployment config used for the target
+  (§2.1). Classify staging-only names such as `STAGING_VERIFICATION_SECRET`
+  as forbidden on production.
+
+Before deploying to either environment, assert
+`derived_required_secrets ⊆ target_worker_secrets` per Worker. On production,
+also assert `staging_only_secrets ∩ prod_worker_secrets = ∅`. Refuse deployment
+if either applicable assertion fails. Equal binding counts (`before == after`)
+can conceal missing or substituted names.
 
 ---
 
@@ -71,7 +137,7 @@ Build from clean isolated worktrees pinned to the exact verified `origin/main` S
 
 Every production Cloudflare candidate **MUST** pass a full staging cutover on the isolated staging account first:
 
-1. **Account & Declaration Guard:** Assert `accountCount === 1` on the staging account. Diff the applied Wrangler declarations against the previous known-good staging baseline so only intentional fields (`main`, additive DO classes/flags) change.
+1. **Account & Declaration Guard:** Assert `accountCount === 1` on the staging account. Diff the applied Wrangler declarations against the previous known-good staging baseline so only intentional fields (`main`, additive DO classes/flags) change. Apply [§1.5](#15-code-derived-required-secrets-and-release-receipt) before deployment.
 2. **Ordered Staging Deploy:**
    1. Deploy staging Sign-in Worker (`staging-auth`) FIRST → verify `pnpm verify:sign-in:deployed --origin <staging-auth-origin>` (5/5 PASS) and `GET /.well-known/fleet-login` (`200`), `GET /api/auth/jwks` (`200`).
    2. Deploy staging Central storage Worker (`staging-central-p1`) SECOND → verify `GET /` (`404`) and `GET /v1/organizations/<org-id>/link` (`426`).
@@ -86,9 +152,107 @@ Every production Cloudflare candidate **MUST** pass a full staging cutover on th
      - `/approvals` renders the real pending approval(s) (never `"Approvals are unavailable right now"`) and completes an approve/decide round-trip end-to-end.
      - `/organization-admin` renders the real active workspace(s) (`Active Workspaces (>= 1)`), renders real change records (never `"Change records are unavailable"`), and exercises workspace `Join` / `Members` flows cleanly.
    - Prove live CLI round-trip against the same staging deployment (`codex-router session admit`, idempotent retry, Board post/read, and concurrent read wave).
-4. **Teardown & Local Process Safety:** Stop the direct child Host process, remove its ephemeral temp root, confirm ephemeral ports are free, confirm zero leftover LaunchAgents, and confirm running production Mac `codex-router` processes were untouched.
 
-**Stop if any staging check fails.** Fix the defect via normal reviewed PRs and re-run staging from Step 1.
+### 3.4 Live staging key-custody verification
+
+- **Every Central staging cutover.** Assert
+  `derived_required_secrets ⊆ staging_central_secrets`, including
+  `TICKET_KEY_WRAP_KEKS`. Confirm an active organization ticket-signing key on
+  staging Central and observe a successful real `IssueMachineCapabilityTicket`.
+  A read-only `list` or a fail-closed `stage` refusal without a passkey leaves
+  issuance unverified.
+- **When key-custody code or `TICKET_KEY_WRAP_KEKS` changes.** Execute a
+  positive `Stage -> Activate -> IssueMachineCapabilityTicket` round-trip on
+  staging using the owner-present staging passkey step. The
+  [scripted driver](.agents/skills/verify-codex-router/references/central-staging.md#positive-key-custody-round-trip)
+  stays `draft` pending an automated staging passkey route and live proof.
+- **`D181` production readiness.** Before production cutover of Central and
+  Sign-in zero-escrow dual-slot signing-key KEK custody, require Hegel
+  generated-history and Turmoil interruption proof over the seven-state
+  `state-machine-core` model, closure of `P0-1` through `P0-8`, a live staging
+  dual-slot rotation drill, and a live staging disaster-recovery drill. Both
+  drills remain `draft` until implemented and exercised on live staging.
+  Require three-lineage security review (`D171`) approval on the implementing
+  PR and before production cutover.
+
+Owner Review `47554f68` adopted `D-PH-4 Option A`. Signing Keys belongs under
+**Security** in the `auth./me` tabs with the existing hostnames.
+`STAGE_INTERVAL_MS` requires the same 10-minute propagation wait for the
+genesis key and every rotation.
+
+### 3.5 Live staging TUI, feature provenance and terminal grids
+
+Apply this gate to Central releases and [§5b client cutovers](#5b-tui--client-cutover--remote-first-cli-auth-policy).
+
+1. **Release feature provenance.** Record the exact feature set and build
+   flags from the owning `release.yml` at the pinned release commit, including
+   `staged=none` for the release gateway. Confirm zero forbidden test, debug
+   or fixture features in the release binary.
+2. **Terminal grids.** Verification scripts and skills must use
+   `@wterm` `0.6.1` or direct PTY ownership, with zero `tmux`. Prove all six
+   grids (`120×36`, `76×30`, `48×24`, `48×12`, `40×24`, `32×24`) with
+   positive assertions that the picker renders live session rows.
+3. **Hosted staging journey (`draft`).** Drive Developer-ID-signed
+   `agentstudio-daemon`, `agentstudio-gateway` (`staged=none`) and `agstui`
+   against live staging Central and Sign-in over real `wss://` TLS. Observe
+   successful ML-DSA-65 manifest verification, a real `mint.sock` bearer mint,
+   the `/ws/cli` handshake with `rxbytes > 0` and `txbytes > 0` within
+   `CONNECT_LIMIT`, successful `IssueMachineCapabilityTicket`, a
+   `gateway.sock` bind at `0600`, a live session read in `agstui` and clean
+   teardown. A loopback Central fixture leaves the hosted journey unverified.
+   - The release gateway needs a staging-enrolled Router serving `mint.sock`.
+     Isolate the Login Keychain with a separate macOS user account or a
+     separately signed staging code identity. A second release-signed Router
+     on the owner's account can collide with production Keychain items even
+     with a different `$HOME`.
+   - Before marking the journey operable, reproduce the 2026-12-19 build's
+     failure against staging and record the fixed build passing against the
+     same declared target.
+   - While the journey is `draft`, or if staging cannot reproduce a
+     production-edge defect, a read-only production smoke requires an explicit
+     §0.1 owner grant naming the action and production target. Use the owner's
+     existing production Router `mint.sock` and signed-in identity for the
+     target organization. Prove traffic in both directions, the
+     `gateway.sock` bind and read-only session listing and single-session
+     read in `agstui`. Keep session creation, admission and approval writes,
+     key-custody mutations, Keychain changes and production Router restarts
+     at zero. Run this smoke after deploy for a Central release, and before
+     declaring cutover complete for a TUI or client cutover. Reconcile any
+     remaining staging gap under §3.7.
+
+### 3.6 Self-hosted Tokio and Node Tier 3 parity
+
+Every staging cutover whose candidates include shared Central or Sign-in
+code **MUST** pair Cloudflare staging proof with a live joined Tier 3 smoke
+on the self-hosted stack. Start `collaboration-central-tokio`,
+`sign-in-host-node` and `tool-host-node` together at the pinned candidates
+and exercise an end-to-end journey through the joined deployment. While the
+automated cross-repo cutover wrapper is `draft`, satisfy this gate with a
+manual joined live Tier 3 smoke or an explicit written
+[§3.7 Owner Waiver](#37-cutover-unverified-boundary-reconciliation).
+
+### 3.7 Cutover unverified-boundary reconciliation
+
+Before declaring any Central, Auth, Homebrew or TUI production or client
+cutover, inspect the open and unverified boundaries of every participating
+verification skill. Include `verify-codex-router`, `verify-auth`,
+`verify-agentswitchboard-tui` and any owning private repository's verification
+skill when its Workers participate.
+
+List each declared-unverified boundary crossed by the live user path in the
+cutover receipt. For each one, record live target proof under the applicable
+grant (§0.1 for production) or attach an explicit written Owner Waiver naming
+the unverified surface and accepted risk. A boundary with neither disposition
+blocks cutover.
+
+### 3.8 Teardown & Local Process Safety
+
+Stop the direct child Host process, remove its ephemeral temp root, confirm ephemeral ports are free, confirm zero leftover LaunchAgents, and confirm running production Mac `codex-router` processes were untouched.
+
+---
+
+**Stop if any staging check (§3.1–§3.7) fails.** Fix the defect via normal
+reviewed PRs and re-run staging from Step 1.
 
 ---
 
@@ -99,6 +263,18 @@ Execute ONLY after a 100% PASS staging receipt and an explicit owner authorizati
 1. **Preflight & `before-full.json` (`0600`):**
    - Assert `accountCount === 1` on the production account.
    - Capture `before-full.json` (all Workers, active Version IDs for instant rollback, D1 databases, DO namespaces, custom domains, Worker bindings, and `workers_dev`/`preview_urls` settings).
+   - Apply [§1.5](#15-code-derived-required-secrets-and-release-receipt) per
+     Worker. Provision any missing secrets under a §0.1 grant and verify
+     their names with §0.4 bounded readback. Refresh the pre-deploy inventory
+     after provisioning. Before deployment, assert
+     `derived_required_secrets ⊆ before_worker_secrets` and
+     `staging_only_secrets ∩ before_worker_secrets = ∅`.
+   - If any `staging_only_secrets` name is present on production, remove it
+     under a §0.1 grant and refresh the pre-deploy inventory before retrying deploy.
+   - Confirm [§3.6 self-hosted Tier 3 parity](#36-self-hosted-tokio-and-node-tier-3-parity)
+     (for shared Central or Sign-in candidates) and
+     [§3.7 reconciliation](#37-cutover-unverified-boundary-reconciliation)
+     are complete.
    - Confirm D1 migration parity and re-verify exact SHA-256 digests match the staging-proven bundles.
 2. **Ordered Production Deploy (Deploy only the owner-authorized Workers; when deploying multiple, preserve strict order):**
    1. **`switchboard-auth` FIRST:**
@@ -113,6 +289,10 @@ Execute ONLY after a 100% PASS staging receipt and an explicit owner authorizati
       - Deploy `switchboard-central-link`.
 3. **Post-Deploy Inventory Diff & Live Continuity:**
    - Capture `after-full.json` and `inventory-diff.json` (`0600`): confirm zero unrelated Workers, D1 databases, DO namespaces, bindings, or custom domains changed, and `workers_dev: false` / `preview_urls: false` remain enforced.
+   - Assert `derived_required_secrets ⊆ after_worker_secrets` and
+     `staging_only_secrets ∩ after_worker_secrets = ∅` per Worker. Record
+     both results in `inventory-diff.json`. Equal binding counts
+     (`before == after`) leave both name checks open.
    - Verify local production Mac `codex-router` PIDs are untouched and `codex-router enrollment status` reports `enrolled, connected`.
 4. **Immediate Rollback Rule:** If any post-deploy smoke, inventory invariant, or real-browser check fails, halt remaining deploys immediately and roll back the affected Worker to its prior active Version ID captured in `before-full.json`.
 
@@ -128,3 +308,21 @@ Execute ONLY after a 100% PASS staging receipt and an explicit owner authorizati
    - Once the build job has published the GitHub release asset, optionally run `node verification/tooling/publish-homebrew-tap-local.ts` from the repository root on Apple Silicon to verify the digest, update `ShravanSunder/homebrew-taps`, test a real Homebrew install, and push without waiting for a second CI runner. Confirm `.github/workflows/release.yml` completes green on both jobs.
    - Do **not** `cargo install` release binaries into `~/.cargo/bin` (they shadow `/opt/homebrew/bin`).
    - Installing or upgrading Homebrew (`brew update && brew upgrade codex-router`) never authorizes restarting the running production `codex-router` process.
+   - Complete [§3.7 Cutover unverified-boundary reconciliation](#37-cutover-unverified-boundary-reconciliation)
+     before declaring a Homebrew release cutover complete.
+
+## 5b. TUI / Client Cutover & Remote-First CLI Auth Policy
+
+Publishing or installing signed `agstui`, `agentstudio-gateway` or
+`agentstudio-daemon` for live owner production use is a client cutover,
+including when zero Cloudflare Workers deploy. Before declaring it complete,
+satisfy [§3.5](#35-live-staging-tui-feature-provenance-and-terminal-grids),
+including its §0.1-authorized production smoke route when applicable, and
+[§3.7](#37-cutover-unverified-boundary-reconciliation).
+
+Owner Review `47554f68` adopted `D-PH-2` (`B1 = 1a + 2a`, Strictest).
+User-facing CLI login must support remote and headless sign-in via RFC 8628
+`/device` when the browser cannot reach `127.0.0.1` on the CLI host. Approval
+requires passkey/2FA step-up within the previous 15 minutes and manual entry
+of the 8-character `user_code`. Omit `verification_uri_complete` and require
+manual entry on every approval. Block loopback-only regressions.

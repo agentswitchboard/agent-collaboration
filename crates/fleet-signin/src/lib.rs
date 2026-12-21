@@ -49,6 +49,6 @@ pub mod local_owner_proof;
 
 mod stamp_signin_service;
 pub use stamp_signin_service::{
-    OrganizationProvisioningOutcome, SignInService, StampVerification,
+    OrganizationProvisioningOutcome, OrganizationRosterRecorder, SignInService, StampVerification,
     StoredStampVerificationFailure,
 };

@@ -64,7 +64,7 @@ pub(super) struct Fixture {
     pub host: Arc<TokioWorkspaceHost>,
     pub keys: signed::SignInKeys,
     pub socket: std::path::PathBuf,
-    client: reqwest::Client,
+    pub(super) client: reqwest::Client,
     link: Option<OrganizationSignInLink>,
 }
 impl Fixture {
@@ -351,7 +351,7 @@ pub(super) fn settings(url: &str) -> Result<SignInTrustSettings> {
 /// The public machine and person links on a loopback listener over this
 /// fixture's host, for cases that need the person link's typed calls.
 pub(super) struct PublicLink {
-    origin: String,
+    pub(super) origin: String,
     link: collaboration_central_tokio::WorkspaceLink,
     shutdown: tokio_util::sync::CancellationToken,
     task: tokio::task::JoinHandle<std::io::Result<()>>,

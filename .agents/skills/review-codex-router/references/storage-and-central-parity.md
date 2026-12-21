@@ -10,7 +10,7 @@ Check every migration and SQLite read/write path against `AGENTS.md` ("SQLite An
 - **Two-sided Rust domain validation.** Enforce enums, lengths, ranges, and cross-field invariants through Rust enums, Serde, and validated domain constructors on **both** incoming requests and stored-row decoding.
   - Decoding an invalid or unrecognized stored value must return an explicit error; silently coercing, defaulting, or clamping a corrupt stored row is Blocking.
 - **Relational integrity & keys.** Keep primary keys, foreign keys, `NOT NULL` constraints, and unique indexes in SQLite schemas. Every new table has a UUIDv7 primary key and `created_at` / `updated_at` timestamps unless an explicit reason is written next to the table (a natural UUIDv7 key stays the PK; any other unique key becomes a `UNIQUE` constraint; counters are ordinary columns).
-- **Clean-start migrations.** Per `AGENTS.md` ("Where This Repository Is Going"), every migration under `crates/*/migrations` (list them on `<target>`; this includes `crates/fleet-storage-schema/migrations/{central,workspace,kek_ledger}` and `crates/switchboard-session-log/migrations`) only needs to apply cleanly to an empty store.
+- **Clean-start migrations.** Per `AGENTS.md` ("Where This Repository Is Going"), every migration under `crates/*/migrations` (list them on `<target>`; this includes `crates/fleet-storage-schema/migrations/{central,workspace,fleet_registry}` and `crates/switchboard-session-log/migrations`) only needs to apply cleanly to an empty store.
   - Refuse migrations or readers built to upgrade old pre-cutover state.
   - Do not remove existing constraints or rewrite unrelated historical migrations outside the requested scope.
 - **Atomicity & foreign keys.** Multi-row state transitions must execute inside a single transaction/atomic boundary so partial writes cannot be observed on crash or retry, with foreign-key enforcement intact.
@@ -53,12 +53,78 @@ Check:
 
 ### CENTRAL-SEC-01
 
-This [watch item](../../../../REVIEW.md#watch-items-non-blocking-until-adopted) is advisory and non-blocking until adopted.
+[Blocking manual rule](../../../../REVIEW.md#central-sec-01-blocking-manual-rule)
+adopted in Owner Review `47554f68` under `D-PH-1` and `D-PH-4 Option A`.
+Owner Decision `D181` (`D-PH-3`) defines zero-escrow dual-slot custody for
+Central and Sign-in signing-key KEKs.
 
-1. Set `target` to the commit under review and run `git grep -nF '.secret(' "$target" -- crates/collaboration-central-cloudflare/src/`. For `central` (`build`) and `central-link` (`build-link`, feature `link`), trace each build's entry point and Durable Object bindings to identify which reads it can reach.
-2. Resolve each constant identifier to its string literal at the same commit. Record only secret names in the PR or release proof receipt. Never print values.
-3. For each Worker in the target environment, check `derived_required_secrets ⊆ target_worker_secrets`. Equal binding counts (`before == after`) can hide a missing name. For each newly required secret, check that the receipt names the operator's provisioning step before deployment.
-4. Before a staging or production deployment that touches key-custody secrets, check whether the receipt shows a positive key-custody round-trip on staging or names the [`draft` passkey gap](../../verify-codex-router/references/central-staging.md#positive-key-custody-round-trip).
+**At PR review**
+
+1. For code or config changes touching `.secret(...)` calls or paths
+   reaching them, require the PR description or linked receipt to list
+   every newly required or changed secret name per Worker (`central` or
+   `central-link`), with zero values. State the operator provisioning
+   step before deployment. Under `D181`, keep Central and Sign-in signing-key
+   KEKs zero-escrow and write-only. Keep external KEK backup steps out of
+   the procedure. Note the downstream obligations
+   in [RELEASE.md §1.5](../../../../RELEASE.md#15-code-derived-required-secrets-and-release-receipt),
+   [§3.4](../../../../RELEASE.md#34-live-staging-key-custody-verification) and
+   [§3.6](../../../../RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity).
+2. For docs-only `RELEASE.md` edits, check consistency with this rule and
+   the release requirements in §1.5, §3.4, §3.6 and
+   [§4](../../../../RELEASE.md#4-production-cloudflare-cutover-explicit-owner-go-required).
+   Live staging and production cutover evidence belongs to release review.
+3. When the diff implements or modifies `D181` dual-slot signing-key KEK
+   custody (transitions, writer selection, recovery or restore fencing),
+   require a three-lineage security review (`D171`) on that PR, Hegel
+   generated-history and Turmoil interruption proof over the seven-state
+   `state-machine-core` model, and an explicit record of which of `P0-1`
+   through `P0-8` ([RELEASE.md §0.4](../../../../RELEASE.md#0-authorization--safety-boundaries))
+   the PR closes.
+
+**At release / cutover evidence**
+
+1. Derive required names from the pinned source for each Worker and target
+   environment. Require
+   `derived_required_secrets ⊆ target_worker_secrets` and, on production,
+   `staging_only_secrets ∩ prod_worker_secrets = ∅`. Record names only
+   in the private `0600` receipt.
+2. For each newly required secret, require operator provisioning before
+   deployment and bounded `GET /secrets` readback with backoff and at least
+   three attempts available. Under `D181`, keep Central and Sign-in signing-key
+   KEKs zero-escrow and write-only. Keep external KEK backup steps out of
+   the procedure.
+3. Require steady-state `IssueMachineCapabilityTicket` at every Central
+   staging cutover. When key-custody code or `TICKET_KEY_WRAP_KEKS` changes,
+   require staging `Stage -> Activate -> IssueMachineCapabilityTicket` with
+   the uniform 10-minute `STAGE_INTERVAL_MS` for genesis and rotations.
+   While the
+   [scripted driver is `draft`](../../verify-codex-router/references/central-staging.md#positive-key-custody-round-trip),
+   record the gap alongside actual owner-present staging passkey execution,
+   or cite an explicit written Owner Waiver under
+   [RELEASE.md §3.7](../../../../RELEASE.md#37-cutover-unverified-boundary-reconciliation).
+   Production cutover of `D181` seven-state dual-slot (`SLOT_A` / `SLOT_B`)
+   signing-key KEK custody also requires Hegel generated-history and Turmoil
+   interruption proof over the `state-machine-core` model, closure of `P0-1`
+   through `P0-8`, live staging dual-slot rotation and disaster-recovery drills
+   (both `draft` until implemented and exercised on live staging), and full
+   three-lineage security review (`D171`) approval under
+   [RELEASE.md §3.4](../../../../RELEASE.md#34-live-staging-key-custody-verification).
+4. For every staging cutover whose candidates include shared Central or
+   Sign-in code, require live self-hosted Tokio and Node Tier 3 proof
+   alongside Cloudflare staging under
+   [RELEASE.md §3.6](../../../../RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity).
+   While the cross-repo cutover wrapper is `draft`, require a manual
+   joined run or an explicit written §3.7 Owner Waiver.
+
+To derive the names, set `target` to the pinned commit and run
+`git grep -nF '.secret(' "$target" -- crates/collaboration-central-cloudflare/src/`.
+Trace the entry points and Durable Object bindings separately for `central`
+(`build`) and `central-link` (`build-link`, feature `link`). Resolve each
+constant to its string literal at the same commit.
+
+Under `D-PH-4 Option A`, Signing Keys belongs under Security in the
+`auth./me` tabs.
 
 ## 5. `wire-export` TypeScript contract parity and Specta isolation
 
@@ -67,7 +133,7 @@ This [watch item](../../../../REVIEW.md#watch-items-non-blocking-until-adopted) 
     - Central sign-in: `cargo check --locked --offline -p fleet-contracts --features wire-export`, then `cargo nextest run --locked --offline -p collaboration-central-core --features wire-export --lib --no-tests fail` for each `signin_wire_export_test` case and `signed_claims` test;
     - transitive `wire-export` crates: `cargo check --locked --offline -p <crate> --features wire-export` for each selected `workspace-model`, `fleet-engine` and `fleet-signin`; the leaf crates `workspace-ids`, `message-board` and `fleet-runtime-ports` do not build standalone with `wire-export` and are checked through the exporters that enable it;
     - approval requests: `cargo nextest run ... -p approval-request-protocol --features wire-export --test integration` for `typescript_export::approval_typescript_contains_expected_roots_and_matches_generation`;
-    - Mac call capabilities, direct-message settlement, Person workspace governance, the unavailable request status and the `/ws/web` Person Link contract: `cargo nextest run ... -p central-link-protocol --features wire-export --lib` for `mac_call_capabilities::typescript_tests::mac_capabilities_typescript_matches_the_serde_wire`, `link_delivery::message_settlement_typescript_test::message_settlement_typescript_matches_the_serde_wire`, `person_link_rpc::workspace_governance_typescript_tests::workspace_governance_typescript_matches_the_serde_wire`, `request_status::typescript_tests::unavailable_status_typescript_matches_the_serde_wire`, `person_link_rpc::person_link_wire_export_test::central_person_link_types_match_generated_serde_wire`, `person_link_rpc::person_link_wire_export_test::canonical_person_link_fixtures_typecheck_in_typescript` and `person_link_rpc::person_link_wire_export_test::invalid_person_link_fixtures_fail_at_marked_specimens`;
+    - organization roster, Mac call capabilities, direct-message settlement, Person workspace governance, the unavailable request status and the `/ws/web` Person Link contract: `cargo nextest run ... -p central-link-protocol --features wire-export --lib` for `organization_roster_rpc::typescript_tests::organization_roster_typescript_matches_the_serde_wire`, `mac_call_capabilities::typescript_tests::mac_capabilities_typescript_matches_the_serde_wire`, `link_delivery::message_settlement_typescript_test::message_settlement_typescript_matches_the_serde_wire`, `person_link_rpc::workspace_governance_typescript_tests::workspace_governance_typescript_matches_the_serde_wire`, `request_status::typescript_tests::unavailable_status_typescript_matches_the_serde_wire`, `person_link_rpc::person_link_wire_export_test::central_person_link_types_match_generated_serde_wire`, `person_link_rpc::person_link_wire_export_test::canonical_person_link_fixtures_typecheck_in_typescript` and `person_link_rpc::person_link_wire_export_test::invalid_person_link_fixtures_fail_at_marked_specimens`;
     - session lifecycle: `cargo nextest run ... -p fleet-identity-protocol --features wire-export --test integration` for `session_typescript::session_lifecycle_types_match_generated_typescript`.
   - Also confirm doc-test authority invariants (`fleet-actor-identity`, `fleet-mail` `AdmittedReceipt`, `fleet-signin`, `fleet-runtime-ports` deterministic-nonce seal that must not compile without `test-support`) when session/receipt/approval authority or runtime-port types change.
 - **Keep `specta` out of production dependency graphs (CRITICAL).**

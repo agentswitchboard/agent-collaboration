@@ -16,6 +16,7 @@ mod person_link_edges;
 mod post_turn;
 mod provisioning;
 mod rollback;
+mod roster;
 mod support;
 mod ticket_authority_edges;
 mod ticket_genesis;

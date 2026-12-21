@@ -34,7 +34,7 @@ Run: `cargo nextest run -p collaboration-central-tokio --features test-support`.
   synthetic aws-lc-rs key pair, never from the adapter's handle.
 - `kek_ledger_v6`, `ticket_key_lifecycle_v7`, `sealed_storage_v5`,
   `sealed_storage_v5_cache_f2`, and `ticket_custody_stateful_pbt` (pq/DEL-01):
-  real `<root>/kek_ledger.sqlite`, real `<org>.sqlite` org stores with automatic
+  real `<root>/fleet_registry.sqlite`, real `<org>.sqlite` org stores with automatic
   `org_kek_commit_floor` open-sync, real `aws-lc-rs` ML-DSA-65 and AES-256-GCM
   seed wrap, `TicketKeyOwnerCache` invalidation-epoch anti-resurrection, atomic
   lifecycle transitions + `central_revocation_log` appends, 3-phase guarded
@@ -316,3 +316,5 @@ configs, LaunchAgents and Tailscale Serve), follow switchboard's
 Mac". Switchboard's `sign-in-node-host-tokio-pair.integration.test.ts` runs
 this binary against the real Node host when `SIGN_IN_PAIR_CENTRAL_BIN` names a
 signed `codex-router`.
+
+The organization_signin roster cases exercise the private read-only roster, provisioning order, public route isolation, and custody after registry loss.

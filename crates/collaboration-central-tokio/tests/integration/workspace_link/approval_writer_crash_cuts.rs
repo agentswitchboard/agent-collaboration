@@ -93,13 +93,16 @@ fn copy_owners(from: &Path, to: &Path) -> Result<()> {
             continue;
         };
         let target = to.join("modern").join(directory);
-        std::fs::create_dir_all(&target)?;
+        std::fs::create_dir_all(&target)
+            .map_err(|err| format!("create {} for control copy: {err}", target.display()))?;
         for entry in entries {
             let file = entry?.path();
             let name = file.file_name().ok_or("owner file name")?;
             let name = name.to_string_lossy();
             if name.ends_with(".sqlite") || name.ends_with(".sqlite-wal") {
-                std::fs::copy(&file, target.join(&*name))?;
+                std::fs::copy(&file, target.join(&*name)).map_err(|err| {
+                    format!("copy {} to {}: {err}", file.display(), target.display())
+                })?;
             }
         }
     }

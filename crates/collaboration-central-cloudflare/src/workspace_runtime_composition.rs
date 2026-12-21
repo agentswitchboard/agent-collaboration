@@ -52,6 +52,9 @@ impl CentralObject {
             host.clone(),
             host.clone(),
         )
+        .with_organization_roster_recorder(Arc::new(
+            crate::fleet_registry_object::WorkerFleetRegistry::new(self.env.clone()),
+        ))
         .with_s4a_wake_transactions(host.clone())
         .with_s4b_schedule_transactions(schedule_transactions.clone());
         let ending_transport = Arc::new(

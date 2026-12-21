@@ -91,7 +91,7 @@ impl IdSource for SharedIds {
 pub(crate) struct NativeTicketCustody {
     storage: Arc<ObjectStorage>,
     document: TicketKeyDocument,
-    kek_ledger: Arc<crate::kek_ledger::NativeKekLedger>,
+    fleet_registry: Arc<crate::fleet_registry::NativeFleetRegistry>,
     on_revocation_feed_advanced: Arc<dyn Fn() + Send + Sync>,
     cache: TicketKeyOwnerCache<NativeMlDsa65SigningKey>,
     organization: OrganizationId,
@@ -103,7 +103,7 @@ impl NativeTicketCustody {
     pub(crate) fn new(
         storage: Arc<ObjectStorage>,
         document: TicketKeyDocument,
-        kek_ledger: Arc<crate::kek_ledger::NativeKekLedger>,
+        fleet_registry: Arc<crate::fleet_registry::NativeFleetRegistry>,
         on_revocation_feed_advanced: Arc<dyn Fn() + Send + Sync>,
         organization: OrganizationId,
         clock: Arc<dyn Clock>,
@@ -112,7 +112,7 @@ impl NativeTicketCustody {
         Self {
             storage,
             document,
-            kek_ledger,
+            fleet_registry,
             on_revocation_feed_advanced,
             cache: TicketKeyOwnerCache::new(),
             organization,
@@ -136,7 +136,7 @@ impl NativeTicketCustody {
     ) -> GenesisCustody<
         'a,
         ObjectStorage,
-        crate::kek_ledger::NativeKekLedger,
+        crate::fleet_registry::NativeFleetRegistry,
         NativeMlDsa65,
         NativeSeedKeyWrap,
         SharedClock,
@@ -144,7 +144,7 @@ impl NativeTicketCustody {
     > {
         GenesisCustody {
             store: self.storage.as_ref(),
-            ledger: self.kek_ledger.as_ref(),
+            ledger: self.fleet_registry.as_ref(),
             signing: &NativeMlDsa65,
             key_wrap: &NativeSeedKeyWrap,
             keks,
