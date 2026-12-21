@@ -1,5 +1,8 @@
 //! Registration and custody recovery after an interrupted launch or a failed credential read.
 
+#[path = "provider_registration_read_scope_test.rs"]
+mod read_scope;
+
 use central_link_protocol::{CentralCall, CentralCallReply};
 use fleet_identity_protocol::{
     RegisterFleetSessionReply, RegisterMode, SessionCreator, SessionKind, SessionSecret,

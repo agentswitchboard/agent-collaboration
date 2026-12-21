@@ -1,5 +1,5 @@
 //! The V10 stack: a real Tokio Central with an active ticket signing key, a Mac enrolled with it
-//! whose root is the Host's router root, one registered session seeded through the real stores,
+//! whose root is the Host's router root, one session seeded through the real stores,
 //! and the Host's collaboration runtime on one injected clock (Lead decision G13), which can be
 //! restarted over the same roots.
 
@@ -32,14 +32,15 @@ use switchboard_message_system::test_support::{EPOCH, EnrolledFixtureMac, KnownR
 use switchboard_session_calls::{InspectRequest, ReadContractVersion};
 use switchboard_session_store::ProviderRegistrationAttachment;
 use switchboard_ticket_authority::LocalOwnerProofAuthority;
+use tokio::sync::watch;
 use workspace_ids::{AttachmentGeneration, MachineId, SessionReadAddress};
 
 use super::read_client::{DirectReader, ReadAnswer};
 use super::seeded_session::{SeedWorkspaceBinding, seed_registered_session};
 
-/// Read attempts a case makes while the Mac's link reaches a ready ticket feed; each is one
-/// real HTTP exchange, so no clock moves while it waits.
-const FEED_READY_ATTEMPTS: usize = 2_000;
+#[path = "startup_link.rs"]
+mod startup_link;
+pub(super) use startup_link::enroll_mac;
 
 /// The seeded session's id.
 pub(super) const SEEDED_SESSION: &str = "v10-session";
@@ -95,10 +96,17 @@ pub(super) enum Exposure {
     },
 }
 
+enum StackSessions {
+    Saved,
+    SavedAndLiveAgent,
+    InteractiveOnly,
+}
+
 /// The Host, its enrolled Mac and Central, one seeded session, and a direct caller.
 pub(super) struct V10Stack {
     pub(super) central: MachineLinkFixture,
     runtime: Option<CollaborationRuntime>,
+    ticket_ready: watch::Receiver<bool>,
     pub(super) reader: DirectReader,
     pub(super) session: SessionRef,
     pub(super) machine: MachineId,
@@ -158,49 +166,6 @@ pub(super) async fn central_with_ticket_key(clock: Arc<ManualClock>) -> MachineL
     central
 }
 
-/// A Mac enrolled with `central` at `<parent>/m`, whose enrollment names `owner` when the grant
-/// named one, and which Central lets serve the session workspace.
-pub(super) async fn enroll_mac(
-    central: &MachineLinkFixture,
-    parent: &Path,
-    clock: Arc<ManualClock>,
-    owner: Option<workspace_ids::PersonId>,
-) -> (EnrolledFixtureMac, MachineId) {
-    let enrolled = EnrolledFixtureMac::enroll_for_owner(
-        parent,
-        "m",
-        clock,
-        central
-            .organization_id
-            .as_str()
-            .parse()
-            .expect("organization"),
-        |machine| async move {
-            let (enrollment, token) = central
-                .grant_machine(machine.as_str(), "019f0000-0000-7000-8000-00000000da15")
-                .await
-                .expect("machine grant");
-            (
-                enrollment.parse().expect("enrollment"),
-                switchboard_machine_enrollment::SecretValue::new(token).expect("bearer"),
-            )
-        },
-        owner,
-    )
-    .await;
-    let machine: MachineId = enrolled
-        .address
-        .machine_id
-        .as_str()
-        .parse()
-        .expect("machine");
-    central
-        .allow_session_workspace(machine.as_str())
-        .await
-        .expect("session workspace allowance");
-    (enrolled, machine)
-}
-
 /// The Mac's link to `central`, on loopback.
 pub(super) fn loopback_link(central: &MachineLinkFixture) -> DialAddress {
     DialAddress::test_loopback(
@@ -218,7 +183,17 @@ pub(super) fn message_system_fixture(
     link: DialAddress,
     clock: Arc<ManualClock>,
 ) -> HostMessageSystemFixture {
+    observed_message_system_fixture(enrolled, link, clock, watch::channel(false).0)
+}
+
+fn observed_message_system_fixture(
+    enrolled: Arc<EnrolledFixtureMac>,
+    link: DialAddress,
+    clock: Arc<ManualClock>,
+    ticket_ready: watch::Sender<bool>,
+) -> HostMessageSystemFixture {
     HostMessageSystemFixture::new(move |_, _, _, events| {
+        let events = events.with_ticket_readiness(ticket_ready.clone());
         let enrolled = Arc::clone(&enrolled);
         let link = link.clone();
         let clock = Arc::clone(&clock);
@@ -238,16 +213,16 @@ impl V10Stack {
     }
 
     pub(super) async fn start_with(exposure: Exposure) -> Self {
-        Self::start_with_agent(exposure, false).await
+        Self::start_with_sessions(exposure, StackSessions::Saved).await
     }
 
     /// A loopback stack that also runs a live agent at `claude-local`, whose sessions are
     /// created, prompted, closed and loaded through the runtime's own supervisor.
     pub(super) async fn start_live() -> Self {
-        Self::start_with_agent(Exposure::LoopbackOnly, true).await
+        Self::start_with_sessions(Exposure::LoopbackOnly, StackSessions::SavedAndLiveAgent).await
     }
 
-    async fn start_with_agent(exposure: Exposure, live: bool) -> Self {
+    async fn start_with_sessions(exposure: Exposure, sessions: StackSessions) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
         let central = central_with_ticket_key(clock.clone()).await;
         let root = tempfile::Builder::new()
@@ -260,7 +235,21 @@ impl V10Stack {
         )
         .expect("private root");
         let (enrolled, machine) = enroll_mac(&central, root.path(), clock.clone(), None).await;
+        let mut stack =
+            Self::prepare(exposure, sessions, clock, central, root, enrolled, machine).await;
+        stack.start_runtime().await;
+        stack
+    }
 
+    async fn prepare(
+        exposure: Exposure,
+        sessions: StackSessions,
+        clock: Arc<ManualClock>,
+        central: MachineLinkFixture,
+        root: tempfile::TempDir,
+        enrolled: EnrolledFixtureMac,
+        machine: MachineId,
+    ) -> Self {
         let router_root = enrolled.root().to_owned();
         let collaboration = private_directory(&router_root.join("c"));
         let service_id =
@@ -298,18 +287,24 @@ impl V10Stack {
                 .await
                 .expect("fixture session key"),
         };
-        let session = seed_registered_session(
-            &collaboration,
-            &service_id,
-            SEEDED_SESSION,
-            Some(binding),
-            ProviderIdentity::Human {
-                human_id: owner_human.clone(),
-            },
-            clock.clone(),
-        )
-        .await
-        .expect("seeded session");
+        let session = match sessions {
+            StackSessions::InteractiveOnly => binding
+                .seed_interactive_only(&collaboration, &service_id, clock.as_ref())
+                .await
+                .expect("interactive credential without a provider record"),
+            StackSessions::Saved | StackSessions::SavedAndLiveAgent => seed_registered_session(
+                &collaboration,
+                &service_id,
+                SEEDED_SESSION,
+                Some(binding),
+                ProviderIdentity::Human {
+                    human_id: owner_human.clone(),
+                },
+                clock.clone(),
+            )
+            .await
+            .expect("seeded session"),
+        };
         let link = loopback_link(&central);
         let mcp_bind = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|reservation| reservation.local_addr())
@@ -327,9 +322,10 @@ impl V10Stack {
                 Some(TestTailscaleExposure::Real { https_port })
             }
         };
-        let mut stack = Self {
+        Self {
             central,
             runtime: None,
+            ticket_ready: watch::channel(false).1,
             reader: DirectReader::loopback(format!("http://{mcp_bind}/mcp/session")),
             session,
             machine,
@@ -343,20 +339,26 @@ impl V10Stack {
             owner_human,
             proofs,
             tailscale,
-            live_agent: live.then(|| root.path().join("agent-receipt")),
+            live_agent: matches!(sessions, StackSessions::SavedAndLiveAgent)
+                .then(|| root.path().join("agent-receipt")),
             _root: root,
-        };
-        stack.start_runtime().await;
-        stack
+        }
     }
 
     /// Starts the Host's collaboration runtime over the stack's roots: a new Router run.
     async fn start_runtime(&mut self) {
-        let fixture = message_system_fixture(
+        let (ticket_ready, ready) = watch::channel(false);
+        self.ticket_ready = ready;
+        let fixture = observed_message_system_fixture(
             Arc::clone(&self.enrolled),
             self.link.clone(),
             self.clock.clone(),
+            ticket_ready,
         );
+        self.start_runtime_with_fixture(fixture).await;
+    }
+
+    async fn start_runtime_with_fixture(&mut self, fixture: HostMessageSystemFixture) {
         let runtime = CollaborationRuntime::runtime_test_start_with_message_system(
             CollaborationRuntimeInputs {
                 mcp_stdio_bridge: None,
@@ -558,16 +560,18 @@ impl V10Stack {
             .expect("inspect exchange")
     }
 
-    /// Inspect with `credential` until the Mac's ticket feed is ready, answering the first reply
-    /// that is not "unavailable".
+    async fn wait_for_ticket_feed(&self) {
+        self.ticket_ready
+            .clone()
+            .wait_for(|ready| *ready)
+            .await
+            .expect("ticket authority feed reached Ready");
+    }
+
     pub(super) async fn inspect_when_ready(&self, credential: &str) -> ReadAnswer {
-        for _ in 0..FEED_READY_ATTEMPTS {
-            let answer = self.inspect(Some(credential)).await;
-            if answer.structured()["ending"]["kind"] != "unavailable" {
-                return answer;
-            }
-            tokio::task::yield_now().await;
-        }
-        panic!("the Mac's ticket feed never became ready");
+        self.wait_for_ticket_feed().await;
+        let answer = self.inspect(Some(credential)).await;
+        assert_ne!(answer.structured()["ending"]["kind"], "unavailable");
+        answer
     }
 }

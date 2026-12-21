@@ -4,9 +4,11 @@ use crate::{
     broker_wire::{Binding, FeedRefusal, WorkspaceBindingBrokerEvent as Event},
     daemon_peer_registry::DaemonPeerRegistry,
 };
+use router_clock::{ClockInstant, RuntimeClock};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use switchboard_session_registration::{RegisteredWorkspace, StoredSessionReadDirectory};
 use tokio::sync::broadcast;
@@ -14,6 +16,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use workspace_ids::MachineId;
 
+const INITIAL_RETRY_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_ROWS: usize = 16_384;
 const QUEUE: usize = 256;
 const TARGET: usize = 200_000;
@@ -23,12 +27,22 @@ pub struct SessionBindingHub {
     epoch: Uuid,
     machine: MachineId,
     organization: String,
+    clock: Arc<dyn RuntimeClock>,
     state: Mutex<FeedState>,
-    #[cfg(feature = "fixture-broker")]
+    #[cfg(any(test, feature = "fixture-broker"))]
     published: tokio::sync::Notify,
 }
+
+#[derive(Debug, Eq, PartialEq)]
+enum PublishOutcome {
+    Continue,
+    RevisionExhausted,
+    LockPoisoned,
+}
+
 struct FeedState {
     revision: u64,
+    exhausted: bool,
     rows: Option<Table>,
     changes: broadcast::Sender<Event>,
     fence: CancellationToken,
@@ -37,16 +51,28 @@ impl FeedState {
     fn new() -> Self {
         Self {
             revision: 1,
+            exhausted: false,
             rows: None,
             changes: broadcast::channel(QUEUE).0,
             fence: CancellationToken::new(),
         }
     }
-    fn invalidate(&mut self) {
+    fn invalidate(&mut self) -> PublishOutcome {
         self.fence.cancel();
         self.fence = CancellationToken::new();
         self.rows = None;
         self.changes = broadcast::channel(QUEUE).0;
+        // A later snapshot is a different history, even without another delta.
+        match self.revision.checked_add(1) {
+            Some(next) => {
+                self.revision = next;
+                PublishOutcome::Continue
+            }
+            None => {
+                self.exhausted = true;
+                PublishOutcome::RevisionExhausted
+            }
+        }
     }
 }
 
@@ -94,11 +120,12 @@ fn table(rows: Vec<RegisteredWorkspace>) -> Option<Table> {
 impl SessionBindingHub {
     pub fn new(registry: &DaemonPeerRegistry) -> Self {
         Self {
+            clock: Arc::clone(&registry.clock),
             epoch: registry.epoch(),
             machine: registry.machine().clone(),
             organization: registry.organization().to_string(),
             state: Mutex::new(FeedState::new()),
-            #[cfg(feature = "fixture-broker")]
+            #[cfg(any(test, feature = "fixture-broker"))]
             published: tokio::sync::Notify::new(),
         }
     }
@@ -114,32 +141,57 @@ impl SessionBindingHub {
         directory: Arc<StoredSessionReadDirectory>,
         shutdown: CancellationToken,
     ) {
-        let (mut sessions, mut credentials) = directory.subscribe_commits().await;
+        let mut changes = directory.subscribe_commits().await;
+        let mut retry_backoff = INITIAL_RETRY_BACKOFF;
         loop {
             let fresh = directory
                 .registered_workspaces(&self.machine, &self.organization)
                 .await
                 .and_then(table);
-            self.publish(fresh);
-            #[cfg(feature = "fixture-broker")]
+            let unavailable = fresh.is_none();
+            let outcome = self.publish(fresh);
+            #[cfg(any(test, feature = "fixture-broker"))]
             self.published.notify_one();
+            if outcome != PublishOutcome::Continue {
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "ERROR session binding feed parked: {outcome:?}"
+                );
+                // Park until Host shutdown without ever reopening this epoch.
+                shutdown.cancelled().await;
+                return;
+            }
+            let retry_at = if unavailable {
+                let deadline = self.clock.monotonic_now().after(retry_backoff);
+                retry_backoff = (retry_backoff * 2).min(MAX_RETRY_BACKOFF);
+                Some(deadline)
+            } else {
+                retry_backoff = INITIAL_RETRY_BACKOFF;
+                None
+            };
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => break,
-                result = sessions.changed() => if result.is_err() { break },
-                result = credentials.changed() => if result.is_err() { break },
+                result = changes.changed() => {
+                    if result.is_err() { break; }
+                    retry_backoff = INITIAL_RETRY_BACKOFF;
+                }
+                () = sleep_until_if(self.clock.as_ref(), retry_at) => {}
             }
         }
         self.publish(None);
     }
 
-    fn publish(&self, fresh: Option<Table>) {
+    fn publish(&self, fresh: Option<Table>) -> PublishOutcome {
         let Ok(mut state) = self.state.lock() else {
-            return;
+            return PublishOutcome::LockPoisoned;
         };
+        if state.exhausted {
+            return PublishOutcome::RevisionExhausted;
+        }
         let Some(fresh) = fresh else {
-            state.invalidate();
-            return;
+            return state.invalidate();
         };
         if let Some(previous) = state.rows.take() {
             let changed = fresh
@@ -155,8 +207,7 @@ impl SessionBindingHub {
                 });
             for binding in changed.chain(withdrawn) {
                 let Some(revision) = state.revision.checked_add(1) else {
-                    state.invalidate();
-                    return;
+                    return state.invalidate();
                 };
                 state.revision = revision;
                 let _ = state.changes.send(Event::BindingChanged {
@@ -167,6 +218,7 @@ impl SessionBindingHub {
             }
         }
         state.rows = Some(fresh);
+        PublishOutcome::Continue
     }
 
     pub(crate) fn subscribe(&self, machine: Uuid) -> Result<BindingSubscription, FeedRefusal> {
@@ -189,6 +241,13 @@ impl SessionBindingHub {
             changes,
             fence,
         })
+    }
+}
+
+async fn sleep_until_if(clock: &dyn RuntimeClock, deadline: Option<ClockInstant>) {
+    match deadline {
+        Some(at) => clock.sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 

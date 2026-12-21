@@ -1,5 +1,9 @@
 use super::*;
 use hegel::generators as gs;
+
+#[path = "session_binding_runtime_test.rs"]
+mod runtime;
+
 const MACHINE: &str = "019f0000-0000-7000-8000-00000000c001";
 const ORG: &str = "019f0000-0000-7000-8000-00000000c002";
 fn hub() -> SessionBindingHub {
@@ -7,8 +11,8 @@ fn hub() -> SessionBindingHub {
         epoch: ORG.parse().unwrap(),
         machine: MACHINE.parse().unwrap(),
         organization: ORG.into(),
+        clock: Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
         state: Mutex::new(FeedState::new()),
-        #[cfg(feature = "fixture-broker")]
         published: tokio::sync::Notify::new(),
     }
 }
@@ -23,10 +27,13 @@ fn row(n: usize, generation: u64) -> RegisteredWorkspace {
 }
 #[test]
 fn hegel_snapshot_and_live_replacements_are_one_history() {
+    const SEED: u64 = 0x51b1_0257;
     let mut reach = [0; 7];
     hegel::Hegel::new(|case: hegel::TestCase| {
         let hub = hub();
-        let count = case.draw(gs::integers::<u16>().max_value(300));
+        // Exercise both sides of the 256-row chunk boundary in generated histories.
+        let minimum = if case.draw(gs::booleans()) { 257 } else { 0 };
+        let count = case.draw(gs::integers::<u16>().min_value(minimum).max_value(300));
         let rows = (0..count).map(|n| row(usize::from(n) + 1, 1)).collect();
         hub.publish(table(rows));
         let mut feed = hub.subscribe(MACHINE.parse().unwrap()).unwrap();
@@ -90,11 +97,12 @@ fn hegel_snapshot_and_live_replacements_are_one_history() {
             );
             assert!(bindings.len() <= 256);
             total += bindings.len();
-            if index > 0 {
-                reach[4] += 1
-            }
         }
         assert_eq!(total, usize::from(count));
+        if count > 256 {
+            assert!(feed.snapshot.len() > 1);
+            reach[4] += 1;
+        }
         // Keep a subscriber idle across the generated terminal phase. Both a
         // missed revision and an unrepresentable table require a fresh snapshot.
         if case.draw(gs::booleans()) {
@@ -122,9 +130,11 @@ fn hegel_snapshot_and_live_replacements_are_one_history() {
             reach[6] += 1;
         }
     })
-    .settings(hegel::Settings::new().test_cases(100))
+    .settings(hegel::Settings::new().test_cases(100).seed(Some(SEED)))
     .run();
-    eprintln!("binding add, replace, withdraw, unchanged, split, lag, overflow {reach:?}");
+    eprintln!(
+        "binding seed {SEED:#x} add, replace, withdraw, unchanged, split, lag, overflow {reach:?}"
+    );
     assert!(reach.iter().all(|n| *n > 0));
 }
 #[tokio::test]
@@ -146,7 +156,7 @@ async fn oversized_snapshots_and_lag_are_fenced() {
             .all(|frame| serde_json::to_vec(frame).unwrap().len() <= 200_000)
     );
     for n in 1..=QUEUE + 1 {
-        hub.publish(table(vec![row(0, n as u64)]))
+        hub.publish(table(vec![row(0, n as u64)]));
     }
     assert_eq!(feed.next().await, Err(FeedRefusal::Unavailable));
     let active = hub.subscribe(machine).unwrap();
@@ -156,4 +166,51 @@ async fn oversized_snapshots_and_lag_are_fenced() {
         hub.subscribe(machine),
         Err(FeedRefusal::Unavailable)
     ));
+}
+
+#[test]
+fn poisoned_feed_lock_reports_a_distinct_parking_reason() {
+    let hub = hub();
+    std::thread::scope(|scope| {
+        let poison = scope.spawn(|| {
+            let _guard = hub.state.lock().unwrap();
+            panic!("poison the feed lock");
+        });
+        assert!(poison.join().is_err());
+    });
+    assert_eq!(
+        hub.publish(Some(Table::new())),
+        PublishOutcome::LockPoisoned
+    );
+    assert!(matches!(
+        hub.subscribe(MACHINE.parse().unwrap()),
+        Err(FeedRefusal::Unavailable)
+    ));
+}
+
+#[tokio::test]
+async fn overflow_mid_publication_fences_the_incomplete_delta_batch() {
+    let hub = hub();
+    let machine = MACHINE.parse().unwrap();
+    assert_eq!(
+        hub.publish(table(vec![row(1, 1), row(2, 1)])),
+        PublishOutcome::Continue
+    );
+    hub.state.lock().unwrap().revision = u64::MAX - 1;
+    let mut feed = hub.subscribe(machine).unwrap();
+    assert_eq!(
+        hub.publish(table(vec![row(1, 2), row(2, 2)])),
+        PublishOutcome::RevisionExhausted
+    );
+    assert!(feed.fence.is_cancelled());
+    assert_eq!(feed.next().await, Err(FeedRefusal::Unavailable));
+    assert_eq!(
+        hub.publish(table(vec![row(1, 3)])),
+        PublishOutcome::RevisionExhausted
+    );
+    assert!(matches!(
+        hub.subscribe(machine),
+        Err(FeedRefusal::Unavailable)
+    ));
+    assert_eq!(hub.state.lock().unwrap().revision, u64::MAX);
 }

@@ -2,8 +2,10 @@
 
 use std::{future::Future, sync::Arc};
 
+use central_link_protocol::ticket_authority_feed::TicketAuthorityFeedFrame;
 use router_clock::RuntimeClock;
 use switchboard_central_link::link_driver::LinkDriver;
+use switchboard_central_link::ticket_authority_lane::TicketAuthoritySink;
 pub use switchboard_coordination_ports::message_tools::{
     AdmittedLocalSession, DirectMessageWrite, MessageDeliveryObservation, MessageInboxPage,
     MessageInboxRead, MessageSendOutcome, MessageStatus, MessageToolResult, MessageUnitPort,
@@ -13,6 +15,7 @@ use switchboard_link_lease::{DiscoverySource, EnrollmentLeaseSource};
 use switchboard_machine_enrollment::{EnrollmentKey, MachineId, RefreshOwner, RefreshSource};
 use switchboard_machine_enrollment_store::MachineEnrollmentStore;
 use switchboard_message_custody::recipient_sessions::RecipientSessionDirectory;
+use tokio::sync::watch;
 
 use crate::{
     MessageRoots, MessageSystem, MessageSystemEvents,
@@ -32,10 +35,46 @@ pub use fixture_ports::{
 pub use switchboard_central_link::driver_wait::DriverWait;
 
 impl MessageSystemEvents {
+    /// Observe the Host's real feed receiver after it accepts a ready frame.
+    #[must_use]
+    pub fn with_ticket_readiness(mut self, ready: watch::Sender<bool>) -> Self {
+        self.ticket_authority = Arc::new(ObservedTicketAuthority {
+            sink: self.ticket_authority,
+            ready,
+        });
+        self
+    }
+
     #[must_use]
     pub fn with_status_publication_hold(mut self, hold: StatusPublicationHold) -> Self {
         self.status_publication_hold = Some(hold);
         self
+    }
+}
+
+struct ObservedTicketAuthority {
+    sink: Arc<dyn TicketAuthoritySink>,
+    ready: watch::Sender<bool>,
+}
+
+impl TicketAuthoritySink for ObservedTicketAuthority {
+    fn begin(&self, sync_id: workspace_ids::TicketAuthoritySyncId) {
+        self.ready.send_replace(false);
+        self.sink.begin(sync_id);
+    }
+
+    fn link_lost(&self) {
+        self.sink.link_lost();
+        self.ready.send_replace(false);
+    }
+
+    fn receive(&self, frame: TicketAuthorityFeedFrame) -> bool {
+        let ready = matches!(frame, TicketAuthorityFeedFrame::Ready(_));
+        let accepted = self.sink.receive(frame);
+        if ready || !accepted {
+            self.ready.send_replace(accepted);
+        }
+        accepted
     }
 }
 

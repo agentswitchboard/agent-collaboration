@@ -19,9 +19,7 @@ use switchboard_session_events::{
     LivePartKind, LiveTextAddition, OpenPartText, SessionLiveChange, SessionLiveCut,
     SessionLogWriter,
 };
-use switchboard_session_log::{
-    PlaceWindow, SessionLogEventPayload, SessionLogEventRecord, SessionLogHistoryId,
-};
+use switchboard_session_log::{SessionLogEventPayload, SessionLogEventRecord, SessionLogHistoryId};
 use switchboard_session_payloads::{BoundedText, ItemId};
 use switchboard_session_ports::FollowFrames;
 use tokio::sync::broadcast::error::RecvError;
@@ -38,6 +36,8 @@ use crate::text_bounds::bounded_tail;
 
 #[path = "follow_stream_guarded.rs"]
 mod guarded;
+#[path = "follow_replay.rs"]
+mod replay;
 
 /// Where an admitted follow starts, already checked against the join.
 pub(crate) enum FollowFrom {
@@ -341,85 +341,6 @@ impl FollowFrames for ReadFollow {
     }
 }
 
-impl FollowRun {
-    async fn next_body(&mut self) -> FrameBody {
-        loop {
-            if let Some(body) = self.staged.pop_front() {
-                return match body {
-                    FrameBody::Baseline { as_of, .. } => self.baseline(as_of).await,
-                    body => body,
-                };
-            }
-            if self.replay_after < self.replay_through {
-                if let Err(ending) = self.replay_step().await {
-                    return FrameBody::End(ending);
-                }
-                continue;
-            }
-            if let Some(open_texts) = self.open_texts.take() {
-                self.staged.extend(open_texts);
-                continue;
-            }
-            return self.live.pop().await;
-        }
-    }
-
-    async fn baseline(&mut self, as_of: u64) -> FrameBody {
-        match self
-            .writer
-            .items_as_of(
-                &self.history_id,
-                as_of,
-                PlaceWindow::Newer {
-                    after: 0,
-                    limit: u32::MAX,
-                },
-            )
-            .await
-        {
-            Ok(items) => FrameBody::Baseline {
-                history_id: self.wire_history.clone(),
-                as_of,
-                items: items.into_iter().map(|read| read.item).collect(),
-            },
-            Err(_) => FrameBody::End(StreamEnding::Unavailable(
-                UnavailableReason::StoreUnavailable,
-            )),
-        }
-    }
-
-    async fn replay_step(&mut self) -> Result<(), StreamEnding> {
-        let room = self.replay_through - self.replay_after;
-        let limit = self
-            .replay_batch
-            .min(u32::try_from(room).unwrap_or(u32::MAX));
-        let events = self
-            .writer
-            .events_after(&self.history_id, self.replay_after, limit)
-            .await
-            .map_err(|_| StreamEnding::Unavailable(UnavailableReason::StoreUnavailable))?;
-        if events.is_empty() {
-            // The history the join named no longer has these events.
-            return Err(StreamEnding::StartAgain(StartAgainReason::HistoryReplaced));
-        }
-        for event in events {
-            if event.event_number > self.replay_through {
-                break;
-            }
-            self.replay_after = event.event_number;
-            if let Some(body) = event_frame(
-                &self.wire_history,
-                event.event_number,
-                &event.record,
-                self.receipt_detail,
-            ) {
-                self.staged.push_back(body);
-            }
-        }
-        Ok(())
-    }
-}
-
 /// The frame of a saved event a reader is sent: only an event that carries an item has a
 /// published wire form; the log's own turn and wait events advance the position silently.
 /// The item a saved event ends or replaces: its finish, interruption or correction.
@@ -523,12 +444,9 @@ impl LivePump {
                 // The ticket expired on the injected clock: an idle follow ends then too.
                 () = expired => self.gate.holds(&self.fence) || self.end(StreamEnding::Refused),
                 changed = async {
-                    let Some((registrations, credentials)) = &mut bindings else {
-                        return std::future::pending().await;
-                    };
-                    tokio::select! {
-                        result = registrations.changed() => result,
-                        result = credentials.changed() => result,
+                    match &mut bindings {
+                        Some(bindings) => bindings.changed().await,
+                        None => std::future::pending().await,
                     }
                 } => {
                     if changed.is_err() || self.fence.hold_session().await.is_err() {

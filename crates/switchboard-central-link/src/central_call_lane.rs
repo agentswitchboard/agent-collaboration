@@ -112,18 +112,19 @@ struct Calls {
     clock: Option<Arc<dyn RuntimeClock>>,
     entries: VecDeque<CallEntry>,
     close_requested: Option<ConnectionAttempt>,
+    link_changed_tx: watch::Sender<u64>,
     capacity_freed_tx: watch::Sender<u64>,
 }
 
 impl Default for Calls {
     fn default() -> Self {
-        let (capacity_freed_tx, _) = watch::channel(0);
         Self {
             gate: CallGate::default(),
             clock: None,
             entries: VecDeque::new(),
             close_requested: None,
-            capacity_freed_tx,
+            capacity_freed_tx: watch::channel(0).0,
+            link_changed_tx: watch::channel(0).0,
         }
     }
 }
@@ -143,12 +144,34 @@ impl CallQueue {
 }
 
 impl Calls {
-    fn apply_gate(&mut self, event: CallGateEvent) -> bool {
-        let Ok((next, _)) = CallGatePolicy::transition(&self.gate, event) else {
-            return false;
-        };
-        self.gate = next;
-        true
+    fn registered_work_link(&self) -> Result<RegisteredWorkLink, CallAdmissionRefusal> {
+        match &self.gate {
+            CallGate::Open {
+                connection,
+                enrollment: Some(enrollment),
+            } if self.close_requested.as_ref() != Some(connection) => Ok(RegisteredWorkLink {
+                connection: connection.clone(),
+                enrollment: enrollment.clone(),
+            }),
+            CallGate::Open { .. } | CallGate::Unavailable => Err(CallAdmissionRefusal::Unavailable),
+            CallGate::EnrollmentEnded => Err(CallAdmissionRefusal::EnrollmentEnded),
+        }
+    }
+
+    fn mutate_link<R>(&mut self, mutate: impl FnOnce(&mut Self) -> R) -> R {
+        let before = self.registered_work_link();
+        let result = mutate(self);
+        if self.registered_work_link() != before {
+            self.link_changed_tx
+                .send_modify(|seq| *seq = seq.saturating_add(1));
+        }
+        result
+    }
+
+    fn apply_gate(&mut self, event: CallGateEvent) {
+        if let Ok((next, _)) = CallGatePolicy::transition(&self.gate, event) {
+            self.gate = next;
+        }
     }
 
     fn apply_call(&mut self, index: usize, event: CallEvent) -> bool {
@@ -219,13 +242,14 @@ impl CentralCallHandle {
 
     /// Withdraw work admission and wake the driver for that physical socket.
     pub fn request_retirement(&self, link: &RegisteredWorkLink) {
-        let mut calls = self.0.lock();
-        if matches!(&calls.gate, CallGate::Open { connection, enrollment: Some(enrollment) }
-            if connection == &link.connection && enrollment == &link.enrollment)
-        {
-            calls.close_requested = Some(link.connection.clone());
-            self.0.close_requested.notify_one();
-        }
+        self.0.lock().mutate_link(|calls| {
+            if matches!(&calls.gate, CallGate::Open { connection, enrollment: Some(enrollment) }
+                if connection == &link.connection && enrollment == &link.enrollment)
+            {
+                calls.close_requested = Some(link.connection.clone());
+                self.0.close_requested.notify_one();
+            }
+        });
     }
 
     pub(super) async fn retirement_requested(&self, attempt: &ConnectionAttempt) {
@@ -242,19 +266,13 @@ impl CentralCallHandle {
         self.submit_work(request, deadline, None)
     }
 
+    #[must_use]
+    pub fn subscribe_link_changes(&self) -> watch::Receiver<u64> {
+        self.0.lock().link_changed_tx.subscribe()
+    }
+
     pub fn registered_work_link(&self) -> Result<RegisteredWorkLink, CallAdmissionRefusal> {
-        let calls = self.0.lock();
-        match &calls.gate {
-            CallGate::Open {
-                connection,
-                enrollment: Some(enrollment),
-            } if calls.close_requested.as_ref() != Some(connection) => Ok(RegisteredWorkLink {
-                connection: connection.clone(),
-                enrollment: enrollment.clone(),
-            }),
-            CallGate::Open { .. } | CallGate::Unavailable => Err(CallAdmissionRefusal::Unavailable),
-            CallGate::EnrollmentEnded => Err(CallAdmissionRefusal::EnrollmentEnded),
-        }
+        self.0.lock().registered_work_link()
     }
 
     pub fn submit_on(
@@ -351,11 +369,15 @@ impl CentralCallHandle {
     }
 
     pub(super) fn new_binding(&self) {
-        self.0.lock().apply_gate(CallGateEvent::NewBinding);
+        self.0
+            .lock()
+            .mutate_link(|calls| calls.apply_gate(CallGateEvent::NewBinding));
     }
 
     pub(super) fn enrollment_ended(&self) {
-        self.0.lock().apply_gate(CallGateEvent::EndEnrollment);
+        self.0
+            .lock()
+            .mutate_link(|calls| calls.apply_gate(CallGateEvent::EndEnrollment));
     }
 
     pub(super) fn registered(
@@ -363,26 +385,33 @@ impl CentralCallHandle {
         connection: ConnectionAttempt,
         enrollment: Option<WorkLinkEnrollment>,
     ) {
-        self.0.lock().apply_gate(CallGateEvent::Registered {
-            connection,
-            enrollment,
+        self.0.lock().mutate_link(|calls| {
+            calls.apply_gate(CallGateEvent::Registered {
+                connection,
+                enrollment,
+            })
         });
     }
 
     pub(super) fn retire(&self, connection: &ConnectionAttempt, cause: CallEnding) {
         let mut calls = self.0.lock();
-        if calls.close_requested.as_ref() == Some(connection) {
-            calls.close_requested = None;
-        }
-        if matches!(&calls.gate, CallGate::Open { connection: current, .. } if current == connection)
-        {
-            let event = if matches!(cause, CallEnding::EnrollmentEnded(_)) {
-                CallGateEvent::EndEnrollment
-            } else {
-                CallGateEvent::Withdraw(connection.clone())
-            };
-            calls.apply_gate(event);
-        }
+        calls.mutate_link(|calls| {
+            if calls.close_requested.as_ref() == Some(connection) {
+                calls.close_requested = None;
+            }
+            if let CallGate::Open {
+                connection: active, ..
+            } = &calls.gate
+                && active == connection
+            {
+                let event = if matches!(cause, CallEnding::EnrollmentEnded(_)) {
+                    CallGateEvent::EndEnrollment
+                } else {
+                    CallGateEvent::Withdraw(connection.clone())
+                };
+                calls.apply_gate(event);
+            }
+        });
         calls.end_attempt(connection, cause);
         self.0.deadlines_changed.notify_one();
     }
