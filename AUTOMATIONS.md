@@ -12,12 +12,12 @@ live providers or hosted Cloudflare behavior.
 
 ## Validation jobs in `ci.yml`
 
-Budget for up to 21 concurrent jobs at maximum overlap, regardless of where
-`test-builder` runs. A full run has up to 8 Wave 1 jobs and up to 13 Wave 2
-jobs (6 Rust workspace shards, 6 workerd partitions and `worker-ts`).
-The 21-job budget is conservative. Each archive builder finishes before its
-consumers start, leaving at most 6 other Wave 1 jobs alongside all 13 Wave 2
-jobs. Concurrent pull requests can queue when the runner pool is smaller.
+A full run has up to 8 Wave 1 jobs and up to 13 Wave 2 jobs (6 Rust workspace
+shards, 6 workerd partitions and `worker-ts`). Each archive builder
+(`test-builder` and `wasm-test-builder`) finishes before its consumers start.
+At most 6 Wave 1 jobs can overlap all 13 Wave 2 jobs, for a ceiling of
+**19 concurrent jobs** regardless of where `test-builder` runs.
+Concurrent pull requests can queue when the runner pool is smaller.
 
 | Job | When it runs | What to check on failure |
 | --- | --- | --- |
@@ -54,28 +54,32 @@ and 32 GB remains unmeasured.
 The [Ubicloud runner cap guard](.github/workflows/runner-cap-guard.yml) runs
 every 15 minutes or by manual dispatch, only on upstream `main`. An invalid
 `TEST_BUILDER_RUNNER` or `UBICLOUD_PREFERRED_RUNNER` produces a warning and a
-failed check. Budget failover and stuck-run recovery still run. Leave the
-preference empty or choose one of the four x64 labels.
+failed check. Budget failover and stuck-run recovery still run. Use lowercase
+for both settings. GitHub Actions ignores case when matching the allowlist,
+so the guard also counts spend and detects stuck jobs for mixed-case labels.
+Leave the preference empty or choose one of the four x64 labels.
 
 The guard selects **Validate changes** runs with `created >= month start` in
 UTC. It counts all attempts of those runs, rounds each started job up to whole
 minutes and subtracts no credits. A rerun of a prior-month run falls outside
 the new month's estimate.
 
-**The guard assumes Ubicloud Premium is OFF.** The 2026-12-19 Ubicloud Standard
-pricing reference puts `ubicloud-standard-8` at $0.005/min with Premium off
-and $0.008/min with Premium on. Labels stay the same, so enabling Premium
+**The guard assumes Ubicloud Premium is OFF.** [Ubicloud's published GitHub
+Actions runner pricing](https://www.ubicloud.com/docs/about/pricing#github-actions)
+(checked 2026-12-19) lists `ubicloud-standard-8` at $0.005/min with Premium
+off and $0.008/min with Premium on. Labels stay the same, so enabling Premium
 would understate spend. Historical jobs still count, including `-arm` jobs
 at their Standard size and bare `ubicloud` at $0.00125/min. Unknown Ubicloud
 labels trigger a warning and a conservative $0.010/min estimate.
 
-Each check looks through the 20 most recent successful guard runs and loads
-`ubicloud-guard-ledger` only from the latest scheduled or manual run on
-upstream `main`. It reuses costs for completed CI runs whose update times match,
-checks active runs first, then fills in new and changed runs newest first.
-Missing, invalid or prior-month ledgers start empty. The guard saves
-`ledger.json` for two days even on a read-only alert. The next check selects
-only a successful run, so it may repeat work after an alert.
+Each check searches the 20 most recent completed guard runs for the latest
+scheduled or manual run on upstream `main` with a `success` or `failure`
+conclusion. It loads that run's `ubicloud-guard-ledger` artifact. The guard
+saves `ledger.json` for two days, so repeated read-only alerts or invalid
+runner settings can carry progress forward. Missing, invalid or prior-month
+ledgers start empty. The guard reuses costs for completed CI runs whose update
+times match, checks active runs first, then fills in new and changed runs
+newest first.
 
 Backfill stops after 200 historical job requests or when GitHub reports
 fewer than `UBICLOUD_MIN_RATELIMIT_REMAINING` requests left (default 200).
@@ -85,9 +89,11 @@ complete estimate.
 - At **85% ($27.20 of $32)** the guard switches the builder to GitHub and
   records the UTC month in `UBICLOUD_CAP_TRIPPED_MONTH`. A Ubicloud job in
   `queued`, `pending` or `requested` status at least **five minutes** after
-  creation also triggers failover when checked. The guard
-  cancels and reruns affected workflows. Check the summary for any pending
-  cancellations or reruns that need manual recovery.
+  creation also triggers failover when checked. The guard excludes `waiting`
+  because GitHub uses it for deployment environment approvals, which `ci.yml`
+  does not use. The guard cancels and reruns affected workflows.
+  Check the summary for any pending cancellations or reruns that need
+  manual recovery.
 - Without the optional `CAP_GUARD_GH_TOKEN` secret, the guard reports the spend
   and fails the check when intervention is needed. A budget alert clears once
   the builder is on GitHub, including by default. Stuck jobs still alert.

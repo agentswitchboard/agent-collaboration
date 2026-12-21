@@ -140,6 +140,36 @@ test("prices standard sizes and suffixes, ignores GitHub, warns on unknown Ubicl
   assert.equal(hosted.tripReason, null);
 });
 
+test("mixed-case job labels count toward spend and queue recovery", async (): Promise<void> => {
+  const labels = ["UBICLOUD-STANDARD-8"];
+  const result = await exercise([
+    job(60, { labels }),
+    { ...queued(299, 18), labels },
+    { ...queued(300, 19), labels },
+  ]);
+
+  assert.equal(result.estimatedMtdUsd, 0.005);
+  assert.equal(result.tripReason, "stuck-queue");
+  assert.deepEqual(result.calls, [runnerChange, ["recover", 19]]);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.exitCode, 0);
+});
+
+test("a mixed-case builder alerts without losing spend or recovery", async (): Promise<void> => {
+  const runner = "UBICLOUD-STANDARD-8";
+  const labels = [runner];
+  const result = await exercise([job(60, { labels }), { ...queued(301, 42), labels }], {
+    ...writeEnv,
+    UBICLOUD_TEST_BUILDER_RUNNER: runner,
+  });
+
+  assert.equal(result.exitCode, 1);
+  assert.match(result.summary, /Warning: .*TEST_BUILDER_RUNNER.*UBICLOUD-STANDARD-8.*lowercase/);
+  assert.equal(result.tripReason, "stuck-queue");
+  assert.deepEqual(result.calls, [runnerChange, ["recover", 42]]);
+  assert.equal(result.estimatedMtdUsd, 0.005);
+});
+
 const atCap = job(5440 * 60);
 
 test("budget boundary preserves $27.19 and flips at exactly $27.20 on a $32 cap", async () => {
@@ -256,6 +286,7 @@ test("only a prior UTC budget trip restores the preferred runner below half the 
 
 for (const runner of [
   "other",
+  "UBICLOUD-STANDARD-8",
   "ubicloud-standard-8-arm",
   "ubicloud",
   "ubicloud-standard-32",

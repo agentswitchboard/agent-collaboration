@@ -24,10 +24,10 @@ env:
   WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e)) & not(package(=workspace-architecture-check))'
   CUTOVER_TEST_FILTER: 'package(=codex-router-cli) & binary(=e2e)'
 
-# Allow for up to 21 concurrent jobs at maximum overlap, wherever test-builder runs.
-# That budget adds up to 8 Wave 1 jobs and up to 13 Wave 2 jobs
+# Full runs have up to 8 Wave 1 jobs and up to 13 Wave 2 jobs
 # (6 Rust workspace shards, 6 workerd partitions and worker-ts).
-# Each builder finishes before its consumers start, so at most 19 can run at once.
+# test-builder and wasm-test-builder finish before their respective consumers
+# start, so at most 19 jobs run at once (6 + 13), wherever test-builder runs.
 # ci-gate joins both waves, including the independent production WASM build.
 jobs:
   plan:

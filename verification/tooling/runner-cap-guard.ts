@@ -120,8 +120,10 @@ export function measureJobs(jobs: readonly GuardJob[], nowMs: number, settings: 
   for (const job of jobs) {
     let rate = 0;
     for (const label of job.labels) {
-      if (label !== "ubicloud" && !label.startsWith("ubicloud-")) continue;
-      const size = label === "ubicloud" ? "2" : /^ubicloud-standard-(\d+)(?:-|$)/.exec(label)?.[1];
+      const normalized = label.toLowerCase();
+      if (normalized !== "ubicloud" && !normalized.startsWith("ubicloud-")) continue;
+      const size =
+        normalized === "ubicloud" ? "2" : /^ubicloud-standard-(\d+)(?:-|$)/.exec(normalized)?.[1];
       const knownRate = standardRates.get(size ?? "");
       if (knownRate === undefined) {
         warnings.add(`Unknown Ubicloud label on run ${job.run_id}. Using $0.010/min.`);
@@ -153,7 +155,7 @@ export function evaluateGuard(usage: MonthlyUsage, nowMs: number, settings: Guar
     !isAllowedUbicloudX64Runner(settings.currentRunner)
   ) {
     runnerWarnings.push(
-      `Invalid TEST_BUILDER_RUNNER ${JSON.stringify(settings.currentRunner)}. Allowed x64 runners: ${x64RunnerList}. ci.yml falls back to ${fallbackRunner}.`,
+      `Invalid TEST_BUILDER_RUNNER ${JSON.stringify(settings.currentRunner)}. Use lowercase x64 labels: ${x64RunnerList}. ci.yml ignores case and falls back to ${fallbackRunner} for unrecognized labels.`,
     );
   }
   const preferredAllowed = isAllowedUbicloudX64Runner(settings.preferredRunner);

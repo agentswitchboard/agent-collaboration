@@ -32,9 +32,10 @@ jobs:
         run: |
           set -o pipefail
           run_id="$(
-            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/runner-cap-guard.yml/runs?status=success&per_page=20" |
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/runner-cap-guard.yml/runs?status=completed&per_page=20" |
               jq -r --arg repo "$GITHUB_REPOSITORY" '
                 [.workflow_runs[] | select(
+                  (.conclusion == "success" or .conclusion == "failure") and
                   (.event == "schedule" or .event == "workflow_dispatch") and
                   .head_branch == "main" and .head_repository.full_name == $repo
                 )][0].id // ""'
