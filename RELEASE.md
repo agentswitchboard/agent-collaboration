@@ -31,17 +31,26 @@ Private cloud Workers follow their owning private repository's deployment proced
 2. **Account isolation guard:** Before every Cloudflare API read or Wrangler command, verify the active token resolves to **exactly one** expected account (`accounts.length === 1 && accounts[0].name === "<expected-account>"` — staging vs production). Abort immediately on mismatch.
 3. **Secrets & private ops hygiene:** Real account IDs, Cloudflare tokens, private Wrangler configs, D1 IDs, and deployment receipts live strictly outside Git in owner-private `0700`/`0600` ops directories. Never commit credentials, vault paths, or personal runtime logs.
 4. **Write-only secret verification and eventual-consistency readback.**
-   Provision or rotate Cloudflare Worker secrets with `wrangler secret put` or
-   the Cloudflare API. Secret values are write-only. Verify name presence with
-   `GET /secrets` using a bounded retry with backoff that allows at least three
-   attempts. Retry an immediate miss within that budget and stop deployment if
-   a required name is still missing after it.
+   Prefer `wrangler versions secret put` to provision or rotate Worker secrets.
+   It creates a version without deploying it. Verify the candidate version's
+   secret names, then deploy that version in the order specified by §3.2 or §4.2.
+   Secret values are write-only. For deployed Workers, read names with
+   `GET /secrets`. Use bounded retries with backoff allowing at least three
+   attempts for either readback. Retry an immediate miss and stop deployment
+   if any required name is still missing after that budget.
+   `wrangler secret put` deploys immediately. On an already-deployed production
+   Worker, direct provisioning with that command or an API secret mutation
+   is itself a production change requiring a §0.1 grant.
+   Immediately after §0.4 bounded readback, re-capture `before-full.json`
+   with the updated active rollback Version IDs before §4.2.
 
    Owner Decision `D181` (`D-PH-3`) applies to Central and Sign-in signing-key
    KEKs. Keep these KEKs zero-escrow and write-only. Keep external vault and
-   backup steps out of their runbooks. After a rare restore or loss of a
-   wrapping generation, revoke unreadable signing keys and replace them under
-   a fresh wrapping generation.
+   backup steps out of their runbooks. Losing a wrapping generation makes
+   every outstanding machine capability ticket signed under the unreadable
+   key unverifiable across all machines until you revoke the key and replace
+   it under a fresh wrapping generation. Follow the same recovery procedure
+   for unreadable signing keys after a restore.
 
    The target is verifiable dual-slot custody (`SLOT_A` / `SLOT_B`) with a
    seven-state machine. The rotation path is
@@ -93,7 +102,11 @@ derive the set again for each release.
   `central-link` (`build-link`, `--features link`). Resolve constants to string
   literals at the pinned commit. For example, `TICKET_KEY_WRAP_KEKS_SECRET`
   resolves to `"TICKET_KEY_WRAP_KEKS"` in
-  `crates/collaboration-central-cloudflare/src/kek_ledger_object.rs`.
+  `crates/collaboration-central-cloudflare/src/fleet_registry_object.rs`.
+  For each Worker, include in `staging_only_secrets` the names read by
+  `.secret(...)` only under non-production, test or staging features at the
+  pinned commit. If none qualify, record `staging_only_secrets = ∅` explicitly
+  in that Worker's private `0600` receipt.
 - **TypeScript Workers.** Read the target environment's `secrets.required` in
   the corresponding `switchboard` `packages/*/wrangler.example.jsonc` (for
   example, `sign-in-host-cloudflare`, `app-host-cloudflare` or
@@ -135,23 +148,29 @@ Build from clean isolated worktrees pinned to the exact verified `origin/main` S
 
 ## 3. Mandatory Staging Cutover & Real-Chromium Proof (`a03` / Staging Account)
 
-Every production Cloudflare candidate **MUST** pass a full staging cutover on the isolated staging account first:
+Every production Cloudflare candidate **MUST** pass a full staging cutover on the isolated staging account first.
 
-1. **Account & Declaration Guard:** Assert `accountCount === 1` on the staging account. Diff the applied Wrangler declarations against the previous known-good staging baseline so only intentional fields (`main`, additive DO classes/flags) change. Apply [§1.5](#15-code-derived-required-secrets-and-release-receipt) before deployment.
-2. **Ordered Staging Deploy:**
-   1. Deploy staging Sign-in Worker (`staging-auth`) FIRST → verify `pnpm verify:sign-in:deployed --origin <staging-auth-origin>` (5/5 PASS) and `GET /.well-known/fleet-login` (`200`), `GET /api/auth/jwks` (`200`).
-   2. Deploy staging Central storage Worker (`staging-central-p1`) SECOND → verify `GET /` (`404`) and `GET /v1/organizations/<org-id>/link` (`426`).
-   3. Deploy staging Central link Worker (`staging-central-link-p1`) THIRD (`workers_dev: false`, `preview_urls: false`, `CENTRAL` DO binding intact).
-3. **Mandatory Non-Empty Real-Chromium Browser Proof (Blocking Gate):**
-   - **CLI-only scripts and empty-org checks are NOT sufficient.**
-   - Provision/seed a staging organization with:
-     - **≥ 1 active workspace** and **≥ 1 organization change record**,
-     - **≥ 1 enrolled isolated signed debug Host** (started as a direct child process with an isolated temp root and ephemeral ports — **NEVER** register a `~/Library/LaunchAgents/*.plist` that pollutes macOS Login Items),
-     - **≥ 1 real pending approval** (session admission and/or provider approval/question).
-   - Open **real Chromium** against live `staging-auth` connected to live `staging-central-p1` and prove, with **zero uncaught console errors and zero `protocol-violation` / unavailable banners**:
-     - `/approvals` renders the real pending approval(s) (never `"Approvals are unavailable right now"`) and completes an approve/decide round-trip end-to-end.
-     - `/organization-admin` renders the real active workspace(s) (`Active Workspaces (>= 1)`), renders real change records (never `"Change records are unavailable"`), and exercises workspace `Join` / `Members` flows cleanly.
-   - Prove live CLI round-trip against the same staging deployment (`codex-router session admit`, idempotent retry, Board post/read, and concurrent read wave).
+### 3.1 Account & Declaration Guard
+
+Assert `accountCount === 1` on the staging account. Diff the applied Wrangler declarations against the previous known-good staging baseline so only intentional fields (`main`, additive DO classes/flags) change. Apply [§1.5](#15-code-derived-required-secrets-and-release-receipt) before deployment.
+
+### 3.2 Ordered Staging Deploy
+
+1. Deploy staging Sign-in Worker (`staging-auth`) FIRST → verify `pnpm verify:sign-in:deployed --origin <staging-auth-origin>` (5/5 PASS) and `GET /.well-known/fleet-login` (`200`), `GET /api/auth/jwks` (`200`).
+2. Deploy staging Central storage Worker (`staging-central-p1`) SECOND → verify `GET /` (`404`) and `GET /v1/organizations/<org-id>/link` (`426`).
+3. Deploy staging Central link Worker (`staging-central-link-p1`) THIRD (`workers_dev: false`, `preview_urls: false`, `CENTRAL` DO binding intact).
+
+### 3.3 Mandatory Non-Empty Real-Chromium Browser Proof (Blocking Gate)
+
+- **CLI-only scripts and empty-org checks are NOT sufficient.**
+- Provision/seed a staging organization with:
+  - **≥ 1 active workspace** and **≥ 1 organization change record**,
+  - **≥ 1 enrolled isolated signed debug Host** (started as a direct child process with an isolated temp root and ephemeral ports — **NEVER** register a `~/Library/LaunchAgents/*.plist` that pollutes macOS Login Items),
+  - **≥ 1 real pending approval** (session admission and/or provider approval/question).
+- Open **real Chromium** against live `staging-auth` connected to live `staging-central-p1` and prove, with **zero uncaught console errors and zero `protocol-violation` / unavailable banners**:
+  - `/approvals` renders the real pending approval(s) (never `"Approvals are unavailable right now"`) and completes an approve/decide round-trip end-to-end.
+  - `/organization-admin` renders the real active workspace(s) (`Active Workspaces (>= 1)`), renders real change records (never `"Change records are unavailable"`), and exercises workspace `Join` / `Members` flows cleanly.
+- Prove live CLI round-trip against the same staging deployment (`codex-router session admit`, idempotent retry, Board post/read, and concurrent read wave).
 
 ### 3.4 Live staging key-custody verification
 
@@ -208,6 +227,10 @@ Apply this gate to Central releases and [§5b client cutovers](#5b-tui--client-c
    - Before marking the journey operable, reproduce the 2026-12-19 build's
      failure against staging and record the fixed build passing against the
      same declared target.
+   - For a Central release while this journey is `draft`, a written
+     [§3.7 Owner Waiver](#37-cutover-unverified-boundary-reconciliation)
+     naming §3.5.3 and the accepted risk satisfies this part of the §4
+     staging receipt. The smoke still requires separate authorization.
    - While the journey is `draft`, or if staging cannot reproduce a
      production-edge defect, a read-only production smoke requires an explicit
      §0.1 owner grant naming the action and production target. Use the owner's
@@ -216,9 +239,10 @@ Apply this gate to Central releases and [§5b client cutovers](#5b-tui--client-c
      `gateway.sock` bind and read-only session listing and single-session
      read in `agstui`. Keep session creation, admission and approval writes,
      key-custody mutations, Keychain changes and production Router restarts
-     at zero. Run this smoke after deploy for a Central release, and before
-     declaring cutover complete for a TUI or client cutover. Reconcile any
-     remaining staging gap under §3.7.
+     at zero. For a Central release, run this smoke after deployment under
+     [§4.3](#4-production-cloudflare-cutover-explicit-owner-go-required).
+     For a §5b TUI or client cutover, run it before declaring cutover
+     complete. Reconcile any remaining staging gap under §3.7.
 
 ### 3.6 Self-hosted Tokio and Node Tier 3 parity
 
@@ -249,28 +273,34 @@ blocks cutover.
 
 Stop the direct child Host process, remove its ephemeral temp root, confirm ephemeral ports are free, confirm zero leftover LaunchAgents, and confirm running production Mac `codex-router` processes were untouched.
 
----
-
-**Stop if any staging check (§3.1–§3.7) fails.** Fix the defect via normal
-reviewed PRs and re-run staging from Step 1.
+**Stop if any staging check (§3.1–§3.8) fails.** Fix the defect via normal
+reviewed PRs and re-run staging from §3.1. A written §3.7 Owner Waiver
+satisfies a `draft` surface only where §3.4–§3.6 explicitly permit it.
 
 ---
 
 ## 4. Production Cloudflare Cutover (Explicit Owner GO Required)
 
-Execute ONLY after a 100% PASS staging receipt and an explicit owner authorization naming the exact target Workers and commit SHAs:
+Execute ONLY after a 100% PASS staging receipt (with any `draft` surface such as §3.5.3 explicitly reconciled via a written §3.7 Owner Waiver) and an explicit owner authorization naming the exact target Workers and commit SHAs.
 
 1. **Preflight & `before-full.json` (`0600`):**
    - Assert `accountCount === 1` on the production account.
    - Capture `before-full.json` (all Workers, active Version IDs for instant rollback, D1 databases, DO namespaces, custom domains, Worker bindings, and `workers_dev`/`preview_urls` settings).
    - Apply [§1.5](#15-code-derived-required-secrets-and-release-receipt) per
-     Worker. Provision any missing secrets under a §0.1 grant and verify
-     their names with §0.4 bounded readback. Refresh the pre-deploy inventory
-     after provisioning. Before deployment, assert
+     Worker. Under a §0.1 grant, prefer `wrangler versions secret put`
+     for missing or rotated secrets so active rollback Version IDs stay
+     unchanged until the ordered §4.2 deploy. Use §0.4 bounded readback
+     to verify names on the candidate version and refresh the pre-deploy
+     inventory for that version.
+   - Direct `wrangler secret put`, API secret provisioning or removal of
+     `staging_only_secrets` on a deployed production Worker is itself a
+     production change requiring a §0.1 grant. Remove any staging-only
+     names under that grant. Immediately after §0.4 bounded readback
+     confirms each change, re-capture `before-full.json` including the
+     updated active rollback Version IDs before the §4.2 deploy.
+   - Before deployment, assert
      `derived_required_secrets ⊆ before_worker_secrets` and
      `staging_only_secrets ∩ before_worker_secrets = ∅`.
-   - If any `staging_only_secrets` name is present on production, remove it
-     under a §0.1 grant and refresh the pre-deploy inventory before retrying deploy.
    - Confirm [§3.6 self-hosted Tier 3 parity](#36-self-hosted-tokio-and-node-tier-3-parity)
      (for shared Central or Sign-in candidates) and
      [§3.7 reconciliation](#37-cutover-unverified-boundary-reconciliation)
@@ -294,6 +324,10 @@ Execute ONLY after a 100% PASS staging receipt and an explicit owner authorizati
      both results in `inventory-diff.json`. Equal binding counts
      (`before == after`) leave both name checks open.
    - Verify local production Mac `codex-router` PIDs are untouched and `codex-router enrollment status` reports `enrolled, connected`.
+   - **Read-only production TUI/gateway smoke (§3.5.3).** For a Central
+     release, run the smoke after deployment if §3.5.3 is `draft` or staging
+     cannot reproduce a production-edge defect. Require an explicit §0.1
+     owner grant naming the action and production target.
 4. **Immediate Rollback Rule:** If any post-deploy smoke, inventory invariant, or real-browser check fails, halt remaining deploys immediately and roll back the affected Worker to its prior active Version ID captured in `before-full.json`.
 
 ---

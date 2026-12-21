@@ -203,6 +203,7 @@ covering shared crates such as `agent-automation`, `fleet-*`,
 | `providers/claude-acp/**` | Embedded Claude ACP metadata package parity and deterministic build output | `pnpm --dir providers/claude-acp install --frozen-lockfile`, `check`, `lint`, `format:check`, `test`, `build:check` |
 | `.agents/skills/**`, `.claude/skills/**`, `agent-skills/**` | Portable YAML frontmatter; relative `.claude/skills/<name>` symlink (`../../.agents/skills/<name>`) resolving strictly inside repo; open/draft journeys stay listed in `verify-codex-router`; proposed `review-codex-router` and `sunstack-review-checks` edits reviewed against base rubric; redaction | Symlink & YAML frontmatter verification; three-surface redaction + manual review; all cited base paths verified against `<merge-base>` (`origin/main`) and self-references at `<target>` |
 | `Cargo.toml`, `Cargo.lock`, `deny.toml`, `clippy.toml`, `rust-toolchain.toml`, `rustfmt.toml`, `.cargo/**`, `.config/**` | Dependency policy (`cargo deny check`, `cargo audit`); workspace lints (`unsafe_code = "forbid"`); `jiff`/`jiff-croner`/`jiff-tzdb` seam; `worker-release` profile; `specta` & `-test-support` excluded from shipping/production graphs; user-facing semantic version bump + `Cargo.lock` rule (unless explicitly held by owner/slice direction); no unapproved upstream forks | `cargo deny check`, `cargo audit`, `shipping_support_early_warning`, `Keep Specta out of production dependency graphs`, and affected workspace build/check gates |
+| `RELEASE.md` | Check consistency with [CENTRAL-SEC-01](#central-sec-01-blocking-manual-rule) and [CLI-AUTH-01](#cli-auth-01-blocking-manual-rule) using [storage-and-central-parity.md](.agents/skills/review-codex-router/references/storage-and-central-parity.md) and [verification-and-hygiene.md](.agents/skills/review-codex-router/references/verification-and-hygiene.md) | Verify the release gates and cross-references against both rules, then perform three-surface redaction and manual review. Collect live cutover evidence at release review. |
 | `.github/**`, `scripts/**`, `protocol-schemas/**`, `docs/**` | CI/release workflow parity; debug signing runner fail-closed behavior (`scripts/cargo_debug_signing_runner.sh`); no Python written in repo; upstream workaround records (`docs/upstream-workarounds/`); spec/contract alignment & redaction | Scope by touched surface: `bash scripts/tests/test_cargo_debug_signing_runner.sh` when the debug signing runner changes, `bash scripts/tests/test_main_cache_pruning.sh` when cache pruning changes, affected `verification/tooling/*.test.ts` when matching tooling/workflows change (a `docs/specs/**`-only edit does not trigger shell signing or cache-pruning tests), plus three-surface redaction + manual review |
 | Any other changed path (fallback, e.g., `README.md`, `RELEASE_NOTES.md`, `.gitignore`, `assets/**`, `tests/**`) | Universal hygiene (no Python written in repo, no stand-ins/carry-over, zero secrets/private identifiers/local paths across diff, commits, and PR body); inspect affected gates and load the next relevant lens — never leave a changed path silently unchecked | Affected checks/tests for the touched surface plus three-surface redaction + manual review |
 
@@ -607,7 +608,7 @@ crate's `lib.rs` and test files.
   edits `crates/collaboration-central-cloudflare/cloudflare.config.ts`,
   `crates/collaboration-central-cloudflare/cloudflare-link.config.ts` or
   `RELEASE.md`.
-  It also triggers when the diff changes which entry points, handlers or other code paths reach an existing `.secret(...)` read or KEK accessor in `crates/collaboration-central-cloudflare/src/**`, including `kek_ledger_object.rs` and `worker_ticket_custody.rs`.
+  It also triggers when the diff changes which entry points, handlers or other code paths reach an existing `.secret(...)` read or KEK accessor in `crates/collaboration-central-cloudflare/src/**`, including `fleet_registry_object.rs` and `worker_ticket_custody.rs`.
 - **Check (Blocking).**
 
   **At PR review**
@@ -641,7 +642,11 @@ crate's `lib.rs` and test files.
      and target environment. Require
      `derived_required_secrets ⊆ target_worker_secrets` and, on production,
      `staging_only_secrets ∩ prod_worker_secrets = ∅`. Record names only
-     in the private `0600` receipt.
+     in the private `0600` receipt. For `central` and `central-link`, derive
+     `staging_only_secrets` separately from `.secret(...)` reads reachable
+     only under non-production, test or staging features at the pinned commit
+     per [RELEASE.md §1.5](RELEASE.md#15-code-derived-required-secrets-and-release-receipt).
+     Record `staging_only_secrets = ∅` explicitly for each Worker with no such names.
   2. For each newly required secret, require operator provisioning before
      deployment and bounded `GET /secrets` readback with backoff and at least
      three attempts available. Under `D181`, keep Central and Sign-in signing-key
@@ -698,10 +703,7 @@ crate's `lib.rs` and test files.
   the CLI never prints or encodes `verification_uri_complete`, shows the
   8-character `user_code` and directs manual entry at the verification URI,
   and links to the `switchboard`
-  sign-in server proof for the 15-minute passkey/2FA step-up window. While
-  the in-flight device-flow deliverable replaces untouched legacy loopback
-  login, bug fixes to existing legacy loopback code that do not add or
-  expand loopback-only login behavior are not blocked by this rule.
+  sign-in server proof for the 15-minute passkey/2FA step-up window.
 - **What does not satisfy it.** Same-machine Chromium tests that exercise
   only a `127.0.0.1` loopback callback.
 - **Retires when** loopback-only user CLI login is retired and CI requires an
