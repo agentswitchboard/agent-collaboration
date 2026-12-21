@@ -1,7 +1,19 @@
-//! Tokio separate-restore-domain KEK ledger (`<central root>/kek_ledger.sqlite`)
+//! Tokio fleet registry (`<central root>/fleet_registry.sqlite`)
 //! and org-store SQLite inventory helpers (Track 1 v5 §4.6).
 
 use crate::object_storage::{ObjectStorage, PostOpenHook};
+use central_link_protocol::organization_roster_rpc::{
+    OrganizationRosterReply, OrganizationRosterRequest,
+};
+use collaboration_central_core::{
+    OrganizationRosterHttpPort,
+    organization_roster::{
+        OrganizationRosterError, OrganizationRosterPort, OrganizationRosterRecorder,
+        OrganizationRosterStore,
+    },
+};
+use futures_util::future::BoxFuture;
+
 use central_storage::{BatchOutcome, ReadOutcome, Statement, StatementBatch, StoreFailure};
 use collaboration_central_core::kek_ledger::{
     KekLedgerError, KekLedgerPort, KekLedgerStore, KekReservation, SerializedTransactionStore,
@@ -10,7 +22,7 @@ use collaboration_central_core::kek_ledger::{
 use collaboration_central_core::org_kek_fence::sync_org_floor_from_ledger;
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::{Clock, IdSource, SyncTime};
-use fleet_storage_schema::workspace_migrations::{central_migrator, kek_ledger_migrator};
+use fleet_storage_schema::workspace_migrations::{central_migrator, fleet_registry_migrator};
 use fleet_store_sqlx::SqliteObjectStore;
 use std::io;
 use std::ops::ControlFlow;
@@ -77,26 +89,30 @@ impl IdSource for SharedIdSource {
     }
 }
 
-/// Separate-restore-domain KEK ledger stored at `<central_root>/kek_ledger.sqlite`.
+/// Separate-restore-domain fleet registry stored at `<central_root>/fleet_registry.sqlite`.
 /// Never stored inside an `<org>.sqlite` database.
-pub struct NativeKekLedger {
+pub struct NativeFleetRegistry {
+    #[cfg(feature = "test-support")]
+    roster_unavailable: std::sync::atomic::AtomicBool,
     path: PathBuf,
     storage: ObjectStorage,
     clock: SharedClock,
     ids: SharedIdSource,
 }
 
-impl NativeKekLedger {
-    /// Opens `<central_root>/kek_ledger.sqlite` using `kek_ledger_migrator()`.
+impl NativeFleetRegistry {
+    /// Opens `<central_root>/fleet_registry.sqlite` using `fleet_registry_migrator()`.
     #[must_use]
     pub fn open_under_root(
         central_root: &Path,
         clock: Arc<dyn Clock>,
         ids: Arc<dyn IdSource>,
     ) -> Self {
-        let path = central_root.join("kek_ledger.sqlite");
-        let storage = ObjectStorage::new(path.clone(), Arc::new(kek_ledger_migrator()));
+        let path = central_root.join("fleet_registry.sqlite");
+        let storage = ObjectStorage::new(path.clone(), Arc::new(fleet_registry_migrator()));
         Self {
+            #[cfg(feature = "test-support")]
+            roster_unavailable: std::sync::atomic::AtomicBool::new(false),
             path,
             storage,
             clock: SharedClock(clock),
@@ -123,7 +139,7 @@ impl NativeKekLedger {
     }
 }
 
-impl KekLedgerPort for NativeKekLedger {
+impl KekLedgerPort for NativeFleetRegistry {
     async fn reserve(&self, write_generation: u32) -> Result<KekReservation, KekLedgerError> {
         self.ops().reserve(write_generation).await
     }
@@ -142,7 +158,7 @@ impl KekLedgerPort for NativeKekLedger {
 }
 
 #[cfg(feature = "test-support")]
-impl collaboration_central_core::kek_ledger::KekLedgerTestSupport for NativeKekLedger {
+impl collaboration_central_core::kek_ledger::KekLedgerTestSupport for NativeFleetRegistry {
     async fn seed_reservation_count(
         &self,
         generation: u32,
@@ -153,20 +169,22 @@ impl collaboration_central_core::kek_ledger::KekLedgerTestSupport for NativeKekL
 }
 
 /// Builds the post-open hook that synchronizes `org_kek_commit_floor` from the
-/// separate-restore-domain `NativeKekLedger` on org-store creation and every open
+/// separate-restore-domain `NativeFleetRegistry` on org-store creation and every open
 /// (Track 1 v5 §4.6).
-pub(crate) fn kek_floor_sync_hook(
-    ledger: Arc<NativeKekLedger>,
+pub(crate) fn fleet_registry_floor_sync_hook(
+    organization: OrganizationId,
+    ledger: Arc<NativeFleetRegistry>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
 ) -> PostOpenHook {
     Arc::new(move |opened: &SqliteObjectStore| {
+        let organization = organization.clone();
         let ledger = ledger.clone();
         let clock = SharedClock(clock.clone());
         let ids = SharedIdSource(ids.clone());
         Box::pin(async move {
             let view = OpenedSqliteStore(opened);
-            sync_org_floor_from_ledger(&view, ledger.as_ref(), &clock, &ids)
+            sync_org_floor_from_ledger(&view, ledger.as_ref(), &organization, &clock, &ids)
                 .await
                 .map(|_| ())
                 .map_err(|error| {
@@ -178,20 +196,21 @@ pub(crate) fn kek_floor_sync_hook(
 }
 
 /// Opens one Tokio org store at `<central_root>/central/<org_id>.sqlite` with
-/// the production `central_migrator()` and automatic open-time `KekLedger`
+/// the production `central_migrator()` and automatic open-time KEK
 /// floor synchronization (Track 1 v5 §4.6).
 #[must_use]
 pub fn open_tokio_org_store(
     central_root: &Path,
     organization_id: &OrganizationId,
-    ledger: Arc<NativeKekLedger>,
+    ledger: Arc<NativeFleetRegistry>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
 ) -> ObjectStorage {
     let dir = central_root.join("central");
     let path = dir.join(format!("{}.sqlite", organization_id.as_str()));
-    ObjectStorage::new(path, Arc::new(central_migrator()))
-        .with_post_open_hook(kek_floor_sync_hook(ledger, clock, ids))
+    ObjectStorage::new(path, Arc::new(central_migrator())).with_post_open_hook(
+        fleet_registry_floor_sync_hook(organization_id.clone(), ledger, clock, ids),
+    )
 }
 
 /// Enumerates all inventoried Tokio org stores under `<central_root>/central/*.sqlite`
@@ -223,4 +242,65 @@ pub fn enumerate_tokio_org_stores(
     }
     stores.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
     Ok(stores)
+}
+
+impl NativeFleetRegistry {
+    #[cfg(feature = "test-support")]
+    pub fn set_roster_unavailable(&self, unavailable: bool) {
+        self.roster_unavailable
+            .store(unavailable, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn roster(
+        &self,
+    ) -> Result<OrganizationRosterStore<'_, ObjectStorage, SharedClock>, StoreFailure> {
+        #[cfg(feature = "test-support")]
+        if self
+            .roster_unavailable
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StoreFailure::Unavailable);
+        }
+        Ok(OrganizationRosterStore::new(&self.storage, &self.clock))
+    }
+}
+
+impl OrganizationRosterRecorder for NativeFleetRegistry {
+    fn record_provisioned_organization<'a>(
+        &'a self,
+        id: &'a OrganizationId,
+    ) -> BoxFuture<'a, Result<(), StoreFailure>> {
+        Box::pin(async move {
+            self.roster()?
+                .record_provisioned_organization(id)
+                .await
+                .map_err(|_| StoreFailure::Unavailable)
+        })
+    }
+}
+
+impl OrganizationRosterPort for NativeFleetRegistry {
+    async fn organization_exists(
+        &self,
+        id: &OrganizationId,
+    ) -> Result<bool, OrganizationRosterError> {
+        self.roster()?.organization_exists(id).await
+    }
+}
+
+impl OrganizationRosterHttpPort for NativeFleetRegistry {
+    async fn answer_roster(
+        &self,
+        request: OrganizationRosterRequest,
+    ) -> Result<OrganizationRosterReply, OrganizationRosterError> {
+        self.roster()?.answer(request).await
+    }
+}
+impl OrganizationRosterHttpPort for crate::TokioWorkspaceHost {
+    async fn answer_roster(
+        &self,
+        request: OrganizationRosterRequest,
+    ) -> Result<OrganizationRosterReply, OrganizationRosterError> {
+        self.fleet_registry().answer_roster(request).await
+    }
 }

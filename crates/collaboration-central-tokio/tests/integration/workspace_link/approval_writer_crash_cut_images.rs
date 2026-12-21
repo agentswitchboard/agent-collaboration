@@ -18,8 +18,9 @@ pub(super) type StoreImages = BTreeMap<String, String>;
 
 const LINK_ADMISSION_ROW: &str = "INSERT INTO login_used_client_link_jtis VALUES";
 
-/// The owner directories under a host root, in order.
-pub(super) const OWNER_DIRECTORIES: [&str; 2] = ["central", "workspace-stores"];
+/// The fleet registry lives directly under the modern root. A copy without it
+/// cannot reopen its stamped organization, even before a writer starts.
+pub(super) const OWNER_DIRECTORIES: [&str; 3] = ["", "central", "workspace-stores"];
 
 /// The entries of one owner directory. Only an absent directory is empty (a
 /// Workspace store is opened lazily, so a root may have none yet); any other
@@ -37,7 +38,7 @@ pub(super) fn owner_directory_entries(
     }
 }
 
-/// The Central organization owner and each Workspace owner under `root`.
+/// The fleet registry, Central organization and Workspace owners under `root`.
 pub(super) fn owner_images(root: &Path) -> Result<StoreImages> {
     let mut images = BTreeMap::new();
     for directory in OWNER_DIRECTORIES {
@@ -52,7 +53,11 @@ pub(super) fn owner_images(root: &Path) -> Result<StoreImages> {
                     .ok_or("owner file name")?
                     .to_string_lossy()
                     .into_owned();
-                images.insert(format!("{directory}/{name}"), whole_store_image(&file)?);
+                let relative = Path::new(directory).join(name);
+                images.insert(
+                    relative.to_string_lossy().into_owned(),
+                    whole_store_image(&file)?,
+                );
             }
         }
     }

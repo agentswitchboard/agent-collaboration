@@ -169,7 +169,7 @@ impl SerializedTransactionStore for ConcurrentReads<'_> {
 
 pub(super) struct NativePorts {
     runtime: Arc<super::support::Runtime>,
-    ledger: Arc<collaboration_central_tokio::NativeKekLedger>,
+    ledger: Arc<collaboration_central_tokio::NativeFleetRegistry>,
     keks: collaboration_central_core::ticket_key_envelope::KekDocument,
     clock: RequestClock,
     ids: ClockIds<RequestClock>,
@@ -181,7 +181,7 @@ impl NativePorts {
         let clock = RequestClock(runtime.runtime().shared_clock());
         Ok(Self {
             runtime,
-            ledger: fixture.host.fixture_kek_ledger(),
+            ledger: fixture.host.fixture_fleet_registry(),
             keks: kek_document()?,
             ids: ClockIds::new(clock.clone()),
             clock,
@@ -193,7 +193,7 @@ impl NativePorts {
     ) -> GenesisCustody<
         '_,
         ObjectStorage,
-        collaboration_central_tokio::NativeKekLedger,
+        collaboration_central_tokio::NativeFleetRegistry,
         NativeMlDsa65,
         NativeSeedKeyWrap,
         RequestClock,
@@ -574,7 +574,7 @@ async fn genesis_publication_at_the_boundary_and_warm_issuance_with_a_closed_led
         host.stamp_organization().await?;
         check_ticket_genesis(host, GenesisScenario::Initialized, async || check_mature_snapshot(f).await).await?;
 
-        let ledger = f.host.fixture_kek_ledger();
+        let ledger = f.host.fixture_fleet_registry();
         if before.len() != 1 || ledger.reservations_committed(1).await? != 1 {
             return Err("expected one floor row and one reservation".into());
         }

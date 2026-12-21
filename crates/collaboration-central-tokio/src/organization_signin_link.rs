@@ -2,7 +2,7 @@
 //!
 //! It serves only Sign-in's internal HTTP calls (organization provisioning,
 //! floor revisions, device login and digests) and the private MCP portal
-//! route. It serves no WebSocket; people dial central's public `/ws/web` and
+//! and organization roster routes. It serves no WebSocket; people dial central's public `/ws/web` and
 //! `/ws/cli` routes directly.
 
 use crate::TokioWorkspaceHost;
@@ -71,7 +71,8 @@ impl OrganizationSignInLink {
             return Err(error.into());
         }
         let router = collaboration_central_core::organization_signin_router(host.clone())
-            .merge(collaboration_central_core::mcp_portal_router(host));
+            .merge(collaboration_central_core::mcp_portal_router(host.clone()))
+            .merge(collaboration_central_core::organization_roster_router(host));
         let stop = CancellationToken::new();
         let stopped = stop.clone();
         let task = tokio::spawn(async move {

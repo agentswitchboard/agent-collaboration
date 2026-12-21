@@ -91,6 +91,9 @@ pub struct CentralRevocationLogEntry {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TicketKeyCustodyError {
+    #[error("stamped organization missing from the fleet registry")]
+    #[serde(rename_all = "camelCase")]
+    OrgNotInRoster { organization_id: OrganizationId },
     #[error("ticket signing key {kid} was not found")]
     #[serde(rename_all = "camelCase")]
     KeyNotFound { kid: String },
@@ -157,6 +160,9 @@ impl From<StoreFailure> for TicketKeyCustodyError {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum OrgKekFenceError {
+    #[error("stamped organization missing from the fleet registry")]
+    #[serde(rename_all = "camelCase")]
+    OrgNotInRoster { organization_id: OrganizationId },
     #[error(
         "stale KEK writer: reservation generation {reservation_generation} is below org floor {org_floor_generation}"
     )]
@@ -212,6 +218,9 @@ impl From<OrgKekFenceError> for TicketKeyCustodyError {
                 reservation_generation,
                 org_floor_generation,
             },
+            OrgKekFenceError::OrgNotInRoster { organization_id } => {
+                Self::OrgNotInRoster { organization_id }
+            }
             OrgKekFenceError::Ledger { error } => Self::Ledger { error },
             OrgKekFenceError::Custody { error } => Self::Custody {
                 kid: String::new(),

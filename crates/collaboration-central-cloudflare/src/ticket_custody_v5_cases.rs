@@ -1,8 +1,8 @@
 //! Step 10 (V5, Dispositions F9 & F10) test-support handlers on real
-//! `CentralObject` + `KekLedgerObject` + `WorkerMlDsa65` + `WorkerSeedKeyWrap`
+//! `CentralObject` + `FleetRegistryObject` + `WorkerMlDsa65` + `WorkerSeedKeyWrap`
 //! inside local `workerd`. Compiled ONLY with `feature = "test-support"`.
 
-use crate::kek_ledger_object::{DoStatementStore, WorkerKekLedger};
+use crate::fleet_registry_object::{DoStatementStore, WorkerFleetRegistry};
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerSeedKeyWrap};
 use crate::statement_store;
 use crate::store_wire::OwnedStatement;
@@ -516,7 +516,7 @@ pub(crate) async fn handle_v5_op(
     op: &str,
     mut request: Request,
 ) -> Result<std::result::Result<Response, Request>> {
-    let ledger = WorkerKekLedger::new(central.env_ref().clone());
+    let ledger = WorkerFleetRegistry::new(central.env_ref().clone());
     let clock = central.clock_ref();
     let ids = central.link_ids_ref();
 

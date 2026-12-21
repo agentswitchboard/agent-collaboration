@@ -595,40 +595,122 @@ crate's `lib.rs` and test files.
 
 ### Manual rules and watch items (no automated check)
 
-#### Watch items (non-blocking until adopted)
-Report watch-item observations under `Advisory (watch: <ID>)`, separate from `Blocking` and `Non-blocking` findings; advisory watch items never block merge.
+#### Blocking manual rules (Owner-adopted)
 
-##### CENTRAL-SEC-01 (watch item, non-blocking until adopted)
+##### CENTRAL-SEC-01 (blocking manual rule)
 
+- **Source.** Owner Review `47554f68` (2026-12-20, `D-PH-1` and
+  `D-PH-4 Option A`) and Owner Decision `D181` (`D-PH-3`, zero-escrow
+  dual-slot custody for Central and Sign-in signing-key KEKs).
 - **Trigger (repo-local only).** The diff adds, renames or removes a
   `.secret(...)` call in `crates/collaboration-central-cloudflare/src/**`, or
   edits `crates/collaboration-central-cloudflare/cloudflare.config.ts`,
   `crates/collaboration-central-cloudflare/cloudflare-link.config.ts` or
   `RELEASE.md`.
   It also triggers when the diff changes which entry points, handlers or other code paths reach an existing `.secret(...)` read or KEK accessor in `crates/collaboration-central-cloudflare/src/**`, including `kek_ledger_object.rs` and `worker_ticket_custody.rs`.
-- **Check (advisory until adopted).** Record whether the PR or release proof
-  receipt covers each point.
-  1. It derives every runtime secret name from the target commit's
-     `.secret(...)` reads for [each Worker](.agents/skills/review-codex-router/references/storage-and-central-parity.md#central-sec-01).
-     Resolve Rust constants such as `TICKET_KEY_WRAP_KEKS_SECRET` to
-     `"TICKET_KEY_WRAP_KEKS"` in
-     `crates/collaboration-central-cloudflare/src/kek_ledger_object.rs`.
-     Never print secret values.
-  2. For each newly required secret, it names the step the operator must take
-     to provision it before deployment.
-  3. Before a staging or production deployment that touches key-custody secrets,
-     it shows a positive key-custody round-trip on staging or identifies the
-     [open `draft` passkey gap](.agents/skills/verify-codex-router/references/central-staging.md#positive-key-custody-round-trip).
-- **Basis.** In one observed deployment, production lacked `TICKET_KEY_WRAP_KEKS`
-  despite equal binding counts (`before == after`). Keep this item non-blocking
-  until the owner adopts it or a second qualifying miss occurs. Cite any
-  owner decision to adopt it as `Source`.
+- **Check (Blocking).**
+
+  **At PR review**
+
+  1. For code or config changes touching `.secret(...)` calls or paths
+     reaching them, require the PR description or linked receipt to list
+     every newly required or changed secret name per Worker (`central` or
+     `central-link`), with zero values. State the operator provisioning
+     step before deployment. Under `D181`, keep Central and Sign-in signing-key
+     KEKs zero-escrow and write-only. Keep external KEK backup steps out of
+     the procedure. Note the downstream obligations
+     in [RELEASE.md §1.5](RELEASE.md#15-code-derived-required-secrets-and-release-receipt),
+     [§3.4](RELEASE.md#34-live-staging-key-custody-verification) and
+     [§3.6](RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity).
+  2. For docs-only `RELEASE.md` edits, check consistency with this rule and
+     the release requirements in §1.5, §3.4, §3.6 and
+     [§4](RELEASE.md#4-production-cloudflare-cutover-explicit-owner-go-required).
+     Live staging and production cutover evidence belongs to release review.
+  3. When the diff implements or modifies `D181` dual-slot signing-key KEK
+     custody (transitions, writer selection, recovery or restore fencing),
+     require a three-lineage security review (`D171`) on that PR, Hegel
+     generated-history and Turmoil interruption proof over the seven-state
+     `state-machine-core` model, and an explicit record of which of `P0-1`
+     through `P0-8` ([RELEASE.md §0.4](RELEASE.md#0-authorization--safety-boundaries))
+     the PR closes.
+
+  **At release / cutover evidence**
+
+  1. Derive required names from the pinned source for
+     [each Worker](.agents/skills/review-codex-router/references/storage-and-central-parity.md#central-sec-01)
+     and target environment. Require
+     `derived_required_secrets ⊆ target_worker_secrets` and, on production,
+     `staging_only_secrets ∩ prod_worker_secrets = ∅`. Record names only
+     in the private `0600` receipt.
+  2. For each newly required secret, require operator provisioning before
+     deployment and bounded `GET /secrets` readback with backoff and at least
+     three attempts available. Under `D181`, keep Central and Sign-in signing-key
+     KEKs zero-escrow and write-only. Keep external KEK backup steps out of
+     the procedure.
+  3. Require steady-state `IssueMachineCapabilityTicket` at every Central
+     staging cutover. When key-custody code or `TICKET_KEY_WRAP_KEKS` changes,
+     require staging `Stage -> Activate -> IssueMachineCapabilityTicket` with
+     the uniform 10-minute `STAGE_INTERVAL_MS` for genesis and rotations.
+     While the
+     [scripted driver is `draft`](.agents/skills/verify-codex-router/references/central-staging.md#positive-key-custody-round-trip),
+     record the gap alongside actual owner-present staging passkey execution,
+     or cite an explicit written Owner Waiver under
+     [RELEASE.md §3.7](RELEASE.md#37-cutover-unverified-boundary-reconciliation).
+     Production cutover of `D181` seven-state dual-slot (`SLOT_A` / `SLOT_B`)
+     signing-key KEK custody also requires Hegel generated-history and Turmoil
+     interruption proof over the `state-machine-core` model, closure of `P0-1`
+     through `P0-8`, live staging dual-slot rotation and disaster-recovery drills
+     (both `draft` until implemented and exercised on live staging), and full
+     three-lineage security review (`D171`) approval under
+     [RELEASE.md §3.4](RELEASE.md#34-live-staging-key-custody-verification).
+  4. For every staging cutover whose candidates include shared Central or
+     Sign-in code, require live self-hosted Tokio and Node Tier 3 proof
+     alongside Cloudflare staging under
+     [RELEASE.md §3.6](RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity).
+     While the cross-repo cutover wrapper is `draft`, require a manual
+     joined run or an explicit written §3.7 Owner Waiver.
+
+- **Basis.** In the 2026-12-19 production deployment, production lacked
+  `TICKET_KEY_WRAP_KEKS` despite equal binding counts (`before == after`),
+  and Owner Review `47554f68` promoted this rule to blocking.
 - **What does not satisfy it.** Equal binding counts alone cannot prove the
   required names are present. Neither a read-only `list` nor a fail-closed
   `stage` refusal without a passkey proves custody.
 - **Retires when** CI requires automated static `.secret(...)` parity in
   `verification/tooling/check-central-worker-bundle.ts` and the deployment
   gate automatically blocks deployment if a required secret is missing.
+
+##### CLI-AUTH-01 (blocking manual rule)
+
+- **Source.** Owner Review `47554f68` (2026-12-20, `D-PH-2`, `B1 = 1a + 2a`, Strictest).
+- **Trigger (repo-local only).** The diff adds or modifies Switchboard /
+  Central user-facing CLI authentication or login code under
+  `crates/codex-router-cli/src/central_command/**` or
+  `crates/central-person-link-client/src/**`, or adds a new Switchboard /
+  Central user-facing CLI login command under `crates/**` (third-party
+  provider account logins such as `provider_account_login.rs` are out of scope).
+- **Check (Blocking).** Every added or modified Switchboard / Central
+  user-facing CLI login flow must support remote or headless sign-in via
+  RFC 8628 `/device` when the browser cannot reach `127.0.0.1` on the CLI host.
+  Enforce `B1 = 1a + 2a` (Strictest) with passkey/2FA step-up within 15 minutes
+  before approval and manual entry of the 8-character `user_code`, omitting
+  `verification_uri_complete` on every approval. Repo-local proof must show
+  the CLI never prints or encodes `verification_uri_complete`, shows the
+  8-character `user_code` and directs manual entry at the verification URI,
+  and links to the `switchboard`
+  sign-in server proof for the 15-minute passkey/2FA step-up window. While
+  the in-flight device-flow deliverable replaces untouched legacy loopback
+  login, bug fixes to existing legacy loopback code that do not add or
+  expand loopback-only login behavior are not blocked by this rule.
+- **What does not satisfy it.** Same-machine Chromium tests that exercise
+  only a `127.0.0.1` loopback callback.
+- **Retires when** loopback-only user CLI login is retired and CI requires an
+  automated non-loopback `/device` end-to-end check.
+
+#### Watch items (non-blocking until adopted)
+Report watch-item observations under `Advisory (watch: <ID>)`, separate from `Blocking` and `Non-blocking` findings; advisory watch items never block merge.
+
+*(None currently.)*
 
 ## What a nudge means
 

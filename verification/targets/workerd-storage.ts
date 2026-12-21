@@ -207,7 +207,7 @@ export function centralTestBundle(): WorkerdBundle {
     // ML-DSA-65 raw-seed import and getPublicKey, as in cloudflare.config.ts.
     compatibilityFlags: ["webcrypto_modern_algorithms"],
     durableObjects: {
-      KEK_LEDGER: "KekLedgerObject",
+      FLEET_REGISTRY: "FleetRegistryObject",
       WORKSPACE_STORE: "WorkspaceStoreObject",
       STORAGE_CASES: "StorageCaseObject",
       DRIVER_SCENARIOS: "DriverScenarioObject",
@@ -359,6 +359,15 @@ function signInWorkers(
       ...workerOptions(signIn.linkBundle),
       name: "verification-private-link",
       durableObjects: {
+        ...(bundle.durableObjects.FLEET_REGISTRY === undefined
+          ? {}
+          : {
+              FLEET_REGISTRY: {
+                className: bundle.durableObjects.FLEET_REGISTRY,
+                scriptName: "verification-central",
+                useSQLite: true,
+              },
+            }),
         CENTRAL: { className, scriptName: "verification-central", useSQLite: true },
       },
     },

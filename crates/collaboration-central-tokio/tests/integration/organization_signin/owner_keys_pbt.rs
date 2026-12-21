@@ -177,7 +177,7 @@ impl Model {
                 let Some((body, answer)) = &self.replay else {
                     return Ok("no_replay");
                 };
-                let ledger = f.host.fixture_kek_ledger();
+                let ledger = f.host.fixture_fleet_registry();
                 let before = ledger.reservations_committed(1).await?;
                 let label = if matches!(action, Action::Replay) {
                     assert_eq!(invoke(f, 61, body.clone()).await?, *answer);
