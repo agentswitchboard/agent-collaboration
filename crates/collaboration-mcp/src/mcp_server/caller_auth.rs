@@ -3,7 +3,7 @@
 use collaboration_client::ConversationActor;
 use collaboration_contracts::{
     AuthenticatedSessionCreator, BearerlessSessionCall, McpAuthenticatedCaller,
-    McpTokenAuthOutcome, SessionMcpTokenAuthenticator,
+    SessionMcpTokenAuthenticator,
 };
 use collaboration_protocol::{McpEndpoint, OperationId, ProviderIdentity, SessionId};
 use rmcp::model::CallToolResult;
@@ -14,7 +14,7 @@ use super::structured_tool_error;
 use crate::session_read_admission::VerifiedHttpCaller;
 
 /// The caller the HTTP auth middleware verified. A request it never saw is unproven.
-fn verified_http_caller(context: &RequestContext<RoleServer>) -> VerifiedHttpCaller {
+pub(super) fn verified_http_caller(context: &RequestContext<RoleServer>) -> VerifiedHttpCaller {
     context
         .extensions
         .get::<http::request::Parts>()
@@ -39,24 +39,12 @@ pub(super) fn authenticated_caller(context: &RequestContext<RoleServer>) -> McpA
 /// The agent caller of an agent tool. A read credential (a workspace ticket or a local owner
 /// proof) reaches only the session read and command tools, so every other tool refuses it here,
 /// before caller binding, admission or any effect.
-pub(super) async fn resolve_agent_caller(
-    context: &RequestContext<RoleServer>,
+pub(crate) fn resolve_agent_caller(
+    caller: VerifiedHttpCaller,
 ) -> Result<McpAuthenticatedCaller, Box<CallToolResult>> {
-    match verified_http_caller(context) {
+    match caller {
         VerifiedHttpCaller::Agent(caller) => Ok(caller),
-        VerifiedHttpCaller::PendingAgent(pending) => match pending.settle().await {
-            McpTokenAuthOutcome::Authenticated(session) => {
-                Ok(McpAuthenticatedCaller::Session(session))
-            }
-            McpTokenAuthOutcome::Rejected | McpTokenAuthOutcome::AwaitingBind(_) => {
-                Err(Box::new(structured_tool_error(serde_json::json!({
-                    "kind": "authenticationRequired",
-                    "stage": "authentication",
-                    "effect": "none",
-                    "message": "session Hop 1 bearer token was revoked before binding completed",
-                }))))
-            }
-        },
+        VerifiedHttpCaller::PendingAgent(_) => Err(Box::new(pending_token_rejected_result())),
         VerifiedHttpCaller::Reader(_) => Err(Box::new(structured_tool_error(serde_json::json!({
             "kind": "readCredentialNotAccepted",
             "stage": "authentication",
@@ -64,6 +52,15 @@ pub(super) async fn resolve_agent_caller(
             "message": "a workspace ticket or local owner proof reaches only the session read and command tools",
         })))),
     }
+}
+
+pub(crate) fn pending_token_rejected_result() -> CallToolResult {
+    structured_tool_error(serde_json::json!({
+        "kind": "authenticationRequired",
+        "stage": "authentication",
+        "effect": "none",
+        "message": "session Hop 1 bearer token was revoked before binding completed",
+    }))
 }
 
 /// Owner-socket-only keep-warm management tools. On `LoopbackTcp`, these are

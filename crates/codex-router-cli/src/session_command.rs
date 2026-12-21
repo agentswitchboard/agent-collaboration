@@ -356,12 +356,13 @@ pub(crate) async fn run_session_admit<W: std::io::Write>(
         }
         AdmitAnswer::Pending(pending) => pending,
     };
-    let origin = resolve_approval_origin(&router_root).await?;
-    let approval_url = approval_link(&origin, &pending.approval_id)?;
+    let approval_url = resolve_approval_origin(&router_root)
+        .await
+        .and_then(|origin| approval_link(&origin, &pending.approval_id));
     write_pending_admission(
         stdout,
         &pending,
-        &approval_url,
+        approval_url.as_deref(),
         arguments.json,
         arguments.wait,
         selection.choice.workspace_source,
@@ -425,6 +426,8 @@ struct AdmissionReport<'a, Summary> {
     workspace_source: WorkspaceSource,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval_url: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval_url_warning: Option<String>,
 }
 
 /// A new chat waits for its Mac owner: print the approval, the owner's
@@ -432,7 +435,7 @@ struct AdmissionReport<'a, Summary> {
 fn write_pending_admission<W: std::io::Write>(
     stdout: &mut W,
     pending: &PendingSessionAdmissionSummary,
-    approval_url: &str,
+    approval_url: Result<&str, &SessionCommandError>,
     json: bool,
     waiting: bool,
     source: WorkspaceSource,
@@ -443,7 +446,8 @@ fn write_pending_admission<W: std::io::Write>(
             &AdmissionReport {
                 summary: pending,
                 workspace_source: source,
-                approval_url: Some(approval_url),
+                approval_url: approval_url.ok(),
+                approval_url_warning: approval_url.err().map(ToString::to_string),
             },
         )?;
         return writeln!(stdout);
@@ -454,7 +458,10 @@ fn write_pending_admission<W: std::io::Write>(
         pending.session_id
     )?;
     writeln!(stdout, "  approval id:        {}", pending.approval_id)?;
-    writeln!(stdout, "  approve in Switchboard: {approval_url}")?;
+    match approval_url {
+        Ok(url) => writeln!(stdout, "  approve in Switchboard: {url}")?,
+        Err(error) => writeln!(stdout, "  approve in Switchboard: unavailable ({error})")?,
+    }
     writeln!(
         stdout,
         "  harness:            {} ({})",
@@ -489,6 +496,7 @@ fn write_admission<W: std::io::Write>(
                 summary: admitted,
                 workspace_source: source,
                 approval_url: None,
+                approval_url_warning: None,
             },
         )?;
         return writeln!(stdout);

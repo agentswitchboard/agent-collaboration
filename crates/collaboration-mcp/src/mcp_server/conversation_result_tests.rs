@@ -377,3 +377,38 @@ fn untyped_lifecycle_rejection_keeps_unknown_fallback() {
     >(Err(rejection), OperationEffect::Unknown);
     assert_eq!(result.structured_content.unwrap()["effect"], "unknown");
 }
+
+#[test]
+fn after_create_with_before_dispatch_source_reports_unknown_effect() {
+    let target: collaboration_protocol::SessionRef = serde_json::from_value(serde_json::json!({
+        "endpoint":{"serviceId":"019f0000-0000-7000-8000-000000000001","endpointId":"codex-local"},
+        "sessionId":"created-thread"
+    }))
+    .expect("target");
+    let id = OperationId::generate();
+    let source = collaboration_client::OperationError::before_dispatch(
+        "connect",
+        Some(target.clone()),
+        collaboration_client::ClientError::Protocol("destination changed"),
+    );
+    let result = super::conversation_tool_result::<()>(
+        Err(collaboration_client::ConversationClientError::AfterCreate {
+            create_operation_id: id.clone(),
+            target: target.clone(),
+            source: Box::new(source.into()),
+        }),
+        None,
+    );
+    let wire = serde_json::to_value(&result).expect("serialized result");
+    let fields = result.structured_content.expect("structured failure");
+    assert_eq!(fields["effect"], "unknown");
+    assert_eq!(fields["target"], serde_json::json!(target));
+    assert_eq!(fields["createOperationId"], serde_json::json!(id));
+    let text: serde_json::Value =
+        serde_json::from_str(wire["content"][0]["text"].as_str().expect("text fallback"))
+            .expect("JSON text");
+    assert_eq!(
+        text, fields,
+        "text clients need the same effect and recovery IDs"
+    );
+}

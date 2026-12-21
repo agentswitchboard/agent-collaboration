@@ -3,7 +3,7 @@
 use crate::AuthenticatedSessionCreator;
 use collaboration_protocol::{
     AdapterOperationFailure, ConversationCreateOutcome, ConversationCreateRequest,
-    ConversationOperationFailure, WorkspaceId,
+    ConversationOperationFailure, SessionRef, WorkspaceId,
 };
 use std::{future::Future, pin::Pin, time::Duration};
 
@@ -17,7 +17,10 @@ pub struct CodexConversationCreate {
 
 #[derive(Debug)]
 pub enum CodexConversationCreateError {
-    Adapter(Box<AdapterOperationFailure>),
+    Adapter {
+        failure: Box<AdapterOperationFailure>,
+        target: Option<SessionRef>,
+    },
     Admission(Box<ConversationOperationFailure>),
 }
 

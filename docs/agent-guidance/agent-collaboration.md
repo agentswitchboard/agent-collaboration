@@ -14,8 +14,9 @@ The CLI and MCP use two kinds of address.
 
 Only chats opened directly by the owner need one-time admission on the enrolled
 Mac. In that chat run `codex-router session admit --json`. A new request returns
-`approvalId` and `approvalUrl` immediately. Give the Mac owner `approvalUrl` to
-approve in Switchboard, then finish with
+`approvalId` immediately. Give the Mac owner `approvalUrl` when available.
+If `approvalUrlWarning` replaces the link, keep the ID and ask the owner to
+open the pending admission in Switchboard. Finish with
 `codex-router session admit --approval-id <id> --wait --json` using the returned ID.
 If the workspace is ambiguous, run `codex-router session default-workspace show --json`
 and include `--workspace <workspace-id>` on both admission calls. See the
@@ -241,6 +242,12 @@ agent-collaboration conversation prompt --endpoint "$ENDPOINT_ID" \
 agent-collaboration turn interrupt --endpoint "$ENDPOINT_ID" \
   --session "$SESSION_ID" --turn "$TURN_ID" --json
 ```
+
+When `--fork` returns `forkCreatePending` (exit 5), the prompt was not sent.
+Inspect `operationId` before prompting the fork. An `afterCreate` failure
+carries `createOperationId`, `target` and an unknown effect. Inspect that
+conversation before retrying. A prompt overload after creation exits 5
+for both `--fork` and `--new`.
 
 A prompt can return a running Codex turn with exit code 0. Follow the reported
 state before treating work as complete. Use `conversation operation show`,

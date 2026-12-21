@@ -31,6 +31,8 @@ use tokio_util::sync::CancellationToken;
 
 /// How many requests one listener runs at once before shedding the rest.
 pub const DEFAULT_CONCURRENT_REQUESTS: usize = 64;
+/// Bound bearer waits separately so a slow bind cannot consume dispatch slots.
+pub const DEFAULT_PENDING_BEARER_WAITERS: usize = 64;
 /// How long shutdown lets running tool calls finish on their own after it cancels them.
 const CALL_GRACE: Duration = Duration::from_secs(10);
 /// How long shutdown waits for aborted calls' connections and tasks to end.
@@ -40,7 +42,7 @@ const ABORTED_CALL_DRAIN: Duration = Duration::from_secs(2);
 /// envelope and escaping, so 4 MiB leaves room without letting one request hold an
 /// unbounded buffer. A shed request is read up to the same bound to name it in the overload
 /// answer.
-const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// What every listener's copy of the collaboration API serves from.
 #[derive(Clone)]
@@ -106,6 +108,14 @@ impl CollaborationApiRouter {
 pub fn collaboration_api_router(
     config: &CollaborationApiConfig,
     listener: CollaborationApiListener,
+) -> CollaborationApiRouter {
+    collaboration_api_router_with_pending_waiters(config, listener, DEFAULT_PENDING_BEARER_WAITERS)
+}
+
+pub(crate) fn collaboration_api_router_with_pending_waiters(
+    config: &CollaborationApiConfig,
+    listener: CollaborationApiListener,
+    pending_waiters: usize,
 ) -> CollaborationApiRouter {
     let mut service_config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
@@ -193,6 +203,18 @@ pub fn collaboration_api_router(
         .layer(middleware::from_fn_with_state(
             admission,
             shed_past_capacity,
+        ))
+        .layer(middleware::from_fn_with_state(
+            crate::pending_bearer_settlement::PendingBearerSettlement {
+                waiters: Arc::new(Semaphore::new(pending_waiters)),
+                tool_calls: tool_calls.clone(),
+                serves_session_reads: config.session_read.is_some(),
+                serves_session_commands: config
+                    .session_read
+                    .as_ref()
+                    .is_some_and(|s| s.commands.is_some()),
+            },
+            crate::pending_bearer_settlement::settle_pending_agent_tool_call,
         ))
         .layer(middleware::from_fn_with_state(
             CallerCredentials {
@@ -368,7 +390,7 @@ async fn next_with_body(parts: axum::http::request::Parts, bytes: Bytes, next: N
 const OVERLOADED_MESSAGE: &str = "Request capacity exceeded; this request was not run. Retry the same operation identity when capacity is available.";
 
 /// The typed tool error a shed tool call receives.
-fn overloaded_tool_result() -> CallToolResult {
+pub(crate) fn overloaded_tool_result() -> CallToolResult {
     crate::mcp_server::structured_tool_error(serde_json::json!({
         "kind": "overloaded",
         "stage": "admission",
@@ -387,7 +409,7 @@ fn overloaded_error() -> ErrorData {
     )
 }
 
-fn json_message_response(message: &ServerJsonRpcMessage) -> Response {
+pub(crate) fn json_message_response(message: &ServerJsonRpcMessage) -> Response {
     match serde_json::to_vec(message) {
         Ok(body) => (
             [(axum::http::header::CONTENT_TYPE, "application/json")],
@@ -398,7 +420,7 @@ fn json_message_response(message: &ServerJsonRpcMessage) -> Response {
     }
 }
 
-fn overloaded_http_response() -> Response {
+pub(crate) fn overloaded_http_response() -> Response {
     (
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         OVERLOADED_MESSAGE,
