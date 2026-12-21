@@ -98,14 +98,14 @@ pub async fn prove_issuer_completion_order(
     }
 
     // Only the actual receipt of the last successful response starts the TTL.
-    host.set_receipt_time(receipt + 299_999).await?;
+    host.set_receipt_time(receipt + 59_999).await?;
     require_status(host.digest_status().await?, 200)?;
     if issuer.fetches() != fetched {
         return Err(
             format!("{order:?} replaced retention before its receipt-based deadline").into(),
         );
     }
-    host.set_receipt_time(receipt + 300_000).await?;
+    host.set_receipt_time(receipt + 60_000).await?;
     require_status(host.digest_status().await?, 503)?;
     if issuer.fetches() != fetched + 1 {
         return Err(format!("{order:?} missed the exact receipt-based expiration").into());

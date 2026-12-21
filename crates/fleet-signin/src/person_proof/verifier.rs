@@ -9,7 +9,7 @@ use super::{
 use crate::IssuerSignatureVerifier;
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::{
-    Clock, Ed25519Verification, Es256Verification, IssuerKeySource, ProofJwk, SignatureValidity,
+    Clock, Es256Verification, IssuerKeySource, MlDsa65Verification, ProofJwk, SignatureValidity,
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -90,19 +90,19 @@ impl PersonHeaderPolicy {
     }
 }
 
-pub struct PersonProofVerifier<Ed, Es, Keys> {
-    signatures: IssuerSignatureVerifier<Ed, Keys>,
+pub struct PersonProofVerifier<Ml, Es, Keys> {
+    signatures: IssuerSignatureVerifier<Ml, Keys>,
     proofs: Es,
     clock: Arc<dyn Clock>,
     policy: PersonRequestPolicy,
 }
 
-impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
-    PersonProofVerifier<Ed, Es, Keys>
+impl<Ml: MlDsa65Verification, Es: Es256Verification, Keys: IssuerKeySource>
+    PersonProofVerifier<Ml, Es, Keys>
 {
     #[must_use]
     pub fn new(
-        signatures: IssuerSignatureVerifier<Ed, Keys>,
+        signatures: IssuerSignatureVerifier<Ml, Keys>,
         proofs: Es,
         clock: Arc<dyn Clock>,
         policy: PersonRequestPolicy,
@@ -136,8 +136,8 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
             &parsed_token.header,
             PersonRequestRefusal::UnsupportedHeader,
         )?;
-        if header.alg != "EdDSA"
-            || header.kid.is_empty()
+        if header.alg != "ML-DSA-65"
+            || !fleet_runtime_ports::canonical_uuid_v7(&header.kid)
             || !header_policy.accepts(header.typ.as_deref())
         {
             return Err(PersonRequestRefusal::UnsupportedHeader);
@@ -167,6 +167,8 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
             Err(
                 fleet_contracts::IssuerSignatureRefusal::Keys(
                     fleet_contracts::IssuerKeysUnavailable::Fetch { .. }
+                    | fleet_contracts::IssuerKeysUnavailable::RegressiveKeySetOrder
+                    | fleet_contracts::IssuerKeysUnavailable::ConflictingKeySetAtSameOrder
                     | fleet_contracts::IssuerKeysUnavailable::RefreshThrottled
                     | fleet_contracts::IssuerKeysUnavailable::InvalidClock,
                 )
@@ -196,11 +198,6 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
             .strip_prefix("DPoP ")
             .filter(|token| !token.is_empty() && !token.contains(char::is_whitespace))
             .ok_or(PersonRequestRefusal::DpopRequired)?;
-        let parsed_token = self
-            .verify_signed_token(token, PersonHeaderPolicy::Admin)
-            .await?;
-        let person: PersonClaims =
-            from_json(&parsed_token.claims, PersonRequestRefusal::PersonClaims)?;
         let proof = CompactJwt::parse(proof)?;
         let proof_header: ProofHeader =
             from_json(&proof.header, PersonRequestRefusal::UnsupportedHeader)?;
@@ -208,6 +205,11 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
             return Err(PersonRequestRefusal::UnsupportedHeader);
         }
         let thumbprint = proof_thumbprint(&proof_header.jwk)?;
+        let parsed_token = self
+            .verify_signed_token(token, PersonHeaderPolicy::Admin)
+            .await?;
+        let person: PersonClaims =
+            from_json(&parsed_token.claims, PersonRequestRefusal::PersonClaims)?;
         match self
             .proofs
             .verify_es256(&proof_header.jwk, &proof.signed, &proof.signature)

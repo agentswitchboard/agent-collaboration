@@ -1,33 +1,8 @@
 //! Native signature mechanics; core owns the sign-in key and token profiles.
 
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use fleet_runtime_ports::{
-    Ed25519Verification, Es256Verification, ProofJwk, SignatureValidity, VerifyFailure,
-};
-use ring::signature::{ECDSA_P256_SHA256_FIXED, ED25519, UnparsedPublicKey};
-
-#[derive(Clone)]
-pub(crate) struct NativeEd25519;
-
-impl Ed25519Verification for NativeEd25519 {
-    async fn verify_ed25519(
-        &self,
-        public_key: &[u8],
-        signed: &[u8],
-        signature: &[u8],
-    ) -> Result<SignatureValidity, VerifyFailure> {
-        Ok(
-            if UnparsedPublicKey::new(&ED25519, public_key)
-                .verify(signed, signature)
-                .is_ok()
-            {
-                SignatureValidity::Valid
-            } else {
-                SignatureValidity::Invalid
-            },
-        )
-    }
-}
+use fleet_runtime_ports::{Es256Verification, ProofJwk, SignatureValidity, VerifyFailure};
 
 #[derive(Clone)]
 pub(crate) struct NativeEs256;

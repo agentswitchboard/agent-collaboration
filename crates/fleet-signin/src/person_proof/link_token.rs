@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{FenceRevision, FleetPermission};
 use fleet_identity_protocol::{OrganizationId, UnixMillis, UnixSeconds};
-use fleet_runtime_ports::{Ed25519Verification, Es256Verification, IssuerKeySource};
+use fleet_runtime_ports::{Es256Verification, IssuerKeySource, MlDsa65Verification};
 use serde::Deserialize;
 use uuid::Uuid;
 use workspace_ids::{MachineId, PersonId};
@@ -19,7 +19,6 @@ use workspace_ids::{MachineId, PersonId};
 const MAX_UPGRADE_LIFETIME_SECONDS: i64 = 60;
 /// A token issued up to this far in Central's future is still accepted.
 const ISSUED_AT_SKEW_SECONDS: i64 = 5;
-const ED25519_SIGNATURE_BYTES: usize = 64;
 
 /// The client surface a person's link was minted for. The CLI and gateway share a route and audience.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -176,8 +175,8 @@ impl CheckedPersonLink {
     }
 }
 
-impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
-    PersonProofVerifier<Ed, Es, Keys>
+impl<Ml: MlDsa65Verification, Es: Es256Verification, Keys: IssuerKeySource>
+    PersonProofVerifier<Ml, Es, Keys>
 {
     pub async fn verify_person_link(
         &self,
@@ -189,7 +188,7 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
         }
         let parsed = CompactJwt::parse(token)?;
         let key_id = self.signed_token_key(&parsed, PersonHeaderPolicy::Link)?;
-        if parsed.signature.len() != ED25519_SIGNATURE_BYTES {
+        if parsed.signature.len() != fleet_runtime_ports::ML_DSA_65_SIGNATURE_BYTES {
             return Err(PersonRequestRefusal::TokenSignature);
         }
         let claims: PersonLinkClaims =

@@ -1,8 +1,9 @@
 use super::*;
 use crate::IssuerKeyCache;
-use fleet_runtime_ports::{KeyFetchFailure, RawJwks, SyncTime, VerifyFailure};
+use crate::issuer_test_support::{TestIssuerCrypto, issuer_signature};
+use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
+use fleet_runtime_ports::{KeyFetchFailure, RawJwks, SyncTime};
 use hegel::generators as gs;
-use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
@@ -40,7 +41,7 @@ impl IssuerKeySource for TestKeys {
         let public = URL_SAFE_NO_PAD.encode(key().public_key().as_ref());
         Ok(RawJwks {
             body: serde_json::to_vec(
-                &json!({"keys":[{"kid":"portal","kty":"OKP","crv":"Ed25519","x":public}]}),
+                &json!({"key_set_order":{"restore_epoch":0,"generation":1},"keys":[{"kid":"019f0000-0000-7000-8000-00000000aa07","kty":"AKP","alg":"ML-DSA-65","use":"sig","pub":public}]}),
             )
             .unwrap(),
             cache_control: None,
@@ -48,34 +49,12 @@ impl IssuerKeySource for TestKeys {
     }
 }
 
-#[derive(Clone)]
-struct TestCrypto;
-impl Ed25519Verification for TestCrypto {
-    async fn verify_ed25519(
-        &self,
-        public: &[u8],
-        signed: &[u8],
-        signature: &[u8],
-    ) -> Result<SignatureValidity, VerifyFailure> {
-        Ok(
-            if UnparsedPublicKey::new(&ED25519, public)
-                .verify(signed, signature)
-                .is_ok()
-            {
-                SignatureValidity::Valid
-            } else {
-                SignatureValidity::Invalid
-            },
-        )
-    }
-}
-
-fn key() -> Ed25519KeyPair {
-    Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap()
+fn key() -> PqdsaKeyPair {
+    PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[7; 32]).unwrap()
 }
 
 fn header() -> Value {
-    json!({"typ":"at+jwt","alg":"EdDSA","kid":"portal"})
+    json!({"typ":"at+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"})
 }
 
 fn claims() -> Value {
@@ -92,7 +71,7 @@ fn sign(header: &Value, claims: &Value) -> String {
     );
     format!(
         "{input}.{}",
-        URL_SAFE_NO_PAD.encode(key().sign(input.as_bytes()).as_ref())
+        URL_SAFE_NO_PAD.encode(issuer_signature(&key(), &input))
     )
 }
 
@@ -118,7 +97,7 @@ async fn verify_for_issuer(
         receipt,
     };
     let signatures = IssuerSignatureVerifier::new(
-        TestCrypto,
+        TestIssuerCrypto,
         source,
         Arc::<IssuerKeyCache>::default(),
         clock.clone(),
@@ -265,7 +244,13 @@ async fn malformed_compact_or_header_does_not_fetch() {
             Err(McpPortalTokenRefusal::Rejected)
         );
     }
-    for (field, value) in [("typ", "JWT"), ("alg", "RS256"), ("kid", "")] {
+    for (field, value) in [
+        ("typ", "JWT"),
+        ("alg", "RS256"),
+        ("alg", "EdDSA"),
+        ("kid", "legacy"),
+        ("kid", ""),
+    ] {
         let mut bad = header();
         bad[field] = json!(value);
         assert_eq!(
@@ -286,7 +271,10 @@ async fn signature_outage_and_expiry_during_fetch_are_distinct() {
     use McpPortalTokenRefusal::{Rejected, Unavailable};
     let token = sign(&header(), &claims());
     let (input, _) = token.rsplit_once('.').unwrap();
-    let forged = format!("{input}.{}", URL_SAFE_NO_PAD.encode([0; 64]));
+    let forged = format!(
+        "{input}.{}",
+        URL_SAFE_NO_PAD.encode([0; fleet_runtime_ports::ML_DSA_65_SIGNATURE_BYTES])
+    );
     assert_eq!(verify(&forged, Some(NOW), 1).await, Err(Rejected));
     assert_eq!(verify(&token, None, 1).await, Err(Unavailable));
     assert_eq!(verify(&token, Some(NOW + 300), 1).await, Err(Rejected));

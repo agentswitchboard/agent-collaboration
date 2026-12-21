@@ -15,8 +15,9 @@ use workspace_model::WorkspaceResult;
 fn with_uncached_key(token: &str) -> Result<String> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     let rest = token.split_once('.').ok_or("token header")?.1;
-    let header =
-        URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","typ":"at+jwt","kid":"stamp-uncached"}"#);
+    let header = URL_SAFE_NO_PAD.encode(
+        br#"{"alg":"ML-DSA-65","typ":"at+jwt","kid":"019f0000-0000-7000-8000-00000000aa12"}"#,
+    );
     Ok(format!("{header}.{rest}"))
 }
 
@@ -72,6 +73,11 @@ async fn machine_link_distinguishes_issuer_cache_outages_from_unknown_keys() -> 
         .central(&organization.to_owned().try_into()?)
         .await?;
     let unknown = with_uncached_key(&fixture.token)?;
+    let mut regressive = signed::published_keys()?;
+    regressive["key_set_order"]["generation"] = json!(0);
+    let mut conflict =
+        signed::published_keys_except(&["019f0000-0000-7000-8000-00000000aa07".to_owned()])?;
+    conflict["key_set_order"]["generation"] = json!(1);
     let phases = [
         (
             Some(IssuerCacheOperation::Read),
@@ -89,15 +95,39 @@ async fn machine_link_distinguishes_issuer_cache_outages_from_unknown_keys() -> 
         ),
         (
             Some(IssuerCacheOperation::Remember),
-            Some(signed::published_keys_except(&["stamp-a".to_owned()])?),
+            Some(signed::published_keys_except(&[
+                "019f0000-0000-7000-8000-00000000aa07".to_owned(),
+            ])?),
+            1,
+            TokenRenewalRefusal::CentralUnavailable,
+            503,
+        ),
+        (
+            None,
+            Some(regressive),
+            1,
+            TokenRenewalRefusal::CentralUnavailable,
+            503,
+        ),
+        (
+            None,
+            Some(conflict),
             1,
             TokenRenewalRefusal::CentralUnavailable,
             503,
         ),
         (None, None, 1, TokenRenewalRefusal::TokenRejected, 401),
     ];
-    // C1: an unknown kid forces a refresh only 30 s after the last received
-    // set, so each fetching step first moves past that cooldown.
+    let digest_client = reqwest::Client::builder()
+        .no_proxy()
+        .unix_socket(fixture.signin_socket.clone())
+        .build()?;
+    let digest = || {
+        digest_client
+            .post("http://localhost/internal/organization-statement-digest")
+            .json(&json!({"organizationId": organization}))
+            .send()
+    };
     let mut advanced = Duration::ZERO;
     for (arm, document, fetch_count, refusal, expected_status) in phases {
         if fetch_count == 1 {
@@ -122,8 +152,17 @@ async fn machine_link_distinguishes_issuer_cache_outages_from_unknown_keys() -> 
             .send()
             .await?;
         assert_eq!(response.status().as_u16(), expected_status);
+        assert_eq!(digest().await?.status().as_u16(), 200);
         assert_eq!(fixture.keys().fetches(), before + fetch_count);
 
+        // A failed refresh at 30 s leaves only 30 s of the retained set's life.
+        // Reacquire it at expiry before testing another independent warm miss.
+        if document.is_some() {
+            fixture.clock.advance(Duration::from_secs(30))?;
+            advanced += Duration::from_secs(30);
+            assert_eq!(digest().await?.status().as_u16(), 200);
+            assert_eq!(fixture.keys().fetches(), before + fetch_count + 1);
+        }
         if fetch_count == 1 {
             fixture.clock.advance(Duration::from_secs(30))?;
             advanced += Duration::from_secs(30);
@@ -132,6 +171,7 @@ async fn machine_link_distinguishes_issuer_cache_outages_from_unknown_keys() -> 
         if let Some(operation) = arm {
             assert!(owner.fail_next_issuer_cache(operation));
         }
+        let refused_publication = document.is_some();
         if let Some(document) = document {
             fixture
                 .keys()
@@ -145,17 +185,14 @@ async fn machine_link_distinguishes_issuer_cache_outages_from_unknown_keys() -> 
             TokenRenewalResult::Refused { reason: refusal }
         );
         assert_eq!(fixture.keys().fetches(), before + fetch_count);
-        // Read, parse and write failure each preserves warm admission with no refresh.
-        let verified = reqwest::Client::builder()
-            .no_proxy()
-            .unix_socket(fixture.signin_socket.clone())
-            .build()?
-            .post("http://localhost/internal/organization-statement-digest")
-            .json(&json!({"organizationId": organization}))
-            .send()
-            .await?;
-        assert_eq!(verified.status().as_u16(), 200);
+        assert_eq!(digest().await?.status().as_u16(), 200);
         assert_eq!(fixture.keys().fetches(), before + fetch_count);
+        if refused_publication {
+            fixture.clock.advance(Duration::from_secs(30))?;
+            advanced += Duration::from_secs(30);
+            assert_eq!(digest().await?.status().as_u16(), 200);
+            assert_eq!(fixture.keys().fetches(), before + fetch_count + 1);
+        }
     }
 
     fixture

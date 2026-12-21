@@ -81,7 +81,7 @@ The merged owner-change/drain case checks that backlog close and its reference
 produce two consecutive changes, both are drained, and replay preserves the cursor.
 
 - `organization_signin` (requires `test-support`, Unix): modern private sign-in
-  routes through `OrganizationSignInLink`, real reqwest/ring verification and
+  routes through `OrganizationSignInLink`, real reqwest and AWS-LC verification and
   loopback JWKS publication, with the owning SQLite files and one `ManualClock`.
   Cases cover stamp initialization/repeats/renewals and competing writers,
   invalid and cold-damaged statements, retired-key refresh, floor delivery,

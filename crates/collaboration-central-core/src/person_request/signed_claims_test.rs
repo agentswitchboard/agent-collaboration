@@ -3,8 +3,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 pub(crate) fn signed_claims_specimens() -> [(&'static str, Value, Value, Value); 2] {
-    let person_header = json!({"alg": "EdDSA", "kid": "stamp-a", "typ": "at+jwt"});
-    let accepted_person_header = json!({"alg": "EdDSA", "kid": "stamp-a"});
+    let person_header =
+        json!({"alg": "ML-DSA-65", "kid": "019f0000-0000-7000-8000-00000000aa07", "typ": "at+jwt"});
+    let accepted_person_header =
+        json!({"alg": "ML-DSA-65", "kid": "019f0000-0000-7000-8000-00000000aa07"});
     let mut wrong_person_header = accepted_person_header.clone();
     wrong_person_header["kid"] = json!(7);
 

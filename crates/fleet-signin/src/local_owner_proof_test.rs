@@ -67,11 +67,11 @@ fn fixed_key_and_payload_give_the_fixed_tag_and_token() {
     assert_eq!(payload.len(), LOCAL_OWNER_PROOF_PAYLOAD_BYTES);
     assert_eq!(fixed_claims().to_payload().as_slice(), payload.as_slice());
 
-    // Independent oracle: ring's HMAC-SHA512 over the domain prefix and the whole payload.
-    let oracle_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA512, &fixed_key());
+    // Independent oracle: AWS-LC's HMAC-SHA512 over the domain prefix and the whole payload.
+    let oracle_key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA512, &fixed_key());
     let mut transcript = b"switchboard/local-owner-proof/v1\0".to_vec();
     transcript.extend(&payload);
-    let tag = ring::hmac::sign(&oracle_key, &transcript);
+    let tag = aws_lc_rs::hmac::sign(&oracle_key, &transcript);
     assert_eq!(tag.as_ref().len(), LOCAL_OWNER_PROOF_TAG_BYTES);
     let expected = format!(
         "lop1.{}.{}",

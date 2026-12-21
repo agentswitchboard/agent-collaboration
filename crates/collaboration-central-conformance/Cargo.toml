@@ -12,7 +12,7 @@ workspace = true
 [features]
 # Both native test-support features reach reqwest, so both carry the post-quantum
 # rustls provider features; neither is ever selected for the wasm32 Worker build.
-signin-test-support = ["dep:approval-request-protocol", "dep:central-storage", "dep:reqwest", "dep:rustls", "dep:chrono", "dep:tokio", "dep:sha2", "dep:ring", "dep:base64", "dep:axum", "dep:serde_json"]
+signin-test-support = ["dep:approval-request-protocol", "dep:central-storage", "dep:reqwest", "dep:rustls", "dep:chrono", "dep:tokio", "dep:sha2", "dep:aws-lc-rs", "dep:base64", "dep:axum", "dep:serde_json"]
 
 session-link-test-support = ["dep:tokio", "dep:approval-request-protocol", "dep:central-engine-model", "dep:chrono","central-link-protocol/test-support", "dep:central-storage", "dep:fleet-identity-protocol", "dep:fleet-rpc", "dep:futures-util", "dep:reqwest-websocket", "dep:rustls", "dep:serde", "dep:serde_json", "serde_json/raw_value", "dep:workspace-ids", "dep:workspace-model"]
 
@@ -42,7 +42,7 @@ reqwest = { workspace = true, features = ["json"], optional = true }
 chrono = { workspace = true, optional = true }
 axum = { workspace = true, optional = true, features = ["http1", "tokio", "json"] }
 base64 = { version = "0.22.1", optional = true }
-ring = { version = "=0.17.14", optional = true }
+aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["alloc", "non-fips"], optional = true }
 rustls = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }

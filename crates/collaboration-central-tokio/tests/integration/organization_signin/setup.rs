@@ -122,8 +122,7 @@ async fn create_lookup_replay_and_name_uniqueness_are_atomic() -> Result {
 async fn expired_digest_returns_verified_facts_but_create_stays_refused() -> Result {
     // Arrange: a genuinely signed stored stamp, then move the one injected clock.
     let fixture = Fixture::new().await?;
-    fixture.ready().await?;
-    let statement = signed::stamp(A, signed::NOW_SECONDS)?;
+    let statement = fixture.ready().await?;
     let expires = signed::NOW_SECONDS - 60 + signed::LIFETIME_SECONDS;
     let later = expires + 1;
     fixture
@@ -139,7 +138,7 @@ async fn expired_digest_returns_verified_facts_but_create_stays_refused() -> Res
     assert_eq!(
         digest.value()?,
         json!({
-            "digest":signed::digest(&statement),"expiresAt":expires,"signingKeyId":"stamp-a"
+            "digest":signed::digest(&statement),"expiresAt":expires,"signingKeyId":"019f0000-0000-7000-8000-00000000aa07"
         })
     );
     assert!(expires < fixture.clock_time());
@@ -167,8 +166,7 @@ async fn expired_digest_returns_verified_facts_but_create_stays_refused() -> Res
 #[tokio::test]
 async fn not_yet_valid_digest_returns_facts_without_live_authority() -> Result {
     let fixture = Fixture::new().await?;
-    fixture.ready().await?;
-    let statement = signed::stamp(A, signed::NOW_SECONDS)?;
+    let statement = fixture.ready().await?;
     let before_issuance = signed::NOW_SECONDS - 120;
     fixture
         .clock
@@ -184,7 +182,7 @@ async fn not_yet_valid_digest_returns_facts_without_live_authority() -> Result {
     assert_eq!(
         reply.value()?,
         json!({"digest":signed::digest(&statement),
-        "expiresAt":signed::NOW_SECONDS-60+signed::LIFETIME_SECONDS,"signingKeyId":"stamp-a"})
+        "expiresAt":signed::NOW_SECONDS-60+signed::LIFETIME_SECONDS,"signingKeyId":"019f0000-0000-7000-8000-00000000aa07"})
     );
     let owner = signed::Person::owner(A, before_issuance)?;
     assert_eq!(

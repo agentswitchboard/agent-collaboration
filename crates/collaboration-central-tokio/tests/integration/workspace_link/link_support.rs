@@ -142,7 +142,7 @@ pub(super) fn renewed_token(
         .and_then(serde_json::Value::as_str)
         .ok_or("original audience")?;
     signed::sign(
-        &json!({"alg":"EdDSA","typ":"at+jwt","kid":"stamp-a"}),
+        &json!({"alg":"ML-DSA-65","typ":"at+jwt","kid":"019f0000-0000-7000-8000-00000000aa07"}),
         &json!({"iss":signed::ISSUER,"aud":audience,"iat":decided_at.0,
             "exp":decided_at.0+600,"grant_expires_at":grant_expires_at.0,
             "organization_id":signed::ORGANIZATION,"client_id":client_id,"azp":client_id,

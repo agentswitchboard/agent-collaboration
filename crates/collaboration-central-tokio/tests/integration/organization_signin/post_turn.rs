@@ -17,7 +17,7 @@ async fn reached_stamp_calls_keep_their_wire_answers_when_post_turn_publication_
     let stale = signed::renewal(A, &unrelated, signed::NOW_SECONDS, 2)?;
     let provision = provision_body(A, &first);
     let digest_bytes = format!(
-        r#"{{"digest":"{}","expiresAt":{},"signingKeyId":"stamp-a"}}"#,
+        r#"{{"digest":"{}","expiresAt":{},"signingKeyId":"019f0000-0000-7000-8000-00000000aa07"}}"#,
         signed::digest(&first),
         signed::NOW_SECONDS - 60 + signed::LIFETIME_SECONDS,
     );

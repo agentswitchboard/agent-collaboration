@@ -260,7 +260,7 @@ opentelemetry_sdk = { version = "0.31.0", features = ["logs", "metrics", "rt-tok
 proptest = "1.11.0"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "0.12.24", default-features = false, features = ["blocking", "rustls-tls-webpki-roots-no-provider"] }
-# Every native TLS client: aws-lc-rs preferring X25519MLKEM768, never ring or FIPS
+# Every native TLS client: aws-lc-rs preferring X25519MLKEM768, no alternate provider or FIPS
 # (pq-cryptography/DEL-03). The provider is installed by switchboard-outbound-tls.
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustix = { version = "1.1.6", features = ["fs", "process", "stdio"] }

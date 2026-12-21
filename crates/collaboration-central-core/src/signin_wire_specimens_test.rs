@@ -53,7 +53,7 @@ fn checked_binding<Contract: DeserializeOwned + serde::Serialize>(
 }
 
 fn fleet_signed_bindings() -> [(&'static str, Vec<WireSpecimen>, WireSpecimen); 5] {
-    let stamp_header = json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"stamp-a"});
+    let stamp_header = json!({"typ":"fleet-organization-stamp+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"});
     let mut invalid_stamp_header = stamp_header.clone();
     invalid_stamp_header["kid"] = json!(10);
     let stamp_first = json!({
@@ -90,7 +90,8 @@ fn fleet_signed_bindings() -> [(&'static str, Vec<WireSpecimen>, WireSpecimen); 
         ),
     ]);
 
-    let machine_header = json!({"typ":"at+jwt","alg":"EdDSA","kid":"issuer-a"});
+    let machine_header =
+        json!({"typ":"at+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"});
     let mut invalid_machine_header = machine_header.clone();
     invalid_machine_header
         .as_object_mut()

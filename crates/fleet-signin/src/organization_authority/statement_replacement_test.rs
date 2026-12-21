@@ -2,8 +2,7 @@ use super::{OfferStamp, ReplayStanding, StampEffect, StampMachine, StampRefusal}
 use crate::organization_authority::{
     StoredOrganizationStamp, StoredStampRead, VerifiedFleetOrganizationStatement,
     fleet_statement_test_support::{
-        claims, header, signed_statement, verified_claims, verified_fixture,
-        verified_foreign_organization, verified_next_key,
+        claims, header, signed_statement, verified_foreign_organization, verifier,
     },
 };
 use fleet_runtime_ports::SyncTime;
@@ -27,16 +26,15 @@ fn stored_stamp_from_fixture(stamp: &FixtureStamp) -> StoredOrganizationStamp {
     )
 }
 async fn first_stamp() -> FixtureStamp {
-    FixtureStamp {
-        compact: signed_statement(&header(), &claims()),
-        verified: verified_fixture().await,
-    }
+    signed_fixture(claims()).await
 }
 async fn signed_fixture(input: serde_json::Value) -> FixtureStamp {
-    FixtureStamp {
-        compact: signed_statement(&header(), &input),
-        verified: verified_claims(input).await,
-    }
+    verified_stamp(signed_statement(&header(), &input)).await
+}
+
+async fn verified_stamp(compact: String) -> FixtureStamp {
+    let verified = verifier().0.verify(&compact).await.unwrap();
+    FixtureStamp { compact, verified }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -190,11 +188,8 @@ async fn fleet_replacement_original_setup_replay_preserves_the_replacement() {
     let mut input = claims();
     input["replaces"] = json!(original.digest().as_str());
     let mut next_header = header();
-    next_header["kid"] = json!("next-stamp-fixture");
-    let stored = FixtureStamp {
-        compact: signed_statement(&next_header, &input),
-        verified: verified_next_key(input).await,
-    };
+    next_header["kid"] = json!("019f0000-0000-7000-8000-00000000aa08");
+    let stored = verified_stamp(signed_statement(&next_header, &input)).await;
     assert_ne!(original.key_id(), stored.key_id());
     let before_digest = stored.digest().clone();
     let before_key = stored.key_id().to_owned();
@@ -214,9 +209,10 @@ async fn fleet_replacement_never_changes_the_stored_organization() {
     foreign_claims["sub"] =
         json!(crate::organization_authority::fleet_statement_test_support::FOREIGN_ORGANIZATION);
     foreign_claims["organization_id"] = foreign_claims["sub"].clone();
+    let compact = signed_statement(&header(), &foreign_claims);
     let foreign = FixtureStamp {
-        compact: signed_statement(&header(), &foreign_claims),
-        verified: verified_foreign_organization().await,
+        verified: verified_foreign_organization(&compact).await,
+        compact,
     };
 
     let decision = offer_fixture_stamp(Some(&stored), &foreign);

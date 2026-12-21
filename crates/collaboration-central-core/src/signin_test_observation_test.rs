@@ -29,7 +29,8 @@ fn fixture_id(suffix: usize) -> String {
 }
 fn statement() -> String {
     // Deliberately not a valid stamp profile: the observer reads bytes, not trust.
-    let header = URL_SAFE_NO_PAD.encode(br#"{"typ":"t","alg":"EdDSA","kid":"key-observed"}"#);
+    let header = URL_SAFE_NO_PAD
+        .encode(br#"{"typ":"t","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"}"#);
     let claims = URL_SAFE_NO_PAD.encode(br#"{"iat":1800000000,"exp":1800003600}"#);
     format!("{header}.{claims}.signature")
 }
@@ -149,13 +150,16 @@ async fn one_snapshot_reads_all_modern_rows_and_writes_nothing() {
         stamp.digest,
         format!("{:x}", Sha256::digest(statement().as_bytes()))
     );
-    assert_eq!(stamp.key_id.as_deref(), Some("key-observed"));
+    assert_eq!(
+        stamp.key_id.as_deref(),
+        Some("019f0000-0000-7000-8000-00000000aa07")
+    );
     assert_eq!(stamp.expires_at, Some(1_800_003_600));
     assert_eq!(
         serde_json::to_value(stamp).unwrap(),
         json!({
             "digest":format!("{:x}",Sha256::digest(statement().as_bytes())),
-            "keyId":"key-observed","expiresAt":1_800_003_600
+            "keyId":"019f0000-0000-7000-8000-00000000aa07","expiresAt":1_800_003_600
         })
     );
     assert_eq!(

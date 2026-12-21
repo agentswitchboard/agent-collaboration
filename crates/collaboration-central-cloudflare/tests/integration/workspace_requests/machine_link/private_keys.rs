@@ -63,7 +63,7 @@ async fn private_keys_admission_and_cache_rejects_public_url_build() -> Result<(
         let mut claims = signed::claims(ORGANIZATION, now);
         claims["iat"] = json!(issued);
         signed::sign(
-            &json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"unpublished"}),
+            &json!({"typ":"fleet-organization-stamp+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa11"}),
             &claims,
             9,
         )

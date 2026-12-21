@@ -5,7 +5,7 @@ use fleet_contracts::ClientId;
 use fleet_contracts::{MachinePrincipal, MachineTokenClaims};
 use fleet_identity_protocol::{EnrollmentId, OrganizationId, UnixMillis, UnixSeconds};
 use fleet_runtime_ports::Clock;
-use fleet_runtime_ports::{Ed25519Verification, IssuerKeySource, SignatureValidity};
+use fleet_runtime_ports::{IssuerKeySource, MlDsa65Verification, SignatureValidity};
 use std::sync::Arc;
 use workspace_ids::MachineId;
 
@@ -72,16 +72,16 @@ pub enum MachineTokenRefusal {
     Unavailable,
 }
 
-pub struct MachineTokenVerifier<Ed, Keys> {
-    signatures: IssuerSignatureVerifier<Ed, Keys>,
+pub struct MachineTokenVerifier<Ml, Keys> {
+    signatures: IssuerSignatureVerifier<Ml, Keys>,
     clock: Arc<dyn Clock>,
     policy: MachineTokenPolicy,
 }
 
-impl<Ed: Ed25519Verification, Keys: IssuerKeySource> MachineTokenVerifier<Ed, Keys> {
+impl<Ml: MlDsa65Verification, Keys: IssuerKeySource> MachineTokenVerifier<Ml, Keys> {
     #[must_use]
     pub fn new(
-        signatures: IssuerSignatureVerifier<Ed, Keys>,
+        signatures: IssuerSignatureVerifier<Ml, Keys>,
         clock: Arc<dyn Clock>,
         policy: MachineTokenPolicy,
     ) -> Self {
@@ -101,12 +101,15 @@ impl<Ed: Ed25519Verification, Keys: IssuerKeySource> MachineTokenVerifier<Ed, Ke
             return Err(MachineTokenRefusal::Unavailable);
         }
         let parsed = CompactMachineToken::parse(token)?;
-        if parsed.signature.len() != 64 {
+        if parsed.signature.len() != fleet_runtime_ports::ML_DSA_65_SIGNATURE_BYTES {
             return Err(MachineTokenRefusal::Rejected);
         }
         let header: MachineAccessTokenHeader =
             serde_json::from_slice(&parsed.header).map_err(|_| MachineTokenRefusal::Rejected)?;
-        if header.alg != "EdDSA" || header.typ != "at+jwt" || header.kid.is_empty() {
+        if header.alg != "ML-DSA-65"
+            || header.typ != "at+jwt"
+            || !fleet_runtime_ports::canonical_uuid_v7(&header.kid)
+        {
             return Err(MachineTokenRefusal::Rejected);
         }
         let claims: MachineAccessTokenClaims =
@@ -127,6 +130,8 @@ impl<Ed: Ed25519Verification, Keys: IssuerKeySource> MachineTokenVerifier<Ed, Ke
                 fleet_contracts::IssuerSignatureRefusal::Keys(
                     fleet_contracts::IssuerKeysUnavailable::MalformedKeySet
                     | fleet_contracts::IssuerKeysUnavailable::CacheUnavailable
+                    | fleet_contracts::IssuerKeysUnavailable::RegressiveKeySetOrder
+                    | fleet_contracts::IssuerKeysUnavailable::ConflictingKeySetAtSameOrder
                     | fleet_contracts::IssuerKeysUnavailable::RefreshThrottled
                     | fleet_contracts::IssuerKeysUnavailable::InvalidClock
                     | fleet_contracts::IssuerKeysUnavailable::Fetch { .. },

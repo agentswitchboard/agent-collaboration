@@ -41,7 +41,7 @@ impl StampTrace {
                     json!({
                         "digest": digest(self.fixture_statement_at(index)),
                         "expiresAt": NOW_SECONDS - 60 + super::LIFETIME_SECONDS + i64::try_from(index).unwrap_or(0),
-                        "signingKeyId": "stamp-a",
+                        "signingKeyId": "019f0000-0000-7000-8000-00000000aa07",
                     }),
                 ),
             };

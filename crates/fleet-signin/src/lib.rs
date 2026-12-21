@@ -19,6 +19,9 @@ mod fence_revision;
 pub use fence_revision::{FenceRevision, FenceRevisionError};
 pub mod person_proof;
 
+#[cfg(test)]
+mod issuer_test_support;
+
 mod issuer_key_cache;
 mod issuer_key_resolution;
 mod issuer_signature_verifier;

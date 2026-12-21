@@ -168,13 +168,10 @@ impl Fixture {
     pub async fn snapshot(&self) -> Result<(Vec<Vec<SqlValue>>, Vec<Vec<SqlValue>>)> {
         Ok((self.rows(A,"SELECT id,organization_statement,created_at,updated_at FROM signin_organization_identity ORDER BY id",vec![]).await?,self.rows(A,"SELECT id,request_id,kind,origin,actor_person_id,permission_checked,target_id,created_at,updated_at FROM signin_change_records ORDER BY id",vec![]).await?))
     }
-    pub async fn ready(&self) -> Result {
-        if self
-            .provision(A, &signed::stamp(A, signed::NOW_SECONDS)?)
-            .await?
-            .status
-            != 200
-        {
+    /// Return the exact compact sent to Central. Signing the same claims again changes the digest.
+    pub async fn ready(&self) -> Result<String> {
+        let statement = signed::stamp(A, signed::NOW_SECONDS)?;
+        if self.provision(A, &statement).await?.status != 200 {
             return Err("fixture provisioning refused".into());
         }
         for floor in [
@@ -186,7 +183,7 @@ impl Fixture {
                 return Err("fixture floor refused".into());
             }
         }
-        Ok(())
+        Ok(statement)
     }
     pub async fn reopen(&mut self) -> Result {
         if let Some(link) = self.link.take() {

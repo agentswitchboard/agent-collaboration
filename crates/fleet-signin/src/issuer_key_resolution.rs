@@ -30,6 +30,16 @@ pub(crate) async fn resolve_issuer_key<Source: IssuerKeySource>(
     if let Some(last) = flight.as_ref().filter(|last| last.source == configured) {
         let joined = cache.finished_fetches() != seen;
         let cooling_down = elapsed_ms(now, last.started_at) < FORCED_REFRESH_COOLDOWN_MS;
+        // A waiter on a refused publication must not turn a miss into a 401.
+        if let Some(Err((
+            settled,
+            refusal @ (IssuerKeysUnavailable::RegressiveKeySetOrder
+            | IssuerKeysUnavailable::ConflictingKeySetAtSameOrder),
+        ))) = last.outcome
+            && (joined || elapsed_ms(now, settled) < FORCED_REFRESH_COOLDOWN_MS)
+        {
+            return retained_after_refusal(fresh.as_ref(), key_id, refusal);
+        }
         if let Some(keys) = fresh.as_ref()
             && (joined
                 || cooling_down
@@ -68,7 +78,28 @@ pub(crate) async fn resolve_issuer_key<Source: IssuerKeySource>(
         Err(refusal) => Err((receipt_time(clock)?, *refusal)),
     });
     cache.finish_fetch();
-    Ok(fetched?.key(key_id).cloned())
+    match fetched {
+        Ok(keys) => Ok(keys.key(key_id).cloned()),
+        Err(reason @ IssuerKeysUnavailable::RegressiveKeySetOrder) => retained_after_refusal(
+            cache.fresh(configured, receipt_time(clock)?)?.as_ref(),
+            key_id,
+            reason,
+        ),
+        Err(reason) => Err(reason),
+    }
+}
+
+fn retained_after_refusal(
+    fresh: Option<&crate::issuer_key_cache::CachedIssuerKeys>,
+    key_id: &IssuerKeyId,
+    reason: IssuerKeysUnavailable,
+) -> Result<Option<IssuerVerificationKey>, IssuerKeysUnavailable> {
+    if reason == IssuerKeysUnavailable::RegressiveKeySetOrder
+        && let Some(key) = fresh.and_then(|keys| keys.key(key_id))
+    {
+        return Ok(Some(key.clone()));
+    }
+    Err(reason)
 }
 
 fn elapsed_ms(now: DateTime<Utc>, then: DateTime<Utc>) -> i64 {
@@ -79,7 +110,7 @@ async fn fetch_keys<Source: IssuerKeySource>(
     source: &Source,
     cache: &IssuerKeyCache,
     clock: &dyn Clock,
-) -> Result<IssuerKeySet, IssuerKeysUnavailable> {
+) -> Result<std::sync::Arc<IssuerKeySet>, IssuerKeysUnavailable> {
     let response = source
         .fetch_issuer_keys()
         .await

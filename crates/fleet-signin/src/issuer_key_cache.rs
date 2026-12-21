@@ -1,33 +1,33 @@
-//! Issuer key decoding and five-minute retention, separate from legacy Access.
+//! Issuer key decoding and one-minute retention, separate from legacy Access.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use fleet_contracts::{IssuerKeyId, IssuerKeysUnavailable};
-use fleet_runtime_ports::RawJwks;
+use fleet_runtime_ports::{MlDsa65PublicKey, RawJwks, canonical_uuid_v7};
 use serde::Deserialize;
 use state_machine_core::{
-    EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition,
+    EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
 };
-use std::{collections::BTreeSet, sync::Mutex};
+use std::sync::{Arc, Mutex};
 
-const MAXIMUM_KEY_AGE_SECONDS: u64 = 300;
+const MAXIMUM_KEY_AGE_SECONDS: u64 = 60;
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 pub(crate) const FORCED_REFRESH_COOLDOWN_MS: i64 = 30_000;
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct IssuerVerificationKey {
-    key_id: IssuerKeyId,
-    public_key: [u8; 32],
+    public_key: Arc<MlDsa65PublicKey>,
 }
 
 impl IssuerVerificationKey {
-    #[must_use]
-    pub(crate) const fn public_key(&self) -> &[u8; 32] {
+    pub(crate) fn public_key(&self) -> &MlDsa65PublicKey {
         &self.public_key
     }
 }
 
-#[derive(Clone)]
+#[derive(Eq, PartialEq)]
 pub(crate) struct IssuerKeySet {
-    keys: Vec<IssuerVerificationKey>,
+    order: KeySetOrder,
+    keys: Vec<(IssuerKeyId, IssuerVerificationKey)>,
 }
 
 pub(crate) struct IssuerKeyFetch {
@@ -36,77 +36,79 @@ pub(crate) struct IssuerKeyFetch {
     pub(crate) outcome: Option<Result<(), (DateTime<Utc>, IssuerKeysUnavailable)>>,
 }
 
-// This is a projection of the provider-owned public JWK envelope. Registered
-// extensions may be present; every field used for verification is typed here.
+// Serde's derived struct reader also accepts positional arrays. Each JWKS
+// record must be a JSON object, with duplicate and unknown fields refused.
+struct JwksObject<Record>(Record);
+
+impl<'de, Record: Deserialize<'de>> Deserialize<'de> for JwksObject<Record> {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        approval_request_protocol::decode_named_map(input).map(Self)
+    }
+}
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PublishedIssuerKeys {
-    keys: Vec<PublishedIssuerKey>,
+    keys: Vec<JwksObject<PublishedIssuerKey>>,
+    key_set_order: JwksObject<KeySetOrder>,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(deny_unknown_fields)]
+struct KeySetOrder {
+    restore_epoch: u64,
+    generation: u64,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PublishedIssuerKey {
-    #[serde(rename = "kid")]
-    key_id: IssuerKeyId,
-    #[serde(rename = "kty")]
-    _key_type: IssuerKeyType,
-    #[serde(rename = "crv")]
-    _curve: IssuerKeyCurve,
-    #[serde(rename = "x")]
-    public_key_base64: String,
-    #[serde(rename = "alg")]
-    _algorithm: Option<IssuerKeyAlgorithm>,
+    kid: IssuerKeyId,
+    kty: String,
+    alg: String,
     #[serde(rename = "use")]
-    _key_use: Option<IssuerKeyUse>,
-}
-
-#[derive(Deserialize)]
-enum IssuerKeyType {
-    #[serde(rename = "OKP")]
-    OctetKeyPair,
-}
-
-#[derive(Deserialize)]
-enum IssuerKeyCurve {
-    Ed25519,
-}
-
-#[derive(Deserialize)]
-enum IssuerKeyAlgorithm {
-    #[serde(rename = "EdDSA")]
-    EdDsa,
-}
-
-#[derive(Deserialize)]
-enum IssuerKeyUse {
-    #[serde(rename = "sig")]
-    Signature,
+    key_use: String,
+    #[serde(rename = "pub")]
+    public_key_base64: String,
 }
 
 impl IssuerKeySet {
     fn decode(bytes: &[u8]) -> Result<Self, IssuerKeysUnavailable> {
-        let published: PublishedIssuerKeys =
-            serde_json::from_slice(bytes).map_err(|_| IssuerKeysUnavailable::MalformedKeySet)?;
-        let mut identities = BTreeSet::new();
-        let mut keys = Vec::with_capacity(published.keys.len());
-        for published in published.keys {
-            if !identities.insert(published.key_id.clone()) {
-                return Err(IssuerKeysUnavailable::MalformedKeySet);
-            }
-            let public_key = URL_SAFE_NO_PAD
-                .decode(published.public_key_base64)
-                .map_err(|_| IssuerKeysUnavailable::MalformedKeySet)?
-                .try_into()
-                .map_err(|_| IssuerKeysUnavailable::MalformedKeySet)?;
-            keys.push(IssuerVerificationKey {
-                key_id: published.key_id,
-                public_key,
-            });
+        let malformed = IssuerKeysUnavailable::MalformedKeySet;
+        let JwksObject(published): JwksObject<PublishedIssuerKeys> =
+            serde_json::from_slice(bytes).map_err(|_| malformed)?;
+        let JwksObject(order) = published.key_set_order;
+        if !(1..=3).contains(&published.keys.len())
+            || order.restore_epoch > MAX_SAFE_INTEGER
+            || order.generation > MAX_SAFE_INTEGER
+        {
+            return Err(malformed);
         }
-        Ok(Self { keys })
+        let mut keys = Vec::with_capacity(published.keys.len());
+        for JwksObject(key) in published.keys {
+            if key.kty != "AKP"
+                || key.alg != "ML-DSA-65"
+                || key.key_use != "sig"
+                || !canonical_uuid_v7(key.kid.as_str())
+                || keys.iter().any(|(id, _)| id == &key.kid)
+                || key.public_key_base64.len() != 2_603
+            {
+                return Err(malformed);
+            }
+            // URL_SAFE_NO_PAD rejects both padding and nonzero trailing bits.
+            let bytes = URL_SAFE_NO_PAD
+                .decode(key.public_key_base64)
+                .map_err(|_| malformed)?;
+            let public_key = Arc::new(MlDsa65PublicKey::try_from(bytes).map_err(|_| malformed)?);
+            keys.push((key.kid, IssuerVerificationKey { public_key }));
+        }
+        Ok(Self { order, keys })
     }
 
     pub(crate) fn key(&self, key_id: &IssuerKeyId) -> Option<&IssuerVerificationKey> {
-        self.keys.iter().find(|key| &key.key_id == key_id)
+        self.keys
+            .iter()
+            .find_map(|(id, key)| (id == key_id).then_some(key))
     }
 }
 
@@ -131,8 +133,8 @@ pub enum IssuerCacheOperation {
 
 #[derive(Clone)]
 pub(crate) struct CachedIssuerKeys {
-    source: String,
-    keys: IssuerKeySet,
+    source: Arc<str>,
+    keys: Arc<IssuerKeySet>,
     expires_at: DateTime<Utc>,
     zero_age: bool,
 }
@@ -176,10 +178,17 @@ impl EventTag for RememberSet {
     }
 }
 
-enum CacheRefusal {}
+#[derive(Debug, Eq, PartialEq)]
+enum CacheRefusal {
+    RegressiveKeySetOrder,
+    ConflictingKeySetAtSameOrder,
+}
 impl RefusalTag for CacheRefusal {
     fn refusal_tag(&self) -> &'static str {
-        match *self {}
+        match self {
+            Self::RegressiveKeySetOrder => "regressiveKeySetOrder",
+            Self::ConflictingKeySetAtSameOrder => "conflictingKeySetAtSameOrder",
+        }
     }
 }
 
@@ -191,11 +200,23 @@ impl StateMachine for IssuerCacheMachine {
     type Error = CacheRefusal;
 
     fn transition(state: &IssuerCacheState, event: RememberSet) -> StateMachineResult<Self> {
-        match state {
-            IssuerCacheState::Empty | IssuerCacheState::Retained(_) => {
-                Ok((IssuerCacheState::Retained(event.0), vec![]))
+        let next = event.0;
+        if let IssuerCacheState::Retained(current) = state
+            && current.source == next.source
+        {
+            match next.keys.order.cmp(&current.keys.order) {
+                std::cmp::Ordering::Less => {
+                    return Err(TransitionError::Domain(CacheRefusal::RegressiveKeySetOrder));
+                }
+                std::cmp::Ordering::Equal if next.keys != current.keys => {
+                    return Err(TransitionError::Domain(
+                        CacheRefusal::ConflictingKeySetAtSameOrder,
+                    ));
+                }
+                std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => {}
             }
         }
+        Ok((IssuerCacheState::Retained(next), vec![]))
     }
     fn transitions() -> &'static [Transition] {
         &[
@@ -254,7 +275,7 @@ impl IssuerKeyCache {
             .map_err(|_| IssuerKeysUnavailable::CacheUnavailable)?;
         match &*cached {
             IssuerCacheState::Retained(entry)
-                if entry.source == configured_source && now < entry.expires_at =>
+                if entry.source.as_ref() == configured_source && now < entry.expires_at =>
             {
                 Ok(Some(entry.clone()))
             }
@@ -286,8 +307,8 @@ impl IssuerKeyCache {
         configured_source: String,
         response: RawJwks,
         received_at: DateTime<Utc>,
-    ) -> Result<IssuerKeySet, IssuerKeysUnavailable> {
-        let keys = IssuerKeySet::decode(&response.body)?;
+    ) -> Result<Arc<IssuerKeySet>, IssuerKeysUnavailable> {
+        let keys = Arc::new(IssuerKeySet::decode(&response.body)?);
         let max_age = response
             .cache_control
             .as_deref()
@@ -317,13 +338,24 @@ impl IssuerKeyCache {
         let (replacement, _) = IssuerCacheMachine::transition(
             &cached,
             RememberSet(CachedIssuerKeys {
-                source: configured_source,
+                source: configured_source.into(),
                 keys: keys.clone(),
                 expires_at,
                 zero_age: max_age == 0,
             }),
         )
-        .map_err(|_| IssuerKeysUnavailable::CacheUnavailable)?;
+        .map_err(|reason| match reason {
+            TransitionError::NotAllowed { .. } | TransitionError::Stale => {
+                IssuerKeysUnavailable::CacheUnavailable
+            }
+            TransitionError::Domain(CacheRefusal::RegressiveKeySetOrder) => {
+                IssuerKeysUnavailable::RegressiveKeySetOrder
+            }
+            TransitionError::Domain(reason @ CacheRefusal::ConflictingKeySetAtSameOrder) => {
+                tracing::warn!(reason = reason.refusal_tag(), "issuer key set refused");
+                IssuerKeysUnavailable::ConflictingKeySetAtSameOrder
+            }
+        })?;
         *cached = replacement;
         Ok(keys)
     }

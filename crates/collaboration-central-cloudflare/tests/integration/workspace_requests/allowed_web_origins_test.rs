@@ -165,7 +165,7 @@ async fn workerd_dual_origins_upgrade_and_narrow_without_widening_issuer_trust()
     .unwrap();
     claims["iss"] = json!(APP_ORIGIN);
     let wrong_issuer = signed::sign(
-        &json!({"typ":"at+jwt","alg":"EdDSA","kid":"stamp-a"}),
+        &json!({"typ":"at+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"}),
         &claims,
         7,
     )

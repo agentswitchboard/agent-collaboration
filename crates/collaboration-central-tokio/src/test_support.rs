@@ -266,7 +266,7 @@ impl MachineLinkFixture {
             json!(machine_id),
         )?;
         signed::sign(
-            &json!({"alg":"EdDSA","typ":"at+jwt","kid":"stamp-a"}),
+            &json!({"alg":"ML-DSA-65","typ":"at+jwt","kid":"019f0000-0000-7000-8000-00000000aa07"}),
             &claims,
             7,
         )

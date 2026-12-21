@@ -34,8 +34,11 @@ async fn refused_statement_emits_one_closed_observation_and_no_statement_materia
     for part in statement.split('.').chain(invalid.split('.')) {
         assert!(!logs.contains(part), "observation leaked compact segment");
     }
-    assert!(!logs.contains("stamp-a"), "observation leaked key id");
-    assert_eq!(f.provision().await.0, 200);
+    assert!(
+        !logs.contains("019f0000-0000-7000-8000-00000000aa07"),
+        "observation leaked key id"
+    );
+    assert_eq!(f.provision_statement(&statement).await.0, 200);
     assert_eq!(
         f.host
             .captured_logs()
@@ -64,7 +67,12 @@ fn assert_safe_logs(logs: &str, compacts: &[String], label: &str) {
             "{label}: log leaked credential digest"
         );
     }
-    for key_id in ["stamp-a", "stamp-b", "stamp-z", "unreachable-key"] {
+    for key_id in [
+        "019f0000-0000-7000-8000-00000000aa07",
+        "019f0000-0000-7000-8000-00000000aa08",
+        "019f0000-0000-7000-8000-00000000aa10",
+        "019f0000-0000-7000-8000-00000000aa14",
+    ] {
         assert!(
             !logs.contains(key_id),
             "{label}: log leaked a key identifier"
@@ -232,7 +240,7 @@ async fn unreachable_real_jwks_source_emits_one_unavailable_classification_witho
     let compact = signed::statement_with_header(
         ORG,
         NOW_SECONDS,
-        json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"unreachable-key"}),
+        json!({"typ":"fleet-organization-stamp+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa14"}),
         9,
     )
     .unwrap();

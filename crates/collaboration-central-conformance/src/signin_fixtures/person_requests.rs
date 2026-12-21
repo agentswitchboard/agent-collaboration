@@ -1,8 +1,8 @@
 //! Signed person fixtures: identities, admin-audience tokens and real P-256 proofs.
 use super::{ADMIN_AUDIENCE, ISSUER, PUBLIC_ORIGIN, sign};
 use crate::ConformanceResult;
+use aws_lc_rs::signature::KeyPair;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ring::signature::KeyPair;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -129,7 +129,7 @@ impl Person {
         });
         adjust(&mut claims);
         sign(
-            &json!({"typ":"at+jwt","alg":"EdDSA","kid":"stamp-a"}),
+            &json!({"typ":"at+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"}),
             &claims,
             7,
         )
@@ -167,16 +167,16 @@ impl Person {
 
 /// A person's DPoP key, generated per test; its public JWK is what the token binds.
 pub struct ProofKey {
-    pair: ring::signature::EcdsaKeyPair,
-    rng: ring::rand::SystemRandom,
+    pair: aws_lc_rs::signature::EcdsaKeyPair,
+    rng: aws_lc_rs::rand::SystemRandom,
 }
 impl ProofKey {
     pub fn generate() -> ConformanceResult<Self> {
-        use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
-        let rng = ring::rand::SystemRandom::new();
+        use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+        let rng = aws_lc_rs::rand::SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
             .map_err(|_| "proof key generation")?;
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref())
             .map_err(|_| "proof key import")?;
         Ok(Self { pair, rng })
     }

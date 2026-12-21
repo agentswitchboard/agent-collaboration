@@ -1,6 +1,7 @@
 //! Native sign-in trust: real HTTP key publication and Fleet issuer cache.
 
-use crate::sign_in_crypto::{NativeEd25519, NativeEs256};
+use crate::runtime_crypto::NativeMlDsa65;
+use crate::sign_in_crypto::NativeEs256;
 use collaboration_central_core::{
     SignInTrustSettings,
     organization_authority::{PersonLinkAudiences, SignInVerification, SignInVerifiers},
@@ -109,7 +110,7 @@ impl NativeSignInTrust {
         };
         let signatures = || {
             let verifier = IssuerSignatureVerifier::new(
-                NativeEd25519,
+                NativeMlDsa65,
                 keys(),
                 self.cache.clone(),
                 clock.clone(),
@@ -120,7 +121,7 @@ impl NativeSignInTrust {
             }
         };
         let statement_verifier = FleetOrganizationStatementVerifier::new(
-            NativeEd25519,
+            NativeMlDsa65,
             keys(),
             self.cache.clone(),
             clock.clone(),

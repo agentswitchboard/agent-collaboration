@@ -21,7 +21,9 @@ pub const ORGANIZATION_STATEMENT_DIGEST_ROUTE: &str = "/internal/organization-st
 pub struct OrganizationStatement(String);
 
 /// Large enough for the closed stamp profile; a bound, not the profile check.
-const MAXIMUM_STATEMENT_BYTES: usize = 4096;
+impl OrganizationStatement {
+    pub const MAXIMUM_STATEMENT_BYTES: usize = 8_192;
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("organization statement is not a bounded compact JWS")]
@@ -37,7 +39,7 @@ impl TryFrom<String> for OrganizationStatement {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
         };
-        if value.len() > MAXIMUM_STATEMENT_BYTES
+        if value.len() > Self::MAXIMUM_STATEMENT_BYTES
             || segments.len() != 3
             || !segments.iter().all(base64url)
         {
@@ -65,7 +67,7 @@ impl JsonSchema for OrganizationStatement {
         json_schema!({
             "type": "string",
             "minLength": 5,
-            "maxLength": MAXIMUM_STATEMENT_BYTES,
+            "maxLength": Self::MAXIMUM_STATEMENT_BYTES,
             "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
         })
     }

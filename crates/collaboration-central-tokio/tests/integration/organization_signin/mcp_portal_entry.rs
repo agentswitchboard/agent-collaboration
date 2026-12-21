@@ -69,7 +69,7 @@ fn claims(person: &str, now: i64) -> Value {
 
 fn bearer(payload: &Value) -> Result<String> {
     signed::sign(
-        &json!({"typ":"at+jwt","alg":"EdDSA","kid":"stamp-a"}),
+        &json!({"typ":"at+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"}),
         payload,
         7,
     )
@@ -201,7 +201,7 @@ async fn invalid_callers_are_refused_before_key_io_and_an_outage_is_distinct() -
             "organization_id":A,"workspace_id":SPACE,
         }))?,
         signed::sign(
-            &json!({"typ":"at+jwt","alg":"RS256","kid":"stamp-a"}),
+            &json!({"typ":"at+jwt","alg":"RS256","kid":"019f0000-0000-7000-8000-00000000aa07"}),
             &valid,
             7,
         )?,

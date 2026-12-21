@@ -147,7 +147,7 @@ async fn injected_clock_reaches_a_never_named_org_and_a_live_org_renewal_then_ex
     );
     assert_eq!(
         facts.value()?,
-        json!({"digest":signed::digest(&renewal),"expiresAt":expiry,"signingKeyId":"stamp-a"})
+        json!({"digest":signed::digest(&renewal),"expiresAt":expiry,"signingKeyId":"019f0000-0000-7000-8000-00000000aa07"})
     );
     let denied = f
         .post(REVISIONS, &organization_floor(A, 1, "active"))
@@ -197,7 +197,7 @@ async fn cold_expired_valid_stamp_refuses_and_an_unaffected_organization_stays_r
     );
     assert_eq!(
         facts.value()?,
-        json!({"digest":signed::digest(&short),"expiresAt":signed::NOW_SECONDS+2,"signingKeyId":"stamp-a"})
+        json!({"digest":signed::digest(&short),"expiresAt":signed::NOW_SECONDS+2,"signingKeyId":"019f0000-0000-7000-8000-00000000aa07"})
     );
     let denied = f
         .post(REVISIONS, &organization_floor(A, 1, "active"))
@@ -237,7 +237,7 @@ async fn cold_retired_key_refuses_exact_retry_and_new_org_but_preserves_the_rema
     );
     assert_eq!(f.digest(A).await?.status, 200);
     let before = f.snapshot().await?;
-    f.keys.retire("stamp-b")?;
+    f.keys.retire("019f0000-0000-7000-8000-00000000aa08")?;
     f.reopen().await?;
     assert_eq!(
         f.digest(A).await?.status,

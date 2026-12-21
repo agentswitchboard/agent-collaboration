@@ -22,8 +22,9 @@ async fn key_fetch_journey(fixture: &Fixture) -> Result<()> {
     // A fresh token whose header names a key central never cached.
     let fresh = fresh(fixture, 0, 900)?;
     let rest = fresh.split_once('.').ok_or("token header")?.1;
-    let header =
-        URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","typ":"at+jwt","kid":"stamp-uncached"}"#);
+    let header = URL_SAFE_NO_PAD.encode(
+        br#"{"alg":"ML-DSA-65","typ":"at+jwt","kid":"019f0000-0000-7000-8000-00000000aa12"}"#,
+    );
     // C1: an unknown kid forces a refresh only 30 seconds after the last fetch.
     advance(fixture, 30).await?;
 
@@ -75,8 +76,9 @@ async fn issuer_cache_journey(fixture: &Fixture) -> Result<()> {
     let (mut link, _, workspace, _, _) = baseline(fixture).await?;
     let runtime = fixture.runtime();
     let rest = fixture.token.split_once('.').ok_or("token header")?.1;
-    let header =
-        URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","typ":"at+jwt","kid":"stamp-uncached"}"#);
+    let header = URL_SAFE_NO_PAD.encode(
+        br#"{"alg":"ML-DSA-65","typ":"at+jwt","kid":"019f0000-0000-7000-8000-00000000aa12"}"#,
+    );
     let unknown = format!("{header}.{rest}");
     // The front door refuses an upgrade under an unknown kid itself, inside its
     // own key cooldown (C1), with no fetch: the object's cache, which the
@@ -91,6 +93,16 @@ async fn issuer_cache_journey(fixture: &Fixture) -> Result<()> {
         .await?;
     assert_eq!(response.status().as_u16(), 401);
     assert_eq!(fixture.keys().fetches(), before);
+    let digest = || {
+        fixture
+            .client
+            .post(format!(
+                "{}/internal/organization-statement-digest",
+                fixture.host.signin_origin()
+            ))
+            .json(&json!({"organizationId": ORGANIZATION}))
+            .send()
+    };
     let mut advanced = 0;
     for (arm, document, fetch_count, refusal) in [
         (
@@ -107,7 +119,9 @@ async fn issuer_cache_journey(fixture: &Fixture) -> Result<()> {
         ),
         (
             Some("remember"),
-            Some(signed::published_keys_except(&["stamp-a".to_owned()])?),
+            Some(signed::published_keys_except(&[
+                "019f0000-0000-7000-8000-00000000aa07".to_owned(),
+            ])?),
             1,
             TokenRenewalRefusal::CentralUnavailable,
         ),
@@ -126,6 +140,7 @@ async fn issuer_cache_journey(fixture: &Fixture) -> Result<()> {
                     .await?
             );
         }
+        let refused_publication = document.is_some();
         if let Some(document) = document {
             fixture
                 .keys()
@@ -139,17 +154,15 @@ async fn issuer_cache_journey(fixture: &Fixture) -> Result<()> {
         .await?;
         assert_eq!(answer, TokenRenewalResult::Refused { reason: refusal });
         assert_eq!(fixture.keys().fetches(), before + fetch_count);
-        let verified = fixture
-            .client
-            .post(format!(
-                "{}/internal/organization-statement-digest",
-                fixture.host.signin_origin()
-            ))
-            .json(&json!({"organizationId": ORGANIZATION}))
-            .send()
-            .await?;
-        assert_eq!(verified.status().as_u16(), 200);
+        assert_eq!(digest().await?.status().as_u16(), 200);
         assert_eq!(fixture.keys().fetches(), before + fetch_count);
+        // Reacquire the expired set before the next independent warm miss.
+        if refused_publication {
+            advance(fixture, 30).await?;
+            advanced += 30;
+            assert_eq!(digest().await?.status().as_u16(), 200);
+            assert_eq!(fixture.keys().fetches(), before + fetch_count + 1);
+        }
     }
 
     fixture.host.c2_evict(&fixture.organization).await?;

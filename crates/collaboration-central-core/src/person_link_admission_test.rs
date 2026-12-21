@@ -6,6 +6,9 @@ use crate::{
     organization_authority::{PersonLinkAudiences, SignInVerifiers},
     person_request::{PersonRequestPolicy, PersonRequestVerifier},
 };
+use aws_lc_rs::signature::{
+    KeyPair, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
+};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use central_engine_test_support::sqlite::{database, key};
 use central_link_protocol::{
@@ -22,7 +25,7 @@ use fleet_identity_protocol::{HarnessKind, OrganizationId};
 use fleet_rpc::Envelope;
 use fleet_runtime::{ClockIds, FleetRuntime};
 use fleet_runtime_ports::{
-    Clock, Ed25519Verification, Es256Verification, IssuerKeySource, KeyFetchFailure, ProofJwk,
+    Clock, Es256Verification, IssuerKeySource, KeyFetchFailure, MlDsa65Verification, ProofJwk,
     RawJwks, SignatureValidity, SyncTime, VerifyFailure,
 };
 use fleet_signin::{
@@ -35,7 +38,6 @@ use fleet_signin::{
     stamp_store::{StampStore, StampWrite, read_stamp},
 };
 use futures_util::future::BoxFuture;
-use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -62,9 +64,8 @@ impl IssuerKeySource for IssuerKeys {
         "https://signin.example.invalid/jwks"
     }
     async fn fetch_issuer_keys(&self) -> Result<RawJwks, KeyFetchFailure> {
-        let keys = json!({"keys": [{
-            "kid": "gateway-test", "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA",
-            "x": URL_SAFE_NO_PAD.encode(&self.0)
+        let keys = json!({"key_set_order":{"restore_epoch":0,"generation":1},"keys":[{
+            "kid": "019f0000-0000-7000-8000-00000000aa07", "kty":"AKP","alg":"ML-DSA-65","use":"sig","pub": URL_SAFE_NO_PAD.encode(&self.0)
         }]});
         Ok(RawJwks {
             body: serde_json::to_vec(&keys).unwrap(),
@@ -75,15 +76,15 @@ impl IssuerKeySource for IssuerKeys {
 
 #[derive(Clone, Copy)]
 struct LinkSignatures;
-impl Ed25519Verification for LinkSignatures {
-    async fn verify_ed25519(
+impl MlDsa65Verification for LinkSignatures {
+    async fn verify_ml_dsa_65(
         &self,
-        key: &[u8],
+        key: &fleet_runtime_ports::MlDsa65PublicKey,
         signed: &[u8],
-        signature: &[u8],
+        signature: &fleet_runtime_ports::MlDsa65Signature,
     ) -> Result<SignatureValidity, VerifyFailure> {
         Ok(
-            if UnparsedPublicKey::new(&ED25519, key)
+            if UnparsedPublicKey::new(&ML_DSA_65, key)
                 .verify(signed, signature)
                 .is_ok()
             {
@@ -105,21 +106,20 @@ impl Es256Verification for LinkSignatures {
     }
 }
 
-fn signed(key: &Ed25519KeyPair, typ: &str, claims: Value) -> String {
-    let header = json!({"typ":typ,"alg":"EdDSA","kid":"gateway-test"});
+fn signed(key: &PqdsaKeyPair, typ: &str, claims: Value) -> String {
+    let header = json!({"typ":typ,"alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"});
     let encode = |value: Value| URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value).unwrap());
     let input = format!("{}.{}", encode(header), encode(claims));
-    format!(
-        "{input}.{}",
-        URL_SAFE_NO_PAD.encode(key.sign(input.as_bytes()).as_ref())
-    )
+    let mut signature = vec![0; fleet_runtime_ports::ML_DSA_65_SIGNATURE_BYTES];
+    key.sign(input.as_bytes(), &mut signature).unwrap();
+    format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature))
 }
 
 async fn admitted_gateway() -> (
     WorkspaceRuntime<SqliteCentral, OutsideWakeDispatch>,
     PersonSocketAttachment,
 ) {
-    let signing = Ed25519KeyPair::from_seed_unchecked(&[37; 32]).unwrap();
+    let signing = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[37; 32]).unwrap();
     let keys = || IssuerKeys(signing.public_key().as_ref().to_vec());
     let time = HeldTime(SyncTime::from_unix_millis(NOW * 1000));
     let clock: Arc<dyn Clock> = Arc::new(time);

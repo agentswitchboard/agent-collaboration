@@ -6,7 +6,7 @@ use crate::person_request::{PersonRequestRefusal, PersonRequestVerifier};
 use fleet_contracts::FleetOrganizationStatementRefusal;
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::Es256Verification;
-use fleet_runtime_ports::{Ed25519Verification, IssuerKeySource};
+use fleet_runtime_ports::{IssuerKeySource, MlDsa65Verification};
 use fleet_signin::machine_token::{
     MachineTokenRefusal, MachineTokenVerifier, VerifiedMachineToken,
 };
@@ -82,25 +82,25 @@ pub trait SignInVerification: fleet_signin::StampVerification + 'static {
 }
 
 /// All token profiles share the configured issuer keys and host crypto.
-pub struct SignInVerifiers<Ed, Es, StatementKeys, PersonKeys> {
-    pub statements: FleetOrganizationStatementVerifier<Ed, StatementKeys>,
-    pub persons: PersonRequestVerifier<Ed, Es, PersonKeys>,
-    pub machines: MachineTokenVerifier<Ed, PersonKeys>,
-    portal: McpPortalTokenVerifier<Ed, PersonKeys>,
+pub struct SignInVerifiers<Ml, Es, StatementKeys, PersonKeys> {
+    pub statements: FleetOrganizationStatementVerifier<Ml, StatementKeys>,
+    pub persons: PersonRequestVerifier<Ml, Es, PersonKeys>,
+    pub machines: MachineTokenVerifier<Ml, PersonKeys>,
+    portal: McpPortalTokenVerifier<Ml, PersonKeys>,
     pub sign_in_service: Option<message_board::ServiceId>,
     link_audiences: PersonLinkAudiences,
     #[cfg(feature = "test-support")]
     issuer_cache: Arc<fleet_signin::IssuerKeyCache>,
 }
 
-impl<Ed, Es, StatementKeys, PersonKeys> SignInVerifiers<Ed, Es, StatementKeys, PersonKeys> {
+impl<Ml, Es, StatementKeys, PersonKeys> SignInVerifiers<Ml, Es, StatementKeys, PersonKeys> {
     /// Build the verifier set while Core owns its feature-dependent test hooks.
     #[must_use]
     pub fn from_host_verifiers(
-        statements: FleetOrganizationStatementVerifier<Ed, StatementKeys>,
-        persons: PersonRequestVerifier<Ed, Es, PersonKeys>,
-        machines: MachineTokenVerifier<Ed, PersonKeys>,
-        portal: McpPortalTokenVerifier<Ed, PersonKeys>,
+        statements: FleetOrganizationStatementVerifier<Ml, StatementKeys>,
+        persons: PersonRequestVerifier<Ml, Es, PersonKeys>,
+        machines: MachineTokenVerifier<Ml, PersonKeys>,
+        portal: McpPortalTokenVerifier<Ml, PersonKeys>,
         sign_in_service: Option<message_board::ServiceId>,
         issuer_cache: &Arc<fleet_signin::IssuerKeyCache>,
         link_audiences: PersonLinkAudiences,
@@ -120,10 +120,10 @@ impl<Ed, Es, StatementKeys, PersonKeys> SignInVerifiers<Ed, Es, StatementKeys, P
     }
 }
 
-impl<Ed, Es, StatementKeys, PersonKeys> fleet_signin::StampVerification
-    for SignInVerifiers<Ed, Es, StatementKeys, PersonKeys>
+impl<Ml, Es, StatementKeys, PersonKeys> fleet_signin::StampVerification
+    for SignInVerifiers<Ml, Es, StatementKeys, PersonKeys>
 where
-    Ed: Ed25519Verification,
+    Ml: MlDsa65Verification,
     Es: Es256Verification,
     StatementKeys: IssuerKeySource + 'static,
     PersonKeys: IssuerKeySource + 'static,
@@ -155,10 +155,10 @@ where
     }
 }
 
-impl<Ed, Es, StatementKeys, PersonKeys> SignInVerification
-    for SignInVerifiers<Ed, Es, StatementKeys, PersonKeys>
+impl<Ml, Es, StatementKeys, PersonKeys> SignInVerification
+    for SignInVerifiers<Ml, Es, StatementKeys, PersonKeys>
 where
-    Ed: Ed25519Verification,
+    Ml: MlDsa65Verification,
     Es: Es256Verification,
     StatementKeys: IssuerKeySource + 'static,
     PersonKeys: IssuerKeySource + 'static,
@@ -224,13 +224,37 @@ impl dyn SignInVerification {
         token: &str,
         organization: &OrganizationId,
     ) -> Result<i64, StatusCode> {
+        use PersonRequestRefusal as Refusal;
         match route.client_type() {
             Some(client) => match self.verify_person_link(token, client, organization).await {
                 Ok(verified) => Ok(verified.upgrade_expires_at_ms()),
+                Err(Refusal::IssuerKey | Refusal::VerificationUnavailable | Refusal::Policy) => {
+                    Err(StatusCode::SERVICE_UNAVAILABLE)
+                }
                 Err(
-                    PersonRequestRefusal::VerificationUnavailable | PersonRequestRefusal::Policy,
-                ) => Err(StatusCode::SERVICE_UNAVAILABLE),
-                Err(_) => Err(StatusCode::UNAUTHORIZED),
+                    Refusal::DpopRequired
+                    | Refusal::MalformedJwt
+                    | Refusal::UnsupportedHeader
+                    | Refusal::TokenSignature
+                    | Refusal::ProofSignature
+                    | Refusal::PersonClaims
+                    | Refusal::Issuer
+                    | Refusal::Audience
+                    | Refusal::Profile
+                    | Refusal::ExpiryBounds
+                    | Refusal::Expired
+                    | Refusal::ProofKey
+                    | Refusal::KeyBinding
+                    | Refusal::Method
+                    | Refusal::Target
+                    | Refusal::ProofTime
+                    | Refusal::RequestTime
+                    | Refusal::RequestId
+                    | Refusal::TokenHash
+                    | Refusal::OperationBody
+                    | Refusal::Intent
+                    | Refusal::OrganizationMismatch,
+                ) => Err(StatusCode::UNAUTHORIZED),
             },
             None => match self.verify_machine_token(token, Some(organization)).await {
                 Ok(verified) => Ok(verified.effective_expires_at().0 * 1000),

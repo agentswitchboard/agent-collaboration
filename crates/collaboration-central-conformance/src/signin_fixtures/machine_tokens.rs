@@ -13,7 +13,7 @@ pub fn resign_machine_token(token: &str, changes: &[(&str, Value)]) -> Conforman
         super::set_claim(&mut claims, claim, value.clone())?;
     }
     sign(
-        &json!({"alg":"EdDSA","typ":"at+jwt","kid":"stamp-a"}),
+        &json!({"alg":"ML-DSA-65","typ":"at+jwt","kid":"019f0000-0000-7000-8000-00000000aa07"}),
         &claims,
         7,
     )
@@ -27,7 +27,7 @@ pub fn machine_token(
     grant_expires_at: i64,
 ) -> ConformanceResult<String> {
     sign(
-        &json!({"alg":"EdDSA","typ":"at+jwt","kid":"stamp-a"}),
+        &json!({"alg":"ML-DSA-65","typ":"at+jwt","kid":"019f0000-0000-7000-8000-00000000aa07"}),
         &json!({"iss":ISSUER,"aud":MACHINE_AUDIENCE,"iat":now_seconds,
             "exp":now_seconds+600,"client_id":enrollment,"azp":enrollment,
             "organization_id":organization,"grant_expires_at":grant_expires_at,

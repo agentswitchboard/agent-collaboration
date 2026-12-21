@@ -7,6 +7,10 @@ pub enum IssuerKeysUnavailable {
     Fetch { reason: KeyFetchFailure },
     #[error("the issuer's public key set is malformed")]
     MalformedKeySet,
+    #[error("the issuer key set order regressed")]
+    RegressiveKeySetOrder,
+    #[error("the issuer published different keys at the same order")]
+    ConflictingKeySetAtSameOrder,
     #[error("the issuer key cache is unavailable")]
     CacheUnavailable,
     #[error("the issuer key refresh is throttled")]
