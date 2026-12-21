@@ -1,4 +1,4 @@
-//! The native host's test-support controls: fixture stores, the KEK ledger, fixture link calls,
+//! The native host's test-support controls: fixture stores, the fleet registry, fixture link calls,
 //! and read-only observations of already opened organizations.
 
 use super::{NativeFleetRegistry, ObjectStorage, TokioWorkspaceHost};
@@ -20,7 +20,7 @@ impl TokioWorkspaceHost {
         self.stores.store(workspace).await
     }
 
-    /// The host's KEK ledger, so a ticket case can stage a signing key through custody.
+    /// The host's fleet registry, so a ticket case can stage a signing key through custody.
     pub fn fixture_fleet_registry(&self) -> Arc<NativeFleetRegistry> {
         self.fleet_registry.clone()
     }

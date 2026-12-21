@@ -84,7 +84,7 @@ async fn roster_is_private_bounded_and_closed() {
         query(&f, list(Value::Null, 25), 200).await.unwrap(),
         json!({"result":"organizationIdsPage","organizationIds":[],"nextCursor":null})
     );
-    f.host.fleet_registry().set_roster_unavailable(true);
+    f.host.fixture_fleet_registry().set_roster_unavailable(true);
     query(&f, exists(A), 503).await.unwrap();
     let public = PublicLink::start(&f.host).await.unwrap();
     let response = reqwest::Client::new()
@@ -107,7 +107,7 @@ async fn stamped_organization_cannot_reopen_after_registry_loss() {
     f.reopen().await.unwrap();
     assert_eq!(query(&f, exists(A), 200).await.unwrap()["exists"], true);
     assert_eq!(f.digest(A).await.unwrap().status, 200);
-    let registry = f.host.fleet_registry();
+    let registry = f.host.fixture_fleet_registry();
     assert_eq!(registry.path(), f.root.path().join("fleet_registry.sqlite"));
     let result = registry
         .storage()
@@ -208,53 +208,40 @@ fn generated_provisioning_histories_keep_stamps_in_the_registry() {
         .enable_all()
         .build()
         .unwrap();
-    let mut coverage = BTreeSet::new();
+    let mut generated_coverage = BTreeSet::new();
     hegel::Hegel::new(|tc| {
-        let [first, second] = if tc.draw(gs::booleans()) {
-            [A, B]
-        } else {
-            [B, A]
-        };
-        let mut steps = vec![
-            (first, 0, false),
-            (first, 1, true),
-            (first, 1, false),
-            (second, 1, false),
-            (first, 2, false),
-            (second, 3, false),
-            (second, 2, true),
-            (first, 3, true),
-            (second, 4, false),
-            (second, 1, false),
-        ];
-        for _ in 0..tc.draw(gs::integers::<u8>().min_value(1).max_value(6)) {
-            steps.push((
-                if tc.draw(gs::booleans()) { A } else { B },
-                tc.draw(gs::integers::<u8>().max_value(3)),
-                tc.draw(gs::booleans()),
-            ));
-        }
-        let limit = tc.draw(gs::integers::<u8>().min_value(1).max_value(25));
         runtime.block_on(async {
             let f = Fixture::new().await.unwrap();
             let mut model = BTreeMap::<&str, String>::new();
-            for (index, (id, action, outage)) in steps.into_iter().enumerate() {
+            let mut pending_outage = BTreeSet::new();
+            let registry = f.host.fixture_fleet_registry();
+            for index in 0..tc.draw(gs::integers::<u8>().min_value(10).max_value(18)) {
+                let id = if tc.draw(gs::booleans()) { A } else { B };
+                let action = tc.draw(gs::integers::<u8>().max_value(4));
+                let outage = tc.draw(gs::booleans());
+                let limit = if tc.draw(gs::booleans()) {
+                    1
+                } else {
+                    tc.draw(gs::integers::<u8>().min_value(1).max_value(25))
+                };
                 let now = signed::NOW_SECONDS;
-                let existing = model.get(id).cloned();
+                let existing = model.get(id);
                 let initial = signed::stamp(id, now).unwrap();
-                let stamp = match (action, existing.as_deref()) {
+                let stamp = match (action, existing) {
                     (0, _) => signed::tamper_signature(&initial).unwrap(),
                     (2, Some(old)) => old.to_owned(),
-                    (4, Some(_)) => signed::renewal(id, &initial, now, 30).unwrap(),
-                    (3, Some(old)) => {
-                        signed::renewal(id, old, now, i64::try_from(index).unwrap() + 5).unwrap()
+                    (4, _) => {
+                        // No setup step offers this predecessor, even on an empty store.
+                        let missing = signed::stamp(id, now - 1).unwrap();
+                        signed::renewal(id, &missing, now, 30).unwrap()
                     }
+                    (3, Some(old)) => signed::renewal(id, old, now, i64::from(index) + 5).unwrap(),
                     (1, None) if !outage => signed::stamp(id, now + 1).unwrap(),
                     _ => initial,
                 };
-                f.host.fleet_registry().set_roster_unavailable(outage);
+                registry.set_roster_unavailable(outage);
                 let response = f.provision(id, &stamp).await.unwrap();
-                f.host.fleet_registry().set_roster_unavailable(false);
+                registry.set_roster_unavailable(false);
                 let (expected, bin) = if action == 0 {
                     (422, "invalid")
                 } else if action == 4 {
@@ -263,34 +250,33 @@ fn generated_provisioning_histories_keep_stamps_in_the_registry() {
                     (503, "outage")
                 } else if existing.is_none() {
                     (200, "initialize")
-                } else if action == 1 || existing.as_ref() == Some(&stamp) {
+                } else if action == 1 || existing == Some(&stamp) {
                     (200, "replay")
                 } else {
                     (200, "replace")
                 };
                 assert_eq!(response.status, expected, "step {index} {bin}");
-                if expected == 200 && bin != "replay" {
-                    model.insert(id, stamp);
+                if expected == 503 {
+                    pending_outage.insert(id);
+                } else if expected == 200 {
+                    if pending_outage.remove(id) {
+                        generated_coverage.insert("outage-retry");
+                    }
+                    if bin != "replay" {
+                        model.insert(id, stamp);
+                    }
                 }
-                check_model(
-                    &f,
-                    &model,
-                    if index == 3 { 1 } else { limit },
-                    &mut coverage,
-                )
-                .await
-                .unwrap();
-                coverage.insert(bin);
-                if index == 2 {
-                    coverage.insert("outage-retry");
-                }
+                check_model(&f, &model, limit, &mut generated_coverage)
+                    .await
+                    .unwrap();
+                generated_coverage.insert(bin);
             }
             f.close().await.unwrap();
         });
     })
-    .settings(hegel::Settings::new().test_cases(12))
+    .settings(hegel::Settings::new().test_cases(24).seed(Some(182)))
     .run();
-    eprintln!("roster histories {coverage:?}");
+    eprintln!("generated_coverage {generated_coverage:?}");
     for bin in [
         "stale",
         "invalid",
@@ -303,6 +289,6 @@ fn generated_provisioning_histories_keep_stamps_in_the_registry() {
         "absent",
         "multi-page",
     ] {
-        assert!(coverage.contains(bin), "unreached {bin}");
+        assert!(generated_coverage.contains(bin), "unreached {bin}");
     }
 }

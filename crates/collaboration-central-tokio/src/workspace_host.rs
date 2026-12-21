@@ -295,7 +295,7 @@ impl TokioWorkspaceHost {
         Ok(host)
     }
     #[must_use]
-    pub fn fleet_registry(&self) -> &Arc<NativeFleetRegistry> {
+    pub(crate) fn fleet_registry(&self) -> &Arc<NativeFleetRegistry> {
         &self.fleet_registry
     }
 

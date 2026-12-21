@@ -1,6 +1,6 @@
-//! Private Worker entry and routing to the organization's modern central object:
-//! sign-in's routes, and the MCP portal route the Dispatch & Vault Worker
-//! reaches through its `CENTRAL_MCP` binding.
+//! Central's private Worker routes sign-in and MCP portal calls to the
+//! organization's CentralObject and read-only organization roster calls to
+//! the global FleetRegistryObject.
 
 use collaboration_central_core::identity_contract::AUTHORIZATION_REVISIONS_ROUTE;
 use fleet_contracts::{ORGANIZATION_STATEMENT_DIGEST_ROUTE, PROVISION_ORGANIZATION_ROUTE};
