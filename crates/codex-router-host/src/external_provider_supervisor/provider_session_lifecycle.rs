@@ -103,6 +103,9 @@ pub(super) fn close(
     let backend = supervisor.clone();
     supervisor.retain_operation(operation_id, failure_target, async move {
         let target = request.target.clone();
+        backend
+            .hydrate_dispatch_pin(&target, &request.operation_id)
+            .await?;
         let (binding, runtime) = backend.runtime_binding(
             &target.endpoint,
             &request.operation_id,

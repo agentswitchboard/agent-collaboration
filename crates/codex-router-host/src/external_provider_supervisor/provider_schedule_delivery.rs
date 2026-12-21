@@ -14,13 +14,18 @@ impl ExternalProviderSupervisor {
         session_id: SessionId,
     ) -> impl Iterator<Item = SessionRef> + '_ {
         self.inner
-            .bindings
+            .endpoints
             .iter()
-            .filter(|(_, binding)| !binding.retirement.is_cancelled())
+            .filter(|(_, binding)| binding.is_active())
             .map(move |(endpoint, _)| SessionRef {
                 endpoint: endpoint.clone(),
                 session_id: session_id.clone(),
             })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn schedule_targets_for_test(&self, session_id: SessionId) -> Vec<SessionRef> {
+        self.schedule_targets(session_id).collect()
     }
 
     pub(crate) fn schedule_store(&self) -> &Arc<Mutex<ProviderOperationStore>> {

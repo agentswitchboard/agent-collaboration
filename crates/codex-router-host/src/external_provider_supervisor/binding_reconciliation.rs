@@ -65,7 +65,7 @@ impl SupervisorInner {
         &self,
         endpoint: &collaboration_protocol::EndpointRef,
     ) -> Option<ProviderBindingIdentity> {
-        self.bindings
+        self.endpoints
             .get(endpoint)
             .map(|binding| binding.identity.clone())
     }

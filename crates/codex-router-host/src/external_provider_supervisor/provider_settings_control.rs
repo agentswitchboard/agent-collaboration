@@ -110,6 +110,17 @@ pub(super) async fn apply(
         },
         session_setting_machine::{SettingApplication, SettingValueId},
     };
+    supervisor
+        .inner
+        .ensure_session_pin(&request.target)
+        .await
+        .map_err(|_| {
+            failure(
+                ProviderSettingsFailureKind::Unavailable,
+                &request.target,
+                "provider connection is unavailable",
+            )
+        })?;
     let owner = supervisor.session_owner_for(&request.target).map_err(|_| {
         failure(
             ProviderSettingsFailureKind::Unavailable,
@@ -328,6 +339,17 @@ pub(super) async fn accept(
     use provider_session_machines::{
         session_lifecycle_machine::SessionLifecycle, session_owner::SessionOwnerCommand,
     };
+    supervisor
+        .inner
+        .ensure_session_pin(&request.target)
+        .await
+        .map_err(|_| {
+            failure(
+                ProviderSettingsFailureKind::Unavailable,
+                &request.target,
+                "provider connection is unavailable",
+            )
+        })?;
     let owner = supervisor.session_owner_for(&request.target).map_err(|_| {
         failure(
             ProviderSettingsFailureKind::Unavailable,

@@ -11,6 +11,14 @@ use crate::provider_operation_custody::CustodyEnd;
 use collaboration_protocol::OperationId;
 use std::sync::Arc;
 
+mod cache_warm_expectations;
+mod cache_warm_fixture;
+mod cache_warm_harness;
+mod cache_warm_history;
+pub(crate) use cache_warm_fixture::WarmFixturePorts;
+pub(crate) use cache_warm_harness::ConnectMockAcp;
+pub use cache_warm_history::CacheWarmHistory;
+
 impl ExternalProviderSupervisor {
     /// Joins the operation tasks after a fixture has stopped submitting work.
     pub async fn drain_fixture_operation_tasks(&self) {
@@ -255,7 +263,7 @@ impl ExternalProviderSupervisor {
         &self,
         target: &collaboration_protocol::SessionRef,
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
-        self.inner.bindings.get(&target.endpoint)?;
+        self.inner.endpoints.get(&target.endpoint)?;
         Some(
             self.inner
                 .uncertainty

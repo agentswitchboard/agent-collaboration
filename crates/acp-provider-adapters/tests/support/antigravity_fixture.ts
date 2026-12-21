@@ -6,7 +6,7 @@ import { createConnection } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AcpExchange } from "../../../../verification/fixtures/acp-exchange.ts";
-import { textField } from "../../../../verification/exact-json.ts";
+import { arrayField, textField } from "../../../../verification/exact-json.ts";
 import { z } from "../../../../verification/node_modules/zod/index.js";
 
 const envHome = z.string().min(1).parse(process.env.HOME);
@@ -111,6 +111,25 @@ async function witnessDescendant(): Promise<void> {
   await once(witness, "close");
 }
 
+const modelValue = z.enum(["gemini-4-neon", "claude-opus"]);
+type ModelValue = z.infer<typeof modelValue>;
+
+function modelConfigOptions(currentValue: ModelValue = "gemini-4-neon"): Record<string, unknown>[] {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue,
+      options: [
+        { value: "gemini-4-neon", name: "Gemini Neon" },
+        { value: "claude-opus", name: "Claude Opus" },
+      ],
+    },
+  ];
+}
+
 export async function runFixture(configuration: unknown): Promise<void> {
   if (process.argv[2] === "profile-descendant") return witnessDescendant();
   const options = z.object({ launchReceipt: z.string() }).nullish().parse(configuration);
@@ -167,6 +186,7 @@ async function runAcp(): Promise<void> {
     agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
   });
   const prompts: Promise<void>[] = [];
+  const selectedModels = new Map<string, ModelValue>();
   for (;;) {
     const req = await agent.readRequest();
     if (req === undefined) break;
@@ -182,6 +202,7 @@ async function runAcp(): Promise<void> {
       const configuring = existsSync(marker("after.sock"));
       agent.respond(req, {
         sessionId,
+        configOptions: modelConfigOptions(),
         modes: {
           currentModeId: configuring ? "default" : "auto",
           availableModes: [
@@ -190,11 +211,27 @@ async function runAcp(): Promise<void> {
           ],
         },
       });
+    } else if (method === "session/load") {
+      await barrier("after.sock");
+      const session = textField(req, "params", "sessionId");
+      agent.respond(req, { configOptions: modelConfigOptions(selectedModels.get(session)) });
+    } else if (method === "session/set_config_option") {
+      await barrier("after.sock");
+      const session = textField(req, "params", "sessionId");
+      assert.equal(textField(req, "params", "configId"), "model");
+      const model = modelValue.parse(textField(req, "params", "value"));
+      selectedModels.set(session, model);
+      agent.respond(req, { configOptions: modelConfigOptions(model) });
     } else if (method === "session/prompt") {
       const session = z
         .string()
         .uuid()
         .parse(textField(req, "params", "sessionId"));
+      const text = arrayField(req, "params", "prompt")
+        .filter((part) => textField(part, "type") === "text")
+        .map((part) => textField(part, "text"))
+        .join("\n");
+      appendFileSync(marker("prompts.jsonl"), JSON.stringify({ sessionId: session, text }) + "\n");
       const action = existsSync(marker("action")) ? read("action") : "ok";
       prompts.push(
         barrier("prompt.sock").then(() => {

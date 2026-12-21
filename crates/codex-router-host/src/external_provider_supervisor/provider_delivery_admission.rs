@@ -79,3 +79,58 @@ impl DeliveryAdmission {
         }
     }
 }
+
+use super::super::{ExternalProviderSupervisor, RuntimeBinding};
+use super::{ObservedRunSubmissionError, owner_failure};
+use crate::session_owner_door::SessionOwnerAddress;
+use codex_router_antigravity_pool::DispatchLease;
+use collaboration_protocol::{OperationId, SessionRef};
+use std::sync::Arc;
+
+pub(super) struct DeliveryDoor {
+    pub(super) runtime: Arc<RuntimeBinding>,
+    pub(super) owner: Arc<SessionOwnerAddress>,
+    pub(super) lease: Option<DispatchLease>,
+}
+
+impl DeliveryAdmission {
+    #[expect(
+        clippy::result_large_err,
+        reason = "Preserve the typed delivery refusal and exact-run cause"
+    )]
+    pub(super) async fn resolve_door(
+        self,
+        supervisor: &ExternalProviderSupervisor,
+        target: &SessionRef,
+        operation: &OperationId,
+    ) -> Result<Option<DeliveryDoor>, ObservedRunSubmissionError> {
+        if let Self::Warm(_) = self {
+            let Some((runtime, lease)) = supervisor.passive_warm_door(target).await else {
+                return Ok(None);
+            };
+            return Ok(runtime.owners.existing(target).map(|owner| DeliveryDoor {
+                runtime,
+                owner,
+                lease,
+            }));
+        }
+        let lease = supervisor.fence_dispatch(target, operation).await?;
+        let (_, runtime) =
+            supervisor.runtime_binding(&target.endpoint, operation, Some(target.clone()))?;
+        let owner = if matches!(self, Self::Notice(_)) {
+            let Some(owner) = runtime.owners.existing(target) else {
+                return Ok(None);
+            };
+            owner
+        } else {
+            supervisor
+                .session_owner_for(target)
+                .map_err(|error| owner_failure(operation.clone(), target.clone(), error))?
+        };
+        Ok(Some(DeliveryDoor {
+            runtime,
+            owner,
+            lease,
+        }))
+    }
+}

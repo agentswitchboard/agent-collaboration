@@ -197,6 +197,7 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
             busy: PromptBusyPolicy::RefuseBusy,
         };
         let run = crate::provider_cache_warm::WarmRun {
+            owner_seq: 1,
             owner: snap.owner,
             generation,
         };
@@ -287,28 +288,43 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
         .checked_add(Duration::from_secs(4 * 60))
         .unwrap();
     clock.not_due_check_now(warm_deadline).await;
-    // Simulated time moves in steps shorter than A19's stall allowance, each only after the
-    // session log has finished the force it had in flight (its store is free). One jump of
-    // four minutes across a real disk write would make that write read as stalled on the
-    // injected clock, and the warm prompt would rightly be refused while recording is behind.
     let session_log = runtime
         .provider_test_hub
         .as_ref()
         .and_then(std::sync::Weak::upgrade)
         .and_then(|hub| hub.session_log().cloned())
         .expect("the Host's session log");
-    let idle_probe = switchboard_session_events::SessionLogKey::new("keep-warm-idle-probe");
+    let board_session = collaboration_protocol::ProviderIdentity::session_to_board(&target)
+        .expect("Cursor board session");
+    let cursor_log_key = switchboard_session_events::session_log_key(&board_session);
+    let owner = supervisor
+        .session_owner_for(&target)
+        .expect("loaded cursor owner");
+
+    // A free store can still have queued saves or a force waiting for the lock. Wait for
+    // is_idle() to see no unanswered work and no force in flight so the injected clock
+    // cannot age those saves into a recording stall that would refuse the warm prompt.
     let step = Duration::from_millis(200);
     for _ in 0..(4 * 60 * 1000 / 200) {
-        session_log
-            .head(&idle_probe)
-            .await
-            .expect("the session log answers");
+        while !session_log.is_idle() {
+            tokio::task::yield_now().await;
+        }
         clock.advance(step).unwrap();
+        tokio::task::yield_now().await;
+    }
+    while !session_log.is_idle() {
+        tokio::task::yield_now().await;
     }
 
-    // Wait for the real Cursor ACP fixture to record the warm prompt frame!
+    // Check admission before the first frame read and on every poll. A refused prompt
+    // never reaches the Cursor ACP fixture.
     loop {
+        assert_eq!(
+            session_log.admit_new_turn(&cursor_log_key),
+            switchboard_session_events::NewTurnAdmission::Admitted,
+            "Cursor warm prompt refused while recording is behind, owner: {:?}",
+            owner.snapshots().borrow().clone()
+        );
         if let Ok(bytes) = tokio::fs::read(&warm_wire).await
             && let Ok(frames) = serde_json::from_slice::<Vec<Value>>(&bytes)
         {

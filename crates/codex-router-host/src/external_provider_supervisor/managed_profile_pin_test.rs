@@ -53,11 +53,10 @@ async fn assert_managed_launch_pin(
         paused=launched=>paused.unwrap(),
         early=&mut waiting=>panic!("start ended before the registration hold: {early:?}"),
     }
-    let pool = &host.supervisor.inner.bindings[&host.binding.endpoint]
-        .profile
-        .as_ref()
-        .unwrap()
-        .pool;
+    let pool = host
+        .supervisor
+        .antigravity_pool_for_test(&host.binding.endpoint)
+        .unwrap();
     let expected = pool.accounts().next().unwrap().account_id.uuid();
     let mut reader = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()

@@ -162,6 +162,7 @@ fn claude_endpoint() -> EndpointRef {
 fn fixture_run() -> WarmRun {
     let id = uuid::Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0000_d911);
     WarmRun {
+        owner_seq: 1,
         owner: OwnerAddress {
             incarnation: OwnerIncarnation(id),
             connection_epoch: ConnectionEpoch(id),

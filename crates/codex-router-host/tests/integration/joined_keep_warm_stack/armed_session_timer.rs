@@ -286,6 +286,7 @@ impl ArmedSessionTimer {
 fn fixture_run() -> WarmRun {
     let id = uuid::Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0000_5995);
     WarmRun {
+        owner_seq: 1,
         owner: OwnerAddress {
             incarnation: OwnerIncarnation(id),
             connection_epoch: ConnectionEpoch(id),

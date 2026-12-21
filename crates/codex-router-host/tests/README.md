@@ -341,6 +341,21 @@ WebSocket link, and Tokio Central SQLite, verifying caller proof enforcement,
 scope membership checks, precedence, keyset pagination, clear reversion,
 harness-scoped change hooks, and cross-organization refusals.
 
-`integration/antigravity_stateful_pbt.rs` exercises native Antigravity account selection, reservation and durable session affinity with isolated provider profiles.
+`antigravity_stateful_pbt` exercises Antigravity account selection, reservation,
+durable session affinity and passive dispatch leases with isolated provider
+profiles. The pool histories compare passive lease outcomes with the verified
+auth revision and count CLI status calls across each passive attempt.
+
+`antigravity_cache_warm` uses the same isolated account rig to start a real Host
+against Antigravity fixture subprocesses over ACP stdio. Its three journeys check
+warm prompts on both profiles, scheduling and model-ledger cleanup across exits
+and replacements, and revival of a boot-retired profile through a new sign-in
+and load of its pinned session. The tests advance the Host's manual clock and
+check each profile's prompt and child PID receipts.
+
+`multi_account_cache_warm_fuzz` drives the supervisor with mock provider doors
+and a manual clock. It generates multi-account histories and holds replacement
+at explicit barriers to check hook installation, caller drop, early child exit
+and wake progress after reauthentication.
 
 The `d136_admission` case requires a signed `CODEX_ROUTER_BINARY`. It observes the pending line before fixture owner approval, token issuance and same-chat recovery against a real enrolled test Mac and Tokio Central. `router_launch_faces` exercises the inherited channel for ACP and app-server clients.
