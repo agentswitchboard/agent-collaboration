@@ -122,7 +122,12 @@ impl WarmOracle {
             }
         }
         if advanced {
-            for session in self.sessions.values().filter(|s| s.live) {
+            for session in self.sessions.values().filter(|session| {
+                session.live
+                    && session
+                        .last_activity_at
+                        .is_some_and(|last| self.minutes - last >= CADENCE_MINUTES)
+            }) {
                 if session.disabled {
                     reach.mark("disabled_silent");
                 }

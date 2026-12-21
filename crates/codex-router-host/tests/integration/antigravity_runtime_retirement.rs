@@ -201,6 +201,7 @@ async fn new_session_revives_reauthenticated_profile_without_a_previous_pin() {
     assert_eq!(live_revision, current);
     assert!(live_epoch > epoch);
     assert_eq!(child_pids(&rig, 1).len(), 2);
+    drop((pool, supervisor));
     running.host.shutdown().await.unwrap();
 }
 
@@ -239,5 +240,6 @@ async fn endpoint_retirement_refuses_create_and_pinned_prompt_even_after_reauth(
     }
     assert_eq!(child_pids(&rig, 0).len(), 1);
     assert!(pool.is_endpoint_retired());
+    drop((pool, supervisor));
     running.host.shutdown().await.unwrap();
 }
