@@ -1,4 +1,4 @@
-//! Tokio fleet registry (`<central root>/fleet_registry.sqlite`)
+//! Tokio KEK ledger (`<central root>/kek_ledger.sqlite`)
 //! and org-store SQLite inventory helpers (Track 1 v5 §4.6).
 
 use crate::object_storage::{ObjectStorage, PostOpenHook};
@@ -22,7 +22,7 @@ use collaboration_central_core::kek_ledger::{
 use collaboration_central_core::org_kek_fence::sync_org_floor_from_ledger;
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::{Clock, IdSource, SyncTime};
-use fleet_storage_schema::workspace_migrations::{central_migrator, fleet_registry_migrator};
+use fleet_storage_schema::workspace_migrations::{central_migrator, kek_ledger_migrator};
 use fleet_store_sqlx::SqliteObjectStore;
 use std::io;
 use std::ops::ControlFlow;
@@ -89,7 +89,7 @@ impl IdSource for SharedIdSource {
     }
 }
 
-/// Separate-restore-domain fleet registry stored at `<central_root>/fleet_registry.sqlite`.
+/// Separate-restore-domain KEK ledger stored at `<central_root>/kek_ledger.sqlite`.
 /// Never stored inside an `<org>.sqlite` database.
 pub struct NativeFleetRegistry {
     #[cfg(feature = "test-support")]
@@ -101,15 +101,15 @@ pub struct NativeFleetRegistry {
 }
 
 impl NativeFleetRegistry {
-    /// Opens `<central_root>/fleet_registry.sqlite` using `fleet_registry_migrator()`.
+    /// Opens `<central_root>/kek_ledger.sqlite` using `kek_ledger_migrator()`.
     #[must_use]
     pub fn open_under_root(
         central_root: &Path,
         clock: Arc<dyn Clock>,
         ids: Arc<dyn IdSource>,
     ) -> Self {
-        let path = central_root.join("fleet_registry.sqlite");
-        let storage = ObjectStorage::new(path.clone(), Arc::new(fleet_registry_migrator()));
+        let path = central_root.join("kek_ledger.sqlite");
+        let storage = ObjectStorage::new(path.clone(), Arc::new(kek_ledger_migrator()));
         Self {
             #[cfg(feature = "test-support")]
             roster_unavailable: std::sync::atomic::AtomicBool::new(false),

@@ -12,11 +12,11 @@ export default {
     previewUrls: false,
     env: {
       CENTRAL: { type: "durable-object", worker: "replace-worker-name", exportName: "CentralObject" },
-      // Separate restore-domain fleet registry singleton (named "global"), never inside an org store.
-      FLEET_REGISTRY: {
+      // Separate restore-domain KEK ledger singleton (named "global"), never inside an org store.
+      KEK_LEDGER: {
         type: "durable-object",
         worker: "replace-worker-name",
-        exportName: "FleetRegistryObject",
+        exportName: "KekLedgerObject",
       },
       SIGN_IN_KEYS: {
         type: "worker",
@@ -33,7 +33,7 @@ export default {
     },
     exports: {
       CentralObject: { type: "durable-object", storage: "sqlite" },
-      FleetRegistryObject: { type: "durable-object", storage: "sqlite" },
+      KekLedgerObject: { type: "durable-object", storage: "sqlite" },
       WorkspaceStoreObject: { type: "durable-object", storage: "sqlite" },
     },
   },

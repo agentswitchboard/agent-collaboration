@@ -24,8 +24,8 @@ pub use owner_snapshot::*;
 
 pub use switchboard_harness_contracts::{
     ActivationRefusal, CancelDrainReport, ConnectionEpoch, DispatchResult, FastReadback,
-    InitialSettingFailure, InitialSettingObservation, OwnerAddress, OwnerIncarnation,
-    ProviderWireFailure, ProviderWireFailureKind, SettingReadback,
+    InitialSettingFailure, InitialSettingObservation, ObservedRunActivity, OwnerAddress,
+    OwnerIncarnation, ProviderWireFailure, ProviderWireFailureKind, SettingReadback,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -85,6 +85,10 @@ pub enum OwnerEvent {
     SkillView {
         run: SessionGeneration,
         view: SkillView,
+    },
+    ObservedActivity {
+        run: SessionGeneration,
+        activity: ObservedRunActivity,
     },
     ObservedTurnEnded {
         run: SessionGeneration,

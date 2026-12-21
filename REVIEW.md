@@ -608,7 +608,7 @@ crate's `lib.rs` and test files.
   edits `crates/collaboration-central-cloudflare/cloudflare.config.ts`,
   `crates/collaboration-central-cloudflare/cloudflare-link.config.ts` or
   `RELEASE.md`.
-  It also triggers when the diff changes which entry points, handlers or other code paths reach an existing `.secret(...)` read or KEK accessor in `crates/collaboration-central-cloudflare/src/**`, including `fleet_registry_object.rs` and `worker_ticket_custody.rs`.
+  It also triggers when the diff changes which entry points, handlers or other code paths reach an existing `.secret(...)` read or KEK accessor in `crates/collaboration-central-cloudflare/src/**`, including `kek_ledger_object.rs` and `worker_ticket_custody.rs`.
 - **Check (Blocking).**
 
   **At PR review**

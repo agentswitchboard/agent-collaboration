@@ -11,19 +11,38 @@ use super::scripted_line_agent::{ModeReply, ScriptedLineAgent};
 use crate::acp_owner_fixture::FixtureClient as AgentSessionClient;
 use acp_client_runtime::{
     ExternalProviderRuntimeError, ProviderBehavior, ProviderTurnInput, SessionRestoreSetup,
+    SessionWorkRoots, session_owner_task::SessionOwnerTask,
 };
+use futures_util::FutureExt as _;
 use provider_session_machines::{
     ProviderSettingKind,
-    session_lifecycle_machine::RestoreVia,
-    session_owner::{ObservationCause, ObservedSetting, RestoreDisposition, RestoreResult},
+    session_lifecycle_machine::{LoadAttempt, RestoreVia, SessionLifecycle},
+    session_owner::{
+        ConnectionEpoch, ObservationCause, ObservedSetting, OwnerAddress, OwnerEvent,
+        OwnerIncarnation, RestoreDisposition, RestorePreparation, RestoreResult,
+        SessionOwnerCommand,
+    },
 };
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use serde_json::{Value, json};
+use session_event_model::SessionEvent;
+use std::{
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use switchboard_harness_contracts::EventRefusal;
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 #[path = "restore_tool_ownership.rs"]
 mod tool_ownership;
+
+#[path = "restore_port_fixture.rs"]
+mod restore_port_fixture;
+use restore_port_fixture::RoutePreparationPorts;
 
 /// A connected client whose one session the agent knows but the client has
 /// closed, so the next step is a load.
@@ -674,3 +693,6 @@ fn observed_mode(result: &RestoreResult) -> Option<&str> {
         ObservedSetting::LastConfirmed(_) | ObservedSetting::Unknown => None,
     }
 }
+
+#[path = "restore_activation_test.rs"]
+mod restore_activation;

@@ -14,29 +14,36 @@ use std::{
 };
 
 use acp_client_runtime::{
-    ApprovalPortOutcome, EventSinkClosed, ExternalProviderLaunch, HistoryReplayFuture,
-    InteractionFuture, InteractionPort, ProviderPersistenceTarget, RefusedApprovalOffer,
-    SessionEventSink,
+    AgentSessionClient, ApprovalPortOutcome, EventSinkClosed, ExternalProviderLaunch,
+    HistoryReplayFuture, InteractionFuture, InteractionPort, OwnerApprovalLease,
+    ProviderPersistenceTarget, RefusedApprovalOffer, SessionEventSink,
     acp_owner_fixture::{FixtureClient, PolicyFixtureClient},
+    acp_transport::{CallbackKind, CallbackResolution},
 };
 use codex_router_test_support::node_taps::{
     CatalogRowExpectation, EdgeParty, MessageFamily, NodeStateSnapshot, ProtocolNode, RecordLayer,
     TapCase,
 };
-use provider_session_machines::{SessionGeneration, session_turn_machine::TurnId};
+use provider_session_machines::{
+    SessionGeneration, session_owner::OwnerIncarnation, session_turn_machine::TurnId,
+};
+use router_clock::ManualClock;
+use serde_json::{Value, json};
 use session_event_model::{
-    ApprovalRequest, QuestionRequest, QuestionResponse, SessionEvent,
+    ApprovalRequest, QuestionAnswerValue, QuestionRequest, QuestionResponse, SessionEvent,
     managed_interaction_refusal::ManagedInteractionRefusal,
 };
 use switchboard_harness_contracts::{
     ApprovalContext as ScopedApprovalContext, Decision, ExactTurn, RequestCancellation,
-    RequestCancellationSignal, RequestFuture, RequestPolicy, StopRequestsCause,
+    RequestCancellationSignal, RequestFuture, RequestPolicy, StopRequestsCause, TransportRun,
+    TurnMembership,
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::acp_wire_capture::{
     AgentSide, CapturedFrame, HELD_TURN_SETUP, frames_of, read_capture, record_frames,
 };
+use crate::approval_bridge_support::{deterministic_turn_id, open_scripted_wire};
 
 const PERMISSION_FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -60,9 +67,13 @@ struct BrokerStandIn {
     decisions: Mutex<Vec<ApprovalPortOutcome>>,
 }
 
+#[derive(Default)]
 struct CountingPolicy {
     broker: BrokerStandIn,
     calls: AtomicUsize,
+    question_calls: AtomicUsize,
+    refusal_calls: AtomicUsize,
+    release_replies: Option<CancellationToken>,
 }
 
 type BrokerPayloads = (
@@ -121,9 +132,12 @@ impl RequestPolicy<BrokerPayloads> for CountingPolicy {
         _cancellation: RequestCancellation,
     ) -> RequestFuture<'_, Decision<ApprovalPortOutcome>> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        Box::pin(
-            async move { Decision::Answer(self.broker.record_approval(context.context, request)) },
-        )
+        Box::pin(async move {
+            if let Some(release) = &self.release_replies {
+                release.cancelled().await;
+            }
+            Decision::Answer(self.broker.record_approval(context.context, request))
+        })
     }
 
     fn decide_question(
@@ -132,7 +146,21 @@ impl RequestPolicy<BrokerPayloads> for CountingPolicy {
         _request: QuestionRequest,
         _cancellation: RequestCancellation,
     ) -> RequestFuture<'_, Decision<QuestionResponse>> {
-        Box::pin(async { Decision::Answer(QuestionResponse::Cancelled) })
+        self.question_calls.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            if let Some(release) = &self.release_replies {
+                release.cancelled().await;
+            }
+            Decision::Answer(QuestionResponse::Answered {
+                content: [(
+                    "q".to_owned(),
+                    QuestionAnswerValue::SelectedOptions {
+                        selected_option_ids: vec!["a".to_owned()],
+                    },
+                )]
+                .into(),
+            })
+        })
     }
 
     fn operation_id(&self, context: &ApprovalContext) -> u64 {
@@ -148,6 +176,7 @@ impl RequestPolicy<BrokerPayloads> for CountingPolicy {
     }
 
     fn managed_refusal(&self) -> Option<ManagedInteractionRefusal> {
+        self.refusal_calls.fetch_add(1, Ordering::Relaxed);
         None
     }
 
@@ -350,10 +379,7 @@ async fn duplicate_callback_in_a_batch_gets_one_reply_and_keeps_its_valid_siblin
 async fn duplicate_callback_in_a_batch_invokes_the_neutral_policy_once_per_request() {
     let root = tempfile::tempdir().expect("fixture root");
     let receipt = root.path().join("wire.jsonl");
-    let policy = Arc::new(CountingPolicy {
-        broker: BrokerStandIn::default(),
-        calls: AtomicUsize::new(0),
-    });
+    let policy = Arc::new(CountingPolicy::default());
     let client = PolicyFixtureClient::<BrokerPayloads>::initialize(
         permission_fixture_launch("duplicate-batch", &receipt),
         policy.clone(),
@@ -371,6 +397,137 @@ async fn duplicate_callback_in_a_batch_invokes_the_neutral_policy_once_per_reque
         "each unique wire request must invoke the neutral policy"
     );
     assert_duplicate_batch(&policy.broker, &read_capture(&receipt));
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "A missing approval lease invalidates the wire fixture."
+)]
+fn install_callback_turn(
+    client: &AgentSessionClient<BrokerPayloads>,
+    session: &str,
+    operation: u64,
+) -> OwnerApprovalLease<BrokerPayloads> {
+    let turn = deterministic_turn_id(operation);
+    let run = TransportRun {
+        incarnation: OwnerIncarnation(turn.0),
+        generation: SessionGeneration::from_number(1),
+    };
+    let wire = client.owner_wire();
+    wire.open_route(run, session.to_owned());
+    assert!(wire.activate_route(run));
+    wire.apply_membership(
+        run.incarnation,
+        TurnMembership::ObservedEligible {
+            run: run.generation,
+            turn,
+        },
+    );
+    client
+        .owner_approval_bindings()
+        .install(
+            session.to_owned(),
+            run,
+            turn,
+            ApprovalContext {
+                operation,
+                scope: None,
+            },
+        )
+        .expect("approval lease for the eligible turn")
+}
+
+fn callback_tool_announcement(session: &str) -> Value {
+    json!({"jsonrpc":"2.0", "method":"session/update", "params":{
+        "sessionId":session, "update":{
+            "sessionUpdate":"tool_call", "toolCallId":"shared-tool", "title":"Check",
+            "kind":"execute", "status":"pending"
+        }
+    }})
+}
+
+fn cursor_callback_request(id: u64) -> Value {
+    json!({"jsonrpc":"2.0", "id":id, "method":"cursor/ask_question", "params":{
+        "toolCallId":"shared-tool", "title":"Choose an answer",
+        "questions":[{"id":"q", "prompt":"Choose", "options":[{"id":"a", "label":"A"}]}]
+    }})
+}
+
+#[tokio::test]
+async fn ambiguous_two_owner_callback_refuses_without_invoking_policy() {
+    let policy = Arc::new(CountingPolicy::default());
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (client, mut peer) = open_scripted_wire::<BrokerPayloads>(policy.clone(), clock).await;
+    let _first_lease = install_callback_turn(&client, "first-session", 1);
+    let _second_lease = install_callback_turn(&client, "second-session", 2);
+    peer.send(callback_tool_announcement("first-session")).await;
+    peer.send(callback_tool_announcement("second-session"))
+        .await;
+    peer.sync().await;
+    assert_eq!(
+        client
+            .owner_wire()
+            .resolve_callback("shared-tool", CallbackKind::Request),
+        CallbackResolution::Ambiguous,
+    );
+
+    peer.send(cursor_callback_request(91)).await;
+
+    assert_eq!(
+        peer.read().await,
+        json!({"jsonrpc":"2.0", "id":91,"result":{"outcome":{"outcome":"cancelled"}}})
+    );
+    peer.sync().await;
+    assert_eq!(policy.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(policy.question_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(policy.refusal_calls.load(Ordering::Relaxed), 0);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn same_request_id_under_different_method_invokes_policy_once_each_and_drops_bare_cancel() {
+    let release_replies = CancellationToken::new();
+    let policy = Arc::new(CountingPolicy {
+        release_replies: Some(release_replies.clone()),
+        ..CountingPolicy::default()
+    });
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (client, mut peer) = open_scripted_wire::<BrokerPayloads>(policy.clone(), clock).await;
+    let session = "batch-session";
+    let _lease = install_callback_turn(&client, session, 1);
+    peer.send(callback_tool_announcement(session)).await;
+    peer.sync().await;
+
+    let permission = json!({"jsonrpc":"2.0", "id":92, "method":"session/request_permission", "params":{
+        "sessionId":session,
+        "toolCall":{"toolCallId":"shared-tool", "title":"Check", "kind":"execute"},
+        "options":[{"optionId":"allow-always", "name":"Always allow", "kind":"allow_always"}]
+    }});
+    let question = cursor_callback_request(92);
+    peer.send(json!([permission, question, permission, question]))
+        .await;
+    peer.send(json!({"jsonrpc":"2.0", "method":"$/cancel_request", "params":{"requestId":92}}))
+        .await;
+    peer.sync().await;
+    release_replies.cancel();
+
+    let batch = peer.read().await;
+    let replies = batch.as_array().expect("batch response");
+    assert_eq!(replies.len(), 2, "one answer per claimed method: {batch}");
+    assert!(
+        replies.contains(&json!({"jsonrpc":"2.0","id":92,"result":{"outcome":{
+            "outcome":"selected","optionId":"allow-always"
+        }}}))
+    );
+    assert!(
+        replies.contains(&json!({"jsonrpc":"2.0","id":92,"result":{"outcome":{
+            "outcome":"answered","answers":[{"questionId":"q","selectedOptionIds":["a"]}]
+        }}}))
+    );
+    peer.sync().await;
+    assert_eq!(policy.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(policy.question_calls.load(Ordering::Relaxed), 1);
+    client.shutdown().await;
 }
 
 #[expect(

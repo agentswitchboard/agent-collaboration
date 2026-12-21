@@ -23,6 +23,15 @@ pub enum SessionObservation<Event, ItemFact> {
     Item(ItemFact),
 }
 
+/// Activity observed for the run without attributing a turn or crediting an input.
+/// Idle commits independently of queued dispatch. Silence has no idle timeout:
+/// close, run loss or connection loss clears running activity without an Idle report.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ObservedRunActivity {
+    Running,
+    Idle,
+}
+
 pub enum LifecycleFact<Event, SkillView, TurnOutcome, ItemFact> {
     /// Captured load history in ingress order: events and typed item changes interleaved
     /// as the harness made them. The opening answer reports capture completeness. Empty
@@ -45,6 +54,10 @@ pub enum LifecycleFact<Event, SkillView, TurnOutcome, ItemFact> {
     SkillView {
         run: SessionGeneration,
         view: SkillView,
+    },
+    ObservedActivity {
+        run: SessionGeneration,
+        activity: ObservedRunActivity,
     },
     ObservedTurnEnded {
         run: SessionGeneration,

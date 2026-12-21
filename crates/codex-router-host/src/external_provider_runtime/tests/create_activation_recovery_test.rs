@@ -11,8 +11,8 @@ use collaboration_protocol::{
     ConversationOperationFailureStage, ConversationOperationSettlement,
     ConversationOperationWaitOutput, ConversationOperationWaitRequest, OperationId,
     PositiveSeconds, ProviderIdentity, ProviderOperationEffect, ProviderOperationStage,
-    ProviderRequestedPolicy, ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess,
-    SessionId, SessionRef,
+    ProviderRequestedPolicy, ProviderRequestedSettings, ProviderSettingName,
+    ProviderWorkingDirectory, RouterAccess, SessionId, SessionRef,
 };
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use switchboard_session_store::ProviderOperationStore;
@@ -170,4 +170,149 @@ async fn a_refused_create_activation_keeps_the_applied_session_for_public_restor
     assert_eq!(live.owner, failed.owner);
     assert!(matches!(live.lifecycle, SessionLifecycle::Live { .. }));
     host.shutdown().await.expect("stop the fixture Host");
+}
+
+#[tokio::test]
+async fn adopted_create_configure_failure_settles_as_created_with_configuring_failed() {
+    let HubRuntime {
+        runtime,
+        hub,
+        hub_target,
+        receipt,
+        _root: root,
+    } = hub_runtime_with_launch(|receipt| {
+        use crate::provider_test_support::AcpFixtureScript;
+        use serde_json::json;
+        let session = "reactive-session-1";
+        let options = |mode: &str| json!([
+            {"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":mode,
+                "options":[{"value":"agent","name":"Agent"},{"value":"ask","name":"Ask"}]},
+            {"id":"fast","name":"Fast","category":"model_config","type":"select","currentValue":"true",
+                "options":[{"value":"false","name":"Off"},{"value":"true","name":"On"}]}
+        ]);
+        AcpFixtureScript::new()
+            .expect_request("init", "initialize", json!({"protocolVersion": 1}))
+            .respond("init", json!({"protocolVersion": 1,"agentCapabilities":{"sessionCapabilities":{"close":{}}}}))
+            .expect_recorded_request("create", "session/new", json!({}), receipt)
+            .respond("create", json!({"sessionId": session,"configOptions":options("agent")}))
+            .expect_recorded_request("mode", "session/set_config_option", json!({"sessionId":session,"configId":"mode","value":"ask"}), receipt)
+            .respond("mode", json!({"configOptions":options("ask")}))
+            .expect_recorded_request("fast", "session/set_config_option", json!({"sessionId":session,"configId":"fast","value":"false"}), receipt)
+            .respond_error("fast", -32000)
+            .launch()
+    }).await;
+    let runtime = Arc::try_unwrap(runtime).expect("fixture runtime is exclusively owned");
+    let clock = runtime.client.runtime_clock();
+    let binding = collaboration_protocol::ProviderBindingIdentity {
+        endpoint: serde_json::from_value(serde_json::to_value(hub_target.endpoint).unwrap())
+            .expect("provider endpoint"),
+        ..crate::session_store_lane::tests::mock_binding()
+    };
+    let target = SessionRef {
+        endpoint: binding.endpoint.clone(),
+        session_id: SessionId::try_from("reactive-session-1".to_owned()).expect("peer session"),
+    };
+    let directory = ProviderWorkingDirectory::try_from(root.path().display().to_string())
+        .expect("working directory");
+    let actor = ProviderIdentity::from(target.clone());
+    let host = ExternalProviderSupervisor::with_fixture_hub(
+        vec![runtime.into_binding(binding)],
+        hub.store_for_fixture(),
+        hub.clone(),
+        clock,
+    )
+    .expect("compose the live ACP fixture Host");
+    let operation_id = OperationId::generate();
+    host.create(ConversationCreateRequest {
+        operation_id: operation_id.clone(),
+        endpoint: target.endpoint.clone(),
+        generation: None,
+        working_directory: directory.clone(),
+        created_by: actor.clone(),
+        approver: actor,
+        requested_policy: ProviderRequestedPolicy {
+            access: RouterAccess::WriteRestricted,
+        },
+        settings: Some(ProviderRequestedSettings {
+            mode: Some("ask".to_owned()),
+            fast: Some("false".to_owned()),
+            ..Default::default()
+        }),
+        work_roots: Vec::new(),
+        target_machine_id: None,
+        full_access_approval_id: None,
+    })
+    .await
+    .expect("create is admitted");
+    let waited = host
+        .wait(ConversationOperationWaitRequest {
+            operation_id: operation_id.clone(),
+            timeout_seconds: PositiveSeconds::try_from(30).expect("wait budget"),
+        })
+        .await
+        .expect("the peer-created session settles");
+    let ConversationOperationWaitOutput::Available {
+        settlement:
+            ConversationOperationSettlement::CreatedWithoutSettings {
+                target: created,
+                applied,
+                failed,
+                not_applied,
+            },
+    } = waited.output
+    else {
+        panic!(
+            "a refused setter must settle as a create with failed configuration: {:?}",
+            waited.output
+        );
+    };
+    assert_eq!(created, target);
+    assert_eq!(
+        applied,
+        [collaboration_protocol::AppliedProviderSetting {
+            setting: ProviderSettingName::Mode,
+            value: "ask".to_owned(),
+        }]
+    );
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].setting, ProviderSettingName::Fast);
+    assert_eq!(failed[0].value, "false");
+    assert!(matches!(&failed[0].reason,
+        session_event_model::ProviderSettingFailureReason::Other(reason)
+            if reason.contains("ACP code -32000") && !reason.contains("private provider text")));
+    assert!(not_applied.is_empty());
+    let traffic = std::fs::read_to_string(&receipt).expect("wire requests");
+    assert_eq!(
+        traffic.lines().count(),
+        3,
+        "only create, mode and fast are sent"
+    );
+    let owner = host.session_owner_for(&target).expect("adopted owner");
+    assert!(matches!(
+        owner.snapshots().borrow().lifecycle,
+        SessionLifecycle::Live { .. }
+    ));
+    let mut persisted = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+        .await
+        .expect("reopen the owning SQLite store");
+    let saved = persisted
+        .session_record(&target)
+        .await
+        .expect("read created session")
+        .expect("create is retained");
+    assert_eq!(saved.target, target);
+    assert_eq!(saved.working_directory, directory);
+    let operation = persisted
+        .inspect(&operation_id)
+        .await
+        .expect("read create outcome")
+        .expect("create received one settlement");
+    assert_eq!(
+        (operation.stage, operation.effect),
+        (
+            ProviderOperationStage::Terminal,
+            ProviderOperationEffect::Applied
+        )
+    );
+    host.shutdown().await.expect("stop fixture Host");
 }

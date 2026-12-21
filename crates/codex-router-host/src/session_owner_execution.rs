@@ -266,7 +266,10 @@ impl SessionOwnerExecution {
         };
         #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
         if let (Some(work_kind), Some(observer)) = (witness_kind, &self.work_observer)
-            && matches!(&handed_over, Some(DispatchResult::Taken(_)))
+            && matches!(
+                &handed_over,
+                Some(DispatchResult::Taken(_) | DispatchResult::Received(_))
+            )
         {
             observer.newly_taken(&authorization, work_kind);
         }

@@ -356,6 +356,10 @@ pub enum SessionStoreRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SessionPublication {
+    ActivityObserved {
+        generation: SessionGeneration,
+        running: bool,
+    },
     Created(SessionGeneration),
     /// The Hub applies history and Idle in the order of owner commits.
     Activated {
@@ -722,3 +726,13 @@ impl SessionOwnerMachine {
 #[cfg(test)]
 #[path = "session_owner_test.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "session_owner/owner_v2_activity_model_test.rs"]
+mod v2_activity_model_tests;
+#[cfg(test)]
+#[path = "session_owner/owner_v2_model_test.rs"]
+mod v2_model_tests;
+
+#[cfg(test)]
+#[path = "session_owner/owner_v2_test_support.rs"]
+mod v2_test_support;

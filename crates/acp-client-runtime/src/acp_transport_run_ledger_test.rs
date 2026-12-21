@@ -1,8 +1,70 @@
 use super::*;
+use crate::{
+    InteractionPort, OwnerApprovalBindings,
+    fixture_policy::{FixturePayloads, FixturePolicy},
+};
+use provider_session_machines::{
+    ProviderSettingChoice, ProviderSettingsCatalog, ProviderSettingsCatalogRecord,
+};
 use std::sync::Arc;
+use switchboard_harness_contracts::{ExactTurn, ReservedReply, WorkReply};
 use switchboard_harness_shared_mechanics::opening::OpeningOffer;
 use switchboard_harness_shared_mechanics::run_ledger::ReadmitOutcome;
 use tokio::sync::mpsc::error::TryRecvError;
+use tokio_util::sync::CancellationToken;
+
+struct TransportApprovalPort;
+
+impl InteractionPort for TransportApprovalPort {
+    type Context = ();
+    type OperationId = u64;
+
+    fn operation_id(_: &()) -> u64 {
+        1
+    }
+
+    fn binding_retirement(_: &()) -> CancellationToken {
+        CancellationToken::new()
+    }
+}
+
+struct UnusedWorkReply;
+
+impl ReservedReply<WorkReply> for UnusedWorkReply {
+    fn send(self: Box<Self>, reply: WorkReply) {
+        panic!("ledger test runs no provider response task: {reply:?}");
+    }
+}
+
+fn transport_approval_bindings() -> OwnerApprovalBindings<FixturePayloads<TransportApprovalPort>> {
+    OwnerApprovalBindings::new(
+        Arc::default(),
+        Arc::new(FixturePolicy(Arc::new(TransportApprovalPort))),
+        CancellationToken::new(),
+    )
+}
+
+fn accepted_auto_settings() -> AcceptedRunSettings {
+    AcceptedRunSettings {
+        router_auto_requested: true,
+        catalogue: Arc::new(ProviderSettingsCatalog::from_record(
+            ProviderSettingsCatalogRecord {
+                current_mode: Some("auto".into()),
+                modes: vec![
+                    ProviderSettingChoice {
+                        value: "auto".into(),
+                        label: "Auto".into(),
+                    },
+                    ProviderSettingChoice {
+                        value: "ask".into(),
+                        label: "Ask".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+        )),
+    }
+}
 
 fn run() -> TransportRun {
     TransportRun {
@@ -336,121 +398,5 @@ fn a_withdrawn_lifecycle_claim_leaves_no_close_mark_and_releases_its_permit() {
     assert_eq!(output.try_recv().unwrap().frame, "next request");
 }
 
-#[cfg(all(debug_assertions, feature = "test-observation"))]
-#[test]
-fn a_failed_writer_reservation_skips_both_pauses_and_the_question() {
-    use crate::handover_test_control::{HandoverPause, HandoverPausePoint};
-    use tokio::sync::oneshot::error::TryRecvError as PauseReadError;
-
-    let (transport, mut output) = transport();
-    let run = run();
-    transport.open_route(run, "session".into());
-    let key = authorization(run, "one offer");
-    assert_eq!(transport.offer_work(key.clone(), None, "offered"), Ok(()));
-    assert_eq!(transport.enqueue_control(run, "occupied"), Ok(()));
-    for point in [
-        HandoverPausePoint::BeforeQuestion,
-        HandoverPausePoint::BeforePublication,
-    ] {
-        let HandoverPause {
-            mut reached,
-            release,
-        } = transport.handover_test.arm(point, key.input_id.clone());
-        drop(release);
-        assert_eq!(
-            transport.hand_over_work(&key, || panic!("writer full before question")),
-            Err(HandOverRefusal::WriterFull)
-        );
-        assert_eq!(reached.try_recv(), Err(PauseReadError::Empty), "{point:?}");
-    }
-    assert_eq!(output.try_recv().unwrap().frame, "occupied");
-    drop(output);
-    for point in [
-        HandoverPausePoint::BeforeQuestion,
-        HandoverPausePoint::BeforePublication,
-    ] {
-        let HandoverPause {
-            mut reached,
-            release,
-        } = transport.handover_test.arm(point, key.input_id.clone());
-        drop(release);
-        assert_eq!(
-            transport.hand_over_work(&key, || panic!("writer stopped before question")),
-            Err(HandOverRefusal::WriterStopped)
-        );
-        assert_eq!(reached.try_recv(), Err(PauseReadError::Empty), "{point:?}");
-    }
-    assert_eq!(transport.revoke(&key), Ok(DispatchResult::Revoked(key)));
-}
-
-#[cfg(all(debug_assertions, feature = "test-observation"))]
-#[test]
-fn the_question_follows_its_pause_and_only_yes_reaches_publication() {
-    use crate::handover_test_control::{HandoverPause, HandoverPausePoint};
-    use tokio::sync::oneshot::error::TryRecvError as PauseReadError;
-
-    let (transport, mut output) = transport();
-    let run = run();
-    transport.open_route(run, "session".into());
-    let before_question = authorization(run, "before question");
-    assert_eq!(
-        transport.offer_work(before_question.clone(), None, "denied"),
-        Ok(())
-    );
-    let HandoverPause {
-        mut reached,
-        release,
-    } = transport.handover_test.arm(
-        HandoverPausePoint::BeforeQuestion,
-        before_question.input_id.clone(),
-    );
-    drop(release);
-    assert_eq!(
-        transport.hand_over_work(&before_question, || {
-            assert_eq!(reached.try_recv(), Ok(before_question.clone()));
-            false
-        }),
-        Ok(DispatchResult::DefinitelyUnsent(before_question)),
-    );
-
-    let denied = authorization(run, "no publication");
-    assert_eq!(transport.offer_work(denied.clone(), None, "denied"), Ok(()));
-    let HandoverPause {
-        mut reached,
-        release,
-    } = transport.handover_test.arm(
-        HandoverPausePoint::BeforePublication,
-        denied.input_id.clone(),
-    );
-    drop(release);
-    assert_eq!(
-        transport.hand_over_work(&denied, || false),
-        Ok(DispatchResult::DefinitelyUnsent(denied))
-    );
-    assert_eq!(reached.try_recv(), Err(PauseReadError::Empty));
-    assert!(matches!(output.try_recv(), Err(TryRecvError::Empty)));
-
-    let approved = authorization(run, "publication");
-    assert_eq!(
-        transport.offer_work(approved.clone(), None, "approved"),
-        Ok(())
-    );
-    let HandoverPause {
-        mut reached,
-        release,
-    } = transport.handover_test.arm(
-        HandoverPausePoint::BeforePublication,
-        approved.input_id.clone(),
-    );
-    drop(release);
-    assert_eq!(
-        transport.hand_over_work(&approved, || {
-            assert_eq!(reached.try_recv(), Err(PauseReadError::Empty));
-            assert!(matches!(output.try_recv(), Err(TryRecvError::Empty)));
-            true
-        }),
-        Ok(DispatchResult::Taken(approved.clone())),
-    );
-    assert_eq!(reached.try_recv(), Ok(approved));
-    assert_eq!(output.try_recv().unwrap().frame, "approved");
-}
+#[path = "acp_transport_handover_test.rs"]
+mod acp_transport_handover;

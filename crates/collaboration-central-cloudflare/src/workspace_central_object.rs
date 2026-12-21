@@ -106,7 +106,7 @@ pub struct CentralObject {
     #[cfg(feature = "test-support")]
     custody_tx_gate: Arc<Mutex<()>>,
     ticket_feeds: Arc<workspace_ticket_feeds::WorkerTicketFeeds>,
-    kek_floor_sync: Arc<crate::fleet_registry_object::OrgKekFloorSyncGate>,
+    kek_floor_sync: Arc<crate::kek_ledger_object::OrgKekFloorSyncGate>,
     migrated: Mutex<MigrateGateState>,
     stamped_organization: Mutex<StampedOrgCacheState>,
     runtime: Mutex<Option<Arc<OrgRuntime>>>,
@@ -236,7 +236,7 @@ impl CentralObject {
     pub(crate) async fn synced_custody_store(
         &self,
         organization: &OrganizationId,
-    ) -> std::result::Result<crate::fleet_registry_object::DoStatementStore<'_>, StoreFailure> {
+    ) -> std::result::Result<crate::kek_ledger_object::DoStatementStore<'_>, StoreFailure> {
         self.kek_floor_sync
             .synced_store(&self.connection, organization)
             .await
@@ -294,7 +294,7 @@ impl DurableObject for CentralObject {
             connection,
             #[cfg(feature = "test-support")]
             custody_tx_gate: custody_tx_gate.clone(),
-            kek_floor_sync: Arc::new(crate::fleet_registry_object::OrgKekFloorSyncGate::new(
+            kek_floor_sync: Arc::new(crate::kek_ledger_object::OrgKekFloorSyncGate::new(
                 custody_tx_gate,
                 Arc::new(SendWrapper::new(env.clone())),
                 clock.clone(),

@@ -49,6 +49,7 @@ pub struct SessionSnapshot {
     pub owner: OwnerAddress,
     pub lifecycle: SessionLifecycle,
     pub turn: SessionTurn,
+    pub unattributed_running: bool,
     pub foreground: Option<OwnerInput>,
     pub recent_steer: Option<OwnerInput>,
     pub settings: BTreeMap<ProviderSettingKind, SettingEvidence>,
@@ -69,6 +70,22 @@ pub struct SessionSnapshot {
 }
 
 impl SessionSnapshot {
+    #[must_use]
+    pub fn activity(&self) -> crate::ProviderSessionActivity {
+        use crate::ProviderSessionActivity;
+        match self.lifecycle {
+            SessionLifecycle::Live { .. }
+                if self.turn == SessionTurn::Idle && !self.unattributed_running =>
+            {
+                ProviderSessionActivity::Idle
+            }
+            SessionLifecycle::Live { .. } => ProviderSessionActivity::Running,
+            SessionLifecycle::Loading { .. }
+            | SessionLifecycle::Closing { .. }
+            | SessionLifecycle::NotLoaded { .. } => ProviderSessionActivity::NotLoaded,
+        }
+    }
+
     /// The exact observed ending in the currently live, idle run.
     #[must_use]
     pub fn live_idle_ended_turn(&self) -> Option<&LastLiveTurn> {

@@ -1,6 +1,6 @@
 //! End-to-end roster calls through the built private Worker and global object.
 use super::{
-    support::{Fixture, ORG, PROVISION},
+    support::{DIGEST, Fixture, ORG, PROVISION},
     ticket_authority_edges::ticket_keks,
 };
 use central_link_protocol::organization_roster_rpc::{
@@ -43,7 +43,7 @@ async fn private_link_strips_headers_and_the_global_object_refuses_unmarked_call
     let forged = http
         .post(format!("{public}{ROUTE}"))
         .header("x-central-entry", "private-mcp-portal")
-        .header("x-fleet-registry-target", "global")
+        .header("x-kek-ledger-target", "global")
         .json(&exists(ORG))
         .send()
         .await
@@ -74,7 +74,7 @@ async fn private_link_strips_headers_and_the_global_object_refuses_unmarked_call
     ] {
         let mut request = http.post(format!("{public}/test-support/front-door/registry/{name}"));
         if let Some(value) = target {
-            request = request.header("x-fleet-registry-target", value);
+            request = request.header("x-kek-ledger-target", value);
         }
         if let Some(value) = entry {
             request = request.header("x-central-entry", value);
@@ -85,7 +85,7 @@ async fn private_link_strips_headers_and_the_global_object_refuses_unmarked_call
     }
     let spoofed = [
         ("x-central-entry", "wrong".into()),
-        ("x-fleet-registry-target", "other".into()),
+        ("x-kek-ledger-target", "other".into()),
         ("x-roster-caller-probe", "must-be-stripped".into()),
         ("authorization", "invalid".into()),
         ("cookie", "test=private".into()),
@@ -123,7 +123,7 @@ async fn private_link_strips_headers_and_the_global_object_refuses_unmarked_call
 }
 
 #[tokio::test]
-async fn registry_outage_precedes_the_first_stamp_and_cold_loss_fences_custody() {
+async fn registry_outage_precedes_the_first_stamp_and_cold_replay_repairs_membership() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
@@ -203,8 +203,32 @@ async fn registry_outage_precedes_the_first_stamp_and_cold_loss_fences_custody()
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), 503);
-    assert_eq!(response.text().await.unwrap(), "kek floor sync unavailable");
+    // Stage 3 restores the open-time OrgNotInRoster refusal after backfill.
+    assert_eq!(response.status(), 200);
+    let floor: Result<
+        Option<collaboration_central_core::org_kek_fence::OrgFloorState>,
+        collaboration_central_core::org_kek_fence::OrgKekFenceError,
+    > = response.json().await.unwrap();
+    assert!(floor.unwrap().is_some());
+    assert_eq!(f.post(ROUTE, &exists(ORG)).await.1["exists"], false);
+    let audit = "SELECT * FROM signin_change_records ORDER BY id";
+    let before = f.read(audit).await;
+    assert_eq!(before.rows.len(), 1);
+    assert_eq!(
+        f.post(
+            PROVISION,
+            &json!({"organizationId":ORG,"organizationStatement":initial})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(f.post(ROUTE, &exists(ORG)).await.1["exists"], true);
+    assert_eq!(f.read(audit).await, before);
+    assert_eq!(
+        f.post(DIGEST, &json!({"organizationId":ORG})).await.1["digest"],
+        signed::digest(&retry)
+    );
     f.close().await;
 }
 
@@ -273,4 +297,58 @@ fn generated_limits_walk_real_private_roster_pages() {
         .run();
     }
     runtime.block_on(f.close());
+}
+
+#[tokio::test]
+async fn expired_unrostered_stamp_requires_the_current_digest_before_backfill() {
+    let f = Fixture::new().await;
+    let stamp = signed::stamp(ORG, NOW_SECONDS).unwrap();
+    assert_eq!(f.provision().await.0, 200);
+    let org = json!({"organizationId":ORG});
+    assert!(
+        control(&f, "delete-roster-organization", org.clone())
+            .await
+            .unwrap()
+    );
+    f.clock
+        .advance(std::time::Duration::from_secs(
+            signed::LIFETIME_SECONDS.try_into().unwrap(),
+        ))
+        .unwrap();
+    f.runtime().await;
+    let now = NOW_SECONDS + signed::LIFETIME_SECONDS;
+    let audit = "SELECT * FROM signin_change_records ORDER BY id";
+    let before = f.read(audit).await;
+    let setup = signed::stamp(ORG, now).unwrap();
+    assert_eq!(
+        f.post(
+            PROVISION,
+            &json!({"organizationId":ORG,"organizationStatement":setup})
+        )
+        .await
+        .0,
+        409
+    );
+    assert_eq!(f.post(ROUTE, &exists(ORG)).await.1["exists"], false);
+    assert_eq!(f.read(audit).await, before);
+    let (status, digest) = f.post(DIGEST, &org).await;
+    assert_eq!(status, 200);
+    assert_eq!(digest["digest"], signed::digest(&stamp));
+    let replacement = signed::renewal(ORG, &stamp, now, 0).unwrap();
+    assert_eq!(
+        f.post(
+            PROVISION,
+            &json!({"organizationId":ORG,"organizationStatement":replacement})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(f.post(ROUTE, &exists(ORG)).await.1["exists"], true);
+    assert_eq!(
+        f.post(DIGEST, &org).await.1["digest"],
+        signed::digest(&replacement)
+    );
+    assert_eq!(f.read(audit).await.rows.len(), 2);
+    f.close().await;
 }

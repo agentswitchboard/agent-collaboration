@@ -111,6 +111,7 @@ impl OwnerTransition {
             OwnerEvent::Dispatch(result) => self.dispatch_result(result),
             OwnerEvent::Create(progress) => self.create_progress(progress),
             OwnerEvent::ConnectionLost => self.connection_lost(),
+            OwnerEvent::ObservedActivity { run, activity } => self.observe_activity(run, activity),
             OwnerEvent::RunLost(run) => self.run_lost(run),
             OwnerEvent::ConnectionAttached => Err(OwnerRejection::IgnoredLate),
             OwnerEvent::Prepare(progress) => self.restore_preparation(progress),

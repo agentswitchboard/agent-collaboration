@@ -1,4 +1,4 @@
-use super::{central_migrator, fleet_registry_migrator};
+use super::{central_migrator, kek_ledger_migrator};
 
 /// A non-test-support build returns `migrations/central` unchanged, so that
 /// directory must hold exactly 0001–0037. test-support appends only the probe
@@ -90,12 +90,33 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
 }
 
 #[test]
-fn fleet_registry_migrator_has_its_independent_schema_history() {
-    let ledger = fleet_registry_migrator()
+fn kek_ledger_migrator_has_its_independent_schema_history() {
+    use std::fmt::Write as _;
+    let migrations = kek_ledger_migrator();
+    let history = migrations
         .iter()
-        .map(|migration| (migration.version, migration.description.to_string()))
+        .map(|m| (m.version, m.description.as_ref()))
         .collect::<Vec<_>>();
-    assert_eq!(ledger, vec![(1, "fleet registry".to_owned())]);
+    assert_eq!(history, [(1, "kek ledger"), (2, "organization roster")]);
+
+    // Rollback builds must recognize the exact same SQLx receipts.
+    let checksums = migrations
+        .iter()
+        .map(|migration| {
+            let mut hex = String::new();
+            for byte in migration.checksum.iter() {
+                write!(&mut hex, "{byte:02x}").unwrap();
+            }
+            hex
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        checksums,
+        [
+            "bcd6ea8381cb9e768004117d061e245cf944b3b605ed751a11f1315ec42579cf8d3fcc731ff8d0f8351382668e56c1f7",
+            "d7c7987661d18d707b3f2c10254907320f04ed6cf64ee3fcd798fd6bfb023e3d728a6ec85cd771c2dee98973f40c7101",
+        ]
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -407,9 +428,9 @@ mod workspace_positions_test;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test]
-async fn fleet_registry_creates_all_three_tables_on_an_empty_store() {
+async fn kek_ledger_creates_all_three_tables_on_an_empty_store() {
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-    fleet_registry_migrator().run(&mut db).await.unwrap();
+    kek_ledger_migrator().run(&mut db).await.unwrap();
     let names = sqlx::query_scalar::<_,String>("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != '_sqlx_migrations' ORDER BY name").fetch_all(&mut db).await.unwrap();
     assert_eq!(
         names,

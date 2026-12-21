@@ -29,9 +29,8 @@ use session_event_model::InputId;
 use switchboard_session_store::ProviderOperationAdmission;
 
 impl SessionOwnerRegistry {
-    /// Called by the task monitor after the old owner stops offering effects.
-    /// It fences the registry compare-and-swap, transport revocation and lane
-    /// handover against a concurrent attempt to replace the same entry.
+    /// Test-only helper for registry tests that inspect raw transport slots.
+    /// The task monitor gets per-input evidence from the bound provider.
     pub fn replace_failed_session<'connection, Frame: 'connection>(
         &self,
         target: &SessionRef,

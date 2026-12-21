@@ -91,7 +91,7 @@ impl IdSource for SharedIds {
 pub(crate) struct NativeTicketCustody {
     storage: Arc<ObjectStorage>,
     document: TicketKeyDocument,
-    fleet_registry: Arc<crate::fleet_registry::NativeFleetRegistry>,
+    fleet_registry: Arc<crate::kek_ledger::NativeFleetRegistry>,
     on_revocation_feed_advanced: Arc<dyn Fn() + Send + Sync>,
     cache: TicketKeyOwnerCache<NativeMlDsa65SigningKey>,
     organization: OrganizationId,
@@ -103,7 +103,7 @@ impl NativeTicketCustody {
     pub(crate) fn new(
         storage: Arc<ObjectStorage>,
         document: TicketKeyDocument,
-        fleet_registry: Arc<crate::fleet_registry::NativeFleetRegistry>,
+        fleet_registry: Arc<crate::kek_ledger::NativeFleetRegistry>,
         on_revocation_feed_advanced: Arc<dyn Fn() + Send + Sync>,
         organization: OrganizationId,
         clock: Arc<dyn Clock>,
@@ -136,7 +136,7 @@ impl NativeTicketCustody {
     ) -> GenesisCustody<
         'a,
         ObjectStorage,
-        crate::fleet_registry::NativeFleetRegistry,
+        crate::kek_ledger::NativeFleetRegistry,
         NativeMlDsa65,
         NativeSeedKeyWrap,
         SharedClock,
@@ -204,7 +204,7 @@ impl TicketCustodyPort for NativeTicketCustody {
                 owner::owner_activate_ticket_signing_key(
                     self.storage.as_ref(),
                     &self.organization,
-                    ctx,
+                    Arc::new(ctx),
                     kid,
                     &self.clock,
                     &self.ids,
@@ -228,7 +228,7 @@ impl TicketCustodyPort for NativeTicketCustody {
                 owner::owner_retire_ticket_signing_key(
                     self.storage.as_ref(),
                     &self.organization,
-                    ctx,
+                    Arc::new(ctx),
                     kid,
                     &self.clock,
                     &self.ids,
@@ -253,7 +253,7 @@ impl TicketCustodyPort for NativeTicketCustody {
                 owner::owner_revoke_ticket_signing_key(
                     self.storage.as_ref(),
                     &self.organization,
-                    ctx,
+                    Arc::new(ctx),
                     kid,
                     &self.clock,
                     &self.ids,

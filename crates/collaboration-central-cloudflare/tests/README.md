@@ -342,4 +342,10 @@ These cases come from the paused reliability branch and mirror the native ones:
   `engine_source` on workerd; recovery, the restarted 60-day period, retirement, stopped
   while retired, and EngineRetry revival.
 
-The organization_signin roster cases exercise the private read-only roster, provisioning order, public route isolation, and custody after registry loss.
+The `organization_signin::roster` cases exercise private reads, provisioning order
+and public route isolation. During Expand, unrostered stamps can reopen for
+replay or replacement. Stage 3 restores the open-time membership check.
+
+`kek_ledger_v6::migration` seeds the original ledger, checks the additive roster
+migration and verifies that rollback requires both migration receipts.
+The owner key cases check all four Web mutations during a cold ledger outage.

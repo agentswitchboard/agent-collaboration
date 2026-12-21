@@ -471,3 +471,7 @@ mod tests;
 #[cfg(test)]
 #[path = "session_owner_registry_approval_test.rs"]
 mod approval_tests;
+
+#[cfg(test)]
+#[path = "session_owner_registry_v2_model_test.rs"]
+mod v2_model_tests;
