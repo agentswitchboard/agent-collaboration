@@ -71,3 +71,32 @@ For a new SQLite join, qualify shared columns in projections, filters and orderi
 
 - **Strict `iocraft` layout primitives.** Per `AGENTS.md` ("Terminal UI Layout"), every TUI crate (`agent-collaboration-tui`, `agent-router-quota-tui`, `agent-session-tui`, `prototypes/ux_prototype`) must build layouts solely with nested `View`s, flex growth/shrink, gaps/margins/padding, and separate `Text` children. Navigation, content, flexible empty space (flex-growing spacer), and bottom shortcuts stay distinct `iocraft` siblings so detail panels remain content-sized. Simulating alignment/layout with manually padded formatted strings or terminal-filling child panels is Blocking.
 - **Terminal input ownership gate.** `crates/agent-session-tui/clippy.toml`, `crates/agent-router-quota-tui/clippy.toml`, and `crates/agent-collaboration-tui/clippy.toml` disallow direct calls to `use_terminal_events`, `use_local_terminal_events`, and `use_terminal_size`. `node verification/tooling/check-tui-input-ownership.ts` (CI `Checks, SQLx and E2E` step `Challenge TUI terminal input ownership`) verifies all three disallowed method names in those consumer configs and compiles negative Clippy controls for `use_terminal_events` and `use_local_terminal_events` (plus a render-only control); `use_terminal_size` is covered by the config check only. Any weakening of those `clippy.toml` bans or bypassing of the single input owner is Blocking.
+
+### CLI-AUTH-01
+
+[Blocking manual rule](../../../../REVIEW.md#cli-auth-01-blocking-manual-rule).
+
+- **Source.** Owner Review `47554f68` (2026-12-20, `D-PH-2`, `B1 = 1a + 2a`, Strictest).
+- **Trigger (repo-local only).** The diff adds or modifies Switchboard /
+  Central user-facing CLI authentication or login code under
+  `crates/codex-router-cli/src/central_command/**` or
+  `crates/central-person-link-client/src/**`, or adds a new Switchboard /
+  Central user-facing CLI login command under `crates/**` (third-party
+  provider account logins such as `provider_account_login.rs` are out of scope).
+- **Check (Blocking).** Every added or modified Switchboard / Central
+  user-facing CLI login flow must support remote or headless sign-in via
+  RFC 8628 `/device` when the browser cannot reach `127.0.0.1` on the CLI host.
+  Enforce `B1 = 1a + 2a` (Strictest) with passkey/2FA step-up within 15 minutes
+  before approval and manual entry of the 8-character `user_code`, omitting
+  `verification_uri_complete` on every approval. Repo-local proof must show
+  the CLI never prints or encodes `verification_uri_complete`, shows the
+  8-character `user_code` and directs manual entry at the verification URI,
+  and links to the `switchboard`
+  sign-in server proof for the 15-minute passkey/2FA step-up window. While
+  the in-flight device-flow deliverable replaces untouched legacy loopback
+  login, bug fixes to existing legacy loopback code that do not add or
+  expand loopback-only login behavior are not blocked by this rule.
+- **What does not satisfy it.** Same-machine Chromium tests that exercise
+  only a `127.0.0.1` loopback callback.
+- **Retires when** loopback-only user CLI login is retired and CI requires an
+  automated non-loopback `/device` end-to-end check.
