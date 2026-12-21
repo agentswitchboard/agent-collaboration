@@ -1,6 +1,6 @@
 //! Park pending agent calls before listener admission. Discovery and intercepted
 //! session calls never dispatch through the agent tool handler.
-use crate::collaboration_api_router::{
+use super::{
     MAX_REQUEST_BODY_BYTES, json_message_response, overloaded_http_response, overloaded_tool_result,
 };
 use crate::mcp_server::{
@@ -22,11 +22,11 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
-pub(crate) struct PendingBearerSettlement {
-    pub(crate) waiters: Arc<Semaphore>,
-    pub(crate) tool_calls: ToolCallRegistry,
-    pub(crate) serves_session_reads: bool,
-    pub(crate) serves_session_commands: bool,
+pub(super) struct PendingBearerSettlement {
+    pub(super) waiters: Arc<Semaphore>,
+    pub(super) tool_calls: ToolCallRegistry,
+    pub(super) serves_session_reads: bool,
+    pub(super) serves_session_commands: bool,
 }
 
 enum PendingWaitOutcome {
@@ -34,7 +34,7 @@ enum PendingWaitOutcome {
     AbortedAtShutdown,
 }
 
-pub(crate) async fn settle_pending_agent_tool_call(
+pub(super) async fn settle_pending_agent_tool_call(
     State(state): State<PendingBearerSettlement>,
     request: Request,
     next: Next,

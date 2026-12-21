@@ -7,7 +7,6 @@ mod loopback_bind_address;
 mod mcp_server;
 pub use mcp_server::endpoint_tool_names;
 mod native_schema_definitions;
-mod pending_bearer_settlement;
 mod request_origin_guard;
 mod router_executable_check;
 mod session_read_admission;
