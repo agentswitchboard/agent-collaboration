@@ -3,6 +3,18 @@ import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const fallbackRunner = "ubuntu-latest";
+const allowedUbicloudX64Runners = new Set([
+  "ubicloud-standard-2",
+  "ubicloud-standard-4",
+  "ubicloud-standard-8",
+  "ubicloud-standard-16",
+]);
+const x64RunnerList = [...allowedUbicloudX64Runners].join(", ");
+
+function isAllowedUbicloudX64Runner(label: string): boolean {
+  return allowedUbicloudX64Runners.has(label);
+}
+
 const maxJobFetchesPerTick = 200;
 const manualFix = "gh variable set TEST_BUILDER_RUNNER --body ubuntu-latest";
 type GuardVariable = "TEST_BUILDER_RUNNER" | "UBICLOUD_CAP_TRIPPED_MONTH";
@@ -108,8 +120,10 @@ export function measureJobs(jobs: readonly GuardJob[], nowMs: number, settings: 
   for (const job of jobs) {
     let rate = 0;
     for (const label of job.labels) {
-      if (label !== "ubicloud" && !label.startsWith("ubicloud-")) continue;
-      const size = label === "ubicloud" ? "2" : /^ubicloud-standard-(\d+)(?:-|$)/.exec(label)?.[1];
+      const normalized = label.toLowerCase();
+      if (normalized !== "ubicloud" && !normalized.startsWith("ubicloud-")) continue;
+      const size =
+        normalized === "ubicloud" ? "2" : /^ubicloud-standard-(\d+)(?:-|$)/.exec(normalized)?.[1];
       const knownRate = standardRates.get(size ?? "");
       if (knownRate === undefined) {
         warnings.add(`Unknown Ubicloud label on run ${job.run_id}. Using $0.010/min.`);
@@ -117,7 +131,7 @@ export function measureJobs(jobs: readonly GuardJob[], nowMs: number, settings: 
       rate = Math.max(rate, knownRate ?? 10000);
     }
     if (!rate) continue;
-    if (job.status === "queued") {
+    if (job.status === "queued" || job.status === "pending" || job.status === "requested") {
       if ((nowMs - timestamp(job.created_at)) / 1000 >= settings.stuckQueueSeconds) {
         stuck.add(job.run_id);
       }
@@ -133,6 +147,23 @@ export function measureJobs(jobs: readonly GuardJob[], nowMs: number, settings: 
 }
 
 export function evaluateGuard(usage: MonthlyUsage, nowMs: number, settings: GuardSettings) {
+  // Report bad settings independently so they cannot interrupt failover.
+  const runnerWarnings: string[] = [];
+  if (
+    settings.currentRunner &&
+    settings.currentRunner !== fallbackRunner &&
+    !isAllowedUbicloudX64Runner(settings.currentRunner)
+  ) {
+    runnerWarnings.push(
+      `Invalid TEST_BUILDER_RUNNER ${JSON.stringify(settings.currentRunner)}. Use lowercase x64 labels: ${x64RunnerList}. ci.yml ignores case and falls back to ${fallbackRunner} for unrecognized labels.`,
+    );
+  }
+  const preferredAllowed = isAllowedUbicloudX64Runner(settings.preferredRunner);
+  if (settings.preferredRunner && !preferredAllowed) {
+    runnerWarnings.push(
+      `Invalid UBICLOUD_PREFERRED_RUNNER ${JSON.stringify(settings.preferredRunner)}. Clear it or choose an x64 runner: ${x64RunnerList}.`,
+    );
+  }
   const estimatedMtdUsd = usage.microUsd / 1_000_000;
   const currentMonth = utcMonth(nowMs);
   const overBudget = estimatedMtdUsd >= settings.monthlyCapUsd * settings.guardFraction;
@@ -146,12 +177,14 @@ export function evaluateGuard(usage: MonthlyUsage, nowMs: number, settings: Guar
     !usage.partialBackfill &&
     settings.hasWriteToken &&
     settings.currentRunner === fallbackRunner &&
-    settings.preferredRunner.startsWith("ubicloud-") &&
+    preferredAllowed &&
     /^\d{4}-(0[1-9]|1[0-2])$/.test(settings.trippedMonth) &&
     settings.trippedMonth < currentMonth &&
     estimatedMtdUsd < settings.monthlyCapUsd * 0.5;
   return {
     ...usage,
+    warnings: [...usage.warnings, ...runnerWarnings],
+    invalidRunnerConfig: runnerWarnings.length > 0,
     currentMonth,
     estimatedMtdUsd,
     tripReason,
@@ -169,8 +202,13 @@ export async function runGuard(
   const decision = evaluateGuard(usage, nowMs, settings);
   const { currentMonth, estimatedMtdUsd, tripReason, stuckRunIds, warnings, restore } = decision;
   const remaining = Math.max(0, settings.monthlyCapUsd - estimatedMtdUsd);
+  const status = decision.invalidRunnerConfig
+    ? "invalid runner configuration"
+    : usage.partialBackfill
+      ? "partial backfill"
+      : "healthy";
   const lines = [
-    `## Ubicloud runner guard — ${tripReason ?? (usage.partialBackfill ? "partial backfill" : "healthy")}`,
+    `## Ubicloud runner guard — ${tripReason ?? status}`,
     `UTC ${currentMonth} MTD estimate: $${estimatedMtdUsd.toFixed(5)} of $${settings.monthlyCapUsd}.`,
     usage.partialBackfill
       ? "Warning: Partial backfill. The request limit stopped historical job reads. Spend is a lower bound and automatic restoration is paused."
@@ -178,7 +216,7 @@ export async function runGuard(
     `Guard threshold: $${(settings.monthlyCapUsd * settings.guardFraction).toFixed(2)}.`,
     ...warnings.map((warning) => `Warning: ${warning}`),
   ];
-  let exitCode = 0;
+  let exitCode = decision.invalidRunnerConfig ? 1 : 0;
   if (stuckRunIds.length)
     lines.push(`Stuck queue (≥ ${settings.stuckQueueSeconds}s), runs: ${stuckRunIds.join(", ")}.`);
   if (tripReason && !settings.hasWriteToken) {

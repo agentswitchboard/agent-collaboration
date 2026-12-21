@@ -12,10 +12,12 @@ live providers or hosted Cloudflare behavior.
 
 ## Validation jobs in `ci.yml`
 
-A full run starts up to eight jobs in Wave 1. As the two archives arrive,
-Wave 2 starts up to four workspace shards, four workerd partitions and
-`worker-ts`. Plan for roughly 13 concurrent runners during overlap. Concurrent
-pull requests can queue when the available runner pool is smaller.
+A full run has up to 8 Wave 1 jobs and up to 13 Wave 2 jobs (6 Rust workspace
+shards, 6 workerd partitions and `worker-ts`). Each archive builder
+(`test-builder` and `wasm-test-builder`) finishes before its consumers start.
+At most 6 Wave 1 jobs can overlap all 13 Wave 2 jobs, for a ceiling of
+**19 concurrent jobs** regardless of where `test-builder` runs.
+Concurrent pull requests can queue when the runner pool is smaller.
 
 | Job | When it runs | What to check on failure |
 | --- | --- | --- |
@@ -26,42 +28,58 @@ pull requests can queue when the available runner pool is smaller.
 | Variants: Binaries, Native SQL and Quota | Rust | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion and selected quota integration. This checks binary shape without installing the CLI. |
 | Wire contracts and command authority doctests | Full or affected test packages | Standalone wire exports, TypeScript fixtures, authority and runtime crypto compile-fail doctests. Runs alongside the test builder. |
 | Build workspace tests | Tests | Archive binaries and count non-empty slices. Unexpected empty suites, empty full runs and missing cutover tests fail selection. |
-| Test Rust workspace (n/N) | Runnable selection | Up to four archive slices, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. Offline dependency metadata still requires a fetch. |
+| Test Rust workspace (n/N) | Runnable selection | Up to six non-empty archive slices for full runs and up to four for scoped runs, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. Offline dependency metadata still requires a fetch. |
 | Build production Central Worker WASM | Worker | Standalone wasm Clippy, portable conformance and both optimized production bundles with the production guard. Runs independently of test bundles. |
 | Build Central Worker test bundles | Worker | Check the bridge, build both test-support bundles and upload them with the native integration archive. |
-| Central Worker workerd (n/4) | Worker builder succeeds | Four nextest partitions verify archive digests and run local storage conformance. A leak or surviving workerd fails the partition. |
-| Test TypeScript workerd targets | Worker builder succeeds | Verify the bundle digest and run `test:workerd` alongside the four partitions. |
+| Central Worker workerd (n/6) | Worker builder succeeds | Six nextest partitions verify archive digests and run local storage conformance. A leak or surviving workerd fails the partition. |
+| Test TypeScript workerd targets | Worker builder succeeds | Verify the bundle digest and run `test:workerd` alongside the six partitions. |
 | CI Gate | Always | Reject invalid plans, missing Rust coverage for Worker or tests, and unsuccessful required jobs in both waves. |
 | Prune superseded main caches | Rust pushes to main after writers and gate | Check writer start times, replacement keys and the repository-wide 10 GB budget. |
 
 ## Workspace test runner and spending guard
 
-Only **Build workspace tests** (`test-builder`) reads `vars.TEST_BUILDER_RUNNER`.
-It defaults to GitHub Free `ubuntu-latest`. External fork PRs always use that
-runner. Set the repository or organization variable to `ubicloud-standard-8`
-(8 vCPU, 32 GB) and set a **$32 console cutoff** in Ubicloud. A 3.5–4.5 minute
-build is the expected target. It has not yet been measured live on Ubicloud.
-To return to GitHub without a commit, set `TEST_BUILDER_RUNNER` to `ubuntu-latest`.
+**Build workspace tests** (`test-builder`) defaults to GitHub Free
+`ubuntu-latest`. Fork PRs always use that runner. For same-repository runs,
+`TEST_BUILDER_RUNNER` accepts four x64 labels — `ubicloud-standard-2`,
+`ubicloud-standard-4`, `ubicloud-standard-8` and `ubicloud-standard-16`.
+Unset values, `-arm` or other non-x64 labels and unrecognized labels fall back
+to `ubuntu-latest`. Clear the variable or set it to `ubuntu-latest` to switch back.
 
-**The guard assumes Ubicloud Premium is OFF.** It prices `ubicloud-standard-8`
-at $0.005/min. Premium raises the real rate to $0.008/min without changing
-runner labels, so the guard would underestimate spend.
+**Before enabling `TEST_BUILDER_RUNNER=ubicloud-standard-8`**, record one live
+full run where Ubicloud builds the archive and all six GitHub `ubuntu-latest`
+shards unpack it and pass. Set a **$32 console cutoff** in Ubicloud because
+spend can grow between checks. The 3.5–4.5 minute build target on 8 vCPU
+and 32 GB remains unmeasured.
 
-On the upstream repository, [Ubicloud runner cap guard](.github/workflows/runner-cap-guard.yml)
-runs every 2 hours or by manual dispatch. It estimates UTC month-to-date
-spend from GitHub Actions runs of **Validate changes**, counting all attempts,
-rounding each started job up to whole minutes and subtracting no credits.
-The guard prices the bare `ubicloud` label at $0.00125/min and warns when it
-uses $0.010/min for an unknown Ubicloud label. The console cutoff still
-matters because spend can grow between checks.
+The [Ubicloud runner cap guard](.github/workflows/runner-cap-guard.yml) runs
+every 15 minutes or by manual dispatch, only on upstream `main`. An invalid
+`TEST_BUILDER_RUNNER` or `UBICLOUD_PREFERRED_RUNNER` produces a warning and a
+failed check. Budget failover and stuck-run recovery still run. Use lowercase
+for both settings. GitHub Actions ignores case when matching the allowlist,
+so the guard also counts spend and detects stuck jobs for mixed-case labels.
+Leave the preference empty or choose one of the four x64 labels.
 
-Each check looks through the 20 most recent successful guard runs and loads
-`ubicloud-guard-ledger` only from the latest scheduled or manual run on
-upstream `main`. It reuses costs for completed CI runs whose update times match,
-checks active runs first, then fills in new and changed runs newest first.
-Missing, invalid or prior-month ledgers start empty. The guard saves
-`ledger.json` for two days even on a read-only alert. The next check selects
-only a successful run, so it may repeat work after an alert.
+The guard selects **Validate changes** runs with `created >= month start` in
+UTC. It counts all attempts of those runs, rounds each started job up to whole
+minutes and subtracts no credits. A rerun of a prior-month run falls outside
+the new month's estimate.
+
+**The guard assumes Ubicloud Premium is OFF.** [Ubicloud's published GitHub
+Actions runner pricing](https://www.ubicloud.com/docs/about/pricing#github-actions)
+(checked 2026-12-19) lists `ubicloud-standard-8` at $0.005/min with Premium
+off and $0.008/min with Premium on. Labels stay the same, so enabling Premium
+would understate spend. Historical jobs still count, including `-arm` jobs
+at their Standard size and bare `ubicloud` at $0.00125/min. Unknown Ubicloud
+labels trigger a warning and a conservative $0.010/min estimate.
+
+Each check searches the 20 most recent completed guard runs for the latest
+scheduled or manual run on upstream `main` with a `success` or `failure`
+conclusion. It loads that run's `ubicloud-guard-ledger` artifact. The guard
+saves `ledger.json` for two days, so repeated read-only alerts or invalid
+runner settings can carry progress forward. Missing, invalid or prior-month
+ledgers start empty. The guard reuses costs for completed CI runs whose update
+times match, checks active runs first, then fills in new and changed runs
+newest first.
 
 Backfill stops after 200 historical job requests or when GitHub reports
 fewer than `UBICLOUD_MIN_RATELIMIT_REMAINING` requests left (default 200).
@@ -69,10 +87,13 @@ A partial estimate can still trigger failover. Restoration waits for a
 complete estimate.
 
 - At **85% ($27.20 of $32)** the guard switches the builder to GitHub and
-  records the UTC month in `UBICLOUD_CAP_TRIPPED_MONTH`. A Ubicloud job
-  queued for **five minutes** at a check also triggers failover. The guard
-  cancels and reruns affected workflows. Check the summary for any pending
-  cancellations or reruns that need manual recovery.
+  records the UTC month in `UBICLOUD_CAP_TRIPPED_MONTH`. A Ubicloud job in
+  `queued`, `pending` or `requested` status at least **five minutes** after
+  creation also triggers failover when checked. The guard excludes `waiting`
+  because GitHub uses it for deployment environment approvals, which `ci.yml`
+  does not use. The guard cancels and reruns affected workflows.
+  Check the summary for any pending cancellations or reruns that need
+  manual recovery.
 - Without the optional `CAP_GUARD_GH_TOKEN` secret, the guard reports the spend
   and fails the check when intervention is needed. A budget alert clears once
   the builder is on GitHub, including by default. Stuck jobs still alert.
@@ -100,11 +121,16 @@ SQLx owns its tools. The workspace builder saves the test cache and the first
 workspace slice saves the pinned SQLite shell. The Worker test builder saves
 the `wasm` cache, worker-build and the pinned workerd/Miniflare directory.
 **Build production Central Worker WASM** owns the separate `wasm-release`
-cache. On Ubicloud the builder's transparent 30 GB NVMe cache is isolated
-from GitHub's 10 GB cache. `wire-contracts-doctests` therefore owns its own
-`wire-contracts` family on GitHub, saved only on main pushes. Pruning waits
-for both writers. When the builder saves no new `test` key on GitHub, pruning
-retires older GitHub keys in other families. Existing GitHub `test` keys
+cache.
+
+With the default `ubuntu-latest` builder, `wire-contracts-doctests` restores
+`shared-key: test` with `save-if: false`, consuming no extra space in GitHub's
+10 GB cache budget. Only when `TEST_BUILDER_RUNNER` selects an allowlisted
+x64 Ubicloud runner does it switch to `shared-key: wire-contracts` on GitHub
+and save on pushes to `main` only. Ubicloud keeps the builder's 30 GB NVMe
+cache separate. Pruning waits for both jobs. When the builder saves no new
+`test` key on GitHub, pruning retires older GitHub keys in other families.
+Existing GitHub `test` keys
 remain until GitHub expires them after 7 days without use.
 The two pruning scripts manage disjoint key families. Actions write access
 also lets the runner guard recover stuck runs.
