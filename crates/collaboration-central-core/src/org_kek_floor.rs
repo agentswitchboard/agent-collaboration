@@ -2,11 +2,13 @@
 use crate::kek_ledger::{
     KekLedgerPort, StatementStore, decode_bool_col, decode_u32_col, format_rfc3339_millis, sql_u32,
 };
+use crate::organization_roster::OrganizationRosterPort;
 use crate::ticket_key_custody_types::OrgKekFenceError;
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
     StatementBatch, StoreFailure,
 };
+use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::{Clock, IdSource};
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +44,36 @@ pub async fn read_org_floor_state<S: StatementStore>(
     }))
 }
 
+pub async fn verify_stamped_organization_in_roster<S: StatementStore, R: OrganizationRosterPort>(
+    org_store: &S,
+    roster: &R,
+    expected_organization: &OrganizationId,
+) -> Result<(), OrgKekFenceError> {
+    let identity = org_store
+        .read(Statement {
+            sql: "SELECT id FROM signin_organization_identity LIMIT 2",
+            args: Vec::new(),
+        })
+        .await?;
+    // The existing identity decoder owns damaged and mismatched stamps.
+    let [row] = identity.rows.as_slice() else {
+        return Ok(());
+    };
+    let Some(SqlValue::Text(id)) = row.first() else {
+        return Ok(());
+    };
+    if id != expected_organization.as_str() {
+        return Ok(());
+    }
+    match roster.organization_exists(expected_organization).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(OrgKekFenceError::OrgNotInRoster {
+            organization_id: expected_organization.clone(),
+        }),
+        Err(_) => Err(StoreFailure::Unavailable.into()),
+    }
+}
+
 /// Runs on org-store creation and every open (Track 1 §4.6):
 /// - Initializes the org floor from `ledger.write_floor()` on creation (`needs_resweep = false`).
 /// - On subsequent opens, raises the floor monotonically if below `ledger.write_floor()` and
@@ -49,15 +81,17 @@ pub async fn read_org_floor_state<S: StatementStore>(
 pub async fn sync_org_floor_from_ledger<S, L, C, I>(
     org_store: &S,
     ledger: &L,
+    expected_organization: &OrganizationId,
     clock: &C,
     ids: &I,
 ) -> Result<OrgFloorState, OrgKekFenceError>
 where
     S: StatementStore,
-    L: KekLedgerPort,
+    L: KekLedgerPort + OrganizationRosterPort,
     C: Clock,
     I: IdSource,
 {
+    verify_stamped_organization_in_roster(org_store, ledger, expected_organization).await?;
     let ledger_floor = ledger.write_floor().await?;
     let now = format_rfc3339_millis(clock.now().unix_millis())?;
     let row_id = ids.new_id().hyphenated().to_string();

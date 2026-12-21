@@ -190,6 +190,13 @@ agents kept designing and building against it.
 - Before merging a user-facing code change, advance the workspace package
   version to the next unused semantic version and update `Cargo.lock`. Do not
   merge releasable code while leaving Homebrew on an older version.
+- When advancing `[workspace.package] version` in `Cargo.toml`, also bless the
+  checked-in MCP provider-observation schema snapshot so `x-router-version`
+  stays in sync:
+  `BLESS_PROVIDER_OBSERVATION_SCHEMA=1 cargo nextest run -p collaboration-mcp provider_observation_schema_test::published_schema_matches_the_rust_types`
+  (updates `crates/collaboration-mcp/src/mcp_server/snapshots/provider_observation.schema.json`),
+  then re-run `cargo nextest run -p collaboration-mcp provider_observation_schema_test`
+  without `BLESS_PROVIDER_OBSERVATION_SCHEMA` to confirm.
 - After the versioned change reaches `main`, push the matching `v<version>`
   tag, then start the release from `main`:
   `gh workflow run release.yml --ref main -f tag=v<version> -f dry_run=false`.
@@ -267,6 +274,14 @@ agents kept designing and building against it.
 
 ## Cargo Build Storage
 
+- On APFS, use the shared copy-on-write build cache via `mise` and `mbx`.
+  Put the mise shims on PATH with `export PATH="$HOME/.local/share/mise/shims:$PATH"`.
+  Use `mbx build`, `mbx check`, `mbx clippy`, and `mbx nextest run` with
+  the applicable package and test selectors. `mbx` manages its own build
+  storage. The `du -sh target/debug` and `cargo clean --workspace --profile dev`
+  guidance below applies to standard Cargo target directories. How `mbx`
+  interacts with `scripts/cargo_debug_signing_runner.sh` and direct
+  `target/debug/<bin>` paths remains unverified until exercised locally.
 - Periodically check `target/debug` size with `du -sh target/debug`, especially
   after dependency/toolchain changes or extensive build and test runs.
 - When retained artifacts have grown substantially, run

@@ -1,5 +1,5 @@
 //! pq/DEL-01 Step 8 (V6, Dispositions F5 & F6) on real local `workerd`:
-//! real `KekLedgerObject` (`KEK_LEDGER/global`), real `CentralObject` SQLite DOs,
+//! real `FleetRegistryObject` (`FLEET_REGISTRY/global`), real `CentralObject` SQLite DOs,
 //! real `WorkerMlDsa65` + `WorkerSeedKeyWrap` WebCrypto adapters.
 
 use super::support::HeldClock;
@@ -239,7 +239,7 @@ async fn v6_workerd_paused_writer_across_floor_install_refused_and_spends_reserv
     // Wait until writer has committed its KekLedger reservation and paused before org commit.
     let _: bool = post_org(&origin, &org, "wait-commit-paused", &()).await;
 
-    // Independently observe committed reservation on KekLedgerObject.
+    // Independently observe committed reservation on FleetRegistryObject.
     let count: Result<u64, KekLedgerError> = post_ledger(
         &origin,
         "reservations-committed",
@@ -589,7 +589,7 @@ async fn v6_workerd_restored_store_fences_on_open_and_completion_covers_cold_emp
             })
         );
 
-        // Persist org_restored at floor 0 with its KEK-1 row while KekLedgerObject stays at floor 2.
+        // Persist org_restored at floor 0 with its KEK-1 row while FleetRegistryObject stays at floor 2.
         let _: serde_json::Value = post_org(
             origin,
             &org_restored,
@@ -602,7 +602,7 @@ async fn v6_workerd_restored_store_fences_on_open_and_completion_covers_cold_emp
 
     // Phase 2 host: REAL workerd restart on the same private persistence directory!
     // FIRST request to org_restored is read-floor (ZERO explicit sync-floor call):
-    // CentralObject MUST automatically sync from KEK_LEDGER on reopen -> floor 2, needs_resweep = true!
+    // CentralObject MUST automatically sync from FLEET_REGISTRY on reopen -> floor 2, needs_resweep = true!
     let host2 = WorkerdHost::open_with_persistence(clock, persistence.path())
         .await
         .unwrap();

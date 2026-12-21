@@ -17,6 +17,7 @@ mod mac_call_capabilities;
 mod mac_work_call;
 pub mod machine_workspaces_rpc;
 pub mod mcp_control_plane_rpc;
+pub mod organization_roster_rpc;
 #[cfg(test)]
 mod parent_session_rpc_test;
 pub mod person_link_rpc;

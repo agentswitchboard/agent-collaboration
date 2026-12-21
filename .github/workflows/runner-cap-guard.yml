@@ -1,0 +1,74 @@
+name: Ubicloud runner cap guard
+
+on:
+  schedule:
+    - cron: '0 */2 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: runner-cap-guard
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    if: github.repository == 'agentswitchboard/agent-collaboration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - name: Find previous guard ledger
+        id: prev
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          run_id="$(
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/runner-cap-guard.yml/runs?status=success&per_page=20" |
+              jq -r --arg repo "$GITHUB_REPOSITORY" '
+                [.workflow_runs[] | select(
+                  (.event == "schedule" or .event == "workflow_dispatch") and
+                  .head_branch == "main" and .head_repository.full_name == $repo
+                )][0].id // ""'
+          )"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+      - name: Download previous guard ledger
+        if: steps.prev.outputs.run_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ubicloud-guard-ledger
+          run-id: ${{ steps.prev.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/guard-ledger
+      - name: Check Ubicloud spend and queued jobs
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CAP_GUARD_GH_TOKEN: ${{ secrets.CAP_GUARD_GH_TOKEN }}
+          UBICLOUD_GUARD_LEDGER_IN: ${{ runner.temp }}/guard-ledger/ledger.json
+          UBICLOUD_GUARD_LEDGER_OUT: ${{ runner.temp }}/guard-ledger/ledger.json
+          UBICLOUD_MIN_RATELIMIT_REMAINING: ${{ vars.UBICLOUD_MIN_RATELIMIT_REMAINING || '200' }}
+          UBICLOUD_MONTHLY_CAP_USD: ${{ vars.UBICLOUD_MONTHLY_CAP_USD || '32' }}
+          UBICLOUD_GUARD_FRACTION: ${{ vars.UBICLOUD_GUARD_FRACTION || '0.85' }}
+          UBICLOUD_STUCK_QUEUE_SECONDS: ${{ vars.UBICLOUD_STUCK_QUEUE_SECONDS || '300' }}
+          UBICLOUD_TEST_BUILDER_RUNNER: ${{ vars.TEST_BUILDER_RUNNER || '' }}
+          UBICLOUD_PREFERRED_RUNNER: ${{ vars.UBICLOUD_PREFERRED_RUNNER || '' }}
+          UBICLOUD_CAP_TRIPPED_MONTH: ${{ vars.UBICLOUD_CAP_TRIPPED_MONTH || '' }}
+        run: node verification/tooling/runner-cap-guard.ts
+      - name: Upload guard ledger
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubicloud-guard-ledger
+          path: ${{ runner.temp }}/guard-ledger/ledger.json
+          if-no-files-found: ignore
+          retention-days: 2

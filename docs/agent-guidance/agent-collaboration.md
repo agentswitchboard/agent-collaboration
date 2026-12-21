@@ -21,7 +21,7 @@ If the workspace is ambiguous, run `codex-router session default-workspace show 
 and include `--workspace <workspace-id>` on both admission calls. See the
 [admission procedure](../../agent-skills/agent-collaboration/SKILL.md#admitted-chats)
 for workspace selection, link recovery and resuming a request. Router
-automatically admits the Sidekicks and delegate Leads it creates. Never ask
+automatically admits the delegate Sidekicks it creates. Never ask
 the owner to approve their admission.
 
 ## Register the Router MCP endpoint with Codex
@@ -206,11 +206,30 @@ report “not available in this build” and exit 2.
 
 Central routes approvals and questions to sessions. Use
 `agent-collaboration approval` with `list|read|decide|pass-on` under the
-calling session's own admission bearer token. Read the request before
+calling session's own admission bearer token. `approval list --json` returns
+pages without offers (`ended` items are historical); follow `--cursor <next>`
+until `next` is `null`, and call `approval read <request_id> --json` before
 answering. For `approval decide <request_id>`, choose one of `--option N`,
-`--question-json JSON` or `--decline-question`. Pass a request on to the
-parent or a person when it exceeds your authority. Keep the operation ID
-for recovery if a decision or pass-on loses its response.
+`--question-json JSON` or `--decline-question`; `personRequired` means pass
+the request on instead. `approval pass-on <request_id>` escalates to your
+parent session or the organization's people without resetting the 1-hour
+deadline while keeping your right to read and answer it. When passed on to the
+organization's people (including `personRequired` options), a person answers
+directly in Switchboard's Approvals view (`/approvals/<request_id>` on the
+enrolled Switchboard origin; check `codex-router enrollment status` if the link
+origin needs verification)—never relay a person's chat reply into
+`approval decide` for a `personRequired` option. Do not resend on
+`alreadyDecided` or `tooLate` (notify the Sidekick on timeout so it retries
+or reports), and recheck the ID and caller on `notVisible`. Retain
+`--operation-id` and reuse the exact same ID on `AnswerLost` (24-hour
+idempotency; mint a new ID only on `invalid` or `operationConflict`).
+
+Only a live ordinary parent session can create a delegate (as its own child);
+delegates create no child sessions, and operator, owner-grant, or admission
+starts create ordinary sessions only. Cross-Mac
+`conversation create --target-machine-id` supports `claude-local`,
+`cursor-local` and `antigravity-local` only (`codex-local` delegates are
+local-only on the same Mac) and requires a non-full-access `--mode`.
 
 Use a conversation prompt to submit input to an exact conversation. Set
 `TARGET` to its complete SessionRef JSON. Interrupt only the exact authorized

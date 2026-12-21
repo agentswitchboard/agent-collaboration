@@ -1,6 +1,6 @@
 //! pq/DEL-01 Tier 3 stateful generated Hegel integration PBT over real SQLite +
-//! Tokio (`ObjectStorage` + `central_migrator()` + `kek_floor_sync_hook`), real
-//! `<root>/kek_ledger.sqlite` (`NativeKekLedger`), real `NativeMlDsa65` &
+//! Tokio (`ObjectStorage` + `central_migrator()` + `fleet_registry_floor_sync_hook`), real
+//! `<root>/fleet_registry.sqlite` (`NativeFleetRegistry`), real `NativeMlDsa65` &
 //! `NativeSeedKeyWrap`, real `TicketKeyOwnerCache`, and one deterministic
 //! injected `Clock`, checked against an independent in-memory reference oracle.
 
@@ -22,7 +22,7 @@ use collaboration_central_core::ticket_key_custody::{
 };
 use collaboration_central_core::ticket_key_envelope::{KekDocument, KekId};
 use collaboration_central_tokio::{
-    NativeKekLedger, NativeMlDsa65, NativeMlDsa65SigningKey, NativeSeedKeyWrap, ObjectStorage,
+    NativeFleetRegistry, NativeMlDsa65, NativeMlDsa65SigningKey, NativeSeedKeyWrap, ObjectStorage,
     open_tokio_org_store,
 };
 use fleet_identity_protocol::OrganizationId;
@@ -300,7 +300,7 @@ async fn assert_snapshot_matches_oracle(
 
 async fn assert_ledger_and_log_invariants(
     store: &ObjectStorage,
-    ledger: &NativeKekLedger,
+    ledger: &NativeFleetRegistry,
     oracle: &CustodyOracle,
 ) {
     let log = list_revocation_log(store).await.expect("revocation log");
@@ -366,7 +366,7 @@ fn ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_t
         let clock = HeldClock::new(BASE_TIME_MS);
         let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
         let ids = Arc::new(ClockIds::new(clock.clone()));
-        let ledger = Arc::new(NativeKekLedger::open_under_root(
+        let ledger = Arc::new(NativeFleetRegistry::open_under_root(
             root.path(),
             clock_arc.clone(),
             ids.clone(),

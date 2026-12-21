@@ -98,6 +98,12 @@ const UNMARKED_PREFIX: &str = "/test-support/front-door/unmarked/";
 /// come through the front door or the private sign-in entry would arrive.
 /// The object must refuse it. Answers `None` for any other path.
 pub(crate) async fn unmarked(request: &worker::Request, env: &Env) -> Option<Result<Response>> {
+    if let Some(name) = request
+        .path()
+        .strip_prefix("/test-support/front-door/registry/")
+    {
+        return Some(registry_probe(request, env, name).await);
+    }
     let rest = request.path().strip_prefix(UNMARKED_PREFIX)?.to_owned();
     Some(
         async {
@@ -126,4 +132,25 @@ pub(crate) async fn unmarked(request: &worker::Request, env: &Env) -> Option<Res
         }
         .await,
     )
+}
+
+async fn registry_probe(request: &worker::Request, env: &Env, name: &str) -> Result<Response> {
+    use crate::fleet_registry_object::{FLEET_REGISTRY_BINDING, FLEET_REGISTRY_TARGET_HEADER};
+    let headers = worker::Headers::new();
+    for key in [super::ENTRY_HEADER, FLEET_REGISTRY_TARGET_HEADER] {
+        if let Some(value) = request.headers().get(key)? {
+            headers.set(key, &value)?;
+        }
+    }
+    let mut init = worker::RequestInit::new();
+    init.with_method(request.method()).with_headers(headers);
+    let forwarded = worker::Request::new_with_init(
+        "https://fleet-registry.internal/internal/organization-roster",
+        &init,
+    )?;
+    env.durable_object(FLEET_REGISTRY_BINDING)?
+        .id_from_name(name)?
+        .get_stub()?
+        .fetch_with_request(forwarded)
+        .await
 }

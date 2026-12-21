@@ -1,5 +1,5 @@
 //! pq/DEL-01 Step 8 (V6, Dispositions F5 & F6) on the Tokio Central host:
-//! real `NativeKekLedger` (`<root>/kek_ledger.sqlite`), real `<org>.sqlite`
+//! real `NativeFleetRegistry` (`<root>/fleet_registry.sqlite`), real `<org>.sqlite`
 //! stores, real `0600` KEK file loader, real `NativeMlDsa65` + `NativeSeedKeyWrap`.
 
 use base64::Engine as _;
@@ -21,7 +21,7 @@ use collaboration_central_core::ticket_key_envelope::{
     KekId, StoredTicketKeyRow, unwrap_and_derive_signing_key,
 };
 use collaboration_central_tokio::{
-    NativeKekLedger, NativeMlDsa65, NativeSeedKeyWrap, TokioWorkspaceHost,
+    NativeFleetRegistry, NativeMlDsa65, NativeSeedKeyWrap, TokioWorkspaceHost,
     enumerate_tokio_org_stores, load_kek_document_from_file, open_tokio_org_store,
 };
 use fleet_identity_protocol::OrganizationId;
@@ -99,13 +99,13 @@ async fn v6_empty_store_migrations_and_separate_restore_domain() {
     let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
     let org = org_id("01");
 
-    let ledger = Arc::new(NativeKekLedger::open_under_root(
+    let ledger = Arc::new(NativeFleetRegistry::open_under_root(
         root.path(),
         clock_arc.clone(),
         ids.clone(),
     ));
     assert_eq!(ledger.write_floor().await.expect("open ledger"), 0);
-    assert_eq!(ledger.path(), root.path().join("kek_ledger.sqlite"));
+    assert_eq!(ledger.path(), root.path().join("fleet_registry.sqlite"));
 
     let ledger_migrations = ledger
         .storage()
@@ -201,7 +201,7 @@ async fn v6_paused_writer_across_floor_install_is_refused_and_spends_reservation
 
     let kek_path = write_kek_file(root.path(), "phase1.json", &phase1_kek_json());
     let keks_v1 = Arc::new(load_kek_document_from_file(&kek_path).expect("load phase1"));
-    let ledger = Arc::new(NativeKekLedger::open_under_root(
+    let ledger = Arc::new(NativeFleetRegistry::open_under_root(
         root.path(),
         clock_arc.clone(),
         ids.clone(),
@@ -314,7 +314,7 @@ async fn v6_commit_before_floor_install_is_found_and_rewrapped_to_same_derived_k
     let keks_v1 = load_kek_document_from_file(&kek1_path).expect("phase1");
     let keks_v2 = load_kek_document_from_file(&kek2_path).expect("phase2");
 
-    let ledger = Arc::new(NativeKekLedger::open_under_root(
+    let ledger = Arc::new(NativeFleetRegistry::open_under_root(
         root.path(),
         clock_arc.clone(),
         ids.clone(),
@@ -469,7 +469,7 @@ async fn v6_quota_seeded_at_q_minus_1_spent_by_org_a_refuses_org_b_before_seal()
 
     let kek_path = write_kek_file(root.path(), "phase1.json", &phase1_kek_json());
     let keks_v1 = load_kek_document_from_file(&kek_path).expect("phase1");
-    let ledger = Arc::new(NativeKekLedger::open_under_root(
+    let ledger = Arc::new(NativeFleetRegistry::open_under_root(
         root.path(),
         clock_arc.clone(),
         ids.clone(),
@@ -577,7 +577,7 @@ async fn v6_restored_org_store_fences_on_open_and_completion_covers_cold_empty_n
     let keks_v2 = load_kek_document_from_file(&kek2_path).expect("phase2");
     let old_kek = KekId::parse(KEK_ID_1).expect("kek1");
 
-    let ledger = Arc::new(NativeKekLedger::open_under_root(
+    let ledger = Arc::new(NativeFleetRegistry::open_under_root(
         root.path(),
         clock_arc.clone(),
         ids.clone(),
