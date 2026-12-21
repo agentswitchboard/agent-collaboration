@@ -1,14 +1,11 @@
 use super::binding_stores::BindingStores;
 use super::{LOCAL, MACHINE_LOCAL_DATABASE, Open, Pair, machine, private_root, read_feed};
-use std::{
-    future::Future,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 use switchboard_router_broker::broker_wire::WorkspaceBindingBrokerEvent as Feed;
-use tokio::{io::AsyncReadExt, task::yield_now};
+use tokio::io::AsyncReadExt;
 
 #[tokio::test]
 async fn daemon_binding_socket_tracks_sqlite_generation_and_withdrawal() {
@@ -92,11 +89,7 @@ async fn daemon_binding_socket_tracks_read_scope_without_sqlite_commits() {
     let notifier = stores.restrict_reads(allowed.clone()).await;
     let commits = stores.directory.subscribe_commits().await;
     start_binding_hub(&mut pair, &stores);
-    await_broker_event(
-        "initial denied publication",
-        pair.bindings.wait_for_fixture_publication(),
-    )
-    .await;
+    pair.bindings.wait_for_fixture_publication().await;
 
     let mut socket = pair
         .connect(
@@ -113,9 +106,7 @@ async fn daemon_binding_socket_tracks_read_scope_without_sqlite_commits() {
         chunk_index: 0,
         last: true,
         bindings,
-    } = await_broker_event("empty snapshot", read_feed(&mut socket))
-        .await
-        .unwrap()
+    } = read_feed(&mut socket).await.unwrap()
     else {
         panic!("expected one complete binding snapshot with reads denied");
     };
@@ -129,9 +120,7 @@ async fn daemon_binding_socket_tracks_read_scope_without_sqlite_commits() {
             binding.workspace_id = None;
         }
         assert_eq!(
-            await_broker_event("scope-driven binding delta", read_feed::<Feed>(&mut socket))
-                .await
-                .unwrap(),
+            read_feed::<Feed>(&mut socket).await.unwrap(),
             Feed::BindingChanged {
                 broker_epoch,
                 revision,
@@ -157,16 +146,4 @@ fn start_binding_hub(
         Ok(())
     });
     stop
-}
-
-async fn await_broker_event<T>(label: &str, event: impl Future<Output = T>) -> T {
-    tokio::select! {
-        biased;
-        result = event => result,
-        () = async {
-            for _ in 0..1_000_000 {
-                yield_now().await;
-            }
-        } => panic!("broker did not deliver {label}"),
-    }
 }

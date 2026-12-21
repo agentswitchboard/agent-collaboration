@@ -48,7 +48,9 @@ impl ProviderSessionRegistration {
         let scope_notifier = self.install_read_scope().await;
         #[cfg(any(test, feature = "test-support"))]
         self.after_scope_install.reached().await;
-        self.forward_link_changes(link_watcher, scope_notifier, stopped.clone(), tasks);
+        let forward_stop = stopped.child_token();
+        self.forward_link_changes(link_watcher, scope_notifier, forward_stop.clone(), tasks);
+        let forward_guard = forward_stop.drop_guard();
         let (snapshot, initial_scan) = match self.load_startup_snapshot().await {
             Ok(rows) => (StartupSnapshotState::Loaded(rows), Ok(())),
             Err(error) => (StartupSnapshotState::Pending, Err(error)),
@@ -56,6 +58,7 @@ impl ProviderSessionRegistration {
         let first_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL);
         let registrar = self.clone();
         tasks.spawn(async move {
+            let _forward_guard = forward_guard;
             tokio::select! {
                 () = stopped.cancelled() => {},
                 () = registrar.watch_registrations(

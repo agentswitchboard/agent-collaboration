@@ -19,20 +19,20 @@ use switchboard_message_system::test_support::{
     start_with_link_fixture,
 };
 use switchboard_session_calls::{
-    InspectResponse, MachineReadEnding, SessionReadEnding, SessionReadiness, UnavailableReason,
+    InspectResponse, MachineReadEnding, SessionReadiness, UnavailableReason,
 };
-use switchboard_session_registration::StoredSessionReadDirectory;
+use switchboard_session_registration::{
+    ProviderSessionRegistration, RegisteredWorkspace, StoredSessionReadDirectory,
+};
 use tokio::sync::{mpsc, watch};
 use workspace_ids::{MachineId, PersonId, WorkspaceId};
 
 use super::super::read_client::{DirectReader, ticket_credential};
-use super::{Exposure, V10Stack, central_with_ticket_key};
+use super::{Exposure, StackSessions, V10Stack, central_with_ticket_key};
 
 #[path = "central_socket_gate.rs"]
 mod central_socket_gate;
 use central_socket_gate::CentralSocketGate;
-
-const READ_READY_ATTEMPTS: usize = 2_000;
 
 /// A Mac enrolled with Central at `<parent>/m` and allowed to serve the session workspace.
 pub(in super::super) async fn enroll_mac(
@@ -104,10 +104,12 @@ fn message_system_fixture_for_gated_link(
     link: DialAddress,
     refresh: FixtureRefresh,
     driver_waits: watch::Sender<DriverWait>,
+    ticket_ready: watch::Sender<bool>,
 ) -> HostMessageSystemFixture {
     let root = enrolled.root().to_owned();
     let machine = enrolled.address.machine_id.clone();
     HostMessageSystemFixture::new(move |roots, clock, recipients, events| {
+        let events = events.with_ticket_readiness(ticket_ready.clone());
         let (root, machine, link, refresh, driver_waits) = (
             root.clone(),
             machine.clone(),
@@ -156,6 +158,16 @@ fn message_system_fixture_for_gated_link(
 
 #[tokio::test]
 async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
+    exercise_gated_startup(StackSessions::Saved).await;
+}
+
+#[tokio::test]
+async fn host_reveals_interactive_binding_on_delayed_central_start_without_startup_custody() {
+    exercise_gated_startup(StackSessions::InteractiveOnly).await;
+}
+
+async fn exercise_gated_startup(sessions: StackSessions) {
+    let interactive_only = matches!(sessions, StackSessions::InteractiveOnly);
     let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
     let central = central_with_ticket_key(clock.clone()).await;
     let gate = CentralSocketGate::bind(&central).await;
@@ -168,15 +180,17 @@ async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
     )
     .await;
     let (driver_waits, mut waits) = watch::channel(DriverWait::Busy);
+    let (ticket_ready, ready) = watch::channel(false);
     let fixture = message_system_fixture_for_gated_link(
         &enrolled,
         gate.dial_address(),
         refresh,
         driver_waits,
+        ticket_ready,
     );
     let mut stack = V10Stack::prepare(
         Exposure::LoopbackOnly,
-        false,
+        sessions,
         clock,
         central,
         root,
@@ -184,6 +198,7 @@ async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
         machine,
     )
     .await;
+    stack.ticket_ready = ready;
     stack.start_runtime_with_fixture(fixture).await;
 
     let broker = stack.work_directory().join("broker/broker.sock");
@@ -200,11 +215,6 @@ async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
         .expect("Host started")
         .registration_for_test()
         .expect("Host composed registration");
-    let seeded = registrar
-        .registered_central_session_id(&stack.session)
-        .await
-        .expect("read saved registration")
-        .expect("the workspace registration predates Host start");
     assert!(
         registrar.registered_link().is_err(),
         "the gate has forwarded no connection to Central"
@@ -213,32 +223,50 @@ async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
     let mut changes = directory.subscribe_commits().await;
     let store_revisions = || (*changes.sessions.borrow(), *changes.credentials.borrow());
     let before_connect = store_revisions();
-    assert_workspace_visibility(&stack, &directory, None).await;
+    assert!(registered_workspaces(&stack, &directory).await.is_empty());
     let expected_workspace = SESSION_WORKSPACE.parse().expect("seeded workspace");
-    let ticket = ticket_credential(&stack.owner_ticket().await);
-    // With the broker active, the Host accepts tickets on control.sock and refuses them on TCP.
-    assert_eq!(stack.inspect(Some(&ticket)).await.status, 401);
-    stack.reader = DirectReader::unix_socket(&stack.collaboration.join("control.sock"));
     let unavailable = InspectResponse::PreTargetEnding {
         ending: MachineReadEnding::Unavailable {
             machine_id: stack.machine.clone(),
             reason: UnavailableReason::AuthorityUnavailable,
         },
     };
-    assert_eq!(inspect(&stack, &ticket).await, unavailable);
+    let seeded = registrar
+        .registered_central_session_id(&stack.session)
+        .await
+        .expect("read saved registration");
+    let ticket = if interactive_only {
+        assert!(seeded.is_none());
+        None
+    } else {
+        assert!(
+            seeded.is_some(),
+            "the workspace registration predates Host start"
+        );
+        let ticket = ticket_credential(&stack.owner_ticket().await);
+        // With the broker active, the Host accepts tickets on control.sock and refuses them on TCP.
+        assert_eq!(stack.inspect(Some(&ticket)).await.status, 401);
+        stack.reader = DirectReader::unix_socket(&stack.collaboration.join("control.sock"));
+        assert_eq!(inspect(&stack, &ticket).await, unavailable);
+        Some(ticket)
+    };
 
     let (first_read, first_link) = gate
         .forward_while(async {
-            let answer = wait_for_registered_read(&stack, &ticket, &unavailable).await;
-            let link = registrar
-                .registered_link()
-                .expect("Central registered the first connection");
-            changes
-                .read_scope
-                .changed()
-                .await
-                .expect("startup read-scope notification");
-            assert_workspace_visibility(&stack, &directory, Some(&expected_workspace)).await;
+            let link = await_visible_workspace(
+                &stack,
+                registrar,
+                &directory,
+                &mut changes.read_scope,
+                &expected_workspace,
+                "startup read-scope notification",
+            )
+            .await;
+            let answer = if let Some(ticket) = &ticket {
+                Some(inspect_saved(&stack, ticket).await)
+            } else {
+                None
+            };
             assert_eq!(store_revisions(), before_connect, "commit on first connect");
             changes.read_scope.borrow_and_update();
             (answer, link)
@@ -257,9 +285,11 @@ async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
         .read_scope
         .changed()
         .await
-        .expect("link loss reaches the binding feed");
-    assert_workspace_visibility(&stack, &directory, None).await;
-    assert_eq!(inspect(&stack, &ticket).await, unavailable);
+        .expect("link loss reaches the read-scope notification");
+    assert!(registered_workspaces(&stack, &directory).await.is_empty());
+    if let Some(ticket) = &ticket {
+        assert_eq!(inspect(&stack, ticket).await, unavailable);
+    }
     assert_eq!(store_revisions(), before_connect, "commit on disconnect");
     changes.read_scope.borrow_and_update();
     let now = stack.clock.monotonic_now();
@@ -270,27 +300,26 @@ async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
         .expect("release the reconnect backoff");
 
     gate.forward_while(async {
-        assert_eq!(
-            wait_for_registered_read(&stack, &ticket, &unavailable).await,
-            first_read
-        );
-        let next_link = registrar
-            .registered_link()
-            .expect("Central registered the replacement connection");
+        let next_link = await_visible_workspace(
+            &stack,
+            registrar,
+            &directory,
+            &mut changes.read_scope,
+            &expected_workspace,
+            "reconnect reaches the read-scope notification",
+        )
+        .await;
+        if let Some(ticket) = &ticket {
+            assert_eq!(Some(inspect_saved(&stack, ticket).await), first_read);
+        }
         assert_ne!(first_link, next_link);
         assert_eq!(first_link.enrollment(), next_link.enrollment());
-        changes
-            .read_scope
-            .changed()
-            .await
-            .expect("reconnect reaches the binding feed");
-        assert_workspace_visibility(&stack, &directory, Some(&expected_workspace)).await;
         assert_eq!(
             registrar
                 .registered_central_session_id(&stack.session)
                 .await
                 .expect("read saved registration"),
-            Some(seeded)
+            seeded
         );
         assert_eq!(store_revisions(), before_connect, "commit on reconnect");
     })
@@ -300,32 +329,31 @@ async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
     stack.central.close().await.expect("Central stops");
 }
 
-async fn assert_workspace_visibility(
+async fn registered_workspaces(
     stack: &V10Stack,
     directory: &StoredSessionReadDirectory,
-    expected_workspace: Option<&WorkspaceId>,
-) {
-    let rows = directory
+) -> Vec<RegisteredWorkspace> {
+    directory
         .registered_workspaces(&stack.machine, stack.central.organization_id.as_str())
         .await
-        .expect("the Host's registered-workspace directory can be read independently of the ticket feed");
-    assert_eq!(rows.len(), usize::from(expected_workspace.is_some()));
-    if let (Some(row), Some(workspace)) = (rows.first(), expected_workspace) {
-        assert_eq!(
-            row.service_id,
-            String::from(stack.session.endpoint.service_id.clone())
-        );
-        assert_eq!(
-            row.endpoint_id,
-            String::from(stack.session.endpoint.endpoint_id.clone())
-        );
-        assert_eq!(
-            row.session_id,
-            String::from(stack.session.session_id.clone())
-        );
-        assert_eq!(&row.workspace_id, workspace);
-        assert_eq!(row.attachment_generation, 1);
-    }
+        .expect("the Host's workspace directory can be read independently of the ticket feed")
+}
+
+fn assert_binding(stack: &V10Stack, row: &RegisteredWorkspace, workspace: &WorkspaceId) {
+    assert_eq!(
+        row.service_id,
+        String::from(stack.session.endpoint.service_id.clone())
+    );
+    assert_eq!(
+        row.endpoint_id,
+        String::from(stack.session.endpoint.endpoint_id.clone())
+    );
+    assert_eq!(
+        row.session_id,
+        String::from(stack.session.session_id.clone())
+    );
+    assert_eq!(&row.workspace_id, workspace);
+    assert_eq!(row.attachment_generation, 1);
 }
 
 async fn inspect(stack: &V10Stack, ticket: &str) -> InspectResponse {
@@ -337,33 +365,44 @@ async fn inspect(stack: &V10Stack, ticket: &str) -> InspectResponse {
     serde_json::from_value(answer.structured()).expect("typed inspect response")
 }
 
-async fn wait_for_registered_read(
+async fn await_visible_workspace(
     stack: &V10Stack,
-    ticket: &str,
-    unavailable: &InspectResponse,
-) -> InspectResponse {
-    for _ in 0..READ_READY_ATTEMPTS {
-        let answer = inspect(stack, ticket).await;
-        if let InspectResponse::Ok { address, body, .. } = &answer {
-            assert_eq!(*address, stack.address());
-            let SessionReadiness::SavedNotLoaded { saved_head, .. } = &body.readiness else {
-                panic!(
-                    "expected the preseeded saved session, got {:?}",
-                    body.readiness
-                );
-            };
-            assert_eq!(serde_json::to_value(saved_head).expect("head"), "1");
-            return answer;
+    registrar: &ProviderSessionRegistration,
+    directory: &StoredSessionReadDirectory,
+    read_scope: &mut watch::Receiver<u64>,
+    workspace: &WorkspaceId,
+    cause: &str,
+) -> switchboard_message_system::RegisteredWorkLink {
+    loop {
+        read_scope.changed().await.expect(cause);
+        let Ok(link) = registrar.registered_link() else {
+            continue;
+        };
+        // Link admission can precede validation of a saved provider credential.
+        let rows = registered_workspaces(stack, directory).await;
+        match rows.as_slice() {
+            [] => continue,
+            [row] => assert_binding(stack, row, workspace),
+            _ => panic!("expected one readable workspace, got {}", rows.len()),
         }
-        assert!(
-            answer == *unavailable
-                || answer
-                    == InspectResponse::Ending {
-                        ending: SessionReadEnding::Refused
-                    },
-            "unexpected inspect before registration is read-ready: {answer:?}"
-        );
-        tokio::task::yield_now().await;
+        return link;
     }
-    panic!("the Host's saved session never became readable after opening the Central gate");
+}
+
+async fn inspect_saved(stack: &V10Stack, ticket: &str) -> InspectResponse {
+    // The driver admits work before subscribing to the ticket authority feed.
+    stack.wait_for_ticket_feed().await;
+    let answer = inspect(stack, ticket).await;
+    let InspectResponse::Ok { address, body, .. } = &answer else {
+        panic!("expected a readable saved session, got {answer:?}");
+    };
+    assert_eq!(*address, stack.address());
+    let SessionReadiness::SavedNotLoaded { saved_head, .. } = &body.readiness else {
+        panic!(
+            "expected the preseeded saved session, got {:?}",
+            body.readiness
+        );
+    };
+    assert_eq!(serde_json::to_value(saved_head).expect("head"), "1");
+    answer
 }

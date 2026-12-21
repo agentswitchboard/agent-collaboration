@@ -32,6 +32,14 @@ pub struct SessionBindingHub {
     #[cfg(any(test, feature = "fixture-broker"))]
     published: tokio::sync::Notify,
 }
+
+#[derive(Debug, Eq, PartialEq)]
+enum PublishOutcome {
+    Continue,
+    RevisionExhausted,
+    LockPoisoned,
+}
+
 struct FeedState {
     revision: u64,
     exhausted: bool,
@@ -49,15 +57,21 @@ impl FeedState {
             fence: CancellationToken::new(),
         }
     }
-    fn invalidate(&mut self) {
+    fn invalidate(&mut self) -> PublishOutcome {
         self.fence.cancel();
         self.fence = CancellationToken::new();
         self.rows = None;
         self.changes = broadcast::channel(QUEUE).0;
         // A later snapshot is a different history, even without another delta.
         match self.revision.checked_add(1) {
-            Some(next) => self.revision = next,
-            None => self.exhausted = true,
+            Some(next) => {
+                self.revision = next;
+                PublishOutcome::Continue
+            }
+            None => {
+                self.exhausted = true;
+                PublishOutcome::RevisionExhausted
+            }
         }
     }
 }
@@ -135,11 +149,16 @@ impl SessionBindingHub {
                 .await
                 .and_then(table);
             let unavailable = fresh.is_none();
-            let exhausted = self.publish(fresh);
+            let outcome = self.publish(fresh);
             #[cfg(any(test, feature = "fixture-broker"))]
             self.published.notify_one();
-            if exhausted {
-                // Supervised by the Host. Stay alive without ever reopening this epoch.
+            if outcome != PublishOutcome::Continue {
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "ERROR session binding feed parked: {outcome:?}"
+                );
+                // Park until Host shutdown without ever reopening this epoch.
                 shutdown.cancelled().await;
                 return;
             }
@@ -164,16 +183,15 @@ impl SessionBindingHub {
         self.publish(None);
     }
 
-    fn publish(&self, fresh: Option<Table>) -> bool {
+    fn publish(&self, fresh: Option<Table>) -> PublishOutcome {
         let Ok(mut state) = self.state.lock() else {
-            return true;
+            return PublishOutcome::LockPoisoned;
         };
         if state.exhausted {
-            return true;
+            return PublishOutcome::RevisionExhausted;
         }
         let Some(fresh) = fresh else {
-            state.invalidate();
-            return state.exhausted;
+            return state.invalidate();
         };
         if let Some(previous) = state.rows.take() {
             let changed = fresh
@@ -189,8 +207,7 @@ impl SessionBindingHub {
                 });
             for binding in changed.chain(withdrawn) {
                 let Some(revision) = state.revision.checked_add(1) else {
-                    state.invalidate();
-                    return state.exhausted;
+                    return state.invalidate();
                 };
                 state.revision = revision;
                 let _ = state.changes.send(Event::BindingChanged {
@@ -201,7 +218,7 @@ impl SessionBindingHub {
             }
         }
         state.rows = Some(fresh);
-        state.exhausted
+        PublishOutcome::Continue
     }
 
     pub(crate) fn subscribe(&self, machine: Uuid) -> Result<BindingSubscription, FeedRefusal> {

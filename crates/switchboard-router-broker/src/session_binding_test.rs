@@ -168,17 +168,46 @@ async fn oversized_snapshots_and_lag_are_fenced() {
     ));
 }
 
+#[test]
+fn poisoned_feed_lock_reports_a_distinct_parking_reason() {
+    let hub = hub();
+    std::thread::scope(|scope| {
+        let poison = scope.spawn(|| {
+            let _guard = hub.state.lock().unwrap();
+            panic!("poison the feed lock");
+        });
+        assert!(poison.join().is_err());
+    });
+    assert_eq!(
+        hub.publish(Some(Table::new())),
+        PublishOutcome::LockPoisoned
+    );
+    assert!(matches!(
+        hub.subscribe(MACHINE.parse().unwrap()),
+        Err(FeedRefusal::Unavailable)
+    ));
+}
+
 #[tokio::test]
 async fn overflow_mid_publication_fences_the_incomplete_delta_batch() {
     let hub = hub();
     let machine = MACHINE.parse().unwrap();
-    assert!(!hub.publish(table(vec![row(1, 1), row(2, 1)])));
+    assert_eq!(
+        hub.publish(table(vec![row(1, 1), row(2, 1)])),
+        PublishOutcome::Continue
+    );
     hub.state.lock().unwrap().revision = u64::MAX - 1;
     let mut feed = hub.subscribe(machine).unwrap();
-    assert!(hub.publish(table(vec![row(1, 2), row(2, 2)])));
+    assert_eq!(
+        hub.publish(table(vec![row(1, 2), row(2, 2)])),
+        PublishOutcome::RevisionExhausted
+    );
     assert!(feed.fence.is_cancelled());
     assert_eq!(feed.next().await, Err(FeedRefusal::Unavailable));
-    assert!(hub.publish(table(vec![row(1, 3)])));
+    assert_eq!(
+        hub.publish(table(vec![row(1, 3)])),
+        PublishOutcome::RevisionExhausted
+    );
     assert!(matches!(
         hub.subscribe(machine),
         Err(FeedRefusal::Unavailable)

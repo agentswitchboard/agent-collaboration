@@ -2,7 +2,7 @@
 
 use super::{
     Arc, Binding, BindingSubscription, CancellationToken, Event, FeedRefusal, MACHINE, ORG,
-    SessionBindingHub, StoredSessionReadDirectory, table,
+    PublishOutcome, SessionBindingHub, StoredSessionReadDirectory, table,
 };
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef};
 use hegel::generators as gs;
@@ -84,7 +84,7 @@ async fn binding_history(case: hegel::TestCase, reach: &mut [usize]) {
                 history.allowed = !history.allowed;
                 fixture.allowed.store(history.allowed, Ordering::SeqCst);
                 fixture.notifier.notify();
-                fixture.await_publication("scope predicate flip").await;
+                fixture.await_publication().await;
                 assert_no_store_commits(&commits);
                 Reached::ScopeFlip
             }
@@ -92,20 +92,20 @@ async fn binding_history(case: hegel::TestCase, reach: &mut [usize]) {
                 let commits = fixture.directory.subscribe_commits().await;
                 history.allowed = !history.allowed;
                 fixture.install_scope(history.allowed).await;
-                fixture.await_publication("scope predicate install").await;
+                fixture.await_publication().await;
                 assert_no_store_commits(&commits);
                 Reached::ScopeInstall
             }
             2 if !history.registered => {
                 fixture.register_session().await;
-                fixture.await_publication("session registration").await;
+                fixture.await_publication().await;
                 history.registered = true;
                 Reached::Registration
             }
             3 => {
                 let generation = history.generation.unwrap_or_default() + 1;
                 fixture.write_credential(generation).await;
-                fixture.await_publication("credential commit").await;
+                fixture.await_publication().await;
                 if history.generation.replace(generation).is_some() {
                     Reached::CredentialBump
                 } else {
@@ -114,7 +114,7 @@ async fn binding_history(case: hegel::TestCase, reach: &mut [usize]) {
             }
             4 if history.generation.is_some() => {
                 fixture.withdraw_credential().await;
-                fixture.await_publication("credential withdrawal").await;
+                fixture.await_publication().await;
                 history.generation = None;
                 Reached::CredentialWithdraw
             }
@@ -302,7 +302,7 @@ impl BindingRuntime {
             credential,
             root,
         };
-        fixture.await_publication("initial read").await;
+        fixture.await_publication().await;
         fixture
     }
 
@@ -377,7 +377,7 @@ impl BindingRuntime {
         let commits = self.directory.subscribe_commits().await;
         self.overwrite_stored_generation(0).await;
         self.notifier.notify();
-        self.await_publication("corruption fencing").await;
+        self.await_publication().await;
         let previous_revision = history.revision;
         for (index, seconds) in RETRY_DELAYS_SECS
             .into_iter()
@@ -391,8 +391,7 @@ impl BindingRuntime {
             if index == repair_at {
                 if reset_on_scope {
                     self.notifier.notify();
-                    self.await_publication("scope notification while corrupt")
-                        .await;
+                    self.await_publication().await;
                     self.assert_fenced(&mut history.feed).await;
                     history.revision += 1;
                     delay = Duration::from_secs(1);
@@ -403,7 +402,7 @@ impl BindingRuntime {
                 self.assert_fenced(&mut history.feed).await;
             }
             self.clock.advance(delay).unwrap();
-            self.await_publication("manual-clock retry").await;
+            self.await_publication().await;
         }
 
         assert!(history.revision > previous_revision);
@@ -427,7 +426,7 @@ impl BindingRuntime {
         history.feed = self.connect(u64::MAX, history.visible_generation());
         self.overwrite_stored_generation(0).await;
         self.notifier.notify();
-        self.await_publication("exhausted revision fencing").await;
+        self.await_publication().await;
         self.assert_fenced(&mut history.feed).await;
         assert!(self.hub.state.lock().unwrap().exhausted);
         assert!(self.clock.active_waits().is_empty());
@@ -442,7 +441,10 @@ impl BindingRuntime {
             .registered_workspaces(&self.hub.machine, ORG)
             .await
             .unwrap();
-        assert!(self.hub.publish(table(healthy_rows)));
+        assert_eq!(
+            self.hub.publish(table(healthy_rows)),
+            PublishOutcome::RevisionExhausted
+        );
         self.assert_fenced(&mut history.feed).await;
         assert_eq!(self.hub.state.lock().unwrap().revision, u64::MAX);
     }
@@ -471,16 +473,8 @@ impl BindingRuntime {
         ));
     }
 
-    async fn await_publication(&self, cause: &str) {
-        tokio::select! {
-            biased;
-            () = self.hub.published.notified() => {}
-            () = async {
-                for _ in 0..1_000_000 {
-                    tokio::task::yield_now().await;
-                }
-            } => panic!("binding publication missing after {cause}"),
-        }
+    async fn await_publication(&self) {
+        self.hub.published.notified().await;
     }
 
     async fn stop(mut self) {

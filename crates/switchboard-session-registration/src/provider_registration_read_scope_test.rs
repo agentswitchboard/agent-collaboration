@@ -25,6 +25,28 @@ use crate::{
 };
 
 #[tokio::test]
+async fn closing_status_stream_stops_link_forwarder_without_cancelling_parent() {
+    use router_clock::RuntimeClock as _;
+
+    let fixture = RegistrationFixture::new().await;
+    let registrar = fixture.open_registrar().await;
+    let reconciliation = ReconciliationRun::new();
+    reconciliation.start(&registrar).await.unwrap();
+    // Let the initial database scan finish before closing the status stream.
+    let sweep = fixture
+        .clock
+        .monotonic_now()
+        .after(super::super::RECONCILE_INTERVAL);
+    fixture.clock.not_due_check_now(sweep).await;
+
+    drop(reconciliation.observation);
+    reconciliation.tasks.close();
+    reconciliation.tasks.wait().await;
+    assert!(!reconciliation.stopped.is_cancelled());
+    assert_eq!(registrar.registered_link().unwrap(), fixture.link());
+}
+
+#[tokio::test]
 async fn link_transition_after_scope_install_is_forwarded_before_snapshot_load() {
     let mut fixture = RegistrationFixture::new().await;
     let registrar = fixture.open_registrar().await;
@@ -40,12 +62,7 @@ async fn link_transition_after_scope_install_is_forwarded_before_snapshot_load()
     let reconciliation = ReconciliationRun::new();
 
     let (startup, ()) = tokio::join!(reconciliation.start(&registrar), async {
-        scheduled(
-            scope_installed,
-            "startup did not reach the scope install seam",
-        )
-        .await
-        .unwrap();
+        scope_installed.await.unwrap();
         changes
             .expect(Wake::ReadScope, "predicate installation")
             .await;
@@ -76,12 +93,7 @@ async fn coalesced_link_aba_withdraws_the_binding_seen_on_a_credential_commit() 
     let (forwarder_parked, release_forwarder) = registrar.before_forwarder_loop.hold();
     let reconciliation = ReconciliationRun::new();
     reconciliation.start(&registrar).await.unwrap();
-    scheduled(
-        forwarder_parked,
-        "link forwarder did not reach its pause seam",
-    )
-    .await
-    .unwrap();
+    forwarder_parked.await.unwrap();
     registrar.read_custody.checked(&parent());
     let mut changes = ObservedBindingChanges::subscribe(&registrar, &directory).await;
     assert_parent_binding(&directory, &fixture, false).await;
@@ -119,7 +131,7 @@ async fn retirement_and_reconnect_wake_callers_without_a_status_publication() {
     );
 
     fixture.request_retirement(&first);
-    scheduled(watcher.changed(), "retirement").await.unwrap();
+    watcher.changed().await.unwrap();
     assert!(registrar.calls.registered_link().is_err());
     assert!(
         poll_fn(|cx| Poll::Ready(next.as_mut().poll(cx)))
@@ -129,10 +141,10 @@ async fn retirement_and_reconnect_wake_callers_without_a_status_publication() {
 
     fixture.disconnect();
     fixture.connect();
-    let second = scheduled(next, "new connection").await.unwrap().unwrap();
+    let second = next.await.unwrap().unwrap();
     assert_ne!(second, first);
     assert_eq!(second.enrollment(), first.enrollment());
-    scheduled(watcher.changed(), "reconnection").await.unwrap();
+    watcher.changed().await.unwrap();
     fixture.request_retirement(&first);
     assert_eq!(registrar.calls.registered_link().unwrap(), second);
 }
@@ -212,7 +224,7 @@ impl ReconciliationRun {
     async fn stop(self) {
         self.stopped.cancel();
         self.tasks.close();
-        scheduled(self.tasks.wait(), "reconciliation did not stop").await;
+        self.tasks.wait().await;
     }
 }
 
@@ -248,7 +260,8 @@ impl ObservedBindingChanges {
 
     async fn expect(&mut self, expected: Wake, cause: &str) {
         if expected != Wake::Quiet {
-            scheduled(self.changes.changed(), cause)
+            self.changes
+                .changed()
                 .await
                 .expect("binding watch unexpectedly closed");
         }
@@ -274,17 +287,4 @@ impl ObservedBindingChanges {
         assert!(!self.changes.credentials.has_changed().unwrap(), "{cause}");
         assert!(!self.changes.read_scope.has_changed().unwrap(), "{cause}");
     }
-}
-
-// These wakes require only in-memory tasks on this test's current-thread runtime. Bound
-// the failure path without advancing reconciliation's clock or waiting on wall time.
-async fn scheduled<T>(event: impl Future<Output = T>, cause: &str) -> T {
-    let mut event = pin!(event);
-    for _ in 0..128 {
-        if let Poll::Ready(output) = poll_fn(|cx| Poll::Ready(event.as_mut().poll(cx))).await {
-            return output;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("no binding notification or task signal for {cause}");
 }

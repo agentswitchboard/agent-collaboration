@@ -145,6 +145,59 @@ fn durable_enrollment_fallback_allowed_until_authoritative_denial() {
 }
 
 #[tokio::test]
+async fn link_watcher_tracks_admission_on_a_live_lane_without_status_or_context_changes() {
+    use futures_util::FutureExt;
+    use router_clock::ManualClock;
+    use std::sync::Arc;
+    use tokio::sync::watch;
+
+    let context = running_context(None);
+    let lane = context.lane.clone().unwrap();
+    let (_context_tx, context_rx) = watch::channel(context);
+    let (_link_tx, link_rx) = watch::channel(connected_link());
+    let port = super::CentralWorkPort::new(context_rx, link_rx);
+    let mut changes = port.subscribe_registered_link();
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let enrollment = super::WorkLinkEnrollment {
+        machine_id: "019f0000-0000-7000-8000-000000000002".parse().unwrap(),
+        organization_id: ORGANIZATION.to_owned().try_into().unwrap(),
+        enrollment_id: "019f0000-0000-7000-8000-000000000003"
+            .to_owned()
+            .try_into()
+            .unwrap(),
+    };
+    assert!(port.registered_link().is_err());
+    assert!(changes.changed().now_or_never().is_none());
+
+    let first = lane
+        .open_fresh_link_for_test(clock.clone(), enrollment.clone())
+        .expect("initial attempt");
+    assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
+    let link = port.registered_link().unwrap();
+    assert_eq!(link.connection(), &first);
+    port.request_retirement(&link);
+    assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
+    assert!(port.registered_link().is_err());
+    port.request_retirement(&link);
+    lane.retire_for_test(&first);
+    assert!(changes.changed().now_or_never().is_none());
+
+    let second = lane
+        .open_fresh_link_for_test(clock, enrollment)
+        .expect("replacement attempt");
+    assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
+    port.request_retirement(&link);
+    assert!(changes.changed().now_or_never().is_none());
+    assert_eq!(port.registered_link().unwrap().connection(), &second);
+    lane.retire_for_test(&second);
+    assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
+    assert!(port.registered_link().is_err());
+    assert!(changes.changed().now_or_never().is_none());
+    assert!(!port.context.has_changed().unwrap());
+    assert!(!port.link.has_changed().unwrap());
+}
+
+#[tokio::test]
 async fn link_watcher_survives_lane_drop_and_attaches_to_each_replacement() {
     use futures_util::FutureExt;
     use tokio::sync::watch;

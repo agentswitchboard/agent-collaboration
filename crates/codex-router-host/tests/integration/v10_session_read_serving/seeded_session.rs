@@ -43,23 +43,68 @@ pub(super) struct SeedWorkspaceBinding {
 
 impl SeedWorkspaceBinding {
     async fn save(
-        mut self,
+        self,
         store: &mut ProviderOperationStore,
         record: &ProviderSessionRecord,
         central: &CentralSessionId,
     ) -> SeedResult<WorkspaceId> {
-        let attachment = self.attachment;
         let launch = ProviderRegistrationLaunch {
             agent_program: StoredHarness::Claude,
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,
         };
         store
-            .record_provider_launch(record, &attachment, &launch)
+            .record_provider_launch(record, &self.attachment, &launch)
             .await?;
 
-        // Startup reopens the credential and authenticates it against this exact binding.
         let target = &record.target;
+        let attachment = self
+            .save_credential(target, central, record.updated_at_ms)
+            .await?;
+        store
+            .save_provider_registration(
+                target,
+                &attachment,
+                &ProviderSessionBinding::new(central.clone()),
+                record.updated_at_ms,
+            )
+            .await?;
+        Ok(attachment.workspace_id)
+    }
+
+    pub(super) async fn seed_interactive_only(
+        self,
+        collaboration: &Path,
+        service_id: &UuidIdentity,
+        clock: &dyn RuntimeClock,
+    ) -> SeedResult<SessionRef> {
+        let target = SessionRef {
+            endpoint: EndpointRef {
+                service_id: service_id.clone(),
+                endpoint_id: SEEDED_ENDPOINT.to_owned().try_into()?,
+            },
+            session_id: "interactive-startup-only".to_owned().try_into()?,
+        };
+        let central = "019f0000-0000-7000-8000-00000000da16".parse()?;
+        self.save_credential(&target, &central, clock.utc_now().timestamp_millis())
+            .await?;
+        let mut store =
+            ProviderOperationStore::open(&collaboration.join("provider-operations.sqlite")).await?;
+        assert!(
+            store.managed_session_ids().await?.is_empty(),
+            "no provider record may contribute a startup custody notification"
+        );
+        Ok(target)
+    }
+
+    async fn save_credential(
+        mut self,
+        target: &SessionRef,
+        central: &CentralSessionId,
+        updated_at_ms: i64,
+    ) -> SeedResult<ProviderRegistrationAttachment> {
+        // Startup reopens the credential and authenticates it against this exact binding.
+        let attachment = self.attachment;
         let session = String::from(target.session_id.clone());
         let context = SessionSecretContext::new(
             attachment.machine_id.as_str(),
@@ -83,18 +128,10 @@ impl SeedWorkspaceBinding {
             self.sealer.seal(&context, &secret)?,
         )?;
         self.credentials
-            .save_session_credential(&credential, record.updated_at_ms)
+            .save_session_credential(&credential, updated_at_ms)
             .await?;
         self.credentials.close().await?;
-        store
-            .save_provider_registration(
-                target,
-                &attachment,
-                &ProviderSessionBinding::new(central.clone()),
-                record.updated_at_ms,
-            )
-            .await?;
-        Ok(attachment.workspace_id)
+        Ok(attachment)
     }
 }
 
