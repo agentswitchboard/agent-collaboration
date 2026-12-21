@@ -143,3 +143,63 @@ impl CacheWarmHistory {
         );
     }
 }
+
+impl CacheWarmHistory {
+    /// The fixed prelude consumes its own receipts. The generated steps start
+    /// with freshly primed sessions and no outstanding submissions.
+    pub fn begin_frame_history(&mut self) {
+        while let Ok(frame) = self.host.provider_frames.try_recv() {
+            self.check_frame(&frame);
+        }
+        self.warm_frames.clear();
+        while self.host.warm_starts.try_recv().is_ok() {}
+        while self.host.warm_completions.try_recv().is_ok() {}
+    }
+
+    /// Called after the current-thread scheduler has run the due timers.
+    /// Every started submission must reach the peer and finish its exact turn,
+    /// even when an unrelated foreground turn prevents a global task drain.
+    pub async fn collect_warm_frames(
+        &mut self,
+        expected: &std::collections::BTreeSet<String>,
+    ) -> Vec<String> {
+        let mut started = std::collections::BTreeMap::new();
+        while let Ok((target, input)) = self.host.warm_starts.try_recv() {
+            assert!(
+                started.insert(sid(&target), input).is_none(),
+                "duplicate warm submission"
+            );
+        }
+        assert_eq!(
+            started.keys().collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>(),
+            "warm submissions"
+        );
+        let mut pending = started.clone();
+        while !pending.is_empty() {
+            let (target, accepted) = self
+                .host
+                .warm_completions
+                .recv()
+                .await
+                .expect("warm completion");
+            assert!(
+                accepted && pending.remove(&sid(&target)).is_some(),
+                "unexpected warm completion for {target:?}"
+            );
+        }
+        while !started.is_empty() {
+            let event = self.owners.recv().await.expect("owner turn end");
+            if let Some(ended) = event.snapshot.live_idle_ended_turn()
+                && started.get(&event.session) == Some(&ended.input)
+            {
+                started.remove(&event.session);
+            }
+        }
+        while let Ok(frame) = self.host.provider_frames.try_recv() {
+            self.check_frame(&frame);
+        }
+        assert!(self.host.warm_completions.is_empty());
+        std::mem::take(&mut self.warm_frames)
+    }
+}

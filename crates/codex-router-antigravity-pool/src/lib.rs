@@ -45,7 +45,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 const PROBE_LIMIT: Duration = Duration::from_secs(12);
-// Profiles start selection-eligible before a table exists. Real doors have nonzero epochs.
+// Enrollment precedes boot. Only a bound runtime has a nonzero epoch.
 const UNBOUND_DOOR_EPOCH: DoorEpoch = DoorEpoch(0);
 
 #[derive(Debug, thiserror::Error)]
@@ -60,7 +60,9 @@ pub enum PoolError {
     Reauthenticating(String),
     #[error("no eligible Antigravity account: {0}")]
     NoEligible(String),
-    #[error("Antigravity profile '{0}' runtime retired; restart the Host to relaunch it")]
+    #[error("Antigravity endpoint retired; restart the Host to relaunch it")]
+    EndpointRetired,
+    #[error("Antigravity profile '{0}' runtime retired; sign in again or restart the Host")]
     RuntimeRetired(String),
     #[error("Antigravity account runtime unavailable")]
     Unavailable,
@@ -441,6 +443,9 @@ impl AntigravityAccountPool {
         self: &Arc<Self>,
         family: ModelFamily,
     ) -> Result<AccountReservationGuard, PoolError> {
+        if self.is_endpoint_retired() {
+            return Err(PoolError::EndpointRetired);
+        }
         let probes = self
             .accounts
             .keys()
@@ -463,9 +468,13 @@ impl AntigravityAccountPool {
         }
         let mut state = lock(&self.state);
         let now = self.clock.utc_now();
+        // An exit during the probes can retire the endpoint. Sample under the slot lock.
+        if self.is_endpoint_retired() {
+            return Err(PoolError::EndpointRetired);
+        }
         let candidates = leases
-            .keys()
-            .filter_map(|&id| {
+            .iter()
+            .filter_map(|(&id, lease)| {
                 let health = state.profiles.get(&id)?;
                 let capacity = family_capacity(
                     health.snapshot.as_ref(),
@@ -475,10 +484,18 @@ impl AntigravityAccountPool {
                 );
                 Some(Candidate {
                     account_id: id,
-                    eligibility: if matches!(health.slot, AccountSlotState::Retired { .. }) {
-                        AccountEligibility::RuntimeUnavailable
-                    } else {
-                        AccountEligibility::Available(capacity)
+                    eligibility: match health.slot {
+                        AccountSlotState::Retired { revision, .. } if lease.revision > revision => {
+                            AccountEligibility::Available(capacity)
+                        }
+                        AccountSlotState::Retired { .. }
+                        | AccountSlotState::Live {
+                            door_epoch: UNBOUND_DOOR_EPOCH,
+                            ..
+                        } => AccountEligibility::RuntimeUnavailable,
+                        AccountSlotState::Live { .. } | AccountSlotState::Replacing { .. } => {
+                            AccountEligibility::Available(capacity)
+                        }
                     },
                     live_sessions: health.live.len(),
                     create_in_flight: health.creating,

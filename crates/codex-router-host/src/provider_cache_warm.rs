@@ -352,6 +352,7 @@ mod fixture_composition {
             root: PathBuf,
             count: usize,
             last_boot_retired: bool,
+            pinned_count: usize,
             connect: ConnectMockAcp,
         ) -> CacheWarmHistory {
             CacheWarmHistory::new(
@@ -359,6 +360,7 @@ mod fixture_composition {
                 root,
                 count,
                 last_boot_retired,
+                pinned_count,
                 connect,
             )
             .await

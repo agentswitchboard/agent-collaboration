@@ -142,7 +142,6 @@ pub(crate) trait AccountDoorStarter: Send + Sync + 'static {
         &self,
         account_id: Uuid,
         door_epoch: DoorEpoch,
-        on_exit: Arc<dyn Fn(Uuid, DoorEpoch) + Send + Sync>,
     ) -> Pin<Box<dyn Future<Output = Result<StartedAccountDoor, PoolError>> + Send + '_>>;
 }
 

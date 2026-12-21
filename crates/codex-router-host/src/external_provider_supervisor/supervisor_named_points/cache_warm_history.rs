@@ -7,10 +7,8 @@
 
 use super::cache_warm_expectations::{MACHINE, identity};
 use super::cache_warm_fixture::{CacheWarmFixture, ObservedOwner, ProviderFrame};
+use super::cache_warm_harness::Cli;
 use super::cache_warm_harness::ConnectMockAcp;
-use acp_provider_adapters::antigravity_profile_adapter::{
-    AntigravityCliPort, Probe, Usage, UsageBucket,
-};
 use codex_router_antigravity_pool::{AntigravityAccountPool, profile_lock::lock_file};
 use codex_router_state::antigravity_accounts::{
     AntigravityAccountId, AntigravityAccountLabel, AntigravityProfileHome, EnrolledPrincipal,
@@ -37,10 +35,7 @@ use router_clock::{ManualClock, RuntimeClock};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex as StdMutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex as StdMutex, atomic::Ordering},
     time::Duration,
 };
 use switchboard_coordination_ports::keep_warm_tools::{HarnessKind, KeepWarmScopeWire};
@@ -51,37 +46,6 @@ use uuid::Uuid;
 
 pub const EVERY: Duration = Duration::from_secs(25 * 60);
 pub const OPUS: &str = "claude-opus";
-
-#[derive(Default)]
-struct Cli(AtomicUsize);
-impl AntigravityCliPort for Cli {
-    fn status<'a>(&'a self, home: &'a Path) -> Probe<'a, Option<String>> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async {
-            Ok(home
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_owned))
-        })
-    }
-    fn usage<'a>(&'a self, _: &'a Path) -> Probe<'a, Usage> {
-        Box::pin(async {
-            let bucket = |id: &str| {
-                Some(vec![UsageBucket {
-                    id: id.to_owned(),
-                    window: "weekly".into(),
-                    remaining_fraction: 0.9,
-                    reset_time: None,
-                    disabled: false,
-                }])
-            };
-            Ok(Usage {
-                gemini: bucket("gemini"),
-                third_party: bucket("opus"),
-            })
-        })
-    }
-}
 
 struct Policy {
     disabled: StdMutex<HashSet<String>>,
@@ -136,6 +100,7 @@ pub struct CacheWarmHistory {
     pub accounts: Vec<Uuid>,
     targets: Vec<SessionRef>,
     pub pins: HashMap<SessionRef, Uuid>,
+    pub(super) warm_frames: Vec<String>,
     policy: Arc<Policy>,
     pub lookups: mpsc::UnboundedReceiver<String>,
     pub owners: mpsc::UnboundedReceiver<ObservedOwner>,
@@ -147,6 +112,7 @@ impl CacheWarmHistory {
         root: PathBuf,
         count: usize,
         last_boot_retired: bool,
+        pinned_count: usize,
         connect: ConnectMockAcp,
     ) -> Self {
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
@@ -199,6 +165,9 @@ impl CacheWarmHistory {
                 .expect("auth fence")
                 .revision;
             boot.push((id, revision, !(last_boot_retired && index == count - 1)));
+            if index >= pinned_count {
+                continue;
+            }
             let target = SessionRef {
                 endpoint: endpoint.clone(),
                 session_id: SessionId::try_from(Uuid::now_v7().to_string()).expect("session ID"),
@@ -245,6 +214,7 @@ impl CacheWarmHistory {
             accounts,
             targets,
             pins,
+            warm_frames: Vec::new(),
             policy,
             lookups,
             owners,
@@ -379,7 +349,10 @@ impl CacheWarmHistory {
         }
     }
 
-    pub fn check_frame(&self, frame: &ProviderFrame) {
+    pub fn check_frame(&mut self, frame: &ProviderFrame) {
+        if frame.text.as_deref() == Some(WARM_PROMPT_TEXT) {
+            self.warm_frames.push(frame.session.clone());
+        }
         let observed = SessionRef {
             endpoint: self.endpoint.clone(),
             session_id: SessionId::try_from(frame.session.clone()).expect("provider session ID"),
@@ -528,26 +501,31 @@ impl CacheWarmHistory {
         );
     }
 
+    pub fn create_request(&self) -> ConversationCreateRequest {
+        ConversationCreateRequest {
+            operation_id: OperationId::generate(),
+            endpoint: self.endpoint.clone(),
+            generation: None,
+            working_directory: cwd(&self.root),
+            created_by: actor(),
+            approver: actor(),
+            requested_policy: requested_policy(),
+            work_roots: Vec::new(),
+            settings: Some(ProviderRequestedSettings {
+                mode: Some("auto".into()),
+                ..Default::default()
+            }),
+            target_machine_id: None,
+            full_access_approval_id: None,
+        }
+    }
+
     pub async fn create(&mut self) -> SessionRef {
-        let operation = OperationId::generate();
+        let request = self.create_request();
+        let operation = request.operation_id.clone();
         self.host
             .supervisor
-            .create(ConversationCreateRequest {
-                operation_id: operation.clone(),
-                endpoint: self.endpoint.clone(),
-                generation: None,
-                working_directory: cwd(&self.root),
-                created_by: actor(),
-                approver: actor(),
-                requested_policy: requested_policy(),
-                work_roots: Vec::new(),
-                settings: Some(ProviderRequestedSettings {
-                    mode: Some("auto".into()),
-                    ..Default::default()
-                }),
-                target_machine_id: None,
-                full_access_approval_id: None,
-            })
+            .create(request)
             .await
             .expect("create admitted");
         let ConversationOperationSettlement::Created { target, .. } = self.settled(operation).await

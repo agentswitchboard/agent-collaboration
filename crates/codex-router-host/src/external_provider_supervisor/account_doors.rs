@@ -5,8 +5,9 @@ use super::{
     OperationId, ProviderOperationEffect, RuntimeBinding, SessionRef, SupervisorInner, failure,
 };
 use crate::provider_session_setup::BindingSessionSetup;
-use codex_router_antigravity_pool::{DispatchLease, PoolError};
+use codex_router_antigravity_pool::{DispatchLease, DoorEpoch, PoolError};
 use std::sync::Arc;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::external_provider_supervisor::{AccountDoorStarter, ProfileLaunch};
 use crate::provider_session_setup::session_work_roots::ProviderWorkRoots;
@@ -53,6 +54,7 @@ enum EndpointTopology {
         starter: Arc<dyn AccountDoorStarter>,
         table: Arc<DoorTable>,
         join_failed: Arc<AtomicBool>,
+        exit_watchers: TaskTracker,
     },
 }
 
@@ -94,6 +96,7 @@ impl EndpointEntry {
                 starter: profile.starter.clone(),
                 table,
                 join_failed,
+                exit_watchers: TaskTracker::new(),
             }
         } else {
             EndpointTopology::Single {
@@ -113,7 +116,13 @@ impl EndpointEntry {
         Ok(entry)
     }
     pub(super) fn install_boot(&self, door: Arc<RuntimeBinding>) -> Result<(), &'static str> {
-        let EndpointTopology::MultiAccount { pool, table, .. } = &self.topology else {
+        let EndpointTopology::MultiAccount {
+            pool,
+            table,
+            exit_watchers,
+            ..
+        } = &self.topology
+        else {
             return Err("external provider endpoint binding must be unique");
         };
         let profile = door.profile.as_ref().ok_or("expected account profile")?;
@@ -124,14 +133,13 @@ impl EndpointEntry {
         let epoch = table
             .install_boot(id, profile.revision, door.clone())
             .map_err(|_| "invalid account slot")?;
-        let retirement = door.retirement.clone();
-        let weak = Arc::downgrade(table);
-        tokio::spawn(async move {
-            retirement.cancelled().await;
-            if let Some(table) = weak.upgrade() {
-                table.on_exit(id, epoch);
-            }
-        });
+        watch_door_exit(
+            exit_watchers,
+            Arc::downgrade(table),
+            id,
+            epoch,
+            door.retirement.clone(),
+        );
         Ok(())
     }
     pub(super) fn owner_sequence(&self) -> Arc<AtomicU64> {
@@ -200,9 +208,14 @@ impl EndpointEntry {
                 door.connection.shutdown().await
             }
             EndpointTopology::MultiAccount {
-                table, join_failed, ..
+                table,
+                join_failed,
+                exit_watchers,
+                ..
             } => {
                 table.shutdown().await;
+                exit_watchers.close();
+                exit_watchers.wait().await;
                 if join_failed.load(Ordering::Acquire) {
                     super::ConnectionShutdown::OwnerFailedToJoin
                 } else {
@@ -236,6 +249,30 @@ impl EndpointEntry {
         Ok(Some(id))
     }
 }
+
+fn watch_door_exit(
+    watchers: &TaskTracker,
+    table: std::sync::Weak<DoorTable>,
+    id: Uuid,
+    epoch: DoorEpoch,
+    retirement: CancellationToken,
+) {
+    let on_exit = move || {
+        if let Some(table) = table.upgrade() {
+            table.on_exit(id, epoch);
+        }
+    };
+    // An already-exited child must be fenced before the starter can publish it.
+    if retirement.is_cancelled() {
+        on_exit();
+    } else {
+        watchers.spawn(async move {
+            retirement.cancelled().await;
+            on_exit();
+        });
+    }
+}
+
 pub(super) fn compose_door(
     binding: ExternalProviderBinding,
     clock: &Arc<dyn router_clock::RuntimeClock>,
@@ -331,12 +368,14 @@ impl SupervisorInner {
             pool,
             table,
             starter,
+            exit_watchers,
             ..
         } = &entry.topology
         else {
             return Err(PoolError::Unavailable);
         };
         let weak = Arc::downgrade(table);
+        let watchers = exit_watchers.clone();
         let profile = ProfileLaunch {
             pool: pool.clone(),
             id,
@@ -353,16 +392,9 @@ impl SupervisorInner {
         let modes = entry.requested_modes.clone();
         table
             .ensure_door_for_revision(id, lease, move |epoch| async move {
-                let on_exit = Arc::new(move |id, epoch| {
-                    if let Some(table) = weak.upgrade() {
-                        table.on_exit(id, epoch);
-                    }
-                });
-                let started = profile
-                    .starter
-                    .start_account_door(id, epoch, on_exit)
-                    .await?;
+                let started = profile.starter.start_account_door(id, epoch).await?;
                 let mut binding = started(identity);
+                watch_door_exit(&watchers, weak, id, epoch, binding.retirement.clone());
                 binding.profile = Some(profile);
                 let door = compose_door(binding, &clock, &store, &hub, &tokens, sequence, modes);
                 door.owners.install_binding_permit(permit);
@@ -502,6 +534,9 @@ impl ExternalProviderSupervisor {
             .pool()
             .ok_or_else(|| refusal(PoolError::Unavailable))?;
         let session = String::from(target.session_id.clone());
+        if pool.is_endpoint_retired() {
+            return Err(refusal(PoolError::EndpointRetired));
+        }
         let lease = pool.dispatch_lease(id).await.map_err(refusal)?;
         let door = self
             .inner
@@ -535,9 +570,10 @@ pub(super) fn pool_failure(
         PoolError::Authentication(_) | PoolError::Reauthenticating(_) => {
             ConversationOperationFailureKind::AuthenticationRequired
         }
-        PoolError::NoEligible(_) | PoolError::RuntimeRetired(_) | PoolError::Unavailable => {
-            ConversationOperationFailureKind::Unavailable
-        }
+        PoolError::NoEligible(_)
+        | PoolError::RuntimeRetired(_)
+        | PoolError::EndpointRetired
+        | PoolError::Unavailable => ConversationOperationFailureKind::Unavailable,
     };
     failure(
         kind,

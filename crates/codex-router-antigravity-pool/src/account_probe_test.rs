@@ -72,7 +72,7 @@ impl AntigravityCliPort for ColdProfiles {
 async fn profiles(
     valid_remaining: f64,
 ) -> (tempfile::TempDir, Arc<AntigravityAccountPool>, [Uuid; 2]) {
-    enrolled_profiles(
+    let (root, pool, ids) = enrolled_profiles(
         test_clock(),
         Arc::new(ColdProfiles {
             valid_remaining,
@@ -80,7 +80,16 @@ async fn profiles(
             wrong_usage_ready: Notify::new(),
         }),
     )
-    .await
+    .await;
+    bind_profiles(&pool, ids);
+    (root, pool, ids)
+}
+
+fn bind_profiles(pool: &AntigravityAccountPool, ids: [Uuid; 2]) {
+    for (id, epoch) in ids.into_iter().zip([DoorEpoch(1), DoorEpoch(2)]) {
+        pool.record_boot_state(id, AccountSlotMachine::live_at_boot(0, epoch, 0))
+            .unwrap();
+    }
 }
 
 fn test_clock() -> Arc<ManualClock> {
@@ -262,7 +271,8 @@ impl AntigravityCliPort for ProfileProbes {
 async fn pinned_dispatch_verifies_once_per_valid_revision_but_create_always_probes() {
     let cli = Arc::new(ProfileProbes::default());
     let clock = test_clock();
-    let (_root, pool, [id, _]) = enrolled_profiles(clock.clone(), cli.clone()).await;
+    let (_root, pool, ids @ [id, _]) = enrolled_profiles(clock.clone(), cli.clone()).await;
+    bind_profiles(&pool, ids);
     let revision = pool.dispatch_lease(id).await.unwrap().revision;
     assert_eq!(cli.calls.load(Ordering::SeqCst), 1);
     assert_eq!(pool.dispatch_lease(id).await.unwrap().revision, revision);
@@ -362,6 +372,13 @@ async fn missing_or_wrong_principal_requires_original_sign_in() {
 async fn last_current_runtime_retires_endpoint_and_selection_excludes_dead_profile() {
     let (_root, pool, [first, second]) =
         enrolled_profiles(test_clock(), Arc::new(ProfileProbes::default())).await;
+    assert!(
+        matches!(
+            pool.select_and_reserve(ModelFamily::Gemini).await,
+            Err(PoolError::NoEligible(reasons)) if reasons == "second (RuntimeUnavailable), first (RuntimeUnavailable)"
+        ),
+        "enrollment without bound runtimes must not admit create"
+    );
     let retired = pool.wait_endpoint_retired();
     tokio::pin!(retired);
     let a = DoorEpoch(1);
@@ -406,14 +423,10 @@ async fn last_current_runtime_retires_endpoint_and_selection_excludes_dead_profi
         ),
         Err(TransitionError::Domain(AccountSlotRefusal::EndpointRetired))
     );
-    let Err(PoolError::NoEligible(reasons)) = pool.select_and_reserve(ModelFamily::Gemini).await
-    else {
-        panic!("no runtime should be available")
-    };
-    assert_eq!(
-        reasons,
-        "second (RuntimeUnavailable), first (RuntimeUnavailable)"
-    );
+    assert!(matches!(
+        pool.select_and_reserve(ModelFamily::Gemini).await,
+        Err(PoolError::EndpointRetired)
+    ));
 }
 
 #[tokio::test]

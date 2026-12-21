@@ -229,11 +229,15 @@ impl ExternalProviderSupervisor {
             )
         })?;
         if !entry.is_active() {
+            let message = entry.pool().map_or_else(
+                || "external provider binding is retired".to_owned(),
+                |_| codex_router_antigravity_pool::PoolError::EndpointRetired.to_string(),
+            );
             return Err(failure(
                 ConversationOperationFailureKind::Unavailable,
                 ConversationOperationFailureStage::Binding,
                 ProviderOperationEffect::None,
-                "external provider binding is retired",
+                &message,
                 operation.clone(),
                 None,
             ));
@@ -248,10 +252,9 @@ impl ExternalProviderSupervisor {
         operation_id: &OperationId,
         target: Option<SessionRef>,
     ) -> Result<(ProviderBindingIdentity, Arc<RuntimeBinding>), ConversationOperationFailure> {
-        let binding = target
+        let session = target
             .as_ref()
-            .filter(|session| &session.endpoint == endpoint)
-            .and_then(|session| self.inner.for_session(session))
+            .filter(|session| &session.endpoint == endpoint && self.has_binding(endpoint))
             .ok_or_else(|| {
                 failure(
                     ConversationOperationFailureKind::NotFound,
@@ -262,16 +265,20 @@ impl ExternalProviderSupervisor {
                     target.clone(),
                 )
             })?;
-        if binding.retirement.is_cancelled() {
-            return Err(failure(
-                ConversationOperationFailureKind::Unavailable,
-                ConversationOperationFailureStage::Binding,
-                ProviderOperationEffect::None,
-                "external provider binding is retired",
-                operation_id.clone(),
-                target,
-            ));
-        }
+        let binding = self
+            .inner
+            .for_session(session)
+            .filter(|binding| !binding.retirement.is_cancelled())
+            .ok_or_else(|| {
+                failure(
+                    ConversationOperationFailureKind::Unavailable,
+                    ConversationOperationFailureStage::Binding,
+                    ProviderOperationEffect::None,
+                    "external provider binding is retired",
+                    operation_id.clone(),
+                    target,
+                )
+            })?;
         Ok((binding.identity.clone(), binding))
     }
 

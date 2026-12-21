@@ -14,6 +14,11 @@ pub(super) async fn inspect(
     request: ProviderSessionInspectRequest,
 ) -> Result<ProviderSessionInspectResult, ProviderInspectFailure> {
     let target = request.target;
+    let entry = supervisor
+        .inner
+        .endpoints
+        .get(&target.endpoint)
+        .ok_or_else(|| failure(ProviderInspectFailureKind::NotFound, &target))?;
     use provider_session_machines::session_owner::{HistoryAvailability, ObservedSetting};
     let record = router_clock::timeout(
         supervisor.inner.clock.as_ref(),
@@ -40,19 +45,21 @@ pub(super) async fn inspect(
     let binding = supervisor
         .inner
         .for_session(&target)
-        .ok_or_else(|| failure(ProviderInspectFailureKind::Unavailable, &target))?;
+        .filter(|door| !door.retirement.is_cancelled());
     let snapshot = supervisor.owner_session_snapshot(&target);
     let capabilities = match snapshot
         .as_ref()
         .and_then(|owner| owner.projection.capabilities.clone())
     {
         Some(report) => report,
-        None => {
-            binding
-                .connection
-                .capabilities(supervisor.observed_capabilities(&target))
-                .await
-        }
+        None => match binding {
+            Some(door) => {
+                door.connection
+                    .capabilities(supervisor.observed_capabilities(&target))
+                    .await
+            }
+            None => Default::default(),
+        },
     };
     let catalog = supervisor.owner_session_catalog(&target).await;
     let confirmed_mode = snapshot.as_ref().and_then(|owner| {
@@ -80,10 +87,10 @@ pub(super) async fn inspect(
     } else {
         ProviderHistoryAvailability::HistoryUnavailable
     };
-    let work_roots = effective_work_roots(&supervisor.work_roots_for(&target.endpoint), &record);
+    let work_roots = effective_work_roots(&entry.work_roots(), &record);
     let requested_mode = record.resume.requested_mode.or_else(|| {
-        binding
-            .session_setup
+        entry
+            .requested_modes
             .requested_mode(&String::from(target.session_id.clone()))
             .requested_mode
     });

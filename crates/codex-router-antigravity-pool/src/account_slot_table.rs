@@ -263,9 +263,12 @@ impl<D: Send + Sync + 'static, H: Send + 'static> AccountSlotTable<D, H> {
 
     fn dispatch_error(&self, id: Uuid, error: TransitionError<AccountSlotRefusal>) -> PoolError {
         match error {
-            TransitionError::Domain(
-                AccountSlotRefusal::RuntimeRetired | AccountSlotRefusal::EndpointRetired,
-            ) => self.runtime_retired_error(id),
+            TransitionError::Domain(AccountSlotRefusal::EndpointRetired) => {
+                PoolError::EndpointRetired
+            }
+            TransitionError::Domain(AccountSlotRefusal::RuntimeRetired) => {
+                self.runtime_retired_error(id)
+            }
             _ => PoolError::Unavailable,
         }
     }
@@ -304,6 +307,8 @@ impl<D: Send + Sync + 'static, H: Send + 'static> AccountSlotTable<D, H> {
             (self.apply_hooks)(&doors.hooks, candidate);
             doors.handles.insert(id, (epoch, candidate.clone()));
             Ok(())
+        } else if self.pool.is_endpoint_retired() {
+            Err(PoolError::EndpointRetired)
         } else {
             Err(self.runtime_retired_error(id))
         }

@@ -97,20 +97,10 @@ impl AccountDoorStarter for NativeAccountStarter {
     fn start_account_door(
         &self,
         id: Uuid,
-        epoch: DoorEpoch,
-        on_exit: Arc<dyn Fn(Uuid, DoorEpoch) + Send + Sync>,
+        _epoch: DoorEpoch,
     ) -> Pin<Box<dyn Future<Output = Result<StartedAccountDoor, PoolError>> + Send + '_>> {
         Box::pin(async move {
             let runtime = self.launch_profile(id).await?;
-            let retirement = runtime.retirement();
-            if retirement.is_cancelled() {
-                on_exit(id, epoch);
-            } else {
-                tokio::spawn(async move {
-                    retirement.cancelled().await;
-                    on_exit(id, epoch);
-                });
-            }
             Ok(Box::new(move |identity| runtime.into_binding(identity)) as StartedAccountDoor)
         })
     }

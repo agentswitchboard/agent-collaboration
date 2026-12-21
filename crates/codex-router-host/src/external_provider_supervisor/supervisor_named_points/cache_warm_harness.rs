@@ -15,6 +15,9 @@ use crate::{
 use acp_client_runtime::{
     AgentSessionClient, ProviderCapabilityReport, owner_acp_binding::OwnerAcpProvider,
 };
+use acp_provider_adapters::antigravity_profile_adapter::{
+    AntigravityCliPort, Probe, Usage, UsageBucket,
+};
 use codex_router_antigravity_pool::{DoorEpoch, PoolError};
 use collaboration_protocol::{OperationId, ProviderBindingIdentity};
 use provider_session_machines::{ProviderSettingKind, session_owner::RequestFuture};
@@ -23,6 +26,7 @@ use serde_json::{Value, json};
 use session_event_model::{
     CapabilityReport, ExternalProviderApprovalRefusalReason, PreparedPrompt, ProviderTurnInput,
 };
+use std::path::Path;
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
@@ -39,7 +43,6 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
-type ChildExit = Arc<dyn Fn(Uuid, DoorEpoch) + Send + Sync>;
 pub(crate) type ConnectMockAcp = fn(
     DuplexStream,
     tokio::task::JoinHandle<()>,
@@ -61,6 +64,7 @@ pub(crate) type ConnectMockAcp = fn(
 pub struct ChildStart {
     pub account: Uuid,
     pub epoch: DoorEpoch,
+    pub retirement: CancellationToken,
     pub release: oneshot::Sender<()>,
 }
 
@@ -77,7 +81,6 @@ pub(super) struct MockProviderControls {
     pub(super) spawn_count: AtomicUsize,
     pub(super) pause_start: Mutex<Option<oneshot::Sender<ChildStart>>>,
     pub(super) fail_start: Mutex<HashSet<Uuid>>,
-    pub(super) exits: Mutex<HashMap<Uuid, (DoorEpoch, ChildExit)>>,
     pub(super) held_prompts: Mutex<HashMap<String, oneshot::Sender<()>>>,
     models: Mutex<HashMap<String, String>>,
 }
@@ -95,14 +98,18 @@ impl AccountDoorStarter for MockAccountStarter {
         &self,
         account_id: Uuid,
         door_epoch: DoorEpoch,
-        on_exit: ChildExit,
     ) -> Pin<Box<dyn Future<Output = Result<StartedAccountDoor, PoolError>> + Send + '_>> {
         Box::pin(async move {
-            self.controls
-                .exits
+            if self
+                .controls
+                .fail_start
                 .lock()
-                .expect("exits")
-                .insert(account_id, (door_epoch, on_exit));
+                .expect("start failure")
+                .remove(&account_id)
+            {
+                return Err(PoolError::Unavailable);
+            }
+            let (started_door, retirement) = self.start_connection(account_id).await?;
             let pause = self
                 .controls
                 .pause_start
@@ -115,21 +122,13 @@ impl AccountDoorStarter for MockAccountStarter {
                     .send(ChildStart {
                         account: account_id,
                         epoch: door_epoch,
+                        retirement,
                         release,
                     })
                     .map_err(|_| PoolError::Unavailable)?;
                 resume.await.map_err(|_| PoolError::Unavailable)?;
             }
-            if self
-                .controls
-                .fail_start
-                .lock()
-                .expect("start failure")
-                .remove(&account_id)
-            {
-                return Err(PoolError::Unavailable);
-            }
-            self.start_connection(account_id).await
+            Ok(started_door)
         })
     }
 }
@@ -138,7 +137,7 @@ impl MockAccountStarter {
     pub(super) async fn start_connection(
         &self,
         account: Uuid,
-    ) -> Result<StartedAccountDoor, PoolError> {
+    ) -> Result<(StartedAccountDoor, CancellationToken), PoolError> {
         self.controls.spawn_count.fetch_add(1, Ordering::SeqCst);
         let (wire, agent_wire) = tokio::io::duplex(64 * 1024);
         let stopped = CancellationToken::new();
@@ -162,27 +161,31 @@ impl MockAccountStarter {
         .await
         .map_err(|_| PoolError::Unavailable)?;
         let child_stopped = self.child_stopped.clone();
-        Ok(Box::new(move |identity: ProviderBindingIdentity| {
-            let retirement = client.retirement();
-            ExternalProviderBinding::new(
-                identity,
-                Arc::new(MockConnection {
-                    client,
-                    stopped,
-                    account,
-                    child_stopped,
-                }),
-                retirement,
-                ingress,
-                HarnessConnectionTestSupport {
-                    hold_writer_capacity: None,
-                    preparation_fixture: Arc::default(),
-                    owner_door_slot: Arc::default(),
-                },
-                #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
-                acp_client_runtime::work_call_observation::host_work_observation_sink(),
-            )
-        }))
+        let child_retirement = client.retirement();
+        Ok((
+            Box::new(move |identity: ProviderBindingIdentity| {
+                let retirement = client.retirement();
+                ExternalProviderBinding::new(
+                    identity,
+                    Arc::new(MockConnection {
+                        client,
+                        stopped,
+                        account,
+                        child_stopped,
+                    }),
+                    retirement,
+                    ingress,
+                    HarnessConnectionTestSupport {
+                        hold_writer_capacity: None,
+                        preparation_fixture: Arc::default(),
+                        owner_door_slot: Arc::default(),
+                    },
+                    #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
+                    acp_client_runtime::work_call_observation::host_work_observation_sink(),
+                )
+            }),
+            child_retirement,
+        ))
     }
 }
 
@@ -392,4 +395,35 @@ fn model_options(current: &str) -> Value {
         "type":"select","id":"model","name":"Model","category":"model","currentValue":current,
         "options":[{"value":"gemini-4-neon","name":"Gemini"},{"value":"claude-opus","name":"Opus"}]
     }])
+}
+
+#[derive(Default)]
+pub(super) struct Cli(pub(super) AtomicUsize);
+impl AntigravityCliPort for Cli {
+    fn status<'a>(&'a self, home: &'a Path) -> Probe<'a, Option<String>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(home
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned))
+        })
+    }
+    fn usage<'a>(&'a self, _: &'a Path) -> Probe<'a, Usage> {
+        Box::pin(async {
+            let bucket = |id: &str| {
+                Some(vec![UsageBucket {
+                    id: id.to_owned(),
+                    window: "weekly".into(),
+                    remaining_fraction: 0.9,
+                    reset_time: None,
+                    disabled: false,
+                }])
+            };
+            Ok(Usage {
+                gemini: bucket("gemini"),
+                third_party: bucket("opus"),
+            })
+        })
+    }
 }

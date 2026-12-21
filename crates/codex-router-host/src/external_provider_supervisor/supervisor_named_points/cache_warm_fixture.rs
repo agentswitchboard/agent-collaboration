@@ -12,9 +12,7 @@ use crate::{
     provider_session_setup::session_work_roots::ProviderWorkRoots,
     session_owner_door::SessionOwnerSnapshotObserver,
 };
-use codex_router_antigravity_pool::{
-    AccountSlotTable, AntigravityAccountPool, DoorEpoch, PoolError,
-};
+use codex_router_antigravity_pool::{AccountSlotTable, AntigravityAccountPool, PoolError};
 use collaboration_protocol::{EndpointRef, OperationId, ProviderBindingIdentity, SessionRef};
 use collaboration_runtime::provider_cache_warm::{
     SessionModelLedger, WarmModelFence, WarmPolicyResolver, WarmPromptFuture, WarmPromptRefused,
@@ -83,6 +81,7 @@ pub(crate) trait WarmFixturePorts: Send + Sync {
 
 struct ObservedSubmitter {
     submitter: Arc<dyn WarmPromptSubmitter>,
+    started: mpsc::UnboundedSender<(SessionRef, InputId)>,
     completed: mpsc::UnboundedSender<(SessionRef, bool)>,
 }
 impl WarmPromptSubmitter for ObservedSubmitter {
@@ -95,6 +94,7 @@ impl WarmPromptSubmitter for ObservedSubmitter {
         model: WarmModelFence,
     ) -> WarmPromptFuture<'_> {
         Box::pin(async move {
+            let _ended = self.started.send((target.clone(), input_id.clone()));
             let result = self
                 .submitter
                 .submit_warm_prompt(target.clone(), run, input_id, fence, model)
@@ -111,6 +111,7 @@ pub struct CacheWarmFixture {
     pub supervisor: Arc<ExternalProviderSupervisor>,
     pub models: Arc<SessionModelLedger>,
     pub provider_frames: mpsc::UnboundedReceiver<ProviderFrame>,
+    pub(super) warm_starts: mpsc::UnboundedReceiver<(SessionRef, InputId)>,
     pub warm_completions: mpsc::UnboundedReceiver<(SessionRef, bool)>,
     pub child_stopped: mpsc::UnboundedReceiver<Uuid>,
     endpoint: EndpointRef,
@@ -152,7 +153,8 @@ impl CacheWarmFixture {
                 pool.retire_at_boot(id, revision)?;
                 continue;
             }
-            let mut binding = starter.start_connection(id).await?(identity.clone());
+            let (started, _) = starter.start_connection(id).await?;
+            let mut binding = started(identity.clone());
             binding.profile = Some(ProfileLaunch {
                 pool: pool.clone(),
                 id,
@@ -169,9 +171,11 @@ impl CacheWarmFixture {
         supervisor.set_owner_human_id(
             message_board::HumanId::try_from("mock-owner".to_owned()).expect("fixture owner"),
         );
+        let (started, warm_starts) = mpsc::unbounded_channel();
         let (completed, warm_completions) = mpsc::unbounded_channel();
         let submitter = Arc::new(ObservedSubmitter {
             submitter: warm.submitter(supervisor.clone(), store),
+            started,
             completed,
         });
         let models = Arc::new(SessionModelLedger::default());
@@ -187,6 +191,7 @@ impl CacheWarmFixture {
             supervisor,
             models,
             provider_frames: frames,
+            warm_starts,
             warm_completions,
             child_stopped,
             endpoint,
@@ -219,26 +224,13 @@ impl CacheWarmFixture {
     }
 
     pub fn on_exit(&self, account: Uuid) {
-        self.table().on_exit(
-            account,
-            self.pool
-                .passive_live_door(account)
-                .expect("live fixture account")
-                .1,
-        );
-    }
-
-    pub fn on_started_child_exit(&self, account: Uuid, epoch: DoorEpoch) {
-        let (started_epoch, on_exit) = self
-            .controls
-            .exits
-            .lock()
-            .expect("exits")
-            .get(&account)
-            .cloned()
-            .expect("started child callback");
-        assert_eq!(started_epoch, epoch);
-        on_exit(account, epoch);
+        self.supervisor.inner.endpoints[&self.endpoint]
+            .table()
+            .expect("fixture table")
+            .get(account)
+            .expect("live fixture account")
+            .retirement
+            .cancel();
     }
 
     pub async fn hold_final_store_receipt(

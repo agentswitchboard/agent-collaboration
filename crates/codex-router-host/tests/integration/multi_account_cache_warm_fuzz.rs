@@ -8,7 +8,6 @@
 use central_engine_test_support::reach::ReachTracker;
 use codex_router_antigravity_pool::profile_lock::lock_file;
 use collaboration_protocol::SessionRef;
-use hegel::generators as gs;
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use std::{
     fs::TryLockError,
@@ -31,12 +30,16 @@ async fn drain(supervisor: &codex_router_host::ExternalProviderSupervisor) {
 }
 
 macro_rules! start_history {
-    ($count:expr, $retired:expr) => {{
+    ($count:expr, $retired:expr) => {
+        start_history!($count, $retired, $count)
+    };
+    ($count:expr, $retired:expr, $pins:expr) => {{
         let root = tempfile::tempdir().expect("mock Host root");
         let history = codex_router_host::ExternalProviderSupervisor::cache_warm_history_for_test(
             root.path().to_owned(),
             $count,
             $retired,
+            $pins,
             |wire, child, policy, sink, clock| {
                 Box::pin(
                     acp_client_runtime::AgentSessionClient::initialize_in_process(
@@ -54,6 +57,9 @@ macro_rules! start_history {
         (root, history)
     }};
 }
+
+#[path = "multi_account_retirement.rs"]
+mod retirement;
 
 #[tokio::test]
 async fn wake_after_reauth_replaces_stale_door_and_does_not_starve() {
@@ -94,70 +100,6 @@ async fn wake_after_reauth_replaces_stale_door_and_does_not_starve() {
         Some(Ok(WakeHandoverOutcome::Accepted { .. }))
     ));
     drain(&history.host.supervisor).await;
-    history.host.shutdown().await;
-}
-
-#[tokio::test]
-async fn caller_drop_during_paused_replacement_keeps_lease_and_finishes() {
-    let (_root, mut history) = start_history!(2, false);
-    let target = history.target(0);
-    let account = history.accounts[0];
-    let run = history.load(&target).await;
-    history.reauth(account).await;
-
-    let started = history.host.pause_next_child_start();
-    let mut caller = Box::pin(history.host.fence_dispatch(&target));
-    let child = tokio::select! {
-        started = started => started.expect("replacement reached the start barrier"),
-        _ = &mut caller => panic!("dispatch finished before the child could start"),
-    };
-    drop(caller);
-    assert_eq!(child.account, account);
-    let exclusive = lock_file(&history.root, account).expect("reauth profile lock");
-    assert!(
-        matches!(exclusive.try_lock(), Err(TryLockError::WouldBlock)),
-        "M13: dropped caller must not free the profile for reauth"
-    );
-    history.assert_passive(&target, run).await;
-
-    child.release.send(()).expect("release child start");
-    assert!(history.host.fence_dispatch(&target).await);
-    assert_eq!(
-        history
-            .pool
-            .passive_live_door(account)
-            .expect("live after caller drop")
-            .1,
-        child.epoch
-    );
-    exclusive
-        .try_lock()
-        .expect("reauth can proceed after replacement completes");
-    drop(exclusive);
-    history.load(&target).await;
-    history.prompt(&target, false).await;
-    history.host.shutdown().await;
-}
-
-#[tokio::test]
-async fn early_child_exit_during_paused_replacement_retires_instead_of_publishing_live() {
-    let (_root, mut history) = start_history!(2, false);
-    let target = history.target(0);
-    let account = history.accounts[0];
-    history.load(&target).await;
-    history.reauth(account).await;
-    let started = history.host.pause_next_child_start();
-    let mut dispatcher = Box::pin(history.host.fence_dispatch(&target));
-    let child = tokio::select! {
-        started = started => started.expect("replacement reached the start barrier"),
-        _ = &mut dispatcher => panic!("dispatch finished before the child could start"),
-    };
-    history.host.on_started_child_exit(account, child.epoch);
-    child.release.send(()).expect("release child start");
-    assert!(!dispatcher.await, "M10: exited child cannot be published");
-    assert!(history.pool.runtime_retired(account));
-    assert!(history.host.table().get(account).is_none());
-    assert!(history.host.schedule_is_active(&target));
     history.host.shutdown().await;
 }
 
@@ -254,43 +196,16 @@ async fn hook_install_and_publish_serialize_at_table_pauses() {
     history.host.shutdown().await;
 }
 
-#[derive(Debug)]
-enum Action {
-    Create,
-    RealPrompt { hold: bool },
-    Release,
-    Advance(u8),
-    Reauth { fail: bool },
-    Exit,
-    Wake,
-    Policy { disabled: bool },
-    Model { opus: bool },
-    LateRoots,
-    LateObserver,
-    ReloadOrClose { close: bool },
-    Schedule,
-}
+#[path = "multi_account_warm_oracle.rs"]
+mod warm_oracle;
+use warm_oracle::{Action, SchedulerIdle, WarmOracle};
 
-fn draw(case: &hegel::TestCase) -> Action {
-    let flag = || case.draw(gs::booleans());
-    match case.draw(gs::integers::<u8>().max_value(12)) {
-        0 => Action::Create,
-        1 => Action::RealPrompt { hold: flag() },
-        2 => Action::Release,
-        3 => Action::Advance(case.draw(gs::integers::<u8>().min_value(1).max_value(26))),
-        4 => Action::Reauth { fail: flag() },
-        5 => Action::Exit,
-        6 => Action::Wake,
-        7 => Action::Policy { disabled: flag() },
-        8 => Action::Model { opus: flag() },
-        9 => Action::LateRoots,
-        10 => Action::LateObserver,
-        11 => Action::ReloadOrClose { close: flag() },
-        _ => Action::Schedule,
-    }
-}
-
-async fn generated_history(count: usize, actions: Vec<(usize, Action)>, reach: &mut ReachTracker) {
+async fn generated_history(
+    count: usize,
+    actions: Vec<(usize, Action)>,
+    reach: &mut ReachTracker,
+    idle: SchedulerIdle,
+) {
     let (_root, mut history) = start_history!(count, true);
 
     let boot_root = history.root.join("boot-root");
@@ -388,6 +303,17 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>, reach: &
     history.reauth(first_account).await;
     last_runs[0] = history.load(&first).await;
 
+    let mut oracle = WarmOracle::default();
+    for index in 0..count {
+        let target = history.target(index);
+        oracle.load(&target, history.accounts[index]);
+        history.prompt(&target, false).await;
+        oracle.finish_turn(&target);
+    }
+    drain(&history.host.supervisor).await;
+    idle.wait().await;
+    history.begin_frame_history();
+    let mut observers = Vec::new();
     let models = Arc::clone(&history.host.models);
     let mut held = None;
     let mut created = Vec::new();
@@ -401,16 +327,26 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>, reach: &
         let is_live = supervisor
             .owner_session_snapshot_for_test(&target)
             .is_some_and(|snapshot| matches!(snapshot.lifecycle, SessionLifecycle::Live { .. }));
+        assert_eq!(
+            is_live,
+            oracle.live(&target),
+            "live owner before {action:?}"
+        );
         let mut reached = None;
+        let mut loaded = None;
         match action {
             Action::Create if held.is_none() && !history.pool.is_endpoint_retired() => {
-                created.push(history.create().await);
+                let new = history.create().await;
+                oracle.load(&new, history.pins[&new]);
+                created.push(new);
                 reached = Some("create");
             }
             Action::RealPrompt { hold } if held.is_none() && is_live => {
                 let operation = history.prompt(&target, hold).await;
                 if hold {
                     held = Some((target.clone(), operation));
+                } else {
+                    oracle.finish_turn(&target);
                 }
                 reached = Some(if hold { "prompt_hold" } else { "prompt_idle" });
             }
@@ -418,12 +354,14 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>, reach: &
                 if let Some((target, operation)) = held.take() {
                     history.host.release_turn(&target);
                     history.settled(operation).await;
+                    oracle.finish_turn(&target);
                     reached = Some("release_busy");
                 }
             }
             Action::Advance(minutes) => {
                 let elapsed = Duration::from_secs(u64::from(minutes) * 60);
                 history.clock.advance(elapsed).expect("manual advance");
+                oracle.advance(minutes);
                 reached = Some("advance");
             }
             Action::Reauth { fail } if held.is_none() && !history.pool.is_endpoint_retired() => {
@@ -433,6 +371,7 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>, reach: &
                     history.host.fail_next_child_start(account);
                 }
                 assert_eq!(history.host.fence_dispatch(&target).await, !fail);
+                oracle.unload_account(account);
                 assert_eq!(current_model(), None, "I5: reauth");
                 if fail {
                     assert!(history.pool.runtime_retired(account));
@@ -442,7 +381,7 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>, reach: &
                     // Let a generated reload on this account exercise the unloaded door.
                     if !matches!(actions.peek(), Some((next, Action::ReloadOrClose { close: false })) if *next == index)
                     {
-                        last_runs[index] = history.load(&target).await;
+                        loaded = Some(history.load(&target).await);
                     }
                     reached = Some("reauth_ok");
                 }
@@ -456,6 +395,7 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>, reach: &
             }
             Action::Exit if held.is_none() && history.pool.passive_live_door(account).is_ok() => {
                 history.exit(account).await;
+                oracle.unload_account(account);
                 assert_eq!(current_model(), None, "I5: exit");
                 history.assert_passive(&target, last_runs[index]).await;
                 reached = Some("exit_live");
@@ -469,16 +409,21 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>, reach: &
                     ))
                 ));
                 drain(supervisor).await;
+                if matches!(answer, Some(Ok(WakeHandoverOutcome::Accepted { .. }))) {
+                    oracle.finish_turn(&target);
+                }
                 reached = Some("wake");
             }
             Action::Policy { disabled } => {
                 history.disable_session(&target, disabled);
+                oracle.set_disabled(&target, disabled);
                 reached = Some("policy_toggle");
             }
             Action::Model { opus } if held.is_none() && is_live => {
                 let expected = if opus { OPUS } else { GEMINI };
                 if current_model().is_some_and(|model| model.0 != expected) {
                     history.set_model(&target, expected).await;
+                    oracle.set_model(&target, expected);
                     reached = Some("model_switch");
                 }
             }
@@ -488,29 +433,52 @@ async fn generated_history(count: usize, actions: Vec<(usize, Action)>, reach: &
                 reached = Some("late_roots");
             }
             Action::LateObserver => {
-                let _secondary = history.host.observe_owners();
+                observers.push(history.host.observe_owners());
                 reached = Some("late_observer");
             }
-            Action::ReloadOrClose { close: true } if held.is_none() => {
-                if let Some(target) = created.pop()
-                    && supervisor
-                        .owner_session_snapshot_for_test(&target)
-                        .is_some()
-                {
-                    history.close(&target).await;
-                    reached = Some("close_created");
-                }
+            Action::ReloadOrClose { close: true }
+                if held.is_none()
+                    && created.last().is_some_and(|t| {
+                        supervisor.owner_session_snapshot_for_test(t).is_some()
+                    }) =>
+            {
+                let target = created.pop().expect("loaded session");
+                history.close(&target).await;
+                oracle.close(&target);
+                reached = Some("close_created");
             }
             Action::ReloadOrClose { close: false }
                 if held.is_none() && !is_live && !history.pool.runtime_retired(account) =>
             {
-                last_runs[index] = history.load(&target).await;
+                loaded = Some(history.load(&target).await);
                 reached = Some("reload_unloaded");
             }
             _ => {}
         }
-        while let Ok(frame) = history.host.provider_frames.try_recv() {
-            history.check_frame(&frame);
+        if let Some(run) = loaded {
+            assert!(run.owner_seq > last_runs[index].owner_seq);
+            last_runs[index] = run;
+            oracle.load(&target, account);
+            for observer in &mut observers {
+                assert!(
+                    std::iter::from_fn(|| observer.try_recv().ok())
+                        .any(|event| event.session == sid(&target)
+                            && event.owner_seq == run.owner_seq
+                            && matches!(event.snapshot.lifecycle, SessionLifecycle::Live { .. })),
+                    "late observer missed the restored owner"
+                );
+                reach.mark("late_observer_restored");
+            }
+        }
+        if held.is_none() {
+            drain(&history.host.supervisor).await;
+        }
+        idle.wait().await;
+        let due = oracle.due(held.as_ref().map(|(target, _)| target));
+        let frames = history.collect_warm_frames(&due).await;
+        oracle.verify(&due, frames, reached == Some("advance"), reach);
+        if !due.is_empty() {
+            idle.wait().await;
         }
         assert_eq!(history.host.work_roots(), roots, "I4/M4: latest work roots");
         assert_eq!(
@@ -539,6 +507,10 @@ fn multi_account_cache_warm_histories() {
         "prompt_hold",
         "release_busy",
         "advance",
+        "due_session_warmed",
+        "disabled_silent",
+        "opus_silent",
+        "late_observer_restored",
         "reauth_ok",
         "reauth_fail_retires",
         "exit_live",
@@ -551,24 +523,15 @@ fn multi_account_cache_warm_histories() {
         "reload_unloaded",
     ]);
     hegel::Hegel::new(|case| {
-        let accounts = case.draw(gs::integers::<usize>().min_value(3).max_value(4));
-        let steps = case.draw(gs::integers::<usize>().min_value(25).max_value(45));
-        let mut actions = Vec::with_capacity(steps);
-        while actions.len() < steps {
-            let index = case.draw(gs::integers::<usize>().max_value(accounts - 1));
-            let action = draw(&case);
-            let pair_reload =
-                matches!(action, Action::Reauth { fail: false }) && case.draw(gs::booleans());
-            actions.push((index, action));
-            if pair_reload && actions.len() < steps {
-                actions.push((index, Action::ReloadOrClose { close: false }));
-            }
-        }
+        let (accounts, actions) = warm_oracle::draw_history(&case);
+        let idle = SchedulerIdle::default();
+        let signal = idle.clone();
         tokio::runtime::Builder::new_current_thread()
+            .on_thread_park(move || signal.parked())
             .enable_all()
             .build()
             .expect("history runtime")
-            .block_on(generated_history(accounts, actions, &mut reach));
+            .block_on(generated_history(accounts, actions, &mut reach, idle));
     })
     .settings(
         hegel::Settings::new()

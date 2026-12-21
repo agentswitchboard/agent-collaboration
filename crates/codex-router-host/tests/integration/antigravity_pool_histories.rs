@@ -128,6 +128,7 @@ impl Model {
 struct History {
     rig: Rig,
     pool: Arc<AntigravityAccountPool>,
+    _doors: codex_router_antigravity_pool::AccountSlotTable<(), ()>,
     probes: Arc<Probes>,
     db: AsyncSqliteStateStore,
     slots: [Option<AccountReservationGuard>; 2],
@@ -161,6 +162,7 @@ impl History {
             steps.close().await.unwrap();
         }
         Self {
+            _doors: rig.bind_selection_doors(&pool),
             rig,
             pool,
             probes,
