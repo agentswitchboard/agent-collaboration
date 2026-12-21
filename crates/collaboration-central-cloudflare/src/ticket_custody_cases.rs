@@ -1,10 +1,10 @@
-//! Test-support routes exercising real `CentralObject` + `FleetRegistryObject` +
+//! Test-support routes exercising real `CentralObject` + `KekLedgerObject` +
 //! WebCrypto ticket-key custody on local `workerd` (pq/DEL-01 V6, V7, V5).
 //! Compiled ONLY with `feature = "test-support"`.
 
-use crate::fleet_registry_object::{
-    FLEET_REGISTRY_BINDING, FLEET_REGISTRY_GLOBAL_NAME, FLEET_REGISTRY_TARGET_HEADER,
-    WorkerFleetRegistry, load_kek_document_from_env,
+use crate::kek_ledger_object::{
+    KEK_LEDGER_BINDING, KEK_LEDGER_GLOBAL_NAME, KEK_LEDGER_TARGET_HEADER, WorkerFleetRegistry,
+    load_kek_document_from_env,
 };
 use crate::object_location::ObjectAddress;
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerMlDsa65SigningKey, WorkerSeedKeyWrap};
@@ -133,13 +133,15 @@ pub(crate) async fn route(
     if let Some(op) = rest.strip_prefix("ledger/") {
         let body = request.bytes().await?;
         let headers = Headers::new();
-        headers.set(FLEET_REGISTRY_TARGET_HEADER, FLEET_REGISTRY_GLOBAL_NAME)?;
+        headers.set(KEK_LEDGER_TARGET_HEADER, KEK_LEDGER_GLOBAL_NAME)?;
         headers.set("content-type", "application/json")?;
         let target_path = match op {
             "set-clock"
             | "set-unavailable"
             | "set-ledger-unavailable"
             | "delete-roster-organization"
+            | "seed-ledger-v1"
+            | "open-ledger-v1"
             | "seed-reservation-count"
             | "migrations" => {
                 format!("/test/{op}")
@@ -150,13 +152,11 @@ pub(crate) async fn route(
         init.with_method(Method::Post)
             .with_headers(headers)
             .with_body(Some(js_sys::Uint8Array::from(body.as_slice()).into()));
-        let forwarded = Request::new_with_init(
-            &format!("https://fleet-registry.internal{target_path}"),
-            &init,
-        )?;
+        let forwarded =
+            Request::new_with_init(&format!("https://kek-ledger.internal{target_path}"), &init)?;
         let stub = env
-            .durable_object(FLEET_REGISTRY_BINDING)?
-            .id_from_name(FLEET_REGISTRY_GLOBAL_NAME)?
+            .durable_object(KEK_LEDGER_BINDING)?
+            .id_from_name(KEK_LEDGER_GLOBAL_NAME)?
             .get_stub()?;
         return Ok(Ok(stub.fetch_with_request(forwarded).await?));
     }
@@ -510,7 +510,7 @@ pub(crate) async fn handle_central(
         }
         "simulate-restore-floor" => {
             // Test-support only: resets org floor back to a snapshot's lower floor
-            // (current schema, F6) while leaving FleetRegistryObject untouched.
+            // (current schema, F6) while leaving KekLedgerObject untouched.
             let body: SimulateRestoreFloorBody = request.json().await?;
             let floor_val = SafeInteger::new(i64::from(body.floor_generation))
                 .map_err(|err| worker::Error::RustError(err.to_string()))?;

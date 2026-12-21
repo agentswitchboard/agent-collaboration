@@ -49,10 +49,20 @@ pub fn before_workspace_positions_migrator() -> sqlx::migrate::Migrator {
     )
 }
 
-/// Separate restore-domain fleet registry schema (Tokio `fleet_registry.sqlite` and
-/// Cloudflare `FleetRegistryObject`).
-pub fn fleet_registry_migrator() -> sqlx::migrate::Migrator {
-    sqlx::migrate!("migrations/fleet_registry")
+/// The independent KEK ledger and roster shared by both hosts.
+pub fn kek_ledger_migrator() -> sqlx::migrate::Migrator {
+    sqlx::migrate!("migrations/kek_ledger")
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn before_organization_roster_migrator() -> sqlx::migrate::Migrator {
+    sqlx::migrate::Migrator::with_migrations(
+        kek_ledger_migrator()
+            .iter()
+            .filter(|migration| migration.version <= 1)
+            .cloned()
+            .collect(),
+    )
 }
 
 /// Extends a business schema with a deliberately failing upgrade for real-store tests.

@@ -5,7 +5,7 @@
 //! custody write takes, and the `TICKET_KEY_WRAP_KEKS` secret. Without that secret signing
 //! fails as `KekUnavailable`, so no ticket is issued and no feed opens.
 
-use crate::fleet_registry_object::{
+use crate::kek_ledger_object::{
     DoStatementStore, OrgKekFloorSyncGate, WorkerFleetRegistry, load_kek_document_from_env,
 };
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerMlDsa65SigningKey, WorkerSeedKeyWrap};
@@ -25,6 +25,7 @@ use fleet_identity_protocol::OrganizationId;
 use fleet_runtime::ClockIds;
 use futures_util::future::BoxFuture;
 use sqlx_durable_object::DoConnection;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use worker::Env;
 use worker::send::{SendFuture, SendWrapper};
@@ -85,6 +86,29 @@ impl WorkerTicketCustody {
         }
     }
 
+    async fn prepare_mutation<'a>(
+        &'a self,
+        ctx: &Arc<OwnerKeyCallContext>,
+    ) -> Result<ControlFlow<OwnerKeyOutcome, DoStatementStore<'a>>, TicketKeyCustodyError> {
+        let raw_store = self.floor_sync.raw_gated_store(&self.connection);
+        match owner::prepare_owner_key_mutation(
+            &raw_store,
+            &self.organization,
+            Arc::clone(ctx),
+            &self.clock,
+            self.ids.as_ref(),
+        )
+        .await?
+        {
+            ControlFlow::Break(outcome) => Ok(ControlFlow::Break(outcome)),
+            ControlFlow::Continue(()) => Ok(ControlFlow::Continue(
+                self.floor_sync
+                    .synced_store(&self.connection, &self.organization)
+                    .await?,
+            )),
+        }
+    }
+
     fn genesis<'a>(
         &'a self,
         store: &'a DoStatementStore<'a>,
@@ -124,12 +148,9 @@ impl TicketCustodyPort for WorkerTicketCustody {
     fn owner_stage_key(&self, ctx: OwnerKeyCallContext) -> BoxFuture<'_, OwnerKeyResult> {
         Box::pin(SendFuture::new(async move {
             let result = async {
-                let store = self
-                    .floor_sync
-                    .synced_store(&self.connection, &self.organization)
-                    .await?;
+                let raw_store = self.floor_sync.raw_gated_store(&self.connection);
                 let pending = match owner::prepare_owner_stage(
-                    &store,
+                    &raw_store,
                     &self.organization,
                     ctx,
                     &self.clock,
@@ -137,9 +158,13 @@ impl TicketCustodyPort for WorkerTicketCustody {
                 )
                 .await?
                 {
-                    std::ops::ControlFlow::Break(outcome) => return Ok(outcome),
-                    std::ops::ControlFlow::Continue(pending) => pending,
+                    ControlFlow::Break(outcome) => return Ok(outcome),
+                    ControlFlow::Continue(pending) => pending,
                 };
+                let store = self
+                    .floor_sync
+                    .synced_store(&self.connection, &self.organization)
+                    .await?;
                 let keks = self.keks.document()?;
                 let ledger = WorkerFleetRegistry::new((**self.keks.env).clone());
                 let custody = self.genesis(&store, &ledger, &keks);
@@ -159,10 +184,11 @@ impl TicketCustodyPort for WorkerTicketCustody {
     ) -> BoxFuture<'_, OwnerKeyResult> {
         Box::pin(SendFuture::new(async move {
             let result = async {
-                let store = self
-                    .floor_sync
-                    .synced_store(&self.connection, &self.organization)
-                    .await?;
+                let ctx = Arc::new(ctx);
+                let store = match self.prepare_mutation(&ctx).await? {
+                    ControlFlow::Break(outcome) => return Ok(outcome),
+                    ControlFlow::Continue(store) => store,
+                };
                 owner::owner_activate_ticket_signing_key(
                     &store,
                     &self.organization,
@@ -187,10 +213,11 @@ impl TicketCustodyPort for WorkerTicketCustody {
     ) -> BoxFuture<'_, OwnerKeyResult> {
         Box::pin(SendFuture::new(async move {
             let result = async {
-                let store = self
-                    .floor_sync
-                    .synced_store(&self.connection, &self.organization)
-                    .await?;
+                let ctx = Arc::new(ctx);
+                let store = match self.prepare_mutation(&ctx).await? {
+                    ControlFlow::Break(outcome) => return Ok(outcome),
+                    ControlFlow::Continue(store) => store,
+                };
                 owner::owner_retire_ticket_signing_key(
                     &store,
                     &self.organization,
@@ -216,10 +243,11 @@ impl TicketCustodyPort for WorkerTicketCustody {
     ) -> BoxFuture<'_, OwnerKeyResult> {
         Box::pin(SendFuture::new(async move {
             let result = async {
-                let store = self
-                    .floor_sync
-                    .synced_store(&self.connection, &self.organization)
-                    .await?;
+                let ctx = Arc::new(ctx);
+                let store = match self.prepare_mutation(&ctx).await? {
+                    ControlFlow::Break(outcome) => return Ok(outcome),
+                    ControlFlow::Continue(store) => store,
+                };
                 owner::owner_revoke_ticket_signing_key(
                     &store,
                     &self.organization,

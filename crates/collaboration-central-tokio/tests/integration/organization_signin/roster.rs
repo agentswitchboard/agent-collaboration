@@ -5,7 +5,6 @@ use central_link_protocol::organization_roster_rpc::{
 };
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, Statement, StatementBatch,
-    StoreFailure,
 };
 use hegel::generators as gs;
 use serde_json::{Value, json};
@@ -100,15 +99,33 @@ async fn roster_is_private_bounded_and_closed() {
 }
 
 #[tokio::test]
-async fn stamped_organization_cannot_reopen_after_registry_loss() {
+async fn expand_reopens_an_unrostered_stamp_and_replay_repairs_only_membership() {
     let mut f = Fixture::new().await.unwrap();
     let stamp = signed::stamp(A, signed::NOW_SECONDS).unwrap();
     assert_eq!(f.provision(A, &stamp).await.unwrap().status, 200);
     f.reopen().await.unwrap();
     assert_eq!(query(&f, exists(A), 200).await.unwrap()["exists"], true);
     assert_eq!(f.digest(A).await.unwrap().status, 200);
+    remove_roster_entry(&f).await.unwrap();
+    f.reopen().await.unwrap();
+    assert_eq!(query(&f, exists(A), 200).await.unwrap()["exists"], false);
+    // Stage 3 restores the open-time OrgNotInRoster refusal after backfill.
+    f.host.central(&org(A).unwrap()).await.unwrap();
+    let before = f.snapshot().await.unwrap();
+    assert_eq!(before.1.len(), 1);
+    let replay = signed::first_statement(A, signed::NOW_SECONDS, 1).unwrap();
+    assert_ne!(stamp, replay);
+    assert_eq!(f.provision(A, &replay).await.unwrap().status, 200);
+    assert_eq!(query(&f, exists(A), 200).await.unwrap()["exists"], true);
+    assert_eq!(f.snapshot().await.unwrap(), before);
+    f.close().await.unwrap();
+}
+
+async fn remove_roster_entry(f: &Fixture) -> Result {
     let registry = f.host.fixture_fleet_registry();
-    assert_eq!(registry.path(), f.root.path().join("fleet_registry.sqlite"));
+    if registry.path() != f.root.path().join("kek_ledger.sqlite") {
+        return Err("unexpected KEK ledger path".into());
+    }
     let result = registry
         .storage()
         .run_batch(StatementBatch {
@@ -121,32 +138,60 @@ async fn stamped_organization_cannot_reopen_after_registry_loss() {
             }],
             alarm: AlarmUpdate::Unchanged,
         })
-        .await
-        .unwrap();
-    assert!(matches!(result, BatchOutcome::Applied { .. }));
-    let expected = org(A).unwrap();
-    let runtime = f.host.central(&expected).await.unwrap();
+        .await?;
+    if !matches!(result, BatchOutcome::Applied { .. }) {
+        return Err("roster deletion did not remove one member".into());
+    }
+    let expected = org(A)?;
+    let runtime = f.host.central(&expected).await?;
     let fence = collaboration_central_core::org_kek_fence::verify_stamped_organization_in_roster(
         runtime.runtime().statement_host(),
         registry.as_ref(),
         &expected,
     )
     .await;
-    assert_eq!(
-        fence,
-        Err(
+    if fence
+        != Err(
             collaboration_central_core::org_kek_fence::OrgKekFenceError::OrgNotInRoster {
-                organization_id: expected
-            }
+                organization_id: expected,
+            },
         )
-    );
-    drop(runtime);
+    {
+        return Err(format!("unexpected roster fence result: {fence:?}").into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn expired_unrostered_stamp_requires_the_current_digest_before_backfill() {
+    let mut f = Fixture::new().await.unwrap();
+    let stamp = signed::stamp(A, signed::NOW_SECONDS).unwrap();
+    assert_eq!(f.provision(A, &stamp).await.unwrap().status, 200);
+    remove_roster_entry(&f).await.unwrap();
     f.reopen().await.unwrap();
+    f.clock
+        .advance(std::time::Duration::from_secs(
+            signed::LIFETIME_SECONDS.try_into().unwrap(),
+        ))
+        .await
+        .unwrap();
+    let now = f.clock_time();
+    let before = f.snapshot().await.unwrap();
+    let setup = signed::stamp(A, now).unwrap();
+    assert_eq!(f.provision(A, &setup).await.unwrap().status, 409);
     assert_eq!(query(&f, exists(A), 200).await.unwrap()["exists"], false);
-    assert!(matches!(
-        f.host.central(&org(A).unwrap()).await,
-        Err(StoreFailure::Unavailable)
-    ));
+    assert_eq!(f.snapshot().await.unwrap(), before);
+    let digest = f.digest(A).await.unwrap();
+    assert_eq!(digest.status, 200);
+    assert_eq!(digest.value().unwrap()["digest"], signed::digest(&stamp));
+    let replacement = signed::renewal(A, &stamp, now, 0).unwrap();
+    assert_eq!(f.provision(A, &replacement).await.unwrap().status, 200);
+    assert_eq!(query(&f, exists(A), 200).await.unwrap()["exists"], true);
+    assert_eq!(f.snapshot().await.unwrap().1.len(), 2);
+    assert_eq!(
+        f.digest(A).await.unwrap().value().unwrap()["digest"],
+        signed::digest(&replacement)
+    );
     f.close().await.unwrap();
 }
 

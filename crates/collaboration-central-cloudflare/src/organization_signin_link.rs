@@ -1,6 +1,6 @@
 //! Central's private Worker routes sign-in and MCP portal calls to the
 //! organization's CentralObject and read-only organization roster calls to
-//! the global FleetRegistryObject.
+//! the global KekLedgerObject.
 
 use collaboration_central_core::identity_contract::AUTHORIZATION_REVISIONS_ROUTE;
 use fleet_contracts::{ORGANIZATION_STATEMENT_DIGEST_ROUTE, PROVISION_ORGANIZATION_ROUTE};
@@ -56,8 +56,8 @@ mod private_entry {
     }
 
     async fn forward_roster(request: Request, env: &Env) -> Result<Response> {
-        use crate::fleet_registry_object::{
-            FLEET_REGISTRY_BINDING, FLEET_REGISTRY_GLOBAL_NAME, FLEET_REGISTRY_TARGET_HEADER,
+        use crate::kek_ledger_object::{
+            KEK_LEDGER_BINDING, KEK_LEDGER_GLOBAL_NAME, KEK_LEDGER_TARGET_HEADER,
             roster::bounded_body,
         };
         use central_link_protocol::mcp_control_plane_rpc::PRIVATE_MCP_PORTAL_ENTRY;
@@ -70,8 +70,8 @@ mod private_entry {
         };
         let forwarded = async {
             let stub = env
-                .durable_object(FLEET_REGISTRY_BINDING)?
-                .id_from_name(FLEET_REGISTRY_GLOBAL_NAME)?
+                .durable_object(KEK_LEDGER_BINDING)?
+                .id_from_name(KEK_LEDGER_GLOBAL_NAME)?
                 .get_stub()?;
             let headers = worker::Headers::new();
             headers.set("content-type", "application/json")?;
@@ -79,7 +79,7 @@ mod private_entry {
                 crate::workspace_link_entry::ENTRY_HEADER,
                 PRIVATE_MCP_PORTAL_ENTRY,
             )?;
-            headers.set(FLEET_REGISTRY_TARGET_HEADER, FLEET_REGISTRY_GLOBAL_NAME)?;
+            headers.set(KEK_LEDGER_TARGET_HEADER, KEK_LEDGER_GLOBAL_NAME)?;
             let mut init = worker::RequestInit::new();
             init.with_method(worker::Method::Post)
                 .with_headers(headers)
@@ -87,7 +87,7 @@ mod private_entry {
                     worker::js_sys::Uint8Array::from(bytes.as_slice()).into(),
                 ));
             let forwarded = Request::new_with_init(
-                "https://fleet-registry.internal/internal/organization-roster",
+                "https://kek-ledger.internal/internal/organization-roster",
                 &init,
             )?;
             stub.fetch_with_request(forwarded).await
