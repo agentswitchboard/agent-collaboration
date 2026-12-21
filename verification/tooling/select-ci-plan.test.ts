@@ -165,7 +165,9 @@ test("documentation-only changes need neither Cargo nor any job beyond the gate"
     ),
     { needsCargo: false, docsOnly: true, tsOnly: false },
   );
-  assert.equal(plan(["docs/specs/foo.md"]).mode, "docs");
+  const docsPlan = plan(["docs/specs/foo.md"]);
+  assert.equal(docsPlan.mode, "docs");
+  assert.equal(docsPlan.maxTestShards, 1);
 });
 
 test("each agent guidance tree reaches the TypeScript checks alongside ordinary docs", (): void => {
@@ -200,6 +202,7 @@ test("isolated TypeScript tooling with no Rust consumer or CI guard stays TypeSc
   assert.equal(tsPlan.mode, "ts_only");
   assert.equal(tsPlan.runRust, false);
   assert.equal(tsPlan.runTests, false);
+  assert.equal(tsPlan.maxTestShards, 1);
   // A TS-only fixture test is not a Rust launch target.
   assert.equal(plan(["verification/fixtures/orphan-agent.test.ts"]).mode, "ts_only");
 });
@@ -358,6 +361,8 @@ test("shared crate edits propagate to transitive reverse dependents without touc
 
 test("Worker bundle dependencies run Worker conformance while main always runs full", (): void => {
   const workerPlan = plan(["crates/collaboration-central-core/src/lib.rs"]);
+  assert.equal(workerPlan.mode, "scoped");
+  assert.equal(workerPlan.maxTestShards, 4);
   assert.equal(workerPlan.runWorker, true);
   assert.ok(workerPlan.workerTriggers.includes("worker_bundle_dependency"));
   assert.deepEqual(workerPlan.testPackages, [
@@ -369,9 +374,8 @@ test("Worker bundle dependencies run Worker conformance while main always runs f
   const mainPush = plan(["docs/readme.md"], { eventName: "push" });
   assert.equal(mainPush.mode, "full");
   assert.equal(mainPush.runWorker, true);
-  assert.equal(mainPush.maxTestShards, 4);
+  assert.equal(mainPush.maxTestShards, 6);
   assert.equal(mainPush.runWireContracts, true);
-  assert.equal(workerPlan.maxTestShards, 4);
   assert.equal(workerPlan.runWireContracts, true);
   assert.equal(workerPlan.runRust, true);
   const architecture = plan(["crates/workspace-architecture-check/src/lib.rs"]);
@@ -500,6 +504,7 @@ test("lockfile changes must each be explained by a manifest change, or the run i
 test("unknown unmapped paths fail closed to full validation", (): void => {
   const unmapped = plan(["crates/deleted-legacy-crate/src/lib.rs"]);
   assert.equal(unmapped.mode, "full");
+  assert.equal(unmapped.maxTestShards, 6);
   assert.equal(unmapped.runWorker, true);
   assert.equal(plan(["scripts/tooling/new-release-helper.sh"]).mode, "full");
 });
@@ -518,6 +523,7 @@ test("quota TUI support and Worker tooling run their stages without a full fallb
   assert.equal(workerScript.runWorker, true);
   assert.equal(workerScript.runQuota, false);
   assert.equal(workerScript.runTests, false);
+  assert.equal(workerScript.maxTestShards, 1);
 });
 
 test("CI workflow Worker-lane guards retain runWorker through transitive imports", (): void => {

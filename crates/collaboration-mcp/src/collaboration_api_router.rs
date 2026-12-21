@@ -29,8 +29,12 @@ use std::{io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
+mod pending_bearer_settlement;
+
 /// How many requests one listener runs at once before shedding the rest.
 pub const DEFAULT_CONCURRENT_REQUESTS: usize = 64;
+/// Bound bearer waits separately so a slow bind cannot consume dispatch slots.
+pub const DEFAULT_PENDING_BEARER_WAITERS: usize = 64;
 /// How long shutdown lets running tool calls finish on their own after it cancels them.
 const CALL_GRACE: Duration = Duration::from_secs(10);
 /// How long shutdown waits for aborted calls' connections and tasks to end.
@@ -106,6 +110,14 @@ impl CollaborationApiRouter {
 pub fn collaboration_api_router(
     config: &CollaborationApiConfig,
     listener: CollaborationApiListener,
+) -> CollaborationApiRouter {
+    collaboration_api_router_with_pending_waiters(config, listener, DEFAULT_PENDING_BEARER_WAITERS)
+}
+
+pub(crate) fn collaboration_api_router_with_pending_waiters(
+    config: &CollaborationApiConfig,
+    listener: CollaborationApiListener,
+    pending_waiters: usize,
 ) -> CollaborationApiRouter {
     let mut service_config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
@@ -193,6 +205,18 @@ pub fn collaboration_api_router(
         .layer(middleware::from_fn_with_state(
             admission,
             shed_past_capacity,
+        ))
+        .layer(middleware::from_fn_with_state(
+            pending_bearer_settlement::PendingBearerSettlement {
+                waiters: Arc::new(Semaphore::new(pending_waiters)),
+                tool_calls: tool_calls.clone(),
+                serves_session_reads: config.session_read.is_some(),
+                serves_session_commands: config
+                    .session_read
+                    .as_ref()
+                    .is_some_and(|s| s.commands.is_some()),
+            },
+            pending_bearer_settlement::settle_pending_agent_tool_call,
         ))
         .layer(middleware::from_fn_with_state(
             CallerCredentials {

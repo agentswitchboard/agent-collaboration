@@ -13,8 +13,8 @@ use codex_router_host::{
 };
 
 use crate::session_approval_wait::{
-    CHECK_REQUEST_DEADLINE, approval_link, approved, resolve_approval_origin,
-    session_approval_over_socket, wait_for_owner,
+    CHECK_REQUEST_DEADLINE, approved, resolve_approval_origin, session_approval_over_socket,
+    validate_approval_origin, wait_for_owner,
 };
 use crate::session_command_contract::SessionCommandError;
 
@@ -105,6 +105,13 @@ pub(crate) async fn run_request_full_access<W: std::io::Write>(
     let router_root = crate::router_root_or_default(arguments.router_root.clone())?;
     let paths = HostCoordinationPaths::for_router_root(&router_root);
     let socket = paths.operator_socket();
+    let origin = if arguments.json {
+        None
+    } else {
+        Some(validate_approval_origin(
+            &resolve_approval_origin(&router_root).await?,
+        )?)
+    };
     let raised = session_approval_over_socket(
         socket,
         OperatorRequest::RequestFullAccess {
@@ -117,14 +124,14 @@ pub(crate) async fn run_request_full_access<W: std::io::Write>(
         CHECK_REQUEST_DEADLINE,
     )
     .await?;
-    if arguments.json {
-        write_approval_json(stdout, &raised).map_err(SessionCommandError::Output)?;
-    } else {
-        let origin = resolve_approval_origin(&router_root).await?;
-        let approval_url = approval_link(&origin, &raised.approval_id)?;
+    if let Some(origin) = origin {
+        let approval_url = format!("{origin}/approvals/{}", raised.approval_id);
         write_raised(stdout, &raised, &arguments, &approval_url)
             .map_err(SessionCommandError::Output)?;
+    } else {
+        write_approval_json(stdout, &raised).map_err(SessionCommandError::Output)?;
     }
+    stdout.flush().map_err(SessionCommandError::Output)?;
     if !arguments.wait || raised.standing.is_settled() {
         return Ok(());
     }

@@ -368,286 +368,181 @@ async fn invalid_non_bearer_duplicate_and_revoked_tokens_return_401_unauthorized
     api.stop().await;
 }
 
-#[tokio::test]
-async fn bound_session_rejects_spoofed_caller_session_id_on_coordination_and_workspace_tools() {
-    let directory = tempfile::tempdir().expect("tempdir");
+#[path = "mcp_caller_binding_test.rs"]
+mod caller_binding;
+
+async fn limited_api(
+    slots: usize,
+    waiters: usize,
+) -> (tempfile::TempDir, Arc<SessionMcpTokenRegistry>, ServedApi) {
+    let root = tempfile::tempdir().unwrap();
     let registry = Arc::new(SessionMcpTokenRegistry::new());
-    let bound = registry
-        .mint_bound(test_session("session-owner"), None)
-        .expect("mint bound");
-    let auth = format!("Bearer {}", bound.bearer_token());
-    let mut config = api_config(test_identity().build(), directory.path());
-    config.mcp_token_authenticator = Some(Arc::clone(&registry) as _);
-    let api = ServedApi::tcp(&config).await;
+    let mut config = api_config(test_identity().build(), root.path());
+    config.mcp_token_authenticator = Some(registry.clone());
+    config.concurrent_requests = slots;
+    let api = ServedApi::tcp_with_pending_waiters(&config, waiters).await;
+    (root, registry, api)
+}
 
-    // Coordination endpoint: spoofed callerSessionId is refused before tool execution.
-    let coord_url = api.url(McpEndpoint::Coordination);
-    let spoof_coord = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": "message_inbox",
-            "arguments": { "callerSessionId": "session-victim" }
-        }
-    });
-    let (status, body) = post_mcp(&coord_url, Some(&auth), spoof_coord).await;
+fn mint_token(registry: &SessionMcpTokenRegistry) -> PendingSessionMcpToken {
+    registry
+        .mint_pending(test_endpoint(), OperationId::generate(), None)
+        .unwrap()
+}
+
+async fn assert_listed(request: JoinHandle<(StatusCode, Value)>) {
+    let (status, body) = request.await.unwrap();
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["isError"], json!(true));
-    assert_eq!(
-        body["result"]["structuredContent"]["kind"],
-        json!("callerMismatch")
-    );
+    assert_eq!(body["result"]["isError"], false, "{body}");
+}
 
-    // Workspace endpoint: spoofed callerSessionId is also refused before tool execution.
-    let ws_url = api.url(McpEndpoint::Workspace);
-    let spoof_ws = json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/call",
-        "params": {
-            "name": "workspace_list",
-            "arguments": {
-                "callerSessionId": "session-victim",
-                "cursor": { "order": "newestFirst" },
-                "limit": 10
-            }
-        }
+fn list_endpoints(api: &ServedApi, token: &str) -> JoinHandle<(StatusCode, Value)> {
+    spawn_post(
+        api.url(McpEndpoint::Session),
+        token,
+        tool_call(1, "endpoints_list", json!({})),
+    )
+}
+
+async fn assert_bound_capacity(registry: &SessionMcpTokenRegistry, api: &ServedApi) {
+    let bearer = registry.mint_bound(test_session("bound"), None).unwrap();
+    assert_listed(list_endpoints(api, bearer.bearer_token())).await;
+}
+
+#[tokio::test]
+async fn pending_bearer_tool_calls_beyond_listener_capacity_do_not_starve_bound_callers() {
+    let (_root, registry, api) = limited_api(2, 4).await;
+    let groups = ["first", "second"].map(|id| {
+        let token = mint_token(&registry);
+        let calls = [0, 1].map(|_| list_endpoints(&api, token.bearer_token()));
+        (id, token, calls)
     });
-    let (status, body) = post_mcp(&ws_url, Some(&auth), spoof_ws).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["isError"], json!(true));
-    assert_eq!(
-        body["result"]["structuredContent"]["kind"],
-        json!("callerMismatch")
-    );
-
-    // Omitting callerSessionId injects the bound session ID (never triggers callerMismatch).
-    let omitted = json!({
-        "jsonrpc": "2.0",
-        "id": 3,
-        "method": "tools/call",
-        "params": {
-            "name": "message_inbox",
-            "arguments": {}
+    for (_, token, _) in &groups {
+        until_requests_wait(&registry, token, 2).await;
+    }
+    assert_bound_capacity(&registry, &api).await;
+    for (id, token, calls) in groups {
+        assert_eq!(registry.pending_bind_waiters(&token.handle()), 2);
+        assert!(registry.bind_pending(&token.handle(), test_session(id)));
+        for call in calls {
+            assert_listed(call).await;
         }
-    });
-    let (status, body) = post_mcp(&coord_url, Some(&auth), omitted).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_ne!(
-        body["result"]["structuredContent"]["kind"],
-        json!("callerMismatch")
-    );
-
-    // L1: Authenticated Hop 1 bearer caller sending keep_warm_set over Model TCP (even with
-    // mismatched callerSessionId) must receive ownerSocketRequired, NOT callerMismatch.
-    let keep_warm_tcp = json!({
-        "jsonrpc": "2.0",
-        "id": 4,
-        "method": "tools/call",
-        "params": {
-            "name": "keep_warm_set",
-            "arguments": {
-                "callerSessionId": "session-victim",
-                "scope": { "kind": "org" },
-                "harness": "cursor",
-                "policy": { "kind": "enabled", "everyMinutes": 4, "forHours": 2 }
-            }
-        }
-    });
-    let (status, body) = post_mcp(&coord_url, Some(&auth), keep_warm_tcp).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["isError"], json!(true));
-    assert_eq!(
-        body["result"]["structuredContent"],
-        json!({"kind": "refused", "value": {"kind": "ownerSocketRequired"}}),
-        "authenticated Model TCP keep_warm_set must refuse with ownerSocketRequired first: {body}"
-    );
-
+    }
     api.stop().await;
 }
 
 #[tokio::test]
-async fn bearerless_http_call_cannot_impersonate_hop1_bound_session_on_coordination_or_workspace() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let registry = Arc::new(SessionMcpTokenRegistry::new());
-    let _bound = registry
-        .mint_bound(test_session("session-protected"), None)
-        .expect("mint bound");
-    let mut config = api_config(test_identity().build(), directory.path());
-    config.mcp_token_authenticator = Some(Arc::clone(&registry) as _);
-    let api = ServedApi::tcp(&config).await;
-
-    // Bearerless call to /mcp/coordination claiming a Hop-1-bound session's callerSessionId -> refused!
-    let coord_url = api.url(McpEndpoint::Coordination);
-    let impersonate_coord = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": "message_inbox",
-            "arguments": { "callerSessionId": "session-protected" }
-        }
-    });
-    let (status, body) = post_mcp(&coord_url, None, impersonate_coord).await;
+async fn excess_pending_bearer_waiters_shed_without_affecting_bound_callers() {
+    let (_root, registry, api) = limited_api(1, 2).await;
+    let token = mint_token(&registry);
+    let calls = [0, 1].map(|_| list_endpoints(&api, token.bearer_token()));
+    until_requests_wait(&registry, &token, 2).await;
+    let (status, body) = list_endpoints(&api, token.bearer_token()).await.unwrap();
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["isError"], json!(true));
-    assert_eq!(
-        body["result"]["structuredContent"]["kind"],
-        json!("authenticationRequired"),
-        "bearerless coordination call must not impersonate a Hop-1-bound session: {body}"
-    );
+    assert_eq!(body["id"], 1);
+    assert_eq!(body["result"]["isError"], true);
     let detail = &body["result"]["structuredContent"];
-    assert_eq!(detail["stage"], "authentication");
+    assert_eq!(detail["kind"], "overloaded");
     assert_eq!(detail["effect"], "none");
-    let guidance = detail["message"].as_str().unwrap();
-    assert!(guidance.starts_with("session requires a Hop 1 bearer token"));
-    assert!(guidance.contains("equivalent agent-collaboration CLI command in this same chat"));
-    assert!(guidance.ends_with("Never paste the token."));
-
-    // Bearerless call to /mcp/workspace claiming a Hop-1-bound session's callerSessionId -> refused!
-    let ws_url = api.url(McpEndpoint::Workspace);
-    let impersonate_ws = json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/call",
-        "params": {
-            "name": "workspace_list",
-            "arguments": {
-                "callerSessionId": "session-protected",
-                "cursor": { "order": "newestFirst" },
-                "limit": 10
-            }
-        }
-    });
-    let (status, body) = post_mcp(&ws_url, None, impersonate_ws).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["isError"], json!(true));
-    assert_eq!(
-        body["result"]["structuredContent"]["kind"],
-        json!("authenticationRequired"),
-        "bearerless workspace call must not impersonate a Hop-1-bound session: {body}"
-    );
-    let detail = &body["result"]["structuredContent"];
-    assert_eq!(detail["stage"], "authentication");
-    assert_eq!(detail["effect"], "none");
-    let guidance = detail["message"].as_str().unwrap();
-    assert!(guidance.starts_with("session requires a Hop 1 bearer token"));
-    assert!(guidance.contains("equivalent agent-collaboration CLI command in this same chat"));
-    assert!(guidance.ends_with("Never paste the token."));
-
+    assert_bound_capacity(&registry, &api).await;
+    registry.revoke_pending(&token.handle());
+    for call in calls {
+        let (status, body) = call.await.unwrap();
+        assert_pending_rejection(status, &body);
+    }
     api.stop().await;
 }
 
 #[tokio::test]
-async fn settings_tools_enforce_hop1_caller_binding_and_prevent_bearerless_impersonation() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let registry = Arc::new(SessionMcpTokenRegistry::new());
-    let bound_session = test_session("session-settings-bound");
-    let other_session = test_session("session-settings-parent");
-    let bound = registry
-        .mint_bound(bound_session.clone(), None)
-        .expect("mint bound");
-    let auth = format!("Bearer {}", bound.bearer_token());
-    let mut config = api_config(test_identity().build(), directory.path());
-    config.mcp_token_authenticator = Some(Arc::clone(&registry) as _);
-    let api = ServedApi::tcp(&config).await;
-    let url = api.url(McpEndpoint::Session);
-
-    let bound_actor = serde_json::to_value(collaboration_protocol::ProviderIdentity::Session(
-        bound_session.clone(),
-    ))
-    .expect("bound actor json");
-    let other_actor = serde_json::to_value(collaboration_protocol::ProviderIdentity::Session(
-        other_session,
-    ))
-    .expect("other actor json");
-    let human_actor = serde_json::to_value(collaboration_protocol::ProviderIdentity::Human {
-        human_id: message_board::HumanId::try_from("owner-human".to_owned()).expect("human id"),
-    })
-    .expect("human actor json");
-    let target_json = serde_json::to_value(&bound_session).expect("target json");
-
-    let settings_set_call = |id: u64, actor: serde_json::Value| {
-        json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "tools/call",
-            "params": {
-                "name": "conversation_settings_set",
-                "arguments": {
-                    "target": target_json,
-                    "actor": actor,
-                    "setting": "mode",
-                    "value": "plan"
-                }
-            }
-        })
-    };
-    let settings_accept_call = |id: u64, actor: serde_json::Value| {
-        json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "tools/call",
-            "params": {
-                "name": "conversation_settings_accept",
-                "arguments": {
-                    "target": target_json,
-                    "actor": actor
-                }
-            }
-        })
-    };
-
-    // 1. Authenticated Hop 1 session spoofing another session OR a human Owner -> callerMismatch.
-    for (label, call) in [
-        (
-            "set/other-session",
-            settings_set_call(1, other_actor.clone()),
-        ),
-        ("set/human-owner", settings_set_call(2, human_actor.clone())),
-        ("accept/other-session", settings_accept_call(3, other_actor)),
-        ("accept/human-owner", settings_accept_call(4, human_actor)),
-    ] {
-        let (status, body) = post_mcp(&url, Some(&auth), call).await;
-        assert_eq!(status, StatusCode::OK, "{label}: {body}");
-        assert_eq!(body["result"]["isError"], json!(true), "{label}: {body}");
-        assert_eq!(
-            body["result"]["structuredContent"]["kind"],
-            json!("callerMismatch"),
-            "{label} must fail closed with callerMismatch: {body}"
+async fn pending_bearer_session_read_tool_on_non_session_endpoint_cannot_starve_capacity() {
+    for endpoint in [McpEndpoint::Coordination, McpEndpoint::Session] {
+        let (_root, registry, api) = limited_api(1, 1).await;
+        let token = mint_token(&registry);
+        let call = spawn_post(
+            api.url(endpoint),
+            token.bearer_token(),
+            tool_call(42, "session_read_page", json!({})),
         );
+        until_requests_wait(&registry, &token, 1).await;
+        assert_bound_capacity(&registry, &api).await;
+        assert!(!call.is_finished());
+        registry.revoke_pending(&token.handle());
+        let (status, body) = call.await.unwrap();
+        assert_pending_rejection(status, &body);
+        api.stop().await;
     }
+}
 
-    // 2. Bearerless caller claiming a Hop-1-bound session's actor -> authenticationRequired.
-    for (label, call) in [
-        ("bearerless/set", settings_set_call(5, bound_actor.clone())),
-        (
-            "bearerless/accept",
-            settings_accept_call(6, bound_actor.clone()),
-        ),
-    ] {
-        let (status, body) = post_mcp(&url, None, call).await;
-        assert_eq!(status, StatusCode::OK, "{label}: {body}");
-        assert_eq!(body["result"]["isError"], json!(true), "{label}: {body}");
-        assert_eq!(
-            body["result"]["structuredContent"]["kind"],
-            json!("authenticationRequired"),
-            "{label} must fail closed with authenticationRequired: {body}"
-        );
-    }
-
-    // 3. Authenticated Hop 1 session calling with its OWN matching actor passes the Hop 1 gate.
-    for (label, call) in [
-        ("matching/set", settings_set_call(7, bound_actor.clone())),
-        ("matching/accept", settings_accept_call(8, bound_actor)),
-    ] {
-        let (status, body) = post_mcp(&url, Some(&auth), call).await;
-        assert_eq!(status, StatusCode::OK, "{label}: {body}");
-        let kind = &body["result"]["structuredContent"]["kind"];
-        assert_ne!(kind, &json!("callerMismatch"), "{label}: {body}");
-        assert_ne!(kind, &json!("authenticationRequired"), "{label}: {body}");
-    }
-
+#[tokio::test]
+async fn pending_bearer_tool_discovery_bypasses_pending_wait() {
+    let (_root, registry, api) = limited_api(1, 0).await;
+    let token = mint_token(&registry);
+    let (status, body) = spawn_post(
+        api.url(McpEndpoint::Session),
+        token.bearer_token(),
+        json!({"jsonrpc":"2.0","id":42,"method":"tools/list"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body["result"]["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty())
+    );
+    assert_eq!(registry.pending_bind_waiters(&token.handle()), 0);
     api.stop().await;
+}
+
+#[tokio::test]
+async fn resolve_agent_caller_refuses_unsettled_bearer_without_waiting() {
+    let registry = Arc::new(SessionMcpTokenRegistry::new());
+    let token = mint_token(&registry);
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        AUTHORIZATION,
+        format!("Bearer {}", token.bearer_token()).parse().unwrap(),
+    );
+    let auth: Arc<dyn collaboration_contracts::SessionMcpTokenAuthenticator> = registry.clone();
+    let caller =
+        crate::session_read_admission::verify_request_credentials(&headers, Some(&auth), None)
+            .await
+            .unwrap();
+    assert!(matches!(
+        caller,
+        crate::session_read_admission::VerifiedHttpCaller::PendingAgent(_)
+    ));
+    let Err(error) = crate::mcp_server::caller_auth::resolve_agent_caller(caller) else {
+        panic!("pending caller admitted");
+    };
+    let detail = error.structured_content.unwrap();
+    assert_eq!(detail["kind"], "authenticationRequired");
+    assert_eq!(detail["effect"], "none");
+    assert_eq!(registry.pending_bind_waiters(&token.handle()), 0);
+}
+
+#[test]
+fn pending_bypass_matches_the_configured_session_intercept() {
+    use crate::mcp_server::is_intercepted_session_tool_call as intercepted;
+    for endpoint in McpEndpoint::ALL {
+        for reads in [false, true] {
+            for commands in [false, true] {
+                let session = endpoint == McpEndpoint::Session && reads;
+                assert_eq!(
+                    intercepted(endpoint.path(), "session_read_page", reads, commands),
+                    session
+                );
+                assert_eq!(
+                    intercepted(endpoint.path(), "session_command_submit", reads, commands),
+                    session && commands
+                );
+                assert!(!intercepted(
+                    endpoint.path(),
+                    "endpoints_list",
+                    reads,
+                    commands
+                ));
+            }
+        }
+    }
 }

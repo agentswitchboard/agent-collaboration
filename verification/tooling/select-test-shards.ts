@@ -33,7 +33,7 @@ export const compileOnlyPackages: ReadonlySet<string> = new Set([
 
 // variants-cycles runs this suite with wasm32 installed on every Rust plan.
 const architecturePackage = "workspace-architecture-check";
-const shardLimit = z.number().int().min(1).max(4);
+const shardLimit = z.number().int().min(1).max(6);
 
 const nextestListSchema = z.object({
   "rust-suites": z.record(

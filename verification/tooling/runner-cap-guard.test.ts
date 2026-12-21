@@ -18,11 +18,18 @@ import {
 
 const nowMs = Date.parse("2026-12-19T12:00:00Z");
 const standard = "ubicloud-standard-8";
+const x64Runners = ["ubicloud-standard-2", "ubicloud-standard-4", standard, "ubicloud-standard-16"];
 const runnerChange = ["TEST_BUILDER_RUNNER", "ubuntu-latest"];
 const monthChange = ["UBICLOUD_CAP_TRIPPED_MONTH", "2026-12"];
 const writeEnv = { CAP_GUARD_GH_TOKEN: "variable-fixture", UBICLOUD_TEST_BUILDER_RUNNER: standard };
 const apiEnv = { ...writeEnv, GITHUB_REPOSITORY: "example/repo", GITHUB_TOKEN: "actions-fixture" };
 const settings = guardSettings(writeEnv);
+const priorTrip = {
+  ...writeEnv,
+  UBICLOUD_TEST_BUILDER_RUNNER: "ubuntu-latest",
+  UBICLOUD_PREFERRED_RUNNER: standard,
+  UBICLOUD_CAP_TRIPPED_MONTH: "2026-11",
+};
 const updatedAt = "2026-12-18T12:00:00Z";
 
 function ciRun(id: number, status = "completed", updated_at = updatedAt) {
@@ -133,6 +140,36 @@ test("prices standard sizes and suffixes, ignores GitHub, warns on unknown Ubicl
   assert.equal(hosted.tripReason, null);
 });
 
+test("mixed-case job labels count toward spend and queue recovery", async (): Promise<void> => {
+  const labels = ["UBICLOUD-STANDARD-8"];
+  const result = await exercise([
+    job(60, { labels }),
+    { ...queued(299, 18), labels },
+    { ...queued(300, 19), labels },
+  ]);
+
+  assert.equal(result.estimatedMtdUsd, 0.005);
+  assert.equal(result.tripReason, "stuck-queue");
+  assert.deepEqual(result.calls, [runnerChange, ["recover", 19]]);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.exitCode, 0);
+});
+
+test("a mixed-case builder alerts without losing spend or recovery", async (): Promise<void> => {
+  const runner = "UBICLOUD-STANDARD-8";
+  const labels = [runner];
+  const result = await exercise([job(60, { labels }), { ...queued(301, 42), labels }], {
+    ...writeEnv,
+    UBICLOUD_TEST_BUILDER_RUNNER: runner,
+  });
+
+  assert.equal(result.exitCode, 1);
+  assert.match(result.summary, /Warning: .*TEST_BUILDER_RUNNER.*UBICLOUD-STANDARD-8.*lowercase/);
+  assert.equal(result.tripReason, "stuck-queue");
+  assert.deepEqual(result.calls, [runnerChange, ["recover", 42]]);
+  assert.equal(result.estimatedMtdUsd, 0.005);
+});
+
 const atCap = job(5440 * 60);
 
 test("budget boundary preserves $27.19 and flips at exactly $27.20 on a $32 cap", async () => {
@@ -161,6 +198,29 @@ test("299s is healthy, 300s fails over before recovering each stuck run once", a
   assert.deepEqual(both.calls, [runnerChange, monthChange, ["recover", 42]]);
 });
 
+for (const status of ["pending", "requested"]) {
+  test(`${status} jobs trigger queue recovery at 300s without accruing spend`, async (): Promise<void> => {
+    const result = await exercise([
+      { ...queued(299, 16), status },
+      { ...queued(300, 17), status },
+      { ...queued(301, 18), status },
+    ]);
+    assert.equal(result.tripReason, "stuck-queue");
+    assert.deepEqual(result.calls, [runnerChange, ["recover", 17], ["recover", 18]]);
+    assert.equal(result.microUsd, 0);
+  });
+}
+
+test("started and completed jobs never trigger queue recovery", async (): Promise<void> => {
+  const result = await exercise([
+    job(300, { status: "in_progress", completed_at: null, conclusion: null }),
+    job(301, { run_id: 18 }),
+  ]);
+  assert.equal(result.tripReason, null);
+  assert.deepEqual(result.calls, []);
+  assert.equal(result.microUsd, 55_000);
+});
+
 test("read-only mode alerts on either trip, never mutates, and reports healthy spend", async () => {
   for (const trigger of [atCap, queued(300)]) {
     const result = await exercise([trigger], { UBICLOUD_TEST_BUILDER_RUNNER: standard });
@@ -176,18 +236,28 @@ test("read-only mode alerts on either trip, never mutates, and reports healthy s
   assert.match(healthy.summary, /healthy.*0\.005.*Remaining/s);
 });
 
-test("only a prior UTC budget trip restores the preferred runner below half the cap", async () => {
-  const prior = {
-    ...writeEnv,
-    UBICLOUD_TEST_BUILDER_RUNNER: "ubuntu-latest",
-    UBICLOUD_PREFERRED_RUNNER: standard,
-    UBICLOUD_CAP_TRIPPED_MONTH: "2026-11",
-  };
-  const restored = await exercise([job(3199 * 60)], prior);
-  assert.deepEqual(restored.calls, [
-    ["TEST_BUILDER_RUNNER", standard],
-    ["delete", "UBICLOUD_CAP_TRIPPED_MONTH"],
-  ]);
+test("each allowlisted x64 runner is valid and restores below half the cap", async (): Promise<void> => {
+  for (const runner of x64Runners) {
+    const current = await exercise([], { ...writeEnv, UBICLOUD_TEST_BUILDER_RUNNER: runner });
+    assert.deepEqual(current.calls, []);
+    assert.equal(current.exitCode, 0);
+    assert.deepEqual(current.warnings, []);
+
+    const restored = await exercise([job(3199 * 60)], {
+      ...priorTrip,
+      UBICLOUD_PREFERRED_RUNNER: runner,
+    });
+    assert.equal(restored.restore, true);
+    assert.equal(restored.exitCode, 0);
+    assert.deepEqual(restored.warnings, []);
+    assert.deepEqual(restored.calls, [
+      ["TEST_BUILDER_RUNNER", runner],
+      ["delete", "UBICLOUD_CAP_TRIPPED_MONTH"],
+    ]);
+  }
+});
+
+test("only a prior UTC budget trip restores the preferred runner below half the cap", async (): Promise<void> => {
   for (const override of [
     { UBICLOUD_CAP_TRIPPED_MONTH: "" },
     { UBICLOUD_CAP_TRIPPED_MONTH: "2026-12" },
@@ -195,20 +265,75 @@ test("only a prior UTC budget trip restores the preferred runner below half the 
     { UBICLOUD_CAP_TRIPPED_MONTH: "invalid" },
     { CAP_GUARD_GH_TOKEN: "" },
     { UBICLOUD_PREFERRED_RUNNER: "" },
-    { UBICLOUD_PREFERRED_RUNNER: "other" },
-    { UBICLOUD_TEST_BUILDER_RUNNER: "manual" },
   ]) {
-    assert.deepEqual((await exercise([], { ...prior, ...override })).calls, []);
+    const result = await exercise([], { ...priorTrip, ...override });
+    assert.deepEqual(result.calls, []);
+    assert.equal(result.exitCode, 0);
   }
-  assert.deepEqual((await exercise([job(3200 * 60)], prior)).calls, []);
-  assert.deepEqual((await exercise([queued(300)], prior)).calls, [runnerChange, ["recover", 17]]);
+  assert.deepEqual((await exercise([job(3200 * 60)], priorTrip)).calls, []);
+  assert.deepEqual((await exercise([queued(300)], priorTrip)).calls, [
+    runnerChange,
+    ["recover", 17],
+  ]);
   const rollover = evaluateJobs(
     [],
     Date.parse("2026-12-31T19:00:00-05:00"),
-    guardSettings({ ...prior, UBICLOUD_CAP_TRIPPED_MONTH: "2026-12" }),
+    guardSettings({ ...priorTrip, UBICLOUD_CAP_TRIPPED_MONTH: "2026-12" }),
   );
   assert.equal(rollover.currentMonth, "2027-01");
   assert.equal(rollover.restore, true);
+});
+
+for (const runner of [
+  "other",
+  "UBICLOUD-STANDARD-8",
+  "ubicloud-standard-8-arm",
+  "ubicloud",
+  "ubicloud-standard-32",
+  "ubuntu-latest",
+]) {
+  test(`a prior trip never restores invalid preference ${runner}`, async (): Promise<void> => {
+    const result = await exercise([], { ...priorTrip, UBICLOUD_PREFERRED_RUNNER: runner });
+    assert.equal(result.restore, false);
+    assert.deepEqual(result.calls, []);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.summary, /Warning: .*UBICLOUD_PREFERRED_RUNNER.*x64/);
+    for (const label of x64Runners) assert.ok(result.summary.includes(label));
+  });
+}
+
+test("a manual runner blocks restoration and alerts on the current setting", async (): Promise<void> => {
+  const result = await exercise([], { ...priorTrip, UBICLOUD_TEST_BUILDER_RUNNER: "manual" });
+  assert.deepEqual(result.calls, []);
+  assert.equal(result.exitCode, 1);
+  assert.match(result.summary, /Warning: .*TEST_BUILDER_RUNNER.*manual.*x64.*ubuntu-latest/);
+});
+
+for (const runner of ["ubicloud-standard-8-arm", "ubicloud-standrad-8"]) {
+  test(`invalid builder ${runner} still allows budget and queue recovery`, async (): Promise<void> => {
+    // Both historical labels must count to reach the cap, even though neither can be restored.
+    const history = [
+      job(5439 * 60, { labels: ["ubicloud-standard-8-arm"] }),
+      job(4 * 60, { labels: ["ubicloud"], run_id: 18 }),
+    ];
+    const result = await exercise([...history, queued(300, 42)], {
+      ...writeEnv,
+      UBICLOUD_TEST_BUILDER_RUNNER: runner,
+    });
+    assert.equal(result.estimatedMtdUsd, 27.2);
+    assert.deepEqual(result.calls, [runnerChange, monthChange, ["recover", 42]]);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.summary, /Warning: .*TEST_BUILDER_RUNNER.*x64.*ubuntu-latest/);
+    assert.ok(result.summary.includes(runner));
+    for (const label of x64Runners) assert.ok(result.summary.includes(label));
+  });
+}
+
+test("invalid preference still permits queue-only failover", async (): Promise<void> => {
+  const result = await exercise([queued(300)], { ...writeEnv, UBICLOUD_PREFERRED_RUNNER: "other" });
+  assert.deepEqual(result.calls, [runnerChange, ["recover", 17]]);
+  assert.equal(result.exitCode, 1);
+  assert.match(result.summary, /Warning: .*UBICLOUD_PREFERRED_RUNNER/);
 });
 
 test("numeric overrides are validated before decisions", () => {
