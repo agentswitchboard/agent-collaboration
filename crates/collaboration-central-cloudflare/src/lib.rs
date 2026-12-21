@@ -1,21 +1,19 @@
 //! Cloudflare capabilities for the shared asynchronous application core.
 #![forbid(unsafe_code)]
-#![cfg_attr(
-    feature = "link",
-    expect(
-        dead_code,
-        reason = "the private link build shares object exports but mounts only its private fetch entry"
-    )
-)]
+mod central_entry_header;
+#[cfg(not(feature = "link"))]
 mod cloudflare_transport;
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(feature = "link")))]
 mod driver_scenarios;
 mod http_body;
+#[cfg(not(feature = "link"))]
 mod kek_ledger_object;
 mod object_location;
+#[cfg(not(feature = "link"))]
 mod object_migrations;
+mod object_stub;
 mod organization_signin_link;
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(feature = "link")))]
 mod receipt_witness;
 #[cfg_attr(
     not(feature = "test-support"),
@@ -24,34 +22,51 @@ mod receipt_witness;
         reason = "HMAC and ML-DSA verification ports are wired by sessions/DEL-23 and mac-cutover/DEL-15"
     )
 )]
+#[cfg(not(feature = "link"))]
 mod runtime_crypto;
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(feature = "link")))]
 mod runtime_crypto_cases;
+#[cfg(not(feature = "link"))]
 mod sign_in_crypto;
+#[cfg(not(feature = "link"))]
 mod sign_in_trust;
+#[cfg(not(feature = "link"))]
 mod signin_observation;
+#[cfg(not(feature = "link"))]
 mod statement_store;
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(feature = "link")))]
 mod storage_cases;
+#[cfg(not(feature = "link"))]
 mod store_wire;
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(feature = "link")))]
 mod ticket_custody_cases;
+#[cfg(not(feature = "link"))]
 mod worker_clock;
+#[cfg(not(feature = "link"))]
 mod worker_ticket_custody;
+#[cfg(not(feature = "link"))]
 mod workspace_approval_transactions;
+#[cfg(not(feature = "link"))]
 mod workspace_central_object;
+#[cfg(not(feature = "link"))]
 mod workspace_link_entry;
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(feature = "link")))]
 mod workspace_rpc_fixture;
+#[cfg(not(feature = "link"))]
 mod workspace_session_transactions;
+#[cfg(not(feature = "link"))]
 mod workspace_store_object;
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(feature = "link")))]
 pub use driver_scenarios::DriverScenarioObject;
+#[cfg(not(feature = "link"))]
 pub use kek_ledger_object::KekLedgerObject;
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(feature = "link")))]
 pub use storage_cases::StorageCaseObject;
+#[cfg(not(feature = "link"))]
 pub use workspace_central_object::CentralObject;
+#[cfg(not(feature = "link"))]
 pub use workspace_central_object::workspace_typed_link::call_machine;
+#[cfg(not(feature = "link"))]
 pub use workspace_store_object::WorkspaceStoreObject;
 
 /// Carrier-facing ingress for the machine `/link` and the person `/ws/web` and

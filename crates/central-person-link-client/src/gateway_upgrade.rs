@@ -41,7 +41,7 @@ impl GatewayUpgrade {
         target: &FleetTarget,
         machine: &MachineId,
     ) -> Result<Self, PersonLinkError> {
-        let invalid = PersonLinkError::InvalidMintResponse;
+        const INVALID: PersonLinkError = PersonLinkError::InvalidMintResponse;
         let mut segments = upgrade.token.split('.');
         let (Some(header), Some(payload), Some(signature), None) = (
             segments.next(),
@@ -49,18 +49,18 @@ impl GatewayUpgrade {
             segments.next(),
             segments.next(),
         ) else {
-            return Err(invalid);
+            return Err(INVALID);
         };
         if header.is_empty() || signature.is_empty() {
-            return Err(invalid);
+            return Err(INVALID);
         }
-        let bytes = Zeroizing::new(URL_SAFE_NO_PAD.decode(payload).map_err(|_| invalid)?);
-        let claims: GatewayClaims = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+        let bytes = Zeroizing::new(URL_SAFE_NO_PAD.decode(payload).map_err(|_| INVALID)?);
+        let claims: GatewayClaims = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
         if claims.organization_id != target.organization().as_str()
             || &claims.target_machine_id != machine
             || claims.token_profile != "person-ws-tui-gateway"
         {
-            return Err(invalid);
+            return Err(INVALID);
         }
         Ok(Self {
             organization_id: canonical_uuid(&claims.organization_id)?,

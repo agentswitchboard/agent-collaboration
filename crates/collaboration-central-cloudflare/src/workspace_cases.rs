@@ -428,6 +428,13 @@ pub(super) async fn control(
                 .is_some();
             Response::from_json(&[central_free, workspace_free])
         }
+        "/test/fail-next-write-alarm-decision" => {
+            object
+                .controls
+                .faults
+                .arm_alarm_publication(request.json().await?);
+            Response::from_json(&true)
+        }
         "/test/zero-next-write-alarm" => {
             object
                 .controls

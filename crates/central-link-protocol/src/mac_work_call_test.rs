@@ -43,6 +43,19 @@ fn the_work_entry_exposes_the_nine_mac_markers() {
 }
 
 #[test]
+fn engine_repair_belongs_only_to_a_person_link() {
+    let request = call(
+        "engineRepair",
+        json!(ORGANIZATION),
+        json!({"operation":"health"}),
+    );
+    assert!(matches!(
+        MacReplyExpectation::from_request(&request),
+        Err(NonMacWorkCall::Person)
+    ));
+}
+
+#[test]
 fn the_wire_classifier_identifies_driver_and_person_calls() {
     let registration = call(
         "registerRun",

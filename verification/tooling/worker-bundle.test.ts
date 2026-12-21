@@ -220,3 +220,97 @@ test("bundle-directory CLI selects actual alternate artifacts and preserves the 
     rmSync(root, { recursive: true });
   }
 });
+
+// All lengths in these small modules fit a single LEB byte.
+function wasmSection(id: number, payload: readonly number[]): number[] {
+  assert.ok(payload.length < 128);
+  return [id, payload.length, ...payload];
+}
+
+function wasmName(name: string): number[] {
+  const bytes = Buffer.from(name);
+  return [bytes.length, ...bytes];
+}
+
+const wasmHeader = [0, 97, 115, 109, 1, 0, 0, 0];
+
+test("pre-opt name-only and stripped data-only TLS markers both fail the scan", (): void => {
+  const { root, selectedDirectory } = selectionFixture();
+  try {
+    const name = wasmSection(0, [...wasmName("name"), ...wasmSection(0, wasmName("rustls"))]);
+    const data = wasmSection(11, [1, 1, ...wasmName("/ring-0.17")]);
+    for (const section of [name, data]) {
+      const bytes = Buffer.from([...wasmHeader, ...section]);
+      assert.ok(WebAssembly.validate(bytes));
+      writeFileSync(join(selectedDirectory, "index_bg.wasm"), bytes);
+      const result = checkWorkerBundle("production", root, selectedDirectory);
+      assert.equal(result.status, 1);
+      assert.match(result.message, /native TLS provider/);
+    }
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});
+
+function exportedObjects(names: readonly string[]): Buffer<ArrayBuffer> {
+  const exports = names.flatMap((name): number[] => [
+    ...wasmName(name.toLowerCase() + "_new"),
+    0,
+    0,
+  ]);
+  return Buffer.from([
+    ...wasmHeader,
+    1,
+    4,
+    1,
+    96,
+    0,
+    0,
+    3,
+    2,
+    1,
+    0,
+    ...wasmSection(7, [names.length, ...exports]),
+    10,
+    4,
+    1,
+    2,
+    0,
+    11,
+  ]);
+}
+
+test("production roles check JavaScript and Wasm independently", (): void => {
+  const { root, selectedDirectory } = selectionFixture();
+  const script = fileURLToPath(new URL("./check-central-worker-bundle.ts", import.meta.url));
+  const objects = ["CentralObject", "WorkspaceStoreObject", "KekLedgerObject"];
+  const check = (
+    role: string,
+    javascript: readonly string[],
+    wasm: readonly string[],
+  ): number | null => {
+    writeFileSync(
+      join(selectedDirectory, "index.js"),
+      "const a=class{};export{" + javascript.map((name): string => "a as " + name).join(",") + "};",
+    );
+    const bytes = exportedObjects(wasm);
+    assert.ok(WebAssembly.validate(bytes));
+    writeFileSync(join(selectedDirectory, "index_bg.wasm"), bytes);
+    return spawnSync(
+      process.execPath,
+      [script, "production", "--bundle-directory", selectedDirectory, "--role", role],
+      { cwd: root },
+    ).status;
+  };
+  try {
+    assert.equal(check("central", objects, objects), 0);
+    assert.equal(check("link", [], []), 0);
+    assert.equal(check("central", objects.slice(1), objects), 1);
+    assert.equal(check("central", objects, objects.slice(1)), 1);
+    assert.equal(check("link", objects, []), 1);
+    assert.equal(check("link", [], objects), 1);
+    assert.equal(check("invalid", [], []), 2);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});

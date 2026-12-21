@@ -23,7 +23,10 @@ pub(crate) fn is_signin_path(path: &str) -> bool {
 mod private_entry {
     use super::is_signin_path;
     use crate::object_location::ObjectAddress;
-    use crate::{cloudflare_transport, http_body};
+    use crate::{
+        central_entry_header::{CENTRAL_ENTRY_HEADER, empty_response},
+        http_body, object_stub,
+    };
     use fleet_identity_protocol::OrganizationId;
     use serde::Deserialize;
     use worker::{Context, Env, Request, Response, Result, event};
@@ -56,15 +59,14 @@ mod private_entry {
     }
 
     async fn forward_roster(request: Request, env: &Env) -> Result<Response> {
-        use crate::kek_ledger_object::{
+        use crate::central_entry_header::{
             KEK_LEDGER_BINDING, KEK_LEDGER_GLOBAL_NAME, KEK_LEDGER_TARGET_HEADER,
-            roster::bounded_body,
         };
         use central_link_protocol::mcp_control_plane_rpc::PRIVATE_MCP_PORTAL_ENTRY;
         if request.method() != worker::Method::Post {
             return refused_unread(405);
         }
-        let bytes = match bounded_body(request).await {
+        let bytes = match http_body::bounded_roster_body(request).await {
             Ok(bytes) => bytes,
             Err(status) => return refused_unread(status),
         };
@@ -75,10 +77,7 @@ mod private_entry {
                 .get_stub()?;
             let headers = worker::Headers::new();
             headers.set("content-type", "application/json")?;
-            headers.set(
-                crate::workspace_link_entry::ENTRY_HEADER,
-                PRIVATE_MCP_PORTAL_ENTRY,
-            )?;
+            headers.set(CENTRAL_ENTRY_HEADER, PRIVATE_MCP_PORTAL_ENTRY)?;
             headers.set(KEK_LEDGER_TARGET_HEADER, KEK_LEDGER_GLOBAL_NAME)?;
             let mut init = worker::RequestInit::new();
             init.with_method(worker::Method::Post)
@@ -93,7 +92,7 @@ mod private_entry {
             stub.fetch_with_request(forwarded).await
         }
         .await;
-        forwarded.or_else(|_| crate::workspace_link_entry::empty(503))
+        forwarded.or_else(|_| empty_response(503))
     }
 
     async fn forward(request: Request, env: &Env) -> Result<Response> {
@@ -130,16 +129,15 @@ mod private_entry {
             return Response::empty().map(|response| response.with_status(400));
         };
         let address = ObjectAddress::Central(organization_id);
-        let stub = match cloudflare_transport::stub(env, &address) {
+        let stub = match object_stub::stub(env, &address) {
             Ok(stub) => stub,
             Err(_) => return Response::empty().map(|response| response.with_status(503)),
         };
         // Overwrites any caller-supplied value: only this entry speaks for
         // sign-in and for the MCP portal.
-        parts.headers.insert(
-            crate::workspace_link_entry::ENTRY_HEADER,
-            http::HeaderValue::from_static(entry),
-        );
+        parts
+            .headers
+            .insert(CENTRAL_ENTRY_HEADER, http::HeaderValue::from_static(entry));
         parts.headers.insert(
             "x-central-object-address",
             http::HeaderValue::from_str(&serde_json::to_string(&address)?)

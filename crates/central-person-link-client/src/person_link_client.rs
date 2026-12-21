@@ -31,6 +31,7 @@ use crate::{
 
 mod bot_calls;
 mod collaboration_calls;
+mod engine_calls;
 mod machine_calls;
 mod membership_calls;
 mod owner_decision_calls;
@@ -62,7 +63,7 @@ pub enum ApprovalDecisionOutcome {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("Decision was not sent: {0}")]
 pub struct ApprovalNotSent(#[source] PersonLinkError);
 
@@ -148,8 +149,7 @@ impl PersonLinkClient {
     ) -> Result<Vec<OrganizationWorkspaceListEntry>, PersonLinkError> {
         let limit = PersonWorkspacePageLimit::try_from(PERSON_WORKSPACE_PAGE_LIMIT)
             .map_err(|_| PersonLinkError::WorkspaceCursor)?;
-        let operation = RequestId::try_from(clock_uuid(self.clock.now().unix_millis()).to_string())
-            .map_err(|_| PersonLinkError::RequestId)?;
+        let operation = self.mint_operation_id()?;
         let mut after = None;
         let mut rows = Vec::new();
         loop {
@@ -184,9 +184,7 @@ impl PersonLinkClient {
         name: WorkspaceCreateName,
         description: WorkspaceCreateDescription,
     ) -> Result<CreateOrganizationWorkspaceResult, PersonLinkError> {
-        let operation_id =
-            RequestId::try_from(clock_uuid(self.clock.now().unix_millis()).to_string())
-                .map_err(|_| PersonLinkError::RequestId)?;
+        let operation_id = self.mint_operation_id()?;
         let reply = self
             .call(PersonCall::CreateWorkspace(CreateOrganizationWorkspace {
                 operation_id,
@@ -373,7 +371,7 @@ impl PersonLinkClient {
                     let active = socket.as_mut().ok_or_else(|| {
                         CallFailure::from_progress(PersonLinkError::ConnectionState, write_progress)
                     })?;
-                    self.wait_for_call_event(active, deadline, write_error)
+                    self.wait_for_call_event(active, deadline, write_error.clone())
                         .await
                 }
                 ConnectionEffect::RetireSocket => {
@@ -430,7 +428,7 @@ impl PersonLinkClient {
         };
         // A reply or reconnect can cross a failed write. Keep its error as a fallback through stale replies.
         (
-            self.wait_for_call_event(socket, deadline, write_error)
+            self.wait_for_call_event(socket, deadline, write_error.clone())
                 .await,
             write_error,
         )
@@ -450,6 +448,15 @@ impl PersonLinkClient {
             Ok(Err(error)) => ConnectionEvent::Failed(write_error.unwrap_or(error)),
             Err(_) => ConnectionEvent::Failed(write_error.unwrap_or(PersonLinkError::Deadline)),
         }
+    }
+
+    fn mint_operation_id(&self) -> Result<RequestId, PersonLinkError> {
+        RequestId::try_from(clock_uuid(self.clock.now().unix_millis()).to_string())
+            .map_err(|_| PersonLinkError::RequestId)
+    }
+
+    fn write_id(&self, supplied: Option<RequestId>) -> Result<RequestId, PersonLinkError> {
+        supplied.map_or_else(|| self.mint_operation_id(), Ok)
     }
 
     fn mint_correlation(&self) -> CorrelationId {

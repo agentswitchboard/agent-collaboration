@@ -3,6 +3,7 @@
 mod change_records;
 #[cfg(test)]
 mod closed_wire_test_support;
+mod engine_repair;
 mod machine_management;
 mod machine_revocation;
 mod machine_ticket_issuance;
@@ -43,6 +44,11 @@ pub use change_records::{
     AuditChangeKind, AuditChangeOrigin, AuditRecord, ChangeRecordPageLimit, MachineAllowanceState,
     ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult,
     ReadOrganizationChangeRecordsRpc, TargetedAuditRecord,
+};
+pub use engine_repair::{
+    EngineRepairFailureClass, EngineRepairKind, EngineRepairKindHealth, EngineRepairRetiredItem,
+    EngineRepairRpc, InvalidPersonEngineRetiredPageLimit, OrganizationEngineRepairRefusal,
+    OrganizationEngineRepairReply, OrganizationEngineRepairRequest, PersonEngineRetiredPageLimit,
 };
 pub use machine_management::{
     InvalidPersonMachinePageLimit, ListOrganizationMachines, ListOrganizationMachinesRpc,

@@ -24,6 +24,8 @@ pub(crate) enum CentralCommand {
     Workspace(WorkspaceCommand),
     Machines(MachinesListArguments),
     Machine(MachineAllowanceArguments),
+    MachineRemove(MachineRemoveArguments),
+    Engine(super::engine::EngineCommand),
     Approvals(ApprovalCommand),
     Collaboration(super::collaborations::CollaborationCommand),
     Bot(super::bots::BotCommand),
@@ -40,7 +42,8 @@ impl CentralCommand {
                 CentralAction::Workspaces(args) => Self::Workspaces(args),
                 CentralAction::Workspace { action } => Self::Workspace(action.into_command()),
                 CentralAction::Machines(args) => Self::Machines(args),
-                CentralAction::Machine { action } => Self::Machine(action.into_arguments()),
+                CentralAction::Machine { action } => action.into_command(),
+                CentralAction::Engine { action } => Self::Engine(action),
                 CentralAction::Approvals { action } => Self::Approvals(action.into_command()?),
                 CentralAction::Collaboration { action } => {
                     Self::Collaboration(action.into_command())
@@ -80,7 +83,12 @@ enum CentralAction {
     },
     /// List the organization's enrolled machines and the workspaces each may use.
     Machines(MachinesListArguments),
-    /// Allow a machine into a workspace or take that away.
+    /// Inspect engine health and recover retired attempts.
+    Engine {
+        #[command(subcommand)]
+        action: super::engine::EngineCommand,
+    },
+    /// Manage a machine's enrollment and workspace allowances.
     Machine {
         #[command(subcommand)]
         action: MachineAction,
@@ -275,8 +283,32 @@ pub(crate) struct MachineWorkspaceArguments {
     pub json: bool,
 }
 
+#[derive(Args, Clone, Debug, Eq, PartialEq)]
+pub(crate) struct MachineRemoveArguments {
+    #[command(flatten)]
+    pub fleet: FleetTargetArguments,
+    #[arg(value_parser = parse_enrollment_id)]
+    pub enrollment_id: central_person_link_client::machines::EnrollmentId,
+    /// Reuse the original audit key after an unknown outcome.
+    #[arg(long, value_name = "UUIDV7")]
+    pub operation_id: Option<RequestId>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+fn parse_enrollment_id(
+    value: &str,
+) -> Result<central_person_link_client::machines::EnrollmentId, String> {
+    value
+        .to_owned()
+        .try_into()
+        .map_err(|_| "use a UUIDv7 enrollment ID".to_owned())
+}
+
 #[derive(Subcommand)]
 enum MachineAction {
+    /// End the enrollment and withdraw all its workspace allowances.
+    Remove(MachineRemoveArguments),
     /// Allow the machine to use the workspace.
     AllowWorkspace(MachineWorkspaceArguments),
     /// Take the workspace away from the machine.
@@ -284,16 +316,17 @@ enum MachineAction {
 }
 
 impl MachineAction {
-    fn into_arguments(self) -> MachineAllowanceArguments {
+    fn into_command(self) -> CentralCommand {
         match self {
-            Self::AllowWorkspace(target) => MachineAllowanceArguments {
+            Self::Remove(args) => CentralCommand::MachineRemove(args),
+            Self::AllowWorkspace(target) => CentralCommand::Machine(MachineAllowanceArguments {
                 target,
                 state: MachineAllowanceState::Active,
-            },
-            Self::RevokeWorkspace(target) => MachineAllowanceArguments {
+            }),
+            Self::RevokeWorkspace(target) => CentralCommand::Machine(MachineAllowanceArguments {
                 target,
                 state: MachineAllowanceState::Withdrawn,
-            },
+            }),
         }
     }
 }

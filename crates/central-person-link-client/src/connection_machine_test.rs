@@ -48,7 +48,7 @@ fn correlation(serial: u16) -> CorrelationId {
         .unwrap()
 }
 
-fn person_calls() -> [PersonCall; 12] {
+fn person_calls() -> [PersonCall; 14] {
     let request_id: ApprovalRequestId = "019f0000-0000-7000-8000-00000000c813".parse().unwrap();
     [
         PersonCall::ListWorkspaces(ListOrganizationWorkspaces {
@@ -77,6 +77,17 @@ fn person_calls() -> [PersonCall; 12] {
             answer: Answer::Approval {
                 option_id: approval_request_protocol::OfferedOptionId::new(1).unwrap(),
             },
+        }),
+        PersonCall::EngineRepair(super::OrganizationEngineRepairRequest::Retry {
+            attempt_id: "019f0000-0000-7000-8000-00000000c81c".parse().unwrap(),
+            operation_id: "019f0000-0000-7000-8000-00000000c81d".parse().unwrap(),
+        }),
+        PersonCall::RevokeMachine(super::RevokeOrganizationMachineEnrollment {
+            enrollment_id: "019f0000-0000-7000-8000-00000000c81e"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+            operation_id: "019f0000-0000-7000-8000-00000000c81f".parse().unwrap(),
         }),
         PersonCall::ListMachines(ListOrganizationMachines {
             operation_id: "019f0000-0000-7000-8000-00000000c816".parse().unwrap(),
@@ -154,6 +165,16 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
             target,
             body: ApprovalDecideReply::TooLate {},
         }),
+        PersonCall::EngineRepair(_) => super::EngineRepairRpc::reply(Envelope {
+            target,
+            body: super::OrganizationEngineRepairReply::Retried {},
+        }),
+        PersonCall::RevokeMachine(_) => {
+            super::RevokeOrganizationMachineEnrollmentRpc::reply(Envelope {
+                target,
+                body: super::RevokeOrganizationMachineEnrollmentResult::Revoked {},
+            })
+        }
         PersonCall::ListMachines(_) => ListOrganizationMachinesRpc::reply(Envelope {
             target,
             body: OrganizationMachinePage {
@@ -353,6 +374,8 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         approval_list,
         approval_read,
         decide,
+        engine_repair,
+        machine_revocation,
         machine_list,
         machine_allowance,
         session_list,
@@ -371,6 +394,8 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         workspace_create,
         approval_list,
         approval_read,
+        engine_repair,
+        machine_revocation,
         machine_list,
         machine_allowance,
         session_list,

@@ -8,6 +8,11 @@ impl CentralStatements {
         &self,
         _writes_engine_alarm: bool,
     ) -> central_storage::EngineAlarmDecider {
+        #[cfg(feature = "test-support")]
+        if _writes_engine_alarm && let Some(reason) = self.faults.take_alarm_publication_failure() {
+            // Fail inside the real transaction after its guarded writes, before setAlarm.
+            return Arc::new(move |_, _, _| Err(reason));
+        }
         let decide_alarm = self.decide_alarm.clone();
         #[cfg(feature = "test-support")]
         let decide_alarm = if _writes_engine_alarm

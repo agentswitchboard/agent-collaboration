@@ -8,14 +8,6 @@ use serde::{Deserialize, Serialize};
 pub struct RetainedOrganizationAdminAnswer {
     text: String,
 }
-impl RetainedOrganizationAdminAnswer {
-    pub(crate) fn validated(text: String) -> Self {
-        Self { text }
-    }
-    pub(crate) fn into_text(self) -> String {
-        self.text
-    }
-}
 
 /// A workspace create's answer as the request log retains it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -32,10 +24,6 @@ pub enum OrganizationAdminResult {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(
-    all(feature = "wire-export", not(target_arch = "wasm32")),
-    derive(specta::Type)
-)]
 pub enum AdminRefusal {
     NameInUse,
     NotPermitted,
@@ -52,7 +40,7 @@ pub enum AdminRefusal {
     NotFound,
     /// The record is failing, not retired.
     NotRetired,
-    /// A notice unit or engine_source record has no subject to finish.
+    /// Only wake timers, automation timers and notice windows support discard.
     DiscardUnsupported,
     /// The subject moved; nothing changed.
     Stale,

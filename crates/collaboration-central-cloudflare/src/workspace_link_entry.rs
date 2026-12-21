@@ -16,8 +16,9 @@ use fleet_signin::IssuerKeyCache;
 use std::sync::Arc;
 use worker::{Env, Headers, Method, Request, RequestInit, Response, Result};
 
-/// Marks a request built for an organization's object by one of its entries.
-pub(crate) const ENTRY_HEADER: &str = "x-central-entry";
+pub(crate) use crate::central_entry_header::{
+    CENTRAL_ENTRY_HEADER as ENTRY_HEADER, empty_response as empty,
+};
 /// A WebSocket upgrade that passed the front door.
 pub(crate) const PUBLIC_WS_ENTRY: &str = "public-ws";
 
@@ -45,10 +46,6 @@ thread_local! {
     /// The front door's issuer keys, shared by every request this isolate
     /// serves, so unauthenticated traffic cannot make each request fetch them.
     static FRONT_DOOR_KEYS: Arc<IssuerKeyCache> = Arc::default();
-}
-
-pub(crate) fn empty(status: u16) -> Result<Response> {
-    Response::empty().map(|response| response.with_status(status))
 }
 
 /// A header as the Worker presents it: every value combined into one.
@@ -152,7 +149,7 @@ pub(crate) async fn forward(
     if clock.now().unix_millis() >= verified_expires_at_ms {
         return empty(401);
     }
-    crate::cloudflare_transport::stub(env, &address)?
+    crate::object_stub::stub(env, &address)?
         .fetch_with_request(forwarded)
         .await
 }
