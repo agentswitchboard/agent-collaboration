@@ -167,10 +167,16 @@ impl LiveOperation {
     pub(super) fn finish_write(&self, reason: CustodyEnd) -> bool {
         let ended = self.lifecycle.finish_host(reason);
         if ended {
-            lock(&self.reservation).take();
-            lock(&self.lease).take();
+            self.release_profile();
         }
         ended
+    }
+
+    // Either the Host or the session store lane can return custody last.
+    // Keeping the operation result must never keep its profile locked.
+    fn release_profile(&self) {
+        lock(&self.reservation).take();
+        lock(&self.lease).take();
     }
 
     pub(super) fn host_write_begun(&self) {
@@ -178,13 +184,17 @@ impl LiveOperation {
     }
 
     pub(super) fn begin_lane_write(
-        &self,
+        self: &Arc<Self>,
         generation: &CodexGeneration,
         target: &SessionRef,
         on_end: Arc<dyn Fn() + Send + Sync>,
     ) -> Option<LaneWriteCustody> {
         if self.matches_lane_binding(generation, target) {
-            self.lifecycle.begin_lane_write(on_end)
+            let operation = Arc::clone(self);
+            self.lifecycle.begin_lane_write(Arc::new(move || {
+                operation.release_profile();
+                on_end();
+            }))
         } else {
             None
         }

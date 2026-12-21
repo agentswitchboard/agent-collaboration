@@ -5,8 +5,12 @@ use super::{
     submit_provider_create, submit_provider_prompt,
 };
 use collaboration_client::{ClientError, ConversationClientError};
-use collaboration_protocol::EndpointAvailability;
+use collaboration_contracts::ProviderConversationBackend;
+use collaboration_protocol::{ConversationOperationFailureKind, EndpointAvailability};
 use rustix::process::{Pid, Signal, kill_process};
+
+#[path = "antigravity_cache_warm.rs"]
+mod antigravity_cache_warm;
 
 fn child_pids(rig: &Rig, index: usize) -> Vec<Pid> {
     fs::read_to_string(rig.profile(index).join("starts"))
@@ -93,7 +97,7 @@ async fn expect_endpoint_retired(running: &Running) {
 }
 
 #[tokio::test]
-async fn dead_profile_is_excluded_and_its_pin_fails_closed_until_host_restart() {
+async fn dead_profile_is_excluded_and_its_pin_fails_closed_at_the_same_revision() {
     let rig = Rig::new().await;
     let running = rig.start().await;
     let pinned = create_on(&rig, &running, 0).await;
@@ -116,7 +120,7 @@ async fn dead_profile_is_excluded_and_its_pin_fails_closed_until_host_restart() 
     assert_eq!(data["effect"], "none");
     assert_eq!(
         data["message"],
-        "Antigravity profile 'first' runtime retired; restart the Host to relaunch it"
+        "Antigravity profile 'first' runtime retired; sign in again or restart the Host"
     );
     assert!(
         !fs::read_to_string(rig.profile(1).join("calls"))
@@ -165,5 +169,77 @@ async fn new_auth_revision_revives_a_dead_pinned_profile_while_peer_is_live() {
         availability(&running).await,
         EndpointAvailability::Available { .. }
     ));
+    running.host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn new_session_revives_reauthenticated_profile_without_a_previous_pin() {
+    let rig = Rig::new().await;
+    fs::write(rig.profile(0).join("quota"), "0").unwrap();
+    let running = rig.start().await;
+    let supervisor = running.host.provider_supervisor_for_test().unwrap();
+    let pool = supervisor
+        .antigravity_pool_for_test(&running.endpoint)
+        .unwrap();
+    let account = rig.accounts[1];
+    let (revision, epoch) = pool.passive_live_door(account).unwrap();
+    kill_and_observe(&rig, &running, 1).await;
+    assert!(!pool.is_endpoint_retired());
+    assert!(
+        supervisor
+            .create(running.create(OperationId::generate()))
+            .await
+            .is_err()
+    );
+    assert_eq!(child_pids(&rig, 1).len(), 1);
+    reauthenticate(&rig, 1).await;
+    let current = pool.dispatch_lease(account).await.unwrap().revision;
+    assert!(current > revision);
+
+    create_on(&rig, &running, 1).await;
+    let (live_revision, live_epoch) = pool.passive_live_door(account).unwrap();
+    assert_eq!(live_revision, current);
+    assert!(live_epoch > epoch);
+    assert_eq!(child_pids(&rig, 1).len(), 2);
+    drop((pool, supervisor));
+    running.host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn endpoint_retirement_refuses_create_and_pinned_prompt_even_after_reauth() {
+    let rig = Rig::new().await;
+    let running = rig.start().await;
+    let pinned = create_on(&rig, &running, 0).await;
+    let supervisor = running.host.provider_supervisor_for_test().unwrap();
+    let pool = supervisor
+        .antigravity_pool_for_test(&running.endpoint)
+        .unwrap();
+    let revision = pool.passive_live_door(rig.accounts[0]).unwrap().0;
+    kill_and_observe(&rig, &running, 0).await;
+    kill_and_observe(&rig, &running, 1).await;
+    expect_endpoint_retired(&running).await;
+    reauthenticate(&rig, 0).await;
+    assert!(pool.dispatch_lease(rig.accounts[0]).await.unwrap().revision > revision);
+    assert!(pool.is_endpoint_retired());
+
+    for refusal in [
+        supervisor
+            .create(running.create(OperationId::generate()))
+            .await
+            .unwrap_err(),
+        supervisor
+            .prompt(running.prompt(&pinned))
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(refusal.kind, ConversationOperationFailureKind::Unavailable);
+        assert_eq!(
+            String::from(refusal.message),
+            "Antigravity endpoint retired; restart the Host to relaunch it"
+        );
+    }
+    assert_eq!(child_pids(&rig, 0).len(), 1);
+    assert!(pool.is_endpoint_retired());
+    drop((pool, supervisor));
     running.host.shutdown().await.unwrap();
 }

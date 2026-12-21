@@ -38,7 +38,7 @@ impl ExternalProviderSupervisor {
         owner_values: Arc<SessionOwnerApprovalValues>,
     ) {
         let clock = self.inner.clock.clone();
-        let attach: Arc<super::account_doors::AttachAccount> = Arc::new(move |binding| {
+        let attach: Arc<super::account_doors::AttachDoorHook> = Arc::new(move |binding| {
             let endpoint_attachment = attachment.for_endpoint();
             let reg_attachment = endpoint_attachment.clone();
             let ret_attachment = endpoint_attachment.clone();
@@ -73,10 +73,9 @@ impl ExternalProviderSupervisor {
                 .connection
                 .attach_approval_custody(endpoint_attachment);
         });
-        for binding in self.inner.all_doors() {
-            attach(&binding);
+        for entry in self.inner.endpoints.values() {
+            entry.install_attachment(|hooks| hooks.approval_hook = Some(attach.clone()));
         }
-        let _installed = self.inner.attach_account.set(attach);
     }
 
     /// Host composition calls this before serving its provider entry points.

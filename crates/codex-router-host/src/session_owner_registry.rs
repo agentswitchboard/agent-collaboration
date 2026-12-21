@@ -50,6 +50,7 @@ pub struct OwnerTaskLaunch {
 pub struct RegisteredSession {
     pub owner: RegisteredOwner,
     pub lane: SessionStoreLane,
+    pub(crate) owner_stopped: CancellationToken,
 }
 
 pub struct SessionRegistration {
@@ -458,6 +459,7 @@ impl SessionEntry {
         RegisteredSession {
             owner: self.owner.owner.clone(),
             lane: self.lane.clone(),
+            owner_stopped: self.owner.shutdown.clone(),
         }
     }
 }

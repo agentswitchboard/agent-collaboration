@@ -247,23 +247,17 @@ impl ExternalProviderSupervisor {
         let deadline = self.admission_deadline();
         let target = request.target.clone();
         let operation = request.operation_id.clone();
-        let lease = self.fence_dispatch(&target, &operation).await?;
-        let (binding, runtime) =
-            self.runtime_binding(&target.endpoint, &operation, Some(target.clone()))?;
-        let owner = if matches!(admission, DeliveryAdmission::Notice(_)) {
-            let Some(owner) = self
-                .session_door(&target)
-                .and_then(|door| door.existing(&target))
-            else {
-                return Ok(InputAcceptance::Unsent {
-                    reason: Some(provider_session_machines::session_owner::RevokeReason::NotLoaded),
-                });
-            };
-            owner
-        } else {
-            self.session_owner_for(&target)
-                .map_err(|error| owner_failure(operation.clone(), target.clone(), error))?
+        let Some(admission::DeliveryDoor {
+            runtime,
+            owner,
+            lease,
+        }) = admission.resolve_door(self, &target, &operation).await?
+        else {
+            return Ok(InputAcceptance::Unsent {
+                reason: Some(provider_session_machines::session_owner::RevokeReason::NotLoaded),
+            });
         };
+        let binding = runtime.identity.clone();
         let snapshot = owner.snapshots().borrow().clone();
         let stale_named_run = matches!(admission,
             DeliveryAdmission::SteerExisting(ExactTurnSteer::Named { run, .. })

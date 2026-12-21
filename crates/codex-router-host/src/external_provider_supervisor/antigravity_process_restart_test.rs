@@ -229,11 +229,9 @@ async fn managed_child() {
     with_profile_host(root, launch, async |host| {
         let supervisor = &host.supervisor;
         let admitted = admitted_profile(host, root, id.clone(), "auto");
-        let pool = &supervisor.inner.bindings[&host.binding.endpoint]
-            .profile
-            .as_ref()
-            .unwrap()
-            .pool;
+        let pool = supervisor
+            .antigravity_pool_for_test(&host.binding.endpoint)
+            .unwrap();
         match stage.as_str() {
             "admitted" => {
                 let (hold, reached, _release) = pause();

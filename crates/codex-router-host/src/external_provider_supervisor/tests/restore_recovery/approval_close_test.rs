@@ -418,8 +418,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
     // live generation's approval and MUST NOT retire its active binding!
     let endpoint_binding = supervisor
         .inner
-        .bindings
-        .get(&target.endpoint)
+        .for_session(&target)
         .expect("endpoint binding");
     let live_snapshot = endpoint_binding
         .owners
