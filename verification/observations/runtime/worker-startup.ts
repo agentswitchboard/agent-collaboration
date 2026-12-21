@@ -23,6 +23,7 @@ import {
   exactIntegerSchema,
   readObservedJson,
   type ProcessIdentity,
+  type QualifiedBinary,
 } from "../shared/evidence-models.ts";
 import {
   launchRuntimeChild,
@@ -37,7 +38,12 @@ import {
   stopOwned,
   type CleanupResult,
 } from "./runtime-processes.ts";
-import { qualifyNormalBinaries, qualifyWorkerHost, sha256 } from "./runtime-qualification.ts";
+import {
+  canonicalCheckoutBinary,
+  qualifyNormalBinaries,
+  qualifyWorkerHost,
+  sha256,
+} from "./runtime-qualification.ts";
 import {
   inspectWorkerStartup,
   readWorkerEvents,
@@ -212,6 +218,21 @@ async function readNativePublication(
   return requireNativeUnavailable(await mcp.call("endpoints_list", {}, 5), publication);
 }
 
+/** The normal signed Router, accepted only when it is the build inside the declared checkout. */
+export function qualifyCheckoutRouter(input: {
+  readonly qualification: string;
+  readonly repository: string;
+  readonly signatureProbe?: (path: string) => string;
+}): QualifiedBinary {
+  const router = qualifyNormalBinaries(input.qualification, input.signatureProbe, [
+    "codex-router",
+  ]).get("codex-router");
+  const expected = canonicalCheckoutBinary(input.repository, "target/debug/codex-router");
+  if (router === undefined || expected === undefined || realpathSync(router.path) !== expected)
+    throw new Error("use the normal signed Router build in the declared checkout");
+  return router;
+}
+
 async function prepareWorkerStartup(plan: WorkerStartupPlan): Promise<PreparedWorkerStartup> {
   const deadline = /(?:Z|[+-][0-9]{2}:?[0-9]{2})$/.test(plan.deadline)
     ? Date.parse(plan.deadline)
@@ -256,14 +277,10 @@ async function prepareWorkerStartup(plan: WorkerStartupPlan): Promise<PreparedWo
   if (plan.router_port === plan.mcp_port) throw new Error("Router and MCP ports must differ");
   await requireFreePort(plan.router_port);
   await requireFreePort(plan.mcp_port);
-  const router = qualifyNormalBinaries(plan.qualification, undefined, ["codex-router"]).get(
-    "codex-router",
-  );
-  if (
-    router === undefined ||
-    realpathSync(router.path) !== join(realpathSync(plan.repository), "target/debug/codex-router")
-  )
-    throw new Error("use the normal signed Router build in the declared checkout");
+  const router = qualifyCheckoutRouter({
+    qualification: plan.qualification,
+    repository: plan.repository,
+  });
   const host = qualifyWorkerHost({
     qualification: plan.qualification,
     repository: plan.repository,

@@ -2,7 +2,7 @@
 
 The Rust `TerminalDriver` owns each PTY. TypeScript sends its next input, feeds
 actual output bytes to `@wterm/ghostty` (libghostty), and checks the cells. All three
-wterm packages are pinned at 0.5.7. The separate original-image sink renders those
+wterm packages are pinned at 0.6.1. The separate original-image sink renders those
 bytes with `@wterm/dom` in headless Chrome through DevTools. No reconstructed cell
 image counts as an original. A headless image is not physical-terminal evidence.
 
@@ -48,10 +48,11 @@ are recorded and checked for drift. Build provenance remains the producer's duty
 
 `journeys/screens/` contains one data definition each for Sessions, Quota,
 Normal43 and hard cases. `journeys/journey-catalogue.ts` expands them over the
-canonical `journeyGridSizes` in `journeys/journey-definition.ts`: 120×36, 76×30,
-48×12 and 32×24. The 16 screen/grid variants retain their checkpoint IDs, action
-bursts and finish sequence. Size-specific scrolling is data inside each screen
-file. A definition is not a passing receipt.
+six adopted grids in `journeys/journey-definition.ts` (`journeyGridSizes`).
+The sizes are 120×36, 76×30, 48×24, 48×12, 40×24 and 32×24. Together they give
+24 screen/grid variants. The original 16 retain their checkpoint IDs, action
+bursts and finish sequences. Each screen defines its own scrolling actions.
+Each variant still needs a capture to demonstrate product behavior.
 `capture/baseline-journeys.ts` separately records the component-system's pre-change
 failures, passing isolation cases, absent future entries, and unobserved fixtures.
 
@@ -65,7 +66,11 @@ and frame, effect and teardown obligations.
 
 Every checkpoint keeps raw ANSI, JSON cells, text and assertion results. Each
 original keeps its byte/image hashes, renderer/WASM/Chrome identities, source,
-build, viewport and checkpoint. Each journey rejects the actual empty-core and
+build, viewport and checkpoint. For a resized capture, supply both
+`initialColumns` and `initialRows` from PTY startup. Browser and headless replay
+start at that size and apply resizes at the recorded byte offsets. Without
+resizes, the initial and final sizes must match.
+Each journey rejects the actual empty-core and
 retained wrong-scene controls before writing a success receipt. An entry timeout
 is an apparatus/feasibility failure, never a product defect.
 

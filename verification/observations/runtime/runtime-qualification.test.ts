@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createFixtureDirectory } from "../../test-support/fixture-directory.ts";
+import {
+  createFileFixtureDirectory,
+  createFixtureDirectory,
+} from "../../test-support/fixture-directory.ts";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  canonicalCheckoutBinary,
   qualifyGlobalClaude,
   qualifyNormalBinaries,
   qualifyWorkerHost,
@@ -55,6 +59,131 @@ test("the worker proof Host is bound to its normal build path, exact signing ide
       () => qualifyWorkerHost({ qualification, repository: root, signatureProbe }),
       /path or hash mismatch/,
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const proofHostBytes = "owned proof Host bytes";
+const proofHostSignature = (): string =>
+  "Identifier=dev.shravansunder.test.provider-only-debug-host\nTeamIdentifier=974QD84WVC\n";
+
+/** Writes a proof Host into `targetDirectory/debug` and a qualification naming `recordedPath`. */
+function writeProofHost(input: {
+  readonly targetDirectory: string;
+  readonly qualificationDirectory: string;
+  readonly recordedPath?: string;
+}): { readonly qualification: string; readonly binary: string } {
+  const debug = join(input.targetDirectory, "debug");
+  mkdirSync(debug, { recursive: true });
+  const binary = join(debug, "provider-only-debug-host");
+  writeFileSync(binary, proofHostBytes);
+  const qualification = join(input.qualificationDirectory, "qualification.json");
+  writeFileSync(
+    qualification,
+    JSON.stringify({
+      binaries: [
+        {
+          target: "provider-only-debug-host",
+          path: input.recordedPath ?? binary,
+          sha256: createHash("sha256").update(proofHostBytes).digest("hex"),
+          testGuardFeatures: ["codex-router-host/runtime-test-support"],
+        },
+      ],
+    }),
+  );
+  return { qualification, binary };
+}
+
+test("a proof Host under a checkout whose target directory is a managed symlink qualifies through either spelling", (): void => {
+  const root = createFileFixtureDirectory("worker-host-managed-target");
+  try {
+    const checkout = join(root, "checkout");
+    const managedTarget = join(root, "cache/targets/v1/checkout-digest");
+    mkdirSync(checkout);
+    const { binary } = writeProofHost({
+      targetDirectory: managedTarget,
+      qualificationDirectory: root,
+    });
+    symlinkSync(managedTarget, join(checkout, "target"));
+    for (const recordedPath of [binary, join(checkout, "target/debug/provider-only-debug-host")]) {
+      const { qualification } = writeProofHost({
+        targetDirectory: managedTarget,
+        qualificationDirectory: root,
+        recordedPath,
+      });
+      assert.equal(
+        qualifyWorkerHost({
+          qualification,
+          repository: checkout,
+          signatureProbe: proofHostSignature,
+        }).path,
+        recordedPath,
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a correctly hashed and signed proof Host from a sibling worktree is rejected for the declared checkout", (): void => {
+  const root = createFileFixtureDirectory("worker-host-sibling-worktree");
+  try {
+    const declared = join(root, "declared");
+    const sibling = join(root, "sibling");
+    mkdirSync(declared);
+    mkdirSync(sibling);
+    const managedTarget = join(root, "cache/targets/v1/declared-digest");
+    writeProofHost({ targetDirectory: managedTarget, qualificationDirectory: root });
+    symlinkSync(managedTarget, join(declared, "target"));
+    const { qualification } = writeProofHost({
+      targetDirectory: join(sibling, "target"),
+      qualificationDirectory: root,
+    });
+    assert.throws(
+      () =>
+        qualifyWorkerHost({
+          qualification,
+          repository: declared,
+          signatureProbe: proofHostSignature,
+        }),
+      /proof Host source\/build path or hash mismatch/,
+    );
+    rmSync(join(declared, "target"));
+    assert.throws(
+      () =>
+        qualifyWorkerHost({
+          qualification,
+          repository: declared,
+          signatureProbe: proofHostSignature,
+        }),
+      /proof Host source\/build path or hash mismatch/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a checkout binary resolves through a managed target symlink, stays checkout-rooted and is absent when missing", (): void => {
+  const root = createFileFixtureDirectory("canonical-checkout-binary");
+  try {
+    const checkout = join(root, "checkout");
+    const managedTarget = join(root, "cache/targets/v1/checkout-digest");
+    mkdirSync(checkout);
+    const { binary } = writeProofHost({
+      targetDirectory: managedTarget,
+      qualificationDirectory: root,
+    });
+    const relative = "target/debug/provider-only-debug-host";
+    assert.equal(canonicalCheckoutBinary(checkout, relative), undefined);
+    symlinkSync(managedTarget, join(checkout, "target"));
+    assert.equal(canonicalCheckoutBinary(checkout, relative), realpathSync(binary));
+    const sibling = writeProofHost({
+      targetDirectory: join(root, "sibling/target"),
+      qualificationDirectory: root,
+    });
+    assert.notEqual(canonicalCheckoutBinary(checkout, relative), realpathSync(sibling.binary));
+    assert.equal(canonicalCheckoutBinary(join(root, "missing-checkout"), relative), undefined);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -19,7 +19,7 @@ export interface VerificationInputIndex {
   consumersOf(path: string): ReadonlySet<string>;
   /** A guard script a CI job runs (named in the CI workflow), or a module it imports. */
   isCiGuardInput(path: string): boolean;
-  /** A Worker-job guard script (`wasm-builder` / `worker-shards`), or a module it imports. */
+  /** A guard script in a Worker job, or a module it imports. */
   isWorkerGuardInput(path: string): boolean;
   /** A Central Worker TypeScript target the Worker job runs, or a module it imports. */
   isWorkerTargetInput(path: string): boolean;
@@ -92,7 +92,7 @@ function forwardClosure(
   return closure;
 }
 
-const workerCiJobs = new Set(["wasm-builder", "worker-shards"]);
+const workerCiJobs = new Set(["deploy-wasm", "wasm-test-builder", "worker-shards", "worker-ts"]);
 
 function collectCiGuardRoots(ciText: string): {
   readonly allGuardRoots: readonly string[];
