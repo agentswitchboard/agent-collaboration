@@ -28,3 +28,19 @@ pub(crate) fn over_limit() -> worker::Result<worker::Response> {
     headers.set("Connection", "close")?;
     Ok(worker::Response::error("HTTP body exceeds 2097152 bytes", 413)?.with_headers(headers))
 }
+
+pub(crate) async fn bounded_roster_body(
+    request: worker::Request,
+) -> std::result::Result<Vec<u8>, u16> {
+    use central_link_protocol::organization_roster_rpc::MAX_ORGANIZATION_ROSTER_BODY_BYTES;
+    let request: worker::HttpRequest = request.try_into().map_err(|_| 400u16)?;
+    let mut incoming = request.into_body();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = incoming.try_next().await.map_err(|_| 400u16)? {
+        if chunk.len() > MAX_ORGANIZATION_ROSTER_BODY_BYTES.saturating_sub(bytes.len()) {
+            return Err(413);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}

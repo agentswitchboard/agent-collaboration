@@ -8,11 +8,34 @@ Use the Node and pnpm versions pinned in `verification/package.json`. Install
 tooling dependencies with `pnpm --dir verification install --frozen-lockfile` before
 running the bundle checks below.
 
-Build and check a deployment candidate without test features:
+Install Binaryen version_123 for Linux x86_64 or macOS arm64. Run in a shell with error checking enabled.
+
+```sh
+set -e
+platform=x86_64-linux
+digest=e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe
+if [ "$(uname -sm)" = "Darwin arm64" ]; then
+  platform=arm64-macos
+  digest=74428be348c1a09863e7b642a1fa948cabf8ec9561052233d8288e941951725b
+fi
+tools="$PWD/tmp/central-worker-tools"
+mkdir -p "$tools"
+archive="$tools/binaryen.tar.gz"
+curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_123/binaryen-version_123-$platform.tar.gz" -o "$archive"
+echo "$digest  $archive" | shasum -a 256 -c -
+tar -xzf "$archive" -C "$tools" --strip-components=1
+export PATH="$tools/bin:$PATH"
+wasm-opt --version | grep -E '^wasm-opt version 123( |$)'
+```
+
+Check each deployment bundle before stripping symbols and again after optimization.
+The first scan sees the Wasm name section. The second checks the shipped bytes.
 
 ```sh
 worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
-node verification/tooling/check-central-worker-bundle.ts production
+node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build --role central
+wasm-opt -Oz --strip-debug --strip-producers --enable-exception-handling -o crates/collaboration-central-cloudflare/build/index_bg.wasm crates/collaboration-central-cloudflare/build/index_bg.wasm
+node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build --role central
 ```
 
 The root `worker-release` profile preserves the former standalone Worker's
@@ -36,15 +59,12 @@ The public binding-presence check runs from the root with
 `node --test crates/collaboration-central-cloudflare/tests/public-template.test.mjs`.
 
 The Worker adapts the shared asynchronous core to Durable Object storage and
-transport. The public Worker has no fetch entry: it only hosts the
-`CentralObject` and `WorkspaceStoreObject` classes. The old public Access
-edge and its conformance path have been removed. The `test-support` bundle
-alone mounts a fetch entry, for its storage and workspace case routes.
+transport. The public Worker routes WebSocket upgrades and hosts CentralObject, WorkspaceStoreObject and KekLedgerObject. Only test-support builds expose storage and workspace case routes.
 
 ## Private organization sign-in link
 
 The `link` feature builds a separate Worker for the five private sign-in routes and
-the private MCP portal route (`POST /internal/mcp-portal`, which the Dispatch & Vault
+the organization roster and the private MCP portal route (`POST /internal/mcp-portal`, which the Dispatch & Vault
 Worker reaches through its `CENTRAL_MCP` binding). It marks each forwarded request
 with its own `x-central-entry` (`private-signin` or `private-mcp-portal`), and the
 object refuses a portal call without `private-mcp-portal` with an empty 403.
@@ -56,7 +76,9 @@ Build and inspect its production artifacts from the repository root:
 
 ```sh
 worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt --out-dir build-link -- --locked --no-default-features --features link
-node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link
+node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link --role link
+wasm-opt -Oz --strip-debug --strip-producers --enable-exception-handling -o crates/collaboration-central-cloudflare/build-link/index_bg.wasm crates/collaboration-central-cloudflare/build-link/index_bg.wasm
+node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link --role link
 ```
 
 Trust settings belong to the public Worker and its central object: `CENTRAL_SIGN_IN_ISSUER`,

@@ -1,14 +1,12 @@
 //! The global object's read-only portal and its separate internal membership calls.
 use super::{DoStatementStore, KekLedgerObject, WorkerFleetRegistry};
 use crate::{
+    central_entry_header::{CENTRAL_ENTRY_HEADER as ENTRY_HEADER, empty_response as empty},
     worker_clock::WorkspaceClock,
-    workspace_link_entry::{ENTRY_HEADER, empty},
 };
 use central_link_protocol::{
     mcp_control_plane_rpc::PRIVATE_MCP_PORTAL_ENTRY,
-    organization_roster_rpc::{
-        MAX_ORGANIZATION_ROSTER_BODY_BYTES, OrganizationRosterReply, OrganizationRosterRequest,
-    },
+    organization_roster_rpc::{OrganizationRosterReply, OrganizationRosterRequest},
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
@@ -20,7 +18,7 @@ use collaboration_central_core::{
     },
 };
 use fleet_identity_protocol::OrganizationId;
-use futures_util::{TryStreamExt, future::BoxFuture};
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sqlx_durable_object::DoConnection;
 use worker::{Method, Request, Response, Result, send::SendFuture};
@@ -48,19 +46,6 @@ impl OrganizationRosterHttpPort for RegistryReader {
     }
 }
 
-pub(crate) async fn bounded_body(request: Request) -> std::result::Result<Vec<u8>, u16> {
-    let request: worker::HttpRequest = request.try_into().map_err(|_| 400u16)?;
-    let mut incoming = request.into_body();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = incoming.try_next().await.map_err(|_| 400u16)? {
-        if chunk.len() > MAX_ORGANIZATION_ROSTER_BODY_BYTES.saturating_sub(bytes.len()) {
-            return Err(413);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
-}
-
 impl KekLedgerObject {
     pub(super) async fn handle_organization_roster(&self, request: Request) -> Result<Response> {
         if self.check_global_target(&request).is_err()
@@ -85,7 +70,7 @@ impl KekLedgerObject {
         if self.unavailable.get() {
             return empty(503);
         }
-        let bytes = match bounded_body(request).await {
+        let bytes = match crate::http_body::bounded_roster_body(request).await {
             Ok(bytes) => bytes,
             Err(status) => return empty(status),
         };

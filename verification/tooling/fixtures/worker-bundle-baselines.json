@@ -1,6 +1,6 @@
 {
   "cargo": "[profile.worker-release]\ninherits = \"release\"\nlto = true\nopt-level = \"s\"\ncodegen-units = 1\n",
-  "readme": "worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features",
+  "readme": "worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features\nwasm-opt -Oz --strip-debug --strip-producers --enable-exception-handling",
   "config": "workersDev: false, previewUrls: false, vars: {type: \"text\", value: \"REPLACE_VALUE\"}",
   "tooling": "noBundle: true",
   "cases": [

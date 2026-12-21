@@ -3,15 +3,9 @@
 use crate::object_location::ObjectAddress;
 use fleet_rpc::CallFailure;
 use serde::{Serialize, de::DeserializeOwned};
-use worker::{Env, Headers, Method, Request, RequestInit, Result, Stub, js_sys};
+use worker::{Env, Headers, Method, Request, RequestInit, Result, js_sys};
 
-pub(crate) use crate::object_location::location;
-pub(crate) fn stub(env: &Env, address: &ObjectAddress) -> Result<Stub> {
-    #[cfg(feature = "test-support")]
-    crate::workspace_link_entry::front_door_probe::record_stub(address);
-    let (binding, name) = location(address);
-    env.durable_object(binding)?.id_from_name(&name)?.get_stub()
-}
+pub(crate) use crate::object_stub::stub;
 pub(crate) fn address_header(headers: &Headers, address: &ObjectAddress) -> Result<()> {
     headers.set("x-central-object-address", &serde_json::to_string(address)?)
 }
