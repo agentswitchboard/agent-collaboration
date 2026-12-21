@@ -5,8 +5,8 @@ use super::{
 const ORGANIZATION: &str = "019f0000-0000-7000-8000-00000000c201";
 const PERSON: &str = "019f0000-0000-7000-8000-00000000c202";
 const SUBJECT: &str = "019f0000-0000-7000-8000-00000000c203";
-// switchboard@b1c9f6f6: src/organizations/fleet-permission-policy-digest.ts
-const POLICY: &str = "af40ec7fb999c4ef7f9611f322bab013e05666b56cd1d3101fac1e9e001d074a";
+// Switchboard Stage 3: src/organizations/fleet-permission-policy-digest.ts
+const POLICY: &str = "cae0eb3716ec9729e3f61674ef53306e0ac7119f626d93e01ec205fd79d30d7bd1dcede94530a6b1c094d6d2dacfd1089a99941ac76db009911a24011ad2bf4d";
 const NOW: i64 = 1_900_000_000_000;
 
 fn organization_floor() -> OrganizationFloor {
@@ -75,6 +75,8 @@ fn persisted_floor_rows_fail_closed_on_wrong_storage_types_and_pair_binding() {
         (1, number(0)),
         (2, text("paused")),
         (3, text("")),
+        (3, text(&"a".repeat(64))),
+        (3, text(&"F".repeat(128))),
         (4, number(-1)),
         (4, text("0")),
     ] {

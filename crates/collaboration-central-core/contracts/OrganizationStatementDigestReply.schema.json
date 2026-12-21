@@ -5,7 +5,7 @@
       "type": "string"
     },
     "OrganizationStatementDigest": {
-      "pattern": "^[0-9a-f]{64}$",
+      "pattern": "^[0-9a-f]{128}$",
       "type": "string"
     },
     "StatementSeconds": {
@@ -21,7 +21,7 @@
   "properties": {
     "digest": {
       "$ref": "#/$defs/OrganizationStatementDigest",
-      "description": "Lowercase hex SHA-256 of the stored statement's compact bytes."
+      "description": "Lowercase hex SHA-512 of the stored statement's compact bytes."
     },
     "expiresAt": {
       "$ref": "#/$defs/StatementSeconds",

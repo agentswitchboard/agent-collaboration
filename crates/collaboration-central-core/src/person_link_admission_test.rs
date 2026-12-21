@@ -179,7 +179,7 @@ async fn admitted_gateway() -> (
         .await
         .unwrap();
     let stored = read_stamp(&mut db).await.unwrap();
-    let policy = "a".repeat(64);
+    let policy = "a".repeat(128);
     sqlx::query("INSERT INTO signin_authorization_floors VALUES (?,3,'active',?,0,0,0)")
         .bind(org.as_str())
         .bind(&policy)

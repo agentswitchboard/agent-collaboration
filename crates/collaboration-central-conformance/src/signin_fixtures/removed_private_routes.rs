@@ -136,7 +136,7 @@ pub async fn check_removed_private_routes(
     assert!(
         body.get("digest")
             .and_then(Value::as_str)
-            .is_some_and(|digest| digest.len() == 64),
+            .is_some_and(|digest| digest.len() == 128),
         "remaining private operation: {body}"
     );
     Ok(())

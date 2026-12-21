@@ -5,7 +5,9 @@
 //! (the writes are planned in `tool_approval_writes`).
 use super::policy_evaluator::AdmissionRevisions;
 use super::sql_columns::{StoredRow, decode_all, decode_one, text_value};
-use central_link_protocol::mcp_control_plane_rpc::{McpCallerProvenance, McpToolApprovalCard};
+use central_link_protocol::mcp_control_plane_rpc::{
+    McpCallerProvenance, McpIntentDigest, McpToolApprovalCard,
+};
 use central_storage::{SafeInteger, SqlValue, Statement, StoreFailure};
 use fleet_runtime_ports::CentralStore;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
@@ -51,7 +53,7 @@ pub(crate) struct ToolApprovalRow {
     pub account: Option<McpAccountId>,
     pub account_generation: i64,
     pub tool_name: McpToolName,
-    pub intent_digest: String,
+    pub intent_digest: McpIntentDigest,
     pub revisions: AdmissionRevisions,
     /// The personal account's owner who alone decides it (F-35).
     pub required_approver: Option<PersonId>,
@@ -103,7 +105,7 @@ impl ToolApprovalRow {
         operation: McpOperationId,
         attachment: (McpAttachmentId, AttachmentAlias),
         account: (Option<McpAccountId>, i64),
-        tool: (McpToolName, String),
+        tool: (McpToolName, McpIntentDigest),
         revisions: AdmissionRevisions,
         required_approver: Option<PersonId>,
         now: Timestamp,
@@ -397,7 +399,7 @@ fn decode_approval(row: &StoredRow<'_>) -> Result<ToolApprovalRow, StoreFailure>
         account: row.optional_parsed("account_id")?,
         account_generation: row.counter("account_generation")?,
         tool_name: row.validated("tool_name")?,
-        intent_digest: row.text("intent_digest")?.to_owned(),
+        intent_digest: row.validated("intent_digest")?,
         revisions: row.json("admission_revisions_json")?,
         required_approver,
         status,

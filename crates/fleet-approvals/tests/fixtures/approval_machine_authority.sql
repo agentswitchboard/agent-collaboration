@@ -4,7 +4,7 @@ INSERT INTO signin_authorization_floors (
     id, minimum_revision, state, permission_policy_digest, request_reject_through_ms,
     created_at, updated_at
 ) VALUES (
-    '019ac19f-aa00-7000-8000-00000000a100', 1, 'active', 'fixture-policy', 0, 1, 1
+    '019ac19f-aa00-7000-8000-00000000a100', 1, 'active', 'cae0eb3716ec9729e3f61674ef53306e0ac7119f626d93e01ec205fd79d30d7bd1dcede94530a6b1c094d6d2dacfd1089a99941ac76db009911a24011ad2bf4d', 0, 1, 1
 );
 
 INSERT INTO signin_person_authorization_floors (

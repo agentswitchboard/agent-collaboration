@@ -1,4 +1,4 @@
-//! E6 `intent_digest` (`switchboard-mcp-portal` E6, D13): SHA-256, lowercase
+//! E6 `intent_digest` (`switchboard-mcp-portal` E6, D13): SHA-512, lowercase
 //! hex, over the canonical JSON of the eight invocation fields Central approves.
 //! Byte-identical to `computeCanonicalIntentDigest` in
 //! `switchboard-public/packages/tool-vault-core/src/canonical-intent-digest.ts`:
@@ -7,10 +7,11 @@
 //! already uses for request digests. Vault recomputes it from the armed payload
 //! and refuses any difference, so Central computes it itself and never takes a
 //! caller's.
+use central_link_protocol::mcp_control_plane_rpc::McpIntentDigest;
 use central_storage::StoreFailure;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use workspace_ids::WorkspaceId;
 use workspace_model::mcp_control_plane::{
     ConnectorUrl, McpAccountId, McpAttachmentId, McpBackendKind, McpToolName,
@@ -38,9 +39,11 @@ impl CanonicalIntent<'_> {
             .map_err(|_| corrupt("mcp_operations.canonical_invocation"))
     }
 
-    /// Lowercase hex SHA-256 of [`Self::canonical_bytes`].
-    pub fn digest(&self) -> Result<String, StoreFailure> {
-        Ok(format!("{:x}", Sha256::digest(self.canonical_bytes()?)))
+    /// Lowercase hex SHA-512 of [`Self::canonical_bytes`].
+    pub fn digest(&self) -> Result<McpIntentDigest, StoreFailure> {
+        format!("{:x}", Sha512::digest(self.canonical_bytes()?))
+            .try_into()
+            .map_err(|_| corrupt("mcp_operations.intent_digest"))
     }
 }
 

@@ -177,7 +177,7 @@ export type OrganizationStatementDigest = string;
 
 /**  What renewal needs about the stored statement; the statement never crosses. */
 export type OrganizationStatementDigestReply = {
-	/**  Lowercase hex SHA-256 of the stored statement's compact bytes. */
+	/**  Lowercase hex SHA-512 of the stored statement's compact bytes. */
 	digest: OrganizationStatementDigest,
 	/**  The verified statement's `exp`, in integer seconds. */
 	expiresAt: StatementSeconds,
@@ -185,7 +185,7 @@ export type OrganizationStatementDigestReply = {
 	signingKeyId: IssuerKeyId,
 };
 
-/**  Lowercase hex SHA-256 of the sign-in service's canonical permission policy. */
+/**  Lowercase hex SHA-512 of the sign-in service's canonical permission policy. */
 export type PermissionPolicyDigest = string;
 
 export type PersonClaims = PersonClaims_Serialize | PersonClaims_Deserialize;

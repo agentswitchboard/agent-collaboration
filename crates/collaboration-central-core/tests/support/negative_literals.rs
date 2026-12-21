@@ -2,12 +2,31 @@ use serde_json::{Value, json};
 
 pub fn explicit_negatives(name: &str, literals: &[Value]) -> Vec<Value> {
     let mut invalid = vec![Value::Null];
+    let invalid_digests = || {
+        [
+            json!(""),
+            json!("a".repeat(64)),
+            json!("a".repeat(127)),
+            json!("a".repeat(129)),
+            json!("A".repeat(128)),
+            json!("g".repeat(128)),
+            json!(42),
+            Value::Null,
+        ]
+    };
     match name {
         "ProvisionOrganization"
         | "ProvisionOrganizationResult"
         | "ReadOrganizationStatementDigest"
         | "OrganizationStatementDigestReply" => {
             for literal in literals {
+                if name == "OrganizationStatementDigestReply" {
+                    for digest in invalid_digests() {
+                        let mut value = literal.clone();
+                        value["digest"] = digest;
+                        invalid.push(value);
+                    }
+                }
                 for field in literal.as_object().unwrap().keys() {
                     let mut missing = literal.clone();
                     missing.as_object_mut().unwrap().remove(field);
@@ -33,7 +52,7 @@ pub fn explicit_negatives(name: &str, literals: &[Value]) -> Vec<Value> {
                     invalid.push(value);
                 }
                 if literal.get("permissionPolicyDigest").is_some() {
-                    for digest in [json!(""), json!("a".repeat(63)), json!("a".repeat(65)), json!("A".repeat(64)), json!("g".repeat(64)), json!(42), Value::Null] {
+                    for digest in invalid_digests() {
                         let mut value = literal.clone();
                         value["permissionPolicyDigest"] = digest;
                         invalid.push(value);

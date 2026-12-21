@@ -6,8 +6,38 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use fleet_contracts::StoredStatementRefusal;
 use fleet_runtime_ports::SyncTime;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::sync::atomic::Ordering;
+
+#[test]
+fn compact_statement_matches_switchboard_sha512_vector() {
+    let compact = "eyJraWQiOiJrIn0.eyJwdXJwb3NlIjoiZmxlZXQtb3JnYW5pemF0aW9uLXN0YW1wIiwidmVyc2lvbiI6MSwiaXNzIjoiaHR0cHM6Ly9pLnRlc3QiLCJhdWQiOiJodHRwczovL2EudGVzdCIsInN1YiI6IjExMTExMTExLTExMTEtNzExMS04MTExLTExMTExMTExMTExMSIsIm9yZ2FuaXphdGlvbl9pZCI6IjExMTExMTExLTExMTEtNzExMS04MTExLTExMTExMTExMTExMSIsImlhdCI6MSwiZXhwIjoyfQ.c2ln";
+    let digest =
+        crate::organization_authority::fleet_statement_wire::digest_compact_statement(compact);
+    assert_eq!(
+        digest.as_str(),
+        "e0b72c7e969d5cc831b76c2ebdcecfb4ca115538275f914406d33f7de13b34b5d35355443d69de7adab738d52c140dd9140b6dc72831cc1f339f7316b7802a1c"
+    );
+}
+
+#[tokio::test]
+async fn legacy_predecessor_is_malformed_for_renewal_and_stored_facts() {
+    let (verifier, _) = verifier();
+    let mut input = claims();
+    input["replaces"] = json!("a".repeat(64));
+    let compact = signed_statement(&header(), &input);
+    assert_eq!(
+        verifier.verify(&compact).await.unwrap_err(),
+        Refusal::Profile(StoredStatementRefusal::Malformed)
+    );
+    assert_eq!(
+        verifier
+            .verify_stored_statement_facts(&compact)
+            .await
+            .unwrap_err(),
+        StoredStatementRefusal::Malformed
+    );
+}
 
 #[tokio::test]
 async fn fleet_statement_accepts_a_real_signature_with_the_exact_sign_in_profile() {
@@ -39,10 +69,10 @@ async fn fleet_statement_refuses_a_forged_signature() {
 async fn fleet_statement_refuses_an_edited_signed_predecessor() {
     let (verifier, _) = verifier();
     let mut input = claims();
-    input["replaces"] = json!("ab".repeat(32));
+    input["replaces"] = json!("ab".repeat(64));
     let original = signed_statement(&header(), &input);
     let (_, signature) = original.rsplit_once('.').unwrap();
-    input["replaces"] = json!("cd".repeat(32));
+    input["replaces"] = json!("cd".repeat(64));
     let edited = format!(
         "{}.{}.{}",
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header()).unwrap()),
@@ -198,12 +228,12 @@ async fn fleet_statement_refuses_another_signature_algorithm() {
 async fn fleet_statement_keeps_a_valid_signed_predecessor_without_applying_policy() {
     let (verifier, _) = verifier();
     let mut input = claims();
-    input["replaces"] = json!("ab".repeat(32));
+    input["replaces"] = json!("ab".repeat(64));
     let verified = verifier
         .verify(&signed_statement(&header(), &input))
         .await
         .unwrap();
-    assert_eq!(verified.replaces().unwrap().as_str(), "ab".repeat(32));
+    assert_eq!(verified.replaces().unwrap().as_str(), "ab".repeat(64));
 }
 
 #[tokio::test]
@@ -211,7 +241,7 @@ async fn fleet_statement_refuses_null_malformed_or_unsigned_profile_fields() {
     let (verifier, _) = verifier();
     for (field, value) in [
         ("replaces", Value::Null),
-        ("replaces", json!("AB".repeat(32))),
+        ("replaces", json!("AB".repeat(64))),
         ("sid", json!("person-session")),
         ("aud", json!(["https://central.example.invalid/identity"])),
         ("exp", json!(9_007_199_254_740_992_i64)),
@@ -255,7 +285,7 @@ async fn stored_facts_keep_expired_bounds_without_changing_normal_verification()
         // Assert: the factual result grants no current validity to any caller.
         assert_eq!(facts.key_id(), "019f0000-0000-7000-8000-00000000aa07");
         assert_eq!(facts.expires_at().0, 1_800_000_600);
-        assert!(facts.digest().as_str() == format!("{:x}", Sha256::digest(statement.as_bytes())));
+        assert!(facts.digest().as_str() == format!("{:x}", Sha512::digest(statement.as_bytes())));
         assert_eq!(
             verifier.verify(&statement).await.unwrap_err(),
             Refusal::Time(StampTimeRefusal::Expired)
@@ -278,7 +308,7 @@ async fn stored_facts_keep_future_issuance_without_changing_normal_verification(
         .unwrap();
     assert_eq!(facts.key_id(), "019f0000-0000-7000-8000-00000000aa07");
     assert_eq!(facts.expires_at().0, 1_800_000_600);
-    assert!(facts.digest().as_str() == format!("{:x}", Sha256::digest(statement.as_bytes())));
+    assert!(facts.digest().as_str() == format!("{:x}", Sha512::digest(statement.as_bytes())));
     assert_eq!(
         verifier.verify(&statement).await.unwrap_err(),
         Refusal::Time(StampTimeRefusal::NotYetValid)

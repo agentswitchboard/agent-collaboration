@@ -325,7 +325,10 @@ fn validate_person(
     if decode(&person.cnf.jkt, PersonRequestRefusal::PersonClaims)?.len() != 32
         || person.iat.0 > now_ms.div_euclid(1000)
         || person.exp <= person.iat
-        || person.permission_policy_digest.is_empty()
+        || fleet_contracts::PermissionPolicyDigest::try_from(
+            person.permission_policy_digest.clone(),
+        )
+        .is_err()
         || person
             .second_factor_at
             .is_some_and(|at| at.0 > MAX_SAFE_INTEGER / 1000)
@@ -404,3 +407,7 @@ fn proof_thumbprint(key: &ProofJwk) -> Result<String, PersonRequestRefusal> {
     .map_err(|_| PersonRequestRefusal::ProofKey)?;
     Ok(sha256_url(&canonical))
 }
+
+#[cfg(test)]
+#[path = "verifier_test.rs"]
+mod tests;

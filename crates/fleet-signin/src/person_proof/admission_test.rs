@@ -36,8 +36,8 @@ async fn reserve_proof_accepts_twenty_minutes_and_one_hour_but_not_one_milliseco
     let organization = "019f0000-0000-7000-8000-00000000d001";
     sqlx::query("INSERT INTO signin_authorization_floors
         (id,minimum_revision,state,permission_policy_digest,request_reject_through_ms,created_at,updated_at)
-        VALUES (?,1,'active','policy',0,0,0)")
-        .bind(organization).execute(&mut db).await.unwrap();
+        VALUES (?,1,'active',?,0,0,0)")
+        .bind(organization).bind("a".repeat(128)).execute(&mut db).await.unwrap();
 
     let factor = 1_900_000_000_i64;
     for (age_ms, expected) in [(1_200_000, 1), (3_600_000, 1), (3_600_001, 0)] {

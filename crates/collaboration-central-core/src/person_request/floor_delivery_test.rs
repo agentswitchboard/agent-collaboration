@@ -9,8 +9,8 @@ use serde_json::json;
 const ORGANIZATION: &str = "019f0000-0000-7000-8000-00000000f201";
 const PERSON: &str = "019f0000-0000-7000-8000-00000000f202";
 const SUBJECT: &str = "019f0000-0000-7000-8000-00000000f203";
-// switchboard@b1c9f6f6: src/organizations/fleet-permission-policy-digest.ts
-const POLICY: &str = "af40ec7fb999c4ef7f9611f322bab013e05666b56cd1d3101fac1e9e001d074a";
+// Switchboard Stage 3: src/organizations/fleet-permission-policy-digest.ts
+const POLICY: &str = "cae0eb3716ec9729e3f61674ef53306e0ac7119f626d93e01ec205fd79d30d7bd1dcede94530a6b1c094d6d2dacfd1089a99941ac76db009911a24011ad2bf4d";
 
 fn organization(revision: i64, state: &str) -> AuthorizationRevision {
     serde_json::from_value(json!({"kind":"organization","organizationId":ORGANIZATION,"revision":revision,"state":state,"permissionPolicyDigest":POLICY})).unwrap()
@@ -86,7 +86,7 @@ fn organization_floor_policy_raises_never_lowers_and_never_resumes_deleted() {
         );
     }
     let mut another_policy = floor(2, OrganizationFloorState::Active);
-    another_policy.policy_digest = "ab".repeat(32);
+    another_policy.policy_digest = "ab".repeat(64);
     assert_eq!(
         decide_floor_delivery(&organization(2, "active"), Some(&another_policy), None).unwrap(),
         (FloorDelivery::Conflict, FloorMutation::Unchanged)

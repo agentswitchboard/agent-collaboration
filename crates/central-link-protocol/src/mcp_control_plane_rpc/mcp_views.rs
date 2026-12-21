@@ -29,6 +29,42 @@ pub enum ConnectorScope {
     WorkspacePrivate { workspace_id: WorkspaceId },
 }
 
+/// Lowercase SHA-512 of the canonical invocation shared by the approval and dispatch.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct McpIntentDigest(String);
+
+impl TryFrom<String> for McpIntentDigest {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.len() != 128
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err("MCP intent digest must be 128 lowercase hexadecimal digits");
+        }
+        Ok(Self(value))
+    }
+}
+
+impl std::fmt::Display for McpIntentDigest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl schemars::JsonSchema for McpIntentDigest {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "McpIntentDigest".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({"type":"string", "pattern":"^[0-9a-f]{128}$"})
+    }
+}
+
 /// A connector's defaults: one mode for tools without a per-tool default.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -213,7 +249,7 @@ pub struct McpToolApprovalCard {
     pub alias: AttachmentAlias,
     pub tool_name: McpToolName,
     pub account_id: Option<McpAccountId>,
-    pub intent_digest: String,
+    pub intent_digest: McpIntentDigest,
     /// The personal account's owner, who alone may decide it (F-35).
     pub required_approver_person_id: Option<PersonId>,
     pub state: JoinRequestState,
@@ -242,7 +278,7 @@ pub struct ArmedDispatch {
     pub tool_name: McpToolName,
     pub canonical_arguments: serde_json::Value,
     pub backend_kind: McpBackendKind,
-    pub intent_digest: String,
+    pub intent_digest: McpIntentDigest,
     pub allowed_hosts: Vec<PinnedHost>,
 }
 

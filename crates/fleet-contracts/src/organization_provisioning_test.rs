@@ -17,7 +17,8 @@ fn digest_reply_rejects_empty_key_malformed_digest_and_nonportable_seconds() {
     for (field, invalid) in [
         ("signingKeyId", json!("")),
         ("digest", json!("not-a-digest")),
-        ("digest", json!("F".repeat(64))),
+        ("digest", json!("a".repeat(64))),
+        ("digest", json!("F".repeat(128))),
         ("expiresAt", json!(-1)),
         ("expiresAt", json!(9_007_199_254_740_992_i64)),
     ] {

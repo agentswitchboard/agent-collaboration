@@ -67,7 +67,7 @@ fn fleet_signed_bindings() -> [(&'static str, Vec<WireSpecimen>, WireSpecimen); 
         stamp_first
     );
     let mut stamp_renewal = stamp_first.clone();
-    stamp_renewal["replaces"] = json!("a".repeat(64));
+    stamp_renewal["replaces"] = json!("a".repeat(128));
     let mut invalid_stamp_renewal = stamp_renewal.clone();
     invalid_stamp_renewal["replaces"] = Value::Null;
     let mut stamp_binding = checked_binding::<OrganizationStampClaims>(
@@ -116,7 +116,7 @@ fn fleet_signed_bindings() -> [(&'static str, Vec<WireSpecimen>, WireSpecimen); 
         "iat":1793448000, "exp":1793448059, "jti":"019a3dce-2000-7000-8000-000000000006",
         "token_profile":"person-ws-cli", "organization_id":"019a3dce-2000-7000-8000-000000000001",
         "authorization_subject_id":"019a3dce-2000-7000-8000-000000000007",
-        "person_revision":4, "organization_revision":3, "permission_policy_digest":"a".repeat(64),
+        "person_revision":4, "organization_revision":3, "permission_policy_digest":"a".repeat(128),
         "permissions":["organization:view", "workspace:create"],
         "session_expires_at_ms":1793451600000_i64, "authorization_snapshot_at_ms":1793448000000_i64,
         "authorization_snapshot_valid_until_ms":1793448300000_i64,

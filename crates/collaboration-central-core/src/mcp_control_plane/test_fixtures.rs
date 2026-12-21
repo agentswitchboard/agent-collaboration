@@ -36,7 +36,7 @@ INSERT INTO directory_workspaces(workspace_id,name,description,state,created_at,
  ('019f0000-0000-7000-8000-00000000000a','W','','active','2026-12-10T10:00:00.000Z','2026-12-10T10:00:00.000Z'),
  ('019f0000-0000-7000-8000-00000000000b','W2','','active','2026-12-10T10:00:00.000Z','2026-12-10T10:00:00.000Z');
 INSERT INTO signin_authorization_floors(id,minimum_revision,state,permission_policy_digest,request_reject_through_ms,created_at,updated_at) VALUES
- ('019f0000-0000-7000-8000-000000000001',3,'active','0000000000000000000000000000000000000000000000000000000000000000',0,0,0);
+ ('019f0000-0000-7000-8000-000000000001',3,'active','cae0eb3716ec9729e3f61674ef53306e0ac7119f626d93e01ec205fd79d30d7bd1dcede94530a6b1c094d6d2dacfd1089a99941ac76db009911a24011ad2bf4d',0,0,0);
 INSERT INTO signin_person_authorization_floors(id,organization_id,person_id,minimum_revision,state,created_at,updated_at) VALUES
  ('019f0000-0000-7000-8000-000000000f01','019f0000-0000-7000-8000-000000000001','019f0000-0000-7000-8000-00000000b0b0',4,'active',0,0),
  ('019f0000-0000-7000-8000-000000000f02','019f0000-0000-7000-8000-000000000001','019f0000-0000-7000-8000-0000000a11ce',5,'active',0,0),

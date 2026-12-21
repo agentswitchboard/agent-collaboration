@@ -113,6 +113,42 @@ async fn replacement_for(
 }
 
 #[tokio::test]
+async fn restored_legacy_predecessor_blocks_replay_and_matching_successor() {
+    let mut legacy = claims();
+    legacy["replaces"] = json!("a".repeat(64));
+    let setup = first_stamp().await;
+    let stored = StoredOrganizationStamp::new(
+        setup.organization_id().clone(),
+        signed_statement(&header(), &legacy),
+    );
+    let mut successor = claims();
+    successor["replaces"] = json!(stored.digest().as_str());
+    let renewal = signed_fixture(successor).await;
+    let state = StoredStampRead::Stamped(stored);
+    for incoming in [&setup, &renewal] {
+        for replay in [
+            ReplayStanding::TrustedAt(SyncTime::from_unix_millis(1_800_000_000_000)),
+            ReplayStanding::Refused,
+        ] {
+            let result = StampMachine::transition(
+                &state,
+                OfferStamp {
+                    verified: &incoming.verified,
+                    compact: &incoming.compact,
+                    replay,
+                },
+            );
+            assert!(matches!(
+                result,
+                Err(TransitionError::Domain(
+                    StampRefusal::MalformedStoredStatement
+                ))
+            ));
+        }
+    }
+}
+
+#[tokio::test]
 async fn fleet_replacement_initializes_only_without_a_signed_predecessor() {
     let first = first_stamp().await;
     let replacement = replacement_for(&first, 1_799_999_950).await;

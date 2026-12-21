@@ -1,5 +1,5 @@
 //! The pure stamp reducer uses the retained bytes observed by the applying turn.
-use super::fleet_statement_wire::stored_statement_unexpired;
+use super::fleet_statement_wire::ParsedFleetStatement;
 use super::{StoredOrganizationStamp, StoredStampRead, VerifiedFleetOrganizationStatement};
 use fleet_runtime_ports::SyncTime;
 use state_machine_core::{
@@ -52,6 +52,8 @@ pub(crate) enum StampEffect {
 pub(crate) enum StampRefusal {
     #[error("Fleet organization is immutable")]
     OrganizationMismatch,
+    #[error("stored organization statement is malformed")]
+    MalformedStoredStatement,
     #[error("organization statement predecessor is stale or missing")]
     StaleOrganizationStatement,
 }
@@ -60,6 +62,7 @@ impl RefusalTag for StampRefusal {
     fn refusal_tag(&self) -> &'static str {
         match self {
             Self::OrganizationMismatch => "organizationMismatch",
+            Self::MalformedStoredStatement => "malformedStoredStatement",
             Self::StaleOrganizationStatement => "staleOrganizationStatement",
         }
     }
@@ -137,16 +140,6 @@ impl<'verified> StateMachine for StampMachine<'verified> {
                 event.compact.to_owned(),
             ))
         };
-        let replay = |retained: &StoredOrganizationStamp| match event.replay {
-            ReplayStanding::TrustedAt(now)
-                if stored_statement_unexpired(retained.statement(), now) =>
-            {
-                Ok((state.clone(), vec![StampEffect::RepairReplay]))
-            }
-            ReplayStanding::TrustedAt(_) | ReplayStanding::Refused => Err(TransitionError::Domain(
-                StampRefusal::StaleOrganizationStatement,
-            )),
-        };
         match (state, incoming.replaces()) {
             (StoredStampRead::Unprovisioned, None) => {
                 Ok((accepted_stamp(), vec![StampEffect::InitializeStamp]))
@@ -159,13 +152,26 @@ impl<'verified> StateMachine for StampMachine<'verified> {
             {
                 Err(TransitionError::Domain(StampRefusal::OrganizationMismatch))
             }
-            (StoredStampRead::Stamped(stored), None) => replay(stored),
-            (StoredStampRead::Stamped(stored), Some(predecessor)) => {
+            (StoredStampRead::Stamped(stored), predecessor) => {
+                // A successor may replace an expired stamp, but never one whose
+                // predecessor claim cannot be decoded after restore.
+                let retained = ParsedFleetStatement::parse(stored.statement())
+                    .map_err(|_| TransitionError::Domain(StampRefusal::MalformedStoredStatement))?;
                 let retained_digest = stored.digest();
-                if &retained_digest == incoming.digest() {
+                if predecessor.is_none() || &retained_digest == incoming.digest() {
                     // A byte-identical successor is a retry after a lost reply.
-                    replay(stored)
-                } else if predecessor == &retained_digest {
+                    match event.replay {
+                        ReplayStanding::TrustedAt(now)
+                            if now.unix_millis().div_euclid(1000)
+                                < retained.claims.exp.unix_seconds().0 =>
+                        {
+                            Ok((state.clone(), vec![StampEffect::RepairReplay]))
+                        }
+                        ReplayStanding::TrustedAt(_) | ReplayStanding::Refused => Err(
+                            TransitionError::Domain(StampRefusal::StaleOrganizationStatement),
+                        ),
+                    }
+                } else if predecessor == Some(&retained_digest) {
                     Ok((
                         accepted_stamp(),
                         vec![StampEffect::ReplaceStamp {
