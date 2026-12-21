@@ -143,7 +143,14 @@ fn finish_primary(
         DispatchResult::InputsFinished {
             primary,
             outcome,
-            credited: vec![(steer, WireOutcome::Confirmed(()))],
+            credited: vec![(
+                steer,
+                if result == PromptResult::Refused {
+                    WireOutcome::Refused
+                } else {
+                    WireOutcome::Confirmed(())
+                },
+            )],
         }
     } else {
         DispatchResult::PromptFinished {
@@ -158,16 +165,15 @@ fn v2_case1_two_callers_single_outcome_and_saved_record_order() {
     let mut reach = ReachTracker::new(&[
         "caller_a_direct_completed",
         "caller_b_queued_then_completed",
-        "caller_b_refused_while_busy",
+        "direct_prompt_probe_refused_while_busy",
         "prompt_unknown_no_resend",
         "prompt_received_only_unknown",
         "steer_confirmed_on_active_turn",
-        "steer_refused_when_idle",
         "cancel_queued_unsent",
         "cancel_running_turn",
         "inputs_finished_coalesced",
+        "refused_primary_rejects_confirmed_steer",
         "connection_lost_settles_unknown",
-        "store_records_match_oracle",
     ]);
     hegel::Hegel::new(|case| caller_history(&case, &mut reach))
         .settings(hegel::Settings::new().test_cases(300))
@@ -206,7 +212,6 @@ fn caller_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
             steer_command.clone(),
             SessionOwnerRefusal::NoActiveTurn,
         );
-        reach.mark("steer_refused_when_idle");
         let queue_first = case.draw(gs::booleans());
         let admission = if queue_first { Queue } else { Direct };
         ledger.expected.push(if queue_first {
@@ -237,7 +242,7 @@ fn caller_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
                 SessionOwnerRefusal::EffectInProgress(EffectInProgress::TurnInProgress),
             );
             if caller_a_first {
-                reach.mark("caller_b_refused_while_busy");
+                reach.mark("direct_prompt_probe_refused_while_busy");
             }
         }
         if queue_window == 2 {
@@ -311,11 +316,28 @@ fn caller_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         } else {
             StopReason::EndTurn
         });
-        if credited.is_some() {
-            ledger.terminal(InputFinished {
-                input: named_steer,
-                remote: RemoteEffect::Applied,
-            });
+        if let Some(steer) = &credited {
+            let reply = if result == PromptResult::Refused {
+                assert_late(
+                    &owner,
+                    Dispatch(DispatchResult::InputsFinished {
+                        primary: primary.clone(),
+                        outcome: WireOutcome::Refused,
+                        credited: vec![(steer.clone(), WireOutcome::Confirmed(()))],
+                    }),
+                );
+                reach.mark("refused_primary_rejects_confirmed_steer");
+                InputUnsent {
+                    input: named_steer,
+                    reason: RevokeReason::ProviderSteerRefused,
+                }
+            } else {
+                InputFinished {
+                    input: named_steer,
+                    remote: RemoteEffect::Applied,
+                }
+            };
+            ledger.terminal(reply);
         }
         let can_dispatch_next = matches!(result, PromptResult::Completed | PromptResult::Refused);
         ledger.terminal(match result {
@@ -401,7 +423,6 @@ fn caller_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         }
     }
     ledger.flush_replies(&mut owner);
-    reach.mark("store_records_match_oracle");
 }
 
 fn cancel_active_turn(
@@ -456,7 +477,6 @@ fn v2_case6_restore_withheld_mode_usable_and_uncertain_live_setting_holds_prompt
         "restore_mode_withheld_prompt_dispatches",
         "restore_mode_confirmed_prompt_dispatches",
         "live_setting_unknown_holds_prompt",
-        "live_setting_unknown_refuses_accept_settings",
         "live_setting_refused_clears_hold",
         "live_setting_applied_allows_prompt",
         "live_setting_deadline_unknown_holds_prompt",
@@ -577,10 +597,8 @@ fn setting_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
             ),
         )),
     );
-    reach.mark("live_setting_unknown_refuses_accept_settings");
     if deadline {
-        // The lost caller reply does not retire the exact provider application.
-        // A late observation releases that fence without certifying a setting.
+        // The late reply has no effect. A new application must resolve the settings fence.
         assert!(deliver(&mut owner, lost_reply).is_empty());
         assert!(owner.snapshot().settings_block_input);
     }

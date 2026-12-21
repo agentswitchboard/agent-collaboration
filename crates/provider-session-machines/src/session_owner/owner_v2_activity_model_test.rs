@@ -148,18 +148,39 @@ fn activity_changes(effects: &[OwnerEffect]) -> Vec<(SessionGeneration, bool)> {
 }
 
 #[test]
+fn idle_commits_even_when_the_queued_prompt_claim_is_refused() {
+    let (mut reader, run) = ActivityReader::open(1);
+    reader.step(activity_observation(run, true));
+    let input = owner_input(run, 2);
+    reader.step(OwnerEvent::Command(prompt_command(
+        &input,
+        PromptAdmission::Queue,
+    )));
+
+    // Inject a stale queue sequence so the real cell refuses Claim with NotHead.
+    let (sequence, pending) = reader.owner.prompts.pop_first().expect("queued prompt");
+    reader.owner.prompts.insert(sequence + 1, pending);
+    let before = reader.owner.clone();
+    let effects = reader.step(activity_observation(run, false));
+    assert_eq!(activity_changes(&effects), [(run, false)]);
+    reader.assert_views(false, SessionTurn::Idle, SessionState::Idle);
+    assert_eq!(reader.owner.cell, before.cell);
+    assert_eq!(reader.owner.prompts, before.prompts);
+    assert!(!effects.iter().any(|effect| matches!(
+        effect,
+        OwnerEffect::Store(_) | OwnerEffect::Authorize { .. }
+    )));
+}
+
+#[test]
 fn v2_observed_activity_gating_and_stale_run_fencing() {
     let mut reach = ReachTracker::new(&[
         "activity_running_queues_prompt",
         "activity_idle_wakes_queued_prompt",
-        "activity_running_refuses_direct_prompt",
-        "activity_running_refuses_setting",
-        "activity_running_republished_after_router_turn_end",
         "activity_interaction_resolved_syncs_running",
         "activity_interaction_resolved_syncs_idle",
-        "activity_stale_run_ignored",
-        "activity_cleared_on_close_or_retire",
-        "activity_snapshot_and_hub_agree",
+        "activity_cleared_on_close",
+        "activity_cleared_on_retire",
     ]);
     hegel::Hegel::new(|case| activity_history(&case, &mut reach))
         .settings(hegel::Settings::new().test_cases(300))
@@ -179,7 +200,9 @@ fn activity_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         interaction_history(case, &mut reader, run, serial, reach);
     }
     reader.step(activity_observation(run, true));
-    let state = if case.draw(gs::booleans()) {
+    reader.assert_views(true, SessionTurn::Idle, SessionState::Running);
+    let close_requested = case.draw(gs::booleans());
+    let state = if close_requested {
         let close = RunAttempt {
             generation: run,
             attempt: CloseAttempt(fixture_id(serial + 10)),
@@ -198,7 +221,11 @@ fn activity_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         SessionState::Unloaded
     };
     reader.assert_views(false, SessionTurn::Idle, state);
-    reach.mark("activity_cleared_on_close_or_retire");
+    reach.mark(if close_requested {
+        "activity_cleared_on_close"
+    } else {
+        "activity_cleared_on_retire"
+    });
 
     let (replacement, _) = restore_on_wire(&mut reader.owner, serial + 11, RestoredMode::Observed);
     let activated = prepare_live(&mut reader.owner, replacement);
@@ -209,8 +236,6 @@ fn activity_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         activity_observation(run, case.draw(gs::booleans())),
     );
     reader.assert_views(false, SessionTurn::Idle, SessionState::Idle);
-    reach.mark("activity_stale_run_ignored");
-    reach.mark("activity_snapshot_and_hub_agree");
 }
 
 fn prompt_activity_history(
@@ -262,7 +287,6 @@ fn prompt_activity_history(
             SessionOwnerRefusal::EffectInProgress(EffectInProgress::TurnInProgress),
         );
     }
-    reach.mark("activity_running_refuses_direct_prompt");
     assert_refusal(
         &reader.owner,
         SessionOwnerCommand::Set {
@@ -279,7 +303,6 @@ fn prompt_activity_history(
         },
         SessionOwnerRefusal::SettingEffectInProgress(SettingEffectInProgress::PromptInProgress),
     );
-    reach.mark("activity_running_refuses_setting");
     if !offered_first {
         let effects = reader.step(OwnerEvent::Command(prompt_command(&input, admission)));
         assert!(!effects.iter().any(|effect| matches!(
@@ -339,7 +362,6 @@ fn prompt_activity_history(
         PublicationFact::Live(SessionPublication::ActivityObserved { generation: republished, running: true }),
     ] if *generation == run && *republished == run && *turn == input.turn));
     reader.assert_views(true, SessionTurn::Idle, SessionState::Running);
-    reach.mark("activity_running_republished_after_router_turn_end");
     reader.step(activity_observation(run, false));
     reader.assert_views(false, SessionTurn::Idle, SessionState::Idle);
 }

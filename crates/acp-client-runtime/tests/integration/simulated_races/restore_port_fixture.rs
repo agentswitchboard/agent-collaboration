@@ -21,6 +21,11 @@ pub(super) struct RoutePreparationPorts {
 }
 
 impl SessionOwnerPorts for RoutePreparationPorts {
+    #[expect(
+        clippy::panic,
+        clippy::panic_in_result_fn,
+        reason = "An unexpected restore effect violates the fixture contract. Only port failures return OwnerTaskError."
+    )]
     fn execute(
         &mut self,
         _address: OwnerAddress,
@@ -86,7 +91,10 @@ impl SessionOwnerPorts for RoutePreparationPorts {
                     .map_err(|_| OwnerTaskError::ExecutorStopped)?;
                 None
             }
-            _ => None,
+            OwnerEffect::Arm { .. } | OwnerEffect::RestoreSettled { .. } => None,
+            unexpected => {
+                panic!("unexpected restore effect in RoutePreparationPorts: {unexpected:?}")
+            }
         })
     }
 }

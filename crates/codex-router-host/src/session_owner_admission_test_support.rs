@@ -112,6 +112,9 @@ impl AdmissionFixture {
             root,
         );
         assert!(supervisor.registration_slot().get().is_some());
+        // Existing-operation replay skips fresh reservation. Seed the same durable
+        // uncertainty state that a fresh admission would read before its first mark.
+        supervisor.seed_binding_for_test(&fixture.binding).await;
         let door = door_slot
             .get()
             .expect("supervisor installed its owner door")
@@ -124,6 +127,20 @@ impl AdmissionFixture {
     }
 
     pub(super) async fn remove_record(&self, fixture: &StoreFixture, target: &SessionRef) {
+        let removed = self.door.remove_address_for_test(target);
+        let registry = self.door.registry_for_test();
+        let entry = registry
+            .entries()
+            .sessions
+            .remove(target)
+            .expect("registered before removal");
+        assert_eq!(
+            entry.owner.owner.address,
+            removed.snapshots().borrow().owner
+        );
+        entry.owner.shutdown.cancel();
+        assert!(self.door.existing(target).is_none());
+        assert!(registry.session(target).is_none());
         let mut sqlite =
             SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&fixture.path))
                 .await
@@ -152,24 +169,41 @@ impl AdmissionFixture {
         );
     }
 
+    // Replay a durably admitted prompt. The supervisor checks registration before
+    // looking up the operation, so this reaches admission without starting a turn.
+    pub(super) async fn assert_known_prompt(&self, target: &SessionRef, operation_id: OperationId) {
+        let resolved = self
+            .supervisor
+            .session_owner_for(target)
+            .expect("known supervisor owner");
+        assert!(Arc::ptr_eq(
+            &resolved,
+            &self.door.existing(target).expect("known door owner")
+        ));
+        let submission = self
+            .supervisor
+            .prompt(prompt_request(target, operation_id.clone()))
+            .await
+            .expect("known session passes supervisor admission");
+        assert_eq!(
+            submission.admission,
+            collaboration_protocol::ConversationAdmissionState::Existing
+        );
+        assert_eq!(submission.operation.operation_id, operation_id);
+        assert_eq!(submission.operation.target.as_ref(), Some(target));
+        assert_eq!(
+            submission.operation.operation,
+            collaboration_protocol::ProviderOperationKind::ConversationPrompt
+        );
+    }
+
     pub(super) async fn assert_not_found(&self, target: &SessionRef, kind: RequestKind) {
         let actor = collaboration_protocol::ProviderIdentity::from(target.clone());
         let operation_id = OperationId::generate();
         let result = match kind {
             RequestKind::Prompt => {
                 self.supervisor
-                    .prompt(ConversationPromptRequest {
-                        operation_id: operation_id.clone(),
-                        input_id: None,
-                        target: target.clone(),
-                        generation: None,
-                        requested_by: actor.clone(),
-                        approver: actor,
-                        prompt: MessageContent::HumanUser {
-                            text: "hello".to_owned().try_into().unwrap(),
-                        },
-                        delivery: MessageDelivery::Auto,
-                    })
+                    .prompt(prompt_request(target, operation_id.clone()))
                     .await
             }
             RequestKind::Load => {
@@ -226,6 +260,21 @@ impl AdmissionFixture {
     pub(super) async fn shutdown(self) {
         self.supervisor.shutdown().await.expect("drain supervisor");
         assert_eq!(self.messages.close().await, CloseReport::Closed);
+    }
+}
+
+fn prompt_request(target: &SessionRef, operation_id: OperationId) -> ConversationPromptRequest {
+    ConversationPromptRequest {
+        operation_id,
+        input_id: None,
+        target: target.clone(),
+        generation: None,
+        requested_by: target.clone().into(),
+        approver: target.clone().into(),
+        prompt: MessageContent::HumanUser {
+            text: "hello".to_owned().try_into().unwrap(),
+        },
+        delivery: MessageDelivery::Auto,
     }
 }
 

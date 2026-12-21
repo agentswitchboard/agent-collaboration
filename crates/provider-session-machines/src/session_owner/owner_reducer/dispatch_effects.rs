@@ -257,6 +257,11 @@ impl OwnerTransition {
                 match credited.as_slice() {
                     [] => {}
                     [(key, result)] => {
+                        if matches!(outcome, WireOutcome::Refused)
+                            && matches!(result, WireOutcome::Confirmed(()))
+                        {
+                            return Err(OwnerRejection::IgnoredLate);
+                        }
                         self.prompt_sequence(&input, InputWait::Wire)?;
                         let AuthorizedWork::Steer { input: steer, .. } =
                             self.pending_wire(key)?.work
@@ -419,6 +424,7 @@ impl OwnerTransition {
         }
     }
 
+    // Even a revoking offer settles Unknown. A receipt alone identifies no turn to cancel.
     fn received_only(&mut self, key: &DispatchAuthorization) -> OwnerResult {
         let pending = self
             .next

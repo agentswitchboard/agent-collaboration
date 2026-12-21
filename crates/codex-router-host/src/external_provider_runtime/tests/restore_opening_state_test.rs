@@ -548,6 +548,8 @@ async fn check_restore_setter_retirement(setting: &str, close: bool) {
 
     let root = tempfile::tempdir().expect("fixture root");
     let receipt = root.path().join("setter.jsonl");
+    let setter_socket = root.path().join("setter.sock");
+    let setter_gate = tokio::net::UnixListener::bind(&setter_socket).expect("bind setter gate");
     let socket = root.path().join("s.sock");
     let gate = tokio::net::UnixListener::bind(&socket).expect("bind the peer-loss gate");
     let (category, initial, requested) = if setting == "mode" {
@@ -575,7 +577,8 @@ async fn check_restore_setter_retirement(setting: &str, close: bool) {
         .respond("configure", catalogue(requested))
         .expect_request("load", "session/load", json!({"sessionId": session}))
         .respond("load", catalogue(initial))
-        .expect_recorded_request("setting", "session/set_config_option", params, &receipt);
+        .expect_recorded_request("setting", "session/set_config_option", params, &receipt)
+        .wait_for_socket_signal(&setter_socket);
     let fixture = if close {
         fixture
             .expect_request("close", "session/close", json!({"sessionId": session}))
@@ -676,13 +679,20 @@ async fn check_restore_setter_retirement(setting: &str, close: bool) {
         .expect("hold the taken setter reply across retirement");
     let pending = host.wait(wait(restore.clone()));
     tokio::pin!(pending);
-    let reach_setter = async {
-        while std::fs::read_to_string(&receipt).is_err() {
-            tokio::task::yield_now().await;
-        }
-    };
     tokio::select! {
-        () = reach_setter => {}
+        connected = setter_gate.accept() => {
+            let (mut release, _) = connected.expect("peer recorded the setter");
+            tokio::io::AsyncWriteExt::write_all(&mut release, b"1")
+                .await
+                .expect("release setter gate");
+            let mut closed = [0u8; 1];
+            assert_eq!(
+                tokio::io::AsyncReadExt::read(&mut release, &mut closed)
+                    .await
+                    .expect("peer exited setter gate"),
+                0
+            );
+        }
         result = &mut pending => panic!("restore settled before its {setting} write: {result:?}"),
     }
     let loading = owner.snapshots().borrow().lifecycle;

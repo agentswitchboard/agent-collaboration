@@ -469,7 +469,7 @@ impl<Frame> AcpTransport<Frame> {
             HandOverCheck::Settled(result) => return Ok(result),
             HandOverCheck::Ready(ready) => ready,
         };
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-observation")))]
         self.handover_test.reach(
             crate::handover_test_control::HandoverPausePoint::BeforeReserve,
             authorization,

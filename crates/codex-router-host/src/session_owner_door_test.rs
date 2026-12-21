@@ -16,6 +16,20 @@ use provider_session_machines::{
 use session_event_model::{InputId, PreparedPrompt, PromptContent, SessionState};
 use switchboard_session_store::ProviderOperationAdmission;
 
+impl SessionOwnerDoor {
+    pub(crate) fn registry_for_test(&self) -> &SessionOwnerRegistry {
+        &self.registry
+    }
+
+    pub(crate) fn remove_address_for_test(&self, target: &SessionRef) -> Arc<SessionOwnerAddress> {
+        self.sessions
+            .lock()
+            .expect("owner directory")
+            .remove(target)
+            .expect("registered owner")
+    }
+}
+
 impl SessionOwnerAddress {
     #[cfg(debug_assertions)]
     pub(crate) fn recovery_storage_for_test(&self) -> &SessionOwnerStorage {

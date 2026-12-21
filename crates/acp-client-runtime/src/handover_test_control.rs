@@ -8,7 +8,6 @@ use tokio::sync::oneshot;
 pub enum HandoverPausePoint {
     BeforeOffer,
     AfterOffer,
-    #[cfg(test)]
     BeforeReserve,
     BeforeQuestion,
     BeforePublication,

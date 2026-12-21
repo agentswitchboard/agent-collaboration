@@ -137,6 +137,8 @@ pub enum DispatchResult {
     /// active turn and generation. The steer must still be awaiting its own result.
     /// Multiple credits, a separately settled steer, or a mismatched turn or
     /// generation cause the controller to reject the whole response as `IgnoredLate`.
+    /// A confirmed steer on a refused primary also yields `IgnoredLate` because
+    /// refusal guarantees the prompt had no remote effect.
     InputsFinished {
         primary: DispatchAuthorization,
         outcome: WireOutcome<PromptCompletion>,

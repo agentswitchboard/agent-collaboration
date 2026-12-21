@@ -79,6 +79,8 @@ impl OwnerTransition {
         }
     }
 
+    // Silence cannot prove Idle. Close, RunLost and ConnectionLost clear running activity.
+    // Commit Idle even if the queued prompt cannot start.
     pub(super) fn observe_activity(
         &mut self,
         run: SessionGeneration,
@@ -94,7 +96,11 @@ impl OwnerTransition {
             self.publish_fact(self.activity_fact(run));
         }
         if !running {
-            self.drive_prompt_line()?;
+            let (before_drive, effects_len) = (self.next.clone(), self.effects.len());
+            if self.drive_prompt_line().is_err() {
+                self.next = before_drive;
+                self.effects.truncate(effects_len);
+            }
         }
         Ok(())
     }

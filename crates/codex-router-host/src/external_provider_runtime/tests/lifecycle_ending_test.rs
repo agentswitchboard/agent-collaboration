@@ -176,7 +176,7 @@ async fn stream_lost_after_go_live_keeps_prior_success_and_settles_waiting_untak
         .hold_provider_writer_capacity()
         .expect("hold the real writer capacity");
     let (dispatch, dispatched) = oneshot::channel();
-    let pending = tokio::spawn({
+    let mut pending = tokio::spawn({
         let runtime = Arc::clone(runtime);
         async move {
             runtime
@@ -189,9 +189,19 @@ async fn stream_lost_after_go_live_keeps_prior_success_and_settles_waiting_untak
                 .await
         }
     });
-    while runtime.held_work_approval_for_test(session).is_none() && !pending.is_finished() {
-        tokio::task::yield_now().await;
-    }
+    let approvals = runtime.client.owner_approval_bindings();
+    let held = tokio::select! {
+        turn = approvals.wait_for_held_turn_for_test(session) => turn,
+        result = &mut pending => panic!("prompt settled before writer release: {result:?}"),
+    };
+    assert_eq!(runtime.held_work_approval_for_test(session), Some(held));
+    assert!(
+        snapshots
+            .borrow()
+            .queue
+            .iter()
+            .any(|entry| entry.input.turn == held && !entry.started)
+    );
     assert!(
         !pending.is_finished(),
         "the full writer must leave the prompt waiting"
@@ -207,7 +217,11 @@ async fn stream_lost_after_go_live_keeps_prior_success_and_settles_waiting_untak
         dispatched.await.expect("dispatch observer settles"),
         ProviderPromptDispatchObservation::NotSubmitted
     );
-    assert!(pending.await.expect("prompt task joins").is_err());
+    let result = pending.await.expect("prompt task joins");
+    assert!(
+        matches!(result, Err(ExternalProviderRuntimeError::TransportFailure)),
+        "{result:?}"
+    );
     drop(writer);
     let retired = snapshots
         .wait_for(|snapshot| snapshot.lifecycle == SessionLifecycle::NotLoaded { last: generation })
@@ -236,7 +250,7 @@ async fn stream_lost_while_close_waits_still_publishes_closed_when_close_confirm
 
 #[cfg(unix)]
 #[tokio::test]
-async fn connection_lost_during_inflight_close_settles_by_close_deadline_outcome() {
+async fn connection_lost_during_inflight_close_settles_outcome_unknown_without_deadline() {
     check_inflight_close(false).await;
 }
 

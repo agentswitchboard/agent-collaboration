@@ -1,13 +1,14 @@
 //! R15 at the real ACP line reader and session-owner entry points.
 
 use super::actor_exit_handoff::RunCheckingSink;
-use super::scripted_line_agent::{FaultPoint, ScriptedLineAgent, WireFault};
+use super::scripted_line_agent::{FaultPoint, KnownSessions, ScriptedLineAgent, WireFault};
 use super::{NoInteraction, fixture_prompt};
 use crate::acp_owner_fixture::FixtureClient;
 use acp_client_runtime::{
     ExternalProviderPromptOutcome, ExternalProviderRuntimeError, ProviderSessionActivity,
     ProviderSettingRequest,
 };
+use futures_util::FutureExt as _;
 use provider_session_machines::{ProviderSettingKind, session_owner::CloseOutcome};
 use router_clock::{ManualClock, RuntimeClock as _};
 use serde_json::json;
@@ -20,10 +21,11 @@ const WIRE_BUDGET: Duration = Duration::from_secs(30);
 const SCENARIO_ROOT: &str = "/scenario";
 
 async fn connect(
+    sessions: KnownSessions,
     clock: Arc<ManualClock>,
 ) -> (Arc<ScenarioClient>, ScriptedLineAgent, Arc<RunCheckingSink>) {
     let (client_end, agent_end) = tokio::io::duplex(64 * 1024);
-    let (agent, agent_task) = ScriptedLineAgent::start(agent_end);
+    let (agent, agent_task) = ScriptedLineAgent::start_with_sessions(agent_end, sessions);
     let sink = Arc::new(RunCheckingSink::default());
     let client = FixtureClient::initialize_in_process(
         client_end,
@@ -45,8 +47,10 @@ async fn admit_session(
     ScriptedLineAgent,
     Arc<RunCheckingSink>,
     String,
+    KnownSessions,
 ) {
-    let (client, agent, sink) = connect(clock.clone()).await;
+    let sessions = KnownSessions::default();
+    let (client, agent, sink) = connect(sessions.clone(), clock.clone()).await;
     let session = client
         .create_session(SCENARIO_ROOT.into())
         .await
@@ -54,7 +58,7 @@ async fn admit_session(
     clock
         .advance(Duration::from_millis(1))
         .expect("separate work deadlines from admission");
-    (client, agent, sink, session)
+    (client, agent, sink, session, sessions)
 }
 
 fn scenario_clock() -> Arc<ManualClock> {
@@ -80,8 +84,19 @@ async fn assert_unloaded(client: &ScenarioClient, sink: &RunCheckingSink, sessio
     );
 }
 
-async fn reconnect_and_prompt(clock: Arc<ManualClock>, session: &str) {
-    let (client, agent, _) = connect(clock).await;
+async fn reconnect_and_prompt(clock: Arc<ManualClock>, session: &str, sessions: KnownSessions) {
+    assert!(sessions.lock().expect("known sessions").contains(session));
+    let (client, agent, _) = connect(sessions, clock).await;
+    let unknown = client
+        .load_session("never-created-session".into(), SCENARIO_ROOT.into())
+        .await;
+    assert!(
+        matches!(
+            unknown,
+            Err(ExternalProviderRuntimeError::ProviderSessionNotFound { code: -32002, .. })
+        ),
+        "{unknown:?}"
+    );
     client
         .load_session(session.to_owned(), SCENARIO_ROOT.into())
         .await
@@ -96,7 +111,7 @@ async fn reconnect_and_prompt(clock: Arc<ManualClock>, session: &str) {
 
 async fn transport_loss_at(point: FaultPoint, wire_fault: WireFault) {
     let clock = scenario_clock();
-    let (client, agent, sink, session) = admit_session(clock.clone()).await;
+    let (client, agent, sink, session, sessions) = admit_session(clock.clone()).await;
     agent.fault_at(point, wire_fault);
     if matches!(point, FaultPoint::Cancel) {
         agent.hold_next_prompt();
@@ -106,7 +121,10 @@ async fn transport_loss_at(point: FaultPoint, wire_fault: WireFault) {
     if matches!(point, FaultPoint::Cancel) {
         agent.wait_for_held_prompt().await;
         let closed = client.close_session(session.clone()).await;
-        assert!(closed.is_err(), "closing during {wire_fault:?}: {closed:?}");
+        assert!(
+            matches!(&closed, Err(ExternalProviderRuntimeError::Operation(message)) if message == CloseOutcome::DrainExpired.human_phrase()),
+            "closing during {wire_fault:?}: {closed:?}"
+        );
         assert!(
             agent
                 .methods()
@@ -120,8 +138,13 @@ async fn transport_loss_at(point: FaultPoint, wire_fault: WireFault) {
         "{point:?}, {wire_fault:?}: {prompt:?}"
     );
     assert_unloaded(&client, &sink, &session).await;
+    let retired = fixture_prompt(&client, session.clone()).await;
+    assert!(
+        matches!(retired, Err(ExternalProviderRuntimeError::LocalNotFound)),
+        "{retired:?}"
+    );
     client.shutdown().await;
-    reconnect_and_prompt(clock, &session).await;
+    reconnect_and_prompt(clock, &session, sessions).await;
 }
 
 #[test]
@@ -142,8 +165,8 @@ fn agent_exit_at_each_turn_point_settles_held_requests_and_allows_reconnect() {
 
 async fn silent_close(during_turn: bool) {
     let clock = scenario_clock();
-    let (client, agent, sink, session) = admit_session(clock.clone()).await;
-    let held_prompt = if during_turn {
+    let (client, agent, sink, session, sessions) = admit_session(clock.clone()).await;
+    let mut held_prompt = if during_turn {
         agent.fault_at(FaultPoint::Prompt, WireFault::Silence);
         let prompt = start_prompt(&client, &session);
         agent.received("session/prompt").await;
@@ -162,9 +185,9 @@ async fn silent_close(during_turn: bool) {
         } => {},
         result = &mut closing => panic!("the agent was still silent: {result:?}"),
     }
-    if let Some(ref held_prompt) = held_prompt {
+    if let Some(held_prompt) = held_prompt.as_mut() {
         assert!(
-            !held_prompt.is_finished(),
+            held_prompt.now_or_never().is_none(),
             "an unanswered prompt waits for a stop or transport loss"
         );
     }
@@ -182,7 +205,11 @@ async fn silent_close(during_turn: bool) {
         "expected {expected:?}, got {error:?}"
     );
     if let Some(held_prompt) = held_prompt {
-        assert!(held_prompt.await.expect("prompt task").is_err());
+        let result = held_prompt.await.expect("prompt task");
+        assert!(
+            matches!(result, Err(ExternalProviderRuntimeError::TransportFailure)),
+            "{result:?}"
+        );
         assert!(
             !agent
                 .methods()
@@ -192,16 +219,16 @@ async fn silent_close(during_turn: bool) {
     }
     assert_unloaded(&client, &sink, &session).await;
     client.shutdown().await;
-    reconnect_and_prompt(clock, &session).await;
+    reconnect_and_prompt(clock, &session, sessions).await;
 }
 
 async fn silent_cancel() {
     let clock = scenario_clock();
-    let (client, agent, _, session) = admit_session(clock.clone()).await;
+    let (client, agent, _, session, sessions) = admit_session(clock.clone()).await;
     agent.fault_at(FaultPoint::Prompt, WireFault::Silence);
     let mut prompt = start_prompt(&client, &session);
     agent.received("session/prompt").await;
-    assert!(!prompt.is_finished());
+    assert!((&mut prompt).now_or_never().is_none());
     agent.fault_at(FaultPoint::Cancel, WireFault::Silence);
     client
         .cancel_active_prompt(session.clone())
@@ -215,6 +242,7 @@ async fn silent_cancel() {
         } => {},
         result = &mut prompt => panic!("cancel settled before the confirmation deadline: {result:?}"),
     }
+    assert!((&mut prompt).now_or_never().is_none());
     clock
         .advance(WIRE_BUDGET)
         .expect("expire cancel confirmation");
@@ -230,12 +258,12 @@ async fn silent_cancel() {
         ProviderSessionActivity::Running
     );
     client.shutdown().await;
-    reconnect_and_prompt(clock, &session).await;
+    reconnect_and_prompt(clock, &session, sessions).await;
 }
 
 async fn silent_setting() {
     let clock = scenario_clock();
-    let (client, agent, _, session) = admit_session(clock.clone()).await;
+    let (client, agent, _, session, sessions) = admit_session(clock.clone()).await;
     agent.hold_setting_answers();
     let mut setting = Box::pin(client.set_setting(
         session.clone(),
@@ -269,8 +297,13 @@ async fn silent_setting() {
         .await
         .expect("close the session with an unresolved setting");
     agent.release_setting_answers();
+    agent.setting_answers_sent(1).await;
+    assert!(matches!(
+        client.session_activity(session.clone()),
+        Ok(ProviderSessionActivity::NotLoaded)
+    ));
     client.shutdown().await;
-    reconnect_and_prompt(clock, &session).await;
+    reconnect_and_prompt(clock, &session, sessions).await;
 }
 
 #[test]
@@ -287,7 +320,7 @@ fn agent_silence_at_each_turn_point_settles_on_cancel_or_close_and_allows_recove
 }
 
 async fn malformed_reply_at(point: FaultPoint) {
-    let (client, agent, _, session) = admit_session(scenario_clock()).await;
+    let (client, agent, _, session, _) = admit_session(scenario_clock()).await;
     agent.fault_at(point, WireFault::MalformedPromptReply);
     if matches!(point, FaultPoint::Cancel) {
         agent.hold_next_prompt();
@@ -323,15 +356,15 @@ async fn malformed_reply_at(point: FaultPoint) {
 }
 
 async fn uncorrelated_malformed_json() {
-    let (client, agent, _, session) = admit_session(scenario_clock()).await;
+    let (client, agent, _, session, _) = admit_session(scenario_clock()).await;
     agent.hold_next_prompt();
-    let prompt = start_prompt(&client, &session);
+    let mut prompt = start_prompt(&client, &session);
     agent.wait_for_held_prompt().await;
     let error = agent.send_uncorrelated_malformed_json().await;
     assert_eq!(error.get("id"), Some(&serde_json::Value::Null));
     assert_eq!(error.pointer("/error/code"), Some(&json!(-32700)));
     assert!(
-        !prompt.is_finished(),
+        (&mut prompt).now_or_never().is_none(),
         "the parse error must not settle the held prompt"
     );
     agent.release_held_prompt().await;

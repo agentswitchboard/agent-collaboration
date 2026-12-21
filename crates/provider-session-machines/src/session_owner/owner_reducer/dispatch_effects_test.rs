@@ -198,10 +198,18 @@ fn received_while_revoking_retires_provisional_turn_without_sending_cancel() {
     assert_rejected_unchanged(&state, DispatchResult::Revoked(key));
 }
 
+fn confirmed_completion() -> crate::session_owner::PromptCompletion {
+    crate::session_owner::PromptCompletion {
+        stop_reason: session_event_model::StopReason::EndTurn,
+        local_cause: None,
+        response: String::new(),
+    }
+}
+
 fn combined(primary: &DispatchAuthorization, credits: &[&DispatchAuthorization]) -> DispatchResult {
     DispatchResult::InputsFinished {
         primary: primary.clone(),
-        outcome: WireOutcome::Refused,
+        outcome: WireOutcome::Confirmed(confirmed_completion()),
         credited: credits
             .iter()
             .map(|key| ((*key).clone(), WireOutcome::Confirmed(())))
@@ -215,7 +223,7 @@ fn received_after_take_and_invalid_credits_leave_the_exact_authorizations_usable
     let run = restore_live(&mut state, 1);
     let prompt = input(run.generation, 2);
     let primary = send_prompt(&mut state, &prompt);
-    let (_, key) = offer_steer(&mut state, &prompt, 3);
+    let (steer, key) = offer_steer(&mut state, &prompt, 3);
     assert_rejected_unchanged(&state, DispatchResult::Received(primary.clone()));
     assert_rejected_unchanged(&state, combined(&primary, &[&key]));
     apply(
@@ -223,6 +231,14 @@ fn received_after_take_and_invalid_credits_leave_the_exact_authorizations_usable
         OwnerEvent::Dispatch(DispatchResult::Taken(key.clone())),
     );
     assert_rejected_unchanged(&state, DispatchResult::Received(key.clone()));
+    assert_rejected_unchanged(
+        &state,
+        DispatchResult::InputsFinished {
+            primary: primary.clone(),
+            outcome: WireOutcome::Refused,
+            credited: vec![(key.clone(), WireOutcome::Confirmed(()))],
+        },
+    );
     let unknown = DispatchAuthorization {
         authorization_seq: key.authorization_seq + 1,
         ..key.clone()
@@ -239,15 +255,17 @@ fn received_after_take_and_invalid_credits_leave_the_exact_authorizations_usable
         &mut state,
         OwnerEvent::Dispatch(combined(&primary, &[&key])),
     );
-    assert_eq!(
-        effects
-            .iter()
-            .filter(|effect| matches!(
-                effect,
-                OwnerEffect::Reply(SessionOwnerReply::InputFinished { .. })
-            ))
-            .count(),
-        2
+    assert!(
+        effects.contains(&OwnerEffect::Reply(SessionOwnerReply::PromptCompleted {
+            input: prompt,
+            completion: confirmed_completion(),
+        }))
+    );
+    assert!(
+        effects.contains(&OwnerEffect::Reply(SessionOwnerReply::InputFinished {
+            input: steer,
+            remote: RemoteEffect::Applied,
+        }))
     );
 }
 

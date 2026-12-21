@@ -19,8 +19,12 @@ use provider_session_machines::{
 };
 use reach_test_support::ReachTracker;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use std::sync::{
+    Barrier,
+    atomic::{AtomicUsize, Ordering},
+};
 use switchboard_session_store::ProviderOperationAdmission;
-use tokio::{runtime, sync::Barrier};
+use tokio::runtime;
 
 #[path = "session_owner_admission_test_support.rs"]
 mod admission;
@@ -254,28 +258,35 @@ async fn check_failed_owner(cuts: Vec<FailureCut>, challengers: usize, reach: &m
         })
         .collect();
     let barrier = Barrier::new(challengers);
-    let evidence_reads = std::cell::Cell::new(0);
-    let attempts = futures_util::future::join_all((0..challengers).map(|index| {
-        let (registry, target, barrier) = (&registry, &target, &barrier);
-        let (evidence_reads, asked_pre_mark, expected_asked, answers) =
-            (&evidence_reads, &asked_pre_mark, &expected_asked, &answers);
-        async move {
-            barrier.wait().await;
-            registry.replace_failed_with(
-                target,
-                old.incarnation,
-                ConnectionEpoch(fixture_id(10 + index as u64)),
-                asked_pre_mark.clone(),
-                |failed, asked| {
-                    evidence_reads.set(evidence_reads.get() + 1);
-                    assert_eq!(failed, old.incarnation);
-                    assert_eq!(asked, expected_asked);
-                    answers.clone()
-                },
-            )
-        }
-    }))
-    .await;
+    let evidence_reads = AtomicUsize::new(0);
+    let attempts = std::thread::scope(|scope| {
+        let contenders: Vec<_> = (0..challengers)
+            .map(|index| {
+                let (registry, target, barrier) = (&registry, &target, &barrier);
+                let (evidence_reads, asked_pre_mark, expected_asked, answers) =
+                    (&evidence_reads, &asked_pre_mark, &expected_asked, &answers);
+                scope.spawn(move || {
+                    barrier.wait();
+                    registry.replace_failed_with(
+                        target,
+                        old.incarnation,
+                        ConnectionEpoch(fixture_id(10 + index as u64)),
+                        asked_pre_mark.clone(),
+                        |failed, asked| {
+                            evidence_reads.fetch_add(1, Ordering::SeqCst);
+                            assert_eq!(failed, old.incarnation);
+                            assert_eq!(asked, expected_asked);
+                            answers.clone()
+                        },
+                    )
+                })
+            })
+            .collect();
+        contenders
+            .into_iter()
+            .map(|thread| thread.join().expect("replacement contender"))
+            .collect::<Vec<_>>()
+    });
     let mut winner = None;
     let mut losers = 0;
     for attempt in attempts {
@@ -289,7 +300,7 @@ async fn check_failed_owner(cuts: Vec<FailureCut>, challengers: usize, reach: &m
         }
     }
     let settled = winner.expect("a challenger replaced the failed owner");
-    assert_eq!(evidence_reads.get(), 1);
+    assert_eq!(evidence_reads.load(Ordering::SeqCst), 1);
     assert_eq!(losers, challengers - 1);
     if challengers > 1 {
         reach.mark("competing_replacement_losers_refused");
@@ -491,32 +502,14 @@ async fn check_session_lookups(requests: Vec<LookupRequest>, reach: &mut ReachTr
         fixture.record_session("known-b").await,
     ];
     let removed = fixture.record_session("removed-owner").await;
-    let registry = fixture_registry(&fixture);
-    let stop = CancellationToken::new();
     let admission = AdmissionFixture::start(&fixture).await;
     let door = &admission.door;
-    let mut expected_owners = Vec::new();
-    let mut lane_workers = Vec::new();
-    for target in &targets {
-        let registration = registry.get_or_insert(target.clone(), ConnectionEpoch(fixture_id(1)));
-        let (_, lane_task) = registration.launch.expect("fresh known owner");
-        expected_owners.push(registration.session.owner.address);
-        lane_workers.push(tokio::spawn(lane_task.run(stop.clone())));
+    let expected_owners = targets.each_ref().map(|target| {
         door.open(target.clone(), Default::default())
-            .expect("register known door target");
-    }
-    let removed_owner = registry.get_or_insert(removed.clone(), ConnectionEpoch(fixture_id(1)));
-    assert_eq!(
-        registry
-            .session(&removed)
-            .expect("registered before removal")
-            .owner
-            .address,
-        removed_owner.session.owner.address
-    );
-    // Retire both pieces of setup. A removed ID must also be absent from
-    // the durable directory consulted by the supervisor.
-    assert!(registry.entries().sessions.remove(&removed).is_some());
+            .expect("known owner")
+    });
+    door.open(removed.clone(), Default::default())
+        .expect("owner before removal");
     admission.remove_record(&fixture, &removed).await;
 
     let mut sqlite = SqliteConnection::connect_with(
@@ -532,11 +525,29 @@ async fn check_session_lookups(requests: Vec<LookupRequest>, reach: &mut ReachTr
         let (target, kind) = match request {
             LookupRequest::UpdateKnown(index) => {
                 let target = &targets[index];
-                let owner = registry.session(target).expect("known registry owner");
-                assert_eq!(owner.owner.address, expected_owners[index]);
-                assert!(door.existing(target).is_some());
+                let address = door.existing(target).expect("known door address");
+                assert!(Arc::ptr_eq(&address, &expected_owners[index]));
+                let owner = door
+                    .registry_for_test()
+                    .session(target)
+                    .expect("supervisor registry owner");
+                assert_eq!(owner.owner.address, address.snapshots().borrow().owner);
                 reach.mark("known_session_found");
-                update_known_owner(&fixture, target, owner, step as u64, before, &mut sqlite).await;
+                let operation =
+                    record_prompt(&fixture, target, fixture_id(100 + step as u64)).await;
+                admission
+                    .assert_known_prompt(target, operation.clone())
+                    .await;
+                update_known_owner(
+                    &fixture,
+                    target,
+                    owner,
+                    operation,
+                    step as u64,
+                    before,
+                    &mut sqlite,
+                )
+                .await;
                 reach.mark("known_session_mutates_only_own_records");
                 continue;
             }
@@ -550,7 +561,7 @@ async fn check_session_lookups(requests: Vec<LookupRequest>, reach: &mut ReachTr
             LookupRequest::Removed(kind) => (removed.clone(), kind),
         };
         admission.assert_not_found(&target, kind).await;
-        assert!(registry.session(&target).is_none());
+        assert!(door.registry_for_test().session(&target).is_none());
         assert!(door.existing(&target).is_none());
         assert_eq!(read_lookup_rows(&mut sqlite).await, before);
         reach.mark(kind.reach_label());
@@ -566,21 +577,17 @@ async fn check_session_lookups(requests: Vec<LookupRequest>, reach: &mut ReachTr
         reach.mark("multiple_unknown_ids_distinct");
     }
     admission.shutdown().await;
-    stop.cancel();
-    for worker in lane_workers {
-        worker.await.expect("drain the known store lane");
-    }
 }
 
 async fn update_known_owner(
     fixture: &StoreFixture,
     target: &SessionRef,
     owner: RegisteredSession,
+    operation: OperationId,
     step: u64,
     before: LookupRows,
     sqlite: &mut SqliteConnection,
 ) {
-    let operation = record_prompt(fixture, target, fixture_id(100 + step)).await;
     let mark = MarkedInput {
         input: InputId::new(fixture_id(200 + step).to_string()).expect("input ID"),
         operation: operation.clone(),

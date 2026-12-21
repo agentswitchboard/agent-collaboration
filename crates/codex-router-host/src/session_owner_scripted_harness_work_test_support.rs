@@ -374,5 +374,12 @@ pub(in crate::session_owner_scripted_harness_test) async fn exact_prompt_take(
         observations.recv().await,
         Some(ScriptObservation::PromptTaken(offered.clone()))
     );
+    assert!(
+        matches!(
+            observations.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ),
+        "unexpected observation following prompt take"
+    );
     offered
 }

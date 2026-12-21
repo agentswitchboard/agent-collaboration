@@ -10,13 +10,17 @@
 //! send its own session/request_permission for a session.
 
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, WriteHalf};
 
+pub(super) type KnownSessions = Arc<Mutex<BTreeSet<String>>>;
+
 /// The methods the agent has read, and a signal for each new one.
 #[derive(Clone, Default)]
 pub(super) struct ScriptedLineAgent {
+    known_sessions: Option<KnownSessions>,
     methods: Arc<Mutex<Vec<String>>>,
     changed: Arc<tokio::sync::Notify>,
     sessions: Arc<AtomicUsize>,
@@ -78,10 +82,24 @@ impl ScriptedLineAgent {
     pub(super) fn start(
         connection: tokio::io::DuplexStream,
     ) -> (Self, tokio::task::JoinHandle<()>) {
-        let agent = Self::default();
-        let serving = agent.clone();
+        Self::default().spawn(connection)
+    }
+
+    pub(super) fn start_with_sessions(
+        connection: tokio::io::DuplexStream,
+        known_sessions: KnownSessions,
+    ) -> (Self, tokio::task::JoinHandle<()>) {
+        Self {
+            known_sessions: Some(known_sessions),
+            ..Self::default()
+        }
+        .spawn(connection)
+    }
+
+    fn spawn(self, connection: tokio::io::DuplexStream) -> (Self, tokio::task::JoinHandle<()>) {
+        let serving = self.clone();
         let task = tokio::spawn(async move { serving.serve(connection).await });
-        (agent, task)
+        (self, task)
     }
 
     /// Every method read so far, in order.
@@ -420,12 +438,13 @@ impl ScriptedLineAgent {
                 self.changed.notify_waiters();
                 continue;
             };
+            let fault = self.take_fault(method);
             self.methods
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(method.to_owned());
             self.changed.notify_waiters();
-            if let Some(fault) = self.take_fault(method) {
+            if let Some(fault) = fault {
                 if matches!(fault.point, FaultPoint::AfterStreamingChunk) {
                     let session_id = frame
                         .pointer("/params/sessionId")
@@ -472,6 +491,12 @@ impl ScriptedLineAgent {
                     } else {
                         format!("scripted-session-{number}")
                     };
+                    if let Some(sessions) = &self.known_sessions {
+                        sessions
+                            .lock()
+                            .expect("known sessions")
+                            .insert(session_id.clone());
+                    }
                     json!({"jsonrpc": "2.0", "id": id, "result": {
                         "sessionId": session_id,
                         "configOptions": if self.offers_fast.load(Ordering::SeqCst) {
@@ -550,6 +575,17 @@ impl ScriptedLineAgent {
                         continue;
                     }
                     reply
+                }
+                "session/load"
+                    if self.known_sessions.as_ref().is_some_and(|sessions| {
+                        let session = frame
+                            .pointer("/params/sessionId")
+                            .and_then(Value::as_str)
+                            .expect("load session ID");
+                        !sessions.lock().expect("known sessions").contains(session)
+                    }) =>
+                {
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32002,"message":"unknown session"}})
                 }
                 "session/load" | "session/resume" => {
                     let replay = self

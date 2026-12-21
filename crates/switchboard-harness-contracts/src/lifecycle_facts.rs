@@ -24,6 +24,8 @@ pub enum SessionObservation<Event, ItemFact> {
 }
 
 /// Activity observed for the run without attributing a turn or crediting an input.
+/// Idle commits independently of queued dispatch. Silence has no idle timeout:
+/// close, run loss or connection loss clears running activity without an Idle report.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ObservedRunActivity {
     Running,
