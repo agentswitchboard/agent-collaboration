@@ -1,5 +1,6 @@
 use super::super::{CentralCommand, machines, real_central_fixture_test::RealCentralFixture};
 use super::*;
+use central_link_protocol::LinkCallRefusal;
 use serde_json::{Value, json};
 use std::ffi::OsString;
 
@@ -24,6 +25,25 @@ fn repair_and_removal_reject_bad_ids_and_page_limits() {
     ] {
         assert!(parse(args).is_err(), "{args:?}");
     }
+}
+
+#[test]
+fn older_central_unknown_call_is_a_definitive_error_without_retry_guidance() {
+    let mut output = Vec::new();
+    let error = write_answer(
+        false,
+        Some(("retry", ID.parse().unwrap())),
+        Err(PersonLinkError::CallRefused(LinkCallRefusal::UnknownCall)),
+        &mut output,
+    )
+    .unwrap_err();
+
+    assert!(matches!(
+        error,
+        CentralCommandError::PersonLink(PersonLinkError::CallRefused(LinkCallRefusal::UnknownCall))
+    ));
+    assert_eq!(error.outcome_exit_code(), None);
+    assert!(output.is_empty());
 }
 
 #[test]

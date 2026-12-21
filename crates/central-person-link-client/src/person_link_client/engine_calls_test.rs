@@ -4,10 +4,97 @@ use crate::machines::{
     RevokeOrganizationMachineEnrollmentRefusal as MachineRefusal,
     RevokeOrganizationMachineEnrollmentResult as MachineAnswer,
 };
-use central_link_protocol::LinkCallRefusal;
+use crate::{
+    FleetTarget,
+    connection_machine::ConnectionState,
+    person_socket::PersonSocket,
+    test_support::fixture_authority::{
+        ADMIN_AUDIENCE, CLIENT_ID, FixtureCredential, INITIAL_SECONDS, PUBLIC_ORIGIN,
+    },
+};
+use central_link_protocol::{
+    DataFrame, FrameDirection, LinkCallRefusal, LinkFrame, TypedCallResult, encode_text,
+};
+use router_clock::ManualClock;
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
 
 fn operation() -> RequestId {
     "019f0000-0000-7000-8000-00000000c902".parse().unwrap()
+}
+
+#[tokio::test]
+async fn older_central_refuses_each_engine_call_definitively_on_the_same_socket() {
+    let target = FleetTarget::from_json(
+        &serde_json::to_vec(&json!({
+            "issuer": "https://issuer.example.invalid",
+            "organizationId": "019f0000-0000-7000-8000-00000000c801",
+            "centralAdminAudience": ADMIN_AUDIENCE,
+            "ownerFleetCliClientId": CLIENT_ID,
+            "centralPublicOrigin": PUBLIC_ORIGIN,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let clock = Arc::new(ManualClock::new(
+        chrono::DateTime::from_timestamp(INITIAL_SECONDS, 0).unwrap(),
+    ));
+    switchboard_outbound_tls::install_post_quantum_tls_provider().unwrap();
+    let mut client = PersonLinkClient::new(target, FixtureCredential::new(), clock).unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = calls.clone();
+    client.connection.get_mut().state = Some(ConnectionState::Connected(None));
+    client.connection.get_mut().socket = Some(PersonSocket::FailedWrite {
+        on_write: Box::new(move |text| {
+            // A peer predating engineRepair can read the correlation without decoding the RPC.
+            let frame: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(frame["kind"], "callCentral");
+            assert_eq!(frame["request"]["call"], "engineRepair");
+            observed
+                .lock()
+                .unwrap()
+                .push(frame["request"]["envelope"]["body"]["operation"].clone());
+            let reply = LinkFrame::Data(DataFrame::CentralCallReply {
+                correlation_id: serde_json::from_value(frame["correlationId"].clone()).unwrap(),
+                result: Box::new(TypedCallResult::Refused {
+                    reason: LinkCallRefusal::UnknownCall,
+                }),
+            });
+            VecDeque::from([encode_text(&reply, FrameDirection::ToRouter).unwrap()])
+        }),
+        replies: VecDeque::new(),
+    });
+
+    let attempt = "019f0000-0000-7000-8000-00000000c903".parse().unwrap();
+    let refused = PersonLinkError::CallRefused(LinkCallRefusal::UnknownCall);
+    assert_eq!(
+        repair_outcome(
+            operation(),
+            Err(CallFailure::AfterFirstWrite(refused.clone()))
+        ),
+        Err(refused.clone())
+    );
+    assert_eq!(client.engine_health().await, Err(refused.clone()));
+    assert_eq!(
+        client.engine_retired(None, 1.try_into().unwrap()).await,
+        Err(refused.clone())
+    );
+    assert_eq!(
+        client.engine_retry(attempt, Some(operation())).await,
+        Err(refused.clone())
+    );
+    assert_eq!(client.engine_discard(attempt, None).await, Err(refused));
+    assert_eq!(
+        *calls.lock().unwrap(),
+        ["health", "listRetired", "retry", "discard"]
+    );
+    assert!(matches!(
+        client.connection.get_mut().state,
+        Some(ConnectionState::Connected(None))
+    ));
 }
 
 #[test]
