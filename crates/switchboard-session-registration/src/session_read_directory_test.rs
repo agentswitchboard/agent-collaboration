@@ -1,6 +1,6 @@
 //! The read directory over a real provider session store and a real credentials store.
 
-use std::sync::Mutex as StdMutex;
+use std::{future::Future, sync::Mutex as StdMutex, task::Poll};
 
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess};
 use serde_json::json;
@@ -359,7 +359,11 @@ async fn committed_endpoint_disagreement_and_withdrawal_hide_the_same_binding_fr
     let id = read_id("in-workspace");
     let machine = "019abcde-f001-7a23-8b45-6789abcdef21".parse().unwrap();
     let org = "019abcde-f001-7a23-8b45-6789abcdef22";
-    let (mut registrations, mut credentials) = rig.directory.subscribe_commits().await;
+    let BindingChanges {
+        sessions: mut registrations,
+        mut credentials,
+        read_scope,
+    } = rig.directory.subscribe_commits().await;
     rig.record(id.as_str()).await;
     assert!(registrations.has_changed().unwrap());
     registrations.borrow_and_update();
@@ -407,4 +411,37 @@ async fn committed_endpoint_disagreement_and_withdrawal_hide_the_same_binding_fr
         );
     }
     assert!(!registrations.has_changed().unwrap());
+    assert!(!read_scope.has_changed().unwrap());
+}
+
+#[tokio::test]
+async fn installing_read_scope_withdraws_a_binding_without_store_commits() {
+    let rig = Rig::open().await;
+    let id = read_id("in-workspace");
+    rig.record(id.as_str()).await;
+    rig.bind_to_workspace(id.as_str(), 1).await;
+    let mut changes = rig.directory.binding_changes().await.unwrap();
+    assert!(rig.directory.locate(&id).await.is_some());
+    let previous = *changes.read_scope.borrow();
+
+    rig.sessions
+        .lock()
+        .await
+        .restrict_registered_reads(|_, _| false);
+
+    assert!(!changes.sessions.has_changed().unwrap());
+    assert!(!changes.credentials.has_changed().unwrap());
+    assert!(
+        changes.read_scope.has_changed().unwrap(),
+        "install did not publish read scope"
+    );
+    {
+        let wake = changes.changed();
+        tokio::pin!(wake);
+        let observed = std::future::poll_fn(|cx| Poll::Ready(wake.as_mut().poll(cx))).await;
+        assert!(matches!(observed, Poll::Ready(Ok(()))));
+    }
+    assert_eq!(*changes.read_scope.borrow(), previous + 1);
+    assert!(!changes.read_scope.has_changed().unwrap());
+    assert!(rig.directory.locate(&id).await.is_none());
 }

@@ -3,6 +3,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use tokio::sync::watch;
 
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_ports::VerifiedReadPrincipal;
@@ -49,10 +50,23 @@ pub type DirectoryLookup<'call, Found> =
 
 /// Keeps the two stores stable through the synchronous release callback.
 pub type BindingLease<'a> = Box<dyn Send + 'a>;
-pub type BindingChanges = (
-    tokio::sync::watch::Receiver<u64>,
-    tokio::sync::watch::Receiver<u64>,
-);
+
+pub struct BindingChanges {
+    pub sessions: watch::Receiver<u64>,
+    pub credentials: watch::Receiver<u64>,
+    pub read_scope: watch::Receiver<u64>,
+}
+
+impl BindingChanges {
+    /// Every wake requires a fresh lookup, including a scope change without a write.
+    pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        tokio::select! {
+            result = self.sessions.changed() => result,
+            result = self.credentials.changed() => result,
+            result = self.read_scope.changed() => result,
+        }
+    }
+}
 
 /// The Router's own map from a session's read address to its log. Looking a session up never
 /// loads or starts it.

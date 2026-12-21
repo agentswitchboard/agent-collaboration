@@ -56,14 +56,22 @@ impl ProviderOperationStore {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    #[must_use]
+    pub fn subscribe_read_scope_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.read_scope_changes.subscribe()
+    }
+
     pub fn restrict_registered_reads(
         &mut self,
         current_enrollment: impl Fn(&SessionRef, &ProviderRegistrationAttachment) -> bool
         + Send
         + Sync
         + 'static,
-    ) {
+    ) -> crate::ReadScopeNotifier {
         self.registration_read_scope = Some(Box::new(current_enrollment));
+        let notifier = crate::ReadScopeNotifier(self.read_scope_changes.clone());
+        notifier.notify();
+        notifier
     }
 
     /// Resolve the exact registered row without returning its binding outside the read scope.

@@ -123,10 +123,7 @@ fn durable_enrollment_fallback_allowed_until_authoritative_denial() {
         enrollment_store: None,
     };
     let (ctx_tx, ctx_rx) = watch::channel(connecting_context);
-    let port = super::CentralWorkPort {
-        context: ctx_rx,
-        link: link_rx,
-    };
+    let port = super::CentralWorkPort::new(ctx_rx, link_rx);
     assert!(port.allows_durable_enrollment_fallback());
 
     ctx_tx.send_replace(WorkCallContext {
@@ -145,4 +142,35 @@ fn durable_enrollment_fallback_allowed_until_authoritative_denial() {
 
     ctx_tx.send_replace(running_context(None));
     assert!(port.allows_durable_enrollment_fallback());
+}
+
+#[tokio::test]
+async fn link_watcher_survives_lane_drop_and_attaches_to_each_replacement() {
+    use futures_util::FutureExt;
+    use tokio::sync::watch;
+
+    let (context, context_rx) = watch::channel(running_context(None));
+    let (link, link_rx) = watch::channel(LinkStatus::Connecting);
+    let port = super::CentralWorkPort::new(context_rx, link_rx);
+    let mut changes = port.subscribe_registered_link();
+    assert!(changes.changed().now_or_never().is_none());
+    link.send_replace(connected_link());
+    assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
+
+    for _ in 0..2 {
+        // Drop the only owner of the old lane. Its closure and the new context
+        // are both ready; the watcher drains the lane first.
+        drop(context.send_replace(running_context(None)));
+        assert!(
+            matches!(changes.changed().now_or_never(), Some(Ok(()))),
+            "old lane drop"
+        );
+        assert!(
+            matches!(changes.changed().now_or_never(), Some(Ok(()))),
+            "replacement context"
+        );
+        assert!(changes.changed().now_or_never().is_none());
+    }
+    drop(context);
+    assert!(matches!(changes.changed().now_or_never(), Some(Err(_))));
 }

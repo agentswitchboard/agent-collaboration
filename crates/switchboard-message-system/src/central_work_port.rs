@@ -138,6 +138,44 @@ pub(crate) struct WorkCallContext {
 pub struct CentralWorkPort {
     context: watch::Receiver<WorkCallContext>,
     link: watch::Receiver<LinkStatus>,
+    #[cfg(feature = "call-lane-test-support")]
+    fixture_senders: Option<(watch::Sender<WorkCallContext>, watch::Sender<LinkStatus>)>,
+}
+
+/// A wake means the caller must resample registration, even when several edges coalesced.
+pub struct RegisteredLinkWatcher {
+    context: watch::Receiver<WorkCallContext>,
+    link: watch::Receiver<LinkStatus>,
+    lane_changes: Option<watch::Receiver<u64>>,
+}
+
+impl RegisteredLinkWatcher {
+    pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        tokio::select! {
+            biased;
+            changed = async {
+                match &mut self.lane_changes {
+                    Some(lane) => lane.changed().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                // A retired lane can disappear before we observe its replacement.
+                if changed.is_err() {
+                    self.lane_changes = None;
+                }
+            }
+            changed = self.context.changed() => {
+                changed?;
+                self.lane_changes = self.context.borrow_and_update().lane.as_ref()
+                    .map(CentralCallHandle::subscribe_link_changes);
+            }
+            changed = self.link.changed() => {
+                changed?;
+                self.link.borrow_and_update();
+            }
+        }
+        Ok(())
+    }
 }
 
 impl CentralWorkPort {
@@ -159,10 +197,11 @@ impl CentralWorkPort {
             ended_enrollment: None,
             enrollment_store: None,
         };
-        Self::new(
-            watch::channel(context).1,
-            watch::channel(LinkStatus::Connected { machine_id }).1,
-        )
+        let (context_tx, context) = watch::channel(context);
+        let (link_tx, link) = watch::channel(LinkStatus::Connected { machine_id });
+        let mut port = Self::new(context, link);
+        port.fixture_senders = Some((context_tx, link_tx));
+        port
     }
 
     /// Read the exact durable enrollment backing the active message unit.
@@ -204,7 +243,12 @@ impl CentralWorkPort {
         context: watch::Receiver<WorkCallContext>,
         link: watch::Receiver<LinkStatus>,
     ) -> Self {
-        Self { context, link }
+        Self {
+            context,
+            link,
+            #[cfg(feature = "call-lane-test-support")]
+            fixture_senders: None,
+        }
     }
 
     pub(crate) fn is_connected(&self) -> bool {
@@ -265,13 +309,29 @@ impl CentralWorkPort {
         }
     }
 
+    #[must_use]
+    pub fn subscribe_registered_link(&self) -> RegisteredLinkWatcher {
+        let mut context = self.context.clone();
+        let mut link = self.link.clone();
+        let lane_changes = context
+            .borrow_and_update()
+            .lane
+            .as_ref()
+            .map(CentralCallHandle::subscribe_link_changes);
+        link.borrow_and_update();
+        RegisteredLinkWatcher {
+            context,
+            link,
+            lane_changes,
+        }
+    }
+
     /// Wait for a new work attempt, or an authoritative loss of enrollment.
     pub async fn next_registered_link(
         &self,
         previous: Option<&RegisteredWorkLink>,
     ) -> Option<Result<RegisteredWorkLink, CentralWorkRefusal>> {
-        let mut status = self.link.clone();
-        let mut context = self.context.clone();
+        let mut changes = self.subscribe_registered_link();
         loop {
             match self.registered_link() {
                 Ok(link) if previous != Some(&link) => return Some(Ok(link)),
@@ -287,10 +347,7 @@ impl CentralWorkPort {
                 }
                 _ => {}
             }
-            tokio::select! {
-                changed = status.changed() => changed.ok()?,
-                changed = context.changed() => changed.ok()?,
-            }
+            changes.changed().await.ok()?;
         }
     }
 

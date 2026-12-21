@@ -43,7 +43,12 @@ impl ProviderSessionRegistration {
     where
         Close: Future<Output = ()> + Send,
     {
-        self.install_read_scope().await;
+        // The install itself wakes readers. Capture any link change they could miss.
+        let link_watcher = self.calls.subscribe_registered_link();
+        let scope_notifier = self.install_read_scope().await;
+        #[cfg(any(test, feature = "test-support"))]
+        self.after_scope_install.reached().await;
+        self.forward_link_changes(link_watcher, scope_notifier, stopped.clone(), tasks);
         let (snapshot, initial_scan) = match self.load_startup_snapshot().await {
             Ok(rows) => (StartupSnapshotState::Loaded(rows), Ok(())),
             Err(error) => (StartupSnapshotState::Pending, Err(error)),
@@ -59,18 +64,6 @@ impl ProviderSessionRegistration {
             }
         });
         initial_scan
-    }
-
-    async fn install_read_scope(&self) {
-        let mut store = self.store.lock().await;
-        let calls = self.calls.clone();
-        let read_custody = self.read_custody.clone();
-        store.restrict_registered_reads(move |target, attachment| {
-            read_custody.allows(target)
-                && calls
-                    .registered_link()
-                    .is_ok_and(|link| attachment_uses_link(attachment, &link))
-        });
     }
 
     async fn load_startup_snapshot(&self) -> Result<Vec<StartupRegistration>, RegistrationFailure> {

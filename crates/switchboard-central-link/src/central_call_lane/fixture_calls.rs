@@ -5,6 +5,18 @@ use super::{
 };
 
 impl CentralCallHandle {
+    pub fn retire_for_test(&self, attempt: &ConnectionAttempt) {
+        self.retire(attempt, super::CallEnding::SettingsChanged);
+    }
+
+    pub fn end_enrollment_for_test(&self) {
+        self.enrollment_ended();
+    }
+
+    pub fn new_binding_for_test(&self) {
+        self.new_binding();
+    }
+
     pub fn open_registered_for_test(
         &self,
         clock: Arc<dyn RuntimeClock>,

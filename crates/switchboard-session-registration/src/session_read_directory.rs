@@ -75,9 +75,19 @@ impl StoredSessionReadDirectory {
     }
 
     pub async fn subscribe_commits(&self) -> BindingChanges {
-        let sessions = self.sessions.lock().await.subscribe_commits();
+        let (sessions, read_scope) = {
+            let store = self.sessions.lock().await;
+            (
+                store.subscribe_commits(),
+                store.subscribe_read_scope_changes(),
+            )
+        };
         let credentials = self.credentials.lock().await.subscribe_commits();
-        (sessions, credentials)
+        BindingChanges {
+            sessions,
+            credentials,
+            read_scope,
+        }
     }
 
     /// Read both sides under the same lock order as a guarded release.
@@ -163,6 +173,25 @@ impl StoredSessionReadDirectory {
         );
         entry.workspace_id = workspace_id;
         Some(entry)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl crate::ProviderSessionRegistration {
+    /// Directory for a fixture with saved sessions and no running agents.
+    #[must_use]
+    pub fn saved_read_directory_for_test(&self) -> StoredSessionReadDirectory {
+        struct SavedOnly;
+        impl LiveSessions for SavedOnly {
+            fn is_running(&self, _: &SessionRef) -> bool {
+                false
+            }
+        }
+        StoredSessionReadDirectory::new(
+            self.store.clone(),
+            self.credentials.clone(),
+            Arc::new(SavedOnly),
+        )
     }
 }
 

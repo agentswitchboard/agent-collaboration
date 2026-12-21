@@ -9,7 +9,7 @@ use std::{
 use switchboard_message_system::RegisteredWorkLink;
 use switchboard_session_store::{
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationState,
-    ProviderSessionBinding,
+    ProviderSessionBinding, ReadScopeNotifier,
 };
 use tokio_util::sync::CancellationToken;
 use workspace_ids::CentralSessionId;
@@ -159,7 +159,13 @@ pub(super) fn save_disposition(
 
 /// The persisted binding remains private until Host startup opens it with MustExist.
 #[derive(Clone, Default)]
-pub(super) struct StartupReadCustody(Arc<RwLock<ReadScope>>);
+pub(super) struct StartupReadCustody(Arc<RwLock<CustodyInner>>);
+
+#[derive(Default)]
+struct CustodyInner {
+    scope: ReadScope,
+    notifier: Option<ReadScopeNotifier>,
+}
 
 enum ReadScope {
     Pending { live_launches: BTreeSet<SessionRef> },
@@ -175,17 +181,27 @@ impl Default for ReadScope {
 }
 
 impl StartupReadCustody {
+    pub(super) fn attach_notifier(&self, notifier: ReadScopeNotifier) {
+        let mut inner = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        inner.notifier = Some(notifier.clone());
+        let loaded = matches!(inner.scope, ReadScope::Loaded { .. });
+        drop(inner);
+        if loaded {
+            notifier.notify();
+        }
+    }
+
     pub(super) fn note_live_launch(&self, target: &SessionRef) {
         if let ReadScope::Pending { live_launches } =
-            &mut *self.0.write().unwrap_or_else(PoisonError::into_inner)
+            &mut self.0.write().unwrap_or_else(PoisonError::into_inner).scope
         {
             live_launches.insert(target.clone());
         }
     }
 
     pub(super) fn install(&self, rows: &mut Vec<(SessionRef, ProviderRegistrationState)>) {
-        let mut scope = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        if let ReadScope::Pending { live_launches } = &*scope {
+        let mut inner = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        if let ReadScope::Pending { live_launches } = &inner.scope {
             rows.retain(|(target, state)| {
                 !matches!(state, ProviderRegistrationState::Launched { .. })
                     || !live_launches.contains(target)
@@ -196,19 +212,27 @@ impl StartupReadCustody {
             .filter(|(_, row)| matches!(row, ProviderRegistrationState::Registered { .. }))
             .map(|(target, _)| target.clone())
             .collect();
-        *scope = ReadScope::Loaded { waiting };
+        inner.scope = ReadScope::Loaded { waiting };
+        let notifier = inner.notifier.clone();
+        drop(inner);
+        if let Some(notifier) = notifier {
+            notifier.notify();
+        }
     }
 
     pub(super) fn allows(&self, target: &SessionRef) -> bool {
-        matches!(&*self.0.read().unwrap_or_else(PoisonError::into_inner),
+        matches!(&self.0.read().unwrap_or_else(PoisonError::into_inner).scope,
             ReadScope::Loaded { waiting } if !waiting.contains(target))
     }
 
     pub(super) fn checked(&self, target: &SessionRef) {
-        if let ReadScope::Loaded { waiting } =
-            &mut *self.0.write().unwrap_or_else(PoisonError::into_inner)
+        let mut inner = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        if let ReadScope::Loaded { waiting } = &mut inner.scope
+            && waiting.remove(target)
+            && let Some(notifier) = inner.notifier.clone()
         {
-            waiting.remove(target);
+            drop(inner);
+            notifier.notify();
         }
     }
 }
