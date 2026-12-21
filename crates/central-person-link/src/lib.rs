@@ -23,10 +23,11 @@ use central_link_protocol::{
     person_link_rpc::{
         CreateOrganizationWorkspace, FetchPersonInbox, IssueMachineCapabilityTicket,
         ListOrganizationMachines, ListOrganizationWorkspaces, ListPersonSessions, ListThreadPosts,
-        ListWorkspaceThreads, LookupOrganizationWorkspace, OrganizationTicketSigningKeysRequest,
-        PersonSessionApprovalOp, PostToThread, ReadOrganizationChangeRecords,
-        RevokeOrganizationMachineEnrollment, SendPersonDirectNudge, SetMachineWorkspaceAllowance,
-        UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp, WorkspaceMembershipRequest,
+        ListWorkspaceThreads, LookupOrganizationWorkspace, OrganizationEngineRepairRequest,
+        OrganizationTicketSigningKeysRequest, PersonSessionApprovalOp, PostToThread,
+        ReadOrganizationChangeRecords, RevokeOrganizationMachineEnrollment, SendPersonDirectNudge,
+        SetMachineWorkspaceAllowance, UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp,
+        WorkspaceMembershipRequest,
     },
     session_create_rpc::CreateRemoteSessionRequest,
     ticket_authority_feed::{
@@ -55,6 +56,10 @@ pub enum PersonFrame {
     ReadChangeRecords {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, ReadOrganizationChangeRecords>,
+    },
+    EngineRepair {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, OrganizationEngineRepairRequest>,
     },
     RevokeMachineEnrollment {
         correlation: CorrelationId,
@@ -237,6 +242,25 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                 correlation_id,
                 request,
             }) if !gateway_permits(connection, request) => {
+                if let CentralCall::EngineRepair(envelope) = request.as_ref() {
+                    use central_link_protocol::{
+                        CentralCallReply, TypedCallResult,
+                        person_link_rpc::{
+                            OrganizationEngineRepairRefusal, OrganizationEngineRepairReply,
+                        },
+                    };
+                    return reply(DataFrame::CentralCallReply {
+                        correlation_id: correlation_id.clone(),
+                        result: Box::new(TypedCallResult::Answered {
+                            reply: CentralCallReply::EngineRepair(Envelope {
+                                target: envelope.target.clone(),
+                                body: OrganizationEngineRepairReply::Refused {
+                                    reason: OrganizationEngineRepairRefusal::NotPermitted {},
+                                },
+                            }),
+                        }),
+                    });
+                }
                 return refusal(correlation_id.clone(), LinkCallRefusal::NotPermitted);
             }
             LinkFrame::Data(DataFrame::SubscribeTicketAuthority(subscribe)) => {
@@ -296,6 +320,12 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                 if &request.target == connection.organization() =>
             {
                 PersonFrame::ReadChangeRecords {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
+            CentralCall::EngineRepair(request) if &request.target == connection.organization() => {
+                PersonFrame::EngineRepair {
                     correlation: correlation_id,
                     request,
                 }
@@ -505,6 +535,7 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::OrganizationTicketSigningKeys(_)
             | CentralCall::ReadOrganizationChangeRecords(_)
             | CentralCall::RevokeOrganizationMachineEnrollment(_)
+            | CentralCall::EngineRepair(_)
             | CentralCall::ListOrganizationMachines(_)
             | CentralCall::SetMachineWorkspaceAllowance(_)
             | CentralCall::WorkspaceCollaboration(_)

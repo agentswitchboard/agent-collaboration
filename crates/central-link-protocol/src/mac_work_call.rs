@@ -243,6 +243,7 @@ impl MacReplyExpectation {
             | CentralCall::DecidePersonApproval(_)
             | CentralCall::RecordOwnerDecision(_)
             | CentralCall::RevokeOrganizationMachineEnrollment(_)
+            | CentralCall::EngineRepair(_)
             | CentralCall::ListOrganizationMachines(_)
             | CentralCall::SetMachineWorkspaceAllowance(_)
             | CentralCall::WorkspaceCollaboration(_)

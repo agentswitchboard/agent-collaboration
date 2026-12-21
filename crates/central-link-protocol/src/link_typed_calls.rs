@@ -11,8 +11,8 @@ use crate::{
     mcp_control_plane_rpc::McpPersonRpc,
     owner_decision_rpc::RecordOwnerDecisionRpc,
     person_link_rpc::{
-        CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, FetchPersonInboxRpc,
-        IssueMachineCapabilityTicketRpc, ListOrganizationMachinesRpc,
+        CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, EngineRepairRpc,
+        FetchPersonInboxRpc, IssueMachineCapabilityTicketRpc, ListOrganizationMachinesRpc,
         ListOrganizationWorkspacesRpc, ListPersonApprovalsRpc, ListPersonSessionsRpc,
         ListThreadPostsRpc, ListWorkspaceThreadsRpc, LookupOrganizationWorkspaceRpc,
         OrganizationTicketSigningKeysRpc, PersonSessionApprovalRpc, PostToThreadRpc,
@@ -315,6 +315,7 @@ register_calls! {
     "organizationTicketSigningKeys" => OrganizationTicketSigningKeys(OrganizationTicketSigningKeysRpc),
     "readOrganizationChangeRecords" => ReadOrganizationChangeRecords(ReadOrganizationChangeRecordsRpc),
     "revokeOrganizationMachineEnrollment" => RevokeOrganizationMachineEnrollment(RevokeOrganizationMachineEnrollmentRpc),
+    "engineRepair" => EngineRepair(EngineRepairRpc),
     "listOrganizationMachines" => ListOrganizationMachines(ListOrganizationMachinesRpc),
     "setMachineWorkspaceAllowance" => SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowanceRpc),
     "listPersonApprovals" => ListPersonApprovals(ListPersonApprovalsRpc),

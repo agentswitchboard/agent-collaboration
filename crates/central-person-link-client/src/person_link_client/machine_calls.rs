@@ -2,13 +2,14 @@
 use central_link_protocol::person_link_rpc::{
     ListOrganizationMachines, MachineAllowanceState, OrganizationMachine,
     OrganizationMachineStateFilter, PERSON_MACHINE_PAGE_LIMIT, PersonMachinePageLimit,
+    RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentResult as Removal,
     SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
 };
 use workspace_ids::{MachineId, RequestId, WorkspaceId};
 
 use super::{Answered, CallFailure, PersonLinkClient, WriteProgress};
 use crate::{
-    PersonLinkError, clock_uuid,
+    PersonLinkError,
     connection_machine::{PersonCall, PersonReply},
 };
 
@@ -77,9 +78,43 @@ impl PersonLinkClient {
         allowance_outcome(reply)
     }
 
-    fn mint_operation_id(&self) -> Result<RequestId, PersonLinkError> {
-        RequestId::try_from(clock_uuid(self.clock.now().unix_millis()).to_string())
-            .map_err(|_| PersonLinkError::RequestId)
+    /// The operation ID correlates audit entries. A repeat observes the current enrollment state.
+    pub async fn revoke_machine_enrollment(
+        &mut self,
+        enrollment_id: fleet_identity_protocol::EnrollmentId,
+        operation_id: Option<RequestId>,
+    ) -> Result<Removal, PersonLinkError> {
+        let operation_id = self.write_id(operation_id)?;
+        let reply = self
+            .call_with_progress(PersonCall::RevokeMachine(
+                RevokeOrganizationMachineEnrollment {
+                    operation_id: operation_id.clone(),
+                    enrollment_id,
+                },
+            ))
+            .await;
+        revocation_outcome(operation_id, reply)
+    }
+}
+
+pub(super) fn revocation_outcome(
+    operation_id: RequestId,
+    reply: Result<Answered, CallFailure>,
+) -> Result<Removal, PersonLinkError> {
+    match reply {
+        Ok(Answered {
+            reply: PersonReply::MachineRevocation(Removal::Refused { .. }),
+            write_progress: WriteProgress::Replay,
+        }) => Err(PersonLinkError::MachineRevocationAnswerLost { operation_id }),
+        Ok(Answered {
+            reply: PersonReply::MachineRevocation(answer),
+            ..
+        }) => Ok(answer),
+        Err(CallFailure::AfterFirstWrite(error @ PersonLinkError::CallRefused(_))) => Err(error),
+        Err(failure @ CallFailure::BeforeWrite(_)) => Err(failure.read_error()),
+        Ok(_) | Err(CallFailure::AfterFirstWrite(_) | CallFailure::AfterReplay(_)) => {
+            Err(PersonLinkError::MachineRevocationAnswerLost { operation_id })
+        }
     }
 }
 

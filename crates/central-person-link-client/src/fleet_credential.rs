@@ -187,17 +187,17 @@ impl FleetAccessGrant {
         if response.status() != StatusCode::OK {
             return Err(PersonLinkError::MintRefused(response.status()));
         }
-        let invalid = PersonLinkError::InvalidMintResponse;
-        let body = read_token_body(&mut response).await.ok_or(invalid)?;
+        const INVALID: PersonLinkError = PersonLinkError::InvalidMintResponse;
+        let body = read_token_body(&mut response).await.ok_or(INVALID)?;
         CliWsUpgrade::decode(&body, target)
     }
 }
 
 impl CliWsUpgrade {
     fn decode(body: &[u8], target: &FleetTarget) -> Result<Self, PersonLinkError> {
-        let invalid = PersonLinkError::InvalidMintResponse;
+        const INVALID: PersonLinkError = PersonLinkError::InvalidMintResponse;
         let CliWsTokenResponse { token, url } =
-            serde_json::from_slice(body).map_err(|_| invalid)?;
+            serde_json::from_slice(body).map_err(|_| INVALID)?;
         let expected_path = format!(
             "/v1/organizations/{}/ws/cli",
             target.organization().as_str()
@@ -205,7 +205,7 @@ impl CliWsUpgrade {
         let (authority, path) = url
             .strip_prefix("wss://")
             .and_then(|url| url.split_once('/'))
-            .ok_or(invalid)?;
+            .ok_or(INVALID)?;
         if authority.is_empty()
             || authority.contains(['@', '\\', '?', '#'])
             || authority
@@ -218,9 +218,9 @@ impl CliWsUpgrade {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         {
-            return Err(invalid);
+            return Err(INVALID);
         }
-        let url = Url::parse(&url).map_err(|_| invalid)?;
+        let url = Url::parse(&url).map_err(|_| INVALID)?;
         if url.scheme() != "wss"
             || url.path() != expected_path
             || !url.username().is_empty()
@@ -229,7 +229,7 @@ impl CliWsUpgrade {
             || url.fragment().is_some()
             || (url.host(), url.port_or_known_default()) != target.central_ws_origin()
         {
-            return Err(invalid);
+            return Err(INVALID);
         }
         Ok(CliWsUpgrade { token, url })
     }

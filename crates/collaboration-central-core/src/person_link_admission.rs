@@ -7,6 +7,7 @@ mod board_reads;
 mod board_reply_budget;
 mod board_seated_actors;
 mod change_record_projection;
+mod engine_repair;
 mod frame_turns;
 mod machine_management;
 mod machine_revocation;
@@ -31,7 +32,7 @@ use crate::{
 use central_link_protocol::{
     LinkCallRefusal, LinkFrame, TypedCallResult,
     person_link_rpc::{
-        CreateOrganizationWorkspaceRpc, IssueMachineCapabilityTicketRpc,
+        CreateOrganizationWorkspaceRpc, EngineRepairRpc, IssueMachineCapabilityTicketRpc,
         ListOrganizationMachinesRpc, ListOrganizationWorkspacesRpc, ListPersonSessionsRpc,
         LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
         RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc,
@@ -329,6 +330,36 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     request.target,
                     answer,
                 )?
+            }
+            PersonFrame::EngineRepair {
+                correlation,
+                request,
+            } if request.body.is_read() => organization_read_reply::<EngineRepairRpc>(
+                correlation,
+                request.target,
+                self.read_engine_repair_on_person_link(connection, request.body)
+                    .await,
+            ),
+            PersonFrame::EngineRepair {
+                correlation,
+                request,
+            } => {
+                let now = self.execution.now()?;
+                if !connection.is_current(now.timestamp_millis()) {
+                    return Ok(PersonLinkReply::Reconnect);
+                }
+                let answer = self
+                    .mutate_engine_repair_on_person_link(
+                        connection,
+                        request.body,
+                        now,
+                        &organization,
+                        &person,
+                    )
+                    .await;
+                drop(turn);
+                let _ = self.after_event().await;
+                committed_write_reply::<EngineRepairRpc>(correlation, request.target, answer)?
             }
             PersonFrame::RevokeMachineEnrollment {
                 correlation,

@@ -34,6 +34,7 @@ pub(super) fn person_frame_needs_central_turn(frame: &PersonFrame) -> bool {
             WorkspaceJoinRequestOp::ListMyJoinRequests { .. }
                 | WorkspaceJoinRequestOp::ListWorkspaceJoinRequests { .. }
         ),
+        PersonFrame::EngineRepair { request, .. } => !request.body.is_read(),
         PersonFrame::PersonSessionApproval { request, .. } => !request.body.is_read(),
         PersonFrame::McpPerson { request, .. } => request.body.mutates(),
         PersonFrame::Approval { operation, .. } => {

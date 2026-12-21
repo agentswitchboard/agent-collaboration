@@ -143,6 +143,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::CreateWorkspace { .. }
             | PersonFrame::LookupWorkspace { .. }
             | PersonFrame::ReadChangeRecords { .. }
+            | PersonFrame::EngineRepair { .. }
             | PersonFrame::RevokeMachineEnrollment { .. }
             | PersonFrame::ListMachines { .. }
             | PersonFrame::SetMachineWorkspaceAllowance { .. }

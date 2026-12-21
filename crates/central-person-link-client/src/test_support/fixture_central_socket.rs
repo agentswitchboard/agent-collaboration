@@ -151,6 +151,10 @@ async fn relay(
                         if downstream.send(Message::Text(text.into())).await.is_err() { return }
                         continue;
                     }
+                } else if let CentralCall::EngineRepair(request) = &*request {
+                    assert_eq!(request.target.as_str(), signin.person.organization);
+                } else if let CentralCall::RevokeOrganizationMachineEnrollment(request) = &*request {
+                    assert_eq!(request.target.as_str(), signin.person.organization);
                 } else if let CentralCall::ListOrganizationMachines(request) = &*request {
                     assert_eq!(request.target.as_str(), signin.person.organization);
                 } else if let CentralCall::SetMachineWorkspaceAllowance(request) = &*request {

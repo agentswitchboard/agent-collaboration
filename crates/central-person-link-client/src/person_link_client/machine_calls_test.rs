@@ -295,3 +295,67 @@ async fn list_machines_refuses_a_cursor_that_does_not_advance() {
     assert_eq!(refused, Err(PersonLinkError::MachineCursor));
     assert_eq!(requests.lock().unwrap().len(), 2);
 }
+#[tokio::test]
+async fn unanswered_repairs_and_removal_report_the_operation_that_was_sent() {
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let mut identities = Vec::new();
+    for operation in ["retry", "discard", "remove"] {
+        let written = observed.clone();
+        let mut client = connected_client(move |text| {
+            let LinkFrame::Data(DataFrame::CallCentral { request, .. }) =
+                decode_text(text, FrameDirection::ToCentral).unwrap()
+            else {
+                panic!("expected a Central call")
+            };
+            use central_link_protocol::person_link_rpc::OrganizationEngineRepairRequest;
+            let id = match *request {
+                CentralCall::EngineRepair(Envelope {
+                    body: OrganizationEngineRepairRequest::Retry { operation_id, .. },
+                    ..
+                }) if operation == "retry" => operation_id,
+                CentralCall::EngineRepair(Envelope {
+                    body: OrganizationEngineRepairRequest::Discard { operation_id, .. },
+                    ..
+                }) if operation == "discard" => operation_id,
+                CentralCall::RevokeOrganizationMachineEnrollment(envelope)
+                    if operation == "remove" =>
+                {
+                    envelope.body.operation_id
+                }
+                _ => panic!("wrong request for {operation}"),
+            };
+            written.lock().unwrap().push(id);
+            VecDeque::new()
+        });
+        let error = match operation {
+            "retry" => client
+                .engine_retry(FIRST.parse().unwrap(), None)
+                .await
+                .unwrap_err(),
+            "discard" => client
+                .engine_discard(FIRST.parse().unwrap(), Some(SECOND.parse().unwrap()))
+                .await
+                .unwrap_err(),
+            _ => client
+                .revoke_machine_enrollment(FIRST.to_owned().try_into().unwrap(), None)
+                .await
+                .unwrap_err(),
+        };
+        let id = match error {
+            PersonLinkError::EngineRepairAnswerLost { operation_id } if operation != "remove" => {
+                operation_id
+            }
+            PersonLinkError::MachineRevocationAnswerLost { operation_id }
+                if operation == "remove" =>
+            {
+                operation_id
+            }
+            other => panic!("unexpected {operation} error: {other:?}"),
+        };
+        if operation == "discard" {
+            assert_eq!(id.as_str(), SECOND);
+        }
+        identities.push(id);
+    }
+    assert_eq!(*observed.lock().unwrap(), identities);
+}

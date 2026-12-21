@@ -40,6 +40,8 @@ mod engine_failing_retry;
 mod engine_notice_corrupt_index;
 mod engine_notice_isolation;
 mod engine_owner_guards;
+mod engine_repair;
+mod engine_repair_history;
 mod engine_stateful;
 mod engine_stateful_attempts;
 mod engine_unit_revival;
