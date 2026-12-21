@@ -295,6 +295,7 @@ async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
         assert_eq!(store_revisions(), before_connect, "commit on reconnect");
     })
     .await;
+    drop((directory, registrar));
     stack.stop().await;
     stack.central.close().await.expect("Central stops");
 }
