@@ -510,3 +510,7 @@ pub(crate) use creation::{OwnerCreateFailure, OwnerCreateReport};
 
 #[path = "session_owner_door_recovery.rs"]
 mod recovery;
+
+#[cfg(test)]
+#[path = "session_owner_panic_and_non_input_recovery_test.rs"]
+mod panic_recovery;

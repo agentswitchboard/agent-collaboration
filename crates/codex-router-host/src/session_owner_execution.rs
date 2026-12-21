@@ -1,5 +1,7 @@
 //! Execute the effects of one adopted session owner.
 
+#[cfg(test)]
+use crate::session_owner_preparation_fixture::ControllerPanic;
 #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
 use crate::session_owner_work_observation::{WorkObservationKind, WorkObservationSink};
 use crate::{
@@ -18,11 +20,11 @@ use provider_session_machines::{
     harness_lifecycle::{ActivationSetup, ApprovalLease, Held, OpenAttempt, owner_event_for_close},
     session_owner::{
         AuthorizedWork, CancelDrainStart, CancelDrainWait, CancelReservationRefusal,
-        DispatchAuthorization, DispatchResult, OwnerAddress, OwnerEffect, OwnerEvent,
+        DispatchAuthorization, DispatchResult, OwnerAddress, OwnerEffect, OwnerEvent, OwnerInput,
         PreparationStage, PublicationBatch, PublicationFact, RefusedWorkMove, ReplyAdmission,
         ReservedWorkReply, RestorePreparation, SessionOwnerReply, SessionWireRequest,
-        SessionWireResult, SettingOffer, SteerIdlePolicy, SteerOrigin, TurnDispatchMark,
-        TurnMembership, WorkOfferRefusal, WriterState,
+        SessionWireResult, SettingOffer, SteerIdlePolicy, SteerOrigin, TakeBackRefusal,
+        TurnDispatchMark, TurnMembership, WorkOfferRefusal, WriterState,
     },
     session_setting_machine::SettingValueId,
 };
@@ -105,10 +107,7 @@ impl SessionOwnerExecution {
         String::from(self.target.session_id.clone())
     }
 
-    fn submitted_input(
-        &self,
-        input: provider_session_machines::session_owner::OwnerInput,
-    ) -> Option<OwnerEvent> {
+    fn submitted_input(&self, input: OwnerInput) -> Option<OwnerEvent> {
         let content = self.calls.content(&input.input)?;
         let text = content.submitted_text()?.to_owned();
         Some(OwnerEvent::SubmittedInput {
@@ -254,6 +253,9 @@ impl SessionOwnerExecution {
         if let (Some(work_kind), Some(observer)) = (witness_kind, &self.work_observer) {
             observer.offered(&authorization, work_kind);
         }
+        #[cfg(test)]
+        self.preparation_fixture
+            .panic_at(ControllerPanic::BeforeTake);
         let handed_over = if let Some(notice) = notice {
             notice.take(&authorization, self.binding.as_ref())
         } else {
@@ -272,6 +274,14 @@ impl SessionOwnerExecution {
             )
         {
             observer.newly_taken(&authorization, work_kind);
+        }
+        #[cfg(test)]
+        if matches!(
+            &handed_over,
+            Some(DispatchResult::Taken(_) | DispatchResult::Received(_))
+        ) {
+            self.preparation_fixture
+                .panic_at(ControllerPanic::AfterTake);
         }
         Ok(handed_over.map(OwnerEvent::Dispatch))
     }
@@ -299,6 +309,9 @@ impl SessionOwnerPorts for SessionOwnerExecution {
         completions: &OwnerCompletionPort,
         caller_wakes: &mut OwnerCallerWakes,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
+        #[cfg(test)]
+        self.preparation_fixture.before_effect(&effect);
+        let saved = matches!(effect, OwnerEffect::Reply(_));
         match effect {
             OwnerEffect::RecordDeliveryEvidence(placement) => {
                 self.calls.offer_delivery_evidence(
@@ -456,24 +469,25 @@ impl SessionOwnerPorts for SessionOwnerExecution {
                 }
                 Ok(published)
             }
-            OwnerEffect::Reply(reply) => {
+            OwnerEffect::Reply(reply) | OwnerEffect::ReplyUnsaved(reply) => {
                 self.storage.release_dispatch_wait(&reply);
-                if let SessionOwnerReply::SettingFinished { setting, .. }
-                | SessionOwnerReply::SettingNotSent { setting, .. }
-                | SessionOwnerReply::ModelFastFinished { setting, .. } = &reply
+                if saved
+                    && let SessionOwnerReply::SettingFinished { setting, .. }
+                    | SessionOwnerReply::SettingNotSent { setting, .. }
+                    | SessionOwnerReply::ModelFastFinished { setting, .. } = &reply
                 {
                     self.storage.forget_setting(*setting);
                 }
-                self.calls.settle(reply, true, Some(caller_wakes));
-                Ok(None)
-            }
-            OwnerEffect::ReplyUnsaved(reply) => {
-                self.storage.release_dispatch_wait(&reply);
-                self.calls.settle(reply, false, Some(caller_wakes));
+                self.calls.settle(reply, saved, Some(caller_wakes));
+                #[cfg(test)]
+                self.preparation_fixture.panic_at(ControllerPanic::Reply);
                 Ok(None)
             }
             OwnerEffect::RestoreSettled { operation, result } => {
                 self.calls.deliver_restore(operation, result, caller_wakes);
+                #[cfg(test)]
+                self.preparation_fixture
+                    .panic_at(ControllerPanic::Dependent);
                 Ok(None)
             }
             OwnerEffect::RetireRoute(run) => {
@@ -569,12 +583,7 @@ fn definitely_unsent(authorization: DispatchAuthorization) -> OwnerEvent {
 fn settle_refused_offer(
     authorization: DispatchAuthorization,
     refusal: WorkOfferRefusal,
-    take_back: impl FnOnce(
-        &DispatchAuthorization,
-    ) -> Result<
-        DispatchResult,
-        provider_session_machines::session_owner::TakeBackRefusal,
-    >,
+    take_back: impl FnOnce(&DispatchAuthorization) -> Result<DispatchResult, TakeBackRefusal>,
 ) -> OwnerEvent {
     if refusal.valid_moves().contains(&RefusedWorkMove::TakeBack) {
         OwnerEvent::Dispatch(take_back_work(authorization, take_back))
@@ -585,12 +594,7 @@ fn settle_refused_offer(
 
 fn take_back_work(
     authorization: DispatchAuthorization,
-    take_back: impl FnOnce(
-        &DispatchAuthorization,
-    ) -> Result<
-        DispatchResult,
-        provider_session_machines::session_owner::TakeBackRefusal,
-    >,
+    take_back: impl FnOnce(&DispatchAuthorization) -> Result<DispatchResult, TakeBackRefusal>,
 ) -> DispatchResult {
     take_back(&authorization).unwrap_or(DispatchResult::Revoked(authorization))
 }

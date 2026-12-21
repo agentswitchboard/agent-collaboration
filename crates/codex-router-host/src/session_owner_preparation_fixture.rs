@@ -8,6 +8,12 @@ use tokio::sync::oneshot;
 
 #[derive(Default)]
 pub(crate) struct PreparationFixture {
+    #[cfg(test)]
+    replacements: tokio::sync::watch::Sender<usize>,
+    #[cfg(test)]
+    before_recovery: Mutex<Option<PreparationPause>>,
+    #[cfg(test)]
+    controller_panics: Mutex<std::collections::VecDeque<ControllerPanic>>,
     restore_pause: Mutex<Option<PreparationPause>>,
     #[cfg(test)]
     restore_completion_queued: Mutex<Option<oneshot::Sender<()>>>,
@@ -33,6 +39,96 @@ pub(crate) struct PreparationFixture {
     #[cfg(test)]
     refuse_replacement: AtomicBool,
     restore_fault: AtomicBool,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ControllerPanic {
+    BeforeCreate,
+    BeforeMark,
+    BeforeTake,
+    AfterTake,
+    Rebase,
+    Recovery,
+    Settlement,
+    Close,
+    ReadSetup,
+    Reply,
+    Dependent,
+    Queued,
+    Cancel,
+}
+
+#[cfg(test)]
+impl PreparationFixture {
+    pub(crate) async fn expect_replacements(&self, count: usize) {
+        let mut seen = self.replacements.subscribe();
+        assert_eq!(
+            *seen.wait_for(|value| *value >= count).await.unwrap(),
+            count
+        );
+    }
+
+    pub(crate) fn assert_panics_consumed(&self) {
+        assert!(self.controller_panics.lock().unwrap().is_empty());
+    }
+
+    pub(crate) fn arm_panics(&self, points: &[ControllerPanic]) {
+        self.controller_panics
+            .lock()
+            .expect("panic fixture")
+            .extend(points);
+    }
+
+    pub(crate) fn pause_before_recovery(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        Self::arm(&self.before_recovery)
+    }
+
+    pub(crate) async fn wait_before_recovery(&self) {
+        if let Some(release) = Self::enter(&self.before_recovery) {
+            let _released = release.await;
+        }
+    }
+
+    pub(crate) fn before_effect(
+        &self,
+        effect: &provider_session_machines::session_owner::OwnerEffect,
+    ) {
+        use provider_session_machines::session_owner::{
+            OwnerEffect, PublicationBatch, SessionStoreRequest, SessionWireRequest,
+        };
+        let point = match effect {
+            OwnerEffect::Publish(PublicationBatch::Rebase { .. }) => ControllerPanic::Rebase,
+            OwnerEffect::Wire(SessionWireRequest::Close(_)) => ControllerPanic::Close,
+            OwnerEffect::Store(SessionStoreRequest::ReadRestoreSetup(_)) => {
+                ControllerPanic::ReadSetup
+            }
+            OwnerEffect::SettingQueued { .. } => ControllerPanic::Queued,
+            OwnerEffect::DrainCancel(_) => ControllerPanic::Cancel,
+            _ => return,
+        };
+        self.panic_at(point);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::panic,
+            reason = "deterministic test-only controller task panic injection for A4/R35"
+        )
+    )]
+    pub(crate) fn panic_at(&self, point: ControllerPanic) {
+        let mut points = self
+            .controller_panics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if points.front() == Some(&point) {
+            points.pop_front();
+            drop(points);
+            panic!("controller panic at {point:?}");
+        }
+    }
 }
 
 struct PreparationPause {
@@ -142,6 +238,7 @@ impl PreparationFixture {
 
     #[cfg(test)]
     pub(crate) fn observe_installed_replacement(&self) {
+        self.replacements.send_modify(|count| *count += 1);
         if let Some(observer) = self
             .replacement_installed
             .lock()
@@ -202,6 +299,7 @@ impl PreparationFixture {
 
     #[cfg(test)]
     pub(crate) fn hold_dispatch_mark(&self, deadline: router_clock::ClockInstant) {
+        self.panic_at(ControllerPanic::BeforeMark);
         BlockingEffectPause::hold(&self.dispatch_mark, deadline);
     }
 

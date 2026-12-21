@@ -10,7 +10,7 @@ use super::{
     SettingEvidence,
 };
 use crate::session_lifecycle_machine::LoadAttempt;
-use crate::session_setting_machine::SettingValueId;
+use crate::session_setting_machine::{SessionSetting, SettingValueId, UnresolvedCause};
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
 use session_event_model::{
     CapabilityReport, SessionEvent, SessionSettings, SessionState, SkillView, TypedItemFact,
@@ -45,6 +45,34 @@ pub enum HistoryAvailability {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnresolvedSettingSnapshot {
+    pub cause: UnresolvedCause,
+    pub observed: SettingValueId,
+}
+
+impl UnresolvedSettingSnapshot {
+    pub(in crate::session_owner) fn from_setting(setting: &SessionSetting) -> Option<Self> {
+        let (cause, observed) = match setting {
+            SessionSetting::Unresolved { cause, observed } => (*cause, observed),
+            SessionSetting::Changing {
+                prior_outcome_unknown: true,
+                observed,
+                ..
+            } => (UnresolvedCause::OutcomeUnknown, observed),
+            SessionSetting::Current { .. }
+            | SessionSetting::Changing {
+                prior_outcome_unknown: false,
+                ..
+            } => return None,
+        };
+        Some(Self {
+            cause,
+            observed: observed.clone(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionSnapshot {
     pub owner: OwnerAddress,
     pub lifecycle: SessionLifecycle,
@@ -54,6 +82,11 @@ pub struct SessionSnapshot {
     pub recent_steer: Option<OwnerInput>,
     pub settings: BTreeMap<ProviderSettingKind, SettingEvidence>,
     pub mode_reason: Option<PermissionModeReason>,
+    pub unresolved_settings: BTreeMap<ProviderSettingKind, UnresolvedSettingSnapshot>,
+    pub in_flight_settings: BTreeMap<ProviderSettingKind, SettingValueId>,
+    /// Published with the hold so another failure cannot resurrect a resolved seed.
+    pub applied_setting_seeds: std::collections::BTreeSet<uuid::Uuid>,
+    pub keep_fast_off: bool,
     pub settings_block_input: bool,
     /// A setting change is under way, from its admission until its outcome is recorded:
     /// the owner refuses an idle-only prompt until it ends. Its end changes the snapshot

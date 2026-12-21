@@ -1,0 +1,224 @@
+use super::{
+    tests::{
+        apply, authorization, command, finish_preparation, fresh, input, open_wire, restore_live,
+        uuid,
+    },
+    v2_test_support::{assert_refusal, prompt_command, usable_prompt},
+    *,
+};
+use crate::session_setting_machine::{SessionSetting, SessionSettingRefusal, UnresolvedCause};
+
+fn seed(kind: ProviderSettingKind, cause: UnresolvedCause) -> SessionOwnerCommand {
+    SessionOwnerCommand::SeedSettingHold {
+        kind,
+        cause,
+        observed: SettingValueId("previous".into()),
+        attempt: SettingApplication(uuid(11)),
+        requested: None,
+    }
+}
+
+fn assert_held(state: &SessionOwnerState, generation: SessionGeneration) {
+    assert!(state.snapshot().settings_block_input);
+    assert_refusal(
+        state,
+        prompt_command(&input(generation, 20), PromptAdmission::Direct),
+        SessionOwnerRefusal::SettingsUnresolved,
+    );
+}
+
+#[test]
+fn definite_hold_survives_failed_restore_and_accept_keeps_observed_value() {
+    let mut state = fresh();
+    let kind = ProviderSettingKind::Model;
+    let hold = seed(kind, UnresolvedCause::DefiniteFailure);
+    let effects = command(&mut state, hold.clone());
+    assert!(!effects.iter().any(|e| matches!(
+        e,
+        OwnerEffect::Wire(_) | OwnerEffect::Store(_) | OwnerEffect::Authorize { .. }
+    )));
+    let failed = open_wire(&mut state, 1);
+    assert_refusal(&state, hold.clone(), SessionOwnerRefusal::GenerationChanged);
+    apply(
+        &mut state,
+        OwnerEvent::Wire(SessionWireResult::Restore {
+            run: failed,
+            outcome: WireOutcome::Refused,
+            replay: None,
+        }),
+    );
+    let generation = restore_live(&mut state, 2).generation;
+    assert_refusal(&state, hold, SessionOwnerRefusal::GenerationChanged);
+    assert!(!state.snapshot().settings_block_input);
+    assert!(state.snapshot().applied_setting_seeds.contains(&uuid(11)));
+    usable_prompt(&mut state, &input(generation, 20), PromptAdmission::Direct);
+    assert_eq!(
+        state.snapshot().unresolved_settings[&kind],
+        UnresolvedSettingSnapshot {
+            cause: UnresolvedCause::DefiniteFailure,
+            observed: SettingValueId("previous".into()),
+        }
+    );
+    command(
+        &mut state,
+        SessionOwnerCommand::AcceptSettings { generation },
+    );
+    assert_eq!(
+        state.cell.settings[&kind],
+        SessionSetting::Current {
+            value: SettingValueId("previous".into())
+        }
+    );
+    assert!(state.snapshot().unresolved_settings.is_empty());
+    usable_prompt(&mut state, &input(generation, 22), PromptAdmission::Direct);
+}
+
+#[test]
+fn unknown_fast_hold_overlaps_restore_fast_off_until_explicit_change() {
+    let mut state = fresh();
+    let kind = ProviderSettingKind::Fast;
+    command(
+        &mut state,
+        SessionOwnerCommand::SeedKeepFastOff {
+            attempt: SettingApplication(uuid(12)),
+        },
+    );
+    assert!(state.snapshot().keep_fast_off);
+    command(&mut state, seed(kind, UnresolvedCause::OutcomeUnknown));
+    let failed = open_wire(&mut state, 1);
+    apply(
+        &mut state,
+        OwnerEvent::Wire(SessionWireResult::RestoreFailed {
+            run: failed,
+            failure: RestoreFailure::NoAnswer,
+        }),
+    );
+    assert!(state.snapshot().settings_block_input);
+    let run = open_wire(&mut state, 2);
+    let generation = run.generation;
+    let effects = apply(
+        &mut state,
+        OwnerEvent::Wire(SessionWireResult::Restore {
+            run,
+            replay: Some(switchboard_harness_contracts::ReplayCompleteness::Complete),
+            outcome: WireOutcome::Confirmed(RestoreLoadReadback {
+                catalogue: Arc::default(),
+                router_auto_requested: false,
+                mode: RestoredMode::Observed,
+                fast_on: Some(SettingApplication(uuid(3))),
+            }),
+        }),
+    );
+    let fast = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            OwnerEffect::Wire(SessionWireRequest::RestoreFastOff { setting, .. }) => Some(setting),
+            _ => None,
+        })
+        .expect("fast reapplication");
+    apply(
+        &mut state,
+        OwnerEvent::Prepare(RestorePreparation::FastOff {
+            run,
+            setting: fast,
+            observation: SettingEvidence {
+                value: ObservedSetting::Unknown,
+                cause: Some(ObservationCause::NoAnswer),
+            },
+            catalogue: None,
+        }),
+    );
+    finish_preparation(&mut state, run);
+    assert_held(&state, generation);
+    assert_refusal(
+        &state,
+        SessionOwnerCommand::AcceptSettings { generation },
+        SessionOwnerRefusal::Cell(state_machine_core::TransitionError::Domain(
+            SessionCellRefusal::Setting(SessionSettingRefusal::OutcomeUnknown),
+        )),
+    );
+    let setting = OwnerSetting {
+        kind,
+        change: RunAttempt {
+            generation,
+            attempt: SettingApplication(uuid(4)),
+        },
+    };
+    let value = SettingValueId("off".into());
+    let offer = authorization(&command(
+        &mut state,
+        SessionOwnerCommand::Set {
+            input: input(generation, 4).input,
+            setting,
+            value: value.clone(),
+            expected_model: None,
+        },
+    ));
+    assert_eq!(
+        state.snapshot().unresolved_settings[&kind],
+        UnresolvedSettingSnapshot {
+            cause: UnresolvedCause::OutcomeUnknown,
+            observed: SettingValueId("previous".into()),
+        }
+    );
+    assert_eq!(
+        state.snapshot().in_flight_settings[&kind],
+        SettingValueId("previous".into())
+    );
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::Taken(offer.clone())),
+    );
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::SettingFinished {
+            authorization: offer,
+            observation: SettingObservation::Applied(value),
+        }),
+    );
+    apply(
+        &mut state,
+        OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
+            setting,
+            outcome: EffectOutcome::Applied,
+        }),
+    );
+    assert!(state.snapshot().unresolved_settings.is_empty());
+    usable_prompt(&mut state, &input(generation, 5), PromptAdmission::Direct);
+}
+
+#[test]
+fn companion_fast_change_is_visible_even_without_its_own_caller() {
+    let mut state = fresh();
+    let keep = SessionOwnerCommand::SeedKeepFastOff {
+        attempt: SettingApplication(uuid(10)),
+    };
+    command(&mut state, keep.clone());
+    let generation = restore_live(&mut state, 1).generation;
+    assert_refusal(&state, keep, SessionOwnerRefusal::GenerationChanged);
+    let value = SettingValueId("second".into());
+    let (_, change) = v2_test_support::send_setting(&mut state, input(generation, 2), &value);
+    let fast = SettingApplication(uuid(3));
+    let effects = apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::SettingFinished {
+            authorization: change,
+            observation: SettingObservation::AppliedWithReadback(Box::new(SettingReadback {
+                value,
+                catalogue: Arc::default(),
+                mode_reason: None,
+                fast: FastReadback::On {
+                    application: fast,
+                    input: input(generation, 3).input,
+                },
+            })),
+        }),
+    );
+    assert!(effects.iter().any(|effect| matches!(effect, OwnerEffect::Authorize {work:AuthorizedWork::Setting{setting,..},..} if setting.kind == ProviderSettingKind::Fast && setting.change.attempt == fast)));
+    let snapshot = state.snapshot();
+    assert!(snapshot.unresolved_settings.is_empty());
+    assert_eq!(
+        snapshot.in_flight_settings,
+        BTreeMap::from([(ProviderSettingKind::Fast, SettingValueId(String::new()))])
+    );
+}

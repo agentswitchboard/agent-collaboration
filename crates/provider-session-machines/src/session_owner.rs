@@ -5,13 +5,10 @@ mod owner_ports;
 mod owner_reducer;
 pub use owner_ports::*;
 
-#[cfg(test)]
 use crate::ProviderSettingKind;
 use crate::session_cell_machine::{SessionCell, SessionCellRefusal};
 use crate::session_lifecycle_machine::{CloseAttempt, LoadAttempt, RestoreVia, SessionLifecycle};
-#[cfg(test)]
-use crate::session_setting_machine::SettingApplication;
-use crate::session_setting_machine::SettingValueId;
+use crate::session_setting_machine::{SettingApplication, SettingValueId, UnresolvedCause};
 use crate::session_turn_machine::{SessionTurn, TurnId};
 use crate::tool_ownership::{ToolObservation, ToolOwnership};
 use crate::{ProviderSettingsCatalog, SessionGeneration};
@@ -143,6 +140,17 @@ pub enum SessionOwnerCommand {
         value: SettingValueId,
         expected_model: Option<SettingValueId>,
         reuse_confirmed: bool,
+    },
+    /// Reconstitute a failed owner's hold before admitting any run.
+    SeedSettingHold {
+        kind: ProviderSettingKind,
+        cause: UnresolvedCause,
+        observed: SettingValueId,
+        attempt: SettingApplication,
+        requested: Option<SettingValueId>,
+    },
+    SeedKeepFastOff {
+        attempt: SettingApplication,
     },
     AcceptSettings {
         generation: SessionGeneration,
@@ -655,6 +663,7 @@ pub(in crate::session_owner) struct PendingSteer {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct SessionOwnerState {
     pub(in crate::session_owner) cell: SessionCell,
+    applied_setting_seeds: std::collections::BTreeSet<uuid::Uuid>,
     pub(in crate::session_owner) restore: Option<PendingRestore>,
     pub(in crate::session_owner) prompts: BTreeMap<u64, PendingPrompt>,
     pub(in crate::session_owner) steer: Option<PendingSteer>,
@@ -668,6 +677,7 @@ impl SessionOwnerState {
     pub fn new(address: OwnerAddress) -> Self {
         Self {
             cell: SessionCell::fresh(),
+            applied_setting_seeds: Default::default(),
             restore: None,
             prompts: BTreeMap::new(),
             steer: None,
@@ -736,3 +746,7 @@ mod v2_model_tests;
 #[cfg(test)]
 #[path = "session_owner/owner_v2_test_support.rs"]
 mod v2_test_support;
+
+#[cfg(test)]
+#[path = "session_owner/setting_hold_recovery_test.rs"]
+mod setting_hold_recovery_test;
