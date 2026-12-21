@@ -7,56 +7,82 @@
 //! session's warm cell, and reads the model when it asks Central for that
 //! session's policy. A session's self-toggle reads it by session id alone.
 //! The model is kept as the owner confirmed it; the Host names it on the wire.
+use super::warm_ports::WarmRun;
 use collaboration_protocol::EndpointRef;
 use provider_session_machines::{
     ProviderSettingKind, session_owner::SettingEvidence, session_setting_machine::SettingValueId,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Mutex,
+    collections::{BTreeMap, HashMap, hash_map::Entry},
+    sync::{Mutex, MutexGuard},
 };
+
+type ConfirmedSessionModels = HashMap<(EndpointRef, String), (WarmRun, SettingValueId)>;
 
 /// The confirmed model of every live session on this Mac, by endpoint and session.
 #[derive(Default)]
 pub struct SessionModelLedger {
-    models: Mutex<HashMap<(EndpointRef, String), SettingValueId>>,
+    models: Mutex<ConfirmedSessionModels>,
 }
 
 impl SessionModelLedger {
     /// Records the session's confirmed model (`None` forgets it). Returns
     /// whether the model changed, so the caller can drop whatever its cached
     /// policy assumed about the previous one.
-    pub(super) fn record(
+    pub(super) fn record_for_run(
         &self,
         endpoint: &EndpointRef,
         session: &str,
+        run: WarmRun,
         confirmed: Option<SettingValueId>,
     ) -> bool {
-        let key = (endpoint.clone(), session.to_owned());
-        let mut models = self.lock();
-        if models.get(&key) == confirmed.as_ref() {
-            return false;
-        }
-        match confirmed {
-            Some(model) => {
-                models.insert(key, model);
+        let Some(model) = confirmed else {
+            return self.forget_for_run(endpoint, session, run);
+        };
+        match self.lock().entry((endpoint.clone(), session.to_owned())) {
+            Entry::Vacant(entry) => {
+                entry.insert((run, model));
+                true
             }
-            None => {
-                models.remove(&key);
+            Entry::Occupied(mut entry) => {
+                let (existing_run, existing_model) = entry.get();
+                if *existing_run != run && !existing_run.is_older_than(&run) {
+                    return false;
+                }
+                let changed = *existing_model != model;
+                entry.insert((run, model));
+                changed
             }
         }
-        true
     }
 
-    /// The model the session last confirmed on this endpoint, if any.
-    pub(super) fn model_for(
+    pub(super) fn forget_for_run(
         &self,
         endpoint: &EndpointRef,
         session: &str,
+        run: WarmRun,
+    ) -> bool {
+        let mut models = self.lock();
+        if let Entry::Occupied(entry) = models.entry((endpoint.clone(), session.to_owned()))
+            && entry.get().0 == run
+        {
+            entry.remove();
+            return true;
+        }
+        false
+    }
+
+    /// The model this run confirmed, if any.
+    pub(super) fn model_for_run(
+        &self,
+        endpoint: &EndpointRef,
+        session: &str,
+        run: WarmRun,
     ) -> Option<SettingValueId> {
         self.lock()
             .get(&(endpoint.clone(), session.to_owned()))
-            .cloned()
+            .filter(|(known_run, _)| *known_run == run)
+            .map(|(_, model)| model.clone())
     }
 
     /// The model a local session last confirmed, found by its session id
@@ -68,12 +94,12 @@ impl SessionModelLedger {
         let mut found = models
             .iter()
             .filter(|((_, id), _)| id == session)
-            .map(|(_, model)| model);
+            .map(|(_, (_, model))| model);
         let first = found.next()?;
         found.all(|other| other == first).then(|| first.clone())
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(EndpointRef, String), SettingValueId>> {
+    fn lock(&self) -> MutexGuard<'_, ConfirmedSessionModels> {
         self.models
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

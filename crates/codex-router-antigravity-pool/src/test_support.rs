@@ -4,11 +4,11 @@ pub use codex_router_selection::antigravity_account_selection::Capacity;
 use uuid::Uuid;
 
 impl AntigravityAccountPool {
-    pub fn runtime_retired(&self, id: Uuid) -> bool {
+    pub fn slot_state(&self, id: Uuid) -> Option<super::AccountSlotState> {
         lock(&self.state)
             .profiles
             .get(&id)
-            .is_some_and(|profile| profile.retired)
+            .map(|profile| profile.slot)
     }
 
     pub fn active_reservations(&self) -> usize {

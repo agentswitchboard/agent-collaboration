@@ -21,12 +21,15 @@ use router_clock::RuntimeClock;
 use std::{
     collections::BTreeMap,
     num::NonZeroUsize,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use switchboard_session_events::ProviderSessionEventHub;
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
@@ -45,6 +48,8 @@ pub enum OwnerDoorError {
     OwnerStopped,
 }
 
+type SnapshotObservers = Arc<Mutex<Vec<(u64, Arc<dyn SessionOwnerSnapshotObserver>)>>>;
+
 pub struct SessionOwnerDoor {
     registry: Arc<SessionOwnerRegistry>,
     clock: Arc<dyn RuntimeClock>,
@@ -59,14 +64,29 @@ pub struct SessionOwnerDoor {
     shutdown: CancellationToken,
     tasks: TaskTracker,
     sessions: Mutex<BTreeMap<SessionRef, Arc<SessionOwnerAddress>>>,
-    snapshot_observer: Arc<Mutex<Option<Arc<dyn SessionOwnerSnapshotObserver>>>>,
+    snapshot_observers: SnapshotObservers,
+    observer_installed: watch::Sender<u64>,
+    owner_sequence: Arc<AtomicU64>,
     mcp_tokens: Option<Arc<collaboration_service::SessionMcpTokenRegistry>>,
     #[cfg(any(test, feature = "test-support"))]
     preparation_fixture: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
 }
 
 pub(crate) trait SessionOwnerSnapshotObserver: Send + Sync + 'static {
-    fn observe(&self, session: &str, previous: &SessionSnapshot, current: &SessionSnapshot);
+    fn observe(
+        &self,
+        session: &str,
+        owner_seq: u64,
+        previous: &SessionSnapshot,
+        current: &SessionSnapshot,
+    );
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn model_ledger_for_test(
+        &self,
+    ) -> Option<Arc<collaboration_runtime::provider_cache_warm::SessionModelLedger>> {
+        None
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -124,11 +144,18 @@ impl SessionOwnerDoor {
             shutdown: CancellationToken::new(),
             tasks,
             sessions: Mutex::default(),
-            snapshot_observer: Arc::default(),
+            snapshot_observers: Arc::default(),
+            observer_installed: watch::channel(0).0,
+            owner_sequence: Arc::new(AtomicU64::new(0)),
             mcp_tokens: None,
             #[cfg(any(test, feature = "test-support"))]
             preparation_fixture,
         }
+    }
+
+    pub(crate) fn with_owner_sequence(mut self, owner_sequence: Arc<AtomicU64>) -> Self {
+        self.owner_sequence = owner_sequence;
+        self
     }
 
     pub(crate) fn with_mcp_tokens(
@@ -267,7 +294,7 @@ impl SessionOwnerDoor {
             registered_owner.handle.snapshots(),
         );
         let ports = SessionOwnerExecution::new(
-            target.clone(),
+            target,
             bound.binding,
             bound.observations,
             storage.clone(),
@@ -286,36 +313,17 @@ impl SessionOwnerDoor {
         let ports = ports.with_preparation_fixture(self.preparation_fixture.clone());
         #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
         let ports = ports.with_work_observer(self.work_observer.clone());
-        let mut snapshots = registered_owner.handle.snapshots();
-        let mut previous = snapshots.borrow_and_update().clone();
-        let observer = Arc::clone(&self.snapshot_observer);
-        let registry = Arc::clone(&self.registry);
-        let stopped = self.shutdown.clone();
-        self.tasks.spawn(async move {
-            loop {
-                tokio::select! {
-                    () = stopped.cancelled() => return,
-                    changed = snapshots.changed() => {
-                        if changed.is_err() { return; }
-                    }
-                }
-                let next = snapshots.borrow_and_update().clone();
-                if !registry
-                    .session(&target)
-                    .is_some_and(|session| session.owner.address == next.owner)
-                {
-                    return;
-                }
-                let selected = observer
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                if let Some(selected) = selected {
-                    selected.observe(&session_id, &previous, &next);
-                }
-                previous = next;
-            }
-        });
+        let snapshots = registered_owner.handle.snapshots();
+        let owner_seq = self.owner_sequence.fetch_add(1, Ordering::AcqRel);
+        self.tasks.spawn(observe_snapshots(
+            session_id,
+            owner_seq,
+            snapshots,
+            Arc::clone(&self.snapshot_observers),
+            self.observer_installed.subscribe(),
+            self.shutdown.clone(),
+            registered.owner_stopped,
+        ));
         let session = Arc::new(SessionOwnerAddress {
             owner: registered_owner,
             calls,
@@ -408,10 +416,84 @@ impl SessionOwnerDoor {
         &self,
         observer: Arc<dyn SessionOwnerSnapshotObserver>,
     ) {
-        *self
-            .snapshot_observer
+        let mut observers = self
+            .snapshot_observers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(observer);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let next = observers.len() as u64 + 1;
+        observers.push((next, observer));
+        self.observer_installed.send_replace(next);
+    }
+}
+
+fn observe_snapshots(
+    session: String,
+    owner_seq: u64,
+    mut snapshots: watch::Receiver<SessionSnapshot>,
+    observers: SnapshotObservers,
+    mut installed: watch::Receiver<u64>,
+    stopped: CancellationToken,
+    owner_stopped: CancellationToken,
+) -> impl Future<Output = ()> {
+    use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
+
+    let mut previous = snapshots.borrow_and_update().clone();
+    async move {
+        let mut known = 0;
+        loop {
+            let selected = observers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            for (id, observer) in &selected {
+                if *id <= known {
+                    continue;
+                }
+                if let SessionLifecycle::Live { generation } = previous.lifecycle {
+                    let mut before = previous.clone();
+                    before.lifecycle = SessionLifecycle::NotLoaded { last: generation };
+                    before.foreground = None;
+                    observer.observe(&session, owner_seq, &before, &previous);
+                }
+                known = *id;
+            }
+            tokio::select! {
+                biased;
+                changed = snapshots.changed() => {
+                    if changed.is_err() || owner_stopped.is_cancelled() { break; }
+                    let next = snapshots.borrow_and_update().clone();
+                    for (_, observer) in &selected { observer.observe(&session, owner_seq, &previous, &next); }
+                    previous = next;
+                }
+                changed = installed.changed() => { if changed.is_err() { break; } }
+                () = owner_stopped.cancelled() => break,
+                () = stopped.cancelled() => break,
+            }
+        }
+        if !owner_stopped.is_cancelled() {
+            let next = snapshots.borrow_and_update().clone();
+            if next != previous {
+                let selected = observers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                for (_, observer) in &selected {
+                    observer.observe(&session, owner_seq, &previous, &next);
+                }
+                previous = next;
+            }
+        }
+        if let SessionLifecycle::Live { generation } = previous.lifecycle {
+            let mut unloaded = previous.clone();
+            unloaded.lifecycle = SessionLifecycle::NotLoaded { last: generation };
+            let selected = observers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            for (_, observer) in &selected {
+                observer.observe(&session, owner_seq, &previous, &unloaded);
+            }
+        }
     }
 }
 

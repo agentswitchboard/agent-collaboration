@@ -72,7 +72,7 @@ impl ExternalProviderSupervisor {
                     .clone();
                 let endpoint = lookup_supervisor
                     .inner
-                    .bindings
+                    .endpoints
                     .iter()
                     .find(|(_, binding)| binding.identity.runtime.provider == provider)
                     .map(|(endpoint, _)| endpoint.clone())?;

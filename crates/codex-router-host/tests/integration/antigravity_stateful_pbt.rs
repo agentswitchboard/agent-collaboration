@@ -103,6 +103,28 @@ impl Rig {
             clock,
         }
     }
+    fn bind_selection_doors(
+        &self,
+        pool: &Arc<codex_router_antigravity_pool::AntigravityAccountPool>,
+    ) -> codex_router_antigravity_pool::AccountSlotTable<(), ()> {
+        let doors = codex_router_antigravity_pool::AccountSlotTable::new(
+            pool.clone(),
+            (),
+            |(), ()| {},
+            |_| async {},
+        );
+        for account in self.accounts {
+            doors
+                .install_boot(
+                    account,
+                    pool.account(account).unwrap().fence.revision,
+                    Arc::new(()),
+                )
+                .unwrap();
+        }
+        doors
+    }
+
     fn path(&self) -> &Path {
         self.directory.path()
     }
@@ -350,6 +372,7 @@ fn native_cli_quota_refresh_and_stale_finisher_refusal() {
             )
             .await
             .unwrap();
+            let _doors = rig.bind_selection_doors(&pool);
             let reserve = || pool.select_and_reserve(ModelFamily::Gemini);
             let first = reserve().await.unwrap();
             let second = reserve().await.unwrap();

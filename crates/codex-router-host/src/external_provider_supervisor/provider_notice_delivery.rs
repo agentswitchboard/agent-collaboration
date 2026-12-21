@@ -62,7 +62,7 @@ impl ManagedNoticePort for ManagedAcpNoticeAdapter {
             let mut owners = self
                 .supervisor
                 .inner
-                .all_doors()
+                .live_doors()
                 .into_iter()
                 .map(|binding| (binding.identity.endpoint.clone(), binding))
                 .filter_map(|(endpoint, binding)| {

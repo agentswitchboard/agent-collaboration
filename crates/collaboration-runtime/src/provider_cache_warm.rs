@@ -10,13 +10,8 @@
 use collaboration_protocol::{EndpointRef, SessionId, SessionRef};
 use provider_session_machines::{
     MonotonicInstant, ProviderSettingKind,
-    cache_warm_machine::{
-        CacheWarm, CacheWarmEffect, CacheWarmEvent, CacheWarmMachine, WarmCadence,
-    },
-    cache_warm_policy::{
-        CacheWarmPolicyCell, PolicyWarmCadence, WarmFireDecision, WarmScheduleDecision,
-        WarmTimerKind,
-    },
+    cache_warm_machine::{CacheWarmEffect, CacheWarmEvent, CacheWarmMachine, WarmCadence},
+    cache_warm_policy::{PolicyWarmCadence, WarmFireDecision, WarmScheduleDecision, WarmTimerKind},
     session_owner::SettingEvidence,
     session_setting_machine::SettingValueId,
 };
@@ -56,10 +51,12 @@ pub const ANTIGRAVITY_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCade
 
 mod invalidated_scopes;
 mod session_model_ledger;
+mod session_warm_cell;
 mod warm_ports;
 
 use invalidated_scopes::InvalidatedScopes;
 pub use session_model_ledger::{SessionModelLedger, confirmed_session_model};
+use session_warm_cell::SessionWarmCell;
 pub use warm_ports::{
     ResolvedSessionWarmPolicy, WarmChangeNotice, WarmChangeScope, WarmHarness, WarmModelFence,
     WarmPolicyLookup, WarmPolicyResolveFuture, WarmPolicyResolver, WarmPromptFuture,
@@ -75,6 +72,9 @@ pub struct ProviderCacheWarmRuntime {
 #[derive(Default)]
 struct WarmSessionsState {
     sessions: HashMap<String, Arc<StdMutex<SessionWarmCell>>>,
+    /// The last unloaded run for a session without an active cell. Its observers may still
+    /// have queued events, so reopening the cell requires a strictly newer run.
+    unloaded_runs: HashMap<String, WarmRun>,
     /// Scopes invalidated by local mutations for this harness, protected by the same mutex as
     /// `sessions` so a mutation cannot race cell creation or lookup settlement.
     invalidated_scopes: InvalidatedScopes,
@@ -100,85 +100,6 @@ struct WarmInner {
     stopped: AtomicBool,
     sessions: StdMutex<WarmSessionsState>,
     tasks: StdMutex<Vec<JoinHandle<()>>>,
-}
-
-struct SessionWarmCell {
-    run: WarmRun,
-    standalone: CacheWarm,
-    managed: CacheWarmPolicyCell,
-    ever_confirmed: bool,
-    scope: Option<WarmSessionScope>,
-    timer: Option<CancellationToken>,
-    resolve_cancel: Option<CancellationToken>,
-    next_attempt_id: u64,
-    active_submission: Option<(u64, CancellationToken)>,
-}
-
-impl SessionWarmCell {
-    fn new(run: WarmRun, fallback: Option<PolicyWarmCadence>) -> Self {
-        Self {
-            run,
-            standalone: CacheWarm::Cold {
-                last_real_end: None,
-            },
-            managed: CacheWarmPolicyCell::new(fallback),
-            ever_confirmed: false,
-            scope: None,
-            timer: None,
-            resolve_cancel: None,
-            next_attempt_id: 0,
-            active_submission: None,
-        }
-    }
-
-    fn disarm(&mut self) {
-        if let Some(timer) = self.timer.take() {
-            timer.cancel();
-        }
-    }
-
-    fn cancel_resolve(&mut self) {
-        if let Some(cancel) = self.resolve_cancel.take() {
-            cancel.cancel();
-        }
-    }
-
-    fn cancel_submit_fence(&mut self) {
-        if let Some((_, fence)) = self.active_submission.take() {
-            fence.cancel();
-        }
-    }
-
-    fn begin_submission(&mut self, shutdown: &CancellationToken) -> (u64, CancellationToken) {
-        self.cancel_submit_fence();
-        self.next_attempt_id = self.next_attempt_id.wrapping_add(1);
-        let attempt_id = self.next_attempt_id;
-        let fence = shutdown.child_token();
-        self.active_submission = Some((attempt_id, fence.clone()));
-        (attempt_id, fence)
-    }
-
-    fn matches_notice(&self, scope: &WarmChangeScope) -> bool {
-        match &self.scope {
-            Some(known) => known.matches_scope(scope),
-            // Scope has not yet been confirmed by Central: invalidate conservatively so a
-            // session-scoped disable during the first turn cannot be bypassed by compiled fallback.
-            None => true,
-        }
-    }
-
-    fn reset(&mut self, run: WarmRun) {
-        self.disarm();
-        self.cancel_resolve();
-        self.cancel_submit_fence();
-        self.run = run;
-        self.ever_confirmed = false;
-        self.scope = None;
-        self.standalone = CacheWarm::Cold {
-            last_real_end: None,
-        };
-        self.managed.reset();
-    }
 }
 
 impl ProviderCacheWarmRuntime {
@@ -310,12 +231,47 @@ impl ProviderCacheWarmRuntime {
         run: WarmRun,
         settings: &BTreeMap<ProviderSettingKind, SettingEvidence>,
     ) {
-        self.record_session_model(session_id, Some(run), confirmed_session_model(settings));
+        let inner = &self.inner;
+        let refresh = inner.cell_for_run(session_id, run, |cell| {
+            let changed = inner.models.record_for_run(
+                &inner.endpoint,
+                session_id,
+                run,
+                confirmed_session_model(settings),
+            );
+            if changed && inner.policy_resolver.get().is_some() {
+                return inner.invalidate_cached_policy(cell);
+            }
+            None
+        });
+        if let Some(Some((run, epoch, cancel))) = refresh {
+            inner.spawn_policy_resolve(session_id.to_owned(), run, epoch, cancel);
+        }
     }
 
     /// Forgets the model of a session that left its live run.
-    pub fn forget_session_model(&self, session_id: &str) {
-        self.record_session_model(session_id, None, None);
+    pub fn forget_session_model_for_run(&self, session_id: &str, run: WarmRun) {
+        let inner = &self.inner;
+        let state = lock(&inner.sessions);
+        if inner.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        // Hold the cell across the ledger mutation and policy invalidation, just as for a
+        // settings update. An older run may clear its own ledger entry, but not a newer cell.
+        let cell_ref = state.sessions.get(session_id).cloned();
+        let mut cell = cell_ref.as_ref().map(|cell| lock(cell));
+        drop(state);
+        if inner
+            .models
+            .forget_for_run(&inner.endpoint, session_id, run)
+            && inner.policy_resolver.get().is_some()
+            && let Some(active) = cell.as_deref_mut()
+            && active.run == run
+            && let Some((run, epoch, cancel)) = inner.invalidate_cached_policy(active)
+        {
+            drop(cell);
+            inner.spawn_policy_resolve(session_id.to_owned(), run, epoch, cancel);
+        }
     }
 
     /// The ledger this runtime writes, for the Host to share with a session's
@@ -323,40 +279,6 @@ impl ProviderCacheWarmRuntime {
     #[must_use]
     pub fn session_models(&self) -> Arc<SessionModelLedger> {
         Arc::clone(&self.inner.models)
-    }
-
-    /// Writes the ledger while holding the session's cell, so a lookup or
-    /// timer settling under that cell sees the new model only together with
-    /// the invalidation it causes. `run` limits the invalidation to that run;
-    /// `None` invalidates whichever run the cell holds.
-    fn record_session_model(
-        &self,
-        session_id: &str,
-        run: Option<WarmRun>,
-        model: Option<SettingValueId>,
-    ) {
-        let inner = &self.inner;
-        if inner.stopped.load(Ordering::SeqCst) {
-            return;
-        }
-        let state = lock(&inner.sessions);
-        let Some(cell_ref) = state.sessions.get(session_id).map(Arc::clone) else {
-            inner.models.record(&inner.endpoint, session_id, model);
-            return;
-        };
-        let mut cell = lock(&cell_ref);
-        drop(state);
-        let changed = inner.models.record(&inner.endpoint, session_id, model);
-        if !changed
-            || inner.policy_resolver.get().is_none()
-            || run.is_some_and(|run| cell.run != run)
-        {
-            return;
-        }
-        if let Some((run, epoch, cancel)) = inner.invalidate_cached_policy(&mut cell) {
-            drop(cell);
-            inner.spawn_policy_resolve(session_id.to_owned(), run, epoch, cancel);
-        }
     }
 
     /// Feeds one live provider session event into the runtime state machine.
@@ -368,82 +290,61 @@ impl ProviderCacheWarmRuntime {
         let managed_mode = inner.policy_resolver.get().is_some();
         match event {
             SessionEvent::InputAccepted { input_id, .. } => {
-                let cell = inner.cell(session_id, run);
-                let mut cell = lock(&cell);
-                if cell.run == run {
+                inner.cell_for_run(session_id, run, |cell| {
                     cell.managed.input_joined(input_id);
                     if !managed_mode {
                         let _ = inner.apply_standalone(
-                            &mut cell,
+                            cell,
                             session_id,
                             CacheWarmEvent::InputJoined {
                                 input: input_id.clone(),
                             },
                         );
                     }
-                }
+                });
             }
             SessionEvent::TurnStarted { input_id, .. } => {
-                let cell = inner.cell(session_id, run);
-                let mut cell = lock(&cell);
-                if cell.run == run {
+                inner.cell_for_run(session_id, run, |cell| {
                     cell.disarm();
                     cell.cancel_resolve();
                     cell.cancel_submit_fence();
                     cell.managed.turn_started(Some(input_id.clone()));
                     if !managed_mode {
                         let _ = inner.apply_standalone(
-                            &mut cell,
+                            cell,
                             session_id,
                             CacheWarmEvent::TurnStarted {
                                 input: Some(input_id.clone()),
                             },
                         );
                     }
-                }
+                });
             }
             SessionEvent::TurnEnded { .. } => {
                 let at = machine_instant(inner.clock.as_ref());
-                let cell = inner.cell(session_id, run);
-                let mut cell = lock(&cell);
-                if cell.run != run {
-                    return;
-                }
-                if managed_mode {
-                    cell.disarm();
-                    if let Some(epoch) = cell.managed.turn_ended(at) {
-                        let cancel = inner.replace_resolve_cancel(&mut cell);
-                        drop(cell);
-                        inner.spawn_policy_resolve(session_id.to_owned(), run, epoch, cancel);
+                let lookup = inner.cell_for_run(session_id, run, |cell| {
+                    if managed_mode {
+                        cell.disarm();
+                        let epoch = cell.managed.turn_ended(at)?;
+                        return Some((epoch, inner.replace_resolve_cancel(cell)));
                     }
-                } else if let Some(cadence) = inner.standalone_cadence {
-                    let _ = cell.managed.turn_ended(at);
-                    let _ = inner.apply_standalone(
-                        &mut cell,
-                        session_id,
-                        CacheWarmEvent::TurnEnded { at, cadence },
-                    );
+                    if let Some(cadence) = inner.standalone_cadence {
+                        let _ = cell.managed.turn_ended(at);
+                        let _ = inner.apply_standalone(
+                            cell,
+                            session_id,
+                            CacheWarmEvent::TurnEnded { at, cadence },
+                        );
+                    }
+                    None
+                });
+                if let Some(Some((epoch, cancel))) = lookup {
+                    inner.spawn_policy_resolve(session_id.to_owned(), run, epoch, cancel);
                 }
             }
             SessionEvent::StateChanged {
                 state: SessionState::Closed | SessionState::Unloaded,
-            } => {
-                let mut state = lock(&inner.sessions);
-                if state
-                    .sessions
-                    .get(session_id)
-                    .is_some_and(|cell| lock(cell).run == run)
-                    && let Some(cell) = state.sessions.remove(session_id)
-                {
-                    let mut cell = lock(&cell);
-                    cell.disarm();
-                    cell.cancel_resolve();
-                    cell.cancel_submit_fence();
-                    cell.managed.session_gone();
-                    let _ =
-                        inner.apply_standalone(&mut cell, session_id, CacheWarmEvent::SessionGone);
-                }
-            }
+            } => inner.unload_run(session_id, run),
             SessionEvent::ItemStarted { .. }
             | SessionEvent::ItemUpdated { .. }
             | SessionEvent::ItemCompleted { .. }
@@ -460,7 +361,8 @@ impl ProviderCacheWarmRuntime {
     pub async fn shutdown(&self) {
         self.inner.shutdown.cancel();
         self.inner.stopped.store(true, Ordering::SeqCst);
-        for cell in std::mem::take(&mut lock(&self.inner.sessions).sessions).into_values() {
+        let sessions = std::mem::take(&mut *lock(&self.inner.sessions));
+        for cell in sessions.sessions.into_values() {
             let mut cell = lock(&cell);
             cell.disarm();
             cell.cancel_resolve();
@@ -474,26 +376,73 @@ impl ProviderCacheWarmRuntime {
 }
 
 impl WarmInner {
-    fn cell(&self, session_id: &str, run: WarmRun) -> Arc<StdMutex<SessionWarmCell>> {
+    fn unload_run(self: &Arc<Self>, session_id: &str, run: WarmRun) {
+        let mut state = lock(&self.sessions);
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(cell_ref) = state.sessions.get(session_id).cloned() else {
+            if state
+                .unloaded_runs
+                .get(session_id)
+                .is_none_or(|unloaded| unloaded.is_older_than(&run))
+            {
+                state.unloaded_runs.insert(session_id.to_owned(), run);
+            }
+            return;
+        };
+        let mut cell = lock(&cell_ref);
+        if cell.run != run && !cell.run.is_older_than(&run) {
+            return;
+        }
+        state.sessions.remove(session_id);
+        state.unloaded_runs.insert(session_id.to_owned(), run);
+        cell.disarm();
+        cell.cancel_resolve();
+        cell.cancel_submit_fence();
+        cell.managed.session_gone();
+        let _ = self.apply_standalone(&mut cell, session_id, CacheWarmEvent::SessionGone);
+    }
+
+    /// Keep run selection and mutation under one cell lock so an unload cannot
+    /// detach the cell between selecting it and applying an observation.
+    fn cell_for_run<R>(
+        &self,
+        session_id: &str,
+        run: WarmRun,
+        apply: impl FnOnce(&mut SessionWarmCell) -> R,
+    ) -> Option<R> {
         #[cfg(test)]
         if let Some(hook) = lock(&self.before_cell_map_lock).take() {
             hook();
         }
         let mut state = lock(&self.sessions);
-        let cell = state
-            .sessions
-            .entry(session_id.to_owned())
-            .or_insert_with(|| {
-                Arc::new(StdMutex::new(SessionWarmCell::new(
-                    run,
-                    self.managed_fallback,
-                )))
-            });
-        let mut current = lock(cell);
-        if current.run != run {
+        if self.stopped.load(Ordering::SeqCst) {
+            return None;
+        }
+        if let Some(unloaded) = state.unloaded_runs.get(session_id) {
+            if !unloaded.is_older_than(&run) {
+                return None;
+            }
+            state.unloaded_runs.remove(session_id);
+        }
+        let cell = Arc::clone(
+            state
+                .sessions
+                .entry(session_id.to_owned())
+                .or_insert_with(|| {
+                    Arc::new(StdMutex::new(SessionWarmCell::new(
+                        run,
+                        self.managed_fallback,
+                    )))
+                }),
+        );
+        let mut current = lock(&cell);
+        drop(state);
+        if current.run.is_older_than(&run) {
             current.reset(run);
         }
-        Arc::clone(cell)
+        (current.run == run).then(|| apply(&mut current))
     }
 
     fn replace_resolve_cancel(&self, cell: &mut SessionWarmCell) -> CancellationToken {
@@ -522,8 +471,16 @@ impl WarmInner {
 
     /// Whether the session still runs the model a lookup asked about. A reply
     /// for any other model answers nothing about the policy that applies now.
-    fn still_runs(&self, session_id: &str, asked_model: Option<&SettingValueId>) -> bool {
-        self.models.model_for(&self.endpoint, session_id).as_ref() == asked_model
+    fn still_runs(
+        &self,
+        session_id: &str,
+        run: WarmRun,
+        asked_model: Option<&SettingValueId>,
+    ) -> bool {
+        self.models
+            .model_for_run(&self.endpoint, session_id, run)
+            .as_ref()
+            == asked_model
     }
 
     fn record_task(&self, task: JoinHandle<()>) {
@@ -531,431 +488,9 @@ impl WarmInner {
         tasks.retain(|existing| !existing.is_finished());
         tasks.push(task);
     }
-
-    fn spawn_policy_resolve(
-        self: &Arc<Self>,
-        session_id: String,
-        run: WarmRun,
-        epoch: u64,
-        cancel: CancellationToken,
-    ) {
-        let task =
-            tokio::spawn(Arc::clone(self).run_policy_resolve(session_id, run, epoch, cancel));
-        self.record_task(task);
-    }
-
-    fn apply_lookup_to_cell(
-        cell: &mut SessionWarmCell,
-        lookup: WarmPolicyLookup,
-        invalidated: &InvalidatedScopes,
-    ) -> Option<Option<PolicyWarmCadence>> {
-        match lookup {
-            WarmPolicyLookup::Resolved(policy) => {
-                cell.ever_confirmed = true;
-                if policy.scope.is_some() {
-                    cell.scope = policy.scope;
-                }
-                Some(policy.cadence)
-            }
-            WarmPolicyLookup::Unavailable { scope } => {
-                if cell.scope.is_none() && scope.is_some() {
-                    cell.scope = scope;
-                }
-                if !cell.ever_confirmed {
-                    if invalidated.matches(cell.scope.as_ref()) {
-                        cell.managed.mark_stale();
-                    } else {
-                        cell.managed.restore_unresolved();
-                    }
-                }
-                None
-            }
-        }
-    }
-
-    /// Asks Central for the session's policy under the model it runs now, and
-    /// returns that model with the answer so the caller can fence a reply that
-    /// outlived a model change.
-    async fn fetch_central_policy(
-        &self,
-        session_id: &str,
-        cancel: &CancellationToken,
-    ) -> (WarmPolicyLookup, Option<SettingValueId>) {
-        let asked_model = self.models.model_for(&self.endpoint, session_id);
-        let lookup = self
-            .lookup_central_policy(session_id, asked_model.clone(), cancel)
-            .await;
-        (lookup, asked_model)
-    }
-
-    async fn lookup_central_policy(
-        &self,
-        session_id: &str,
-        asked_model: Option<SettingValueId>,
-        cancel: &CancellationToken,
-    ) -> WarmPolicyLookup {
-        if self.shutdown.is_cancelled() || cancel.is_cancelled() {
-            return WarmPolicyLookup::Unavailable { scope: None };
-        }
-        let Some(resolver) = self.policy_resolver.get() else {
-            return WarmPolicyLookup::Unavailable { scope: None };
-        };
-        let Ok(session_id_value) = SessionId::try_from(session_id.to_owned()) else {
-            return WarmPolicyLookup::Unavailable { scope: None };
-        };
-        #[cfg(test)]
-        self.permit_wait_entered.notify_waiters();
-        let _permit = tokio::select! {
-            biased;
-            () = self.shutdown.cancelled() => return WarmPolicyLookup::Unavailable { scope: None },
-            () = cancel.cancelled() => return WarmPolicyLookup::Unavailable { scope: None },
-            acquired = self.resolve_permits.acquire() => {
-                let Ok(permit) = acquired else {
-                    return WarmPolicyLookup::Unavailable { scope: None };
-                };
-                permit
-            }
-        };
-        if self.shutdown.is_cancelled() || cancel.is_cancelled() {
-            return WarmPolicyLookup::Unavailable { scope: None };
-        }
-        let target = SessionRef {
-            endpoint: self.endpoint.clone(),
-            session_id: session_id_value,
-        };
-        tokio::select! {
-            biased;
-            () = self.shutdown.cancelled() => WarmPolicyLookup::Unavailable { scope: None },
-            () = cancel.cancelled() => WarmPolicyLookup::Unavailable { scope: None },
-            resolved = resolver.resolve_policy(target, self.harness, asked_model) => resolved,
-        }
-    }
-
-    async fn run_policy_resolve(
-        self: Arc<Self>,
-        session_id: String,
-        run: WarmRun,
-        mut epoch: u64,
-        mut cancel: CancellationToken,
-    ) {
-        loop {
-            let (resolved, asked_model) = self.fetch_central_policy(&session_id, &cancel).await;
-            let next_round = {
-                let state = lock(&self.sessions);
-                let Some(cell_ref) = state.sessions.get(&session_id).map(Arc::clone) else {
-                    return;
-                };
-                let mut cell = lock(&cell_ref);
-                if self.stopped.load(Ordering::SeqCst) || cancel.is_cancelled() || cell.run != run {
-                    return;
-                }
-                // A reply for a model the session no longer runs answers nothing; the model
-                // change already marked the policy stale and queued a refresh for the new one.
-                let cadence = if self.still_runs(&session_id, asked_model.as_ref()) {
-                    Self::apply_lookup_to_cell(&mut cell, resolved, &state.invalidated_scopes)
-                } else {
-                    None
-                };
-                drop(state);
-                let now = machine_instant(self.clock.as_ref());
-                let (decision, follow_up) = cell
-                    .managed
-                    .apply_resolved_policy(epoch, now, cadence, true);
-                match decision {
-                    WarmScheduleDecision::IgnoreStale => {}
-                    WarmScheduleDecision::Disarm => cell.disarm(),
-                    WarmScheduleDecision::Arm { at, kind, epoch } => {
-                        self.arm_managed_timer(
-                            &mut cell,
-                            &session_id,
-                            epoch,
-                            kind,
-                            ClockInstant::ZERO.after(at.elapsed()),
-                        );
-                    }
-                }
-                follow_up.map(|next_epoch| {
-                    let next_cancel = self.replace_resolve_cancel(&mut cell);
-                    (next_epoch, next_cancel)
-                })
-            };
-            match next_round {
-                Some((next_epoch, next_cancel)) => {
-                    epoch = next_epoch;
-                    cancel = next_cancel;
-                }
-                None => return,
-            }
-        }
-    }
-
-    fn arm_managed_timer(
-        self: &Arc<Self>,
-        cell: &mut SessionWarmCell,
-        session_id: &str,
-        epoch: u64,
-        kind: WarmTimerKind,
-        deadline: ClockInstant,
-    ) {
-        cell.disarm();
-        let timer = self.shutdown.child_token();
-        cell.timer = Some(timer.clone());
-        let task = tokio::spawn(Arc::clone(self).run_managed_timer(
-            session_id.to_owned(),
-            cell.run,
-            epoch,
-            kind,
-            timer,
-            deadline,
-        ));
-        self.record_task(task);
-    }
-
-    async fn run_managed_timer(
-        self: Arc<Self>,
-        session_id: String,
-        run: WarmRun,
-        epoch: u64,
-        kind: WarmTimerKind,
-        timer: CancellationToken,
-        deadline: ClockInstant,
-    ) {
-        tokio::select! {
-            biased;
-            () = self.shutdown.cancelled() => return,
-            () = timer.cancelled() => return,
-            () = self.clock.sleep_until(deadline) => {}
-        }
-        let (resolved, asked_model) = self.fetch_central_policy(&session_id, &timer).await;
-        let submission = {
-            let state = lock(&self.sessions);
-            let Some(cell_ref) = state.sessions.get(&session_id).map(Arc::clone) else {
-                return;
-            };
-            let mut cell = lock(&cell_ref);
-            if self.stopped.load(Ordering::SeqCst) || timer.is_cancelled() || cell.run != run {
-                return;
-            }
-            if !self.still_runs(&session_id, asked_model.as_ref()) {
-                // The model changed while this timer's lookup was out; the change disarms
-                // this timer under the cell, so this only holds if that ordering broke.
-                // Never warm on the old model's answer: re-resolve for the current one.
-                drop(state);
-                if let Some((run, epoch, cancel)) = self.invalidate_cached_policy(&mut cell) {
-                    drop(cell);
-                    self.spawn_policy_resolve(session_id, run, epoch, cancel);
-                }
-                return;
-            }
-            cell.timer = None;
-            let cadence =
-                Self::apply_lookup_to_cell(&mut cell, resolved, &state.invalidated_scopes);
-            drop(state);
-            let now = machine_instant(self.clock.as_ref());
-            match kind {
-                WarmTimerKind::PollPolicy => {
-                    match cell.managed.evaluate_poll_timer(epoch, now, cadence, true) {
-                        WarmScheduleDecision::IgnoreStale => {}
-                        WarmScheduleDecision::Disarm => cell.disarm(),
-                        WarmScheduleDecision::Arm { at, kind, epoch } => {
-                            self.arm_managed_timer(
-                                &mut cell,
-                                &session_id,
-                                epoch,
-                                kind,
-                                ClockInstant::ZERO.after(at.elapsed()),
-                            );
-                        }
-                    }
-                    None
-                }
-                WarmTimerKind::FireWarm => match cell.managed.evaluate_fire_timer(
-                    epoch,
-                    now,
-                    cadence,
-                    InputId::generate(),
-                    true,
-                ) {
-                    WarmFireDecision::IgnoreStale => None,
-                    WarmFireDecision::Suppressed { next_poll } => {
-                        if let Some((poll_at, poll_epoch)) = next_poll {
-                            self.arm_managed_timer(
-                                &mut cell,
-                                &session_id,
-                                poll_epoch,
-                                WarmTimerKind::PollPolicy,
-                                ClockInstant::ZERO.after(poll_at.elapsed()),
-                            );
-                        }
-                        None
-                    }
-                    WarmFireDecision::Rearm { at, kind, epoch } => {
-                        self.arm_managed_timer(
-                            &mut cell,
-                            &session_id,
-                            epoch,
-                            kind,
-                            ClockInstant::ZERO.after(at.elapsed()),
-                        );
-                        None
-                    }
-                    WarmFireDecision::SubmitWarm { input } => {
-                        let (attempt_id, fence) = cell.begin_submission(&self.shutdown);
-                        Some((input, attempt_id, fence))
-                    }
-                },
-            }
-        };
-        let Some((input_id, attempt_id, fence)) = submission else {
-            return;
-        };
-        // Central authorized this prompt for the model the lookup asked about; the owner
-        // admits it only while it still confirms that model.
-        let model = WarmModelFence::Authorized(asked_model);
-        self.submit_warm(&session_id, run, attempt_id, input_id, fence, model)
-            .await;
-    }
-
-    fn apply_standalone(
-        self: &Arc<Self>,
-        cell: &mut SessionWarmCell,
-        session_id: &str,
-        event: CacheWarmEvent,
-    ) -> Option<InputId> {
-        let (next, effects) = CacheWarmMachine::apply(&cell.standalone, event)?;
-        cell.standalone = next;
-        let mut submit = None;
-        for effect in effects {
-            match effect {
-                CacheWarmEffect::ArmTimer { at } => {
-                    cell.disarm();
-                    let timer = self.shutdown.child_token();
-                    cell.timer = Some(timer.clone());
-                    let task = tokio::spawn(Arc::clone(self).run_standalone_timer(
-                        session_id.to_owned(),
-                        cell.run,
-                        timer,
-                        ClockInstant::ZERO.after(at.elapsed()),
-                    ));
-                    self.record_task(task);
-                }
-                CacheWarmEffect::Disarm => cell.disarm(),
-                CacheWarmEffect::SubmitWarm { input } => submit = Some(input),
-            }
-        }
-        submit
-    }
-
-    async fn run_standalone_timer(
-        self: Arc<Self>,
-        session_id: String,
-        run: WarmRun,
-        timer: CancellationToken,
-        deadline: ClockInstant,
-    ) {
-        tokio::select! {
-            biased;
-            () = self.shutdown.cancelled() => return,
-            () = timer.cancelled() => return,
-            () = self.clock.sleep_until(deadline) => {}
-        }
-        let Some(cadence) = self.standalone_cadence else {
-            return;
-        };
-        let submission = {
-            let Some(cell_ref) = lock(&self.sessions)
-                .sessions
-                .get(&session_id)
-                .map(Arc::clone)
-            else {
-                return;
-            };
-            let mut cell = lock(&cell_ref);
-            if self.stopped.load(Ordering::SeqCst) || timer.is_cancelled() || cell.run != run {
-                return;
-            }
-            cell.timer = None;
-            let event = CacheWarmEvent::TimerFired {
-                input: InputId::generate(),
-                at: machine_instant(self.clock.as_ref()),
-                cadence,
-            };
-            self.apply_standalone(&mut cell, &session_id, event)
-                .map(|input| {
-                    let (attempt_id, fence) = cell.begin_submission(&self.shutdown);
-                    (input, attempt_id, fence)
-                })
-        };
-        let Some((input_id, attempt_id, fence)) = submission else {
-            return;
-        };
-        self.submit_warm(
-            &session_id,
-            run,
-            attempt_id,
-            input_id,
-            fence,
-            WarmModelFence::AnyModel,
-        )
-        .await;
-    }
-
-    /// `model` is the Central-authorized model for a managed prompt, or any model
-    /// for a standalone one.
-    async fn submit_warm(
-        self: &Arc<Self>,
-        session_id: &str,
-        run: WarmRun,
-        attempt_id: u64,
-        input_id: InputId,
-        fence: CancellationToken,
-        model: WarmModelFence,
-    ) {
-        let managed = matches!(model, WarmModelFence::Authorized(_));
-        let Ok(session_id_value) = SessionId::try_from(session_id.to_owned()) else {
-            return;
-        };
-        let target = SessionRef {
-            endpoint: self.endpoint.clone(),
-            session_id: session_id_value,
-        };
-        let submitted = tokio::select! {
-            biased;
-            () = self.shutdown.cancelled() => return,
-            submitted = self.submitter.submit_warm_prompt(target, run, input_id.clone(), fence, model) => submitted,
-        };
-        if let Some(cell_ref) = lock(&self.sessions)
-            .sessions
-            .get(session_id)
-            .map(Arc::clone)
-        {
-            let mut cell = lock(&cell_ref);
-            if cell.run == run {
-                if submitted.is_err() && managed {
-                    cell.managed.forget_pending_warm_input(&input_id);
-                }
-                if cell
-                    .active_submission
-                    .as_ref()
-                    .is_some_and(|(active_id, _)| *active_id == attempt_id)
-                {
-                    cell.active_submission = None;
-                    if submitted.is_err() {
-                        if managed {
-                            cell.managed.warm_refused(&input_id);
-                        } else {
-                            let _ = self.apply_standalone(
-                                &mut cell,
-                                session_id,
-                                CacheWarmEvent::WarmRefused,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
+
+mod warm_tasks;
 
 fn lock<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex

@@ -17,7 +17,10 @@ use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
     fs::{File, TryLockError},
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 use uuid::Uuid;
@@ -26,7 +29,10 @@ const FAMILIES: [ModelFamily; 2] = [ModelFamily::Gemini, ModelFamily::ThirdParty
 const SESSION: &str = "019abcde-f001-7a23-8b45-6789abcdef33";
 const SEED: u64 = 0xa673;
 
-struct Probes;
+#[derive(Default)]
+struct Probes {
+    status_calls: AtomicUsize,
+}
 fn usage(index: usize) -> Usage {
     let bucket = |prefix: &str| {
         Some(vec![UsageBucket {
@@ -45,6 +51,7 @@ fn usage(index: usize) -> Usage {
 impl AntigravityCliPort for Probes {
     fn status<'a>(&'a self, home: &'a Path) -> Probe<'a, Option<String>> {
         Box::pin(async move {
+            self.status_calls.fetch_add(1, Ordering::Relaxed);
             Ok(Some(
                 if home.ends_with("first") {
                     "first"
@@ -70,9 +77,10 @@ enum Action {
     RefreshQuota(bool),
     BeginReauth,
     FinishReauth(bool),
+    TryLiveDispatchLease(i64),
 }
 fn draw(case: &hegel::TestCase) -> Action {
-    match case.draw(gs::integers::<u8>().max_value(10)) {
+    match case.draw(gs::integers::<u8>().max_value(13)) {
         0 | 1 => Action::SelectAndReserve,
         2 => Action::ReleaseReservation,
         3 | 4 => Action::MarkExhausted(case.draw(gs::integers::<u8>().min_value(1).max_value(12))),
@@ -80,7 +88,9 @@ fn draw(case: &hegel::TestCase) -> Action {
         6 | 7 => Action::AdvanceClock(case.draw(gs::integers::<u8>().min_value(1).max_value(15))),
         8 => Action::RefreshQuota(case.draw(gs::booleans())),
         9 => Action::BeginReauth,
-        _ => Action::FinishReauth(case.draw(gs::booleans())),
+        10 => Action::FinishReauth(case.draw(gs::booleans())),
+        11 | 12 => Action::TryLiveDispatchLease(0),
+        _ => Action::TryLiveDispatchLease(if case.draw(gs::booleans()) { -1 } else { 1 }),
     }
 }
 
@@ -96,6 +106,7 @@ struct Model {
     mismatched: [bool; 2],
     attempts: [Option<Uuid>; 2],
     revision: [i64; 2],
+    verified_revision: [Option<i64>; 2],
     now: i64,
 }
 impl Model {
@@ -117,6 +128,8 @@ impl Model {
 struct History {
     rig: Rig,
     pool: Arc<AntigravityAccountPool>,
+    _doors: codex_router_antigravity_pool::AccountSlotTable<(), ()>,
+    probes: Arc<Probes>,
     db: AsyncSqliteStateStore,
     slots: [Option<AccountReservationGuard>; 2],
     writers: [Option<File>; 2],
@@ -126,13 +139,11 @@ struct History {
 impl History {
     async fn new() -> Self {
         let rig = Rig::new().await;
-        let pool = AntigravityAccountPool::open(
-            rig.path().to_owned(),
-            rig.clock.clone(),
-            Arc::new(Probes),
-        )
-        .await
-        .unwrap();
+        let probes = Arc::new(Probes::default());
+        let pool =
+            AntigravityAccountPool::open(rig.path().to_owned(), rig.clock.clone(), probes.clone())
+                .await
+                .unwrap();
         let db = AsyncSqliteStateStore::open(&provider_proxy_database_path(rig.path()))
             .await
             .unwrap();
@@ -151,8 +162,10 @@ impl History {
             steps.close().await.unwrap();
         }
         Self {
+            _doors: rig.bind_selection_doors(&pool),
             rig,
             pool,
+            probes,
             db,
             slots: [None, None],
             writers: [None, None],
@@ -204,6 +217,9 @@ impl History {
         match action {
             Action::SelectAndReserve => {
                 for j in 0..2 {
+                    if !self.model.mismatched[j] && self.model.attempts[j].is_none() {
+                        self.model.verified_revision[j] = Some(self.model.revision[j]);
+                    }
                     if self.model.eligible(j, f) && self.model.marks[j][f].is_some() {
                         self.model.refresh(j, self.model.now);
                     }
@@ -361,6 +377,9 @@ impl History {
                     self.model.revision[i] += 1;
                     self.model.mismatched[i] = mismatch;
                     assert_eq!(self.pool.dispatch_lease(id).await.is_err(), mismatch);
+                    if !mismatch {
+                        self.model.verified_revision[i] = Some(self.model.revision[i]);
+                    }
                     hits.push("stale finisher refused");
                     hits.push(if mismatch {
                         "mismatch"
@@ -368,6 +387,28 @@ impl History {
                         "original principal"
                     });
                 }
+            }
+            Action::TryLiveDispatchLease(revision_offset) => {
+                let expected_revision = self.model.revision[i] + revision_offset;
+                let eligible = !self.model.mismatched[i]
+                    && self.model.attempts[i].is_none()
+                    && self.model.revision[i] == expected_revision
+                    && self.model.verified_revision[i] == Some(expected_revision);
+                let before = self.probes.status_calls.load(Ordering::Relaxed);
+                let lease = self
+                    .pool
+                    .try_live_dispatch_lease(id, expected_revision)
+                    .await;
+                assert_eq!(lease.is_ok(), eligible, "{action:?} on profile {i}");
+                assert_eq!(self.probes.status_calls.load(Ordering::Relaxed), before);
+                if let Ok(lease) = lease {
+                    assert_eq!(lease.revision, expected_revision);
+                }
+                hits.push(if eligible {
+                    "passive lease"
+                } else {
+                    "passive refusal"
+                });
             }
         }
         self.check().await;
@@ -397,6 +438,8 @@ fn generated_reservations_and_fences_match_the_reference_profile() {
         "stale finisher refused",
         "mismatch",
         "original principal",
+        "passive lease",
+        "passive refusal",
     ]);
     eprintln!("pool history seed={SEED:#x}");
     hegel::Hegel::new(|case| {

@@ -2,8 +2,8 @@
 #[path = "antigravity_startup.rs"]
 mod antigravity_startup;
 use crate::built_in_provider_profile::built_in_provider_profile;
+use crate::external_provider_supervisor::ProfileLaunch;
 use crate::{ExternalProviderLaunchBinding, ExternalProviderRuntime, ExternalProviderSupervisor};
-pub(crate) use antigravity_startup::ProfileLaunch;
 #[cfg(test)]
 pub(crate) use antigravity_startup::start_profiles as start_fixture_profiles;
 use collaboration_protocol::{
@@ -75,7 +75,7 @@ pub(crate) struct ProviderStartupComposition {
     pub hub: Option<Arc<ProviderSessionEventHub>>,
     pub endpoints: Vec<EndpointDescription>,
     pub retirements: Vec<(CancellationToken, EndpointDescription)>,
-    /// Started D99-eligible endpoints (`ClaudeCode`, `Cursor`) and any local fallback setting.
+    /// Started keep-warm endpoints and any local fallback setting.
     pub cache_warm_endpoints: Vec<(ProviderKind, EndpointRef, Option<crate::CacheWarmSetting>)>,
 }
 

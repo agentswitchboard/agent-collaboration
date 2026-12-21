@@ -96,7 +96,7 @@ pub(crate) struct HarnessConnectionTestSupport {
 }
 
 pub struct ExternalProviderBinding {
-    pub(crate) profile: Option<crate::provider_startup_composition::ProfileLaunch>,
+    pub(crate) profile: Option<ProfileLaunch>,
     pub(super) identity: ProviderBindingIdentity,
     pub(super) connection: Arc<dyn HarnessConnection>,
     pub(super) retirement: CancellationToken,
@@ -129,4 +129,26 @@ impl ExternalProviderBinding {
             work_observer,
         }
     }
+}
+
+use codex_router_antigravity_pool::{AntigravityAccountPool, DoorEpoch, PoolError};
+use std::pin::Pin;
+use uuid::Uuid;
+pub(crate) type StartedAccountDoor =
+    Box<dyn FnOnce(ProviderBindingIdentity) -> ExternalProviderBinding + Send>;
+
+pub(crate) trait AccountDoorStarter: Send + Sync + 'static {
+    fn start_account_door(
+        &self,
+        account_id: Uuid,
+        door_epoch: DoorEpoch,
+    ) -> Pin<Box<dyn Future<Output = Result<StartedAccountDoor, PoolError>> + Send + '_>>;
+}
+
+#[derive(Clone)]
+pub(crate) struct ProfileLaunch {
+    pub(crate) pool: Arc<AntigravityAccountPool>,
+    pub(crate) id: Uuid,
+    pub(crate) revision: i64,
+    pub(crate) starter: Arc<dyn AccountDoorStarter>,
 }

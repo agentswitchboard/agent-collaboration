@@ -20,13 +20,17 @@ codex-router-state = { path = "../codex-router-state", version = "0.1.4" }
 codex-router-selection = { path = "../codex-router-selection", version = "0.1.4" }
 router-clock.workspace = true
 provider-session-machines.workspace = true
+state-machine-core.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 fs2.workspace = true
 rustix.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+central-engine-test-support.workspace = true
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 router-clock = {workspace = true, features = ["test-support"]}
 tempfile = "3.27.0"

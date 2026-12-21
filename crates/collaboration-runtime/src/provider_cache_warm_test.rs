@@ -1,25 +1,33 @@
 //! V29: standalone and managed cache-warm runtime behavior on one injected manual clock.
 use super::*;
+use central_engine_test_support::reach::ReachTracker;
 use collaboration_protocol::EndpointId;
-use provider_session_machines::{SessionGeneration, session_owner::OwnerAddress};
+use hegel::generators as gs;
+use provider_session_machines::{
+    SessionGeneration,
+    session_owner::{ConnectionEpoch, ObservedSetting, OwnerAddress, OwnerIncarnation},
+};
 use router_clock::ManualClock;
 use session_event_model::{StopReason, TurnOutcome};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::sync::mpsc;
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+use tokio::sync::{mpsc, oneshot};
 
 const MINUTES_55: Duration = Duration::from_secs(55 * 60);
 
 struct RecordingSubmitter {
     attempts: AtomicUsize,
     refusals_left: AtomicUsize,
-    sent: mpsc::UnboundedSender<(SessionRef, InputId)>,
+    sent: mpsc::UnboundedSender<(SessionRef, WarmRun, InputId)>,
 }
 
 impl WarmPromptSubmitter for RecordingSubmitter {
     fn submit_warm_prompt(
         &self,
         target: SessionRef,
-        _run: WarmRun,
+        run: WarmRun,
         input_id: InputId,
         fence: CancellationToken,
         _model: WarmModelFence,
@@ -36,7 +44,7 @@ impl WarmPromptSubmitter for RecordingSubmitter {
             if refused || fence.is_cancelled() {
                 return Err(WarmPromptRefused);
             }
-            let _ = self.sent.send((target, input_id));
+            let _ = self.sent.send((target, run, input_id));
             Ok(())
         })
     }
@@ -45,7 +53,7 @@ impl WarmPromptSubmitter for RecordingSubmitter {
 struct Harness {
     clock: Arc<ManualClock>,
     submitter: Arc<RecordingSubmitter>,
-    sent: mpsc::UnboundedReceiver<(SessionRef, InputId)>,
+    sent: mpsc::UnboundedReceiver<(SessionRef, WarmRun, InputId)>,
     warm: Arc<ProviderCacheWarmRuntime>,
 }
 
@@ -100,14 +108,21 @@ fn harness() -> Harness {
 }
 
 fn fixture_run() -> WarmRun {
-    use provider_session_machines::session_owner::{ConnectionEpoch, OwnerIncarnation};
-    let fixture_id = uuid::Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0000_0001);
+    ordered_run((1, 0))
+}
+
+type RunOrder = (u64, u64);
+
+fn ordered_run((owner_seq, generation): RunOrder) -> WarmRun {
+    let fixture_id =
+        uuid::Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0000_0000 + u128::from(owner_seq));
     WarmRun {
+        owner_seq,
         owner: OwnerAddress {
             incarnation: OwnerIncarnation(fixture_id),
             connection_epoch: ConnectionEpoch(fixture_id),
         },
-        generation: SessionGeneration::UNTRACKED,
+        generation: SessionGeneration::from_number(generation),
     }
 }
 
@@ -166,7 +181,10 @@ impl Harness {
     }
 
     fn next_sent(&mut self) -> Option<(SessionRef, InputId)> {
-        self.sent.try_recv().ok()
+        self.sent
+            .try_recv()
+            .ok()
+            .map(|(target, _, input)| (target, input))
     }
 }
 
@@ -295,6 +313,9 @@ async fn shutdown_stops_every_timer_before_anything_can_submit() {
 
     assert_eq!(harness.attempts(), 0);
 }
+
+#[path = "provider_cache_warm_run_test.rs"]
+mod ordered_runs;
 
 #[path = "provider_cache_warm_managed_test.rs"]
 mod managed_tests;
