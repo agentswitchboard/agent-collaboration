@@ -34,8 +34,8 @@ export function ghosttyWasmBytes(): Buffer {
 }
 
 /**
- * A terminal core at the given size. `scrollbackLimitBytes` is ghostty's scrollback cap, in bytes of
- * page memory, not rows; the library default (10,000) keeps only a few hundred 120-column rows.
+ * The bundled core defaults to 1,000 lines of scrollback. An explicit `scrollbackLimitBytes`
+ * selects a page-memory budget in bytes instead.
  */
 export async function createTerminalCore(
 	columns: number,

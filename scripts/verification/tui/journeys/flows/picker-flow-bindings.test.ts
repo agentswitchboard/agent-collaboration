@@ -33,7 +33,7 @@ const root = temporaryRoot(),
 		node: fixture.node,
 		chrome: '/unneeded/no-native-run',
 		output: join(root, 'not-created'),
-		grids: ['120x36', '76x30', '48x12', '32x24'],
+		grids: ['120x36', '76x30', '48x24', '48x12', '40x24', '32x24'],
 	};
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
@@ -67,7 +67,7 @@ test('mouse preflight uses the adopted active-surface contract and rejects the r
 test('all authored flow data selects through one matrix without copied steps', () => {
 	for (const journey of authoredFlows) {
 		const matrix = authoredFlowMatrix(controlledPlan(journey.journeyId));
-		expect(matrix).toHaveLength(4 * journey.keys.length);
+		expect(matrix).toHaveLength(fixturePlan.grids.length * journey.keys.length);
 		expect(matrix.every((invocation) => invocation.journey === journey)).toBe(true);
 	}
 });
@@ -245,7 +245,7 @@ test('every R19 regroup retains its own ACK frame before exactly one separate sa
 });
 
 test.each(['picker-list-option-navigation', 'sessions-help-option-navigation'])(
-	'%s binds the large-list fixture and every authored input at all four grids',
+	'%s binds the large-list fixture and every authored input at all six grids',
 	(journey) => {
 		const plan = controlledPlan(journey);
 		for (const invocation of authoredFlowMatrix(plan)) {

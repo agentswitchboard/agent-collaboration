@@ -1,4 +1,5 @@
 /** Literal fixture order and physical page budgets, read from the declared large-list source. */
+import type { JourneyGridSize } from '../journey-definition.ts';
 import { optionPickerHelpCensus } from '../scenes/option-help-census.ts';
 import type { SessionNavigationRow } from '../scenes/option-navigation-observation.ts';
 
@@ -14,9 +15,11 @@ export const pickerOptionRows: readonly SessionNavigationRow[] = Array.from(
 export const pickerOptionPageRows = {
 	'120x36': 10,
 	'76x30': 8,
+	'48x24': 6,
 	'48x12': 2,
+	'40x24': 6,
 	'32x24': 4,
-} as const;
+} as const satisfies Record<JourneyGridSize, number>;
 
 const groupingPosition = optionPickerHelpCensus.indexOf('Sort: Created') + 1;
 if (groupingPosition === 0)
