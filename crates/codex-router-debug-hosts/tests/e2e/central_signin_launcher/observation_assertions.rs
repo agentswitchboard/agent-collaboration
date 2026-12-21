@@ -49,7 +49,7 @@ pub(super) fn assert_stamp(
     let stamp = observation.stamp.as_ref().ok_or("stamp metadata missing")?;
     assert!(
         stamp.digest == signed::digest(compact)
-            && stamp.key_id.as_deref() == Some("stamp-a")
+            && stamp.key_id.as_deref() == Some(signed::FIRST_ISSUER_KEY)
             && stamp.expires_at == Some(expires_at),
         "stamp digest, key or signed lifetime metadata differs"
     );

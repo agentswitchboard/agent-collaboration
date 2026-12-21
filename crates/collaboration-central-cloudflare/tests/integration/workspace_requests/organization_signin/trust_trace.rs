@@ -87,7 +87,7 @@ fn real_host_issuer_trace_matches_receipts_and_key_membership(case: TestCase) {
         between_receipts_ms,
         advertised_max_age_seconds: case.draw_named(
             "advertised_max_age_seconds",
-            gs::integers::<u64>().min_value(301).max_value(3_600),
+            gs::integers::<u64>().min_value(61).max_value(3_600),
         ),
         probes,
     };

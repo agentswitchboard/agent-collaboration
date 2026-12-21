@@ -59,7 +59,7 @@ pub fn signing_key(seed: u8) -> ConformanceResult<PqdsaKeyPair> {
     PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[seed; 32]).map_err(|_| "fixture seed".into())
 }
 
-const FIRST_ISSUER_KEY: &str = "019f0000-0000-7000-8000-00000000aa07";
+pub const FIRST_ISSUER_KEY: &str = "019f0000-0000-7000-8000-00000000aa07";
 const SECOND_ISSUER_KEY: &str = "019f0000-0000-7000-8000-00000000aa08";
 
 /// Seed 9 signs with an unpublished key.

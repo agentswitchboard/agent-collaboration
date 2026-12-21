@@ -18,7 +18,7 @@ use serde_json::json;
 fn assert_setup_observation(observed: &SignInObservation, statement: &str) -> TestResult {
     let expected = json!({
         "statement":statement,
-        "stamp":{"digest":signed::digest(statement),"keyId":"stamp-a","expiresAt":signed::NOW_SECONDS - 60 + signed::LIFETIME_SECONDS},
+        "stamp":{"digest":signed::digest(statement),"keyId":signed::FIRST_ISSUER_KEY,"expiresAt":signed::NOW_SECONDS - 60 + signed::LIFETIME_SECONDS},
         "records":[
             {"kind":"organizationProvisioned","requestId":signed::ORGANIZATION,"targetId":signed::ORGANIZATION,"createdAtMillis":signed::NOW_SECONDS * 1000}
         ],

@@ -303,7 +303,7 @@ fn generated_limits_walk_real_private_roster_pages() {
 async fn expired_unrostered_stamp_requires_the_current_digest_before_backfill() {
     let f = Fixture::new().await;
     let stamp = signed::stamp(ORG, NOW_SECONDS).unwrap();
-    assert_eq!(f.provision().await.0, 200);
+    assert_eq!(f.provision_statement(&stamp).await.0, 200);
     let org = json!({"organizationId":ORG});
     assert!(
         control(&f, "delete-roster-organization", org.clone())
