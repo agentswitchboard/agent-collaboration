@@ -1,6 +1,7 @@
 {
 	"name": "@codex-router/tui-verification",
 	"private": true,
+	"author": "Shravan Sunder, doing business as AskLuna",
 	"type": "module",
 	"scripts": {
 		"typecheck": "tsc --noEmit",

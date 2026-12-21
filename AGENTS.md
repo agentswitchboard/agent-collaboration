@@ -190,6 +190,13 @@ agents kept designing and building against it.
 - Before merging a user-facing code change, advance the workspace package
   version to the next unused semantic version and update `Cargo.lock`. Do not
   merge releasable code while leaving Homebrew on an older version.
+- When advancing `[workspace.package] version` in `Cargo.toml`, also bless the
+  checked-in MCP provider-observation schema snapshot so `x-router-version`
+  stays in sync:
+  `BLESS_PROVIDER_OBSERVATION_SCHEMA=1 cargo nextest run -p collaboration-mcp provider_observation_schema_test::published_schema_matches_the_rust_types`
+  (updates `crates/collaboration-mcp/src/mcp_server/snapshots/provider_observation.schema.json`),
+  then re-run `cargo nextest run -p collaboration-mcp provider_observation_schema_test`
+  without `BLESS_PROVIDER_OBSERVATION_SCHEMA` to confirm.
 - After the versioned change reaches `main`, push the matching `v<version>`
   tag, then start the release from `main`:
   `gh workflow run release.yml --ref main -f tag=v<version> -f dry_run=false`.
