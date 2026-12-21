@@ -2,6 +2,8 @@
 
 Load this reference from `<merge-base>` when a change touches runtime, clock/automation, Host, CLI, proxy/auth/quota, collaboration/MCP, provider harnesses, link/switchboard/fleet architecture, TUI crates (`*-tui`, `prototypes/ux_prototype`), `workspace-architecture-check`, `architecture/**`, workspace manifests/lints, signing scripts, `docs/upstream-workarounds/**`, `verification/tooling/check-rust-file-size.ts`, or `verification/tooling/check-tui-input-ownership.ts`.
 
+For a changed protocol, provider, authentication path or session lifecycle, apply [the portability and signing checks](di-and-pq-cryptography.md) as well. Trace each port to the host that supplies it and record the consumer feature set.
+
 ## 1. Time, determinism, and timezones (`R001`–`R003`, UW-21)
 
 - **Single injected clock.** Per `AGENTS.md` ("Time"), time comes from one injected clock (`RuntimeClock` in `crates/router-clock`), created once and passed down. New code takes every clock read, sleep, and bounded wait (`router_clock::timeout`) from that clock.
@@ -40,6 +42,8 @@ Load this reference from `<merge-base>` when a change touches runtime, clock/aut
   - Refuse any stand-in or interim rule bypassing a decided system (approval system, sessions in central, session secrets) or asking to ship a smaller subset of approvals. Build complete components in order and hold dependent steps until ready.
   - Do not design or build the production cutover/backup/enrollment procedure unless explicitly requested.
 
+For a new SQLite join, qualify shared columns in projections, filters and ordering. Exercise each affected reader against real tables with overlapping names. Follow a raw `Option<u16>` limit into the validated domain type. Test omitted, zero, malformed and over-limit inputs separately. Reject silent clamping where the contract requires refusal.
+
 ## 4. Feature-unification hazard, debug signing, and production safety
 
 - **Workspace `keychain-test-guard` feature-unification hazard (CRITICAL).**
@@ -67,3 +71,13 @@ Load this reference from `<merge-base>` when a change touches runtime, clock/aut
 
 - **Strict `iocraft` layout primitives.** Per `AGENTS.md` ("Terminal UI Layout"), every TUI crate (`agent-collaboration-tui`, `agent-router-quota-tui`, `agent-session-tui`, `prototypes/ux_prototype`) must build layouts solely with nested `View`s, flex growth/shrink, gaps/margins/padding, and separate `Text` children. Navigation, content, flexible empty space (flex-growing spacer), and bottom shortcuts stay distinct `iocraft` siblings so detail panels remain content-sized. Simulating alignment/layout with manually padded formatted strings or terminal-filling child panels is Blocking.
 - **Terminal input ownership gate.** `crates/agent-session-tui/clippy.toml`, `crates/agent-router-quota-tui/clippy.toml`, and `crates/agent-collaboration-tui/clippy.toml` disallow direct calls to `use_terminal_events`, `use_local_terminal_events`, and `use_terminal_size`. `node verification/tooling/check-tui-input-ownership.ts` (CI `Checks, SQLx and E2E` step `Challenge TUI terminal input ownership`) verifies all three disallowed method names in those consumer configs and compiles negative Clippy controls for `use_terminal_events` and `use_local_terminal_events` (plus a render-only control); `use_terminal_size` is covered by the config check only. Any weakening of those `clippy.toml` bans or bypassing of the single input owner is Blocking.
+
+### CLI-AUTH-01
+
+For added or modified Switchboard or Central user-facing CLI authentication
+or login code under `crates/codex-router-cli/src/central_command/**` or
+`crates/central-person-link-client/src/**`, or any new Switchboard or Central
+user-facing CLI login command under `crates/**`, apply
+[REVIEW.md#cli-auth-01-blocking-manual-rule](../../../../REVIEW.md#cli-auth-01-blocking-manual-rule)
+and [RELEASE.md §5b](../../../../RELEASE.md#5b-tui--client-cutover--remote-first-cli-auth-policy).
+Exclude third-party provider logins such as `provider_account_login.rs`.

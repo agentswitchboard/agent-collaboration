@@ -1,4 +1,4 @@
-//! Carry a closed central and workspace store across builds of the owning host.
+//! Carry the closed registry, central and workspace stores across builds of the owning host.
 use super::support::*;
 use central_storage::ReadOutcome;
 use collaboration_central_core::storage_conformance;
@@ -16,11 +16,12 @@ const FIXTURE_TIME_MS: i64 = 1_794_571_200_000;
 struct ReopenWitness {
     workspace: m::WorkspaceId,
     area: m::AreaId,
-    histories: [ReadOutcome; 2],
+    histories: [ReadOutcome; 3],
 }
 
-fn database_paths(root: &Path, workspace: &m::WorkspaceId) -> [PathBuf; 2] {
+fn database_paths(root: &Path, workspace: &m::WorkspaceId) -> [PathBuf; 3] {
     [
+        root.join("fleet_registry.sqlite"),
         root.join("central")
             .join(format!("{}.sqlite", organization().as_str())),
         root.join("workspace-stores")
@@ -28,10 +29,11 @@ fn database_paths(root: &Path, workspace: &m::WorkspaceId) -> [PathBuf; 2] {
     ]
 }
 
-async fn migration_histories(root: &Path, workspace: &m::WorkspaceId) -> [ReadOutcome; 2] {
-    let [central, workspace] = database_paths(root, workspace);
+async fn migration_histories(root: &Path, workspace: &m::WorkspaceId) -> [ReadOutcome; 3] {
+    let [registry, central, workspace] = database_paths(root, workspace);
     let mut histories = Vec::new();
     for (path, migrator) in [
+        (registry, workspace_migrations::fleet_registry_migrator()),
         (central, workspace_migrations::central_migrator()),
         (workspace, workspace_migrations::workspace_migrator()),
     ] {
@@ -90,12 +92,14 @@ async fn the_owning_host_reopens_stored_state_with_zero_applied_migrations() {
     } else {
         capture(&root).await
     };
-    use fleet_storage_schema::workspace_migrations::{central_migrator, workspace_migrator};
-    for (history, migrator) in witness
-        .histories
-        .iter()
-        .zip([central_migrator(), workspace_migrator()])
-    {
+    use fleet_storage_schema::workspace_migrations::{
+        central_migrator, fleet_registry_migrator, workspace_migrator,
+    };
+    for (history, migrator) in witness.histories.iter().zip([
+        fleet_registry_migrator(),
+        central_migrator(),
+        workspace_migrator(),
+    ]) {
         collaboration_central_conformance::workspace_schema_fixture::check_applied_migrations(
             history,
             migrator.iter().map(|migration| {

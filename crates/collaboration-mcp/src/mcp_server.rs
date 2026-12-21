@@ -38,7 +38,7 @@ use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 
 mod application_tool_results;
-mod caller_auth;
+pub(crate) mod caller_auth;
 mod carrier_tools;
 mod catalog_descriptions;
 mod conversation_operation_tools;
@@ -64,16 +64,19 @@ mod session_read_loads;
 mod session_read_tools;
 mod session_tools;
 pub use read_connection_pool::{ReadConnectionPool, ReaderPoolLimits};
-pub(crate) use session_read_http::{SessionReadIntercept, serve_session_reads};
+pub(crate) use session_read_http::{
+    SessionReadIntercept, is_intercepted_session_tool_call, serve_session_reads,
+};
 pub use session_read_loads::{SavedLoad, SavedSessionLoads};
 #[cfg(test)]
 pub(crate) use session_read_tools::FOLLOW_FRAME_NOTIFICATION as FOLLOW_FRAME_NOTIFICATION_FOR_TESTS;
 pub use session_read_tools::SessionReadServing;
 mod tool_output_contract;
 mod wake_tools;
+pub(crate) use application_tool_results::call_abandoned_at_shutdown;
 use application_tool_results::{
-    application_result, call_abandoned_at_shutdown, caller_cancelled, operation_failure_result,
-    success_result, typed_failure_result,
+    application_result, caller_cancelled, operation_failure_result, success_result,
+    typed_failure_result,
 };
 use catalog_descriptions::operation_description;
 use conversation_operation_tools::register_conversation_operation_tools;
@@ -479,27 +482,11 @@ impl ServerHandler for CollaborationMcpServer {
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
         let caller = context.ct.clone();
-        // Resolve a pending bearer only for a tool call, under the same disconnect and
-        // shutdown tracking used for dispatch. Nothing has taken effect during this wait.
-        let authenticated = self
-            .tool_calls
-            .run(
-                caller_auth::resolve_agent_caller(&context),
-                caller.clone(),
-                |ended| {
-                    Err(Box::new(match ended {
-                        CallEndedEarly::CallerDisconnected => {
-                            caller_cancelled(OperationEffect::None)
-                        }
-                        CallEndedEarly::AbortedAtShutdown => call_abandoned_at_shutdown(),
-                    }))
-                },
-            )
-            .await;
-        let authenticated = match authenticated {
-            Ok(authenticated) => authenticated,
-            Err(refused) => return Ok(CallToolResponse::Complete(*refused)),
-        };
+        let authenticated =
+            match caller_auth::resolve_agent_caller(caller_auth::verified_http_caller(&context)) {
+                Ok(authenticated) => authenticated,
+                Err(refused) => return Ok(CallToolResponse::Complete(*refused)),
+            };
         if matches!(self.surface.endpoint, McpEndpoint::Coordination)
             && coordination_approval_tools::is_approval_tool(request.name.as_ref())
             && let Err(refused) = caller_auth::require_verified_session_caller(&authenticated)

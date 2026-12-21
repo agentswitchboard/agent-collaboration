@@ -7,12 +7,14 @@ use crate::{
 };
 use collaboration_protocol::{
     AdapterOperationFailure, ConversationCreateOutcome, ConversationCreateRequest,
-    ConversationOperationFailure, ConversationOperationFailureStage, EndpointRef, OperationId,
-    ProviderOperationEffect, SessionRef, WorkspaceId,
+    ConversationOperationFailure, ConversationOperationFailureKind,
+    ConversationOperationFailureStage, EndpointRef, OperationId, ProviderOperationEffect,
+    ProviderOperationStage, ProviderReconciliationState, SessionRef, WorkspaceId,
 };
 use std::{
+    collections::HashSet,
     path::PathBuf,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 use switchboard_session_store::{
     ProviderRegistrationState, ProviderSessionRecord, ProviderSessionResumeInputs,
@@ -31,9 +33,16 @@ pub trait ManagedCodexBearerPort: Send + Sync {
     fn revoke_session(&self, target: &SessionRef);
 }
 
+/// The supervisor retains recorder cleanup independently of the launch task.
+pub type PanicCleanupHandle =
+    Arc<dyn Fn(OperationId) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
 /// The uncommitted launch owns the native connection. Dropping it discards the binding.
 pub trait ManagedCodexLaunchPort: Send {
     type Binding: Send;
+    fn panic_cleanup_handle(&self) -> Option<PanicCleanupHandle> {
+        None
+    }
     fn launch(
         &mut self,
         token_file: PathBuf,
@@ -47,12 +56,16 @@ pub trait ManagedCodexLaunchPort: Send {
 
 pub enum ManagedCodexFailure {
     Admission(Box<ConversationOperationFailure>),
-    Adapter(Box<AdapterOperationFailure>),
+    Adapter {
+        failure: Box<AdapterOperationFailure>,
+        target: Option<SessionRef>,
+    },
 }
 
 pub struct ManagedCodexSessionLifecycle<B> {
     registration: Arc<OnceLock<ProviderSessionRegistration>>,
     bearers: B,
+    in_flight_operations: Arc<Mutex<HashSet<OperationId>>>,
     stop: CancellationToken,
 }
 
@@ -65,6 +78,7 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
         Self {
             registration,
             bearers,
+            in_flight_operations: Arc::default(),
             stop,
         }
     }
@@ -84,10 +98,71 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
         timeout: std::time::Duration,
     ) -> Result<ConversationCreateOutcome, ManagedCodexFailure> {
         let operation_id = request.operation_id.clone();
-        let task = tracker.spawn(async move { self.create(request, authority, launch).await });
+        let cleanup = launch.panic_cleanup_handle();
+        let supervisor = Arc::clone(&self);
+        let operation = operation_id.clone();
+        let inner_tracker = tracker.clone();
+        let task = tracker.spawn(async move {
+            let lifecycle = Arc::clone(&supervisor);
+            let inner = inner_tracker.spawn(async move {
+                lifecycle.create(request, authority, launch).await
+            });
+            match inner.await {
+                Ok(result) => result,
+                Err(error) => {
+                    tracing::error!(operation_id = ?operation, %error, "managed Codex create task exited unexpectedly");
+                    supervisor.cleanup_panicked_operation(&operation, cleanup.as_ref()).await;
+                    Err(unexpected_create_exit(operation))
+                }
+            }
+        });
         match router_clock::timeout(clock, timeout, task).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) | Err(_) => Ok(ConversationCreateOutcome::Pending { operation_id }),
+            Ok(Err(error)) => {
+                tracing::error!(?operation_id, %error, "managed Codex create supervisor exited unexpectedly");
+                self.cleanup_panicked_operation(&operation_id, None).await;
+                Err(unexpected_create_exit(operation_id))
+            }
+            Err(_) => Ok(ConversationCreateOutcome::Pending { operation_id }),
+        }
+    }
+
+    async fn cleanup_panicked_operation(
+        &self,
+        operation: &OperationId,
+        cleanup: Option<&PanicCleanupHandle>,
+    ) {
+        if let Some(cleanup) = cleanup {
+            cleanup(operation.clone()).await;
+        }
+        let Some(registrar) = self.registration.get() else {
+            return;
+        };
+        let mut store = registrar.store.lock().await;
+        let record = match store.inspect(operation).await {
+            Ok(Some(record)) => record,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::error!(?operation, %error, "failed to inspect interrupted Codex create");
+                return;
+            }
+        };
+        let (effect, reconciliation) = match record.stage {
+            ProviderOperationStage::Terminal => return,
+            ProviderOperationStage::Admitted => (
+                ProviderOperationEffect::None,
+                ProviderReconciliationState::NotReconcilable,
+            ),
+            ProviderOperationStage::MayHaveDispatched => (
+                ProviderOperationEffect::Unknown,
+                ProviderReconciliationState::Unresolved,
+            ),
+        };
+        if let Err(error) = store
+            .record_terminal(operation, effect, reconciliation, None, registrar.now_ms())
+            .await
+        {
+            tracing::error!(?operation, %error, "failed to settle interrupted Codex create");
         }
     }
 
@@ -124,6 +199,28 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
             ManagedCodexFailure::Admission(Box::new(refusal))
         };
         let registrar = registrar.ok_or_else(|| failed(RegistrationFailure::LinkChanged, None))?;
+        // Cover eligibility and minting before the recorder's atomic launch admission.
+        let duplicate = || {
+            ManagedCodexFailure::Admission(Box::new(validation_failure(
+                ConversationOperationFailureKind::InvalidRequest,
+                "Codex create operationId already used or in flight",
+                operation.clone(),
+            )))
+        };
+        let _guard =
+            InFlightOperationGuard::try_acquire(&self.in_flight_operations, operation.clone())
+                .ok_or_else(duplicate)?;
+        if registrar
+            .store
+            .lock()
+            .await
+            .inspect(&operation)
+            .await
+            .map_err(|_| failed(RegistrationFailure::Store, None))?
+            .is_some()
+        {
+            return Err(duplicate());
+        }
         let (request, prepared) = registrar
             .prepare_start(admitted)
             .await
@@ -149,10 +246,14 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
         registration
             .validate_launch_link()
             .map_err(|failure| failed(failure, None))?;
-        let (target, binding) = launch
-            .launch(token_file)
-            .await
-            .map_err(ManagedCodexFailure::Adapter)?;
+        let (target, binding) =
+            launch
+                .launch(token_file)
+                .await
+                .map_err(|failure| ManagedCodexFailure::Adapter {
+                    failure,
+                    target: None,
+                })?;
         if let Err(error) = registration
             .register_opening(target.clone(), &self.stop)
             .await
@@ -167,10 +268,14 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
             launch.discard().await;
             return Err(failed(RegistrationFailure::Store, Some(target)));
         }
-        launch
-            .activate(binding)
-            .await
-            .map_err(ManagedCodexFailure::Adapter)
+        launch.activate(binding).await.map_err(|mut failure| {
+            failure.effect = collaboration_protocol::OperationEffect::Unknown;
+            self.bearers.revoke_session(&target);
+            ManagedCodexFailure::Adapter {
+                failure,
+                target: Some(target),
+            }
+        })
     }
 
     pub async fn ensure_bearer_if_registered(
@@ -197,3 +302,48 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
         Ok(())
     }
 }
+
+fn unexpected_create_exit(operation: OperationId) -> ManagedCodexFailure {
+    let mut failure = validation_failure(
+        ConversationOperationFailureKind::OutcomeUnknown,
+        "managed Codex create exited unexpectedly; inspect the operation ID before retrying",
+        operation,
+    );
+    failure.stage = ConversationOperationFailureStage::Settlement;
+    failure.effect = ProviderOperationEffect::Unknown;
+    ManagedCodexFailure::Admission(Box::new(failure))
+}
+
+struct InFlightOperationGuard {
+    operations: Arc<Mutex<HashSet<OperationId>>>,
+    operation: OperationId,
+}
+
+impl InFlightOperationGuard {
+    fn try_acquire(
+        operations: &Arc<Mutex<HashSet<OperationId>>>,
+        operation: OperationId,
+    ) -> Option<Self> {
+        let acquired = operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(operation.clone());
+        acquired.then(|| Self {
+            operations: Arc::clone(operations),
+            operation,
+        })
+    }
+}
+
+impl Drop for InFlightOperationGuard {
+    fn drop(&mut self) {
+        self.operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.operation);
+    }
+}
+
+#[cfg(test)]
+#[path = "managed_codex_lifecycle_test.rs"]
+mod tests;

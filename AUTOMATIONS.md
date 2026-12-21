@@ -4,21 +4,139 @@ The index of automated workflows in this repository: what each job proves, what
 it leaves to local proof, how a failure shows, and which skill owns diagnosis
 and repair. Procedures live in the skills, not here.
 
-CI is `.github/workflows/ci.yml` (`Validate changes`) on every pull request and
-every push to `main`. `Select CI plan` decides which later jobs run; `CI Gate` is
-the single required check. No CI job runs the Apple Silicon debug Host, the
-Keychain, signed local builds or live provider journeys; those need local proof
-through `verify-codex-router`.
+Every pull request and push to `main` starts **Validate changes**. Pushes to
+`main` run the full plan. **CI Gate** checks the selected jobs inside the
+workflow. Requiring it in the branch ruleset is a separate configuration step.
+Linux CI does not exercise signed Apple Silicon debug builds, Keychain access,
+live providers or hosted Cloudflare behavior.
 
-| Workflow and job | Trigger | Evidence and limits | Failure signal | Owning skills |
-| --- | --- | --- | --- | --- |
-| `ci.yml` · `Select CI plan` | Every PR and `main` push | Path precheck, then Cargo workspace graph closure (`select-ci-plan.ts`), chooses the mode (`docs`, `ts_only`, `scoped`, `full`) and the package selection. Proves no code; a wrong plan under-runs every later job. | Job fails, or `CI Gate` reports an invalid mode | `review-codex-router`, `debug-investigation` |
-| `ci.yml` · `Checks, SQLx and E2E` | Plan selects TypeScript, Rust or E2E | TypeScript verification, TUI and `review/` checks. `check-agent-skills-drift.ts` checks stale guidance and top-level CLI examples on TypeScript and Rust plans. Rust checks cover fmt, clippy, file size, `cargo deny`, `cargo audit` and the test-support closure warning. The job also checks SQLx offline metadata against native migrations and runs deterministic local process E2E on Linux with a `LEAK` guard. | Failing step; `rust-local-e2e-failures` artifact | `sunstack-review-checks`, `verify-codex-router`, `debug-investigation` |
-| `ci.yml` · `Variants, Native Guard and Cycles` | Plan selects Rust | Specta kept out of production graphs; crate layer boundaries; module-cycle ratchet (full, or edited crates when scoped); `codex-router` variants and install shape; native fixture-SQL guard; quota-reset terminal integration when selected. Linux host only. | Failing step names the graph, layer, cycle or guard | `review-codex-router`, `debug-investigation` |
-| `ci.yml` · `Build workspace tests` | Plan selects tests | Wire-contract tests and standalone `--features wire-export` checks for selected packages; command-authority doctests and the runtime crypto ports' `compile_fail` doctest (no deterministic-nonce seal without `test-support`); nextest archive; `select-test-shards.ts` fails an unexpected empty suite, an empty full run or an empty cutover selection. | Failing step; no archive means no shards run | `review-codex-router`, `debug-investigation` |
-| `ci.yml` · `Build Central Worker WASM bundles` + `Central Worker workerd (1/2, 2/2)` | Plan selects Worker | Production `--no-default-features` and `link` bundles built without test features and checked by `check-central-worker-bundle.ts production`; test-support bundles run storage boundary conformance in local `workerd`. Not hosted Cloudflare, hibernation timing or billing. | Failing step; a `LEAK` line; a surviving `workerd` process | `review-codex-router`, `verify-codex-router` |
-| `ci.yml` · `Test Rust workspace (n/N)` + `CI Gate` | Runnable tests selected; gate always runs | Nextest partitions of the archive (non-empty slices only) and the isolated default Router port cutover on its shard; `CI Gate` checks every job the plan required. | Failed partition, or `CI Gate` naming the job | `sunstack-review-checks`, `debug-investigation` |
-| `release.yml` · `Apple Silicon release` + `Homebrew tap` | Manual `workflow_dispatch` from `main` with `tag=v<version>` and `dry_run` | Checks the tag is on `main` and matches the version; tests the optimized provider transport; rejects test-only features; signs with the Developer ID identity; publishes the asset; updates the tap and checks the install. Never restarts the running production Router. | Failed step; missing release asset or tap update | `verify-codex-router`, `debug-investigation` |
+## Validation jobs in `ci.yml`
+
+A full run has up to 8 Wave 1 jobs and up to 13 Wave 2 jobs (6 Rust workspace
+shards, 6 workerd partitions and `worker-ts`). Each archive builder
+(`test-builder` and `wasm-test-builder`) finishes before its consumers start.
+At most 6 Wave 1 jobs can overlap all 13 Wave 2 jobs, for a ceiling of
+**19 concurrent jobs** regardless of where `test-builder` runs.
+Concurrent pull requests can queue when the runner pool is smaller.
+
+| Job | When it runs | What to check on failure |
+| --- | --- | --- |
+| Select CI plan | Every run | Path precheck and Cargo graph select docs, TS only, scoped or full. Inspect the selected packages and flags first. |
+| Checks: Clippy, Lint and TS | TS or Rust | Guidance drift, verification, Claude ACP, review, TUI and shell tests. Rust adds workspace fmt, shipping support warning, deny, audit, file size, Clippy, TLS graphs and TUI input ownership. Only transient advisory fetch failures retry, at most three attempts. |
+| Checks: SQLx and Local E2E | Rust or E2E | Rust checks query metadata against native migrations. Selected Linux process journeys reject leaks and retain `rust-local-e2e-failures` on failure. |
+| Variants: Layers, Cycles and TLS | Rust | Specta and TLS graphs, offline Central model, architecture suite including the external wasm32 client, full or edited-crate cycle ratchet. |
+| Variants: Binaries, Native SQL and Quota | Rust | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion and selected quota integration. This checks binary shape without installing the CLI. |
+| Wire contracts and command authority doctests | Full or affected test packages | Standalone wire exports, TypeScript fixtures, authority and runtime crypto compile-fail doctests. Runs alongside the test builder. |
+| Build workspace tests | Tests | Archive binaries and count non-empty slices. Unexpected empty suites, empty full runs and missing cutover tests fail selection. |
+| Test Rust workspace (n/N) | Runnable selection | Up to six non-empty archive slices for full runs and up to four for scoped runs, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. Offline dependency metadata still requires a fetch. |
+| Build production Central Worker WASM | Worker | Standalone wasm Clippy, portable conformance and both optimized production bundles with the production guard. Runs independently of test bundles. |
+| Build Central Worker test bundles | Worker | Check the bridge, build both test-support bundles and upload them with the native integration archive. |
+| Central Worker workerd (n/6) | Worker builder succeeds | Six nextest partitions verify archive digests and run local storage conformance. A leak or surviving workerd fails the partition. |
+| Test TypeScript workerd targets | Worker builder succeeds | Verify the bundle digest and run `test:workerd` alongside the six partitions. |
+| CI Gate | Always | Reject invalid plans, missing Rust coverage for Worker or tests, and unsuccessful required jobs in both waves. |
+| Prune superseded main caches | Rust pushes to main after writers and gate | Check writer start times, replacement keys and the repository-wide 10 GB budget. |
+
+## Workspace test runner and spending guard
+
+**Build workspace tests** (`test-builder`) defaults to GitHub Free
+`ubuntu-latest`. Fork PRs always use that runner. For same-repository runs,
+`TEST_BUILDER_RUNNER` accepts four x64 labels — `ubicloud-standard-2`,
+`ubicloud-standard-4`, `ubicloud-standard-8` and `ubicloud-standard-16`.
+Unset values, `-arm` or other non-x64 labels and unrecognized labels fall back
+to `ubuntu-latest`. Clear the variable or set it to `ubuntu-latest` to switch back.
+
+**Before enabling `TEST_BUILDER_RUNNER=ubicloud-standard-8`**, record one live
+full run where Ubicloud builds the archive and all six GitHub `ubuntu-latest`
+shards unpack it and pass. Set a **$32 console cutoff** in Ubicloud because
+spend can grow between checks. The 3.5–4.5 minute build target on 8 vCPU
+and 32 GB remains unmeasured.
+
+The [Ubicloud runner cap guard](.github/workflows/runner-cap-guard.yml) runs
+every 15 minutes or by manual dispatch, only on upstream `main`. An invalid
+`TEST_BUILDER_RUNNER` or `UBICLOUD_PREFERRED_RUNNER` produces a warning and a
+failed check. Budget failover and stuck-run recovery still run. Use lowercase
+for both settings. GitHub Actions ignores case when matching the allowlist,
+so the guard also counts spend and detects stuck jobs for mixed-case labels.
+Leave the preference empty or choose one of the four x64 labels.
+
+The guard selects **Validate changes** runs with `created >= month start` in
+UTC. It counts all attempts of those runs, rounds each started job up to whole
+minutes and subtracts no credits. A rerun of a prior-month run falls outside
+the new month's estimate.
+
+**The guard assumes Ubicloud Premium is OFF.** [Ubicloud's published GitHub
+Actions runner pricing](https://www.ubicloud.com/docs/about/pricing#github-actions)
+(checked 2026-12-19) lists `ubicloud-standard-8` at $0.005/min with Premium
+off and $0.008/min with Premium on. Labels stay the same, so enabling Premium
+would understate spend. Historical jobs still count, including `-arm` jobs
+at their Standard size and bare `ubicloud` at $0.00125/min. Unknown Ubicloud
+labels trigger a warning and a conservative $0.010/min estimate.
+
+Each check searches the 20 most recent completed guard runs for the latest
+scheduled or manual run on upstream `main` with a `success` or `failure`
+conclusion. It loads that run's `ubicloud-guard-ledger` artifact. The guard
+saves `ledger.json` for two days, so repeated read-only alerts or invalid
+runner settings can carry progress forward. Missing, invalid or prior-month
+ledgers start empty. The guard reuses costs for completed CI runs whose update
+times match, checks active runs first, then fills in new and changed runs
+newest first.
+
+Backfill stops after 200 historical job requests or when GitHub reports
+fewer than `UBICLOUD_MIN_RATELIMIT_REMAINING` requests left (default 200).
+A partial estimate can still trigger failover. Restoration waits for a
+complete estimate.
+
+- At **85% ($27.20 of $32)** the guard switches the builder to GitHub and
+  records the UTC month in `UBICLOUD_CAP_TRIPPED_MONTH`. A Ubicloud job in
+  `queued`, `pending` or `requested` status at least **five minutes** after
+  creation also triggers failover when checked. The guard excludes `waiting`
+  because GitHub uses it for deployment environment approvals, which `ci.yml`
+  does not use. The guard cancels and reruns affected workflows.
+  Check the summary for any pending cancellations or reruns that need
+  manual recovery.
+- Without the optional `CAP_GUARD_GH_TOKEN` secret, the guard reports the spend
+  and fails the check when intervention is needed. A budget alert clears once
+  the builder is on GitHub, including by default. Stuck jobs still alert.
+  For automatic changes, give the token repository Variables write access.
+  The workflow uses `GITHUB_TOKEN` for Actions reads, cancellations and reruns.
+- Set `UBICLOUD_PREFERRED_RUNNER` to `ubicloud-standard-8` to opt into
+  restoration after a budget trip. In a later UTC month, with no active trip,
+  spend below half the cap and the builder still on `ubuntu-latest`, the guard
+  restores the preference and clears the month. Clear the month when switching
+  manually to keep GitHub selected. Queue failover alone sets no month.
+
+Repository variables `UBICLOUD_MONTHLY_CAP_USD`, `UBICLOUD_GUARD_FRACTION` and
+`UBICLOUD_STUCK_QUEUE_SECONDS` override the defaults of 32, 0.85 and 300.
+
+## Release and cache ownership
+
+| Job in `release.yml` | When it runs | What to check on failure |
+| --- | --- | --- |
+| Apple Silicon release | Manual dispatch, one macos-15 runner | Verify the release ref, optimized transport and production features. Sign, remove temporary keychains and check identities before packaging. Dry runs retain the formula preview. Publication from main verifies the asset digest, updates the tap, checks the installation and pushes the formula on the same Mac. No production Router restart. |
+| Prune superseded release caches | Successful main dispatch, including dry runs | Linux removes only older main Darwin arm64 release entries. An ambiguous hit or multiple concurrent saves leave the keys intact. |
+
+PR jobs restore caches only. On main pushes the Clippy job saves the static
+Rust cache, pinned Rust tools and the pnpm store keyed by all four lockfiles.
+SQLx owns its tools. The workspace builder saves the test cache and the first
+workspace slice saves the pinned SQLite shell. The Worker test builder saves
+the `wasm` cache, worker-build and the pinned workerd/Miniflare directory.
+**Build production Central Worker WASM** owns the separate `wasm-release`
+cache.
+
+With the default `ubuntu-latest` builder, `wire-contracts-doctests` restores
+`shared-key: test` with `save-if: false`, consuming no extra space in GitHub's
+10 GB cache budget. Only when `TEST_BUILDER_RUNNER` selects an allowlisted
+x64 Ubicloud runner does it switch to `shared-key: wire-contracts` on GitHub
+and save on pushes to `main` only. Ubicloud keeps the builder's 30 GB NVMe
+cache separate. Pruning waits for both jobs. When the builder saves no new
+`test` key on GitHub, pruning retires older GitHub keys in other families.
+Existing GitHub `test` keys
+remain until GitHub expires them after 7 days without use.
+The two pruning scripts manage disjoint key families. Actions write access
+also lets the runner guard recover stuck runs.
+
+For CI failures use the review checks and investigation skills below. For
+process journeys, Worker tests and release evidence use the verification skill.
 
 Owning skills: [`review-codex-router`](.agents/skills/review-codex-router/SKILL.md),
 [`sunstack-review-checks`](.agents/skills/sunstack-review-checks/SKILL.md),

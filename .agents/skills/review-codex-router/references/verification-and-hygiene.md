@@ -10,11 +10,13 @@ All five tiers must be **declared up front in the design before implementation**
 | --- | --- | --- | --- |
 | 1. Thin core unit | Pure domain rules, encoders/decoders, error handling, edge boundaries | Colocated `*_test.rs` beside each implementation module | `cargo nextest run -p <crate> --lib` / `Build workspace tests` + `Test Rust workspace (k/N)` |
 | 2. Pure PBT (`hegel` / `proptest`) | State-machine invariants, boundary math, and sequence rules over generated inputs with zero host | `hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }` (e.g., `crates/fleet-schedules/src/s4b_run_machine_property_test.rs`, `crates/fleet-wakes/src/s4a_wake_machine_property_test.rs`) and `proptest = "1.11.0"` | `cargo nextest run -p <crate>` / `Build workspace tests` + `Test Rust workspace (k/N)` |
-| 3. Stateful integration PBT, `turmoil` sim & local conformance | Stateful `hegel`/`proptest` campaigns over **real SQLite + Tokio**, deterministic `turmoil` network/WS/eviction/wake/notice simulation, and Tokio vs `workerd` conformance parity | Stateful `hegel`/`proptest` integration suites in `tests/integration/main.rs` over real SQLite + Tokio, `turmoil = "=0.7.2"` (`acp-client-runtime`, `switchboard-approval-holder`, `switchboard-central-link-test`), `collaboration-central-conformance` | `Test Rust workspace (k/N)`, `Build Central Worker WASM bundles` + `Central Worker workerd (1-2/2)` (zero `LEAK`) |
+| 3. Stateful integration PBT, `turmoil` sim & local conformance | Stateful `hegel`/`proptest` campaigns over **real SQLite + Tokio**, deterministic `turmoil` network/WS/eviction/wake/notice simulation, and Tokio vs `workerd` conformance parity | Stateful `hegel`/`proptest` integration suites in `tests/integration/main.rs` over real SQLite + Tokio, `turmoil = "=0.7.2"` (`acp-client-runtime`, `switchboard-approval-holder`, `switchboard-central-link-test`), `collaboration-central-conformance` | `Test Rust workspace (k/N)`, `Build Central Worker WASM bundles` + `Central Worker workerd (1-6/6)` (zero `LEAK`) |
 | 4. Real built-entry multi-process E2E, generated E2E & multi-Mac/staging E2E | Real built-entry multi-process journeys entering the product at its contractual door, generated/randomized E2E scenarios, and separate-Mac / Tailnet / staging interactions (a single-Mac change with a real built public entry cannot be marked Tier 4 N/A merely because no staging or second Mac is involved — check whether local E2E enters the built product at the contractual door vs fixture-only proof, and name missing real-entry or generated E2E as explicit gaps) | `agent-collaboration` `tests/e2e/main.rs`, `codex-router-debug-hosts` `e2e`, `codex-router-tailnet-verification-host` (`crates/tailnet-verification-host/README.md`), `verification/run.ts --staging-message` | `Checks, SQLx and E2E` step `Run deterministic local process journeys` (zero `LEAK`), explicit commissioned staging/Tailnet runs (never implied by local fixtures) |
 | 5. Cold-start `verify-codex-router` journeys | Declared signed debug Router + owning Host + real provider/TUI/SQLite reopen/cleanup driven **cold** before closing an affected journey's shipped scope (record any unrun cold-start proof as an explicit gap) | `verification/observations/**`, `scripts/verification/tui/**`, `.agents/skills/verify-codex-router/SKILL.md` | Separate Verifier run with private evidence |
 
 ## 2. Hegel / `proptest` campaign reachability and `turmoil` simulation
+
+- For bounded state, inspect a reached limit and the first overflow. Compare the result with an independent oracle. A campaign shorter than the capacity needs a populated starting state.
 
 - **Campaign reachability is mandatory.** In stateful or multi-branch `hegel` (`#[hegel::test]`, `hegeltest = "=0.52.6"`) and `proptest` suites, generators can starve rare transitions (e.g., stale-attempt delivery, expiry edge, retry-window cutoff, exclusive-thread refusal) so a green suite silently tests only trivial branches.
   - Require **campaign-recorded reachability observations** from the configured generated campaign itself proving generated sequences actually hit each claimed rule and its accepting, timing, fault, and refusal boundaries.
@@ -24,6 +26,8 @@ All five tiers must be **declared up front in the design before implementation**
 - **Local fixtures stay local.** Passing Tiers 1–3 with controlled Central, fake/fixture ACP providers, or local `workerd` never proves hosted Cloudflare, separate-Mac Tailnet, or live Claude/Codex/Cursor provider behavior.
 
 ## 3. Behavioral red/restore for added or modified high-risk guards
+
+For [custody, signing and session changes](di-and-pq-cryptography.md), identify each affected guard and its failing and restored observations. Match the executed case names to the production feature set.
 
 - **Static checks are not behavioral proof.** Distinguishing evidence classes is mandatory:
   - *Static / stored-literal checks* (grep scans, constant-equality tests, `check-rust-file-size.ts`, `check-central-worker-bundle.ts`, `prepare-sqlx.ts --check`, `crate_layer_policy.rs`) prove structural properties or literal values — not runtime rejection of bad behavior.
@@ -54,6 +58,9 @@ Check against `AGENTS.md` ("Rust Test Layout" and "Test Ownership And Proof"):
 
 ## 5. Automated `review/` checks, apparatus packages, and `verify-codex-router` upkeep
 
+- For a nextest timeout increase, compare the same case and profile on base and target before attributing a slowdown to infrastructure. Check the diagnostics wrapper's environment, including `CCACHE_DISABLE=1` where required, before interpreting absent output.
+- Reconstruct ordering from the full CI run, including setup, cancellation and skipped steps. Failed-only excerpts cannot establish which gate ran first. Separate credential-free apparatus results from keyed nudges.
+
 - **Automated `review/` checks (`review/**`, `REVIEW.md`).**
   - Any edit to `REVIEW.md` or `review/**` must preserve all four rule markers (`R001`–`R004`), their rule statements, and examples (unless a rule is deliberately revised via the measured process in `REVIEW.md#adding-a-rule`) and pass:
     ```sh
@@ -75,6 +82,8 @@ Check against `AGENTS.md` ("Rust Test Layout" and "Test Ownership And Proof"):
   - **Never drop or falsely mark closed any open or draft journey** when closing an unrelated slice. Preserve the explicit draft/open/unavailable status of unverified surfaces in `.agents/skills/verify-codex-router/SKILL.md` (including draft `Schema audit`, `D1 auto mode`, `Restore recovery`, `Ordinary MCP control`, `Private Tailnet`, `Selected-machine actions (R16)`, `Native Claude background launch (R15)`, `Durable Object hibernation` C2 target, unexecuted `Codex vs Router comparison (O5)`, unavailable `Cross-machine`, open `Codex ACP` cases, and staging-only `Central staging` obligations) until shipped behavior and declared-target proof exist together.
 
 ## 6. Three-surface public/privacy hygiene, skills, and runtime leftovers
+
+- Match PR counts and timings to the tested head SHA. Check the diff, commit messages, PR text and attached screenshots for private repository names, deployment labels, organization identifiers and hostnames.
 
 - **Redaction across ALL THREE surfaces.** Inspect:
   1. **Added diff lines:** `git diff <merge-base>..<target> -U0`

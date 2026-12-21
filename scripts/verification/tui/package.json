@@ -1,6 +1,7 @@
 {
 	"name": "@codex-router/tui-verification",
 	"private": true,
+	"author": "Shravan Sunder, doing business as AskLuna",
 	"type": "module",
 	"scripts": {
 		"typecheck": "tsc --noEmit",
@@ -10,9 +11,9 @@
 		"test": "vitest run"
 	},
 	"dependencies": {
-		"@wterm/core": "0.5.7",
-		"@wterm/dom": "0.5.7",
-		"@wterm/ghostty": "0.5.7",
+		"@wterm/core": "0.6.1",
+		"@wterm/dom": "0.6.1",
+		"@wterm/ghostty": "0.6.1",
 		"zod": "4.4.3"
 	},
 	"devDependencies": {

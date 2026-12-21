@@ -243,189 +243,25 @@ impl ManagedCodexStack {
     }
 }
 
-fn admission_input(id: &str) -> InteractiveAdmissionInput {
-    InteractiveAdmissionInput {
-        session_id: id.to_owned(),
-        workspace_id: SESSION_WORKSPACE.to_owned(),
-        harness: Some("codex".to_owned()),
-        approval_id: None,
-    }
-}
-
-fn create_input(
-    creator: &SessionRef,
-    working_directory: &Path,
-    operation: &str,
-) -> ConversationCreateInput {
-    ConversationCreateInput {
-        operation_id: operation.to_owned().try_into().expect("create operation"),
-        endpoint: creator.endpoint.clone(),
-        working_directory: working_directory.to_owned(),
-        access: RouterAccess::WorkspaceWrite,
-        created_by: creator.clone().into(),
-        approver: None,
-        generation: None,
-        model: Some("gpt-5.6-sol".to_owned()),
-        mode: None,
-        effort: Some("medium".to_owned()),
-        fast: None,
-        fork: None,
-        root_message_id: None,
-        work_roots: Vec::new(),
-        full_access_approval_id: None,
-    }
-}
-
-async fn load(
-    access: &CollaborationAccess,
-    target: SessionRef,
-    caller: &SessionRef,
-    workspace: &Path,
-) {
-    let resumed = ConversationClient::connect(access, &target.endpoint)
-        .await
-        .expect("advertised Codex ACP channel")
-        .load(
-            ConversationLoadInput {
-                operation_id: None,
-                target: target.clone(),
-                working_directory: workspace.to_owned(),
-                requested_by: caller.clone().into(),
-                approver: None,
-                access: RouterAccess::WorkspaceWrite,
-                generation: None,
-            },
-            CALL_BUDGET,
-        )
-        .await
-        .expect("Codex ACP load");
-    assert!(
-        matches!(resumed, ConversationOperationResult::Completed { target: loaded, .. } if loaded == target)
-    );
-}
-
-/// Central allows only ordinary sessions to create delegates. Register an ordinary
-/// managed parent through the same eligibility and registration RPCs as an operator.
-async fn register_managed_parent(
-    runtime: &CollaborationRuntime,
-    endpoint: &EndpointRef,
-    workspace: &Path,
-) -> SessionRef {
-    use collaboration_protocol::{
-        ConversationCreateRequest, ProviderIdentity, ProviderRequestedPolicy,
-    };
-    use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
-    use switchboard_session_store::ProviderSessionRecord;
-
-    let target = SessionRef {
-        endpoint: endpoint.clone(),
-        session_id: MANAGED_LEAD
-            .to_owned()
-            .try_into()
-            .expect("ordinary managed id"),
-    };
-    let registrar = runtime.registration_for_test().expect("Host registrar");
-    let owner = ProviderIdentity::Human {
-        human_id: "fixture-owner".to_owned().try_into().expect("owner"),
-    };
-    let request = ConversationCreateRequest {
-        operation_id: "019f0000-0000-7000-8000-000000006c04"
-            .to_owned()
-            .try_into()
-            .expect("operator create id"),
-        endpoint: endpoint.clone(),
-        generation: None,
-        working_directory: workspace
-            .display()
-            .to_string()
-            .try_into()
-            .expect("workspace directory"),
-        created_by: owner.clone(),
-        approver: owner,
-        requested_policy: ProviderRequestedPolicy {
-            access: RouterAccess::WorkspaceWrite,
-        },
-        settings: None,
-        work_roots: vec![],
-        target_machine_id: None,
-        full_access_approval_id: None,
-    };
-    let admitted = registrar
-        .admit_fixture_start(
-            request,
-            ProviderStartAuthority::Operator {
-                workspace: OperatorWorkspaceSelection::Named(
-                    SESSION_WORKSPACE.parse().expect("workspace"),
-                ),
-            },
-        )
-        .expect("operator admission");
-    let (request, prepared) = registrar
-        .prepare_start(admitted)
-        .await
-        .expect("ordinary start eligibility");
-    prepared
-        .with_record(move |target, updated_at_ms| ProviderSessionRecord {
-            target,
-            working_directory: request.working_directory,
-            requested_policy: request.requested_policy,
-            created_by: request.created_by,
-            approver: request.approver,
-            updated_at_ms,
-            resume: Default::default(),
-            antigravity_account_id: None,
-        })
-        .register_opening(target.clone(), &CancellationToken::new())
-        .await
-        .expect("ordinary parent registered");
-    target
-}
+mod admission_fixture;
+use admission_fixture::{admission_input, admit_lead, create_input, load, register_managed_parent};
 
 #[tokio::test]
 async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
     let stack = ManagedCodexStack::start().await;
     let runtime = stack.start_host().await;
-    let endpoint = EndpointRef {
-        service_id: runtime.service_id().clone(),
-        endpoint_id: "codex-local".to_owned().try_into().expect("Codex endpoint"),
-    };
+    let (lead, expected_approvals) = admit_lead(&stack, &runtime).await;
+    let endpoint = lead.endpoint.clone();
     let admission = runtime
         .interactive_session_admission()
         .expect("interactive admission");
-    let InteractiveAdmissionOutcome::PendingApproval(approval) = admission
-        .admit(admission_input(INTERACTIVE_LEAD))
-        .await
-        .expect("interactive approval raised")
-    else {
-        panic!("a directly opened chat did not ask for owner approval");
-    };
-    stack
-        .central
-        .approve_session_as_owner(approval.approval_id.as_str())
-        .await
-        .expect("owner approves the interactive Lead");
-    let InteractiveAdmissionOutcome::Admitted(lead) = admission
-        .admit(InteractiveAdmissionInput {
-            approval_id: Some(approval.approval_id.as_str().to_owned()),
-            ..admission_input(INTERACTIVE_LEAD)
-        })
-        .await
-        .expect("interactive Lead admitted")
-    else {
-        panic!("approved Lead was not admitted");
-    };
-    assert_eq!(lead.session.endpoint, endpoint);
-    let expected_approvals = vec![vec![SqlValue::Text(
-        approval.approval_id.as_str().to_owned(),
-    )]];
-    assert_eq!(stack.approval_ids().await, expected_approvals);
 
     let anonymous = CollaborationAccess::api(&stack.service);
     let unproven = ConversationClient::connect(&anonymous, &endpoint)
         .await
         .expect("Codex endpoint")
         .create(
-            create_input(&lead.session, &stack.workspace, CREATE_REFUSED),
+            create_input(&lead, &stack.workspace, CREATE_REFUSED),
             CALL_BUDGET,
         )
         .await;
@@ -452,7 +288,7 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
         .await
         .expect("Codex endpoint");
     let create = create.create(
-        create_input(&lead.session, &stack.workspace, CREATE_FIRST),
+        create_input(&lead, &stack.workspace, CREATE_FIRST),
         CALL_BUDGET,
     );
     let release_registration = stack.registration_hold.release.clone().drop_guard();
@@ -537,13 +373,7 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
     );
 
     let parent = register_managed_parent(&runtime, &target.endpoint, &stack.workspace).await;
-    load(
-        &lead_access,
-        parent.clone(),
-        &lead.session,
-        &stack.workspace,
-    )
-    .await;
+    load(&lead_access, parent.clone(), &lead, &stack.workspace).await;
     let parent_token = managed
         .read(MANAGED_LEAD)
         .expect("ordinary bearer file")
@@ -616,14 +446,8 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
             .expect("managed file after boot")
             .is_none()
     );
-    load(&lead_access, target, &lead.session, &stack.workspace).await;
-    load(
-        &lead_access,
-        lead.session.clone(),
-        &lead.session,
-        &stack.workspace,
-    )
-    .await;
+    load(&lead_access, target, &lead, &stack.workspace).await;
+    load(&lead_access, lead.clone(), &lead, &stack.workspace).await;
     let renewed = managed
         .read(FIRST_MANAGED_CHAT)
         .expect("safe restored file")
@@ -650,6 +474,64 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
         .await;
     assert_eq!(stack.approval_ids().await, expected_approvals);
     restarted.shutdown().await.expect("restarted Host shutdown");
+    stack.native.close().await;
+    stack.central.close().await.expect("Central shutdown");
+}
+
+#[tokio::test]
+async fn prompt_timeout_after_managed_create_keeps_running_target() {
+    let stack = ManagedCodexStack::start().await;
+    stack.native.hold_turn();
+    stack.registration_hold.release.cancel();
+    let runtime = stack.start_host().await;
+    let (lead, _) = admit_lead(&stack, &runtime).await;
+    let token = InteractiveSessionTokenFiles::new(stack.enrolled.root())
+        .read(INTERACTIVE_LEAD)
+        .expect("interactive file")
+        .expect("interactive bearer");
+    let access = CollaborationAccess::api_with_bearer_token(&stack.service, token);
+    let parent = register_managed_parent(&runtime, &lead.endpoint, &stack.workspace).await;
+    load(&access, parent.clone(), &lead, &stack.workspace).await;
+    let token = ManagedSessionTokenFiles::new(&stack.service)
+        .read(MANAGED_LEAD)
+        .expect("ordinary bearer file")
+        .expect("ordinary bearer");
+    let parent_access = CollaborationAccess::api_with_bearer_token(&stack.service, token);
+    let outcome = ConversationClient::create_and_prompt(
+        &parent_access,
+        ConversationCreatePromptInput {
+            create: create_input(&parent, &stack.workspace, CREATE_FIRST),
+            prompt_operation_id: None,
+            message: PublicPromptContent::Agent {
+                sender: parent,
+                text: "hold this turn".to_owned().try_into().expect("prompt"),
+            },
+            prompt_effort: None,
+        },
+        Duration::from_secs(1),
+        CancellationToken::new(),
+    )
+    .await
+    .expect("prompt timeout");
+    let ConversationCreatePromptOutcome::Prompt {
+        create_operation_id,
+        prompt,
+    } = outcome
+    else {
+        panic!("creation already settled: {outcome:?}");
+    };
+    assert_eq!(String::from(create_operation_id), CREATE_FIRST);
+    let ConversationOperationResult::Running { target, .. } = *prompt else {
+        panic!("the native turn is still running");
+    };
+    assert_eq!(target.endpoint, lead.endpoint);
+    assert_eq!(String::from(target.session_id.clone()), FIRST_MANAGED_CHAT);
+    stack.assert_registered(&target).await;
+    let requests = stack.native.requests().await;
+    for method in ["thread/start", "turn/start"] {
+        assert_eq!(requests.iter().filter(|r| r["method"] == method).count(), 1);
+    }
+    runtime.shutdown().await.expect("Host shutdown");
     stack.native.close().await;
     stack.central.close().await.expect("Central shutdown");
 }

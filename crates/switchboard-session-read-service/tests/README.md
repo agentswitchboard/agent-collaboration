@@ -19,7 +19,8 @@ journey belong to other deliverables.
   `ItemTooLarge`.
 - `v22_revocation`: the release barrier under each of the four advances (workspace epoch,
   allowance, person and organization revision), and an advance between a follow's admission
-  and the start of its stream.
+  and the start of its stream. It also checks that read-scope loss alone ends an idle follow
+  without a store commit or ticket authority advance.
 - `v22_feed_loss`: the barrier fails closed on the ticket authority feed (`sessions/DEL-23`):
   a lost feed ends a ticket follow at once and refuses new ticket requests, the local owner
   reads on, and a ticket still current reads again once the feed is ready. `support.rs`

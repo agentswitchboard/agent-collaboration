@@ -56,14 +56,59 @@ impl ProviderOperationStore {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    #[must_use]
+    pub fn subscribe_read_scope_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.read_scope_changes.subscribe()
+    }
+
     pub fn restrict_registered_reads(
         &mut self,
         current_enrollment: impl Fn(&SessionRef, &ProviderRegistrationAttachment) -> bool
         + Send
         + Sync
         + 'static,
-    ) {
+    ) -> crate::ReadScopeNotifier {
         self.registration_read_scope = Some(Box::new(current_enrollment));
+        let notifier = crate::ReadScopeNotifier(self.read_scope_changes.clone());
+        notifier.notify();
+        notifier
+    }
+
+    /// Even an unreadable or ambiguous provider record rules out interactive admission.
+    /// We never delete `provider_session_records` rows. Future deletions must preserve the managed ID reservation.
+    pub async fn has_any_provider_session_record(
+        &mut self,
+        session_id: &workspace_ids::SessionId,
+    ) -> Result<bool, ProviderOperationStoreError> {
+        let target_session_id = session_id.as_str();
+        Ok(sqlx::query_scalar!(
+            "SELECT 1 FROM provider_session_records WHERE target_session_id = ? LIMIT 1",
+            target_session_id,
+        )
+        .fetch_optional(&mut self.connection)
+        .await?
+        .is_some())
+    }
+
+    /// All phases, including legacy and ended rows, reserve their session ids.
+    pub async fn managed_session_ids(
+        &mut self,
+    ) -> Result<std::collections::BTreeSet<String>, ProviderOperationStoreError> {
+        let ids = sqlx::query_scalar!("SELECT target_session_id FROM provider_session_records")
+            .fetch_all(&mut self.connection)
+            .await?;
+        Ok(ids.into_iter().collect())
+    }
+
+    #[must_use]
+    pub fn allows_attachment_read(
+        &self,
+        target: &SessionRef,
+        attachment: &ProviderRegistrationAttachment,
+    ) -> bool {
+        self.registration_read_scope
+            .as_ref()
+            .is_none_or(|admits| admits(target, attachment))
     }
 
     /// Resolve the exact registered row without returning its binding outside the read scope.

@@ -25,6 +25,8 @@ pub(crate) const APPROVAL_POLL_INTERVAL: Duration = Duration::from_secs(3);
 /// of Central's 24-hour approval lifetime.
 pub(crate) const APPROVAL_WAIT_LIMIT: Duration = Duration::from_secs(16 * 60);
 
+pub(crate) const CONSECUTIVE_TRANSIENT_FAILURE_LIMIT: Duration = Duration::from_secs(60);
+
 /// The longest one Central exchange through the Host may take.
 pub(crate) const CHECK_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -47,7 +49,15 @@ pub(crate) async fn resolve_approval_origin(
             .as_str()
             .trim_end_matches('/')
             .to_owned()),
-        _ => Err(SessionCommandError::MissingApprovalOrigin),
+        Ok(
+            MachineEnrollmentStatus::MachineAbsent
+            | MachineEnrollmentStatus::DatabaseAbsent
+            | MachineEnrollmentStatus::Present {
+                metadata: EnrollmentMetadata::Empty | EnrollmentMetadata::Ended { .. },
+                ..
+            },
+        ) => Err(SessionCommandError::MissingApprovalOrigin),
+        Err(error) => Err(SessionCommandError::EnrollmentRead(error.to_string())),
     }
 }
 
@@ -58,28 +68,33 @@ pub(crate) async fn resolve_approval_origin(
     Err(SessionCommandError::MissingApprovalOrigin)
 }
 
-/// The page where the Mac owner approves or declines `approval_id`.
 #[cfg(unix)]
-pub(crate) fn approval_link(
-    origin: &str,
-    approval_id: &str,
-) -> Result<String, SessionCommandError> {
+pub(crate) fn validate_approval_origin(origin: &str) -> Result<String, SessionCommandError> {
     use switchboard_machine_enrollment::SignInDeployment;
 
     let origin =
         reqwest::Url::parse(origin).map_err(|_| SessionCommandError::MissingApprovalOrigin)?;
     let deployment =
         SignInDeployment::new(origin).map_err(|_| SessionCommandError::MissingApprovalOrigin)?;
-    let canonical_origin = deployment.origin().as_str().trim_end_matches('/');
-    Ok(format!("{canonical_origin}/approvals/{approval_id}"))
+    Ok(deployment
+        .origin()
+        .as_str()
+        .trim_end_matches('/')
+        .to_owned())
 }
 
 #[cfg(not(unix))]
-pub(crate) fn approval_link(
-    _origin: &str,
-    _approval_id: &str,
-) -> Result<String, SessionCommandError> {
+pub(crate) fn validate_approval_origin(_origin: &str) -> Result<String, SessionCommandError> {
     Err(SessionCommandError::MissingApprovalOrigin)
+}
+
+/// The page where the Mac owner approves or declines this request.
+pub(crate) fn approval_link(
+    origin: &str,
+    approval_id: &str,
+) -> Result<String, SessionCommandError> {
+    let origin = validate_approval_origin(origin)?;
+    Ok(format!("{origin}/approvals/{approval_id}"))
 }
 
 /// Ask the Host for `request`'s session approval, a raised full-access
@@ -130,49 +145,56 @@ impl From<SessionCommandError> for ApprovalPollError {
     }
 }
 
-/// Reads `approval_id` with `read` until Central reports it settled, and
-/// answers the settled approval. Transient read failures retry on the same
-/// schedule as pending replies. The whole wait ends at one deadline,
-/// [`APPROVAL_WAIT_LIMIT`] after entry on `clock`: each read is given at
-/// most the time left (and at most [`CHECK_REQUEST_DEADLINE`]), each pause at
-/// most the time left (and at most [`APPROVAL_POLL_INTERVAL`]), and a wait
-/// with no time left is refused as still pending, including when a slow read
-/// returns a settled reply at or after the deadline.
+/// Bound the whole wait and each uninterrupted outage, including in-flight reads.
+/// A successful pending reply starts the next outage with a fresh budget.
 pub(crate) async fn wait_for_owner(
     clock: &dyn RuntimeClock,
     approval_id: &str,
     mut read: impl AsyncFnMut(Duration) -> Result<SessionApprovalSummary, ApprovalPollError>,
 ) -> Result<SessionApprovalSummary, SessionCommandError> {
     let deadline = clock.monotonic_now().after(APPROVAL_WAIT_LIMIT);
-    let remaining = || deadline.saturating_duration_since(clock.monotonic_now());
-    let still_pending = || SessionCommandError::StillPending(approval_id.to_owned());
+    let mut first_transient_at: Option<router_clock::ClockInstant> = None;
+    let mut last_transient = None;
+    let still_pending = |cause: Option<SessionCommandError>| SessionCommandError::StillPending {
+        approval_id: approval_id.to_owned(),
+        last_failure: cause.map(Box::new),
+    };
+    let cutoff = |start: router_clock::ClockInstant| {
+        deadline.min(start.after(CONSECUTIVE_TRANSIENT_FAILURE_LIMIT))
+    };
     loop {
-        let left = remaining();
+        let attempt_started_at = clock.monotonic_now();
+        let effective_deadline = first_transient_at.map_or(deadline, cutoff);
+        let left = effective_deadline.saturating_duration_since(attempt_started_at);
         if left.is_zero() {
-            return Err(still_pending());
+            return Err(still_pending(last_transient));
         }
-        // The read in flight is itself bounded by the deadline on the
-        // injected clock, even if it never answers on its own.
         let reply = tokio::select! {
             biased;
-            () = clock.sleep_until(deadline) => return Err(still_pending()),
+            () = clock.sleep_until(effective_deadline) => return Err(still_pending(last_transient)),
             reply = read(left.min(CHECK_REQUEST_DEADLINE)) => reply,
         };
-        let approval = match reply {
-            Ok(approval) => Some(approval),
-            Err(ApprovalPollError::Transient(_transient)) => None,
+        let pause_until = match reply {
+            Ok(approval) => {
+                first_transient_at = None;
+                last_transient = None;
+                if clock.monotonic_now() >= deadline {
+                    return Err(still_pending(None));
+                }
+                if approval.standing.is_settled() {
+                    return Ok(approval);
+                }
+                deadline
+            }
             Err(ApprovalPollError::Permanent(error)) => return Err(error),
+            Err(ApprovalPollError::Transient(error)) => {
+                last_transient = Some(error);
+                cutoff(*first_transient_at.get_or_insert(attempt_started_at))
+            }
         };
-        // A reply that arrives at or after the cutoff is never acted on, even
-        // a settled one: the wait has already ended.
-        let left = remaining();
+        let left = pause_until.saturating_duration_since(clock.monotonic_now());
         if left.is_zero() {
-            return Err(still_pending());
-        }
-        if let Some(approval) = approval
-            && approval.standing.is_settled()
-        {
-            return Ok(approval);
+            return Err(still_pending(last_transient));
         }
         clock.sleep_for(left.min(APPROVAL_POLL_INTERVAL)).await;
     }

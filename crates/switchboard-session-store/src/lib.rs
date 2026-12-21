@@ -25,3 +25,13 @@ pub use provider_session_registration::{
     StoredHarness, StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
 };
 pub use provider_store_error::ProviderOperationStoreError;
+
+/// Wakes readers when access changes independently of a database transaction.
+#[derive(Clone, Debug)]
+pub struct ReadScopeNotifier(std::sync::Arc<tokio::sync::watch::Sender<u64>>);
+
+impl ReadScopeNotifier {
+    pub fn notify(&self) {
+        self.0.send_modify(|seq| *seq = seq.saturating_add(1));
+    }
+}

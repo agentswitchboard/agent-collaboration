@@ -410,8 +410,12 @@ fn pending_summary() -> PendingSessionAdmissionSummary {
 }
 
 /// An admit the Host answers with a pending owner approval, as `--json` or text.
-async fn admit_pending(json: bool) -> (OperatorRequest, String) {
-    let root = enrolled_operator_socket_root().await;
+async fn admit_pending(json: bool, enrolled: bool) -> (OperatorRequest, String) {
+    let root = if enrolled {
+        enrolled_operator_socket_root().await
+    } else {
+        operator_socket_root()
+    };
     let server = serve_one_exchange(root.path(), |request| {
         HostTerminalResponse::new(
             request,
@@ -440,7 +444,7 @@ async fn admit_pending(json: bool) -> (OperatorRequest, String) {
 /// A first admit prints the approval and how to finish it if needed.
 #[tokio::test]
 async fn a_pending_admission_prints_the_approval_and_the_next_command() {
-    let (request, printed) = admit_pending(false).await;
+    let (request, printed) = admit_pending(false, true).await;
     assert_eq!(
         request,
         OperatorRequest::AdmitSession {
@@ -476,7 +480,7 @@ async fn a_pending_admission_prints_the_approval_and_the_next_command() {
     );
     assert!(!printed.contains("token file"), "{printed}");
 
-    let (_, json) = admit_pending(true).await;
+    let (_, json) = admit_pending(true, true).await;
     let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(
         value
@@ -576,4 +580,20 @@ async fn a_host_refusal_is_reported_as_not_admitted_with_its_reason() {
         "session not admitted: this session is already admitted to workspace 019f0000-0000-7000-8000-000000000702"
     );
     assert!(stdout.is_empty());
+}
+
+#[tokio::test]
+async fn pending_admission_without_enrolled_origin_still_prints_approval_id_with_warning() {
+    let (_, text) = admit_pending(false, false).await;
+    assert!(text.contains(&format!("approval id:        {APPROVAL}")));
+    assert!(text.contains("approve in Switchboard: unavailable (no active"));
+    assert!(text.contains(&format!("--approval-id {APPROVAL} --wait")));
+    let (_, json) = admit_pending(true, false).await;
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["approvalId"], APPROVAL);
+    assert!(report.get("approvalUrl").is_none());
+    assert_eq!(
+        report["approvalUrlWarning"],
+        SessionCommandError::MissingApprovalOrigin.to_string()
+    );
 }

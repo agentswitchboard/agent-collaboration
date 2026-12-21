@@ -31,10 +31,10 @@ pub(super) async fn evict_at_current_time(host: &WorkerdEdgeHost) -> Result<()> 
 #[tokio::test]
 async fn workerd_genesis_cold_replay_pushes_stage_to_the_original_subscription() -> Result<()> {
     run_on(Fixture::new_evictable(&ticket_keks()).await, async |host| {
-        host.custody("ledger", "set-unavailable", &json!(true))
+        host.custody("ledger", "set-ledger-unavailable", &json!(true))
             .await?;
         host.stamp_organization().await?;
-        host.custody("ledger", "set-unavailable", &json!(false))
+        host.custody("ledger", "set-ledger-unavailable", &json!(false))
             .await?;
         check_ticket_genesis(host, GenesisScenario::RepairReplay, async || {
             evict_at_current_time(host).await
@@ -59,10 +59,10 @@ async fn workerd_genesis_cold_activation_rehydrates_the_original_subscription() 
 #[tokio::test]
 async fn workerd_genesis_after_ledger_outage_stages_on_authorized_demand() -> Result<()> {
     run_on(Fixture::new_evictable(&ticket_keks()).await, async |host| {
-        host.custody("ledger", "set-unavailable", &json!(true))
+        host.custody("ledger", "set-ledger-unavailable", &json!(true))
             .await?;
         host.stamp_organization().await?;
-        host.custody("ledger", "set-unavailable", &json!(false))
+        host.custody("ledger", "set-ledger-unavailable", &json!(false))
             .await?;
         check_ticket_genesis(host, GenesisScenario::AuthorizedDemand, async || Ok(())).await
     })

@@ -1,7 +1,7 @@
 //! Separate-restore-domain KEK ledger (`KekLedger`, Track 1 v5 §4.6).
 //!
-//! Lives in `<central root>/kek_ledger.sqlite` on Tokio and `KekLedgerObject`
-//! (`KEK_LEDGER`, name `"global"`) on Cloudflare; never inside an `<org>.sqlite`.
+//! Lives in `<central root>/fleet_registry.sqlite` on Tokio and `FleetRegistryObject`
+//! (`FLEET_REGISTRY`, name `"global"`) on Cloudflare; never inside an `<org>.sqlite`.
 //! Owns the monotonic global `write_floor_generation` and per-generation
 //! committed reservation counter (`Q_KEK = 2^28`).
 
@@ -124,7 +124,7 @@ impl From<StoreFailure> for KekLedgerError {
 }
 
 /// Port to the separate-restore-domain KEK ledger (Tokio SQLite file or
-/// Cloudflare `KekLedgerObject` DO).
+/// Cloudflare `FleetRegistryObject` DO).
 pub trait KekLedgerPort: Send + Sync {
     fn reserve(
         &self,

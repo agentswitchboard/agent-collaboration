@@ -12,7 +12,7 @@ use collaboration_central_core::ticket_key_custody::{
     read_validated_key_set_snapshot, retire_ticket_signing_key, revoke_ticket_signing_key,
     stage_genesis_ticket_signing_key_if_pending,
 };
-use collaboration_central_tokio::{NativeKekLedger, NativeMlDsa65, NativeMlDsa65SigningKey};
+use collaboration_central_tokio::{NativeFleetRegistry, NativeMlDsa65, NativeMlDsa65SigningKey};
 use fleet_runtime_ports::{Clock, MlDsa65Verification, SignatureValidity};
 use hegel::generators as gs;
 use std::collections::BTreeMap;
@@ -488,7 +488,7 @@ fn genesis_generated_histories_match_the_durable_model() {
 // A start barrier alone could let one request finish before the second precheck.
 // Wait after both durable reservations, outside the organization transaction.
 struct RacingLedger<'a> {
-    ledger: &'a NativeKekLedger,
+    ledger: &'a NativeFleetRegistry,
     reserved: tokio::sync::Barrier,
 }
 

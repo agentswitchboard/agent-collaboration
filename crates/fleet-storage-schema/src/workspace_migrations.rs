@@ -49,10 +49,10 @@ pub fn before_workspace_positions_migrator() -> sqlx::migrate::Migrator {
     )
 }
 
-/// Separate restore-domain KEK ledger schema (Tokio `kek_ledger.sqlite` and
-/// Cloudflare `KekLedgerObject`).
-pub fn kek_ledger_migrator() -> sqlx::migrate::Migrator {
-    sqlx::migrate!("migrations/kek_ledger")
+/// Separate restore-domain fleet registry schema (Tokio `fleet_registry.sqlite` and
+/// Cloudflare `FleetRegistryObject`).
+pub fn fleet_registry_migrator() -> sqlx::migrate::Migrator {
+    sqlx::migrate!("migrations/fleet_registry")
 }
 
 /// Extends a business schema with a deliberately failing upgrade for real-store tests.

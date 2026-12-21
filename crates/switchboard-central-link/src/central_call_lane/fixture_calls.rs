@@ -5,6 +5,34 @@ use super::{
 };
 
 impl CentralCallHandle {
+    /// Register a fresh client attempt without exposing client internals to lane users.
+    pub fn open_fresh_link_for_test(
+        &self,
+        clock: Arc<dyn RuntimeClock>,
+        enrollment: WorkLinkEnrollment,
+    ) -> Option<ConnectionAttempt> {
+        use central_link_client::{ClientAction, LinkClient};
+
+        let mut client = LinkClient::new(enrollment.machine_id.clone(), clock.clone());
+        let Some(ClientAction::Connect { attempt }) = client.poll_time() else {
+            return None;
+        };
+        self.open_registered_for_test(clock, attempt.clone(), enrollment);
+        Some(attempt)
+    }
+
+    pub fn retire_for_test(&self, attempt: &ConnectionAttempt) {
+        self.retire(attempt, super::CallEnding::SettingsChanged);
+    }
+
+    pub fn end_enrollment_for_test(&self) {
+        self.enrollment_ended();
+    }
+
+    pub fn new_binding_for_test(&self) {
+        self.new_binding();
+    }
+
     pub fn open_registered_for_test(
         &self,
         clock: Arc<dyn RuntimeClock>,

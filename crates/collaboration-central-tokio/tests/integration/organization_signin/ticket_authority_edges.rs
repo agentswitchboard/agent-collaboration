@@ -74,7 +74,7 @@ impl TicketAuthorityHost for NativeEdgeHost {
         let staged_at = PinnedClock(self.now_ms() - STAGE_INTERVAL_MS);
         let staged = stage_ticket_signing_key(
             runtime.runtime().statement_host(),
-            self.inner.host.fixture_kek_ledger().as_ref(),
+            self.inner.host.fixture_fleet_registry().as_ref(),
             &NativeMlDsa65,
             &NativeSeedKeyWrap,
             &keys,

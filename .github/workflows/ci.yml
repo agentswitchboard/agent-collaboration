@@ -20,19 +20,15 @@ env:
   CI_RUST_CACHE_PREFIX: v1-rust
   CI_RUST_CACHE_COMMAND: bash scripts/tooling/ci-rust-cache-command.sh {0}
   RUST_TOOLCHAIN: 1.98.1
-  # Tests whose real Host and importer roots run in checks E2E.
-  WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e))'
+  # Local E2E and variants-cycles own the two excluded suites.
+  WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e)) & not(package(=workspace-architecture-check))'
   CUTOVER_TEST_FILTER: 'package(=codex-router-cli) & binary(=e2e)'
 
-# Wave-scheduled DAG capped at <= 6 concurrent runners per run:
-#   Phase 0: plan (path precheck + Cargo workspace graph closure on PRs)
-#   Wave 1: checks (TS, static Rust, SQLx, conditional E2E), variants-arch,
-#           test-builder (nextest archive + non-empty shard selection),
-#           wasm-builder (4 bundles + lints)
-#   Wave 2: test-shards (1 to 3 non-empty slices; none for compile-only
-#           selections), worker-shards (2 partitions)
-#   Gate:   ci-gate (single required-check target for main ruleset)
-#   Prune:  prune-caches (main pushes only, after writers and gate finish)
+# Full runs have up to 8 Wave 1 jobs and up to 13 Wave 2 jobs
+# (6 Rust workspace shards, 6 workerd partitions and worker-ts).
+# test-builder and wasm-test-builder finish before their respective consumers
+# start, so at most 19 jobs run at once (6 + 13), wherever test-builder runs.
+# ci-gate joins both waves, including the independent production WASM build.
 jobs:
   plan:
     name: Select CI plan
@@ -46,6 +42,7 @@ jobs:
       run_worker: ${{ steps.plan.outputs.run_worker }}
       run_quota: ${{ steps.plan.outputs.run_quota }}
       run_e2e: ${{ steps.plan.outputs.run_e2e }}
+      run_wire_contracts: ${{ steps.plan.outputs.run_wire_contracts }}
       run_tests: ${{ steps.plan.outputs.run_tests }}
       needs_keychain_feature: ${{ steps.plan.outputs.needs_keychain_feature }}
       cycle_packages: ${{ steps.plan.outputs.cycle_packages }}
@@ -64,6 +61,18 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install CI planner dependencies
         run: pnpm --dir verification install --frozen-lockfile
       - name: Evaluate path precheck
@@ -87,10 +96,10 @@ jobs:
           CI_DIFF_HEAD: ${{ github.sha }}
         run: node verification/tooling/select-ci-plan.ts --plan
 
-  checks:
-    name: Checks, SQLx and E2E
+  checks-clippy-ts:
+    name: "Checks: Clippy, Lint and TS"
     needs: plan
-    if: needs.plan.outputs.run_ts == 'true' || needs.plan.outputs.run_rust == 'true' || needs.plan.outputs.run_e2e == 'true'
+    if: needs.plan.outputs.run_ts == 'true' || needs.plan.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -139,21 +148,24 @@ jobs:
         uses: ./.github/actions/install-ci-tools
         with:
           cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
-      - name: Restore pinned SQLx tool
-        id: sqlx_tools
-        if: needs.plan.outputs.run_rust == 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            tmp/rust-tools/bin/sqlx
-            tmp/rust-tools/bin/cargo-sqlx
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-sqlx-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', 'rust-toolchain.toml') }}
       - uses: actions/setup-node@v4
         with:
           node-version-file: verification/package.json
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Check agent skills and CLI guidance drift
         if: needs.plan.outputs.run_ts == 'true' || needs.plan.outputs.run_rust == 'true'
         run: node verification/tooling/check-agent-skills-drift.ts
@@ -205,6 +217,8 @@ jobs:
           pnpm --dir scripts/verification/tui test
       - name: Test main cache pruning
         run: bash scripts/tests/test_main_cache_pruning.sh
+      - name: Test release cache pruning
+        run: bash scripts/tests/test_release_cache_pruning.sh
       - name: Test cargo debug signing runner
         run: bash scripts/tests/test_cargo_debug_signing_runner.sh
       - name: Wait for runner disk cleanup
@@ -234,7 +248,26 @@ jobs:
         id: dependency_audit
         if: needs.plan.outputs.run_rust == 'true'
         background: true
-        run: cargo audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/cargo-audit.log"
+          for attempt in 1 2 3; do
+            if cargo audit > "$log" 2>&1; then
+              cat "$log"
+              break
+            else
+              status=$?
+            fi
+            cat "$log" >&2
+            # Retry only a failed advisory database transfer with a transient cause.
+            if (( attempt == 3 )) || grep -Eiq 'RUSTSEC-[0-9]|vulnerabilit(y|ies) found|found .*vulnerabilit' "$log" ||
+               ! grep -Eiq '(failed|error|unable|could not).*(fetch|advisory database|clone)|git fetch.*(failed|exit status)' "$log" ||
+               ! grep -Eiq 'timed out|timeout was reached|connection (reset|refused|aborted)|stream error in the HTTP/2 framing layer|could not resolve host|temporary failure in name resolution|unexpected eof|early EOF|HTTP[^0-9]*(429|50[0234])|returned error: (429|50[0234])' "$log"; then
+              exit "$status"
+            fi
+            sleep "$((attempt * 3))"
+          done
       - name: Enforce Rust file size limit
         id: rust_file_size
         if: needs.plan.outputs.run_rust == 'true'
@@ -254,15 +287,107 @@ jobs:
       - name: Challenge TUI terminal input ownership
         if: needs.plan.outputs.run_rust == 'true'
         run: node verification/tooling/check-tui-input-ownership.ts
-      - name: Check the shared asynchronous core on native and wasm
+      - name: Lint the shared asynchronous core on wasm
         if: needs.plan.outputs.run_rust == 'true'
         run: |
-          node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo check --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine
-          cargo check --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine
-          node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo check --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown
-          cargo check --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown
           node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo clippy --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown --lib -- -D warnings
           cargo clippy --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown --lib -- -D warnings
+      - name: Wait for background static checks
+        wait-all:
+      - name: Measure pinned tool cache footprint
+        if: needs.plan.outputs.run_rust == 'true'
+        run: du -sb tmp/rust-tools
+      - name: Save pinned Rust tools
+        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/cargo-nextest
+            tmp/rust-tools/bin/cargo-deny
+            tmp/rust-tools/bin/cargo-audit
+          key: ${{ steps.rust_tools.outputs.cache-primary-key }}
+      - name: Save pnpm store
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: ${{ steps.pnpm_cache.outputs.cache-primary-key }}
+
+  checks-sqlx-e2e:
+    name: "Checks: SQLx and Local E2E"
+    needs: plan
+    if: needs.plan.outputs.run_rust == 'true' || needs.plan.outputs.run_e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free runner disk space
+        background: true
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
+          sudo docker image prune --all --force > /dev/null
+          df -h /
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
+          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
+          shared-key: static
+          save-if: false
+      - name: Restore pinned Rust tools
+        id: rust_tools
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/cargo-nextest
+            tmp/rust-tools/bin/cargo-deny
+            tmp/rust-tools/bin/cargo-audit
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', '.github/actions/install-ci-tools/action.yml', 'rust-toolchain.toml') }}
+      - name: Verify and install pinned Rust tools
+        uses: ./.github/actions/install-ci-tools
+        with:
+          cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
+      - name: Restore pinned SQLx tool
+        id: sqlx_tools
+        if: needs.plan.outputs.run_rust == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/sqlx
+            tmp/rust-tools/bin/cargo-sqlx
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-sqlx-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', 'rust-toolchain.toml') }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+      - name: Install TypeScript guard dependencies
+        run: pnpm --dir verification install --frozen-lockfile
+      - name: Wait for runner disk cleanup
+        wait-all:
       - name: Check SQLx query metadata against native migrations
         id: sqlite_metadata
         if: needs.plan.outputs.run_rust == 'true'
@@ -277,8 +402,6 @@ jobs:
             tmp/rust-tools/bin/sqlx
             tmp/rust-tools/bin/cargo-sqlx
           key: ${{ steps.sqlx_tools.outputs.cache-primary-key }}
-      - name: Wait for background static checks
-        wait-all:
       - name: Prepare E2E runtime roots and build local entry points
         if: needs.plan.outputs.run_e2e == 'true'
         env:
@@ -323,21 +446,9 @@ jobs:
           name: rust-local-e2e-failures
           path: /tmp/router-board-e2e-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: ignore
-      - name: Measure pinned tool cache footprint
-        if: needs.plan.outputs.run_rust == 'true'
-        run: du -sb tmp/rust-tools
-      - name: Save pinned Rust tools
-        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            tmp/rust-tools/bin/cargo-nextest
-            tmp/rust-tools/bin/cargo-deny
-            tmp/rust-tools/bin/cargo-audit
-          key: ${{ steps.rust_tools.outputs.cache-primary-key }}
 
-  variants-arch:
-    name: Variants, Native Guard and Cycles
+  variants-cycles:
+    name: "Variants: Layers, Cycles and TLS"
     needs: plan
     if: needs.plan.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
@@ -362,7 +473,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
-      # Checks job owns writes to shared-key: static.
+      # checks-clippy-ts owns writes to shared-key: static.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
@@ -393,6 +504,18 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install TypeScript guard dependencies
         run: pnpm --dir verification install --frozen-lockfile
       - name: Wait for runner disk cleanup
@@ -447,7 +570,75 @@ jobs:
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
           cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
-      - name: Build codex-router variants and verify install shape
+
+  variants-bins-guard:
+    name: "Variants: Binaries, Native SQL and Quota"
+    needs: plan
+    if: needs.plan.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free runner disk space
+        background: true
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
+          sudo docker image prune --all --force > /dev/null
+          df -h /
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
+          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
+          shared-key: static
+          save-if: false
+      - name: Restore pinned Rust tools
+        id: rust_tools
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/cargo-nextest
+            tmp/rust-tools/bin/cargo-deny
+            tmp/rust-tools/bin/cargo-audit
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', '.github/actions/install-ci-tools/action.yml', 'rust-toolchain.toml') }}
+      - name: Verify and install pinned Rust tools
+        uses: ./.github/actions/install-ci-tools
+        with:
+          cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+      - name: Install TypeScript guard dependencies
+        run: pnpm --dir verification install --frozen-lockfile
+      - name: Wait for runner disk cleanup
+        wait-all:
+      - name: Fetch dependencies for all targets
+        run: cargo fetch --locked
+      - name: Build codex-router variants and verify binary targets
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build -p codex-router-cli --bin codex-router --message-format=json-render-diagnostics
           cargo build -p codex-router-cli --bin codex-router --message-format=json-render-diagnostics > "${RUNNER_TEMP}/codex-router-default-build.jsonl"
@@ -455,11 +646,11 @@ jobs:
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build -p codex-router-cli --all-features --bin codex-router --message-format=json-render-diagnostics
           cargo build -p codex-router-cli --all-features --bin codex-router --message-format=json-render-diagnostics > "${RUNNER_TEMP}/codex-router-all-features-build.jsonl"
           node verification/tooling/assert-tls-provider-graph.ts artifacts "${RUNNER_TEMP}/codex-router-all-features-build.jsonl" codex-router-cli
-          install_root="${RUNNER_TEMP}/codex-router-cli-all-features-install"
-          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo install --debug --target-dir target --path crates/codex-router-cli --all-features --root "${install_root}"
-          cargo install --debug --target-dir target --path crates/codex-router-cli --all-features --root "${install_root}"
-          test -x "${install_root}/bin/codex-router"
-          test "$(find "${install_root}/bin" -maxdepth 1 -type f | wc -l | tr -d ' ')" = "1"
+          set -o pipefail
+          cargo metadata --locked --no-deps --format-version 1 |
+            jq -e '[.packages[] | select(.name == "codex-router-cli") | .targets[]
+              | select(.kind | index("bin")) | .name] == ["codex-router"]'
+          test -x target/debug/codex-router
           df -h /
       - name: Reject fixture SQL from the native Central production graph
         run: node verification/tooling/check-central-native-artifacts.ts "$RUNNER_TEMP"
@@ -485,7 +676,19 @@ jobs:
     name: Build workspace tests
     needs: plan
     if: needs.plan.outputs.run_tests == 'true'
-    runs-on: ubuntu-latest
+    # Allow only x64 Ubicloud Standard 2, 4, 8 or 16. Fork PRs, unset values,
+    # non-x64 labels and unknown labels fall back to ubuntu-latest.
+    # Before enabling Ubicloud, record a live full run in which all six GitHub
+    # ubuntu-latest shards unpack the Ubicloud archive and pass.
+    runs-on: >-
+      ${{
+        (github.event_name == 'pull_request' &&
+         github.event.pull_request.head.repo.full_name != github.repository)
+        && 'ubuntu-latest'
+        || (contains(fromJSON('["ubicloud-standard-2","ubicloud-standard-4","ubicloud-standard-8","ubicloud-standard-16"]'), vars.TEST_BUILDER_RUNNER)
+            && vars.TEST_BUILDER_RUNNER
+            || 'ubuntu-latest')
+      }}
     timeout-minutes: 120
     outputs:
       archive_name: ${{ steps.archive.outputs.archive_name }}
@@ -518,6 +721,18 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install TypeScript fixture dependencies
         run: |
           pnpm --dir verification install --frozen-lockfile
@@ -533,6 +748,134 @@ jobs:
           cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
           shared-key: test
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Fetch dependencies for offline workspace checks
+        run: cargo fetch --locked
+      - name: Restore pinned Rust tools
+        id: rust_tools
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/cargo-nextest
+            tmp/rust-tools/bin/cargo-deny
+            tmp/rust-tools/bin/cargo-audit
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', '.github/actions/install-ci-tools/action.yml', 'rust-toolchain.toml') }}
+      - name: Verify and install pinned Rust tools
+        uses: ./.github/actions/install-ci-tools
+        with:
+          cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
+      - name: Wait for runner disk cleanup
+        wait-all:
+      - name: Build and archive workspace test binaries
+        id: archive
+        env:
+          TEST_PACKAGES_ARGS: ${{ needs.plan.outputs.test_packages_args }}
+          NEEDS_KEYCHAIN_FEATURE: ${{ needs.plan.outputs.needs_keychain_feature }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r -a package_args <<< "$TEST_PACKAGES_ARGS"
+          extra_features=()
+          if [[ "$NEEDS_KEYCHAIN_FEATURE" == "true" ]]; then
+            extra_features=(--features codex-router-cli/keychain-test-support)
+          fi
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring --per-package -- cargo nextest archive --locked "${package_args[@]}" "${extra_features[@]}" --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst"
+          cargo nextest archive --locked "${package_args[@]}" "${extra_features[@]}" --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst"
+          ls -lh "$RUNNER_TEMP/workspace-tests.tar.zst"
+          archive_sha256="$(sha256sum "$RUNNER_TEMP/workspace-tests.tar.zst" | awk '{print $1}')"
+          {
+            echo "archive_name=$TEST_ARCHIVE_NAME"
+            echo "archive_sha256=$archive_sha256"
+          } >> "$GITHUB_OUTPUT"
+          df -h /
+      # Lists the built binaries under the shard filter: only non-empty slices
+      # run, compile-only selections run none, and an unexpected empty suite,
+      # an empty full run or an empty cutover selection fails here.
+      - name: Select non-empty test shards
+        id: shards
+        env:
+          CI_MODE: ${{ needs.plan.outputs.mode }}
+          MAX_TEST_SHARDS: ${{ needs.plan.outputs.max_test_shards }}
+          TEST_PACKAGES_ARGS: ${{ needs.plan.outputs.test_packages_args }}
+          NEEDS_KEYCHAIN_FEATURE: ${{ needs.plan.outputs.needs_keychain_feature }}
+        run: node verification/tooling/select-test-shards.ts
+      - name: Upload workspace test archive for Wave 2 shards
+        if: steps.shards.outputs.has_runnable_tests == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.TEST_ARCHIVE_NAME }}
+          path: ${{ runner.temp }}/workspace-tests.tar.zst
+          # Consumers download by this producer's attempt. After a day the
+          # artifact expires; rerun the whole workflow, not only failed jobs.
+          retention-days: 1
+          # The archive is already zstd-compressed.
+          compression-level: 0
+
+  # Runs beside test-builder so the archive and Wave 2 shards never wait on it.
+  wire-contracts-doctests:
+    name: Wire contracts and command authority doctests
+    needs: plan
+    if: needs.plan.outputs.run_tests == 'true' && needs.plan.outputs.run_wire_contracts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Free runner disk space
+        background: true
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
+          sudo docker image prune --all --force > /dev/null
+          df -h /
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+      # The sign-in and person-link fixture tests typecheck through verification's tsc.
+      - name: Install TypeScript wire fixture dependencies
+        run: pnpm --dir verification install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy,rustfmt,rust-src
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
+          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
+          # Reuse the GitHub builder's cache until the x64 builder moves to Ubicloud.
+          shared-key: >-
+            ${{
+              contains(fromJSON('["ubicloud-standard-2","ubicloud-standard-4","ubicloud-standard-8","ubicloud-standard-16"]'), vars.TEST_BUILDER_RUNNER)
+              && 'wire-contracts'
+              || 'test'
+            }}
+          save-if: >-
+            ${{
+              github.event_name == 'push' &&
+              github.ref == 'refs/heads/main' &&
+              contains(fromJSON('["ubicloud-standard-2","ubicloud-standard-4","ubicloud-standard-8","ubicloud-standard-16"]'), vars.TEST_BUILDER_RUNNER)
+            }}
       - name: Fetch dependencies for offline workspace checks
         run: cargo fetch --locked
       - name: Restore pinned Rust tools
@@ -590,6 +933,8 @@ jobs:
           if has_package "central-link-protocol"; then
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=mac_call_capabilities::typescript_tests::mac_capabilities_typescript_matches_the_serde_wire)"
             cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=mac_call_capabilities::typescript_tests::mac_capabilities_typescript_matches_the_serde_wire)"
+            node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=organization_roster_rpc::typescript_tests::organization_roster_typescript_matches_the_serde_wire)"
+            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=organization_roster_rpc::typescript_tests::organization_roster_typescript_matches_the_serde_wire)"
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=link_delivery::message_settlement_typescript_test::message_settlement_typescript_matches_the_serde_wire)"
             cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=link_delivery::message_settlement_typescript_test::message_settlement_typescript_matches_the_serde_wire)"
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::workspace_governance_typescript_tests::workspace_governance_typescript_matches_the_serde_wire)"
@@ -624,59 +969,6 @@ jobs:
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo test --locked -p fleet-runtime-ports --doc
             cargo test --locked -p fleet-runtime-ports --doc
           fi
-      - name: Build and archive workspace test binaries
-        id: archive
-        env:
-          TEST_PACKAGES_ARGS: ${{ needs.plan.outputs.test_packages_args }}
-          NEEDS_KEYCHAIN_FEATURE: ${{ needs.plan.outputs.needs_keychain_feature }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          read -r -a package_args <<< "$TEST_PACKAGES_ARGS"
-          extra_features=()
-          if [[ "$NEEDS_KEYCHAIN_FEATURE" == "true" ]]; then
-            extra_features=(--features codex-router-cli/keychain-test-support)
-          fi
-          node verification/tooling/assert-tls-provider-graph.ts native-no-ring --per-package -- cargo nextest archive --locked "${package_args[@]}" "${extra_features[@]}" --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst"
-          cargo nextest archive --locked "${package_args[@]}" "${extra_features[@]}" --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst"
-          ls -lh "$RUNNER_TEMP/workspace-tests.tar.zst"
-          archive_sha256="$(sha256sum "$RUNNER_TEMP/workspace-tests.tar.zst" | awk '{print $1}')"
-          {
-            echo "archive_name=$TEST_ARCHIVE_NAME"
-            echo "archive_sha256=$archive_sha256"
-          } >> "$GITHUB_OUTPUT"
-          df -h /
-      # Lists the built binaries under the shard filter: only non-empty slices
-      # run, compile-only selections run none, and an unexpected empty suite,
-      # an empty full run or an empty cutover selection fails here.
-      - name: Select non-empty test shards
-        id: shards
-        env:
-          CI_MODE: ${{ needs.plan.outputs.mode }}
-          MAX_TEST_SHARDS: ${{ needs.plan.outputs.max_test_shards }}
-          TEST_PACKAGES_ARGS: ${{ needs.plan.outputs.test_packages_args }}
-          NEEDS_KEYCHAIN_FEATURE: ${{ needs.plan.outputs.needs_keychain_feature }}
-        run: node verification/tooling/select-test-shards.ts
-      - name: Upload workspace test archive for Wave 2 shards
-        if: steps.shards.outputs.has_runnable_tests == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.TEST_ARCHIVE_NAME }}
-          path: ${{ runner.temp }}/workspace-tests.tar.zst
-          # Consumers download by this producer's attempt. After a day the
-          # artifact expires; rerun the whole workflow, not only failed jobs.
-          retention-days: 1
-          # The archive is already zstd-compressed.
-          compression-level: 0
-      - name: Save pinned Rust tools
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            tmp/rust-tools/bin/cargo-nextest
-            tmp/rust-tools/bin/cargo-deny
-            tmp/rust-tools/bin/cargo-audit
-          key: ${{ steps.rust_tools.outputs.cache-primary-key }}
 
   test-shards:
     name: Test Rust workspace (${{ matrix.shard }}/${{ needs.test-builder.outputs.test_shard_count }})
@@ -711,7 +1003,26 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+      - name: Restore the pinned SQLite scan-status shell
+        id: sqlite_scan
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/session-sqlite-scan/sqlite3
+          key: ${{ runner.os }}-${{ runner.arch }}-sqlite-scan-3510300-acb1e6f5
       - name: Build the pinned SQLite scan-status shell
+        if: steps.sqlite_scan.outputs.cache-hit != 'true'
         shell: bash
         run: |
           scan_dir="$RUNNER_TEMP/session-sqlite-scan"
@@ -725,7 +1036,16 @@ jobs:
             "$scan_dir/sqlite-amalgamation-3510300/shell.c" \
             "$scan_dir/sqlite-amalgamation-3510300/sqlite3.c" \
             -lpthread -ldl -lm -o "$scan_dir/sqlite3"
-          echo "SESSION_SQLITE_SCAN_CLI=$scan_dir/sqlite3" >> "$GITHUB_ENV"
+      - name: Expose the SQLite scan-status shell
+        run: |
+          test -x "$RUNNER_TEMP/session-sqlite-scan/sqlite3"
+          echo "SESSION_SQLITE_SCAN_CLI=$RUNNER_TEMP/session-sqlite-scan/sqlite3" >> "$GITHUB_ENV"
+      - name: Save the pinned SQLite scan-status shell
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.sqlite_scan.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/session-sqlite-scan/sqlite3
+          key: ${{ steps.sqlite_scan.outputs.cache-primary-key }}
       - name: Install TypeScript fixture dependencies
         run: |
           pnpm --dir verification install --frozen-lockfile
@@ -738,22 +1058,13 @@ jobs:
         run: |
           pnpm --dir scripts/verification/tui install --frozen-lockfile
           node -e 'const fs=require("node:fs");const crypto=require("node:crypto");const runtime=fs.realpathSync(process.execPath);fs.appendFileSync(process.env.GITHUB_ENV,"QUOTA_STORYBOARD_NODE="+runtime+"\nQUOTA_STORYBOARD_NODE_SHA256="+crypto.createHash("sha256").update(fs.readFileSync(runtime)).digest("hex")+"\n");'
-      # The architecture suite builds an outside client of the session read crates for
-      # wasm32-unknown-unknown (mac-cutover V12), so the shards need that target's std.
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: clippy,rustfmt,rust-src
-          targets: wasm32-unknown-unknown
-      # Restore Cargo registry/target helpers cleanly; test-builder owns saves.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: test
-          save-if: false
-      - name: Ensure Cargo dependencies are cached locally
-        run: cargo fetch --locked --offline || cargo fetch --locked
+          profile: minimal
+      # acp_client_dependency_structure uses offline metadata with the full dependency graph.
+      - name: Fetch dependencies for offline metadata
+        run: cargo fetch --locked
       - name: Restore pinned Rust tools
         id: rust_tools
         uses: actions/cache/restore@v4
@@ -791,8 +1102,84 @@ jobs:
         if: matrix.shard == needs.test-builder.outputs.cutover_shard && needs.plan.outputs.needs_keychain_feature == 'true'
         run: cargo nextest run --profile default --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$CUTOVER_TEST_FILTER" --run-ignored only --no-capture
 
-  wasm-builder:
-    name: Build Central Worker WASM bundles
+  deploy-wasm:
+    name: Build production Central Worker WASM
+    needs: plan
+    if: needs.plan.outputs.run_worker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy,rustfmt,rust-src
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
+          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
+          shared-key: wasm-release
+          workspaces: |
+            . -> target
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+      - name: Install TypeScript bundle guard dependencies
+        run: pnpm --dir verification install --frozen-lockfile
+      - name: Restore pinned Worker build tool
+        id: worker_tools
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/central-worker-tools
+          key: ${{ runner.os }}-${{ runner.arch }}-worker-build-0.8.7-${{ env.RUST_TOOLCHAIN }}
+      # worker-build publishes no prebuilt release asset at this version.
+      - name: Compile pinned Worker build tool
+        if: steps.worker_tools.outputs.cache-hit != 'true'
+        run: cargo install worker-build --version 0.8.7 --locked --root "$RUNNER_TEMP/central-worker-tools"
+      - name: Install pinned local Worker tools
+        run: |
+          test "$("$RUNNER_TEMP/central-worker-tools/bin/worker-build" --version)" = '0.8.7'
+          du -sb "$RUNNER_TEMP/central-worker-tools"
+          echo "$RUNNER_TEMP/central-worker-tools/bin" >> "$GITHUB_PATH"
+      - name: Check workspace wasm shell and portable conformance
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --all-features -- -D warnings
+          cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --all-features -- -D warnings
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown
+          cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown
+      - name: Build deployment WASM bundles once without test features
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
+          worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
+          node verification/tooling/check-central-worker-bundle.ts production
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt --out-dir build-link -- --locked --no-default-features --features link
+          worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt --out-dir build-link -- --locked --no-default-features --features link
+          node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link
+
+  wasm-test-builder:
+    name: Build Central Worker test bundles
     needs: plan
     if: needs.plan.outputs.run_worker == 'true'
     runs-on: ubuntu-latest
@@ -829,6 +1216,18 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install TypeScript bundle guard dependencies
         run: pnpm --dir verification install --frozen-lockfile
       - name: Restore pinned Worker build tool
@@ -845,27 +1244,23 @@ jobs:
         run: |
           test "$("$RUNNER_TEMP/central-worker-tools/bin/worker-build" --version)" = '0.8.7'
           du -sb "$RUNNER_TEMP/central-worker-tools"
-          mkdir -p "$RUNNER_TEMP/central-node-tools"
-          pnpm --dir "$RUNNER_TEMP/central-node-tools" add --save-exact --allow-build workerd miniflare@5.20261012.0-beta
           echo "$RUNNER_TEMP/central-worker-tools/bin" >> "$GITHUB_PATH"
-      - name: Check workspace wasm shell, portable conformance, and workerd bridge
+      - name: Restore pinned workerd and Miniflare
+        id: node_tools
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/central-node-tools
+          key: ${{ runner.os }}-${{ runner.arch }}-central-node-tools-workerd-1.20261012.1-miniflare-5.20261012.0-beta-${{ hashFiles('verification/package.json') }}
+      - name: Install pinned workerd and Miniflare
+        if: steps.node_tools.outputs.cache-hit != 'true'
         run: |
-          cargo fmt --manifest-path crates/collaboration-central-cloudflare/Cargo.toml -- --check
-          node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --all-features -- -D warnings
-          cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --all-features -- -D warnings
-          node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown
-          cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown
+          mkdir -p "$RUNNER_TEMP/central-node-tools"
+          pnpm --dir "$RUNNER_TEMP/central-node-tools" add --save-exact --allow-build workerd miniflare@5.20261012.0-beta workerd@1.20261012.1
+      - name: Check workerd bridge
+        run: |
           pnpm --dir verification exec oxlint --deny-warnings "$GITHUB_WORKSPACE/crates/collaboration-central-cloudflare/tests/support/workerd-bridge.mts"
           pnpm --dir verification exec oxfmt --check "$GITHUB_WORKSPACE/crates/collaboration-central-cloudflare/tests/support/workerd-bridge.mts"
           pnpm --dir verification exec tsc --ignoreConfig --noEmit --strict --target esnext --module nodenext --allowImportingTsExtensions --skipLibCheck --typeRoots node_modules/@types "$GITHUB_WORKSPACE/crates/collaboration-central-cloudflare/tests/support/workerd-bridge.mts"
-      - name: Build deployment WASM bundles once without test features
-        run: |
-          node verification/tooling/assert-tls-provider-graph.ts worker-none -- worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
-          worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
-          node verification/tooling/check-central-worker-bundle.ts production
-          node verification/tooling/assert-tls-provider-graph.ts worker-none -- worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt --out-dir build-link -- --locked --no-default-features --features link
-          worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt --out-dir build-link -- --locked --no-default-features --features link
-          node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link
       - name: Restore pinned Rust tools
         id: rust_tools
         uses: actions/cache/restore@v4
@@ -886,8 +1281,7 @@ jobs:
           CARGO_PROFILE_DEV_OPT_LEVEL=1 worker-build crates/collaboration-central-cloudflare --dev --no-opt --out-dir build-test-support -- --locked --features test-support
           node verification/tooling/assert-tls-provider-graph.ts worker-none -- worker-build crates/collaboration-central-cloudflare --dev --no-opt --out-dir build-link-test-support -- --locked --no-default-features --features link,test-support
           CARGO_PROFILE_DEV_OPT_LEVEL=1 worker-build crates/collaboration-central-cloudflare --dev --no-opt --out-dir build-link-test-support -- --locked --no-default-features --features link,test-support
-      - name: Run TypeScript workerd targets
-        run: pnpm --dir verification run test:workerd
+      # worker-ts runs the TypeScript workerd targets against these uploaded bundles.
       - name: Archive Worker integration tests and WASM bundles
         id: archive
         shell: bash
@@ -897,8 +1291,6 @@ jobs:
           node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest archive --locked -p collaboration-central-cloudflare --features test-support --test integration --archive-file "$RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst"
           cargo nextest archive --locked -p collaboration-central-cloudflare --features test-support --test integration --archive-file "$RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst"
           tar --zstd -cf "$RUNNER_TEMP/worker-artifacts/worker-bundles.tar.zst" -C "$GITHUB_WORKSPACE" \
-            crates/collaboration-central-cloudflare/build \
-            crates/collaboration-central-cloudflare/build-link \
             crates/collaboration-central-cloudflare/build-test-support \
             crates/collaboration-central-cloudflare/build-link-test-support
           tests_sha256="$(sha256sum "$RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst" | awk '{print $1}')"
@@ -922,17 +1314,23 @@ jobs:
         with:
           path: ${{ runner.temp }}/central-worker-tools
           key: ${{ steps.worker_tools.outputs.cache-primary-key }}
+      - name: Save pinned workerd and Miniflare
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.node_tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/central-node-tools
+          key: ${{ steps.node_tools.outputs.cache-primary-key }}
 
   worker-shards:
-    name: Central Worker workerd (${{ matrix.partition }}/2)
-    needs: [plan, wasm-builder]
-    if: always() && needs.plan.result == 'success' && needs.wasm-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
+    name: Central Worker workerd (${{ matrix.partition }}/6)
+    needs: [plan, wasm-test-builder]
+    if: always() && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2]
+        partition: [1, 2, 3, 4, 5, 6]
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -943,11 +1341,31 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: verification/package.json
-      - name: Install verification and local workerd dependencies
+      - name: Locate pnpm store
+        id: store
         run: |
-          pnpm --dir verification install --frozen-lockfile
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+      - name: Install verification and workerd dependencies
+        run: pnpm --dir verification install --frozen-lockfile
+      - name: Restore pinned workerd and Miniflare
+        id: node_tools
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/central-node-tools
+          key: ${{ runner.os }}-${{ runner.arch }}-central-node-tools-workerd-1.20261012.1-miniflare-5.20261012.0-beta-${{ hashFiles('verification/package.json') }}
+      - name: Install pinned workerd and Miniflare
+        if: steps.node_tools.outputs.cache-hit != 'true'
+        run: |
           mkdir -p "$RUNNER_TEMP/central-node-tools"
-          pnpm --dir "$RUNNER_TEMP/central-node-tools" add --save-exact --allow-build workerd miniflare@5.20261012.0-beta
+          pnpm --dir "$RUNNER_TEMP/central-node-tools" add --save-exact --allow-build workerd miniflare@5.20261012.0-beta workerd@1.20261012.1
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -968,12 +1386,12 @@ jobs:
       - name: Download prebuilt Worker tests and WASM bundles
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.wasm-builder.outputs.artifact_name }}
+          name: ${{ needs.wasm-test-builder.outputs.artifact_name }}
           path: ${{ runner.temp }}/worker-artifacts
       - name: Verify and unpack Worker bundles and test binaries
         env:
-          TESTS_SHA256: ${{ needs.wasm-builder.outputs.tests_sha256 }}
-          BUNDLES_SHA256: ${{ needs.wasm-builder.outputs.bundles_sha256 }}
+          TESTS_SHA256: ${{ needs.wasm-test-builder.outputs.tests_sha256 }}
+          BUNDLES_SHA256: ${{ needs.wasm-test-builder.outputs.bundles_sha256 }}
         run: |
           set -euo pipefail
           echo "$TESTS_SHA256  $RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst" | sha256sum --check
@@ -985,7 +1403,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo nextest run --profile worker-ci --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --partition "count:${{ matrix.partition }}/2" --color never 2>&1 | tee "$RUNNER_TEMP/central-worker-nextest.log"
+          cargo nextest run --profile worker-ci --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --partition "count:${{ matrix.partition }}/6" --color never 2>&1 | tee "$RUNNER_TEMP/central-worker-nextest.log"
           if grep -Eq '^[[:space:]]*LEAK[[:space:]]' "$RUNNER_TEMP/central-worker-nextest.log"; then
             echo "Worker child lifecycle leak detected" >&2
             exit 1
@@ -998,9 +1416,64 @@ jobs:
             exit 1
           fi
 
+  worker-ts:
+    name: Test TypeScript workerd targets
+    needs: [plan, wasm-test-builder]
+    if: always() && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+      - name: Install verification and workerd dependencies
+        run: pnpm --dir verification install --frozen-lockfile
+      - name: Restore pinned workerd and Miniflare
+        id: node_tools
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/central-node-tools
+          key: ${{ runner.os }}-${{ runner.arch }}-central-node-tools-workerd-1.20261012.1-miniflare-5.20261012.0-beta-${{ hashFiles('verification/package.json') }}
+      - name: Install pinned workerd and Miniflare
+        if: steps.node_tools.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/central-node-tools"
+          pnpm --dir "$RUNNER_TEMP/central-node-tools" add --save-exact --allow-build workerd miniflare@5.20261012.0-beta workerd@1.20261012.1
+      - name: Download prebuilt WASM bundles
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.wasm-test-builder.outputs.artifact_name }}
+          path: ${{ runner.temp }}/worker-artifacts
+      - name: Verify and unpack WASM bundles
+        env:
+          BUNDLES_SHA256: ${{ needs.wasm-test-builder.outputs.bundles_sha256 }}
+        run: |
+          set -euo pipefail
+          echo "$BUNDLES_SHA256  $RUNNER_TEMP/worker-artifacts/worker-bundles.tar.zst" | sha256sum --check
+          tar --zstd -xf "$RUNNER_TEMP/worker-artifacts/worker-bundles.tar.zst" -C "$GITHUB_WORKSPACE"
+          rm -rf "$RUNNER_TEMP/worker-artifacts"
+      - name: Run TypeScript workerd targets
+        run: pnpm --dir verification run test:workerd
+
   ci-gate:
     name: CI Gate
-    needs: [plan, checks, variants-arch, test-builder, test-shards, wasm-builder, worker-shards]
+    needs: [plan, checks-clippy-ts, checks-sqlx-e2e, variants-cycles, variants-bins-guard, deploy-wasm, test-builder, wire-contracts-doctests, test-shards, wasm-test-builder, worker-shards, worker-ts]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1011,17 +1484,23 @@ jobs:
           MODE: ${{ needs.plan.outputs.mode }}
           RUN_TS: ${{ needs.plan.outputs.run_ts }}
           RUN_RUST: ${{ needs.plan.outputs.run_rust }}
+          RUN_WIRE: ${{ needs.plan.outputs.run_wire_contracts }}
           RUN_TESTS: ${{ needs.plan.outputs.run_tests }}
           RUN_WORKER: ${{ needs.plan.outputs.run_worker }}
           RUN_QUOTA: ${{ needs.plan.outputs.run_quota }}
           RUN_E2E: ${{ needs.plan.outputs.run_e2e }}
           HAS_RUNNABLE_TESTS: ${{ needs.test-builder.outputs.has_runnable_tests }}
-          CHECKS_RESULT: ${{ needs.checks.result }}
-          VARIANTS_ARCH_RESULT: ${{ needs.variants-arch.result }}
+          CLIPPY_RESULT: ${{ needs.checks-clippy-ts.result }}
+          SQLX_RESULT: ${{ needs.checks-sqlx-e2e.result }}
+          CYCLES_RESULT: ${{ needs.variants-cycles.result }}
+          BINS_RESULT: ${{ needs.variants-bins-guard.result }}
+          DEPLOY_RESULT: ${{ needs.deploy-wasm.result }}
           TEST_BUILDER_RESULT: ${{ needs.test-builder.result }}
+          WIRE_CONTRACTS_RESULT: ${{ needs.wire-contracts-doctests.result }}
           TEST_SHARDS_RESULT: ${{ needs.test-shards.result }}
-          WASM_BUILDER_RESULT: ${{ needs.wasm-builder.result }}
+          WASM_BUILDER_RESULT: ${{ needs.wasm-test-builder.result }}
           WORKER_SHARDS_RESULT: ${{ needs.worker-shards.result }}
+          WORKER_TS_RESULT: ${{ needs.worker-ts.result }}
         run: |
           set -euo pipefail
           fail() {
@@ -1033,7 +1512,7 @@ jobs:
             docs|ts_only|scoped|full) ;;
             *) fail "Select CI plan returned an invalid mode: '$MODE'" ;;
           esac
-          for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WORKER RUN_QUOTA RUN_E2E; do
+          for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
             value="${!flag}"
             [[ "$value" == "true" || "$value" == "false" ]] || fail "Select CI plan returned $flag='$value'"
           done
@@ -1047,7 +1526,7 @@ jobs:
           [[ "$MODE" != "docs" ]] || expected_run_ts=false
           [[ "$RUN_TS" == "$expected_run_ts" ]] || fail "A $MODE plan must set RUN_TS=$expected_run_ts"
           if [[ "$MODE" == "full" ]]; then
-            for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WORKER RUN_QUOTA RUN_E2E; do
+            for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
               [[ "${!flag}" == "true" ]] || fail "A full plan must set $flag"
             done
           elif [[ "$MODE" == "docs" || "$MODE" == "ts_only" ]]; then
@@ -1065,14 +1544,20 @@ jobs:
               fail "Skipped job $name ended with '$result'"
             fi
           }
-          # Same predicate as the checks job's own condition.
-          require_checks=false
-          if [[ "$RUN_TS" == "true" || "$RUN_RUST" == "true" || "$RUN_E2E" == "true" ]]; then
-            require_checks=true
+          if [[ "$RUN_WIRE" == "true" && "$RUN_TESTS" != "true" ]]; then
+            fail "Select CI plan set RUN_WIRE without RUN_TESTS"
           fi
-          check_job "checks" "$require_checks" "$CHECKS_RESULT"
-          check_job "variants-arch" "$RUN_RUST" "$VARIANTS_ARCH_RESULT"
+          require_clippy=false
+          require_sqlx=false
+          if [[ "$RUN_TS" == "true" || "$RUN_RUST" == "true" ]]; then require_clippy=true; fi
+          if [[ "$RUN_RUST" == "true" || "$RUN_E2E" == "true" ]]; then require_sqlx=true; fi
+          check_job "checks-clippy-ts" "$require_clippy" "$CLIPPY_RESULT"
+          check_job "checks-sqlx-e2e" "$require_sqlx" "$SQLX_RESULT"
+          check_job "variants-cycles" "$RUN_RUST" "$CYCLES_RESULT"
+          check_job "variants-bins-guard" "$RUN_RUST" "$BINS_RESULT"
+          check_job "deploy-wasm" "$RUN_WORKER" "$DEPLOY_RESULT"
           check_job "test-builder" "$RUN_TESTS" "$TEST_BUILDER_RESULT"
+          check_job "wire-contracts-doctests" "$RUN_WIRE" "$WIRE_CONTRACTS_RESULT"
           require_test_shards=false
           if [[ "$RUN_TESTS" == "true" ]]; then
             case "$HAS_RUNNABLE_TESTS" in
@@ -1085,8 +1570,9 @@ jobs:
             esac
           fi
           check_job "test-shards" "$require_test_shards" "$TEST_SHARDS_RESULT"
-          check_job "wasm-builder" "$RUN_WORKER" "$WASM_BUILDER_RESULT"
+          check_job "wasm-test-builder" "$RUN_WORKER" "$WASM_BUILDER_RESULT"
           check_job "worker-shards" "$RUN_WORKER" "$WORKER_SHARDS_RESULT"
+          check_job "worker-ts" "$RUN_WORKER" "$WORKER_TS_RESULT"
           printf 'CI Gate passed (mode=%s, run_ts=%s, run_rust=%s, run_tests=%s, has_runnable_tests=%s, run_worker=%s, run_quota=%s, run_e2e=%s)\n' \
             "$MODE" "$RUN_TS" "$RUN_RUST" "$RUN_TESTS" "${HAS_RUNNABLE_TESTS:-n/a}" "$RUN_WORKER" "$RUN_QUOTA" "$RUN_E2E"
 
@@ -1094,7 +1580,7 @@ jobs:
     name: Prune superseded main caches
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.run_rust == 'true'
     # Waits for all main rust-cache producers and gate before pruning.
-    needs: [plan, checks, test-builder, wasm-builder, ci-gate]
+    needs: [plan, checks-clippy-ts, checks-sqlx-e2e, test-builder, wire-contracts-doctests, wasm-test-builder, deploy-wasm, ci-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

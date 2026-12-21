@@ -32,7 +32,7 @@ async fn authenticator(root: &Path) -> Option<MacOsPeerAuthenticator> {
     };
     let dir = root.join("broker");
     tokio::task::spawn_blocking(move || {
-        load_release_authenticator(&dir, RELEASE_TUI_MANIFEST_VERIFYING_KEY.as_ref())
+        load_release_authenticator(&dir, RELEASE_TUI_MANIFEST_VERIFYING_KEY)
     })
     .await
     .ok()?

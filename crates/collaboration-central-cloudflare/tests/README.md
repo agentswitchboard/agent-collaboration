@@ -341,3 +341,5 @@ These cases come from the paused reliability branch and mirror the native ones:
 - `workspace_requests::organization_signin::engine_unit_revival`: V2 notice units and
   `engine_source` on workerd; recovery, the restarted 60-day period, retirement, stopped
   while retired, and EngineRetry revival.
+
+The organization_signin roster cases exercise the private read-only roster, provisioning order, public route isolation, and custody after registry loss.

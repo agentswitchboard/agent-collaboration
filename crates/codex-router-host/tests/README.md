@@ -200,6 +200,11 @@ child): the owner's proof issued over the real `host.sock` reads a local-only
 session alone, a completed child-only `RestartRouter` replaces the Router child
 while the Host stays, the old proof is then refused like a tampered one and a
 fresh one reads; a Host whose enrollment names no owner issues none (case 8).
+`stack::startup_link` holds the first Central connection until after the Host starts,
+then disconnects and reconnects the same enrollment. It checks the registered
+workspace projection on the Host's stores and the ticket reader over HTTP.
+It checks that the Host binds `broker.sock`. The separate broker integration
+suite checks daemon feed frames with fixture peer roles.
 `live_session` runs a live agent at `claude-local` (the behavior agent's
 lifecycle profile, in-memory key custody): an operator start registered with
 Central is prompted and closed, reads saved but not loaded, is loaded only by the

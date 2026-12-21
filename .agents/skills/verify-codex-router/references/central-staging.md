@@ -35,6 +35,43 @@ After the local positives, allocate a distinct already-enrolled debug Mac, its s
 
 When the recipient driver is armed, it emits the path to `sender-intent.json`. Relay it through the authorized operator channel. The sender operator uses the exact `to`, `body`, and `requestId` for one signed `agent-collaboration message send --json` from its debug service before `sendBefore`. Relay its CLI response as `<requestId>-send.json` in the private handoff directory. The driver grants four minutes for the relay while still requiring evidence that the send itself met its original deadline. Poll the same signed CLI's `message status --json --request-id` on the sender and relay changing outcomes through `<requestId>-status.json`. Each file is an atomic private publication with `requestId`, `machineId`, `sender`, UTC `observedAt`, process `exit`, and the actual CLI JSON as `output`. Use `null` if the send exit was lost but the exact structured reply survived. Completion still requires sender status with exit zero and the matching Central message ID. Do not retry uncertain sends or substitute a local sender. A missing allocation, timely send or matching sender readback blocks the two-Mac result. This route uses two authenticated operators and needs no SSH access.
 
+## Draft (not yet driven)
+
+### Positive key-custody round-trip
+
+[RELEASE.md §3.4](../../../../RELEASE.md#34-live-staging-key-custody-verification)
+requires live key-custody proof under `D-PH-1`. The scripted positive driver
+remains `draft` pending an automated staging passkey route and a live run.
+
+1. At every Central staging cutover, check the required secret names, including
+   `TICKET_KEY_WRAP_KEKS`. Confirm the organization has an active ticket-signing
+   key and observe a successful real `IssueMachineCapabilityTicket` on the
+   declared staging target.
+2. When key-custody code or `TICKET_KEY_WRAP_KEKS` changes, execute
+   `Stage -> Activate -> IssueMachineCapabilityTicket` on staging with the
+   owner present to use the staging passkey. Record successful Stage,
+   Activate and ticket issuance in the private receipt. A read-only `list`
+   or a fail-closed `stage` refusal without a passkey leaves the positive
+   round-trip unverified.
+3. Under `D-PH-4 Option A` (Owner Review `47554f68`), Signing Keys belongs
+   under Security in the `auth./me` tabs. Honor the uniform 10-minute
+   `STAGE_INTERVAL_MS` between Stage and Activate for the genesis key and
+   rotations.
+
+Owner Decision `D181` (`D-PH-3`) requires zero-escrow, write-only dual-slot
+(`SLOT_A` / `SLOT_B`) seven-state custody for Central and Sign-in signing-key
+KEKs. Keep external KEK backup steps out of the runbook. See
+[RELEASE.md §0.4](../../../../RELEASE.md#0-authorization--safety-boundaries) and
+[§3.4](../../../../RELEASE.md#34-live-staging-key-custody-verification).
+
+For `D181`, require Hegel generated-history and Turmoil interruption proof
+over the seven-state `state-machine-core` model and closure of `P0-1` through
+`P0-8` before production cutover. Require a live staging dual-slot rotation
+drill and a live staging disaster-recovery drill. Both drills remain `draft`
+until implemented and exercised on live staging. Require three-lineage
+security review (`D171`) approval on the implementing PR and before production
+cutover.
+
 ## Retained obligations and historical evidence
 
 The sections below preserve the governing obligations and earlier qualification limits. Descriptions of retired wrappers and their inputs are historical; they are not current command contracts. Use the retained source above to determine actual coverage, and report any obligation without a current route as unavailable. This documentation change supplies no new runtime proof or operating authority.

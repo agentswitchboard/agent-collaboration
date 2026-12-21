@@ -31,6 +31,10 @@ export const compileOnlyPackages: ReadonlySet<string> = new Set([
   "switchboard-workspace-ports",
 ]);
 
+// variants-cycles runs this suite with wasm32 installed on every Rust plan.
+const architecturePackage = "workspace-architecture-check";
+const shardLimit = z.number().int().min(1).max(6);
+
 const nextestListSchema = z.object({
   "rust-suites": z.record(
     z.string(),
@@ -90,11 +94,12 @@ export function selectTestShards(input: {
   readonly cutoverTestCount: number | undefined;
   readonly compileOnly: ReadonlySet<string>;
 }): TestShardSelection {
-  if (!Number.isInteger(input.maxShards) || input.maxShards < 1) {
+  if (!shardLimit.safeParse(input.maxShards).success) {
     return { kind: "refused", reason: `invalid shard limit ${input.maxShards}` };
   }
   if (input.requestedPackages !== undefined) {
     for (const name of input.requestedPackages) {
+      if (name === architecturePackage) continue;
       if (!input.matchingTestsByPackage.has(name) && !input.compileOnly.has(name)) {
         return {
           kind: "refused",
@@ -104,6 +109,11 @@ export function selectTestShards(input: {
     }
   }
   for (const [name, count] of input.matchingTestsByPackage) {
+    if (name === architecturePackage) {
+      if (count !== 0)
+        return { kind: "refused", reason: "architecture tests belong in variants-cycles" };
+      continue;
+    }
     if (count === 0 && !input.compileOnly.has(name)) {
       return { kind: "refused", reason: `${name} selected no tests and is not compile-only` };
     }
@@ -177,7 +187,7 @@ export function main(): number {
     const environment = z
       .object({
         CI_MODE: z.enum(["scoped", "full"]),
-        MAX_TEST_SHARDS: z.coerce.number().int().min(1).max(3),
+        MAX_TEST_SHARDS: z.coerce.number().pipe(shardLimit),
         TEST_PACKAGES_ARGS: z.string().min(1),
         NEEDS_KEYCHAIN_FEATURE: z.enum(["true", "false"]),
         WORKSPACE_TEST_FILTER: z.string().min(1),

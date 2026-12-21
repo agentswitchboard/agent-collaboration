@@ -1,4 +1,4 @@
-use super::{central_migrator, kek_ledger_migrator};
+use super::{central_migrator, fleet_registry_migrator};
 
 /// A non-test-support build returns `migrations/central` unchanged, so that
 /// directory must hold exactly 0001–0037. test-support appends only the probe
@@ -90,12 +90,12 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
 }
 
 #[test]
-fn kek_ledger_migrator_has_its_independent_schema_history() {
-    let ledger = kek_ledger_migrator()
+fn fleet_registry_migrator_has_its_independent_schema_history() {
+    let ledger = fleet_registry_migrator()
         .iter()
         .map(|migration| (migration.version, migration.description.to_string()))
         .collect::<Vec<_>>();
-    assert_eq!(ledger, vec![(1, "kek ledger".to_owned())]);
+    assert_eq!(ledger, vec![(1, "fleet registry".to_owned())]);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -404,3 +404,19 @@ async fn cancellation_and_drain_seek_indexed_rows() {
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "workspace_positions_test.rs"]
 mod workspace_positions_test;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn fleet_registry_creates_all_three_tables_on_an_empty_store() {
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    fleet_registry_migrator().run(&mut db).await.unwrap();
+    let names = sqlx::query_scalar::<_,String>("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != '_sqlx_migrations' ORDER BY name").fetch_all(&mut db).await.unwrap();
+    assert_eq!(
+        names,
+        [
+            "kek_generation_reservations",
+            "kek_ledger_floor",
+            "organization_roster"
+        ]
+    );
+}
