@@ -93,10 +93,13 @@ threads-required = "num-test-threads"
 priority = 100
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# This test saturates shared 4-vCPU CI shards and starves concurrent real
+# WebSocket integration tests. Reserve every slot to preserve their frame deadlines.
 [[profile.ci.overrides]]
 filter = "package(=codex-router-host) & binary(=integration) & test(=antigravity_stateful_pbt::concurrent_histories::generated_create_interleavings_match_the_idle_slot_oracle)"
-test-group = "heavy-tests"
-priority = 50
+test-group = "process-runtime"
+threads-required = "num-test-threads"
+priority = 100
 
 # Drain existing process reservations first, then overlap the heavy lane and
 # long shared tests. These overrides only set priority; the rules above retain
