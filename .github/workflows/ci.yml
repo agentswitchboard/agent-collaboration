@@ -24,10 +24,10 @@ env:
   WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e)) & not(package(=workspace-architecture-check))'
   CUTOVER_TEST_FILTER: 'package(=codex-router-cli) & binary(=e2e)'
 
-# Full runs start up to 8 Wave 1 jobs. As each archive arrives, Wave 2 starts
-# up to 6 Rust workspace shards, 6 workerd partitions and worker-ts.
-# With test-builder on Ubicloud, Wave 2 peaks at 13 GitHub Free jobs.
-# Plan for roughly 15 concurrent jobs total when the two waves overlap.
+# Allow for up to 21 concurrent jobs at maximum overlap, wherever test-builder runs.
+# That budget adds up to 8 Wave 1 jobs and up to 13 Wave 2 jobs
+# (6 Rust workspace shards, 6 workerd partitions and worker-ts).
+# Each builder finishes before its consumers start, so at most 19 can run at once.
 # ci-gate joins both waves, including the independent production WASM build.
 jobs:
   plan:
@@ -676,16 +676,18 @@ jobs:
     name: Build workspace tests
     needs: plan
     if: needs.plan.outputs.run_tests == 'true'
-    # GitHub Free ubuntu-latest is the default and mandatory for fork PRs.
-    # Set the repo/org variable TEST_BUILDER_RUNNER=ubicloud-standard-8 for faster builds
-    # (Premium OFF, 8 vCPU / 32 GB, $0.005/min, 30 GB transparent NVMe cache).
+    # Allow only x64 Ubicloud Standard 2, 4, 8 or 16. Fork PRs, unset values,
+    # non-x64 labels and unknown labels fall back to ubuntu-latest.
+    # Before enabling Ubicloud, record a live full run in which all six GitHub
+    # ubuntu-latest shards unpack the Ubicloud archive and pass.
     runs-on: >-
       ${{
         (github.event_name == 'pull_request' &&
          github.event.pull_request.head.repo.full_name != github.repository)
         && 'ubuntu-latest'
-        || vars.TEST_BUILDER_RUNNER
-        || 'ubuntu-latest'
+        || (contains(fromJSON('["ubicloud-standard-2","ubicloud-standard-4","ubicloud-standard-8","ubicloud-standard-16"]'), vars.TEST_BUILDER_RUNNER)
+            && vars.TEST_BUILDER_RUNNER
+            || 'ubuntu-latest')
       }}
     timeout-minutes: 120
     outputs:
@@ -861,9 +863,19 @@ jobs:
         with:
           prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
           cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          # GitHub runners cannot restore the builder's isolated Ubicloud cache.
-          shared-key: wire-contracts
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # Reuse the GitHub builder's cache until the x64 builder moves to Ubicloud.
+          shared-key: >-
+            ${{
+              contains(fromJSON('["ubicloud-standard-2","ubicloud-standard-4","ubicloud-standard-8","ubicloud-standard-16"]'), vars.TEST_BUILDER_RUNNER)
+              && 'wire-contracts'
+              || 'test'
+            }}
+          save-if: >-
+            ${{
+              github.event_name == 'push' &&
+              github.ref == 'refs/heads/main' &&
+              contains(fromJSON('["ubicloud-standard-2","ubicloud-standard-4","ubicloud-standard-8","ubicloud-standard-16"]'), vars.TEST_BUILDER_RUNNER)
+            }}
       - name: Fetch dependencies for offline workspace checks
         run: cargo fetch --locked
       - name: Restore pinned Rust tools

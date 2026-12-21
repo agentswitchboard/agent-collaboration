@@ -2,7 +2,7 @@ name: Ubicloud runner cap guard
 
 on:
   schedule:
-    - cron: '0 */2 * * *'
+    - cron: '*/15 * * * *'
   workflow_dispatch: {}
 
 permissions:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   guard:
-    if: github.repository == 'agentswitchboard/agent-collaboration'
+    if: github.repository == 'agentswitchboard/agent-collaboration' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

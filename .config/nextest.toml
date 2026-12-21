@@ -13,11 +13,10 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # These suites own subprocesses, process groups, PTYs, fixed readiness budgets,
 # and loopback/Unix listeners. Running them against each other creates host-level
 # scheduling starvation that their semantic deadlines correctly report as failure.
-# Process-runtime cases reserve every slot. Other tests can share the remaining
-# scheduler slots with one member of the heavy fixture group below.
+# Process-runtime cases reserve every slot. The worker-ci profile below
+# lets isolated Worker cases share two slots.
 [test-groups]
 process-runtime = { max-threads = 1 }
-heavy-tests = { max-threads = 1 }
 worker-ci = { max-threads = 2 }
 
 # These nested global-CLI startup cases passed in isolation but exhausted their
@@ -75,9 +74,8 @@ test-group = "process-runtime"
 threads-required = "num-test-threads"
 
 # These cases deliberately fill the real production queue or construct 260
-# maximum descriptions / 31,000 historical effects. Keep those inputs and
-# deadlines intact, but allow only one heavy case while ordinary tests retain
-# the remaining scheduler slots. Process-runtime cases still require every slot.
+# maximum descriptions / 31,000 historical effects. Reserve every slot for
+# each case to preserve those inputs and deadlines.
 [[profile.ci.overrides]]
 filter = "(package(=agent-collaboration) & binary(=e2e)) | (package(=collaboration-central-tokio) & binary(=e2e) & test(/^forwarding_real_timer::/))"
 test-group = "process-runtime"
@@ -93,16 +91,17 @@ threads-required = "num-test-threads"
 priority = 100
 slow-timeout = { period = "60s", terminate-after = 8 }
 
-# This test saturates shared 4-vCPU CI shards and starves concurrent real
-# WebSocket integration tests. Reserve every slot to preserve their frame deadlines.
+# This scheduling-only reservation prevents CPU starvation on shared 4-vCPU CI
+# shards. The real WebSocket integration tests still depend on frame deadlines.
+# Track that timing debt separately under AGENTS.md "Time".
 [[profile.ci.overrides]]
 filter = "package(=codex-router-host) & binary(=integration) & test(=antigravity_stateful_pbt::concurrent_histories::generated_create_interleavings_match_the_idle_slot_oracle)"
 test-group = "process-runtime"
 threads-required = "num-test-threads"
 priority = 100
 
-# Drain existing process reservations first, then overlap the heavy lane and
-# long shared tests. These overrides only set priority; the rules above retain
+# Prioritize process reservations, then long tests that can share slots.
+# These overrides only set priority. The rules above retain
 # their groups, slot reservations, retries and deadlines. The 50 band comes
 # from D1 CI run 41994005347 (at least 30 seconds per test).
 [[profile.ci.overrides]]
