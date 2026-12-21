@@ -1,6 +1,8 @@
 //! A direct `/mcp/session` caller: one JSON-RPC `tools/call` per read, with the normal MCP
 //! headers and the caller's credential, as a daemon or the TUI sends it.
 
+use std::path::Path;
+
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{Value, json};
 
@@ -32,6 +34,18 @@ pub(super) struct DirectReader {
 }
 
 impl DirectReader {
+    pub(super) fn unix_socket(socket_path: &Path) -> Self {
+        Self {
+            http: reqwest::Client::builder()
+                .unix_socket(socket_path)
+                .no_proxy()
+                .build()
+                .expect("build the control socket client"),
+            url: "http://localhost/mcp/session".to_owned(),
+            host: None,
+        }
+    }
+
     /// A loopback caller of the session endpoint at `url`.
     pub(super) fn loopback(url: String) -> Self {
         Self {

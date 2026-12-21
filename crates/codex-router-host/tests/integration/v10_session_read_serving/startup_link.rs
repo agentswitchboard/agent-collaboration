@@ -25,7 +25,7 @@ use switchboard_session_registration::StoredSessionReadDirectory;
 use tokio::sync::{mpsc, watch};
 use workspace_ids::{MachineId, PersonId, WorkspaceId};
 
-use super::super::read_client::ticket_credential;
+use super::super::read_client::{DirectReader, ticket_credential};
 use super::{Exposure, V10Stack, central_with_ticket_key};
 
 #[path = "central_socket_gate.rs"]
@@ -211,9 +211,14 @@ async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
     );
     let directory = registrar.saved_read_directory_for_test();
     let mut changes = directory.subscribe_commits().await;
+    let store_revisions = || (*changes.sessions.borrow(), *changes.credentials.borrow());
+    let before_connect = store_revisions();
     assert_workspace_visibility(&stack, &directory, None).await;
     let expected_workspace = SESSION_WORKSPACE.parse().expect("seeded workspace");
     let ticket = ticket_credential(&stack.owner_ticket().await);
+    // With the broker active, the Host accepts tickets on control.sock and refuses them on TCP.
+    assert_eq!(stack.inspect(Some(&ticket)).await.status, 401);
+    stack.reader = DirectReader::unix_socket(&stack.collaboration.join("control.sock"));
     let unavailable = InspectResponse::PreTargetEnding {
         ending: MachineReadEnding::Unavailable {
             machine_id: stack.machine.clone(),
@@ -234,6 +239,7 @@ async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
                 .await
                 .expect("startup read-scope notification");
             assert_workspace_visibility(&stack, &directory, Some(&expected_workspace)).await;
+            assert_eq!(store_revisions(), before_connect, "commit on first connect");
             changes.read_scope.borrow_and_update();
             (answer, link)
         })
@@ -254,6 +260,8 @@ async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
         .expect("link loss reaches the binding feed");
     assert_workspace_visibility(&stack, &directory, None).await;
     assert_eq!(inspect(&stack, &ticket).await, unavailable);
+    assert_eq!(store_revisions(), before_connect, "commit on disconnect");
+    changes.read_scope.borrow_and_update();
     let now = stack.clock.monotonic_now();
     assert!(until > now);
     stack
@@ -284,6 +292,7 @@ async fn host_reads_saved_session_after_delayed_central_start_and_reconnect() {
                 .expect("read saved registration"),
             Some(seeded)
         );
+        assert_eq!(store_revisions(), before_connect, "commit on reconnect");
     })
     .await;
     stack.stop().await;
