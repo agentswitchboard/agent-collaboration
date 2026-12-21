@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT target_session_id FROM provider_session_records",
+  "describe": {
+    "columns": [
+      {
+        "name": "target_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "target_session_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8202b20b7f54dffe440b36b1267d1cd7970e7185eac9501842aa29312436401f"
+}

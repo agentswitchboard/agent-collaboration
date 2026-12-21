@@ -1,22 +1,20 @@
 //! The session read service's directory over the Router's durable stores
 //! (`mac-cutover/DEL-15`, Lead decision G6).
 //!
-//! A read address names a session by this machine and the provider's session id. The provider
-//! session store says which endpoint holds that id (within the registered read scope, so a
-//! launch still waiting on Central is not found); a workspace-bound session's credential says
-//! which attachment generation it is on now, and a session bound to no workspace is on the
-//! first; the Router's live sessions say whether an agent program runs it. Every lookup reads
-//! the stores as they are, with no copy kept on the side, and none loads or starts a session.
+//! Any provider record reserves its session id, even while registration is pending or after
+//! it ends. Only an id absent from that store can use its interactive credential to identify
+//! the endpoint and workspace. Both paths consult the current read scope and live sessions.
+//! Looking up a session never loads or starts it.
 
 use std::sync::Arc;
 
-use collaboration_protocol::SessionRef;
-use switchboard_credentials_store::CredentialsStore;
+use collaboration_protocol::{EndpointRef, SessionRef};
+use switchboard_credentials_store::{CredentialsStore, StoredSessionCredential};
 use switchboard_session_read_service::{BindingChanges, BindingLease};
 use switchboard_session_read_service::{
     DirectoryLookup, ReadSessionDirectory, SessionDirectoryEntry, SessionLogKey,
 };
-use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store::{ProviderOperationStore, ProviderRegistrationAttachment};
 use tokio::sync::Mutex;
 use workspace_ids::{AttachmentGeneration, MachineId, SessionId, WorkspaceId};
 
@@ -47,6 +45,41 @@ pub struct RegisteredWorkspace {
     pub workspace_id: WorkspaceId,
     pub attachment_generation: u64,
 }
+
+fn interactive_binding(
+    sessions: &ProviderOperationStore,
+    credential: &StoredSessionCredential,
+) -> Option<(
+    SessionRef,
+    ProviderRegistrationAttachment,
+    AttachmentGeneration,
+)> {
+    let target = SessionRef {
+        endpoint: EndpointRef {
+            service_id: credential.endpoint_service_id.clone().try_into().ok()?,
+            endpoint_id: credential.endpoint_id.clone().try_into().ok()?,
+        },
+        session_id: credential
+            .agent_session_id
+            .as_str()
+            .to_owned()
+            .try_into()
+            .ok()?,
+    };
+    let generation =
+        AttachmentGeneration::try_from(u64::try_from(credential.attachment_generation).ok()?)
+            .ok()?;
+    let attachment = ProviderRegistrationAttachment {
+        machine_id: credential.machine_id.clone(),
+        organization_id: credential.organization_id.parse().ok()?,
+        enrollment_id: credential.enrollment_id.parse().ok()?,
+        workspace_id: credential.workspace_id.clone(),
+    };
+    sessions
+        .allows_attachment_read(&target, &attachment)
+        .then_some((target, attachment, generation))
+}
+
 impl StoredSessionReadDirectory {
     #[must_use]
     pub fn new(
@@ -89,6 +122,7 @@ impl StoredSessionReadDirectory {
         let mut sessions = self.sessions.lock().await;
         let mut credentials = self.credentials.lock().await;
         let rows = sessions.list_registered_scopes().await.ok()?;
+        let managed_ids = sessions.managed_session_ids().await.ok()?;
         let mut by_session = std::collections::BTreeMap::new();
         for credential in credentials.list_session_credentials().await.ok()? {
             let key = credential.agent_session_id.clone();
@@ -124,6 +158,27 @@ impl StoredSessionReadDirectory {
                 attachment_generation: u64::try_from(credential.attachment_generation).ok()?,
             });
         }
+        for (session_id, credential) in &by_session {
+            if managed_ids.contains(session_id.as_str()) {
+                continue;
+            }
+            let Some((target, attachment, generation)) = interactive_binding(&sessions, credential)
+            else {
+                continue;
+            };
+            if &attachment.machine_id != machine
+                || attachment.organization_id.as_str() != organization
+            {
+                continue;
+            }
+            result.push(RegisteredWorkspace {
+                service_id: String::from(target.endpoint.service_id),
+                endpoint_id: String::from(target.endpoint.endpoint_id),
+                session_id: session_id.as_str().to_owned(),
+                workspace_id: attachment.workspace_id,
+                attachment_generation: generation.get(),
+            });
+        }
         Some(result)
     }
 
@@ -133,6 +188,22 @@ impl StoredSessionReadDirectory {
         credentials: &mut CredentialsStore,
         id: &SessionId,
     ) -> Option<SessionDirectoryEntry> {
+        if !sessions.has_any_provider_session_record(id).await.ok()? {
+            let credential = credentials
+                .lookup_session_credential_by_agent_session_id(id)
+                .await
+                .ok()??;
+            let (target, attachment, generation) = interactive_binding(sessions, &credential)?;
+            let mut entry = SessionDirectoryEntry::for_hub_session(
+                &credential.endpoint_service_id,
+                &credential.endpoint_id,
+                id.as_str(),
+                generation,
+                self.live.is_running(&target),
+            );
+            entry.workspace_id = Some(attachment.workspace_id);
+            return Some(entry);
+        }
         let target = sessions.session_target(id).await.ok()??;
         let registration = sessions.lookup_registered_scope(id).await.ok()?;
         let credential = credentials
