@@ -75,6 +75,7 @@ pub(super) struct RegistrationFixture {
     pub(super) clock: Arc<ManualClock>,
     lane: CentralCallHandle,
     attempt: ConnectionAttempt,
+    enrollment: WorkLinkEnrollment,
     port: CentralWorkPort,
     pub(super) attachment: ProviderRegistrationAttachment,
 }
@@ -114,7 +115,7 @@ impl RegistrationFixture {
             enrollment.machine_id.clone(),
         );
         let attachment = ProviderRegistrationAttachment {
-            machine_id: enrollment.machine_id,
+            machine_id: enrollment.machine_id.clone(),
             organization_id: enrollment.organization_id.as_str().parse().unwrap(),
             enrollment_id: enrollment.enrollment_id.as_str().parse().unwrap(),
             workspace_id: WORKSPACE_ID.parse().unwrap(),
@@ -126,6 +127,7 @@ impl RegistrationFixture {
             clock,
             lane,
             attempt,
+            enrollment,
             port,
             attachment,
         }
@@ -157,10 +159,47 @@ impl RegistrationFixture {
         self.port.registered_link().unwrap()
     }
 
+    pub(super) fn connect(&mut self) {
+        let mut client = LinkClient::new(self.enrollment.machine_id.clone(), self.clock.clone());
+        let Some(ClientAction::Connect { attempt }) = client.poll_time() else {
+            panic!("missing replacement connection");
+        };
+        self.attempt = attempt;
+        self.lane.open_registered_for_test(
+            self.clock.clone(),
+            self.attempt.clone(),
+            self.enrollment.clone(),
+        );
+    }
+
+    pub(super) fn disconnect(&self) {
+        self.lane.retire_for_test(&self.attempt);
+    }
+
+    pub(super) fn request_retirement(&self, link: &RegisteredWorkLink) {
+        self.port.request_retirement(link);
+    }
+
+    pub(super) fn end_enrollment(&self) {
+        self.lane.end_enrollment_for_test();
+    }
+
+    pub(super) fn begin_enrollment(&self) {
+        self.lane.new_binding_for_test();
+    }
+
+    pub(super) async fn provider_connection(&self) -> sqlx::SqliteConnection {
+        self.open_sqlite("provider-operations.sqlite").await
+    }
+
     pub(super) async fn credentials_connection(&self) -> sqlx::SqliteConnection {
+        self.open_sqlite(CREDENTIALS_DATABASE).await
+    }
+
+    async fn open_sqlite(&self, filename: &str) -> sqlx::SqliteConnection {
         use sqlx::{Connection, sqlite::SqliteConnectOptions};
         sqlx::SqliteConnection::connect_with(
-            &SqliteConnectOptions::new().filename(self.root.path().join(CREDENTIALS_DATABASE)),
+            &SqliteConnectOptions::new().filename(self.root.path().join(filename)),
         )
         .await
         .unwrap()

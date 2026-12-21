@@ -108,6 +108,13 @@ pub fn owner() -> VerifiedReadPrincipal {
 #[derive(Default)]
 pub struct MapDirectory {
     entries: Mutex<BTreeMap<SessionId, SessionDirectoryEntry>>,
+    pub signals: std::sync::OnceLock<DirectorySignals>,
+}
+
+pub struct DirectorySignals {
+    pub sessions: tokio::sync::watch::Sender<u64>,
+    pub credentials: tokio::sync::watch::Sender<u64>,
+    pub read_scope: tokio::sync::watch::Sender<u64>,
 }
 
 impl MapDirectory {
@@ -126,6 +133,19 @@ impl MapDirectory {
 }
 
 impl ReadSessionDirectory for MapDirectory {
+    fn binding_changes(
+        &self,
+    ) -> DirectoryLookup<'_, switchboard_session_read_service::BindingChanges> {
+        Box::pin(async {
+            let signals = self.signals.get()?;
+            Some(switchboard_session_read_service::BindingChanges {
+                sessions: signals.sessions.subscribe(),
+                credentials: signals.credentials.subscribe(),
+                read_scope: signals.read_scope.subscribe(),
+            })
+        })
+    }
+
     fn locate<'call>(
         &'call self,
         session_id: &'call SessionId,

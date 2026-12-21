@@ -37,7 +37,8 @@ pub mod test_support;
 pub use approval_link::ApprovalLinkBridge;
 pub use central_work_port::{
     CallEnding, CallNotReached, CentralWorkNextMove, CentralWorkOutcome, CentralWorkPort,
-    CentralWorkRefusal, CentralWorkRefusalStatus, RegisteredWorkLink, WorkLinkEnrollment,
+    CentralWorkRefusal, CentralWorkRefusalStatus, RegisteredLinkWatcher, RegisteredWorkLink,
+    WorkLinkEnrollment,
 };
 pub use interpreter::{CloseReport, MessageRoots};
 pub use machine::{ObservationPhase, State, Supervisor, SupervisorError};

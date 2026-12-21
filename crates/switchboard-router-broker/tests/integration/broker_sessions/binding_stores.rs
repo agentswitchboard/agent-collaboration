@@ -2,7 +2,13 @@
 use super::{MACHINE, ORG};
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef};
 use router_clock::ManualClock;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use switchboard_credentials_store::{
     CredentialsStore, SessionCredentialWrite, StoredCredentialHarness,
 };
@@ -10,8 +16,8 @@ use switchboard_router_broker::broker_wire::Binding;
 use switchboard_session_registration::{LiveSessions, StoredSessionReadDirectory};
 use switchboard_session_store::{
     ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderSessionBinding, ProviderSessionRecord, StoredHarness,
-    StoredSessionKind,
+    ProviderRegistrationLaunch, ProviderSessionBinding, ProviderSessionRecord, ReadScopeNotifier,
+    StoredHarness, StoredSessionKind,
 };
 use tokio::sync::Mutex;
 
@@ -31,6 +37,7 @@ impl LiveSessions for NoRunningSessions {
 
 pub(super) struct BindingStores {
     pub(super) directory: Arc<StoredSessionReadDirectory>,
+    sessions: Arc<Mutex<ProviderOperationStore>>,
     credentials: Arc<Mutex<CredentialsStore>>,
     credential: SessionCredentialWrite,
 }
@@ -112,17 +119,26 @@ impl BindingStores {
         credentials: CredentialsStore,
         credential: SessionCredentialWrite,
     ) -> Self {
+        let sessions = Arc::new(Mutex::new(sessions));
         let credentials = Arc::new(Mutex::new(credentials));
         let directory = Arc::new(StoredSessionReadDirectory::new(
-            Arc::new(Mutex::new(sessions)),
+            sessions.clone(),
             credentials.clone(),
             Arc::new(NoRunningSessions),
         ));
         Self {
             directory,
+            sessions,
             credentials,
             credential,
         }
+    }
+
+    pub(super) async fn restrict_reads(&self, allowed: Arc<AtomicBool>) -> ReadScopeNotifier {
+        self.sessions
+            .lock()
+            .await
+            .restrict_registered_reads(move |_, _| allowed.load(Ordering::SeqCst))
     }
 
     pub(super) fn registered_binding() -> Binding {

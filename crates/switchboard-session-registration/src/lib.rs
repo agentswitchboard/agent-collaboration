@@ -54,6 +54,7 @@ mod recovery;
 #[cfg(test)]
 #[path = "provider_registration_recovery_test_fixture.rs"]
 mod registration_fixture;
+mod registration_read_scope;
 mod registration_state;
 mod remote_create_registration;
 mod remote_create_submit;
@@ -120,6 +121,10 @@ pub struct ProviderSessionRegistration {
     before_initial: RegistrationPause,
     #[cfg(any(test, feature = "test-support"))]
     before_recovery: RegistrationPause,
+    #[cfg(any(test, feature = "test-support"))]
+    after_scope_install: RegistrationPause,
+    #[cfg(any(test, feature = "test-support"))]
+    before_forwarder_loop: RegistrationPause,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -229,6 +234,10 @@ impl ProviderSessionRegistration {
             before_initial: RegistrationPause::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_recovery: RegistrationPause::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            after_scope_install: RegistrationPause::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            before_forwarder_loop: RegistrationPause::default(),
         }
     }
 

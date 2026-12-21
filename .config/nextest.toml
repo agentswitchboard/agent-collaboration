@@ -275,6 +275,32 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 filter = "package(=switchboard-session-read-service) & binary(=integration) & test(/^(v22_pages_against_live_writer|v22_revocation|v22_cutoff_pins_and_restart)::/)"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
+# Wait for publication and read-scope changes on the injected clock. Nextest
+# bounds a missing notification without counting scheduler turns.
+[[profile.default.overrides]]
+filter = "package(=switchboard-router-broker) & (test(/session_binding::tests::runtime::/) | test(/broker_sessions::binding_feed::/))"
+slow-timeout = { period = "60s", terminate-after = 2 }
+
+[[profile.ci.overrides]]
+filter = "package(=switchboard-router-broker) & (test(/session_binding::tests::runtime::/) | test(/broker_sessions::binding_feed::/))"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.default.overrides]]
+filter = "package(=codex-router-host) & binary(=integration) & test(/^v10_session_read_serving::stack::startup_link::/)"
+slow-timeout = { period = "60s", terminate-after = 2 }
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & binary(=integration) & test(/^v10_session_read_serving::stack::startup_link::/)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.default.overrides]]
+filter = "package(=switchboard-session-registration) & test(/^recovery::tests::read_scope::/)"
+slow-timeout = { period = "60s", terminate-after = 2 }
+
+[[profile.ci.overrides]]
+filter = "package(=switchboard-session-registration) & test(/^recovery::tests::read_scope::/)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 # Interactive admission reconciliation cases await async bearer protection and
 # pending-admission drain without waiting on Tokio's clock (AGENTS.md "Time").
 # The runner bounds each case instead of an in-test timer or loop budget.
