@@ -64,7 +64,9 @@ impl<C: Sync> OwnerWrite<C> {
     ) -> Result<Change, StoreFailure> {
         let org = self.organization.as_str();
         let kid = match &self.mutation {
-            Mutation::CheckStage => return Err(StoreFailure::Unavailable),
+            Mutation::CheckPreflight | Mutation::CheckStage => {
+                return Err(StoreFailure::Unavailable);
+            }
             Mutation::Stage(stage) => {
                 let inserted = crate::org_kek_fence::fenced_insert_ticket_key_statement(
                     &self.organization,
@@ -221,7 +223,9 @@ impl<C: Sync> OwnerWrite<C> {
                     },
                 )
             }
-            Mutation::CheckStage | Mutation::Stage(_) => return Err(StoreFailure::Unavailable),
+            Mutation::CheckPreflight | Mutation::CheckStage | Mutation::Stage(_) => {
+                return Err(StoreFailure::Unavailable);
+            }
         };
         execute(
             tx,

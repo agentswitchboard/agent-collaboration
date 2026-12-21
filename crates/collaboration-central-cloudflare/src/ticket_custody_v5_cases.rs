@@ -1,11 +1,11 @@
 //! Step 10 (V5, Dispositions F9 & F10) test-support handlers on real
-//! `CentralObject` + `FleetRegistryObject` + `WorkerMlDsa65` + `WorkerSeedKeyWrap`
+//! `CentralObject` + `KekLedgerObject` + `WorkerMlDsa65` + `WorkerSeedKeyWrap`
 //! inside local `workerd`. Compiled ONLY with `feature = "test-support"`.
 
-use crate::fleet_registry_object::{DoStatementStore, WorkerFleetRegistry};
+use crate::kek_ledger_object::{DoStatementStore, WorkerFleetRegistry};
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerSeedKeyWrap};
-use crate::statement_store;
-use crate::store_wire::OwnedStatement;
+#[path = "ticket_custody_logical_dump.rs"]
+mod logical_dump;
 use crate::ticket_custody_cases::load_effective_kek_doc;
 use crate::workspace_central_object::CentralObject;
 use central_storage::{
@@ -26,6 +26,7 @@ use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::{
     Aes256GcmKekMaterial, Aes256GcmKeyWrap as _, KeyWrapFailure, MlDsa65Seed, WrappedSeed,
 };
+use logical_dump::run_logical_dump;
 use serde::{Deserialize, Serialize};
 use worker::{Request, Response, Result};
 use zeroize::Zeroizing;
@@ -88,30 +89,6 @@ struct KeyNullsJson {
     wrapped_seed_is_null: bool,
     kek_id_is_null: bool,
     lifecycle: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LogicalCellDump {
-    column: String,
-    kind: String,
-    bytes: Vec<u8>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LogicalTableDump {
-    table: String,
-    row_count: usize,
-    cells: Vec<LogicalCellDump>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LogicalDumpResponse {
-    scope: String,
-    unobserved: Vec<String>,
-    tables: Vec<LogicalTableDump>,
 }
 
 #[derive(Deserialize)]
@@ -432,79 +409,6 @@ async fn run_v5_envelope_checks(req: V5EnvelopeCheckRequest) -> Result<V5Envelop
         pinned_aad_swaps_refused,
         tokio_aad_swaps_refused,
         worker_sealed_envelope: worker_sealed.envelope_bytes().to_vec(),
-    })
-}
-
-async fn run_logical_dump(central: &CentralObject) -> Result<LogicalDumpResponse> {
-    let conn = central.connection_ref();
-    let tables_outcome = statement_store::read(
-        conn,
-        OwnedStatement {
-            sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name".to_owned(),
-            args: Vec::new(),
-        },
-    )
-    .await
-    .map_err(|err| worker::Error::RustError(err.to_string()))?;
-
-    let mut tables = Vec::with_capacity(tables_outcome.rows.len());
-    for table_row in tables_outcome.rows {
-        let Some(SqlValue::Text(table_name)) = table_row.first() else {
-            continue;
-        };
-        if !table_name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            continue;
-        }
-        let rows_outcome = statement_store::read(
-            conn,
-            OwnedStatement {
-                sql: format!("SELECT * FROM \"{table_name}\""),
-                args: Vec::new(),
-            },
-        )
-        .await
-        .map_err(|err| worker::Error::RustError(err.to_string()))?;
-        let mut cells = Vec::new();
-        for row in &rows_outcome.rows {
-            for (idx, val) in row.iter().enumerate() {
-                let col_name = rows_outcome
-                    .columns
-                    .get(idx)
-                    .cloned()
-                    .unwrap_or_else(|| format!("col_{idx}"));
-                match val {
-                    SqlValue::Blob(bytes) => cells.push(LogicalCellDump {
-                        column: col_name,
-                        kind: "blob".to_owned(),
-                        bytes: bytes.clone(),
-                    }),
-                    SqlValue::Text(text) => cells.push(LogicalCellDump {
-                        column: col_name,
-                        kind: "text".to_owned(),
-                        bytes: text.as_bytes().to_vec(),
-                    }),
-                    SqlValue::Null | SqlValue::Integer(_) => {}
-                }
-            }
-        }
-        tables.push(LogicalTableDump {
-            table: table_name.clone(),
-            row_count: rows_outcome.rows.len(),
-            cells,
-        });
-    }
-
-    Ok(LogicalDumpResponse {
-        scope: "logical-do-sqlite-only".to_owned(),
-        unobserved: vec![
-            "do-physical-storage".to_owned(),
-            "do-pitr".to_owned(),
-            "do-backups".to_owned(),
-        ],
-        tables,
     })
 }
 

@@ -86,6 +86,21 @@ pub fn write(now: i64, op: &str, kid: Option<&str>) -> Result<Value> {
     Ok(body)
 }
 
+/// Assert the entire Web reply, including link-level refusals without a body.
+pub async fn expect_web_owner_result(
+    host: &impl TicketAuthorityHost,
+    passkey_age: Option<i64>,
+    request: Value,
+    expected: Value,
+) -> Result<()> {
+    let (method, age) = match passkey_age {
+        Some(age) => ("passkey", age),
+        None => ("", 0),
+    };
+    let mut link = socket(host, NOW_SECONDS, method, age, true, LinkRoute::Web, false).await?;
+    expect_call(&mut link, 1, host.organization(), CALL, request, expected).await
+}
+
 pub async fn setup(host: &impl TicketAuthorityHost) -> Result<()> {
     install_owner_floors(host).await?;
     install_member_floor(host).await?;

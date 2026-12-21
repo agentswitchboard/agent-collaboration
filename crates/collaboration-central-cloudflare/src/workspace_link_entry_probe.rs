@@ -135,9 +135,9 @@ pub(crate) async fn unmarked(request: &worker::Request, env: &Env) -> Option<Res
 }
 
 async fn registry_probe(request: &worker::Request, env: &Env, name: &str) -> Result<Response> {
-    use crate::fleet_registry_object::{FLEET_REGISTRY_BINDING, FLEET_REGISTRY_TARGET_HEADER};
+    use crate::kek_ledger_object::{KEK_LEDGER_BINDING, KEK_LEDGER_TARGET_HEADER};
     let headers = worker::Headers::new();
-    for key in [super::ENTRY_HEADER, FLEET_REGISTRY_TARGET_HEADER] {
+    for key in [super::ENTRY_HEADER, KEK_LEDGER_TARGET_HEADER] {
         if let Some(value) = request.headers().get(key)? {
             headers.set(key, &value)?;
         }
@@ -145,10 +145,10 @@ async fn registry_probe(request: &worker::Request, env: &Env, name: &str) -> Res
     let mut init = worker::RequestInit::new();
     init.with_method(request.method()).with_headers(headers);
     let forwarded = worker::Request::new_with_init(
-        "https://fleet-registry.internal/internal/organization-roster",
+        "https://kek-ledger.internal/internal/organization-roster",
         &init,
     )?;
-    env.durable_object(FLEET_REGISTRY_BINDING)?
+    env.durable_object(KEK_LEDGER_BINDING)?
         .id_from_name(name)?
         .get_stub()?
         .fetch_with_request(forwarded)

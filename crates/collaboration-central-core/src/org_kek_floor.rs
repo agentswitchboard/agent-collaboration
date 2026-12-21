@@ -81,7 +81,7 @@ pub async fn verify_stamped_organization_in_roster<S: StatementStore, R: Organiz
 pub async fn sync_org_floor_from_ledger<S, L, C, I>(
     org_store: &S,
     ledger: &L,
-    expected_organization: &OrganizationId,
+    _expected_organization: &OrganizationId,
     clock: &C,
     ids: &I,
 ) -> Result<OrgFloorState, OrgKekFenceError>
@@ -91,7 +91,8 @@ where
     C: Clock,
     I: IdSource,
 {
-    verify_stamped_organization_in_roster(org_store, ledger, expected_organization).await?;
+    // Choice 1 Expand: existing stamps must open for roster backfill. Stage 3
+    // restores verify_stamped_organization_in_roster after the live audit.
     let ledger_floor = ledger.write_floor().await?;
     let now = format_rfc3339_millis(clock.now().unix_millis())?;
     let row_id = ids.new_id().hyphenated().to_string();
@@ -187,3 +188,7 @@ where
         | BatchOutcome::StatementRejected { .. } => Err(OrgKekFenceError::CommitConflict),
     }
 }
+
+#[cfg(test)]
+#[path = "org_kek_floor_test.rs"]
+mod tests;

@@ -115,7 +115,7 @@ derive the set again for each release.
   `central-link` (`build-link`, `--features link`). Resolve constants to string
   literals at the pinned commit. For example, `TICKET_KEY_WRAP_KEKS_SECRET`
   resolves to `"TICKET_KEY_WRAP_KEKS"` in
-  `crates/collaboration-central-cloudflare/src/fleet_registry_object.rs`.
+  `crates/collaboration-central-cloudflare/src/kek_ledger_object.rs`.
   For each Worker, include in `staging_only_secrets` the names read by
   `.secret(...)` only under non-production, test or staging features at the
   pinned commit. If none qualify, record `staging_only_secrets = ∅` explicitly
