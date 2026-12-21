@@ -201,8 +201,21 @@ bash "$prune_script" --plan "$writers_started_at" < "$fixture_root/fresh-pnpm.js
   jq -e '([.[].delete[].id] | sort) == [100,101,102,103,104,105,106,301]
     and any(.[]; .family == "node-cache-Linux-x64-pnpm-" and .keepKey == "node-cache-Linux-x64-pnpm-old-a")' > /dev/null
 
+# Both Worker jobs can save tools in the same main run, each replacing only its own older key.
+printf '%s\n' '[
+  {"id":1,"key":"Linux-X64-worker-build-old","ref":"refs/heads/main","createdAt":"2026-10-26T01:00:00Z"},
+  {"id":2,"key":"Linux-X64-worker-build-current","ref":"refs/heads/main","createdAt":"2026-10-27T01:00:01Z"},
+  {"id":3,"key":"Linux-X64-production-worker-tools-old","ref":"refs/heads/main","createdAt":"2026-10-26T01:00:00Z"},
+  {"id":4,"key":"Linux-X64-production-worker-tools-current","ref":"refs/heads/main","createdAt":"2026-10-27T01:00:02Z"}
+]' | bash "$prune_script" --plan "$writers_started_at" |
+  jq -e 'length == 2
+    and any(.[]; .family == "Linux-X64-worker-build-"
+      and .keepKey == "Linux-X64-worker-build-current" and [.delete[].id] == [1])
+    and any(.[]; .family == "Linux-X64-production-worker-tools-"
+      and .keepKey == "Linux-X64-production-worker-tools-current" and [.delete[].id] == [3])' > /dev/null
+
 # Exercise the exact runner.arch spelling used by the explicit cache actions.
-for prefix in Linux-X64-sqlite-scan- Linux-X64-central-node-tools- node-cache-Linux-X64-pnpm-; do
+for prefix in Linux-X64-sqlite-scan- Linux-X64-central-node-tools- Linux-X64-production-worker-tools- node-cache-Linux-X64-pnpm-; do
   jq -n --arg prefix "$prefix" '[
     {id: 1, key: ($prefix + "old"), ref: "refs/heads/main", createdAt: "2026-10-26T01:00:00Z"},
     {id: 2, key: ($prefix + "current"), ref: "refs/heads/main", createdAt: "2026-10-27T01:00:01Z"},

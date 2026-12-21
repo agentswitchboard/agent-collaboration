@@ -1108,6 +1108,8 @@ jobs:
     if: needs.plan.outputs.run_worker == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      artifact_id: ${{ steps.production_upload.outputs.artifact-id }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -1153,30 +1155,62 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/central-worker-tools
-          key: ${{ runner.os }}-${{ runner.arch }}-worker-build-0.8.7-${{ env.RUST_TOOLCHAIN }}
+          key: ${{ runner.os }}-${{ runner.arch }}-production-worker-tools-worker-build-0.8.7-binaryen-123-${{ env.RUST_TOOLCHAIN }}
       # worker-build publishes no prebuilt release asset at this version.
       - name: Compile pinned Worker build tool
         if: steps.worker_tools.outputs.cache-hit != 'true'
         run: cargo install worker-build --version 0.8.7 --locked --root "$RUNNER_TEMP/central-worker-tools"
+      - name: Install pinned Binaryen
+        if: steps.worker_tools.outputs.cache-hit != 'true'
+        run: |
+          archive="$RUNNER_TEMP/binaryen.tar.gz"
+          curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_123/binaryen-version_123-x86_64-linux.tar.gz -o "$archive"
+          echo "e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP/central-worker-tools" --strip-components=1
       - name: Install pinned local Worker tools
         run: |
           test "$("$RUNNER_TEMP/central-worker-tools/bin/worker-build" --version)" = '0.8.7'
+          "$RUNNER_TEMP/central-worker-tools/bin/wasm-opt" --version | grep -E '^wasm-opt version 123( |$)'
           du -sb "$RUNNER_TEMP/central-worker-tools"
           echo "$RUNNER_TEMP/central-worker-tools/bin" >> "$GITHUB_PATH"
       - name: Check workspace wasm shell and portable conformance
         run: |
-          node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --all-features -- -D warnings
-          cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --all-features -- -D warnings
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --features test-support -- -D warnings
+          cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --features test-support -- -D warnings
+          node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --no-default-features --features link,test-support -- -D warnings
+          cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --no-default-features --features link,test-support -- -D warnings
           node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown
           cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown
       - name: Build deployment WASM bundles once without test features
         run: |
           node verification/tooling/assert-tls-provider-graph.ts worker-none -- worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
           worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
-          node verification/tooling/check-central-worker-bundle.ts production
+          node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build --role central
+          wasm-opt -Oz --strip-debug --strip-producers --enable-exception-handling -o crates/collaboration-central-cloudflare/build/index_bg.wasm crates/collaboration-central-cloudflare/build/index_bg.wasm
+          node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build --role central
           node verification/tooling/assert-tls-provider-graph.ts worker-none -- worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt --out-dir build-link -- --locked --no-default-features --features link
           worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt --out-dir build-link -- --locked --no-default-features --features link
-          node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link
+          node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link --role link
+          wasm-opt -Oz --strip-debug --strip-producers --enable-exception-handling -o crates/collaboration-central-cloudflare/build-link/index_bg.wasm crates/collaboration-central-cloudflare/build-link/index_bg.wasm
+          node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link --role link
+      - name: Upload optimized production bundles for workerd
+        id: production_upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-worker-${{ github.run_attempt }}
+          path: |
+            crates/collaboration-central-cloudflare/build/index.js
+            crates/collaboration-central-cloudflare/build/index_bg.wasm
+            crates/collaboration-central-cloudflare/build-link/index.js
+            crates/collaboration-central-cloudflare/build-link/index_bg.wasm
+          if-no-files-found: error
+          retention-days: 1
+      - name: Save pinned production Worker tools
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.worker_tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/central-worker-tools
+          key: ${{ steps.worker_tools.outputs.cache-primary-key }}
 
   wasm-test-builder:
     name: Build Central Worker test bundles
@@ -1418,8 +1452,8 @@ jobs:
 
   worker-ts:
     name: Test TypeScript workerd targets
-    needs: [plan, wasm-test-builder]
-    if: always() && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
+    needs: [plan, wasm-test-builder, deploy-wasm]
+    if: always() && needs.deploy-wasm.result == 'success' && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1468,6 +1502,12 @@ jobs:
           echo "$BUNDLES_SHA256  $RUNNER_TEMP/worker-artifacts/worker-bundles.tar.zst" | sha256sum --check
           tar --zstd -xf "$RUNNER_TEMP/worker-artifacts/worker-bundles.tar.zst" -C "$GITHUB_WORKSPACE"
           rm -rf "$RUNNER_TEMP/worker-artifacts"
+      - name: Download guarded production bundles
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.deploy-wasm.outputs.artifact_id }}
+          merge-multiple: true
+          path: crates/collaboration-central-cloudflare
       - name: Run TypeScript workerd targets
         run: pnpm --dir verification run test:workerd
 

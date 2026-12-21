@@ -34,9 +34,9 @@ use worker::{
 };
 use zeroize::Zeroizing;
 
-pub(crate) const KEK_LEDGER_BINDING: &str = "KEK_LEDGER";
-pub(crate) const KEK_LEDGER_GLOBAL_NAME: &str = "global";
-pub(crate) const KEK_LEDGER_TARGET_HEADER: &str = "x-kek-ledger-target";
+pub(crate) use crate::central_entry_header::{
+    KEK_LEDGER_BINDING, KEK_LEDGER_GLOBAL_NAME, KEK_LEDGER_TARGET_HEADER,
+};
 pub(crate) const TICKET_KEY_WRAP_KEKS_SECRET: &str = "TICKET_KEY_WRAP_KEKS";
 
 /// Adapts a Durable Object `DoConnection` (with optional serialized write gate)

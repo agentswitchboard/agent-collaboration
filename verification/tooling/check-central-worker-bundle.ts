@@ -44,11 +44,64 @@ function booleanTuple(values: readonly boolean[]): string {
   return `(${values.map((value) => (value ? "True" : "False")).join(", ")}${values.length === 1 ? "," : ""})`;
 }
 
+const roleSchema = z.enum(["central", "link"]);
+type WorkerRole = z.infer<typeof roleSchema>;
+
+function checkObjectExports(
+  role: WorkerRole,
+  javascript: string,
+  bytes: Buffer<ArrayBuffer>,
+): string | undefined {
+  const names = new Set<string>();
+  for (const declaration of javascript.matchAll(/^\s*export\s+class\s+(\w+)/gm)) {
+    if (declaration[1]) names.add(declaration[1]);
+  }
+  for (const list of javascript.matchAll(/(?:^|;)\s*export\s*\{([^}]*)\}/gm)) {
+    for (const entry of list[1]?.split(",") ?? []) {
+      const name = entry
+        .trim()
+        .split(/\s+as\s+/)
+        .at(-1);
+      if (name) names.add(name);
+    }
+  }
+  if (!WebAssembly.validate(bytes)) return "Invalid Worker WebAssembly module";
+  const functions = WebAssembly.Module.exports(new WebAssembly.Module(bytes))
+    .filter((item): boolean => item.kind === "function")
+    .map((item): string => item.name);
+  for (const name of ["CentralObject", "WorkspaceStoreObject", "KekLedgerObject"]) {
+    const prefix = name.toLowerCase() + "_";
+    const wasm =
+      role === "central"
+        ? functions.includes(prefix + "new")
+        : functions.some(
+            (symbol): boolean => symbol.startsWith(prefix) || symbol === "__wbg_" + prefix + "free",
+          );
+    if (names.has(name) !== (role === "central") || wasm !== (role === "central"))
+      return role + " Worker has incorrect exports for " + name;
+  }
+  return undefined;
+}
+
 export function checkWorkerBundle(
   mode: "production" | "faults",
   repositoryRoot: string = process.cwd(),
   artifactDirectory: string = "crates/collaboration-central-cloudflare/build",
 ): { readonly status: number; readonly message: string } {
+  return inspectBundle({ mode, repositoryRoot, artifactDirectory, role: undefined });
+}
+
+function inspectBundle({
+  mode,
+  repositoryRoot,
+  artifactDirectory = "crates/collaboration-central-cloudflare/build",
+  role,
+}: {
+  readonly mode: "production" | "faults";
+  readonly repositoryRoot: string;
+  readonly artifactDirectory: string | undefined;
+  readonly role: WorkerRole | undefined;
+}): { readonly status: number; readonly message: string } {
   const read = (path: string): string => readFileSync(join(repositoryRoot, path), "utf8");
   const manifest = z
     .object({ profile: z.record(z.string(), z.unknown()).default({}) })
@@ -75,16 +128,20 @@ export function checkWorkerBundle(
       status: 1,
       message: "Worker production prebuild must select --profile worker-release",
     };
+  if (
+    !read("crates/collaboration-central-cloudflare/README.md").includes(
+      "wasm-opt -Oz --strip-debug --strip-producers --enable-exception-handling",
+    )
+  )
+    return { status: 1, message: "Worker production prebuild must document wasm-opt" };
   const artifacts = ["index.js", "index_bg.wasm"].map((name) =>
     join(resolve(repositoryRoot, artifactDirectory), name),
   );
   if (artifacts.some((path) => !existsSync(path) || !statSync(path).isFile()))
     return { status: 1, message: "Worker bundle missing; build it before checking" };
-  const content = Buffer.concat(
-    artifacts.flatMap((path, index) =>
-      index === 0 ? [readFileSync(path)] : [Buffer.from("\n"), readFileSync(path)],
-    ),
-  );
+  const javascript = readFileSync(resolve(repositoryRoot, artifactDirectory, "index.js"));
+  const wasm = readFileSync(resolve(repositoryRoot, artifactDirectory, "index_bg.wasm"));
+  const content = Buffer.concat([javascript, Buffer.from("\n"), wasm]);
   if (["ADMIN_CREDENTIAL_HASH", "ACCESS_TEST_JWKS_URL"].some((marker) => content.includes(marker)))
     return {
       status: 1,
@@ -115,6 +172,10 @@ export function checkWorkerBundle(
       status: 1,
       message: `Worker bundle contains native TLS provider code (${tlsProvider}); the Worker graph must stay TLS-free`,
     };
+  if (role !== undefined) {
+    const error = checkObjectExports(role, javascript.toString("utf8"), wasm);
+    if (error !== undefined) return { status: 1, message: error };
+  }
   const present = conformanceMarkers.map((marker) => content.includes(marker));
   const expected = conformanceMarkers.map(() => mode === "faults");
   if (present.some((value, index) => value !== expected[index]))
@@ -129,21 +190,33 @@ export function checkWorkerBundle(
 }
 
 export function main(arguments_: readonly string[] = process.argv.slice(2)): number {
-  const [mode, option, directory] = arguments_;
-  if (
-    (mode !== "production" && mode !== "faults") ||
-    (arguments_.length !== 1 &&
-      (arguments_.length !== 3 ||
-        option !== "--bundle-directory" ||
-        directory === undefined ||
-        directory.trim() === ""))
-  ) {
+  const [mode, ...options] = arguments_;
+  let directory: string | undefined;
+  let role: WorkerRole | undefined;
+  const usage = (): number => {
     console.error(
-      "usage: check-central-worker-bundle.ts {production,faults} [--bundle-directory <path>]",
+      "usage: check-central-worker-bundle.ts {production,faults} [--bundle-directory <path>] [--role central|link]",
     );
     return 2;
+  };
+  if (mode !== "production" && mode !== "faults") return usage();
+  for (let index = 0; index < options.length; index += 2) {
+    const option = options[index];
+    const value = options[index + 1];
+    if (!value?.trim() || value.startsWith("--")) return usage();
+    if (option === "--bundle-directory" && directory === undefined) directory = value;
+    else if (option === "--role" && role === undefined) {
+      const parsed = roleSchema.safeParse(value);
+      if (!parsed.success) return usage();
+      role = parsed.data;
+    } else return usage();
   }
-  const result = checkWorkerBundle(mode, process.cwd(), directory);
+  const result = inspectBundle({
+    mode,
+    repositoryRoot: process.cwd(),
+    artifactDirectory: directory,
+    role,
+  });
   console.log(result.message);
   return result.status;
 }

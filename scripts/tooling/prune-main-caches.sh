@@ -62,7 +62,8 @@ cache_plan="$(printf '%s\n' "$cache_inventory" | jq -e --arg since "$writers_sta
       end
     else
       ["Linux-X64-rust-tools-sqlx-", "Linux-X64-rust-tools-",
-       "Linux-X64-worker-build-", "Linux-X64-sqlite-scan-", "Linux-X64-central-node-tools-",
+       "Linux-X64-worker-build-", "Linux-X64-production-worker-tools-",
+       "Linux-X64-sqlite-scan-", "Linux-X64-central-node-tools-",
        "node-cache-Linux-X64-pnpm-", "node-cache-Linux-x64-pnpm-"]
       | map(. as $prefix | select($key | startswith($prefix))) | first
     end;
