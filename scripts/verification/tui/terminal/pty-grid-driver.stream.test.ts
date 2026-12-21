@@ -183,6 +183,8 @@ else if(line.startsWith('reply ')||line.startsWith('read '))emit('OK');
 		reader.assertComplete();
 		await driver.resize(32, 24);
 		expect(driver.grid()).toMatchObject({ columns: 32, rows: 24 });
+		expect(driver.initialColumns).toBe(120);
+		expect(driver.initialRows).toBe(36);
 	} finally {
 		await driver.stop();
 	}

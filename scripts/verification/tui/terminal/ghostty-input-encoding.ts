@@ -1,5 +1,5 @@
 /** Bounded Ghostty-compatible key subset, derived from kitty spec and v1.3.1 tests.
- * This is not libghostty's encoder: @wterm/ghostty 0.5.7 exports no such API.
+ * This is not libghostty's encoder: @wterm/ghostty 0.6.1 exports no such API.
  */
 import type { MouseEncoding } from '@wterm/core';
 import type { GhosttyCore } from '@wterm/ghostty';

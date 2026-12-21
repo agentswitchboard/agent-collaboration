@@ -42,6 +42,8 @@ export async function captureShowcase(options: {
 			sourceHead: options.plan.exampleSource.source.head,
 			binarySha256: options.plan.example.sha256,
 			grid,
+			initialColumns: options.driver.initialColumns,
+			initialRows: options.driver.initialRows,
 			resizes: options.driver.resizeHistory(),
 		});
 }
