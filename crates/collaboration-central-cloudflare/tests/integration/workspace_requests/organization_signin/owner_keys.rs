@@ -15,10 +15,10 @@ use serde_json::json;
 #[tokio::test]
 async fn workerd_owner_keys_cold_lifecycle() -> Result<()> {
     run_on(Fixture::new_evictable(&ticket_keks()).await, async |host| {
-        host.custody("ledger", "set-unavailable", &json!(true))
+        host.custody("ledger", "set-ledger-unavailable", &json!(true))
             .await?;
         host.stamp_organization().await?;
-        host.custody("ledger", "set-unavailable", &json!(false))
+        host.custody("ledger", "set-ledger-unavailable", &json!(false))
             .await?;
         collaboration_central_conformance::signin_fixtures::person_link::owner_keys::lifecycle(
             host,

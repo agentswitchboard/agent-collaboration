@@ -1,17 +1,22 @@
-//! Separate-restore-domain KEK ledger Durable Object (`KekLedgerObject`,
-//! binding `KEK_LEDGER`, singleton name `"global"`) and `WorkerKekLedger`
+//! Separate-restore-domain fleet registry Durable Object (`FleetRegistryObject`,
+//! binding `FLEET_REGISTRY`, singleton name `"global"`) and `WorkerFleetRegistry`
 //! client (Track 1 v5 §4.6).
 
+#[path = "fleet_registry_roster.rs"]
+pub(crate) mod roster;
 use crate::statement_store::{self, AlarmPolicy};
 use crate::worker_clock::WorkspaceClock;
+use central_link_protocol::organization_roster_rpc::ORGANIZATION_ROSTER_ROUTE;
 use central_storage::{BatchOutcome, ReadOutcome, Statement, StatementBatch, StoreFailure};
 use collaboration_central_core::kek_ledger::{
     KekLedgerError, KekLedgerPort, KekLedgerStore, KekReservation, SerializedStoreTx,
     SerializedTransactionStore, SerializedTxWork, StatementStore,
 };
 use collaboration_central_core::ticket_key_envelope::{KekDocument, KekDocumentError};
+use fleet_identity_protocol::OrganizationId;
 use fleet_runtime::ClockIds;
 use futures_util::lock::Mutex;
+use roster::{OrganizationRequest, RegistryReader};
 use serde::{Deserialize, Serialize};
 use sqlx_durable_object::{DoConnection, DoTransaction};
 use std::cell::{Cell, OnceCell};
@@ -25,9 +30,9 @@ use worker::{
 };
 use zeroize::Zeroizing;
 
-pub(crate) const KEK_LEDGER_BINDING: &str = "KEK_LEDGER";
-pub(crate) const KEK_LEDGER_GLOBAL_NAME: &str = "global";
-pub(crate) const KEK_LEDGER_TARGET_HEADER: &str = "x-kek-ledger-target";
+pub(crate) const FLEET_REGISTRY_BINDING: &str = "FLEET_REGISTRY";
+pub(crate) const FLEET_REGISTRY_GLOBAL_NAME: &str = "global";
+pub(crate) const FLEET_REGISTRY_TARGET_HEADER: &str = "x-fleet-registry-target";
 pub(crate) const TICKET_KEY_WRAP_KEKS_SECRET: &str = "TICKET_KEY_WRAP_KEKS";
 
 /// Adapts a Durable Object `DoConnection` (with optional serialized write gate)
@@ -82,15 +87,17 @@ impl OrgKekFloorSyncGate {
     pub(crate) async fn ensure_synced(
         &self,
         connection: &DoConnection,
+        organization: &OrganizationId,
     ) -> std::result::Result<(), StoreFailure> {
         // Take this lock before the batch's transaction gate, never inside a transaction.
         let mut synced = self.synced.lock().await;
         if !*synced {
             let store = DoStatementStore::with_gate(connection, &self.custody_tx_gate);
-            let ledger = WorkerKekLedger::new((**self.env).clone());
+            let ledger = WorkerFleetRegistry::new((**self.env).clone());
             collaboration_central_core::org_kek_fence::sync_org_floor_from_ledger(
                 &store,
                 &ledger,
+                organization,
                 &self.clock,
                 &*self.link_ids,
             )
@@ -104,8 +111,9 @@ impl OrgKekFloorSyncGate {
     pub(crate) async fn synced_store<'a>(
         &'a self,
         connection: &'a DoConnection,
+        organization: &OrganizationId,
     ) -> std::result::Result<DoStatementStore<'a>, StoreFailure> {
-        self.ensure_synced(connection).await?;
+        self.ensure_synced(connection, organization).await?;
         Ok(DoStatementStore::with_gate(
             connection,
             &self.custody_tx_gate,
@@ -259,60 +267,68 @@ struct SetClockRequest {
 }
 
 #[durable_object]
-pub struct KekLedgerObject {
+pub struct FleetRegistryObject {
     state: State,
     env: Env,
-    connection: OnceCell<DoConnection>,
+    connection: OnceCell<RegistryReader>,
     migrated: Cell<bool>,
     #[cfg(feature = "test-support")]
     unavailable: Cell<bool>,
+    #[cfg(feature = "test-support")]
+    ledger_unavailable: Cell<bool>,
     clock: WorkspaceClock,
     ids: ClockIds<WorkspaceClock>,
 }
 
-impl KekLedgerObject {
+impl FleetRegistryObject {
     fn check_global_target(&self, request: &Request) -> Result<()> {
         let header = request
             .headers()
-            .get(KEK_LEDGER_TARGET_HEADER)?
-            .ok_or_else(|| worker::Error::RustError("kek ledger target header missing".into()))?;
-        if header != KEK_LEDGER_GLOBAL_NAME {
+            .get(FLEET_REGISTRY_TARGET_HEADER)?
+            .ok_or_else(|| {
+                worker::Error::RustError("fleet registry target header missing".into())
+            })?;
+        if header != FLEET_REGISTRY_GLOBAL_NAME {
             return Err(worker::Error::RustError(
-                "kek ledger target must be global".into(),
+                "fleet registry target must be global".into(),
             ));
         }
         if self
             .env
-            .durable_object(KEK_LEDGER_BINDING)?
-            .id_from_name(KEK_LEDGER_GLOBAL_NAME)?
+            .durable_object(FLEET_REGISTRY_BINDING)?
+            .id_from_name(FLEET_REGISTRY_GLOBAL_NAME)?
             .to_string()
             != self.state.id().to_string()
         {
             return Err(worker::Error::RustError(
-                "kek ledger physical id mismatch".into(),
+                "fleet registry physical id mismatch".into(),
             ));
         }
         Ok(())
     }
 
-    async fn open_store(&self) -> std::result::Result<&DoConnection, StoreFailure> {
-        let connection = self
-            .connection
-            .get_or_init(|| DoConnection::new(self.state.storage()));
+    async fn open_store(&self) -> std::result::Result<&RegistryReader, StoreFailure> {
+        let connection = self.connection.get_or_init(|| RegistryReader {
+            connection: DoConnection::new(self.state.storage()),
+            clock: self.clock.clone(),
+        });
         if !self.migrated.get() {
-            statement_store::migrate(connection, crate::object_migrations::kek_ledger_store())
-                .await
-                .map_err(|failure| {
-                    worker::console_warn!("kek ledger migration failed: {failure}");
-                    StoreFailure::Unavailable
-                })?;
+            statement_store::migrate(
+                &connection.connection,
+                crate::object_migrations::fleet_registry_store(),
+            )
+            .await
+            .map_err(|failure| {
+                worker::console_warn!("fleet registry migration failed: {failure}");
+                StoreFailure::Unavailable
+            })?;
             self.migrated.set(true);
         }
         Ok(connection)
     }
 }
 
-impl DurableObject for KekLedgerObject {
+impl DurableObject for FleetRegistryObject {
     fn new(state: State, env: Env) -> Self {
         let clock = WorkspaceClock::default();
         let ids = ClockIds::new(clock.clone());
@@ -323,12 +339,17 @@ impl DurableObject for KekLedgerObject {
             migrated: Cell::new(false),
             #[cfg(feature = "test-support")]
             unavailable: Cell::new(false),
+            #[cfg(feature = "test-support")]
+            ledger_unavailable: Cell::new(false),
             clock,
             ids,
         }
     }
 
     async fn fetch(&self, mut request: Request) -> Result<Response> {
+        if request.path() == ORGANIZATION_ROSTER_ROUTE {
+            return self.handle_organization_roster(request).await;
+        }
         self.check_global_target(&request)?;
         if request.method() != Method::Post {
             return Response::error("expected POST", 405);
@@ -348,8 +369,19 @@ impl DurableObject for KekLedgerObject {
             return Response::from_json(&true);
         }
         #[cfg(feature = "test-support")]
-        if self.unavailable.get() {
-            return Response::error("kek ledger test unavailable", 503);
+        if path == "/test/set-ledger-unavailable" {
+            self.ledger_unavailable.set(request.json::<bool>().await?);
+            return Response::from_json(&true);
+        }
+        #[cfg(feature = "test-support")]
+        if self.unavailable.get()
+            || (self.ledger_unavailable.get()
+                && matches!(
+                    path.as_str(),
+                    "/write-floor" | "/reserve" | "/raise-write-floor" | "/reservations-committed"
+                ))
+        {
+            return Response::error("fleet registry test unavailable", 503);
         }
 
         let connection = match self.open_store().await {
@@ -360,10 +392,19 @@ impl DurableObject for KekLedgerObject {
                 }));
             }
         };
-        let store = DoStatementStore::new(connection);
+        let store = DoStatementStore::new(&connection.connection);
         let ops = KekLedgerStore::new(&store, &self.clock, &self.ids);
 
         match path.as_str() {
+            "/record-provisioned-organization" | "/organization-exists" => {
+                let body: OrganizationRequest = request.json().await?;
+                self.roster_operation(&store, body, &path).await
+            }
+            #[cfg(feature = "test-support")]
+            "/test/delete-roster-organization" => {
+                let body: OrganizationRequest = request.json().await?;
+                roster::delete_for_test(&store, body).await
+            }
             "/reserve" => {
                 let body: ReserveRequest = request.json().await?;
                 let result = ops.reserve(body.write_generation).await;
@@ -402,18 +443,18 @@ impl DurableObject for KekLedgerObject {
                     .await;
                 Response::from_json(&outcome)
             }
-            _ => Response::error("unknown kek ledger route", 404),
+            _ => Response::error("unknown fleet registry route", 404),
         }
     }
 }
 
-/// Client handle from a Worker or `CentralObject` to the singleton `KEK_LEDGER/global` DO.
+/// Client handle from a Worker or `CentralObject` to the singleton `FLEET_REGISTRY/global` DO.
 #[derive(Clone)]
-pub(crate) struct WorkerKekLedger {
+pub(crate) struct WorkerFleetRegistry {
     env: Arc<SendWrapper<Env>>,
 }
 
-impl WorkerKekLedger {
+impl WorkerFleetRegistry {
     #[must_use]
     pub(crate) fn new(env: Env) -> Self {
         Self {
@@ -431,7 +472,7 @@ impl WorkerKekLedger {
         })?;
         let headers = Headers::new();
         headers
-            .set(KEK_LEDGER_TARGET_HEADER, KEK_LEDGER_GLOBAL_NAME)
+            .set(FLEET_REGISTRY_TARGET_HEADER, FLEET_REGISTRY_GLOBAL_NAME)
             .map_err(|_| KekLedgerError::Store {
                 failure: StoreFailure::Unavailable,
             })?;
@@ -444,18 +485,19 @@ impl WorkerKekLedger {
         init.with_method(Method::Post)
             .with_headers(headers)
             .with_body(Some(js_sys::Uint8Array::from(payload.as_slice()).into()));
-        let request = Request::new_with_init(&format!("https://kek-ledger.internal{path}"), &init)
-            .map_err(|_| KekLedgerError::Store {
-                failure: StoreFailure::Unavailable,
-            })?;
-        let namespace =
-            self.env
-                .durable_object(KEK_LEDGER_BINDING)
+        let request =
+            Request::new_with_init(&format!("https://fleet-registry.internal{path}"), &init)
                 .map_err(|_| KekLedgerError::Store {
                     failure: StoreFailure::Unavailable,
                 })?;
+        let namespace = self
+            .env
+            .durable_object(FLEET_REGISTRY_BINDING)
+            .map_err(|_| KekLedgerError::Store {
+                failure: StoreFailure::Unavailable,
+            })?;
         let stub = namespace
-            .id_from_name(KEK_LEDGER_GLOBAL_NAME)
+            .id_from_name(FLEET_REGISTRY_GLOBAL_NAME)
             .and_then(|id| id.get_stub())
             .map_err(|_| KekLedgerError::Store {
                 failure: StoreFailure::Unavailable,
@@ -480,7 +522,7 @@ impl WorkerKekLedger {
     }
 }
 
-impl KekLedgerPort for WorkerKekLedger {
+impl KekLedgerPort for WorkerFleetRegistry {
     fn reserve(
         &self,
         write_generation: u32,
@@ -521,7 +563,7 @@ impl KekLedgerPort for WorkerKekLedger {
 }
 
 #[cfg(feature = "test-support")]
-impl collaboration_central_core::kek_ledger::KekLedgerTestSupport for WorkerKekLedger {
+impl collaboration_central_core::kek_ledger::KekLedgerTestSupport for WorkerFleetRegistry {
     fn seed_reservation_count(
         &self,
         generation: u32,

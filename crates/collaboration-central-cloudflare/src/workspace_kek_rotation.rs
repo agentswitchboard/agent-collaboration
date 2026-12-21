@@ -9,7 +9,7 @@ impl CentralObject {
         organization: OrganizationId,
         mut request: Request,
     ) -> Result<Response> {
-        use crate::kek_ledger_object::{WorkerKekLedger, load_kek_document_from_env};
+        use crate::fleet_registry_object::{WorkerFleetRegistry, load_kek_document_from_env};
         use crate::runtime_crypto::{WorkerMlDsa65, WorkerSeedKeyWrap};
         use collaboration_central_core::org_kek_fence::{
             install_org_commit_floor, rewrap_org_signing_keys, sync_org_floor_from_ledger,
@@ -19,15 +19,21 @@ impl CentralObject {
         if request.method() != worker::Method::Post {
             return Response::error("expected POST", 405);
         }
-        let store = match self.synced_custody_store().await {
+        let store = match self.synced_custody_store(&organization).await {
             Ok(store) => store,
             Err(_) => return Response::error("kek floor sync unavailable", 503),
         };
-        let ledger = WorkerKekLedger::new(self.env.clone());
+        let ledger = WorkerFleetRegistry::new(self.env.clone());
         match request.path().as_str() {
             "/internal/kek-rotation/sync-floor" => {
-                let res =
-                    sync_org_floor_from_ledger(&store, &ledger, &self.clock, &*self.link_ids).await;
+                let res = sync_org_floor_from_ledger(
+                    &store,
+                    &ledger,
+                    &organization,
+                    &self.clock,
+                    &*self.link_ids,
+                )
+                .await;
                 Response::from_json(&res)
             }
             "/internal/kek-rotation/install-floor" => {

@@ -50,6 +50,7 @@ impl CommittedSessionAdmissionApproval {
 pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     pub(crate) direct_messages: Arc<dyn fleet_mail::DirectMessageStore>,
     pub(crate) execution: FleetRuntime<Host, Stores>,
+    pub(crate) organization_roster: Option<Arc<dyn fleet_signin::OrganizationRosterRecorder>>,
     pub(crate) stamp_store: Arc<dyn fleet_signin::stamp_store::StampStore>,
     pub(crate) mail_claim_retired: Arc<dyn Fn(fleet_contracts::MailClaimRetired) + Send + Sync>,
     pub(crate) mail_delivery_ready: Arc<dyn Fn(MailDeliveryReady) + Send + Sync>,
@@ -112,6 +113,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             direct_messages,
             execution,
             stamp_store,
+            organization_roster: None,
             approval_delivery_completion: None,
             link_call_dispatcher: None,
             #[cfg(feature = "test-support")]
@@ -314,6 +316,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         transactions: Arc<dyn crate::PersonApprovalTransactions>,
     ) -> Self {
         self.person_approval_transactions = Some(transactions);
+        self
+    }
+
+    #[must_use]
+    pub fn with_organization_roster_recorder(
+        mut self,
+        recorder: Arc<dyn fleet_signin::OrganizationRosterRecorder>,
+    ) -> Self {
+        self.organization_roster = Some(recorder);
         self
     }
 

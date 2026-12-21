@@ -199,6 +199,14 @@ pub use central_person_link::{
 };
 pub use person_link_admission::{PersonLinkAdmission, PersonLinkReply, PersonSocketRegistration};
 pub mod kek_ledger;
+pub mod organization_roster;
+pub mod organization_roster_http;
+#[cfg(test)]
+mod registry_test_store;
+pub use organization_roster_http::{
+    OrganizationRosterHttpError, OrganizationRosterHttpPort, handle_organization_roster_body,
+    organization_roster_router,
+};
 pub mod org_kek_fence;
 mod owner_decision_application;
 pub mod ticket_authority_feed;

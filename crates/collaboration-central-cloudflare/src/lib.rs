@@ -10,8 +10,8 @@
 mod cloudflare_transport;
 #[cfg(feature = "test-support")]
 mod driver_scenarios;
+mod fleet_registry_object;
 mod http_body;
-mod kek_ledger_object;
 mod object_location;
 mod object_migrations;
 mod organization_signin_link;
@@ -47,7 +47,7 @@ mod workspace_session_transactions;
 mod workspace_store_object;
 #[cfg(feature = "test-support")]
 pub use driver_scenarios::DriverScenarioObject;
-pub use kek_ledger_object::KekLedgerObject;
+pub use fleet_registry_object::FleetRegistryObject;
 #[cfg(feature = "test-support")]
 pub use storage_cases::StorageCaseObject;
 pub use workspace_central_object::CentralObject;

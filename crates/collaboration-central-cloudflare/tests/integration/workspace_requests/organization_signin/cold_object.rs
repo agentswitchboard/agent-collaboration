@@ -87,7 +87,7 @@ async fn p0_2_cold_org_non_custody_survives_kek_ledger_outage_while_custody_and_
     run_on(fixture, async |host| {
         // Toggle before even the first clock or provisioning request. The KEK
         // comes from the host binding, so no custody setup can warm the gate.
-        assert_eq!(host.custody("ledger", "set-unavailable", &json!(true)).await?, true);
+        assert_eq!(host.custody("ledger", "set-ledger-unavailable", &json!(true)).await?, true);
         let fixture = &host.inner;
         assert_eq!(fixture.provision().await, (200, json!({"result":"provisioned"})));
         fixture.floors().await;
@@ -118,7 +118,7 @@ async fn p0_2_cold_org_non_custody_survives_kek_ledger_outage_while_custody_and_
             if refused.sync_id == sync_id && matches!(refused.reason, TicketAuthorityRefusal::Unavailable {})
         ));
 
-        assert_eq!(host.custody("ledger", "set-unavailable", &json!(false)).await?, true);
+        assert_eq!(host.custody("ledger", "set-ledger-unavailable", &json!(false)).await?, true);
         let recovered = read_floor(host).await?;
         assert_eq!(recovered.status(), 200);
         let floor = recovered.json::<std::result::Result<Option<OrgFloorState>, OrgKekFenceError>>().await?;
