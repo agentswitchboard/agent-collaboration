@@ -157,13 +157,6 @@ mod engine_admin_fixture;
 mod engine_admin_types;
 mod organization_admin_contract;
 mod organization_authority_cache;
-#[cfg_attr(
-    not(feature = "test-support"),
-    expect(
-        dead_code,
-        reason = "engine operations remain for a future person call and are exercised through test support"
-    )
-)]
 mod organization_engine_admin_plans;
 #[cfg(feature = "test-support")]
 pub use engine_admin_fixture::{EngineAdminControl, fixture_engine_admin};

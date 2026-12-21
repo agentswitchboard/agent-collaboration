@@ -233,6 +233,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::OwnerDecision { .. }
             | PersonFrame::CreateSession { .. }
             | PersonFrame::CreateWorkspace { .. }
+            | PersonFrame::EngineRepair { .. }
             | PersonFrame::RevokeMachineEnrollment { .. }
             | PersonFrame::SetMachineWorkspaceAllowance { .. }
             | PersonFrame::ListMachines { .. }

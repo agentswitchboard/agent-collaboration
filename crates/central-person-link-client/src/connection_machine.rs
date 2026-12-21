@@ -7,15 +7,17 @@ use central_link_protocol::{
     person_link_rpc::{
         CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult,
         CreateOrganizationWorkspaceRpc, DecidePersonApproval, DecidePersonApprovalRpc,
-        ListOrganizationMachines, ListOrganizationMachinesRpc, ListOrganizationWorkspaces,
-        ListOrganizationWorkspacesRpc, ListPersonApprovals, ListPersonApprovalsRpc,
-        ListPersonSessions, ListPersonSessionsRpc, OrganizationMachinePage,
+        EngineRepairRpc, ListOrganizationMachines, ListOrganizationMachinesRpc,
+        ListOrganizationWorkspaces, ListOrganizationWorkspacesRpc, ListPersonApprovals,
+        ListPersonApprovalsRpc, ListPersonSessions, ListPersonSessionsRpc,
+        OrganizationEngineRepairReply, OrganizationEngineRepairRequest, OrganizationMachinePage,
         OrganizationWorkspacePage, PersonSessionPage, ReadPersonApproval, ReadPersonApprovalRpc,
-        SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
-        SetMachineWorkspaceAllowanceRpc, WorkspaceBotOperation, WorkspaceBotResult,
-        WorkspaceBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
-        WorkspaceCollaborationRpc, WorkspaceMembershipReply, WorkspaceMembershipRequest,
-        WorkspaceMembershipRpc,
+        RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentResult,
+        RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowance,
+        SetMachineWorkspaceAllowanceResult, SetMachineWorkspaceAllowanceRpc, WorkspaceBotOperation,
+        WorkspaceBotResult, WorkspaceBotRpc, WorkspaceCollaborationOperation,
+        WorkspaceCollaborationResult, WorkspaceCollaborationRpc, WorkspaceMembershipReply,
+        WorkspaceMembershipRequest, WorkspaceMembershipRpc,
     },
     session_create_rpc::{CreateRemoteSessionReply, CreateRemoteSessionRequest, CreateSessionRpc},
 };
@@ -36,6 +38,8 @@ pub(crate) enum PersonCall {
     ListApprovals(ListPersonApprovals),
     ReadApproval(ReadPersonApproval),
     DecideApproval(DecidePersonApproval),
+    EngineRepair(OrganizationEngineRepairRequest),
+    RevokeMachine(RevokeOrganizationMachineEnrollment),
     ListMachines(ListOrganizationMachines),
     SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowance),
     ListSessions(ListPersonSessions),
@@ -53,6 +57,8 @@ pub(crate) enum PersonReply {
     Approvals(ApprovalListReply),
     Approval(Box<ApprovalReadReply>),
     Decision(ApprovalDecideReply),
+    EngineRepair(OrganizationEngineRepairReply),
+    MachineRevocation(RevokeOrganizationMachineEnrollmentResult),
     Machines(OrganizationMachinePage),
     MachineAllowance(SetMachineWorkspaceAllowanceResult),
     Sessions(PersonSessionPage),
@@ -76,6 +82,10 @@ impl PersonCall {
             Self::ReadApproval(body) => ReadPersonApprovalRpc::request(Envelope { target, body }),
             Self::DecideApproval(body) => {
                 DecidePersonApprovalRpc::request(Envelope { target, body })
+            }
+            Self::EngineRepair(body) => EngineRepairRpc::request(Envelope { target, body }),
+            Self::RevokeMachine(body) => {
+                RevokeOrganizationMachineEnrollmentRpc::request(Envelope { target, body })
             }
             Self::ListMachines(body) => {
                 ListOrganizationMachinesRpc::request(Envelope { target, body })
@@ -124,6 +134,27 @@ impl PersonCall {
             Self::DecideApproval(_) => {
                 take_organization_reply::<DecidePersonApprovalRpc>(target, reply)
                     .map(PersonReply::Decision)
+            }
+            Self::RevokeMachine(_) => {
+                take_organization_reply::<RevokeOrganizationMachineEnrollmentRpc>(target, reply)
+                    .map(PersonReply::MachineRevocation)
+            }
+            Self::EngineRepair(request) => {
+                use OrganizationEngineRepairReply as Reply;
+                use OrganizationEngineRepairRequest as Request;
+                let answer = take_organization_reply::<EngineRepairRpc>(target, reply)?;
+                if matches!(
+                    (request, &answer),
+                    (_, Reply::Refused { .. })
+                        | (Request::Health {}, Reply::Health { .. })
+                        | (Request::ListRetired { .. }, Reply::Retired { .. })
+                        | (Request::Retry { .. }, Reply::Retried {})
+                        | (Request::Discard { .. }, Reply::Discarded {})
+                ) {
+                    Ok(PersonReply::EngineRepair(answer))
+                } else {
+                    Err(PersonLinkError::Protocol)
+                }
             }
             Self::ListMachines(_) => {
                 take_organization_reply::<ListOrganizationMachinesRpc>(target, reply)
@@ -337,10 +368,10 @@ impl StateMachine for ConnectionMachine {
             (
                 State::Connecting(_) | State::Connected(Some(_)) | State::Reconnecting(_),
                 Event::Failed(error),
-            ) => (State::Refused(error), Effect::Finish(Err(error))),
+            ) => (State::Refused(error.clone()), Effect::Finish(Err(error))),
             (State::Refused(error), Event::Call(_)) => {
                 return Err(TransitionError::Domain(ConnectionRefusal::AlreadyRefused(
-                    *error,
+                    error.clone(),
                 )));
             }
             (

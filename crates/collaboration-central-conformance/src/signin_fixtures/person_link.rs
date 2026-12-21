@@ -35,6 +35,7 @@ mod create_workspace;
 pub use create_workspace::{
     CreateCallCase, check_workspace_create, create as create_workspace_on_person_link,
 };
+pub mod engine_repair;
 mod machine_revocation;
 pub use machine_revocation::{
     REVOCATION_AUDIT, REVOCATION_READBACK, REVOKED_MACHINE_WORKSPACE, RevocationStored,
@@ -536,6 +537,7 @@ pub async fn check_workspace_list(
     }
     send_frame(&mut machine, list(5, None)?).await?;
     check_wrong_target(&mut machine, 5).await?;
+    engine_repair::check_machine_isolation(&mut machine, organization).await?;
     expect_pong(&mut machine).await
 }
 

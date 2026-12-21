@@ -24,7 +24,7 @@ use crate::person_socket::{
 use crate::{PersonLinkError, clock_uuid};
 
 /// Why a subscription's link ended. The sink is fenced in every case.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TicketAuthoritySubscriptionEnd {
     /// Central closed the link or the socket failed.
     LinkClosed(PersonLinkError),

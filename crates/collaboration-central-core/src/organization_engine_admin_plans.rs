@@ -5,9 +5,8 @@ use crate::{
     AdminRefusal, WorkspaceRuntime,
     engine_admin_types::{
         EngineAdminResult, EngineAttemptAction, EngineAttemptCommand, EngineKindHealth,
-        EngineRetiredItem,
+        EngineRetiredItem, FreshEngineOperation,
     },
-    organization_admin_contract::RetainedOrganizationAdminAnswer,
     workspace_runtime::engine_admin_dispatch::KIND_REGISTRY,
 };
 use central_storage::{AlarmUpdate, BatchOutcome, GuardedStatement, StatementBatch, StoreFailure};
@@ -17,14 +16,13 @@ use fleet_runtime_ports::{
     stored_values::{json, string},
     workspace_decode_error::corrupt,
 };
-use workspace_model::{ActorIdentityId, RequestId, Timestamp};
+use workspace_model::{ActorIdentityId, Timestamp};
 
 /// What the admin batch carries for one engine operation.
 pub(crate) struct EngineAdminPlan {
     pub result: EngineAdminResult,
     statements: Vec<GuardedStatement>,
     alarm: AlarmUpdate,
-    retained: Option<RetainedOrganizationAdminAnswer>,
     /// Discard already committed its batch through `handle`.
     committed: bool,
 }
@@ -34,7 +32,6 @@ impl EngineAdminPlan {
             result,
             statements: vec![],
             alarm: AlarmUpdate::Unchanged,
-            retained: None,
             committed: false,
         }
     }
@@ -42,12 +39,7 @@ impl EngineAdminPlan {
 
 enum OperationReceipt {
     Replay(EngineAdminPlan),
-    Fresh {
-        operation: RequestId,
-        actor: ActorIdentityId,
-        statements: Vec<GuardedStatement>,
-        cutoff: String,
-    },
+    Fresh(FreshEngineOperation),
 }
 
 fn refusal(refusal: AttemptRefusal) -> EngineAdminResult {
@@ -69,10 +61,18 @@ fn retained_engine_result(encoded: &str) -> Result<EngineAdminResult, StoreFailu
     match answer {
         EngineAdminResult::EngineRetried {}
         | EngineAdminResult::EngineDiscarded {}
-        | EngineAdminResult::Refused { .. } => Ok(answer),
-        EngineAdminResult::EngineHealth { .. } | EngineAdminResult::EngineRetired { .. } => {
-            Err(corrupt("runtime_request_log.answer"))
-        }
+        | EngineAdminResult::Refused {
+            reason:
+                AdminRefusal::NotFound
+                | AdminRefusal::NotRetired
+                | AdminRefusal::DiscardUnsupported
+                | AdminRefusal::Stale
+                | AdminRefusal::SubjectUnreadable
+                | AdminRefusal::Conflict,
+        } => Ok(answer),
+        EngineAdminResult::Refused { .. }
+        | EngineAdminResult::EngineHealth { .. }
+        | EngineAdminResult::EngineRetired { .. } => Err(corrupt("runtime_request_log.answer")),
     }
 }
 
@@ -147,12 +147,12 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             return Err(corrupt("runtime_request_log.request_id"));
         }
         let Some(row) = logged.rows.first() else {
-            return Ok(OperationReceipt::Fresh {
+            return Ok(OperationReceipt::Fresh(FreshEngineOperation {
                 operation,
                 actor: actor.actor,
                 statements: actor.statements,
                 cutoff,
-            });
+            }));
         };
         let stored_actor: ActorIdentityId = string(&logged, row, "caller")?
             .parse()
@@ -167,14 +167,12 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             )));
         }
         let encoded = string(&logged, row, "answer")?;
-        let mut plan = EngineAdminPlan::read(retained_engine_result(encoded)?);
-        plan.retained = Some(RetainedOrganizationAdminAnswer::validated(
-            encoded.to_owned(),
-        ));
-        Ok(OperationReceipt::Replay(plan))
+        Ok(OperationReceipt::Replay(EngineAdminPlan::read(
+            retained_engine_result(encoded)?,
+        )))
     }
 
-    /// Applies a repair for the future person link call and is currently exercised through test support.
+    #[cfg(feature = "test-support")]
     pub(crate) async fn apply_engine_attempt(
         &self,
         command: &EngineAttemptCommand,
@@ -182,16 +180,40 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
     ) -> Result<EngineAdminResult, StoreFailure> {
         let _turn = self.execution.take_central_turn().await;
         let now = self.execution.now()?;
-        let mut statements = Vec::new();
+        self.apply_engine_attempt_in_turn(command, action, Vec::new(), None, now)
+            .await
+    }
+
+    /// The caller owns the organization turn, including the floor check and receipt lookup.
+    pub(crate) async fn apply_engine_attempt_in_turn(
+        &self,
+        command: &EngineAttemptCommand,
+        action: EngineAttemptAction,
+        mut admission: Vec<GuardedStatement>,
+        require_fresh_second_factor: Option<&central_person_link::PersonSocketAttachment>,
+        now: Timestamp,
+    ) -> Result<EngineAdminResult, StoreFailure> {
+        let fresh = match self.engine_operation_receipt(command, now).await? {
+            OperationReceipt::Replay(plan) => return Ok(plan.result),
+            OperationReceipt::Fresh(fresh) => fresh,
+        };
+        // A step-up challenge must leave the operation id available for a fresh attempt.
+        if require_fresh_second_factor
+            .is_some_and(|person| !person.has_fresh_second_factor(now.timestamp_millis()))
+        {
+            return Ok(EngineAdminResult::Refused {
+                reason: AdminRefusal::SecondFactorRequired,
+            });
+        }
         let (planned, guard_failed) = match action {
             EngineAttemptAction::Retry => {
-                let planned = self.prepare_engine_retry(command, now).await?;
+                let planned = self.prepare_engine_retry(command, fresh, now).await?;
                 // A concurrent retry deleted the record first.
                 (planned, AdminRefusal::NotFound)
             }
             EngineAttemptAction::Discard => {
                 let planned = self
-                    .prepare_engine_discard(command, &mut statements, now)
+                    .prepare_engine_discard(command, fresh, &mut admission, now)
                     .await?;
                 if planned.committed {
                     return Ok(planned.result);
@@ -199,20 +221,17 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 (planned, AdminRefusal::Conflict)
             }
         };
-        statements.extend(planned.statements);
+        admission.extend(planned.statements);
         match self
             .execution
             .statement_host()
             .run_batch(StatementBatch {
-                statements,
+                statements: admission,
                 alarm: planned.alarm,
             })
             .await?
         {
-            BatchOutcome::Applied { .. } => match planned.retained {
-                Some(answer) => retained_engine_result(&answer.into_text()),
-                None => Ok(planned.result),
-            },
+            BatchOutcome::Applied { .. } => Ok(planned.result),
             BatchOutcome::StatementRejected { .. } => Err(StoreFailure::Unavailable),
             BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. } => {
                 Ok(EngineAdminResult::Refused {
@@ -227,18 +246,15 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
     async fn prepare_engine_retry(
         &self,
         command: &EngineAttemptCommand,
+        fresh: FreshEngineOperation,
         now: Timestamp,
     ) -> Result<EngineAdminPlan, StoreFailure> {
-        let (operation, actor, mut statements, cutoff) =
-            match self.engine_operation_receipt(command, now).await? {
-                OperationReceipt::Replay(plan) => return Ok(plan),
-                OperationReceipt::Fresh {
-                    operation,
-                    actor,
-                    statements,
-                    cutoff,
-                } => (operation, actor, statements, cutoff),
-            };
+        let FreshEngineOperation {
+            operation,
+            actor,
+            mut statements,
+            cutoff,
+        } = fresh;
         let result = match FleetEngine::new(self)
             .plan_retired_attempt_retry(&KIND_REGISTRY, command.attempt_id, now)
             .await?
@@ -266,7 +282,6 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             },
             result,
             statements,
-            retained: None,
             committed: false,
         })
     }
@@ -277,19 +292,16 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
     async fn prepare_engine_discard(
         &self,
         command: &EngineAttemptCommand,
+        fresh: FreshEngineOperation,
         admission: &mut Vec<GuardedStatement>,
         now: Timestamp,
     ) -> Result<EngineAdminPlan, StoreFailure> {
-        let (operation, actor, mut statements, cutoff) =
-            match self.engine_operation_receipt(command, now).await? {
-                OperationReceipt::Replay(plan) => return Ok(plan),
-                OperationReceipt::Fresh {
-                    operation,
-                    actor,
-                    statements,
-                    cutoff,
-                } => (operation, actor, statements, cutoff),
-            };
+        let FreshEngineOperation {
+            operation,
+            actor,
+            mut statements,
+            cutoff,
+        } = fresh;
         let retain = |result: &EngineAdminResult| {
             fleet_request_log::retain_organization_request(
                 &operation,
@@ -318,7 +330,6 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                     result: EngineAdminResult::EngineDiscarded {},
                     statements: vec![],
                     alarm: AlarmUpdate::Unchanged,
-                    retained: None,
                     committed: true,
                 })
             }
@@ -329,10 +340,13 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                     result,
                     statements,
                     alarm: AlarmUpdate::Unchanged,
-                    retained: None,
                     committed: false,
                 })
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "organization_engine_admin_plans_test.rs"]
+mod tests;
