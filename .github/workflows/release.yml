@@ -43,10 +43,6 @@ jobs:
     # after a cache eviction) still finishes and saves the cache again; a warm
     # build is ~31 min.
     timeout-minutes: 90
-    outputs:
-      asset_sha256: ${{ steps.artifact.outputs.sha256 }}
-      source_commit: ${{ steps.metadata.outputs.source_commit }}
-      version: ${{ steps.metadata.outputs.version }}
     steps:
       - name: Checkout tagged release source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -265,9 +261,37 @@ jobs:
             exit 1
           fi
 
+      - name: Record the runner keychains before signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          security default-keychain -d user | sed -E 's/^[[:space:]]*"([^"]+)"$/\1/' > "$RUNNER_TEMP/original-default"
+          security list-keychains -d user | sed -E 's/^[[:space:]]*"([^"]+)"$/\1/' > "$RUNNER_TEMP/original-keychains"
+          test -s "$RUNNER_TEMP/original-default"
+          test -s "$RUNNER_TEMP/original-keychains"
+          test ! -e "$HOME/Library/Keychains/signing_temp.keychain"
+          test ! -e "$HOME/Library/Keychains/signing_temp.keychain-db"
+          echo "SIGNING_KEYCHAINS_RECORDED=true" >> "$GITHUB_ENV"
+
+      # The workflow owns cleanup before Homebrew runs. The import action must
+      # leave the existing keychain alone in its post-job hook.
+      - name: Create temporary signing keychain
+        id: signing_keychain
+        shell: bash
+        run: |
+          set -euo pipefail
+          keychain_password="$(openssl rand -hex 24)"
+          printf '::add-mask::%s\n' "${keychain_password}"
+          security create-keychain -p "${keychain_password}" signing_temp.keychain
+          security set-keychain-settings -lut 21600 signing_temp.keychain
+          printf 'password=%s\n' "${keychain_password}" >> "${GITHUB_OUTPUT}"
+
       - name: Import the Developer ID certificate
         uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466 # v7.0.0
         with:
+          keychain: signing_temp
+          create-keychain: false
+          keychain-password: ${{ steps.signing_keychain.outputs.password }}
           p12-file-base64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
 
@@ -289,6 +313,41 @@ jobs:
               --options runtime --timestamp \
               "target/release/${executable}"
           done
+
+      - name: Delete temporary signing keychain and assert zero Developer ID identities
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${SIGNING_KEYCHAINS_RECORDED:-}" == true ]]; then
+            security default-keychain -d user -s "$(cat "$RUNNER_TEMP/original-default")"
+            security list-keychains -d user | sed -E 's/^[[:space:]]*"([^"]+)"$/\1/' > "$RUNNER_TEMP/signing-keychains"
+            # A partial import can leave the keychain off the search list.
+            printf '%s\n' "$HOME/Library/Keychains/signing_temp.keychain" \
+              "$HOME/Library/Keychains/signing_temp.keychain-db" >> "$RUNNER_TEMP/signing-keychains"
+            while IFS= read -r keychain; do
+              case "$keychain" in
+                */login.keychain*|*/System.keychain*|/System/*|/Library/Keychains/*) continue ;;
+              esac
+              if grep -Fxq -- "$keychain" "$RUNNER_TEMP/original-keychains"; then continue; fi
+              if [[ -e "$keychain" ]]; then
+                security delete-keychain "$keychain"
+                test ! -e "$keychain"
+              fi
+            done < "$RUNNER_TEMP/signing-keychains"
+            security list-keychains -d user -s login.keychain
+          fi
+          identities="$(security find-identity -v -p codesigning || true)"
+          if grep -q "Developer ID Application:.*(${DEVELOPER_ID_TEAM})" <<< "$identities"; then
+            echo "Developer ID signing identity still present in keychain before Homebrew tap steps" >&2
+            exit 1
+          fi
+          # A failed or unreadable inventory cannot establish that cleanup succeeded.
+          grep -Eq '[0-9]+ valid identities found' <<< "$identities"
+          if grep -q 'Developer ID Application:' <<< "$identities"; then
+            echo "Unexpected Developer ID identity after cleanup" >&2
+            exit 1
+          fi
 
       - name: Verify and package release binary
         id: artifact
@@ -477,28 +536,21 @@ jobs:
           if [[ -n "${existing_asset_id}" ]]; then
             gh api -X DELETE "${release_api}/assets/${existing_asset_id}"
           fi
-
-  publish-tap:
-    name: Homebrew tap
-    if: ${{ !inputs.dry_run }}
-    needs: release
-    permissions:
-      contents: read
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
       - name: Checkout release automation
+        if: ${{ !inputs.dry_run }}
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: automation
           persist-credentials: false
 
       - name: Install Node for formula automation
+        if: ${{ !inputs.dry_run }}
         uses: actions/setup-node@v4
         with:
           node-version-file: automation/verification/package.json
 
       - name: Checkout Homebrew tap
+        if: ${{ !inputs.dry_run }}
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
@@ -507,10 +559,11 @@ jobs:
           ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
 
       - name: Update Homebrew formula
+        if: ${{ !inputs.dry_run }}
         env:
-          ASSET_SHA256: ${{ needs.release.outputs.asset_sha256 }}
-          RELEASE_VERSION: ${{ needs.release.outputs.version }}
-          SOURCE_COMMIT: ${{ needs.release.outputs.source_commit }}
+          ASSET_SHA256: ${{ steps.artifact.outputs.sha256 }}
+          RELEASE_VERSION: ${{ steps.metadata.outputs.version }}
+          SOURCE_COMMIT: ${{ steps.metadata.outputs.source_commit }}
         run: |
           set -euo pipefail
           node automation/verification/tooling/update-homebrew-formula.ts \
@@ -520,6 +573,7 @@ jobs:
             --source-commit "${SOURCE_COMMIT}"
 
       - name: Register local Homebrew tap
+        if: ${{ !inputs.dry_run }}
         id: tap
         run: |
           set -euo pipefail
@@ -533,6 +587,7 @@ jobs:
           echo "path=${tap_path}" >> "${GITHUB_OUTPUT}"
 
       - name: Trust local Homebrew tap when supported
+        if: ${{ !inputs.dry_run }}
         run: |
           set -euo pipefail
           if brew help trust >/dev/null 2>&1; then
@@ -542,8 +597,9 @@ jobs:
           fi
 
       - name: Validate Homebrew formula and installation
+        if: ${{ !inputs.dry_run }}
         env:
-          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+          RELEASE_VERSION: ${{ steps.metadata.outputs.version }}
         working-directory: homebrew-taps
         run: |
           set -euo pipefail
@@ -592,8 +648,9 @@ jobs:
           done
 
       - name: Commit Homebrew formula update
+        if: ${{ !inputs.dry_run }}
         env:
-          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+          RELEASE_VERSION: ${{ steps.metadata.outputs.version }}
         working-directory: homebrew-taps
         run: |
           set -euo pipefail
@@ -623,3 +680,21 @@ jobs:
           fi
           echo "push rejected and the tap holds a different formula" >&2
           exit 1
+
+  prune-release-caches:
+    name: Prune superseded release caches
+    needs: release
+    if: always() && github.ref == 'refs/heads/main' && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Prune superseded release cache keys
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/tooling/prune-release-caches.sh --apply

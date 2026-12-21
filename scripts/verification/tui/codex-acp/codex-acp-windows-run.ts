@@ -121,6 +121,8 @@ export async function attachWatchingWindow(
 			output,
 			bytes: driver.bytes(),
 			grid,
+			initialColumns: driver.initialColumns,
+			initialRows: driver.initialRows,
 			resizes: driver.resizeHistory(),
 			columns,
 			rows,

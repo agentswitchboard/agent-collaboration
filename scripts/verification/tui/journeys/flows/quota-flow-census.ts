@@ -168,6 +168,7 @@ export function quotaFlowCensus(repository: string, packetPath: string): unknown
 			],
 			nativeAdapter: 'not-bound',
 		}));
+	const heldRemovalKeys = ['legacy', 'kitty'] as const;
 	const covered = new Set(flows.flatMap((flow) => flow.scenarios));
 	return {
 		kind: 'quota-b-source-preparation',
@@ -199,8 +200,8 @@ export function quotaFlowCensus(repository: string, packetPath: string): unknown
 			journeyId: 'quota-remove-middle',
 			additionalScenario: 'remove-held',
 			grids: journeyGridSizes,
-			keys: ['legacy', 'kitty'],
-			cases: 8,
+			keys: heldRemovalKeys,
+			cases: journeyGridSizes.length * heldRemovalKeys.length,
 			state: 'causal release and retained completion binding required',
 		},
 		argumentAdmission: quotaArgumentAdmission(packet),

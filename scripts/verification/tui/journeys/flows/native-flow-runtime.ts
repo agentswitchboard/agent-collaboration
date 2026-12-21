@@ -362,7 +362,7 @@ export class NativeFlowRuntime implements FlowRuntime {
 			await this.context().driver.waitForGrid(step.checkpoint + ' publication', barrier.ready);
 			this.retain(await this.context().input.press(barrier.publish.key, barrier.publish.expected));
 		}
-		const { frame } = this.context();
+		const { driver, frame } = this.context();
 		if (!/^[a-z0-9-]+$/u.test(step.checkpoint)) throw new Error('unsafe flow checkpoint name');
 		const prefix = join(this.bindings.target.evidence, step.checkpoint);
 		writeFileSync(prefix + '.ansi', frame.bytes);
@@ -378,6 +378,8 @@ export class NativeFlowRuntime implements FlowRuntime {
 			checkpoint: step.checkpoint,
 			bytes: frame.bytes,
 			grid: frame.grid,
+			initialColumns: driver.initialColumns,
+			initialRows: driver.initialRows,
 			resizes: frame.resizes,
 			columns: frame.grid.columns,
 			rows: frame.grid.rows,

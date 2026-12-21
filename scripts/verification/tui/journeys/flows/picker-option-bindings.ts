@@ -273,6 +273,8 @@ export function pickerOptionBindings(
 							checkpoint: 'option-resize-' + dimensions,
 							bytes: frame.bytes,
 							grid: frame.grid,
+							initialColumns: context.driver.initialColumns,
+							initialRows: context.driver.initialRows,
 							resizes: frame.resizes,
 							columns,
 							rows,

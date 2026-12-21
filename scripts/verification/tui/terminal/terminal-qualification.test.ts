@@ -11,7 +11,9 @@ import { qualifyTerminal } from './terminal-qualification.ts';
 
 test('libghostty qualifies against independent grids, colours, Unicode, protocol and resize', async () => {
 	const receipt = await qualifyTerminal();
-	expect(receipt.checks).toHaveLength(7);
+	expect(receipt.checks).toHaveLength(9);
+	expect(receipt.checks).toContain('CSI ? 996 n reports dark and light host backgrounds');
+	expect(receipt.checks).toContain('soft-wrapped text reflows across a narrower viewport');
 	expect(receipt.checks).toContain(
 		'DSR 6n, DA1 and OSC 10/11 replies come from the engine; DA2 is unanswered',
 	);

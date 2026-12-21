@@ -219,7 +219,7 @@ export async function authoredFlowMain(args: readonly string[]): Promise<void> {
 	);
 	if (values.help) {
 		process.stdout.write(
-			'authored-flow-run.ts PLAN.json [--check]: one authored flow, exact split source/artifact pins, four-grid/key matrix, real ACK/frame/original-image evidence. --check launches no product. Unbound adapters fail admission.\n',
+			'authored-flow-run.ts PLAN.json [--check]: one authored flow, exact split source/artifact pins, six-grid/key matrix, real ACK/frame/original-image evidence. --check launches no product. Unbound adapters fail admission.\n',
 		);
 		return;
 	}

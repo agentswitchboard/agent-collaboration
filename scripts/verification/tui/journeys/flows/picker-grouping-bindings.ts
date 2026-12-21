@@ -168,6 +168,8 @@ export function pickerGroupingBindings(
 					checkpoint: 'grouping-initial',
 					bytes: entry.bytes,
 					grid: entry.grid,
+					initialColumns: context.driver.initialColumns,
+					initialRows: context.driver.initialRows,
 					resizes: entry.resizes,
 					columns: entry.grid.columns,
 					rows: entry.grid.rows,
