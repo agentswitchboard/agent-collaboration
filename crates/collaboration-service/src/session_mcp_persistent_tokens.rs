@@ -148,7 +148,7 @@ impl SessionMcpTokenRegistry {
     fn bind_persistent_digest(
         &self,
         session: SessionRef,
-        digest: [u8; 32],
+        digest: super::TokenDigest,
     ) -> Result<(), PersistentTokenError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match state.by_digest.get(&digest) {

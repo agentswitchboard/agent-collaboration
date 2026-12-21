@@ -22,7 +22,7 @@ use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::CentralStore;
 use fleet_runtime_ports::guarded_statements::exact;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use workspace_model::Timestamp;
 use workspace_model::mcp_control_plane::{
     McpAuditActorKind, McpAuditOutcome, McpDispatchLeaseId, McpNotDispatchedReason, McpOperationId,
@@ -42,7 +42,7 @@ fn refused(reason: McpPortalRefusal) -> McpPortalReply {
 
 /// The stored hash of a poll token.
 pub(crate) fn poll_token_hash(token: &str) -> String {
-    format!("{:x}", Sha256::digest(token.as_bytes()))
+    format!("{:x}", Sha512::digest(token.as_bytes()))
 }
 
 /// The answer for an operation already past waiting.

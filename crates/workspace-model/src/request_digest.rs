@@ -8,11 +8,11 @@ use serde::Serialize;
 #[error("the operation could not be canonicalized for its digest")]
 pub struct DigestError;
 
-/// SHA-256, lowercase hex, over the operation's canonical JSON (RFC 8785).
+/// SHA-512, lowercase hex, over the operation's canonical JSON (RFC 8785).
 pub fn operation_content_digest(operation: &impl Serialize) -> Result<String, DigestError> {
-    use sha2::{Digest, Sha256};
+    use sha2::{Digest, Sha512};
     let encoded = serde_json_canonicalizer::to_vec(operation).map_err(|_| DigestError)?;
-    Ok(format!("{:x}", Sha256::digest(encoded)))
+    Ok(format!("{:x}", Sha512::digest(encoded)))
 }
 
 #[cfg(test)]

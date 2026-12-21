@@ -1,7 +1,7 @@
 //! Per-session Hop 1 MCP bearer token registry and stdio token-file custody.
 //!
 //! Plaintext tokens are 256-bit CSPRNG values prefixed with `sb_mcp_` and are never stored
-//! in registry maps or formatted in `Debug` output; lookups use SHA-256 digests only.
+//! in registry maps or formatted in `Debug` output; lookups use SHA-512 digests only.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -16,11 +16,14 @@ use collaboration_contracts::{
     SessionTokenNotIssued,
 };
 use collaboration_protocol::{EndpointRef, OperationId, SessionRef};
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha512};
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 use interactive_session_token_file::TOKEN_PREFIX;
+
+type TokenDigest = [u8; 64];
+
 const TOKEN_RANDOM_BYTES: usize = 32;
 const HANDLE_RANDOM_BYTES: usize = 16;
 
@@ -79,7 +82,7 @@ impl fmt::Debug for PendingSessionMcpToken {
 
 /// Opaque lease identifying one exact bound Hop 1 bearer credential for a session generation.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub struct SessionMcpTokenLease([u8; 32]);
+pub struct SessionMcpTokenLease(TokenDigest);
 
 impl fmt::Debug for SessionMcpTokenLease {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -237,9 +240,9 @@ impl TokenEntry {
 
 #[derive(Default)]
 struct RegistryState {
-    by_digest: HashMap<[u8; 32], TokenEntry>,
-    pending_by_handle: HashMap<PendingMcpTokenHandle, [u8; 32]>,
-    bound_by_session: HashMap<SessionRef, [u8; 32]>,
+    by_digest: HashMap<TokenDigest, TokenEntry>,
+    pending_by_handle: HashMap<PendingMcpTokenHandle, TokenDigest>,
+    bound_by_session: HashMap<SessionRef, TokenDigest>,
     /// Admitted interactive sessions: bearerless calls naming them are refused whether or
     /// not a token is bound. Revoking tokens never lifts this.
     bearer_required: HashSet<SessionRef>,
@@ -253,7 +256,7 @@ impl RegistryState {
     /// Callers write and revoke deterministic paths under the same lock.
     fn install_bound(
         &mut self,
-        digest: [u8; 32],
+        digest: TokenDigest,
         session: SessionRef,
         stdio_token_file: Option<PathBuf>,
         managed_token_file: Option<PathBuf>,
@@ -272,14 +275,14 @@ impl RegistryState {
         }
     }
 
-    fn revoke_digest(&mut self, digest: &[u8; 32]) {
+    fn revoke_digest(&mut self, digest: &TokenDigest) {
         if let Some(entry) = self.by_digest.remove(digest) {
             entry.revoke(self);
         }
     }
 }
 
-/// In-memory SHA-256 registry of active per-session Hop 1 MCP bearer tokens.
+/// In-memory SHA-512 registry of active per-session Hop 1 MCP bearer tokens.
 pub struct SessionMcpTokenRegistry {
     stdio_token_dir: Option<PathBuf>,
     /// Shared with each held [`collaboration_contracts::BearerlessSessionCall`], which ends
@@ -627,11 +630,8 @@ fn encode_lowercase_hex(bytes: &[u8], out: &mut String) {
     }
 }
 
-fn token_digest(bearer_token: &str) -> [u8; 32] {
-    let digest = Sha256::digest(bearer_token.as_bytes());
-    let mut out = [0_u8; 32];
-    out.copy_from_slice(digest.as_slice());
-    out
+fn token_digest(bearer_token: &str) -> TokenDigest {
+    Sha512::digest(bearer_token.as_bytes()).into()
 }
 
 #[path = "session_mcp_pending_settlement.rs"]

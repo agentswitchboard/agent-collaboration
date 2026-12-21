@@ -59,7 +59,7 @@ async fn maintenance_actor_prunes_old_response_affinity_owner_retention_and_keep
             .await
             .unwrap_or_else(|error| panic!("retention fixture account should persist: {error}"));
         for row_index in 0..OLD_ROW_COUNT {
-            let affinity_key_hash = AffinityKeyHash::new(format!("{row_index:064x}"))
+            let affinity_key_hash = AffinityKeyHash::new(format!("{row_index:0128x}"))
                 .unwrap_or_else(|error| panic!("test affinity hash should validate: {error}"));
             let owner = PreviousResponseAffinityOwnerRecord::new(
                 affinity_key_hash,
@@ -73,9 +73,9 @@ async fn maintenance_actor_prunes_old_response_affinity_owner_retention_and_keep
                 .await
                 .unwrap_or_else(|error| panic!("old owner fixture should persist: {error}"));
         }
-        let cutoff_hash = AffinityKeyHash::new("a".repeat(64))
+        let cutoff_hash = AffinityKeyHash::new("a".repeat(128))
             .unwrap_or_else(|error| panic!("test affinity hash should validate: {error}"));
-        let newer_hash = AffinityKeyHash::new("b".repeat(64))
+        let newer_hash = AffinityKeyHash::new("b".repeat(128))
             .unwrap_or_else(|error| panic!("test affinity hash should validate: {error}"));
         let cutoff_owner = PreviousResponseAffinityOwnerRecord::new(
             cutoff_hash.clone(),
@@ -121,7 +121,7 @@ async fn maintenance_actor_prunes_old_response_affinity_owner_retention_and_keep
         assert_eq!(completion.route_band(), "all");
 
         for row_index in 0..OLD_ROW_COUNT {
-            let old_hash = AffinityKeyHash::new(format!("{row_index:064x}"))
+            let old_hash = AffinityKeyHash::new(format!("{row_index:0128x}"))
                 .unwrap_or_else(|error| panic!("test affinity hash should validate: {error}"));
             assert_eq!(
                 AsyncAffinityRepository::load_previous_response_owner(

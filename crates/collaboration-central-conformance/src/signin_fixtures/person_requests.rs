@@ -156,7 +156,7 @@ impl Person {
         let token = self.token(now_seconds, adjust)?;
         let proof = self.key.proof(&json!({
             "jti":jti,"htm":"POST","htu":format!("{PUBLIC_ORIGIN}{path}"),"iat":now_seconds-1,
-            "ath":sha256_url(token.as_bytes()),"intent":sha256_url(canonical(intent).as_bytes())
+            "ath":sha256_url(token.as_bytes()),"intent":approval_request_protocol::sha512_url(canonical(intent).as_bytes())
         }))?;
         Ok(vec![
             ("authorization", format!("DPoP {token}")),

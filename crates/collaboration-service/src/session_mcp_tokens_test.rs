@@ -36,6 +36,11 @@ fn pending_token_awaits_before_bind_authenticates_after_bind_and_revokes_cleanly
         .mint_pending(test_endpoint(), OperationId::generate(), Some(&token_dir))
         .expect("mint pending");
     let raw_token = pending.bearer_token().to_owned();
+    use sha2::{Digest, Sha512};
+    assert_eq!(
+        super::token_digest(&raw_token).as_slice(),
+        Sha512::digest(raw_token.as_bytes()).as_slice()
+    );
     assert!(raw_token.starts_with("sb_mcp_"));
     assert_eq!(raw_token.len(), "sb_mcp_".len() + 64);
     assert!(!format!("{pending:?}").contains(&raw_token));

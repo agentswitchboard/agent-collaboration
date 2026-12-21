@@ -443,7 +443,7 @@ fn mismatched_stop(request: &Raise) -> Result<StopRequest> {
     Ok(StopRequest::Provider {
         request_id,
         router_run,
-        contents_digest: approval_request_protocol::sha256_url(b"contents for another request")
+        contents_digest: approval_request_protocol::sha512_url(b"contents for another request")
             .try_into()?,
         cause,
     })

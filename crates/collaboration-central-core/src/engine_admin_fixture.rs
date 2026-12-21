@@ -57,7 +57,7 @@ async fn apply_engine_fixture<Host: CentralStore, Stores: WorkspaceStores>(
             person_id,
             action,
         } => {
-            let intent_digest = fleet_signin::person_proof::sha256_url(
+            let intent_digest = fleet_signin::person_proof::sha512_url(
                 format!("engine-fixture:{action:?}:{attempt_id}").as_bytes(),
             );
             let command = EngineAttemptCommand {

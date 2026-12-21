@@ -60,6 +60,11 @@ pub fn sha256_url(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
 }
 
+/// Switchboard request intents use SHA-512. DPoP ath and jkt use SHA-256.
+pub fn sha512_url(bytes: &[u8]) -> String {
+    approval_request_protocol::sha512_url(bytes)
+}
+
 pub fn uuid_v7(value: &str, refusal: PersonRequestRefusal) -> Result<Uuid, PersonRequestRefusal> {
     let id = Uuid::parse_str(value).map_err(|_| refusal)?;
     if !fleet_runtime_ports::uuid_v7(id) || id.to_string() != value {

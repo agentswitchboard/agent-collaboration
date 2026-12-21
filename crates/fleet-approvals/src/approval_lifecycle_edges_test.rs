@@ -187,7 +187,7 @@ fn row_matrix_witnesses_every_declared_edge_and_asserts_typed_refusals() {
     let erroneous_stop = stopped(
         key.clone(),
         approval_request_protocol::RequestContentsDigest::try_from(
-            approval_request_protocol::sha256_url(b"wrong immutable content"),
+            approval_request_protocol::sha512_url(b"wrong immutable content"),
         )
         .unwrap(),
     );

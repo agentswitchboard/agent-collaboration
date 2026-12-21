@@ -2,7 +2,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 
 use crate::{Assignment, CanonicalHash, TaskId};
 
@@ -78,7 +78,7 @@ fn canonical_object_order(value: serde_json::Value) -> serde_json::Value {
 }
 
 pub(crate) fn evidence_digest<T: EvidenceEntry>(entries: &[T]) -> CanonicalHash {
-    let mut digest = Sha256::new();
+    let mut digest = Sha512::new();
     digest.update(b"[");
     for (index, entry) in entries.iter().enumerate() {
         if index > 0 {
@@ -87,7 +87,7 @@ pub(crate) fn evidence_digest<T: EvidenceEntry>(entries: &[T]) -> CanonicalHash 
         digest.update(entry.canonical_evidence_json().to_string().as_bytes());
     }
     digest.update(b"]");
-    CanonicalHash::from_sha256(digest.finalize().into())
+    CanonicalHash::from_sha512(digest.finalize().into())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]

@@ -197,10 +197,9 @@ async fn missing_previous_response_owner_has_a_fixed_affinity_class() {
     let selector = selector_with_runtime_state(&store, default_runtime_state());
     let request = responses_request()
         .with_body(br#"{"previous_response_id":"payload_private_marker"}"#.to_vec());
-    let affinity_secret = codex_router_core::affinity::RouterAffinityHashSecret::new(
-        "0000000000000000000000000000000000000000000000000000000000000000",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should be valid: {error}"));
+    let affinity_secret =
+        codex_router_core::affinity::RouterAffinityHashSecret::new("0".repeat(128))
+            .unwrap_or_else(|error| panic!("test affinity secret should be valid: {error}"));
 
     let (captured_logs, result) = crate::test_log_capture::capture_log_output_async(async {
         selector

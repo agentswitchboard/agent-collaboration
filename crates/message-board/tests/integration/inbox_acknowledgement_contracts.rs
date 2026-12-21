@@ -27,7 +27,7 @@ fn per_entry_reply_keeps_partial_outcomes_in_input_order() {
     let first = RequestId::generate();
     let second = RequestId::generate();
     let value = json!({"outcomes":[
-        {"requestId":first,"outcome":{"kind":"replied","reply":{"result":{"kind":"decided","decision":{"kind":"accepted","effects":{"entries":[],"totalCount":0,"digest":"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945","next":null},"change":"alreadySo"}},"reader":null}}},
+        {"requestId":first,"outcome":{"kind":"replied","reply":{"result":{"kind":"decided","decision":{"kind":"accepted","effects":{"entries":[],"totalCount":0,"digest":"b25b294cb4deb69ea00a4c3cf3113904801b6015e5956bd019a8570b1fe1d6040e944ef3cdee16d0a46503ca6e659a25f21cf9ceddc13f352a3c98138c15d6af","next":null},"change":"alreadySo"}},"reader":null}}},
         {"requestId":second,"outcome":{"kind":"replied","reply":{"result":{"kind":"leaseExpired","decision":{"expiredAt":"2026-10-12T00:00:00Z"}},"reader":null}}}
     ]});
     let decoded = serde_json::from_value::<message_board::InboxAcknowledgeReply>(value.clone());

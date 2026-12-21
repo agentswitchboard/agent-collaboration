@@ -259,18 +259,14 @@ pub(super) fn persist_previous_response_owner_for_route(
 }
 
 pub(super) fn test_affinity_secret() -> RouterAffinityHashSecret {
-    match RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    ) {
+    match RouterAffinityHashSecret::new("0123456789abcdef".repeat(8)) {
         Ok(secret) => secret,
         Err(error) => panic!("test affinity secret should parse: {error}"),
     }
 }
 
 pub(super) fn replacement_affinity_secret() -> RouterAffinityHashSecret {
-    match RouterAffinityHashSecret::new(
-        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-    ) {
+    match RouterAffinityHashSecret::new("fedcba9876543210".repeat(8)) {
         Ok(secret) => secret,
         Err(error) => panic!("replacement affinity secret should parse: {error}"),
     }

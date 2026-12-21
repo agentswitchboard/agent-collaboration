@@ -9,7 +9,7 @@ use fleet_identity_protocol::OrganizationId;
 use serde::{Deserialize, Deserializer, Serialize};
 use workspace_ids::{CentralSessionId, RequestId};
 
-use crate::person_proof::{PersonRequestRefusal, sha256_url};
+use crate::person_proof::{PersonRequestRefusal, sha512_url};
 
 macro_rules! named_record {
     (struct $name:ident [$($serde_rules:tt)*] {
@@ -112,7 +112,7 @@ impl ApprovalPersonOperation {
 
 impl ApprovalDecideRequest {
     pub fn intent_digest(&self) -> Result<String, PersonRequestRefusal> {
-        Ok(sha256_url(self.canonical_intent()?.as_bytes()))
+        Ok(sha512_url(self.canonical_intent()?.as_bytes()))
     }
 
     fn canonical_intent(&self) -> Result<String, PersonRequestRefusal> {

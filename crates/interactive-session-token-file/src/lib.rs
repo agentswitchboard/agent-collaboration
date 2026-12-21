@@ -5,8 +5,8 @@
 //! back. Both sides go through this crate, so the name, the format and the safety checks
 //! have one owner:
 //!
-//! - The file lives at `<router_root>/mcp-tokens/session-<sha256(session_id)>.token`. The
-//!   name is the lowercase hex SHA-256 of the exact UTF-8 session ID, so two session IDs
+//! - The file lives at `<router_root>/mcp-tokens/session-<tag>.token`. The
+//!   tag is a domain-separated SHA-512 prefix of the exact UTF-8 session ID, so two session IDs
 //!   that differ only by case never share a file on a case-insensitive volume, and no
 //!   session ID can name a path outside the directory.
 //! - `<router_root>` must be an owner-only directory, not a symlink. `mcp-tokens` must be
@@ -31,7 +31,7 @@ use rustix::{
     fs::{AtFlags, FileType, Mode, OFlags, RenameFlags},
     io::Errno,
 };
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha512};
 use zeroize::Zeroizing;
 
 mod managed;
@@ -134,17 +134,21 @@ pub fn verify_private_router_root(router_root: &Path) -> Result<(), TokenFileErr
         .map(drop)
 }
 
-/// `session-<lowercase hex SHA-256 of the exact UTF-8 session ID>.token`.
+/// `session-<32 lowercase hex characters>.token`.
 #[must_use]
 pub fn token_file_name(session_id: &str) -> String {
     hashed_token_file_name("session-", session_id)
 }
 
 fn hashed_token_file_name(prefix: &str, session_id: &str) -> String {
-    let digest = Sha256::digest(session_id.as_bytes());
-    let mut name = String::with_capacity(prefix.len() + 64 + ".token".len());
+    let digest = Sha512::new()
+        .chain_update(b"switchboard/interactive-session-token-file/v1\0")
+        .chain_update(session_id.as_bytes())
+        .finalize();
+    let mut name = String::with_capacity(prefix.len() + 32 + ".token".len());
     name.push_str(prefix);
-    push_lowercase_hex(digest.as_slice(), &mut name);
+    let (tag, _) = digest.split_at(16);
+    push_lowercase_hex(tag, &mut name);
     name.push_str(".token");
     name
 }

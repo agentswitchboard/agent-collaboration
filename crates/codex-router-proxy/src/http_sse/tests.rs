@@ -131,10 +131,8 @@ impl HttpAffinitySecretProvider for FixedAffinitySecretProvider {
         reason = "Assertions must fail this test while fixture errors propagate through Result."
     )]
     fn load_or_create_affinity_secret(&self) -> Result<RouterAffinityHashSecret, HttpProxyError> {
-        Ok(RouterAffinityHashSecret::new(
-            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        )
-        .unwrap_or_else(|error| panic!("test affinity secret should be valid: {error}")))
+        Ok(RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+            .unwrap_or_else(|error| panic!("test affinity secret should be valid: {error}")))
     }
 }
 
