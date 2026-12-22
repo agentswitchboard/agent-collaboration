@@ -27,7 +27,6 @@ mod receipt_witness;
 mod runtime_crypto;
 #[cfg(feature = "test-support")]
 mod runtime_crypto_cases;
-mod sign_in_crypto;
 mod sign_in_trust;
 mod signin_observation;
 mod statement_store;

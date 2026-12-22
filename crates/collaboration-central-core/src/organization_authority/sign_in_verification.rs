@@ -5,7 +5,6 @@ use crate::central_link_gate::CentralLinkRoute;
 use crate::person_request::{PersonRequestRefusal, PersonRequestVerifier};
 use fleet_contracts::FleetOrganizationStatementRefusal;
 use fleet_identity_protocol::OrganizationId;
-use fleet_runtime_ports::Es256Verification;
 use fleet_runtime_ports::{IssuerKeySource, MlDsa65Verification};
 use fleet_signin::machine_token::{
     MachineTokenRefusal, MachineTokenVerifier, VerifiedMachineToken,
@@ -82,9 +81,9 @@ pub trait SignInVerification: fleet_signin::StampVerification + 'static {
 }
 
 /// All token profiles share the configured issuer keys and host crypto.
-pub struct SignInVerifiers<Ml, Es, StatementKeys, PersonKeys> {
+pub struct SignInVerifiers<Ml, StatementKeys, PersonKeys> {
     pub statements: FleetOrganizationStatementVerifier<Ml, StatementKeys>,
-    pub persons: PersonRequestVerifier<Ml, Es, PersonKeys>,
+    pub persons: PersonRequestVerifier<Ml, PersonKeys>,
     pub machines: MachineTokenVerifier<Ml, PersonKeys>,
     portal: McpPortalTokenVerifier<Ml, PersonKeys>,
     pub sign_in_service: Option<message_board::ServiceId>,
@@ -93,12 +92,12 @@ pub struct SignInVerifiers<Ml, Es, StatementKeys, PersonKeys> {
     issuer_cache: Arc<fleet_signin::IssuerKeyCache>,
 }
 
-impl<Ml, Es, StatementKeys, PersonKeys> SignInVerifiers<Ml, Es, StatementKeys, PersonKeys> {
+impl<Ml, StatementKeys, PersonKeys> SignInVerifiers<Ml, StatementKeys, PersonKeys> {
     /// Build the verifier set while Core owns its feature-dependent test hooks.
     #[must_use]
     pub fn from_host_verifiers(
         statements: FleetOrganizationStatementVerifier<Ml, StatementKeys>,
-        persons: PersonRequestVerifier<Ml, Es, PersonKeys>,
+        persons: PersonRequestVerifier<Ml, PersonKeys>,
         machines: MachineTokenVerifier<Ml, PersonKeys>,
         portal: McpPortalTokenVerifier<Ml, PersonKeys>,
         sign_in_service: Option<message_board::ServiceId>,
@@ -120,11 +119,10 @@ impl<Ml, Es, StatementKeys, PersonKeys> SignInVerifiers<Ml, Es, StatementKeys, P
     }
 }
 
-impl<Ml, Es, StatementKeys, PersonKeys> fleet_signin::StampVerification
-    for SignInVerifiers<Ml, Es, StatementKeys, PersonKeys>
+impl<Ml, StatementKeys, PersonKeys> fleet_signin::StampVerification
+    for SignInVerifiers<Ml, StatementKeys, PersonKeys>
 where
     Ml: MlDsa65Verification,
-    Es: Es256Verification,
     StatementKeys: IssuerKeySource + 'static,
     PersonKeys: IssuerKeySource + 'static,
 {
@@ -155,11 +153,10 @@ where
     }
 }
 
-impl<Ml, Es, StatementKeys, PersonKeys> SignInVerification
-    for SignInVerifiers<Ml, Es, StatementKeys, PersonKeys>
+impl<Ml, StatementKeys, PersonKeys> SignInVerification
+    for SignInVerifiers<Ml, StatementKeys, PersonKeys>
 where
     Ml: MlDsa65Verification,
-    Es: Es256Verification,
     StatementKeys: IssuerKeySource + 'static,
     PersonKeys: IssuerKeySource + 'static,
 {

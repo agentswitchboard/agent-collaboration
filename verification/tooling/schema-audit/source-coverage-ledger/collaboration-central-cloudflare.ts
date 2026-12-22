@@ -175,13 +175,9 @@ export const section: LedgerSection = {
       note: "conformance_attachment_fault (72) writes a hand json! {invalid:attachment} attachment (84)",
     },
     {
-      file: `${R}sign_in_crypto.rs`,
-      disposition: {
-        kind: "excluded",
-        reason:
-          "sign-in JWT/DPoP signature verification (OAuth/JWT), not one of the four protocols: EdAlgorithm (34-37) and EcAlgorithm (89-97) are Serialize WebCrypto algorithm parameters",
-      },
-      note: "WorkerEd25519 (16) and WorkerEs256 (73) import keys and verify via SubtleCrypto",
+      file: `${R}runtime_crypto.rs`,
+      disposition: { kind: "none" },
+      note: "WorkerMlDsa65 verifies issuer signatures. The runtime crypto ports define no protocol messages.",
     },
     {
       file: `${R}sign_in_trust.rs`,

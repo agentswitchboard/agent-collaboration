@@ -323,7 +323,7 @@ export const section: LedgerSection = {
       disposition: {
         kind: "excluded",
         reason:
-          "central organization-admin request bodies and signed intent, not one of the four protocols: AdminOperationId, WorkspaceName, RecordPageLimit, CreateWorkspaceRequest, WorkspaceLookupRequest, ReadChangeRecordsRequest, AdminRoute, AdminOperation, OrganizationAdminIntent(Wire) (admin_operations.rs:15-251) are parsed from /organization-admin/v1/* bodies (AdminOperation::parse :303) and canonicalized for the DPoP intent digest (canonical_json :415)",
+          "The historical organization-admin bodies belong to Central. The remaining workspace creation intent is encoded in workspace_create_request.rs outside the four audited protocols.",
       },
       note: "AdminOperationId is a central admin operation id, not the Router vocabulary operation id",
     },
@@ -351,9 +351,9 @@ export const section: LedgerSection = {
       disposition: {
         kind: "excluded",
         reason:
-          "central person-proof refusal enum (OAuth/DPoP class), not one of the four protocols: PersonRequestRefusal (refusal.rs:6) Serialize/Deserialize for admin-route verification failures",
+          "The module re-exports PersonRequestRefusal from fleet-signin for Central admission and link token errors outside the four audited protocols.",
       },
-      note: "DPoP/JWT verification outcomes",
+      note: "Person-link verification and admission outcomes",
     },
     {
       file: "crates/collaboration-central-core/src/person_request/request_admission.rs",
@@ -369,9 +369,9 @@ export const section: LedgerSection = {
       disposition: {
         kind: "excluded",
         reason:
-          "DPoP person-request verification (OAuth/JWT class), not one of the four protocols: ProofJwk, PersonRequestInput, VerifiedPersonRequest, TokenHeader, PersonClaims, ProofHeader, ProofClaims (request_verifier.rs:34-157) decode the sign-in access token and DPoP proof for organization-admin routes",
+          "PersonRequestVerifier delegates Sign-in bearer verification to fleet-signin outside the four audited protocols.",
       },
-      note: "JWT claim projections; session_id here is the sign-in session, not a Router SessionRef",
+      note: "verify_person_link returns a checked person link for the expected client, audience and organization.",
     },
     {
       file: "crates/collaboration-central-core/src/platform_capabilities.rs",

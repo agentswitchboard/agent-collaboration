@@ -28,8 +28,5 @@ pub use admission::{
 pub use compact_jwt::{sha256_url, uuid_v7};
 pub use refusal::PersonRequestRefusal;
 #[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
-pub use signed_claims::{PersonClaims, PersonTokenHeader, ProofClaims, ProofHeader};
-pub use verifier::{
-    CheckedPersonProof, PersonProofFacts, PersonProofVerifier, PersonRequestPolicy,
-    in_request_window,
-};
+pub use signed_claims::{PersonClaims, PersonTokenHeader};
+pub use verifier::{PersonProofVerifier, PersonRequestPolicy, in_request_window};

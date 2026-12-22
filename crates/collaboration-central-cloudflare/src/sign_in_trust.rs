@@ -1,7 +1,6 @@
 //! Worker sign-in trust configured explicitly for org-scoped central runtimes.
 
 use crate::runtime_crypto::WorkerMlDsa65;
-use crate::sign_in_crypto::WorkerEs256;
 use collaboration_central_core::{
     SignInTrustSettings,
     organization_authority::{PersonLinkAudiences, SignInVerification, SignInVerifiers},
@@ -153,7 +152,7 @@ impl CloudflareSignInTrust {
         if !settings.link_trust_is_valid() {
             return Err(invalid_configuration());
         }
-        // Central’s configured origin is used for DPoP, independently of the keys source.
+        // Validate Central's public origin independently of the keys source.
         let origin =
             worker::Url::parse(&settings.public_origin).map_err(|_| invalid_configuration())?;
         if origin.scheme() != "https"
@@ -204,7 +203,6 @@ impl CloudflareSignInTrust {
         };
         let person_request_verifier = PersonRequestVerifier::new(
             signatures(),
-            WorkerEs256,
             clock.clone(),
             PersonRequestPolicy {
                 issuer: self.settings.issuer.clone(),

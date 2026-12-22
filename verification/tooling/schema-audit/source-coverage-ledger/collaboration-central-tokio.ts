@@ -100,9 +100,9 @@ export const section: LedgerSection = {
       note: "jwks (54) builds the central AccessJwks/AccessJwk public key set",
     },
     {
-      file: "crates/collaboration-central-tokio/src/sign_in_crypto.rs",
+      file: "crates/collaboration-central-tokio/src/runtime_crypto.rs",
       disposition: { kind: "none" },
-      note: "NativeEd25519 (11) and NativeEs256 (34) verify sign-in Ed25519 and ES256 (ProofJwk x/y) signatures with ring; JWT/DPoP crypto, no message shape",
+      note: "NativeMlDsa65 verifies issuer signatures. The runtime crypto ports define no protocol messages.",
     },
     {
       file: "crates/collaboration-central-tokio/src/sign_in_trust.rs",

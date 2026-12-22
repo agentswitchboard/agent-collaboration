@@ -20,7 +20,6 @@ pub use runtime_crypto::{
     NativeHmacSha512, NativeHmacSha512Key, NativeKek, NativeMlDsa65, NativeMlDsa65SigningKey,
     NativeSeedKeyWrap,
 };
-mod sign_in_crypto;
 mod sign_in_trust;
 #[cfg(feature = "test-support")]
 pub use object_storage::ObjectStorage;

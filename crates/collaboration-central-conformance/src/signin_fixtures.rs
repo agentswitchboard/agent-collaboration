@@ -33,8 +33,8 @@ pub use one_id_vectors::check_machine_identity_vectors;
 #[cfg(feature = "session-link-test-support")]
 pub use person_link::RevocationJourney;
 pub use person_requests::{
-    MEMBER, MEMBER_SUBJECT, ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, ProofKey, SESSION,
-    canonical, fresh_request_id, sha256_url,
+    MEMBER, MEMBER_SUBJECT, ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, SESSION,
+    fresh_request_id,
 };
 
 pub const ISSUER: &str = "https://sign-in.example.invalid";
