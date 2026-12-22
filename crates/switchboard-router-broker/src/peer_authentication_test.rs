@@ -90,6 +90,28 @@ fn manifest_and_signature_require_private_directories_and_bounded_regular_files(
     }
 }
 
+#[cfg(target_vendor = "apple")]
+#[test]
+fn manifest_accepts_the_apple_tmp_alias_but_rejects_a_nested_symlink() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let parent = root.path().join("real");
+    let directory = parent.join("broker");
+    fs::create_dir_all(&directory).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let (raw, sig, key) = crate::cdhash_manifest::tests::signed_fixture();
+    fs::write(directory.join(TUI_CDHASH_MANIFEST_FILE), raw).unwrap();
+    fs::write(directory.join(TUI_CDHASH_MANIFEST_SIG_FILE), sig).unwrap();
+    let alias = root.path().join("alias");
+    symlink(&parent, &alias).unwrap();
+
+    assert!(directory.starts_with("/tmp"));
+    assert!(load_release_authenticator(&directory, Some(&key)).is_ok());
+    assert!(matches!(
+        load_release_authenticator(&alias.join("broker"), Some(&key)),
+        Err(ReleaseTrustError::MissingManifest)
+    ));
+}
+
 #[test]
 fn shared_install_directory_accepts_the_exact_byte_limit_but_rejects_group_writes() {
     use crate::cdhash_manifest::MAX_MANIFEST_FILE_BYTES;

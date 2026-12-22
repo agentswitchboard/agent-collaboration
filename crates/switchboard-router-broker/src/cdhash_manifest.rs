@@ -9,6 +9,7 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Read},
@@ -24,6 +25,17 @@ pub enum ManifestDirAccess {
     SameUserOrRootNonWritableDir,
 }
 
+fn normalize_manifest_directory(path: &Path) -> Cow<'_, Path> {
+    // Expand only Apple's system aliases. The descriptor walk must reject all other symlinks.
+    #[cfg(target_vendor = "apple")]
+    for (alias, directory) in [("/tmp", "/private/tmp"), ("/var", "/private/var")] {
+        if let Ok(rest) = path.strip_prefix(alias) {
+            return Cow::Owned(Path::new(directory).join(rest));
+        }
+    }
+    Cow::Borrowed(path)
+}
+
 impl ManifestDirAccess {
     fn permits_owner(self, uid: u32) -> bool {
         uid == geteuid().as_raw()
@@ -31,6 +43,7 @@ impl ManifestDirAccess {
     }
 
     pub(crate) fn open_directory(self, path: &Path) -> io::Result<OwnedFd> {
+        let path = normalize_manifest_directory(path);
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         if !path.is_absolute() || path.file_name().is_none() {
             return Err(io::ErrorKind::InvalidInput.into());
