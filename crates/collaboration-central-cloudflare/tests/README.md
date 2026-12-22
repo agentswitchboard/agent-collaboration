@@ -343,8 +343,8 @@ These cases come from the paused reliability branch and mirror the native ones:
   while retired, and EngineRetry revival.
 
 The `organization_signin::roster` cases exercise private reads, provisioning order
-and public route isolation. During Expand, unrostered stamps can reopen for
-replay or replacement. Stage 3 restores the open-time membership check.
+and public route isolation. On open, a stamped organization missing from the
+roster triggers `OrgNotInRoster` before KEK floor synchronization.
 
 `kek_ledger_v6::migration` seeds the original ledger, checks the additive roster
 migration and verifies that rollback requires both migration receipts.

@@ -74,14 +74,16 @@ pub async fn verify_stamped_organization_in_roster<S: StatementStore, R: Organiz
     }
 }
 
-/// Runs on org-store creation and every open (Track 1 §4.6):
-/// - Initializes the org floor from `ledger.write_floor()` on creation (`needs_resweep = false`).
-/// - On subsequent opens, raises the floor monotonically if below `ledger.write_floor()` and
-///   sets `needs_resweep = true` whenever the floor had to be raised (restored store).
+/// On each open, a matching organization stamp requires membership in `organization_roster`.
+/// Missing membership returns [`OrgKekFenceError::OrgNotInRoster`] and an unreadable roster
+/// returns [`StoreFailure::Unavailable`] before the ledger floor is read or installed.
+///
+/// New stores start at `ledger.write_floor()` with `needs_resweep = false`. Subsequent
+/// opens only raise the floor and mark the store for resweep whenever it advances.
 pub async fn sync_org_floor_from_ledger<S, L, C, I>(
     org_store: &S,
     ledger: &L,
-    _expected_organization: &OrganizationId,
+    expected_organization: &OrganizationId,
     clock: &C,
     ids: &I,
 ) -> Result<OrgFloorState, OrgKekFenceError>
@@ -91,8 +93,7 @@ where
     C: Clock,
     I: IdSource,
 {
-    // Choice 1 Expand: existing stamps must open for roster backfill. Stage 3
-    // restores verify_stamped_organization_in_roster after the live audit.
+    verify_stamped_organization_in_roster(org_store, ledger, expected_organization).await?;
     let ledger_floor = ledger.write_floor().await?;
     let now = format_rfc3339_millis(clock.now().unix_millis())?;
     let row_id = ids.new_id().hyphenated().to_string();
