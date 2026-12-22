@@ -222,3 +222,28 @@ fn companion_fast_change_is_visible_even_without_its_own_caller() {
         BTreeMap::from([(ProviderSettingKind::Fast, SettingValueId(String::new()))])
     );
 }
+
+#[test]
+fn closing_refuses_both_recovery_seeds() {
+    let mut state = fresh();
+    let generation = restore_live(&mut state, 1).generation;
+    command(
+        &mut state,
+        SessionOwnerCommand::Close {
+            generation,
+            attempt: CloseAttempt(uuid(2)),
+        },
+    );
+    assert!(matches!(
+        state.lifecycle(),
+        SessionLifecycle::Closing { .. }
+    ));
+    for request in [
+        seed(ProviderSettingKind::Fast, UnresolvedCause::OutcomeUnknown),
+        SessionOwnerCommand::SeedKeepFastOff {
+            attempt: SettingApplication(uuid(3)),
+        },
+    ] {
+        assert_refusal(&state, request, SessionOwnerRefusal::GenerationChanged);
+    }
+}

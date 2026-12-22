@@ -251,14 +251,36 @@ async fn assert_gated(owner: &SessionOwnerAddress) {
         })
         .await
         .unwrap_err();
-    assert!(matches!(
-        failure,
-        OwnerDoorError::Refused {
-            rejection: SessionOwnerRejection::Refused(SessionOwnerRefusal::Cell(_)),
-            ..
-        }
-    ));
+    assert_unknown_refusal(failure);
     assert!(owner.snapshots().borrow().settings_block_input);
+}
+
+fn assert_unknown_refusal(error: OwnerDoorError) {
+    use provider_session_machines::session_setting_machine::SessionSettingRefusal;
+    use state_machine_core::{RefusalTag, TransitionError};
+    let OwnerDoorError::Refused {
+        rejection:
+            SessionOwnerRejection::Refused(SessionOwnerRefusal::Cell(TransitionError::Domain(reason))),
+        ..
+    } = error
+    else {
+        panic!("unexpected acceptance error: {error:?}")
+    };
+    assert_eq!(
+        reason.refusal_tag(),
+        SessionSettingRefusal::OutcomeUnknown.refusal_tag()
+    );
+}
+
+fn assert_seed_receipts(owner: &SessionOwnerAddress, snapshot: &SessionSnapshot) {
+    let queued = owner.calls.seeded_setting_holds();
+    let attempts = queued
+        .settings
+        .values()
+        .map(|seed| seed.attempt.0)
+        .chain(queued.keep_fast_off.map(|attempt| attempt.0))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(snapshot.applied_setting_seeds, attempts);
 }
 
 async fn pre_ack_setting(taken: bool, double: bool) {
@@ -499,46 +521,7 @@ async fn lost_restore(cut: Cut, followers: usize) {
         }
     })
     .await;
-    let owner = rig.owner();
-    let id = rig.operation(Operation::ConversationLoad).await;
-    owner.preparation_fixture.arm_panics(&[cut]);
-    let restore = owner.restore(id, RestoreVia::Load);
-    tokio::pin!(restore);
-    assert!(futures_util::poll!(&mut restore).is_pending());
-    let run = RunAttempt {
-        generation: SessionGeneration::from_number(1),
-        attempt: LoadAttempt(id),
-    };
-    // Queue the dependents in this same turn, before the current-thread owner runs.
-    let mut joins: Vec<_> = (0..followers)
-        .map(|_| Box::pin(owner.join_restore(Uuid::now_v7(), run)))
-        .collect();
-    for join in &mut joins {
-        assert!(futures_util::poll!(join).is_pending());
-    }
-    let answer = restore.await.unwrap();
-    assert!(!answer.saved);
-    let Reply::RestoreFinished(result) = answer.reply else {
-        panic!("restore lost its typed answer")
-    };
-    assert_retired(
-        result,
-        RunAttempt {
-            generation: SessionGeneration::UNTRACKED,
-            ..run
-        },
-    );
-    for join in joins {
-        let result = join.await.unwrap();
-        if cut == Cut::Reply {
-            assert!(matches!(
-                result.disposition,
-                RestoreDisposition::Restored { .. }
-            ));
-        } else {
-            assert_retired(result, run);
-        }
-    }
+    histories::restore_with_followers(&rig, &rig.owner(), followers, Some(cut)).await;
     rig.finish().await;
 }
 
@@ -554,8 +537,12 @@ async fn unpublished_dependent_wake_is_recovered() {
 
 #[tokio::test]
 async fn unpublished_restore_wake_is_recovered() {
-    lost_restore(Cut::Reply, 0).await;
+    lost_restore(Cut::Reply, 2).await;
 }
 
 #[path = "session_owner_recovery_histories_test.rs"]
 mod histories;
+
+#[cfg(test)]
+#[path = "session_owner_recovery_pbt_test.rs"]
+mod lifecycle;

@@ -2,7 +2,6 @@
 use super::*;
 use crate::session_owner_calls::{CancelTarget, InputAcceptance};
 use provider_session_machines::harness_lifecycle::OpenSetup;
-use reach_test_support::ReachTracker;
 
 async fn create_on_door(
     rig: &Rig,
@@ -167,24 +166,7 @@ async fn completed_then_panic() {
         panic!("replacement prompt did not complete")
     };
     assert_ne!(input.input, following.input);
-    let id = OperationId::try_from(input.operation.to_string()).unwrap();
-    let row = rig
-        .store
-        .store
-        .lock()
-        .await
-        .inspect(&id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        row.stage,
-        collaboration_protocol::ProviderOperationStage::Terminal
-    );
-    assert_eq!(
-        row.effect,
-        collaboration_protocol::ProviderOperationEffect::Applied
-    );
+    assert_completed_row(&rig, input.operation).await;
     rig.finish().await;
 }
 
@@ -314,138 +296,253 @@ async fn panic_orders_unsent_cleanup_before_first_successor_write() {
     rig.finish().await;
 }
 
-async fn executor_failure(count: usize) {
-    let setup = SessionOwnerDoor::scripted_watcher_fixture().await;
-    for index in 1..=count {
-        let owner = setup.owner();
-        let (input, handle) = setup.start_watcher_turn(&owner).await;
-        assert_eq!(handle.accepted.await.unwrap(), InputAcceptance::Started);
-        owner
-            .fail_scripted_owner_for_watcher(input.generation)
-            .await;
-        assert_eq!(
-            handle.terminal.await.unwrap().reply,
-            Reply::InputFinished {
-                input,
-                remote: RemoteEffect::Unknown
+#[tokio::test]
+async fn changing_fast_without_a_pending_caller_seeds_unknown_on_replacement() {
+    use provider_session_machines::{
+        session_owner::OwnerSetting, session_setting_machine::SettingApplication,
+    };
+
+    let rig = Rig::new(|script| {
+        let confirmed = setter(load_script(script)).respond("change", catalogue("old"));
+        load_script(setter(confirmed))
+    })
+    .await;
+    let old = rig.restore().await;
+    rig.set(ProviderSettingName::Fast, "true").await.unwrap();
+    let operation = Uuid::now_v7();
+    let setting = OwnerSetting {
+        kind: Kind::Fast,
+        change: RunAttempt {
+            generation: generation(&old),
+            attempt: SettingApplication(operation),
+        },
+    };
+    // A live receiver permits the writer take. Withdraw it only after the snapshot
+    // shows Changing, leaving the same recovery inputs as a callerless companion.
+    let receiver = old.calls.expect_settlement(operation);
+    old.admit(Command::Set {
+        input: InputId::generate(),
+        setting,
+        value: SettingValueId("off".into()),
+        expected_model: None,
+    })
+    .await
+    .unwrap();
+    let before = old.snapshots().borrow().clone();
+    let observed = SettingValueId("true".into());
+    assert_eq!(
+        before.in_flight_settings,
+        BTreeMap::from([(Kind::Fast, observed.clone())])
+    );
+    assert!(before.unresolved_settings.is_empty());
+    old.calls.release_operation(operation);
+    assert!(receiver.await.is_err());
+    assert!(old.calls.pending_non_inputs().is_empty());
+    close_during_panic(&old).await;
+    let replacement = rig.restore().await;
+    assert_ne!(replacement.owner.address, old.owner.address);
+    let after = replacement.snapshots().borrow().clone();
+    assert_eq!(
+        after.unresolved_settings,
+        BTreeMap::from([(
+            Kind::Fast,
+            UnresolvedSettingSnapshot {
+                cause: Cause::OutcomeUnknown,
+                observed,
             }
-        );
-        setup.preparation.expect_replacements(index).await;
-        let successor = setup.owner();
-        assert_ne!(successor.owner.address, owner.owner.address);
-        let restored = setup.restore_settlement(&successor).await;
-        assert!(matches!(
-            restored.reply,
-            Reply::RestoreFinished(RestoreResult {
-                disposition: RestoreDisposition::Restored { .. },
-                ..
-            })
-        ));
-    }
-    setup.door.shutdown().await;
+        )])
+    );
+    assert!(after.settings_block_input);
+    rig.finish().await;
 }
 
-// Each history drives a real owner. Its expected replies and gates come from R35/R36,
-// independent of the registry's slot classifier and the setting reducer.
-#[test]
-fn generated_controller_recovery_histories() {
-    use hegel::generators as gs;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut reach = ReachTracker::new(&[
-        "panic_before_send_unsent",
-        "panic_after_take_unknown",
-        "panic_after_reply_unaffected",
-        "double_failure_replacement",
-        "setting_unsent_unavailable",
-        "setting_taken_outcome_unknown_holds_prompts",
-        "preexisting_outcome_unknown_preserved",
-        "preexisting_definite_failure_preserved_and_accepted",
-        "hold_cleared_not_resurrected_after_second_panic",
-        "close_outcome_unknown",
-        "restore_and_dependent_retired_unknown",
-        "cancel_taken_owner_stopped",
-        "stale_late_event_ignored",
-        "executor_failure_replaced",
-    ]);
-    let mut histories = 0;
-    hegel::Hegel::new(|case| {
-        let scenario = case.draw(gs::integers::<u8>().max_value(9));
-        let repeated = case.draw(gs::booleans());
-        let followers = case.draw(gs::integers::<usize>().min_value(1).max_value(24));
-        runtime.block_on(async {
-            match scenario {
-                0 | 1 => {
-                    let before = scenario == 0;
-                    input_panic(if before {
-                        Cut::BeforeMark
-                    } else {
-                        Cut::AfterTake
-                    })
-                    .await;
-                    reach.mark(if before {
-                        "panic_before_send_unsent"
-                    } else {
-                        "panic_after_take_unknown"
-                    });
-                    reach.mark("stale_late_event_ignored");
-                }
-                2 => {
-                    completed_then_panic().await;
-                    reach.mark("panic_after_reply_unaffected");
-                    reach.mark("close_outcome_unknown");
-                }
-                3 | 4 => {
-                    let taken = scenario == 4;
-                    pre_ack_setting(taken, taken && repeated).await;
-                    reach.mark(if taken {
-                        "setting_taken_outcome_unknown_holds_prompts"
-                    } else {
-                        "setting_unsent_unavailable"
-                    });
-                    if taken && repeated {
-                        reach.mark("double_failure_replacement");
+pub(super) async fn restore_with_followers(
+    rig: &Rig,
+    owner: &SessionOwnerAddress,
+    followers: usize,
+    fault: Option<Cut>,
+) {
+    let id = rig.operation(Operation::ConversationLoad).await;
+    if let Some(cut) = fault {
+        owner.preparation_fixture.arm_panics(&[cut]);
+    }
+    let run = RunAttempt {
+        generation: SessionGeneration::from_number(1),
+        attempt: LoadAttempt(id),
+    };
+    let load = owner.restore(id, RestoreVia::Load);
+    tokio::pin!(load);
+    assert!(futures_util::poll!(&mut load).is_pending());
+    // Queue every join in this turn before the current-thread owner runs.
+    let mut joins: Vec<_> = (0..followers)
+        .map(|_| Box::pin(owner.join_restore(Uuid::now_v7(), run)))
+        .collect();
+    for join in &mut joins {
+        assert!(futures_util::poll!(join).is_pending());
+    }
+    let answer = load.await.unwrap();
+    let Reply::RestoreFinished(result) = answer.reply else {
+        panic!("expected a restore answer")
+    };
+    if fault.is_some() {
+        assert!(!answer.saved);
+        assert_retired(
+            result,
+            RunAttempt {
+                generation: SessionGeneration::UNTRACKED,
+                ..run
+            },
+        );
+        for join in joins {
+            let follower = join.await.unwrap();
+            if fault == Some(Cut::Reply) {
+                // Dependents publish before the primary terminal store reply.
+                assert_eq!(follower.attempt, run);
+                assert_eq!(
+                    follower.disposition,
+                    RestoreDisposition::Restored {
+                        earlier_unanswered: false
                     }
-                }
-                5 | 6 => {
-                    let definite = scenario == 6;
-                    preserved_setting(definite, repeated).await;
-                    reach.mark(if definite {
-                        "preexisting_definite_failure_preserved_and_accepted"
-                    } else {
-                        "preexisting_outcome_unknown_preserved"
-                    });
-                    reach.mark("hold_cleared_not_resurrected_after_second_panic");
-                }
-                7 => {
-                    lost_restore(
-                        if repeated {
-                            Cut::Dependent
-                        } else {
-                            Cut::ReadSetup
-                        },
-                        followers,
-                    )
-                    .await;
-                    reach.mark("restore_and_dependent_retired_unknown");
-                }
-                8 => {
-                    taken_cancel(repeated).await;
-                    reach.mark("cancel_taken_owner_stopped");
-                }
-                _ => {
-                    executor_failure(if repeated { 2 } else { 1 }).await;
-                    reach.mark("executor_failure_replaced");
-                }
+                );
+            } else {
+                assert_retired(follower, run);
             }
-        });
-        histories += 1;
-    })
-    .settings(hegel::Settings::new().test_cases(300))
-    .run();
-    eprintln!("{histories} completed histories, {reach:?}");
-    assert!(histories >= 300);
-    reach.assert_all_reached();
+        }
+    } else {
+        assert_eq!(result.attempt, run);
+        assert_eq!(result.phase, RestorePhase::Attempted);
+        assert_eq!(
+            result.disposition,
+            RestoreDisposition::Restored {
+                earlier_unanswered: false
+            }
+        );
+        for join in joins {
+            assert_eq!(join.await.unwrap(), result);
+        }
+    }
+}
+
+pub(super) async fn cancel_taken_prompt(rig: &Rig, owner: &SessionOwnerAddress, by_turn: bool) {
+    let input = prompt_input(owner, rig.operation(Operation::ConversationPrompt).await);
+    let handle = owner
+        .start_delivery(
+            input.clone(),
+            content(),
+            Command::Prompt {
+                input: input.clone(),
+                admission: PromptAdmission::Direct,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(handle.accepted.await.unwrap(), InputAcceptance::Started);
+    owner.preparation_fixture.arm_panics(&[Cut::Cancel]);
+    let receipt = if by_turn {
+        owner.cancel_turn(input.generation, input.turn).await
+    } else {
+        owner.cancel_operation(input.operation).await
+    };
+    assert!(matches!(receipt, Err(OwnerDoorError::OwnerStopped)));
+    assert_eq!(
+        handle.terminal.await.unwrap().reply,
+        Reply::InputFinished {
+            input,
+            remote: RemoteEffect::Unknown
+        }
+    );
+}
+
+pub(super) async fn assert_blocked(owner: &SessionOwnerAddress) {
+    let error = owner
+        .admit(Command::Prompt {
+            input: prompt_input(owner, Uuid::now_v7()),
+            admission: PromptAdmission::Direct,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        OwnerDoorError::Refused {
+            rejection: SessionOwnerRejection::Refused(SessionOwnerRefusal::SettingsUnresolved),
+            ..
+        }
+    ));
+}
+
+pub(super) fn peer_catalogue(values: &BTreeMap<Kind, &str>) -> Value {
+    let options = [
+        (Kind::Model,"model",["old","new"]),
+        (Kind::Mode,"mode",["ask","plan"]),
+        (Kind::Fast,"model_config",["false","true"]),
+        (Kind::Effort,"thought_level",["low","high"]),
+    ].map(|(kind,category,choices)|json!({
+        "id":kind.as_str(),"name":kind.as_str(),"type":"select","category":category,
+        "currentValue":values[&kind],"options":choices.map(|value|json!({"value":value,"name":value}))
+    }));
+    json!({"configOptions":options})
+}
+
+pub(super) async fn exhaust_close_executor(old: &SessionOwnerAddress) {
+    let capacity = old.hold_completion_capacity();
+    let id = Uuid::now_v7();
+    let run = RunAttempt {
+        generation: generation(old),
+        attempt: CloseAttempt(id),
+    };
+    let result = old
+        .settle(
+            id,
+            Command::Close {
+                generation: run.generation,
+                attempt: run.attempt,
+            },
+        )
+        .await
+        .unwrap();
+    drop(capacity);
+    assert_eq!(
+        result.reply,
+        Reply::CloseFinished {
+            run,
+            outcome: CloseOutcome::OutcomeUnknown
+        }
+    );
+    assert!(!result.saved);
+}
+
+pub(super) async fn assert_completed_row(rig: &Rig, id: Uuid) {
+    let id = OperationId::try_from(id.to_string()).unwrap();
+    let row = rig
+        .store
+        .store
+        .lock()
+        .await
+        .inspect(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.stage,
+        collaboration_protocol::ProviderOperationStage::Terminal
+    );
+    assert_eq!(
+        row.effect,
+        collaboration_protocol::ProviderOperationEffect::Applied
+    );
+}
+
+pub(super) async fn assert_stale_generation(owner: &SessionOwnerAddress) {
+    let barrier = owner
+        .admit(Command::AcceptSettings {
+            generation: SessionGeneration::UNTRACKED,
+        })
+        .await;
+    assert!(matches!(
+        barrier,
+        Err(OwnerDoorError::Refused {
+            rejection: SessionOwnerRejection::Refused(SessionOwnerRefusal::GenerationChanged),
+            ..
+        })
+    ));
 }
