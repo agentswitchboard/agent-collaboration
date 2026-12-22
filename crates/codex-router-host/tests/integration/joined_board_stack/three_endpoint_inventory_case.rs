@@ -3,35 +3,13 @@ use std::collections::BTreeSet;
 
 use collaboration_client::central_tool_port::{ItemView, WorkspaceAnswer};
 use collaboration_protocol::{ApiSocketPath, EndpointInventory, McpEndpoint};
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
+use super::cli_parity_support::{post, rpc};
 use super::stack_fixture::{AUTHOR, JoinedBoardStack, done};
 
 const CASE: u8 = 0x29;
-
-async fn post(http: &Client, path: &str, method: &str, params: Value) -> Response {
-    http.post(format!("http://localhost{path}"))
-        .header("accept", "application/json, text/event-stream")
-        .header("mcp-protocol-version", "2025-11-25")
-        .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
-        .send()
-        .await
-        .unwrap()
-}
-
-async fn rpc(http: &Client, endpoint: McpEndpoint, method: &str, params: Value) -> Value {
-    let response = post(http, endpoint.path(), method, params).await;
-    assert_eq!(response.status(), StatusCode::OK, "{endpoint:?} {method}");
-    let text = response.text().await.unwrap();
-    let data = text
-        .lines()
-        .find_map(|line| line.strip_prefix("data: "))
-        .unwrap_or(&text);
-    let reply: Value = serde_json::from_str(data).unwrap();
-    assert_eq!(reply.get("id").and_then(Value::as_u64), Some(1));
-    reply
-}
 
 async fn listed(http: &Client, endpoint: McpEndpoint) -> BTreeSet<String> {
     let reply = rpc(http, endpoint, "tools/list", json!({})).await;
@@ -132,6 +110,34 @@ async fn session_and_central_workspace_inventories_share_one_listener_with_isola
         assert_eq!(refused["error"]["code"], -32602, "{name}: {refused}");
         assert_eq!(refused["error"]["message"], "tool not found");
         assert!(refused.get("result").is_none());
+    }
+    for name in [
+        "area_create",
+        "project_create",
+        "deliverable_create",
+        "issue_create",
+        "role_project_grant",
+        "dependency_add",
+        "backlog_add",
+        "reference_add",
+        "reference_link_add",
+    ] {
+        assert!(workspace.contains(name), "{name}");
+        for endpoint in [McpEndpoint::Session, McpEndpoint::Coordination] {
+            let reply = rpc(
+                &http,
+                endpoint,
+                "tools/call",
+                json!({"name":name,"arguments":{}}),
+            )
+            .await;
+            assert_eq!(
+                reply["error"]["code"], -32602,
+                "{endpoint:?} {name}: {reply}"
+            );
+            assert_eq!(reply["error"]["message"], "tool not found");
+            assert!(reply.get("result").is_none());
+        }
     }
     let legacy = post(&http, "/mcp", "tools/list", json!({})).await;
     assert_eq!(legacy.status(), StatusCode::NOT_FOUND);

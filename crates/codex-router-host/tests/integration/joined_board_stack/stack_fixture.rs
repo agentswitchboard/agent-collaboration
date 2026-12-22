@@ -259,8 +259,14 @@ impl JoinedBoardStack {
             Arc::new(mac.front.clone()),
             clock.clone(),
         );
-        let directory = collaboration_central_tokio::test_support::socket_root().unwrap();
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Unlike Central's one-byte socket, /control.sock needs 13 bytes. An
+        // 87-byte temporary root leaves two name bytes before Darwin's NUL.
+        let directory = tempfile::Builder::new()
+            .prefix("")
+            .rand_bytes(2)
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let application = ApplicationFixture::new(
             "00000000-0000-4000-8000-000000000521",
             "00000000-0000-4000-8000-000000000522",

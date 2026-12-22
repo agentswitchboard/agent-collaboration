@@ -1,15 +1,19 @@
 //! R17 through the real listener: three endpoints, each listing and calling only its group's
 //! tools, no MCP session ID, and nothing served at the old single path.
-use super::private_directory;
 use crate::api_test_harness::{ServedApi, TEST_PROTOCOL_VERSION, api_config, test_identity};
 use collaboration_protocol::McpEndpoint;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt as _;
 use switchboard_coordination_ports::{schedule_tools::SCHEDULE_TOOLS, wake_tools::WAKE_TOOLS};
 
 async fn served() -> (tempfile::TempDir, ServedApi) {
-    let directory = private_directory();
+    // TCP needs no short socket path. Use the runner's writable temporary root.
+    let directory = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .expect("private TCP fixture directory");
     let config = api_config(test_identity().build(), directory.path());
     let api = ServedApi::tcp(&config).await;
     (directory, api)
@@ -127,8 +131,10 @@ async fn a_tool_called_on_another_group_s_endpoint_is_an_unknown_tool() {
     // Arrange
     let (_directory, api) = served().await;
     let board_writes = [
+        "area_create",
         "area_update",
         "area_archive",
+        "project_create",
         "project_update",
         "project_set_status",
         "deliverable_create",
