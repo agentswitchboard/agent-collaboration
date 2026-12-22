@@ -247,7 +247,6 @@ function fixtureListing(path: string, page: number, twoAccounts: boolean): unkno
     return {
       ...success,
       result: { items: [{ id: "version-1" }] },
-      result_info: { page, total_pages: 1, total_count: 1 },
     };
   if (path === `${scripts}/worker-1/deployments`)
     return {
@@ -257,6 +256,7 @@ function fixtureListing(path: string, page: number, twoAccounts: boolean): unkno
           { id: "deployment", versions: [{ version_id: "version-1", percentage: 100 }] },
         ],
       },
+      result_info: { page: 1, per_page: 10, count: 1, total_count: 25, total_pages: 3 },
     };
   if (path === `${root}/d1/database`)
     return {

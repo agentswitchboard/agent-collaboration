@@ -115,40 +115,80 @@ interface InventoryResult {
   readonly accountsListing: readonly { readonly id: string; readonly name?: string }[];
 }
 
-const wrappedEnvelope = z.looseObject({ result: z.record(z.string(), z.unknown()) });
-// Preserve the outer envelope so the shared guard still validates errors and totals.
-function unwrapListing(
-  body: unknown,
-  key: "items" | "deployments",
-  { page, perPage }: CloudflareApiPageRequest,
-): unknown {
-  const envelope = wrappedEnvelope.safeParse(body);
-  if (!envelope.success) throw new IncompleteListingError("malformedEnvelope", { page });
-  const items = z.array(z.unknown()).safeParse(envelope.data.result[key]);
-  if (!items.success) throw new IncompleteListingError("malformedEnvelope", { page });
-  if (
-    envelope.data.result_info === undefined &&
-    perPage !== undefined &&
-    items.data.length >= perPage
-  )
-    throw new IncompleteListingError("truncatedPages", { page });
-  return { ...envelope.data, result: items.data };
+const workerPageSchema = z.strictObject({
+  success: z.boolean(),
+  errors: z.array(z.unknown()).optional(),
+  messages: z.array(z.unknown()).optional(),
+  result: z.record(z.string(), z.unknown()),
+  result_info: z
+    .strictObject({
+      page: z.int().positive().optional(),
+      per_page: z.int().positive().optional(),
+      count: z.int().nonnegative().optional(),
+      total_count: z.int().nonnegative().optional(),
+      total_pages: z.int().nonnegative().optional(),
+      cursor: z.string().nullish(),
+      next_cursor: z.string().nullish(),
+    })
+    .optional(),
+});
+function checkedBody({ status, body }: ApiResponse, page: number): unknown {
+  if (!Number.isInteger(status) || status < 200 || status >= 300)
+    throw new IncompleteListingError("httpError", { page, status });
+  return body;
 }
-
-async function fetchSinglePageCloudflareListing<TItem>(
+function parseWorkerPage<TItem>(
+  response: ApiResponse,
+  page: number,
+  key: "items" | "deployments",
+  schema: z.ZodType<TItem>,
+): TItem[] {
+  const envelope = workerPageSchema.safeParse(checkedBody(response, page));
+  if (!envelope.success) throw new IncompleteListingError("malformedEnvelope", { page });
+  const { success, errors, result, result_info: info } = envelope.data;
+  if (!success || errors?.length) throw new IncompleteListingError("apiError", { page });
+  const items = z.array(schema).safeParse(result[key]);
+  if (!items.success) throw new IncompleteListingError("malformedEnvelope", { page });
+  if (info?.page !== undefined && info.page !== page)
+    throw new IncompleteListingError("truncatedPages", { page, received: info.page });
+  if (info?.count !== undefined && info.count !== items.data.length)
+    throw new IncompleteListingError("pageCountMismatch", {
+      page,
+      expected: info.count,
+      actual: items.data.length,
+    });
+  return items.data;
+}
+async function fetchWrappedVersionsListing(
   client: CloudflareApiClient,
   path: string,
-  itemSchema: z.ZodType<TItem>,
-  wrapper?: "deployments",
-): Promise<readonly TItem[]> {
-  const { status, body } = await client.fetchPage(path);
-  if (!Number.isInteger(status) || status < 200 || status >= 300)
-    throw new IncompleteListingError("httpError", { page: 1, status });
-  return assertCompleteCloudflarePage(
-    wrapper ? unwrapListing(body, wrapper, { page: 1 }) : body,
-    itemSchema,
-    { requireResultInfo: false },
-  );
+  perPage: number = 50,
+  maxPages: number = 50,
+): Promise<CloudflareStagingInventory["versions"]> {
+  if (!Number.isSafeInteger(maxPages) || maxPages < 1)
+    throw new IncompleteListingError("maxPagesExceeded");
+  if (!Number.isSafeInteger(perPage) || perPage < 1)
+    throw new IncompleteListingError("malformedEnvelope");
+  const collected: z.infer<typeof cloudflareWorkerVersionSchema>[] = [];
+  for (let page = 1; ; page++) {
+    const response = await client.fetchPage(path, { page, perPage });
+    const items = parseWorkerPage(response, page, "items", cloudflareWorkerVersionSchema);
+    for (const item of items) collected.push(item);
+    // A short or empty page ends the listing even at the request limit.
+    if (items.length < perPage) return collected;
+    if (page >= maxPages) throw new IncompleteListingError("maxPagesExceeded", { page });
+  }
+}
+
+async function fetchLatestWorkerDeployment(
+  client: CloudflareApiClient,
+  path: string,
+): Promise<z.infer<typeof cloudflareWorkerDeploymentSchema>> {
+  // Older pages describe deployment history and do not affect current traffic.
+  const response = await client.fetchPage(path);
+  const [latest] = parseWorkerPage(response, 1, "deployments", cloudflareWorkerDeploymentSchema);
+  if (!latest) throw new IncompleteListingError("malformedEnvelope", { page: 1 });
+  return latest;
 }
 
 // Pagination order alone must not look like a namespace change during reconciliation.
@@ -164,21 +204,12 @@ export async function listCloudflareStagingInventory(
 ): Promise<InventoryResult> {
   const { perPage, maxPages, approvedAccountId, approvedAccountName, workerName, pinnedVersionId } =
     input;
-  function list<TItem>(
-    path: string,
-    schema: z.ZodType<TItem>,
-    shape: "array" | "items" = "array",
-  ): Promise<readonly TItem[]> {
+  function list<TItem>(path: string, schema: z.ZodType<TItem>): Promise<readonly TItem[]> {
     return fetchCompleteCloudflareListing(
-      async (req): Promise<ApiResponse> => {
-        const query = perPage === undefined ? req : { ...req, perPage };
-        const { status, body } = await client.fetchPage(path, query);
-        if (shape === "items" && Number.isInteger(status) && status >= 200 && status < 300)
-          return { status, body: unwrapListing(body, "items", query) };
-        return { status, body };
-      },
+      (req): Promise<ApiResponse> =>
+        client.fetchPage(path, perPage === undefined ? req : { ...req, perPage }),
       schema,
-      { requireResultInfo: shape === "array", ...(maxPages === undefined ? {} : { maxPages }) },
+      { requireResultInfo: true, ...(maxPages === undefined ? {} : { maxPages }) },
     );
   }
   const accounts = await list("/accounts", cloudflareAccountSchema);
@@ -191,10 +222,10 @@ export async function listCloudflareStagingInventory(
     throw new IncompleteListingError("accountMismatch", { accountCount: accounts.length });
   const root = `/accounts/${encodeURIComponent(approvedAccountId)}`;
   const scripts = `${root}/workers/scripts`;
-  const workers = await fetchSinglePageCloudflareListing(
-    client,
-    scripts,
+  const workers = assertCompleteCloudflarePage(
+    checkedBody(await client.fetchPage(scripts), 1),
     cloudflareWorkerScriptSchema,
+    { requireResultInfo: false },
   );
   const d1Databases = await list(`${root}/d1/database`, cloudflareD1DatabaseSchema);
   const kvNamespaces = await list(`${root}/storage/kv/namespaces`, cloudflareKvNamespaceSchema);
@@ -205,18 +236,12 @@ export async function listCloudflareStagingInventory(
   const script =
     workerName === undefined ? undefined : `${scripts}/${encodeURIComponent(workerName)}`;
   const versions = script
-    ? await list(`${script}/versions`, cloudflareWorkerVersionSchema, "items")
+    ? await fetchWrappedVersionsListing(client, `${script}/versions`, perPage, maxPages)
     : [];
-  const deployments = script
-    ? await fetchSinglePageCloudflareListing(
-        client,
-        `${script}/deployments`,
-        cloudflareWorkerDeploymentSchema,
-        "deployments",
-      )
-    : [];
-  // The supplied deployment listing is newest first.
-  const activeWeights = deployments[0]?.versions ?? [];
+  const latestDeployment = script
+    ? await fetchLatestWorkerDeployment(client, `${script}/deployments`)
+    : undefined;
+  const activeWeights = latestDeployment?.versions ?? [];
   const pinnedVersionHealthy =
     workerName !== undefined &&
     pinnedVersionId !== undefined &&
@@ -293,6 +318,7 @@ async function printInventory(): Promise<void> {
   const nameEnv = values["approved-account-name-env"];
   const baseUrl = values["base-url"];
   const client = createCloudflareApiClient(baseUrl === undefined ? { token } : { token, baseUrl });
+  const pageSize = z.coerce.number().int().min(10).max(100);
   const positive = z.coerce.number().int().positive();
   const { inventory } = await listCloudflareStagingInventory(client, {
     productPin: id.parse(values["product-pin"]),
@@ -302,7 +328,7 @@ async function printInventory(): Promise<void> {
     ...(values["pinned-version-id"] === undefined
       ? {}
       : { pinnedVersionId: id.parse(values["pinned-version-id"]) }),
-    ...(values["per-page"] === undefined ? {} : { perPage: positive.parse(values["per-page"]) }),
+    ...(values["per-page"] === undefined ? {} : { perPage: pageSize.parse(values["per-page"]) }),
     ...(values["max-pages"] === undefined ? {} : { maxPages: positive.parse(values["max-pages"]) }),
   });
   const json = JSON.stringify(inventory);
