@@ -41,6 +41,7 @@ const cloudflareResultInfoSchema = z.strictObject({
 const cloudflareListEnvelopeSchema = z.strictObject({
   success: z.boolean(),
   errors: z.array(z.unknown()).optional(),
+  messages: z.array(z.unknown()).optional(),
   result: z.unknown(),
   result_info: cloudflareResultInfoSchema.optional(),
 });
@@ -49,6 +50,7 @@ interface ListingPage<TItem> {
   readonly items: readonly TItem[];
   readonly info: z.infer<typeof cloudflareResultInfoSchema>;
   readonly nextCursor: string | undefined;
+  readonly hasCompletenessSignal: boolean;
 }
 
 interface PageOptions {
@@ -82,7 +84,15 @@ function parseListingPage<TItem>(
   if (info.cursor && info.next_cursor && info.cursor !== info.next_cursor)
     throw new IncompleteListingError("truncatedCursor", { page });
 
-  return { items: items.data, info, nextCursor: info.next_cursor || info.cursor || undefined };
+  // An explicit null or empty cursor ends pagination. An absent key says nothing.
+  const hasCursorKey = Object.hasOwn(info, "cursor") || Object.hasOwn(info, "next_cursor");
+  return {
+    items: items.data,
+    info,
+    nextCursor: info.next_cursor || info.cursor || undefined,
+    hasCompletenessSignal:
+      info.total_count !== undefined || info.total_pages !== undefined || hasCursorKey,
+  };
 }
 
 function checkTotalCount(expected: number | undefined, actual: number): void {
@@ -95,10 +105,14 @@ export function assertCompleteCloudflarePage<TItem>(
   itemSchema: z.ZodType<TItem>,
   options: PageOptions = {},
 ): readonly TItem[] {
-  const { items, info, nextCursor } = parseListingPage(envelope, itemSchema, {
-    ...options,
-    page: 1,
-  });
+  const parsed = parseListingPage(envelope, itemSchema, { ...options, page: 1 });
+  const { items, info, nextCursor } = parsed;
+  if (!parsed.hasCompletenessSignal) {
+    if (info.per_page !== undefined && items.length >= info.per_page)
+      throw new IncompleteListingError("truncatedPages", { page: 1 });
+    if (options.requireResultInfo)
+      throw new IncompleteListingError("missingResultInfo", { page: 1 });
+  }
   if (
     info.total_pages !== undefined &&
     (info.total_pages > 1 || (info.total_pages === 0 && items.length > 0))
@@ -127,6 +141,7 @@ export async function fetchCompleteCloudflareListing<TItem>(
   const seenCursors = new Set<string>();
   let totalPages: number | undefined;
   let totalCount: number | undefined;
+  let sawCompletenessSignal = false;
   let request: PageRequest = { page: 1 };
 
   while (true) {
@@ -135,7 +150,9 @@ export async function fetchCompleteCloudflareListing<TItem>(
     if (!Number.isInteger(status)) throw new IncompleteListingError("httpError", { page });
     if (status < 200 || status >= 300)
       throw new IncompleteListingError("httpError", { page, status });
-    const { items, info, nextCursor } = parseListingPage(body, itemSchema, { ...options, page });
+    const parsed = parseListingPage(body, itemSchema, { ...options, page });
+    const { items, info, nextCursor } = parsed;
+    sawCompletenessSignal ||= parsed.hasCompletenessSignal;
 
     // An omitted total cannot cancel a promise made on an earlier page.
     totalPages ??= info.total_pages;
@@ -148,21 +165,37 @@ export async function fetchCompleteCloudflareListing<TItem>(
     const emptyListing = page === 1 && totalPages === 0 && items.length === 0;
     if (totalPages !== undefined && page > totalPages && !emptyListing)
       throw new IncompleteListingError("truncatedPages", { page });
+    if (
+      totalPages === undefined &&
+      totalCount === undefined &&
+      !parsed.hasCompletenessSignal &&
+      info.per_page !== undefined &&
+      items.length >= info.per_page
+    )
+      throw new IncompleteListingError("truncatedPages", { page });
 
     for (const item of items) collected.push(item);
+    if (totalCount !== undefined && collected.length > totalCount)
+      checkTotalCount(totalCount, collected.length);
     if (nextCursor) {
       if (seenCursors.has(nextCursor)) throw new IncompleteListingError("cursorCycle", { page });
       if (page >= maxPages || (totalPages !== undefined && page >= totalPages))
         throw new IncompleteListingError("truncatedCursor", { page });
       seenCursors.add(nextCursor);
       request = { page: page + 1, cursor: nextCursor };
-    } else if (totalPages !== undefined && page < totalPages) {
-      if (page >= maxPages) throw new IncompleteListingError("maxPagesExceeded", { page });
-      request = { page: page + 1 };
-    } else {
+      continue;
+    }
+
+    const moreItems = totalCount !== undefined && collected.length < totalCount && items.length > 0;
+    const morePages = totalPages !== undefined ? page < totalPages : moreItems;
+    if (!morePages) {
+      if (options.requireResultInfo && !sawCompletenessSignal)
+        throw new IncompleteListingError("missingResultInfo", { page });
       checkTotalCount(totalCount, collected.length);
       return collected;
     }
+    if (page >= maxPages) throw new IncompleteListingError("maxPagesExceeded", { page });
+    request = { page: page + 1 };
   }
 }
 

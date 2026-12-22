@@ -13,7 +13,9 @@ function refuses(reason: IncompleteListingReason): (error: unknown) => boolean {
   return (error: unknown): boolean => {
     assert.ok(error instanceof IncompleteListingError);
     assert.equal(error.reason, reason);
-    assert.doesNotMatch(JSON.stringify([error.message, error.details]), /private-/u);
+    const diagnostic = JSON.stringify([error.message, error.details]);
+    assert.doesNotMatch(diagnostic, /private-/u);
+    assert.doesNotMatch(diagnostic, new RegExp(approvedAccount.id, "u"));
     return true;
   };
 }
@@ -23,7 +25,7 @@ type PageRequest = Parameters<PageFetcher>[0];
 type ListingResponse = Awaited<ReturnType<PageFetcher>>;
 
 function response(result: unknown, info: unknown, status = 200): ListingResponse {
-  return { status, body: { success: true, result, result_info: info } };
+  return { status, body: { success: true, errors: [], messages: [], result, result_info: info } };
 }
 
 test("single page validates and returns parsed items, including an empty listing", (): void => {
@@ -53,6 +55,7 @@ for (const [label, body, reason] of [
   ["API errors", { success: true, result: [], errors: ["private-error"] }, "apiError"],
   ["invalid success flag", { success: 1, result: [] }, "malformedEnvelope"],
   ["unknown field", { success: true, result: [], extra: true }, "malformedEnvelope"],
+  ["invalid messages", { success: true, messages: "private-bad", result: [] }, "malformedEnvelope"],
   ["invalid result", response({}, {}).body, "malformedEnvelope"],
   ["invalid item", response(["one", 2], {}).body, "malformedEnvelope"],
   ["negative count", response([], { count: -1 }).body, "malformedEnvelope"],
@@ -74,6 +77,102 @@ for (const [label, body, reason] of [
         assertCompleteCloudflarePage(body, z.string(), { requireResultInfo: true }),
       refuses(reason),
     );
+  });
+}
+
+for (const [label, listing, options, reason] of [
+  ["full page", response(["a", "b"], { page: 1, per_page: 2, count: 2 }), {}, "truncatedPages"],
+  [
+    "full page with required metadata",
+    response(["a", "b"], { page: 1, per_page: 2, count: 2 }),
+    { requireResultInfo: true },
+    "truncatedPages",
+  ],
+  ["empty metadata", response(["a"], {}), { requireResultInfo: true }, "missingResultInfo"],
+] as const) {
+  test(`single page refuses ${label} without a completeness signal`, (): void => {
+    assert.throws(
+      (): readonly string[] => assertCompleteCloudflarePage(listing.body, z.string(), options),
+      refuses(reason),
+    );
+  });
+
+  test(`listing refuses ${label} without a completeness signal`, async (): Promise<void> => {
+    await assert.rejects(
+      fetchCompleteCloudflareListing(
+        async (): Promise<ListingResponse> => listing,
+        z.string(),
+        options,
+      ),
+      refuses(reason),
+    );
+  });
+}
+
+test("explicit terminal cursors complete a full page without totals", async (): Promise<void> => {
+  for (const terminal of [{ cursor: null }, { next_cursor: "" }]) {
+    const listing = response(["a"], { per_page: 1, ...terminal });
+    const options = { requireResultInfo: true };
+    assert.deepEqual(assertCompleteCloudflarePage(listing.body, z.string(), options), ["a"]);
+    const items = await fetchCompleteCloudflareListing(
+      async (): Promise<ListingResponse> => listing,
+      z.string(),
+      options,
+    );
+    assert.deepEqual(items, ["a"]);
+  }
+});
+
+test("an earlier cursor covers a short final page but cannot certify a full one", async (): Promise<void> => {
+  function listWithLastPage(perPage: number): Promise<readonly number[]> {
+    return fetchCompleteCloudflareListing(
+      async ({ page }: PageRequest): Promise<ListingResponse> =>
+        page === 1
+          ? response([1], { cursor: "private-next" })
+          : response([2], { page, per_page: perPage }),
+      z.number(),
+      { requireResultInfo: true },
+    );
+  }
+  assert.deepEqual(await listWithLastPage(2), [1, 2]);
+  await assert.rejects(listWithLastPage(1), refuses("truncatedPages"));
+});
+
+test("total_count alone drives paging through a short final page", async (): Promise<void> => {
+  const requests: PageRequest[] = [];
+  const result = await fetchCompleteCloudflareListing(
+    async (request: PageRequest): Promise<ListingResponse> => {
+      requests.push(request);
+      return request.page === 1
+        ? response([1, 2], { page: 1, per_page: 2, count: 2, total_count: 3 })
+        : response([3], { page: 2, per_page: 2, count: 1, total_count: 3 });
+    },
+    z.number(),
+    { requireResultInfo: true, maxPages: 2 },
+  );
+  assert.deepEqual(requests, [{ page: 1 }, { page: 2 }]);
+  assert.deepEqual(result, [1, 2, 3]);
+});
+
+for (const [label, second, reason] of [
+  ["empty page", [], "countMismatch"],
+  ["page limit", [2], "maxPagesExceeded"],
+  ["overflow", [2, 3, 4], "countMismatch"],
+] as const) {
+  test(`total_count alone stops on ${label}`, async (): Promise<void> => {
+    const pages: number[] = [];
+    await assert.rejects(
+      fetchCompleteCloudflareListing(
+        async ({ page }: PageRequest): Promise<ListingResponse> => {
+          pages.push(page);
+          return response(page === 1 ? [1] : second, { page, total_count: 3 });
+        },
+        z.number(),
+        { maxPages: 2 },
+      ),
+      refuses(reason),
+    );
+    assert.deepEqual(pages, [1, 2]);
   });
 }
 
@@ -217,6 +316,20 @@ const policy = {
   candidateNames: ["new-worker", "new-database"],
 };
 
+test("the approved ID alone suffices when no account name is required", async (context: TestContext): Promise<void> => {
+  const onMutate = context.mock.fn(async (): Promise<string> => "created");
+  const result = await guardStagingMutation({
+    approvedAccountId: approvedAccount.id,
+    accountsListing: [approvedAccount],
+    existingNames: [],
+    neverTouchNames: [],
+    candidateNames: ["new-worker"],
+    onMutate,
+  });
+  assert.equal(result, "created");
+  assert.equal(onMutate.mock.callCount(), 1);
+});
+
 for (const [label, accountsListing] of [
   ["empty", []],
   ["ambiguous", [approvedAccount, approvedAccount]],
@@ -309,7 +422,9 @@ for (const source of sources) {
   for (const [reason, info, status] of [
     ["maxPagesExceeded", { page: 1, total_pages: 2 }, 200],
     ["truncatedCursor", { next_cursor: "private-cursor" }, 200],
-    ["countMismatch", { total_count: 2 }, 200],
+    ["countMismatch", { total_pages: 1, total_count: 2 }, 200],
+    ["truncatedPages", { page: 1, per_page: 1, count: 1 }, 200],
+    ["missingResultInfo", {}, 200],
     ["httpError", {}, 500],
   ] as const) {
     test(`V1.4 stops on ${source} ${reason} before mutation`, async (context: TestContext): Promise<void> => {
