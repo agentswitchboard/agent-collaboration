@@ -206,8 +206,16 @@ impl CommandCore {
         admitted: &Admitted,
         request_id: &str,
     ) -> Option<RequestStatusOutcome> {
-        if state.unrecorded_stops.contains_key(request_id) {
-            return Some(RequestStatusOutcome::StopMayHaveBeenSent);
+        if let Some(stop) = state.unrecorded_stops.get(request_id) {
+            return (stop.sender == admitted.person)
+                .then_some(RequestStatusOutcome::StopMayHaveBeenSent);
+        }
+        let stage = state
+            .stages
+            .iter()
+            .find(|(_, stage)| stage.request_id() == request_id);
+        if stage.is_some_and(|(_, stage)| stage.sender != admitted.person) {
+            return None;
         }
         let receipt = match self.writer.receipt(&admitted.log_key, request_id).await {
             Ok(receipt) => receipt,
@@ -232,11 +240,7 @@ impl CommandCore {
         if self.writer.recording_health(&admitted.log_key).is_behind() {
             return Some(RequestStatusOutcome::CannotTellYet);
         }
-        let stage = state
-            .stages
-            .iter()
-            .find(|(_, stage)| stage.request_id() == request_id)
-            .map(|(stage_id, _)| stage_id.clone());
+        let stage = stage.map(|(stage_id, _)| stage_id.clone());
         let stage_id = stage.as_ref().and_then(|stage_id| {
             self.take_stage(state, stage_id).map(|mut stage| {
                 stage.retire(RetiredStageEnd::StatusQuestion);
