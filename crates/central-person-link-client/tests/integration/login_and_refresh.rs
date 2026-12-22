@@ -17,8 +17,8 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use central_person_link_client::{
-    FleetCredentialError, FleetCredentialStore, FleetLoginError, PersonLinkClient, PersonLinkError,
-    RefreshUncertainty,
+    ExpectedCredential, FleetCredentialError, FleetCredentialStore, FleetLoginError,
+    PersonLinkClient, PersonLinkError, RefreshUncertainty,
 };
 use collaboration_central_conformance::signin_fixtures::fresh_request_id;
 use serde::Deserialize;
@@ -203,7 +203,10 @@ async fn login_replaces_an_item_this_build_cannot_read_with_one_that_caches_the_
         let login = LoginIssuer::start(&mut issuer);
         let store = FixtureCredential::empty();
         store
-            .compare_and_save(None, &serde_json::to_vec(&unreadable).unwrap())
+            .compare_and_save(
+                ExpectedCredential::Absent,
+                &serde_json::to_vec(&unreadable).unwrap(),
+            )
             .unwrap();
         let mut client = issuer.client(store.clone());
         assert_eq!(
@@ -306,7 +309,9 @@ async fn login_waiting_for_the_browser_cannot_overwrite_a_newly_saved_item() {
     let (show, shown) = oneshot::channel();
     let browser = async {
         let address: Url = shown.await.unwrap();
-        store.compare_and_save(None, &newer).unwrap();
+        store
+            .compare_and_save(ExpectedCredential::Absent, &newer.bytes)
+            .unwrap();
         let callback = login.callback(&address, &issuer.origin);
         let response = reqwest::Client::new().get(callback).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -321,7 +326,9 @@ async fn login_waiting_for_the_browser_cannot_overwrite_a_newly_saved_item() {
     );
 
     assert_eq!(login.exchange_attempts.load(Ordering::SeqCst), 1);
-    assert!(store.load().unwrap().unwrap().as_slice() == newer.as_slice());
+    let retained = store.load().unwrap().unwrap();
+    assert!(retained.bytes.as_slice() == newer.bytes.as_slice());
+    assert_eq!(retained.observed_label, newer.observed_label);
     assert_eq!(
         result,
         Err(FleetLoginError::Credential(FleetCredentialError::Changed))
@@ -388,11 +395,15 @@ async fn stale_refresh_successor_cannot_replace_a_newer_login() {
     let (result, ()) = tokio::join!(client.list_workspaces(), async {
         gate.committed.notified().await;
         let loaded = store.load().unwrap().unwrap();
-        store.compare_and_save(Some(&loaded), &newer).unwrap();
+        store
+            .compare_and_save(ExpectedCredential::Observed(&loaded), &newer.bytes)
+            .unwrap();
         gate.release.notify_one();
     });
 
-    assert!(store.load().unwrap().unwrap().as_slice() == newer.as_slice());
+    let retained = store.load().unwrap().unwrap();
+    assert!(retained.bytes.as_slice() == newer.bytes.as_slice());
+    assert_eq!(retained.observed_label, newer.observed_label);
     assert_eq!(
         result.unwrap_err(),
         PersonLinkError::Credential(FleetCredentialError::Changed)

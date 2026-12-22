@@ -15,14 +15,32 @@ use crate::{
     dpop_proof::{DpopKey, ProofRequest},
 };
 
+/// The label belongs to the same read as the bytes. Its format may differ from
+/// the label this build would generate for those bytes.
+#[derive(Clone)]
+pub struct LoadedCredential {
+    pub bytes: Zeroizing<Vec<u8>>,
+    pub observed_label: Option<String>,
+}
+
+pub enum ExpectedCredential<'a> {
+    Absent,
+    /// Refresh, marker and rollback writes require a matching Keychain label.
+    /// A missing label returns `FleetCredentialError::Changed`.
+    Observed(&'a LoadedCredential),
+    /// Explicit `central login` matches the observed label when present.
+    /// Only this operation can replace an unlabeled item by service and account.
+    ReplaceExisting(&'a LoadedCredential),
+}
+
 /// The Rust Central login item. Saving must atomically match the expected item or its absence.
 pub trait FleetCredentialStore: Send + Sync + 'static {
-    fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, FleetCredentialError>;
+    fn load(&self) -> Result<Option<LoadedCredential>, FleetCredentialError>;
     fn compare_and_save(
         &self,
-        expected: Option<&[u8]>,
+        expected: ExpectedCredential<'_>,
         replacement: &[u8],
-    ) -> Result<(), FleetCredentialError>;
+    ) -> Result<LoadedCredential, FleetCredentialError>;
     /// The file whose exclusive lock serializes refreshes of this item. Every
     /// process that uses the same item must return the same path.
     fn refresh_lock_path(&self) -> &Path;
@@ -248,9 +266,25 @@ pub(crate) enum TokenGrant<'grant> {
     },
 }
 
+pub(crate) enum OwnedExpectedCredential {
+    Absent,
+    Observed(LoadedCredential),
+    ReplaceExisting(LoadedCredential),
+}
+
+impl OwnedExpectedCredential {
+    fn as_borrowed(&self) -> ExpectedCredential<'_> {
+        match self {
+            Self::Absent => ExpectedCredential::Absent,
+            Self::Observed(loaded) => ExpectedCredential::Observed(loaded),
+            Self::ReplaceExisting(loaded) => ExpectedCredential::ReplaceExisting(loaded),
+        }
+    }
+}
+
 pub(crate) async fn load_item(
     store: Arc<dyn FleetCredentialStore>,
-) -> Result<Option<Zeroizing<Vec<u8>>>, FleetCredentialError> {
+) -> Result<Option<LoadedCredential>, FleetCredentialError> {
     tokio::task::spawn_blocking(move || store.load())
         .await
         .map_err(|_| FleetCredentialError::Read)?
@@ -258,14 +292,11 @@ pub(crate) async fn load_item(
 
 pub(crate) async fn save_item(
     store: Arc<dyn FleetCredentialStore>,
-    expected: Option<Zeroizing<Vec<u8>>>,
+    expected: OwnedExpectedCredential,
     replacement: Zeroizing<Vec<u8>>,
-) -> Result<(), FleetCredentialError> {
+) -> Result<LoadedCredential, FleetCredentialError> {
     tokio::task::spawn_blocking(move || {
-        store.compare_and_save(
-            expected.as_ref().map(|bytes| bytes.as_slice()),
-            &replacement,
-        )
+        store.compare_and_save(expected.as_borrowed(), &replacement)
     })
     .await
     .map_err(|_| FleetCredentialError::Save)?
@@ -273,10 +304,10 @@ pub(crate) async fn save_item(
 
 pub(crate) async fn save_login(
     store: Arc<dyn FleetCredentialStore>,
-    expected: Option<Zeroizing<Vec<u8>>>,
+    expected: OwnedExpectedCredential,
     private_key: Zeroizing<String>,
     tokens: FleetTokenExchange,
-) -> Result<(), FleetCredentialError> {
+) -> Result<LoadedCredential, FleetCredentialError> {
     let credential = StoredFleetCredential::Ready {
         private_key,
         refresh_token: tokens.refresh_token,

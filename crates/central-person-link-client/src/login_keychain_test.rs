@@ -1,6 +1,7 @@
 use security_framework::os::macos::keychain::CreateOptions;
 
 use super::*;
+use crate::dpop_proof::sha256_base64url;
 
 fn isolated_keychain() -> (tempfile::TempDir, SecKeychain) {
     let directory = tempfile::tempdir().unwrap();
@@ -70,22 +71,31 @@ fn keychain_update_that_ignores_the_expected_value_would_overwrite_a_newer_item(
     let (_directory, keychain) = isolated_keychain();
     let item = fixture_item("fixture-issuer|fixture-client");
     assert!(item.load_from(&keychain).unwrap().is_none());
-    item.save_in(&keychain, None, b"first").unwrap();
+    item.save_in(&keychain, ExpectedCredential::Absent, b"first")
+        .unwrap();
     let predecessor = item.load_from(&keychain).unwrap().unwrap();
 
-    item.save_in(&keychain, Some(&predecessor), b"next")
-        .unwrap();
+    item.save_in(
+        &keychain,
+        ExpectedCredential::Observed(&predecessor),
+        b"next",
+    )
+    .unwrap();
 
-    assert_eq!(
-        item.save_in(&keychain, Some(&predecessor), b"stale"),
+    assert!(matches!(
+        item.save_in(
+            &keychain,
+            ExpectedCredential::Observed(&predecessor),
+            b"stale"
+        ),
         Err(FleetCredentialError::Changed)
-    );
-    assert_eq!(
-        item.save_in(&keychain, None, b"stale"),
+    ));
+    assert!(matches!(
+        item.save_in(&keychain, ExpectedCredential::Absent, b"stale"),
         Err(FleetCredentialError::Changed)
-    );
+    ));
     assert_eq!(
-        item.load_from(&keychain).unwrap().unwrap().as_slice(),
+        item.load_from(&keychain).unwrap().unwrap().bytes.as_slice(),
         b"next"
     );
 }
@@ -101,14 +111,136 @@ fn using_the_node_service_would_read_and_change_the_node_item() {
     let item = fixture_item(account);
 
     assert!(item.load_from(&keychain).unwrap().is_none());
-    item.save_in(&keychain, None, b"rust fixture").unwrap();
+    item.save_in(&keychain, ExpectedCredential::Absent, b"rust fixture")
+        .unwrap();
 
     let (node, _) = keychain
         .find_generic_password(node_service, account)
         .unwrap();
     assert_eq!(node.as_ref(), b"node fixture");
     assert_eq!(
-        item.load_from(&keychain).unwrap().unwrap().as_slice(),
+        item.load_from(&keychain).unwrap().unwrap().bytes.as_slice(),
         b"rust fixture"
     );
+}
+
+fn seed_item(keychain: &SecKeychain, item: &LoginKeychainCredential, label: Option<&str>) {
+    let mut add = ItemAddOptions::new(ItemAddValue::Data {
+        class: ItemClass::generic_password(),
+        data: CFData::from_buffer(b"pre-cutover"),
+    });
+    add.set_location(Location::FileKeychain(keychain.clone()))
+        .set_service(FLEET_SERVICE)
+        .set_account_name(&item.account);
+    if let Some(label) = label {
+        add.set_label(label);
+    }
+    add.add().unwrap();
+}
+
+fn load_sha256_item(keychain: &SecKeychain, item: &LoginKeychainCredential) -> LoadedCredential {
+    let label = format!("{FLEET_SERVICE}:{}", sha256_base64url(b"pre-cutover"));
+    seed_item(keychain, item, Some(&label));
+    let loaded = item.load_from(keychain).unwrap().unwrap();
+    assert_eq!(loaded.bytes.as_slice(), b"pre-cutover");
+    assert_eq!(loaded.observed_label, Some(label));
+    loaded
+}
+
+fn assert_sha512_item(loaded: &LoadedCredential, expected: &[u8]) {
+    assert_eq!(loaded.bytes.as_slice(), expected);
+    assert_eq!(loaded.observed_label, Some(version_label(expected)));
+}
+
+#[test]
+fn refresh_matches_the_observed_sha256_label_and_writes_sha512() {
+    let (_directory, keychain) = isolated_keychain();
+    let item = fixture_item("refresh");
+    let loaded = load_sha256_item(&keychain, &item);
+
+    let saved = item
+        .save_in(
+            &keychain,
+            ExpectedCredential::Observed(&loaded),
+            b"refreshed",
+        )
+        .unwrap();
+
+    assert_sha512_item(&saved, b"refreshed");
+    assert_sha512_item(&item.load_from(&keychain).unwrap().unwrap(), b"refreshed");
+}
+
+#[test]
+fn explicit_login_matches_the_observed_sha256_label_and_writes_sha512() {
+    let (_directory, keychain) = isolated_keychain();
+    let item = fixture_item("login");
+    let loaded = load_sha256_item(&keychain, &item);
+
+    let saved = item
+        .save_in(
+            &keychain,
+            ExpectedCredential::ReplaceExisting(&loaded),
+            b"logged-in",
+        )
+        .unwrap();
+
+    assert_sha512_item(&saved, b"logged-in");
+    assert_sha512_item(&item.load_from(&keychain).unwrap().unwrap(), b"logged-in");
+}
+
+#[test]
+fn a_changed_label_blocks_both_refresh_and_explicit_login() {
+    let (_directory, keychain) = isolated_keychain();
+    let item = fixture_item("concurrent-writer");
+    let stale = load_sha256_item(&keychain, &item);
+    item.save_in(&keychain, ExpectedCredential::Observed(&stale), b"newer")
+        .unwrap();
+
+    for expected in [
+        ExpectedCredential::Observed(&stale),
+        ExpectedCredential::ReplaceExisting(&stale),
+    ] {
+        assert!(matches!(
+            item.save_in(&keychain, expected, b"race"),
+            Err(FleetCredentialError::Changed)
+        ));
+        assert_sha512_item(&item.load_from(&keychain).unwrap().unwrap(), b"newer");
+    }
+}
+
+#[test]
+fn only_explicit_login_can_replace_an_unlabeled_item() {
+    let (_directory, keychain) = isolated_keychain();
+    for (account, label) in [("omitted-label", None), ("empty-label", Some(""))] {
+        let item = fixture_item(account);
+        seed_item(&keychain, &item, label);
+        let unlabeled = item.load_from(&keychain).unwrap().unwrap();
+        assert_eq!(unlabeled.observed_label, None);
+        assert_eq!(unlabeled.bytes.as_slice(), b"pre-cutover");
+
+        assert!(matches!(
+            item.save_in(
+                &keychain,
+                ExpectedCredential::Observed(&unlabeled),
+                b"refresh-attempt"
+            ),
+            Err(FleetCredentialError::Changed)
+        ));
+        let unchanged = item.load_from(&keychain).unwrap().unwrap();
+        assert_eq!(unchanged.bytes.as_slice(), b"pre-cutover");
+        assert_eq!(unchanged.observed_label, None);
+
+        let saved = item
+            .save_in(
+                &keychain,
+                ExpectedCredential::ReplaceExisting(&unlabeled),
+                b"login-replacement",
+            )
+            .unwrap();
+        assert_sha512_item(&saved, b"login-replacement");
+        assert_sha512_item(
+            &item.load_from(&keychain).unwrap().unwrap(),
+            b"login-replacement",
+        );
+    }
 }
