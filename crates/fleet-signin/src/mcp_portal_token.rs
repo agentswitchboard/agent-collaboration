@@ -159,7 +159,7 @@ impl<Ed: Ed25519Verification, Keys: IssuerKeySource> McpPortalTokenVerifier<Ed, 
         if self.issuer.is_empty() {
             return Err(McpPortalTokenRefusal::Unconfigured);
         }
-        if token.len() > 16_384 || token.starts_with("pcv1.") {
+        if token.len() > 16_384 || token.starts_with("pcv2.") {
             return Err(Rejected);
         }
         let (input, signature) = token.rsplit_once('.').ok_or(Rejected)?;
