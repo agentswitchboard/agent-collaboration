@@ -14,7 +14,10 @@ import { fileURLToPath } from "node:url";
 
 import { z } from "zod";
 
-import { codexBundleSchema } from "../schema-audit/codex-pairing-transcription.ts";
+import {
+  codexBundleSchema,
+  codexPairingSchema,
+} from "../schema-audit/codex-pairing-transcription.ts";
 import { checkCodexBindings, writeCodexBindings } from "./codex-generated-files.ts";
 import type { RustBindingItem } from "./codex-rust-binding.ts";
 import { generatedRustHeader, renderRustModules, rustLineCount } from "./codex-rust-modules.ts";
@@ -33,11 +36,11 @@ test("two offline generations match the committed shared binding closure", (): v
   assert.deepEqual(renderCodexBindings(schema, pairing), generated);
   const source = [...generated.values()].join("\n");
   const definitions = source.match(/^\/\/ #\/definitions\/v2\/\w+$/gm);
-  assert.equal(definitions?.length, 113);
-  assert.equal(new Set(definitions).size, 113);
-  assert.equal(source.match(/impl super::CodexRequest for /g)?.length, 4);
-  assert.equal(source.match(/impl super::CodexServerNotification for /g)?.length, 5);
-  for (const [name, module] of generated) assert.ok(rustLineCount(module) <= 1000, name);
+  assert.equal(definitions?.length, 143);
+  assert.equal(new Set(definitions).size, 143);
+  assert.equal(source.match(/impl super::CodexRequest for /g)?.length, 9);
+  assert.equal(source.match(/impl super::CodexServerNotification for /g)?.length, 8);
+  for (const [name, module] of generated) assert.ok(rustLineCount(module) < 1000, name);
   checkCodexBindings(committed, generated, `${committed}.rs`);
 });
 
@@ -244,6 +247,111 @@ test("semantic validation refuses unsupported constraints and unresolved payload
 
 const definitionFields = z.looseObject({ properties: z.record(z.string(), z.unknown()) });
 const taggedBranches = z.looseObject({ oneOf: z.array(definitionFields) });
+
+test("account roots keep tagged login payloads, optional params and distinct open object roles", (): void => {
+  const source = [...renderCodexBindings(schema, pairing).values()].join("\n");
+  assert.match(source, /LoginAccountParams \{\s+"apiKey" => ApiKey\(ApiKeyLoginAccountParams\)/);
+  assert.match(
+    source,
+    /LoginAccountResponse \{\s+"apiKey" => ApiKey\(ApiKeyLoginAccountResponse\)/,
+  );
+  assert.match(source, /pub struct LogoutAccountParams;/);
+  assert.match(source, /codex_object! \{\s+LogoutAccountResponse \{\s*\}/);
+  assert.match(
+    source,
+    /pub type ThreadExtra = std::collections::BTreeMap<String, super::OpaqueJson>;/,
+  );
+  assert.match(
+    source,
+    /#\[serde\(transparent\)\]\s+pub struct NullableGetAccountRateLimitsParams\(pub Option<GetAccountRateLimitsParams>\);/,
+  );
+  assert.match(source, /"NO_CONSTRAINT" => Ok\(Self::NoConstraint\)/);
+});
+
+test("login titles reject unsafe syntax and collisions after normalization", (): void => {
+  const bundle = codexBundleSchema.parse(JSON.parse(schema));
+  const login = taggedBranches.parse(bundle.definitions.v2.LoginAccountParams);
+  const [first, ...others] = login.oneOf;
+  assert.ok(first);
+  for (const [title, error] of [
+    ["ApiKey::Login-Params", /title/],
+    ["Chatgpt_LoginAccountParams", /duplicate generated Rust type ChatgptLoginAccountParams/],
+    ["Account_UpdatedNotification", /duplicate generated Rust type AccountUpdatedNotification/],
+  ] as const) {
+    bundle.definitions.v2.LoginAccountParams = {
+      ...login,
+      oneOf: [{ ...first, title }, ...others],
+    };
+    assert.throws(() => renderCodexBindings(JSON.stringify(bundle), pairing), error);
+  }
+});
+
+test("logout rejects pairing drift even when the envelope still accepts null", (): void => {
+  const pairs = codexPairingSchema.parse(JSON.parse(pairing));
+  const logout = pairs.clientRequests.find((entry) => entry.method === "account/logout");
+  assert.ok(logout && logout.bundle.kind === "exported");
+  logout.paramsType = "v2::GetAccountParams";
+  const render = (): ReadonlyMap<string, string> =>
+    renderCodexBindings(schema, JSON.stringify(pairs));
+  assert.throws(render, /account\/logout: pairing/);
+  logout.bundle.paramsDefinition = "#/definitions/v2/GetAccountParams";
+  assert.throws(render, /account\/logout: pairing/);
+});
+
+test("optional account params reject a required field, a missing null arm or a different reference", (): void => {
+  for (const method of ["account/logout", "account/rateLimits/read"]) {
+    const bundle = codexBundleSchema.parse(JSON.parse(schema));
+    const envelope = bundle.definitions.ClientRequest.oneOf.find(
+      (entry) => entry.properties.method.enum[0] === method,
+    );
+    assert.ok(envelope);
+    const render = (): ReadonlyMap<string, string> =>
+      renderCodexBindings(JSON.stringify(bundle), pairing);
+    envelope.required = ["id", "method", "params"];
+    assert.throws(render, /pairing params disagree/);
+    envelope.required = ["id", "method"];
+    envelope.properties.params = { $ref: "#/definitions/v2/GetAccountRateLimitsParams" };
+    assert.throws(render, /pairing params disagree/);
+    envelope.properties.params = {
+      anyOf: [{ $ref: "#/definitions/v2/GetAccountParams" }, { type: "null" }],
+    };
+    assert.throws(render, /pairing params disagree/);
+  }
+});
+
+test("rate limit wrapper must name the same object as the nullable envelope", (): void => {
+  const bundle = codexBundleSchema.parse(JSON.parse(schema));
+  const render = (): ReadonlyMap<string, string> =>
+    renderCodexBindings(JSON.stringify(bundle), pairing);
+  const wrapper = bundle.definitions.v2.NullableGetAccountRateLimitsParams;
+  bundle.definitions.v2.NullableGetAccountRateLimitsParams = {
+    anyOf: [{ $ref: "#/definitions/v2/GetAccountParams" }, { type: "null" }],
+  };
+  assert.throws(render, /NullableGetAccountRateLimitsParams/);
+  bundle.definitions.v2.NullableGetAccountRateLimitsParams = {
+    anyOf: [{ $ref: "#/definitions/v2/GetAccountRateLimitsParams" }, { type: "string" }],
+  };
+  assert.throws(render, /NullableGetAccountRateLimitsParams: unsupported definition/);
+  bundle.definitions.v2.NullableGetAccountRateLimitsParams = wrapper;
+  bundle.definitions.v2.GetAccountRateLimitsParams = { type: "string" };
+  assert.throws(render, /GetAccountRateLimitsParams: expected an object/);
+});
+
+test("selected roots reject unrelated scalar, map and untagged shapes", (): void => {
+  for (const [name, shape] of [
+    ["GetAccountResponse", { type: "string" }],
+    ["GetAccountParams", { type: "object" }],
+    ["LoginAccountResponse", { type: "object", properties: {} }],
+    ["LoginAccountParams", { oneOf: [{ type: "string", enum: ["apiKey"] }] }],
+  ] as const) {
+    const bundle = codexBundleSchema.parse(JSON.parse(schema));
+    bundle.definitions.v2[name] = shape;
+    assert.throws(
+      () => renderCodexBindings(JSON.stringify(bundle), pairing),
+      new RegExp(name + ": expected"),
+    );
+  }
+});
 
 const notificationBranches = z.looseObject({
   oneOf: z.array(

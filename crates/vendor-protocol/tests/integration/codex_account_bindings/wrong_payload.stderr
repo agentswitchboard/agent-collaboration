@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+ --> tests/integration/codex_account_bindings/wrong_payload.rs:7:36
+  |
+7 |     let _: LogoutAccountResponse = GetAccountParams::decode_response(b"{}").unwrap();
+  |            ---------------------   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `LogoutAccountResponse`, found `GetAccountResponse`
+  |            |
+  |            expected due to this
+
+error[E0308]: mismatched types
+ --> tests/integration/codex_account_bindings/wrong_payload.rs:9:9
+  |
+8 |     let _: AccountUpdatedNotification =
+  |            -------------------------- expected due to this
+9 |         AccountLoginCompletedNotification::decode_params(b"{}").unwrap();
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `AccountUpdatedNotification`, found `AccountLoginCompletedNotification`

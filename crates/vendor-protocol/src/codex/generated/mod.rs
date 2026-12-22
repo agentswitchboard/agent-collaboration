@@ -31,11 +31,15 @@ pub use thread_item::*;
 mod agent_message_response_item;
 pub use agent_message_response_item::*;
 
-// WorkspaceWriteSandboxPolicy through TurnStartParams in dependency order.
+// WorkspaceWriteSandboxPolicy through AmazonBedrockAccessKeysLoginAccountParams in dependency order.
 mod workspace_write_sandbox_policy;
 pub use workspace_write_sandbox_policy::*;
 
-// TurnStartedNotification through AgentMessageDeltaNotification in dependency order.
+// ApiKeyLoginAccountResponse through LogoutAccountParams in dependency order.
+mod api_key_login_account_response;
+pub use api_key_login_account_response::*;
+
+// TurnStartedNotification through AccountLoginCompletedNotification in dependency order.
 mod observation_events;
 pub use observation_events::*;
 
@@ -46,3 +50,13 @@ mod pair_thread_read;
 mod pair_thread_resume;
 
 mod pair_turn_start;
+
+mod pair_account_login_start;
+
+mod pair_account_login_cancel;
+
+mod pair_account_logout;
+
+mod pair_account_read;
+
+mod pair_account_rate_limits_read;

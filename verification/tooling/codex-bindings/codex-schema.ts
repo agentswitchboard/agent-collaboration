@@ -1,8 +1,11 @@
 import { z } from "zod";
 
-const typeName = z.string().regex(/^[A-Z][A-Za-z0-9]*$/);
+const typeName = z
+  .string()
+  .regex(/^[A-Z][A-Za-z0-9]*(?:(?:v2::|_)[A-Z][A-Za-z0-9]*)*$/)
+  .transform((title) => title.replaceAll(/v2::|_/g, ""));
 const fieldName = z.string().regex(/^_?[a-z][A-Za-z0-9]*(?:_[a-z0-9]+)*$/);
-const enumValue = z.string().regex(/^[a-z][A-Za-z0-9]*(?:[-_][a-z0-9]+)*$/);
+const enumValue = z.string().regex(/^(?:[a-z][A-Za-z0-9]*(?:[-_][a-z0-9]+)*|[A-Z]+(?:_[A-Z]+)+)$/);
 export const definitionRef = z.string().regex(/^#\/definitions\/v2\/[A-Z][A-Za-z0-9]*$/);
 
 const schemaMetadata = z.looseObject({
@@ -57,7 +60,7 @@ const openObjectSchema = z.strictObject({ type: z.literal("object") });
 const nullableTypes = z.looseObject({
   type: z.tuple([z.enum(["string", "boolean", "integer", "array", "object"]), z.literal("null")]),
 });
-const nullableReference = z.strictObject({
+export const nullableReference = z.strictObject({
   anyOf: z.tuple([referenceSchema, z.strictObject({ type: z.literal("null") })]),
 });
 const taggedObjectSchema = z.strictObject({
@@ -127,6 +130,7 @@ export interface WrappedBranch {
 
 export type Definition =
   | ObjectDefinition
+  | { readonly kind: "nullableObject"; readonly pointer: string }
   | { readonly kind: "enum"; readonly variants: readonly string[] }
   | { readonly kind: "nonEmptyString" }
   | { readonly kind: "alias"; readonly shape: ValueShape }
@@ -365,6 +369,14 @@ function parseDefinition(schema: unknown, pointer: string): NamedDefinition {
   if (object.success) {
     return { name, description, definition: parseObject(object.data, pointer) };
   }
+  const nullable = nullableReference.safeParse(shape);
+  if (nullable.success) {
+    const inner = nullable.data.anyOf[0].$ref;
+    if (name !== `Nullable${definitionName(inner)}`) {
+      throw new Error(`${pointer}: nullable wrapper disagrees with ${inner}`);
+    }
+    return { name, description, definition: { kind: "nullableObject", pointer: inner } };
+  }
   if (nonEmptyStringSchema.safeParse(shape).success) {
     return { name, description, definition: { kind: "nonEmptyString" } };
   }
@@ -391,6 +403,14 @@ function parseDefinition(schema: unknown, pointer: string): NamedDefinition {
     };
   }
   if (openObjectSchema.safeParse(shape).success) {
+    // Logout acknowledges success with an object. ThreadExtra instead carries arbitrary entries.
+    if (name === "LogoutAccountResponse") {
+      return {
+        name,
+        description,
+        definition: parseObject({ type: "object", properties: {} }, pointer),
+      };
+    }
     return {
       name,
       description,
@@ -417,6 +437,8 @@ function references(shape: ValueShape): readonly string[] {
 
 export function definitionReferences(definition: Definition): readonly string[] {
   switch (definition.kind) {
+    case "nullableObject":
+      return [definition.pointer];
     case "object":
       return definition.fields.flatMap((field) => references(field.shape));
     case "alias":
@@ -450,6 +472,12 @@ export function reachableDefinitions(
     const parsed = parseDefinition(definitions[name], pointer);
     visiting.add(pointer);
     for (const child of definitionReferences(parsed.definition)) visit(child);
+    if (
+      parsed.definition.kind === "nullableObject" &&
+      resolved.get(parsed.definition.pointer)?.definition.kind !== "object"
+    ) {
+      throw new Error(`${parsed.definition.pointer}: expected an object inside ${name}`);
+    }
     visiting.delete(pointer);
     resolved.set(pointer, parsed);
   }

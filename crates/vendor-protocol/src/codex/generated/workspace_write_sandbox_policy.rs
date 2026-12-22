@@ -760,3 +760,125 @@ codex_object! {
         turn_trigger: Option<Option<String>>,
     }
 }
+
+// #/definitions/v2/LoginAppBrand
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub enum LoginAppBrand {
+    #[serde(rename = "codex")]
+    Codex,
+    #[serde(rename = "chatgpt")]
+    Chatgpt,
+}
+
+impl<'de> Deserialize<'de> for LoginAppBrand {
+    fn deserialize<Decoder: serde::Deserializer<'de>>(
+        decoder: Decoder,
+    ) -> Result<Self, Decoder::Error> {
+        let tag = String::deserialize(decoder)?;
+        match tag.as_str() {
+            "codex" => Ok(Self::Codex),
+            "chatgpt" => Ok(Self::Chatgpt),
+            _ => Err(serde::de::Error::unknown_variant(
+                &tag,
+                &["codex", "chatgpt"],
+            )),
+        }
+    }
+}
+
+codex_object! {
+    ApiKeyLoginAccountParams {
+        #[serde(rename = "apiKey")]
+        api_key: String,
+    }
+}
+
+codex_object! {
+    ChatgptLoginAccountParams {
+        #[serde(
+            rename = "appBrand",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        app_brand: Option<Option<LoginAppBrand>>,
+        #[serde(
+            rename = "codexStreamlinedLogin",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        codex_streamlined_login: Option<bool>,
+        #[serde(
+            rename = "useHostedLoginSuccessPage",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        use_hosted_login_success_page: Option<bool>,
+    }
+}
+
+impl ChatgptLoginAccountParams {
+    /// Effective value using the schema default when the field is absent.
+    #[must_use]
+    pub fn app_brand(&self) -> Option<&LoginAppBrand> {
+        self.app_brand.as_ref().and_then(Option::as_ref)
+    }
+}
+
+codex_object! {
+    ChatgptDeviceCodeLoginAccountParams {
+    }
+}
+
+codex_object! {
+    /// [UNSTABLE] FOR OPENAI INTERNAL USE ONLY - DO NOT USE. The access token must contain the same scopes that Codex-managed ChatGPT auth tokens have.
+    ChatgptAuthTokensLoginAccountParams {
+        /// Access token (JWT) supplied by the client. This token is used for backend API requests and email extraction.
+        #[serde(rename = "accessToken")]
+        access_token: String,
+        /// Workspace/account identifier supplied by the client.
+        #[serde(rename = "chatgptAccountId")]
+        chatgpt_account_id: String,
+        /// Optional plan type supplied by the client.
+        ///
+        /// When `null`, Codex attempts to derive the plan type from access-token claims. If unavailable, the plan defaults to `unknown`.
+        #[serde(
+            rename = "chatgptPlanType",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        chatgpt_plan_type: Option<Option<String>>,
+    }
+}
+
+codex_object! {
+    /// [UNSTABLE] Managed Amazon Bedrock login is experimental.
+    AmazonBedrockLoginAccountParams {
+        #[serde(rename = "apiKey")]
+        api_key: String,
+        #[serde(rename = "region")]
+        region: String,
+    }
+}
+
+codex_object! {
+    /// [UNSTABLE] Managed Amazon Bedrock AWS access key login is experimental.
+    AmazonBedrockAccessKeysLoginAccountParams {
+        #[serde(rename = "accessKeyId")]
+        access_key_id: String,
+        #[serde(rename = "region")]
+        region: String,
+        #[serde(rename = "secretAccessKey")]
+        secret_access_key: String,
+        #[serde(
+            rename = "sessionToken",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        session_token: Option<Option<String>>,
+    }
+}
