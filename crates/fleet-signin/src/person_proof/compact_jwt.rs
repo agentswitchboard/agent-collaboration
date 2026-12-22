@@ -1,4 +1,4 @@
-//! Compact JWS parsing shared by the person token and its DPoP proof.
+//! Compact JWS parsing for person-link bearers.
 use super::refusal::PersonRequestRefusal;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::de::DeserializeOwned;
@@ -66,13 +66,4 @@ pub fn uuid_v7(value: &str, refusal: PersonRequestRefusal) -> Result<Uuid, Perso
         return Err(refusal);
     }
     Ok(id)
-}
-
-/// A UUIDv7's embedded Unix-millisecond timestamp.
-pub(crate) fn uuid_v7_millis(id: Uuid) -> Option<i64> {
-    let (seconds, nanos) = id.get_timestamp()?.to_unix();
-    let millis = seconds
-        .checked_mul(1000)?
-        .checked_add(u64::from(nanos / 1_000_000))?;
-    i64::try_from(millis).ok()
 }

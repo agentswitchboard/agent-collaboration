@@ -61,7 +61,7 @@ pub(crate) async fn fleet_access(
         .await?
         .ok_or(FleetCredentialError::Missing)?;
     let StoredFleetCredential::Ready {
-        private_key,
+        ml_dsa_65_seed,
         refresh_token,
         access,
     } = decode_item(&loaded.bytes)?
@@ -69,7 +69,7 @@ pub(crate) async fn fleet_access(
         // Nobody holds the lock, so this marker is a refresh that may have spent the token.
         return Err(FleetCredentialError::SignInAgain(RefreshUncertainty::NoSavedSuccessor).into());
     };
-    let key = DpopKey::import(&private_key)?;
+    let key = DpopKey::import(&ml_dsa_65_seed)?;
     if demand.accepts(&access, clock) {
         return Ok(FleetAccessGrant::new(access, key));
     }
@@ -81,7 +81,7 @@ pub(crate) async fn fleet_access(
         deadline,
         SavedLogin {
             loaded,
-            private_key,
+            ml_dsa_65_seed,
             refresh_token,
             key,
         },
@@ -100,12 +100,12 @@ async fn saved_access(
     };
     match decode_item(&loaded.bytes) {
         Ok(StoredFleetCredential::Ready {
-            private_key,
+            ml_dsa_65_seed,
             access,
             ..
         }) if demand.accepts(&access, clock) => Ok(Some(FleetAccessGrant::new(
             access,
-            DpopKey::import(&private_key)?,
+            DpopKey::import(&ml_dsa_65_seed)?,
         ))),
         _ => Ok(None),
     }
@@ -113,7 +113,7 @@ async fn saved_access(
 
 struct SavedLogin {
     loaded: LoadedCredential,
-    private_key: Zeroizing<String>,
+    ml_dsa_65_seed: Zeroizing<String>,
     refresh_token: Zeroizing<String>,
     key: DpopKey,
 }
@@ -128,7 +128,7 @@ async fn refresh_while_locked(
 ) -> Result<FleetAccessGrant, PersonLinkError> {
     let SavedLogin {
         loaded,
-        private_key,
+        ml_dsa_65_seed,
         refresh_token,
         key,
     } = saved;
@@ -194,7 +194,7 @@ async fn refresh_while_locked(
     save_login(
         store,
         OwnedExpectedCredential::Observed(saved_marker),
-        private_key,
+        ml_dsa_65_seed,
         tokens,
     )
     .await

@@ -25,8 +25,8 @@ use fleet_identity_protocol::{HarnessKind, OrganizationId};
 use fleet_rpc::Envelope;
 use fleet_runtime::{ClockIds, FleetRuntime};
 use fleet_runtime_ports::{
-    Clock, Es256Verification, IssuerKeySource, KeyFetchFailure, MlDsa65Verification, ProofJwk,
-    RawJwks, SignatureValidity, SyncTime, VerifyFailure,
+    Clock, IssuerKeySource, KeyFetchFailure, MlDsa65Verification, RawJwks, SignatureValidity,
+    SyncTime, VerifyFailure,
 };
 use fleet_signin::{
     FleetPermission, IssuerKeyCache, IssuerSignatureVerifier,
@@ -95,17 +95,6 @@ impl MlDsa65Verification for LinkSignatures {
         )
     }
 }
-impl Es256Verification for LinkSignatures {
-    async fn verify_es256(
-        &self,
-        _: &ProofJwk,
-        _: &[u8],
-        _: &[u8],
-    ) -> Result<SignatureValidity, VerifyFailure> {
-        panic!("link bearers do not carry a DPoP proof")
-    }
-}
-
 fn signed(key: &PqdsaKeyPair, typ: &str, claims: Value) -> String {
     let header = json!({"typ":typ,"alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"});
     let encode = |value: Value| URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value).unwrap());
@@ -139,7 +128,6 @@ async fn admitted_gateway() -> (
         ),
         PersonRequestVerifier::new(
             signatures(),
-            LinkSignatures,
             clock.clone(),
             PersonRequestPolicy {
                 issuer: ISSUER.into(),

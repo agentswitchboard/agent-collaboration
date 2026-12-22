@@ -38,7 +38,7 @@ pub(crate) async fn login(
 ) -> Result<(), FleetLoginError> {
     let (redirect, address) = target.loopback_redirect()?;
     let expected_item = load_item(store.clone()).await?;
-    let (key, private_key) = DpopKey::generate()?;
+    let (key, ml_dsa_65_seed) = DpopKey::generate()?;
     let verifier = oauth_nonce()?;
     let state = oauth_nonce()?;
     let listener = TcpListener::bind(address)
@@ -84,7 +84,7 @@ pub(crate) async fn login(
         Some(loaded) => OwnedExpectedCredential::ReplaceExisting(loaded),
         None => OwnedExpectedCredential::Absent,
     };
-    save_login(store, expected, private_key, tokens).await?;
+    save_login(store, expected, ml_dsa_65_seed, tokens).await?;
     Ok(())
 }
 

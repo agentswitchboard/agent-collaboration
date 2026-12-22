@@ -50,7 +50,7 @@ pub trait FleetCredentialStore: Send + Sync + 'static {
 #[serde(tag = "state", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum StoredFleetCredential {
     Ready {
-        private_key: Zeroizing<String>,
+        ml_dsa_65_seed: Zeroizing<String>,
         refresh_token: Zeroizing<String>,
         access: CachedFleetAccess,
     },
@@ -305,11 +305,11 @@ pub(crate) async fn save_item(
 pub(crate) async fn save_login(
     store: Arc<dyn FleetCredentialStore>,
     expected: OwnedExpectedCredential,
-    private_key: Zeroizing<String>,
+    ml_dsa_65_seed: Zeroizing<String>,
     tokens: FleetTokenExchange,
 ) -> Result<LoadedCredential, FleetCredentialError> {
     let credential = StoredFleetCredential::Ready {
-        private_key,
+        ml_dsa_65_seed,
         refresh_token: tokens.refresh_token,
         access: tokens.access,
     };

@@ -1,8 +1,5 @@
 //! Read-only person admission policy, before any proof reservation or domain write.
-use super::{
-    compact_jwt::MAX_SAFE_INTEGER,
-    verifier::{PersonProofFacts, in_request_window},
-};
+use super::{compact_jwt::MAX_SAFE_INTEGER, verifier::in_request_window};
 use central_storage::StoreFailure;
 use fleet_identity_protocol::UnixSeconds;
 use serde::{Deserialize, Serialize};
@@ -230,22 +227,6 @@ pub struct PersonAdmissionFacts<'request> {
     pub request_time_ms: i64,
     pub proof_time_ms: i64,
     pub effective_expiry_ms: i64,
-}
-
-impl<'request> From<&'request PersonProofFacts> for PersonAdmissionFacts<'request> {
-    fn from(proof: &'request PersonProofFacts) -> Self {
-        Self {
-            authorization_subject_id: &proof.authorization_subject_id,
-            person_revision: proof.person_revision,
-            organization_revision: proof.organization_revision,
-            permission_policy_digest: &proof.permission_policy_digest,
-            permissions: &proof.permissions,
-            second_factor_at: proof.second_factor_at,
-            request_time_ms: proof.request_time_ms,
-            proof_time_ms: proof.proof_time_ms,
-            effective_expiry_ms: proof.effective_expiry_ms,
-        }
-    }
 }
 
 #[cfg(test)]

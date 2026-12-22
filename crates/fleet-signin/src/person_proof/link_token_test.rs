@@ -5,9 +5,7 @@ use crate::IssuerSignatureVerifier;
 use crate::issuer_test_support::{TestIssuerCrypto, issuer_signature};
 use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use fleet_runtime_ports::{
-    Clock, KeyFetchFailure, ProofJwk, RawJwks, SignatureValidity, SyncTime, VerifyFailure,
-};
+use fleet_runtime_ports::{Clock, KeyFetchFailure, RawJwks, SyncTime};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -24,20 +22,6 @@ struct FixedClock;
 impl Clock for FixedClock {
     fn now(&self) -> SyncTime {
         SyncTime::from_unix_millis(NOW * 1000)
-    }
-}
-
-#[derive(Clone)]
-struct NoProofs;
-impl Es256Verification for NoProofs {
-    async fn verify_es256(
-        &self,
-        _key: &ProofJwk,
-        _signed: &[u8],
-        _signature: &[u8],
-    ) -> Result<SignatureValidity, VerifyFailure> {
-        // A link bearer carries no DPoP proof; nothing may call this.
-        Ok(SignatureValidity::Invalid)
     }
 }
 
@@ -60,7 +44,7 @@ impl IssuerKeySource for CountedKeys {
 }
 
 struct Fixture {
-    verifier: PersonProofVerifier<TestIssuerCrypto, NoProofs, CountedKeys>,
+    verifier: PersonProofVerifier<TestIssuerCrypto, CountedKeys>,
     key: PqdsaKeyPair,
     fetches: Arc<AtomicUsize>,
     organization: OrganizationId,
@@ -80,7 +64,6 @@ fn fixture() -> Fixture {
             Arc::<IssuerKeyCache>::default(),
             clock.clone(),
         ),
-        NoProofs,
         clock,
         super::super::PersonRequestPolicy {
             issuer: ISSUER.into(),
@@ -412,54 +395,23 @@ async fn gateway_profile_binds_a_machine_only_on_the_cli_route() {
 }
 
 #[tokio::test]
-async fn invalid_issuer_and_proof_headers_are_refused_without_a_key_fetch() {
+async fn invalid_link_headers_are_refused_without_a_key_fetch() {
     let fixture = fixture();
     let token = sign(&fixture.key, &claims(PersonClientType::Web));
-    let proof = |alg: &str, typ: &str| {
-        let jwk = json!({"kty":"EC","crv":"P-256","x":URL_SAFE_NO_PAD.encode([1;32]),"y":URL_SAFE_NO_PAD.encode([2;32])});
-        let head = URL_SAFE_NO_PAD.encode(json!({"typ":typ,"alg":alg,"jwk":jwk}).to_string());
-        format!("{head}.e30.AA")
-    };
-    let admin = |token: &str| format!("DPoP {token}");
-    for (bad, reason) in [
-        (
-            proof("EdDSA", "dpop+jwt"),
-            PersonRequestRefusal::UnsupportedHeader,
-        ),
-        (
-            proof("ES256", "JWT"),
-            PersonRequestRefusal::UnsupportedHeader,
-        ),
-        ("malformed".into(), PersonRequestRefusal::MalformedJwt),
-    ] {
-        assert_eq!(
-            fixture
-                .verifier
-                .verify("/admin", "POST", &admin(&token), &bad)
-                .await
-                .unwrap_err(),
-            reason
-        );
-    }
     let (_, rest) = token.split_once('.').unwrap();
-    for (alg, kid) in [
-        ("EdDSA", "019f0000-0000-7000-8000-00000000aa07"),
-        ("ML-DSA-65", "legacy"),
+    let kid = "019f0000-0000-7000-8000-00000000aa07";
+    for header in [
+        json!({"alg":"EdDSA","kid":kid,"typ":"at+jwt"}),
+        json!({"alg":"ML-DSA-65","kid":"legacy","typ":"at+jwt"}),
+        json!({"alg":"ML-DSA-65","kid":kid,"typ":"JWT"}),
+        json!({"alg":"ML-DSA-65","kid":kid}),
     ] {
-        let head = URL_SAFE_NO_PAD.encode(json!({"alg":alg,"kid":kid,"typ":"at+jwt"}).to_string());
+        let head = URL_SAFE_NO_PAD.encode(header.to_string());
         let bad = format!("{head}.{rest}");
         assert_eq!(
             fixture
                 .verifier
                 .verify_person_link(&bad, expectation(&fixture, PersonClientType::Web))
-                .await
-                .unwrap_err(),
-            PersonRequestRefusal::UnsupportedHeader
-        );
-        assert_eq!(
-            fixture
-                .verifier
-                .verify("/admin", "POST", &admin(&bad), &proof("ES256", "dpop+jwt"))
                 .await
                 .unwrap_err(),
             PersonRequestRefusal::UnsupportedHeader

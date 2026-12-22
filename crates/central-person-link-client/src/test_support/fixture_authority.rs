@@ -3,11 +3,8 @@ use crate::{
 };
 use aws_lc_rs::{
     digest::{SHA256, SHA512, digest},
-    rand::SystemRandom,
-    signature::{
-        ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65,
-        ML_DSA_65_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
-    },
+    rand::{SecureRandom, SystemRandom},
+    signature::{KeyPair, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair, UnparsedPublicKey},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde_json::{Value, json};
@@ -63,20 +60,15 @@ fn labeled_credential(bytes: Zeroizing<Vec<u8>>) -> LoadedCredential {
 
 impl FixtureCredential {
     pub fn new() -> Arc<Self> {
-        let random = SystemRandom::new();
-        let pkcs8 =
-            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).unwrap();
-        let key =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref()).unwrap();
+        let mut seed = Zeroizing::new([0u8; 32]);
+        SystemRandom::new().fill(seed.as_mut()).unwrap();
+        let key = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, seed.as_slice()).unwrap();
         let public = key.public_key().as_ref();
-        let coordinates = json!({
-            "crv":"P-256", "kty":"EC", "x":B64.encode(public.get(1..33).unwrap()),
-            "y":B64.encode(public.get(33..65).unwrap()),
-        });
-        let jkt = sha256_url(&serde_json::to_vec(&coordinates).unwrap());
+        assert_eq!(public.len(), 1_952);
+        let jkt = akp_thumbprint(&B64.encode(public));
         let stored = json!({
             "state":"ready",
-            "private_key":B64.encode(pkcs8.as_ref()),
+            "ml_dsa_65_seed":B64.encode(seed.as_slice()),
             "refresh_token":fresh_request_id(INITIAL_SECONDS),
             "access":{"token":EXPIRED_INITIAL_ACCESS, "expires_at_seconds":INITIAL_SECONDS},
         });
@@ -258,6 +250,16 @@ pub(super) fn verify_dpop(
     )
 }
 
+fn akp_thumbprint(encoded_public: &str) -> String {
+    let canonical = format!(r#"{{"alg":"ML-DSA-65","kty":"AKP","pub":"{encoded_public}"}}"#);
+    sha256_url(canonical.as_bytes())
+}
+
+fn canonical_bytes(encoded: &str) -> Option<Vec<u8>> {
+    let bytes = B64.decode(encoded).ok()?;
+    (B64.encode(&bytes) == encoded).then_some(bytes)
+}
+
 pub fn verify_dpop_key(
     proof: &str,
     public_key: &[u8],
@@ -267,26 +269,42 @@ pub fn verify_dpop_key(
     at: i64,
     access_token: Option<&str>,
 ) -> Option<uuid::Uuid> {
+    if proof.len() > 12_288 {
+        return None;
+    }
     let (signing_input, signature) = proof.rsplit_once('.')?;
     let (header, claims) = signing_input.split_once('.')?;
-    let header = decode_segment(header)?;
-    let claims = decode_segment(claims)?;
-    if header.get("typ")?.as_str()? != "dpop+jwt"
-        || header.get("alg")?.as_str()? != "ES256"
-        || sha256_url(&serde_json::to_vec(header.get("jwk")?).ok()?) != jkt
+    if claims.contains('.') {
+        return None;
+    }
+    let header: Value = serde_json::from_slice(&canonical_bytes(header)?).ok()?;
+    let claims: Value = serde_json::from_slice(&canonical_bytes(claims)?).ok()?;
+    let signature = canonical_bytes(signature)?;
+    let jwk = header.get("jwk")?;
+    let encoded_public = jwk.get("pub")?.as_str()?;
+    if signature.len() != 3_309
+        || header.as_object()?.len() != 3
+        || header.get("typ")? != "dpop+jwt"
+        || header.get("alg")? != "ML-DSA-65"
+        || jwk.as_object()?.len() != 3
+        || jwk.get("alg")? != "ML-DSA-65"
+        || jwk.get("kty")? != "AKP"
+        || public_key.len() != 1_952
+        || canonical_bytes(encoded_public)? != public_key
+        || akp_thumbprint(encoded_public) != jkt
         || claims.get("htm")?.as_str()? != method
         || claims.get("htu")?.as_str()? != url
         || claims.get("iat")?.as_i64()? != at
         || claims.get("intent").is_some()
-        || claims.get("ath").and_then(Value::as_str)
+        || claims.get("ath")
             != access_token
-                .map(|token| sha256_url(token.as_bytes()))
-                .as_deref()
+                .map(|token| Value::String(sha256_url(token.as_bytes())))
+                .as_ref()
     {
         return None;
     }
-    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, public_key)
-        .verify(signing_input.as_bytes(), &B64.decode(signature).ok()?)
+    UnparsedPublicKey::new(&ML_DSA_65, public_key)
+        .verify(signing_input.as_bytes(), &signature)
         .ok()?;
     let id: uuid::Uuid = claims.get("jti")?.as_str()?.parse().ok()?;
     (id.get_version_num() == 7).then_some(id)

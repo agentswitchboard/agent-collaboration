@@ -453,22 +453,20 @@ async fn private_route_boundary(fixture: &Fixture) -> Result<()> {
         "/internal/machine-token-decisions",
     ] {
         public_url.set_path(path);
-        for authorized in [false, true] {
+        for with_owner_headers in [false, true] {
             let body = json!({"organizationId":organization,"operationId":operation});
             let mut request = public.post(public_url.clone()).json(&body);
-            if authorized {
-                for (name, value) in signed_owner.headers(
-                    path,
-                    &body,
-                    &signed::fresh_request_id(signed::NOW_SECONDS)?,
-                    signed::NOW_SECONDS,
-                )? {
-                    request = request.header(name, value);
-                }
+            if with_owner_headers {
+                // Central no longer verifies DPoP. Probe route isolation with a signed
+                // owner token and the same synthetic proof as the private-route checks.
+                let token = signed_owner.token(signed::NOW_SECONDS, &|_| {})?;
+                request = request
+                    .header("authorization", format!("DPoP {token}"))
+                    .header("dpop", "synthetic.dpop.proof");
             }
             if request.send().await?.status().as_u16() != 404 {
                 return Err(format!(
-                    "public listener exposed {path} with credentials={authorized}"
+                    "public listener exposed {path} with credentials={with_owner_headers}"
                 )
                 .into());
             }

@@ -1,7 +1,10 @@
 use security_framework::os::macos::keychain::CreateOptions;
 
 use super::*;
-use crate::dpop_proof::sha256_base64url;
+use crate::{
+    dpop_proof::{DpopKey, sha256_base64url},
+    fleet_credential::{CachedFleetAccess, StoredFleetCredential, decode_item, encode_item},
+};
 
 fn isolated_keychain() -> (tempfile::TempDir, SecKeychain) {
     let directory = tempfile::tempdir().unwrap();
@@ -124,10 +127,15 @@ fn using_the_node_service_would_read_and_change_the_node_item() {
     );
 }
 
-fn seed_item(keychain: &SecKeychain, item: &LoginKeychainCredential, label: Option<&str>) {
+fn seed_item(
+    keychain: &SecKeychain,
+    item: &LoginKeychainCredential,
+    bytes: &[u8],
+    label: Option<&str>,
+) {
     let mut add = ItemAddOptions::new(ItemAddValue::Data {
         class: ItemClass::generic_password(),
-        data: CFData::from_buffer(b"pre-cutover"),
+        data: CFData::from_buffer(bytes),
     });
     add.set_location(Location::FileKeychain(keychain.clone()))
         .set_service(FLEET_SERVICE)
@@ -140,7 +148,7 @@ fn seed_item(keychain: &SecKeychain, item: &LoginKeychainCredential, label: Opti
 
 fn load_sha256_item(keychain: &SecKeychain, item: &LoginKeychainCredential) -> LoadedCredential {
     let label = format!("{FLEET_SERVICE}:{}", sha256_base64url(b"pre-cutover"));
-    seed_item(keychain, item, Some(&label));
+    seed_item(keychain, item, b"pre-cutover", Some(&label));
     let loaded = item.load_from(keychain).unwrap().unwrap();
     assert_eq!(loaded.bytes.as_slice(), b"pre-cutover");
     assert_eq!(loaded.observed_label, Some(label));
@@ -189,6 +197,57 @@ fn explicit_login_matches_the_observed_sha256_label_and_writes_sha512() {
 }
 
 #[test]
+fn explicit_login_replaces_a_sha256_labeled_es256_item_with_a_reusable_ml_dsa_seed() {
+    let (_directory, keychain) = isolated_keychain();
+    let item = fixture_item("legacy-es256");
+    let legacy = br#"{"state":"ready","private_key":"legacy-es256-key","refresh_token":"old-refresh","access":{"token":"old.access.token","expires_at_seconds":1900000300}}"#;
+    let label = format!("{FLEET_SERVICE}:{}", sha256_base64url(legacy));
+    seed_item(&keychain, &item, legacy, Some(&label));
+    let loaded = item.load_from(&keychain).unwrap().unwrap();
+    assert_eq!(loaded.bytes.as_slice(), legacy);
+    assert_eq!(loaded.observed_label, Some(label));
+    assert!(matches!(
+        decode_item(&loaded.bytes),
+        Err(FleetCredentialError::InvalidStoredCredential)
+    ));
+
+    let (key, ml_dsa_65_seed) = DpopKey::generate().unwrap();
+    let encoded = encode_item(&StoredFleetCredential::Ready {
+        ml_dsa_65_seed,
+        refresh_token: Zeroizing::new("new-refresh".to_owned()),
+        access: CachedFleetAccess {
+            token: Zeroizing::new("new.access.token".to_owned()),
+            expires_at_seconds: 1_900_000_300,
+        },
+    })
+    .unwrap();
+    let saved = item
+        .save_in(
+            &keychain,
+            ExpectedCredential::ReplaceExisting(&loaded),
+            &encoded,
+        )
+        .unwrap();
+    assert_sha512_item(&saved, &encoded);
+    assert!(matches!(
+        item.save_in(
+            &keychain,
+            ExpectedCredential::ReplaceExisting(&loaded),
+            legacy
+        ),
+        Err(FleetCredentialError::Changed)
+    ));
+    let reloaded = item.load_from(&keychain).unwrap().unwrap();
+    assert_sha512_item(&reloaded, &encoded);
+    let StoredFleetCredential::Ready { ml_dsa_65_seed, .. } = decode_item(&reloaded.bytes).unwrap()
+    else {
+        panic!("explicit login must save a ready credential");
+    };
+    let imported = DpopKey::import(&ml_dsa_65_seed).unwrap();
+    assert_eq!(imported.thumbprint().unwrap(), key.thumbprint().unwrap());
+}
+
+#[test]
 fn a_changed_label_blocks_both_refresh_and_explicit_login() {
     let (_directory, keychain) = isolated_keychain();
     let item = fixture_item("concurrent-writer");
@@ -213,7 +272,7 @@ fn only_explicit_login_can_replace_an_unlabeled_item() {
     let (_directory, keychain) = isolated_keychain();
     for (account, label) in [("omitted-label", None), ("empty-label", Some(""))] {
         let item = fixture_item(account);
-        seed_item(&keychain, &item, label);
+        seed_item(&keychain, &item, b"pre-cutover", label);
         let unlabeled = item.load_from(&keychain).unwrap().unwrap();
         assert_eq!(unlabeled.observed_label, None);
         assert_eq!(unlabeled.bytes.as_slice(), b"pre-cutover");

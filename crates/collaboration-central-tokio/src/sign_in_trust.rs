@@ -1,7 +1,6 @@
 //! Native sign-in trust: real HTTP key publication and Fleet issuer cache.
 
 use crate::runtime_crypto::NativeMlDsa65;
-use crate::sign_in_crypto::NativeEs256;
 use collaboration_central_core::{
     SignInTrustSettings,
     organization_authority::{PersonLinkAudiences, SignInVerification, SignInVerifiers},
@@ -129,7 +128,6 @@ impl NativeSignInTrust {
         );
         let person_request_verifier = PersonRequestVerifier::new(
             signatures(),
-            NativeEs256,
             clock.clone(),
             PersonRequestPolicy {
                 issuer: self.settings.issuer.clone(),

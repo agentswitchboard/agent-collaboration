@@ -265,7 +265,7 @@ export const section: LedgerSection = {
       disposition: {
         kind: "excluded",
         reason:
-          "organization sign-in JWS fixtures (OAuth/JWT), not one of the four protocols: published_keys (30), claims (51) and stamp_header (72) hand-build Ed25519 JWKS and fleet-organization-stamp claims/headers with json!",
+          "organization sign-in JWS fixtures (OAuth/JWT), not one of the four protocols: published_keys (30), claims (51) and stamp_header (72) hand-build ML-DSA-65 JWKS and fleet-organization-stamp claims/headers with json!",
       },
       note: 'SignInKeys (159) serves the fixture key set over loopback; declared under #[cfg(all(feature = "signin-test-support", not(target_arch = "wasm32")))] at lib.rs:5',
     },
@@ -274,9 +274,9 @@ export const section: LedgerSection = {
       disposition: {
         kind: "excluded",
         reason:
-          "person token and DPoP proof fixtures (OAuth/JWT), not one of the four protocols: Person::token (86) and headers_with (121) hand-build at+jwt claims and dpop+jwt proofs with json!; create/lookup/records intents and create_body (142-154) are organization-admin request vectors",
+          "Person::token builds a signed at+jwt fixture for the Sign-in OAuth contract outside the four audited protocols.",
       },
-      note: "canonical (214) is an RFC 8785 encoder for fixture intents; ProofKey (157) is a P-256 key",
+      note: "The fixture uses a synthetic cnf.jkt for the person-fleet token.",
     },
     {
       file: `${R}signin_fixtures/statement_refusals.rs`,

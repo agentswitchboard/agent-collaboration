@@ -7,11 +7,11 @@ use super::{
     SecondFactorMethod,
     compact_jwt::{CompactJwt, MAX_SAFE_INTEGER, from_json, uuid_v7},
     refusal::PersonRequestRefusal,
-    verifier::{PersonHeaderPolicy, PersonLifetime, PersonProofVerifier, validate_person_lifetime},
+    verifier::{PersonLifetime, PersonProofVerifier, validate_person_lifetime},
 };
 use crate::{FenceRevision, FleetPermission};
 use fleet_identity_protocol::{OrganizationId, UnixMillis, UnixSeconds};
-use fleet_runtime_ports::{Es256Verification, IssuerKeySource, MlDsa65Verification};
+use fleet_runtime_ports::{IssuerKeySource, MlDsa65Verification};
 use serde::Deserialize;
 use uuid::Uuid;
 use workspace_ids::{MachineId, PersonId};
@@ -175,9 +175,7 @@ impl CheckedPersonLink {
     }
 }
 
-impl<Ml: MlDsa65Verification, Es: Es256Verification, Keys: IssuerKeySource>
-    PersonProofVerifier<Ml, Es, Keys>
-{
+impl<Ml: MlDsa65Verification, Keys: IssuerKeySource> PersonProofVerifier<Ml, Keys> {
     pub async fn verify_person_link(
         &self,
         token: &str,
@@ -187,7 +185,7 @@ impl<Ml: MlDsa65Verification, Es: Es256Verification, Keys: IssuerKeySource>
             return Err(PersonRequestRefusal::Policy);
         }
         let parsed = CompactJwt::parse(token)?;
-        let key_id = self.signed_token_key(&parsed, PersonHeaderPolicy::Link)?;
+        let key_id = self.signed_token_key(&parsed)?;
         if parsed.signature.len() != fleet_runtime_ports::ML_DSA_65_SIGNATURE_BYTES {
             return Err(PersonRequestRefusal::TokenSignature);
         }

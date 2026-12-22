@@ -251,3 +251,7 @@ impl HmacSha512 for NativeHmacSha512 {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "runtime_crypto_test.rs"]
+mod tests;

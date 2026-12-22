@@ -1,7 +1,7 @@
 use aws_lc_rs::{
     digest::{SHA256, digest},
     rand::{SecureRandom, SystemRandom},
-    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
+    signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::header::HeaderValue;
@@ -12,18 +12,23 @@ use zeroize::Zeroizing;
 
 use crate::{FleetCredentialError, clock_uuid};
 
+const ML_DSA_65_SEED_BYTES: usize = 32;
+const ML_DSA_65_PUBLIC_KEY_BYTES: usize = 1_952;
+const ML_DSA_65_SIGNATURE_BYTES: usize = 3_309;
+const MAX_DPOP_PROOF_BYTES: usize = 12_288;
+
 #[derive(Serialize)]
 struct PublicJwk {
-    // This order is part of RFC 7638 thumbprinting.
-    crv: &'static str,
+    // Lexicographic member order is part of RFC 7638 / draft-ietf-cose-dilithium thumbprinting.
+    alg: &'static str,
     kty: &'static str,
-    x: String,
-    y: String,
+    #[serde(rename = "pub")]
+    pub_key: String,
 }
 
 pub(crate) struct DpopKey {
     public: PublicJwk,
-    signing: EcdsaKeyPair,
+    signing: PqdsaKeyPair,
 }
 
 pub(crate) enum ProofRequest<'request> {
@@ -33,36 +38,40 @@ pub(crate) enum ProofRequest<'request> {
 
 impl DpopKey {
     pub(crate) fn generate() -> Result<(Self, Zeroizing<String>), FleetCredentialError> {
-        let document =
-            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
-                .map_err(|_| FleetCredentialError::Proof)?;
-        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(document.as_ref()));
+        let mut seed = Zeroizing::new([0u8; ML_DSA_65_SEED_BYTES]);
+        SystemRandom::new()
+            .fill(seed.as_mut())
+            .map_err(|_| FleetCredentialError::Proof)?;
+        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(seed.as_slice()));
         Ok((Self::import(&encoded)?, encoded))
     }
 
     pub(crate) fn import(encoded: &str) -> Result<Self, FleetCredentialError> {
         let invalid = FleetCredentialError::InvalidStoredCredential;
-        let document = Zeroizing::new(URL_SAFE_NO_PAD.decode(encoded).map_err(|_| invalid)?);
-        let signing = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &document)
-            .map_err(|_| invalid)?;
-        let public = signing.public_key().as_ref();
-        let [4, coordinates @ ..] = public else {
+        let decoded = Zeroizing::new(URL_SAFE_NO_PAD.decode(encoded).map_err(|_| invalid)?);
+        if decoded.len() != ML_DSA_65_SEED_BYTES
+            || Zeroizing::new(URL_SAFE_NO_PAD.encode(decoded.as_slice())).as_str() != encoded
+        {
             return Err(invalid);
-        };
-        let (x, y) = coordinates.split_at_checked(32).ok_or(invalid)?;
-        if y.len() != 32 {
+        }
+        let mut seed = Zeroizing::new([0u8; ML_DSA_65_SEED_BYTES]);
+        seed.copy_from_slice(&decoded);
+        let signing =
+            PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, seed.as_slice()).map_err(|_| invalid)?;
+        let public = signing.public_key().as_ref();
+        if public.len() != ML_DSA_65_PUBLIC_KEY_BYTES {
             return Err(invalid);
         }
         Ok(Self {
             public: PublicJwk {
-                crv: "P-256",
-                kty: "EC",
-                x: URL_SAFE_NO_PAD.encode(x),
-                y: URL_SAFE_NO_PAD.encode(y),
+                alg: "ML-DSA-65",
+                kty: "AKP",
+                pub_key: URL_SAFE_NO_PAD.encode(public),
             },
             signing,
         })
     }
+
     pub(crate) fn thumbprint(&self) -> Result<String, FleetCredentialError> {
         let canonical =
             serde_json::to_vec(&self.public).map_err(|_| FleetCredentialError::Proof)?;
@@ -93,34 +102,39 @@ impl DpopKey {
         }
 
         let now_ms = clock.now().unix_millis();
-        let (method, token_hash) = match request {
-            ProofRequest::TokenEndpoint => ("POST", None),
+        let token_hash = match request {
+            ProofRequest::TokenEndpoint => None,
             ProofRequest::CliWsToken { access_token } => {
-                ("POST", Some(sha256_base64url(access_token.as_bytes())))
+                Some(sha256_base64url(access_token.as_bytes()))
             }
         };
         let header = encode_segment(&DpopHeader {
             typ: "dpop+jwt",
-            alg: "ES256",
+            alg: self.public.alg,
             jwk: &self.public,
         })?;
         let claims = encode_segment(&DpopClaims {
             jti: clock_uuid(now_ms),
-            htm: method,
+            htm: "POST",
             htu: url.as_str(),
             iat: now_ms.div_euclid(1_000),
             ath: token_hash,
         })?;
         let input = format!("{header}.{claims}");
-        let signature = self
+        let mut signature = [0u8; ML_DSA_65_SIGNATURE_BYTES];
+        let written = self
             .signing
-            .sign(&SystemRandom::new(), input.as_bytes())
+            .sign(input.as_bytes(), &mut signature)
             .map_err(|_| FleetCredentialError::Proof)?;
-        let mut proof = HeaderValue::from_str(&format!(
-            "{input}.{}",
-            URL_SAFE_NO_PAD.encode(signature.as_ref())
-        ))
-        .map_err(|_| FleetCredentialError::Proof)?;
+        if written != ML_DSA_65_SIGNATURE_BYTES {
+            return Err(FleetCredentialError::Proof);
+        }
+        let proof_text = format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.as_slice()));
+        if proof_text.len() > MAX_DPOP_PROOF_BYTES {
+            return Err(FleetCredentialError::Proof);
+        }
+        let mut proof =
+            HeaderValue::from_str(&proof_text).map_err(|_| FleetCredentialError::Proof)?;
         proof.set_sensitive(true);
         Ok(proof)
     }

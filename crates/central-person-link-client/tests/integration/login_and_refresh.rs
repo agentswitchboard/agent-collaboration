@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use axum::{
     Form, Json, Router,
     extract::State,
@@ -139,16 +139,9 @@ async fn exchange_code(
         .and_then(decode_segment)
         .ok_or(refused)?;
     let jwk = header.get("jwk").ok_or(refused)?;
-    let mut public = vec![4];
-    for coordinate in ["x", "y"] {
-        let bytes = URL_SAFE_NO_PAD
-            .decode(jwk[coordinate].as_str().ok_or(refused)?)
-            .map_err(|_| refused)?;
-        if bytes.len() != 32 {
-            return Err(refused);
-        }
-        public.extend(bytes);
-    }
+    let public = URL_SAFE_NO_PAD
+        .decode(jwk["pub"].as_str().ok_or(refused)?)
+        .map_err(|_| refused)?;
     let jkt = sha256_url(&serde_json::to_vec(jwk).unwrap());
     verify_dpop_key(
         proof,
@@ -197,8 +190,12 @@ async fn log_in(
 async fn login_replaces_an_item_this_build_cannot_read_with_one_that_caches_the_access_token() {
     let older_ready =
         json!({"state":"ready", "private_key":"older-key", "refresh_token":"older-refresh"});
+    let legacy_es256 = json!({
+        "state":"ready", "private_key":"legacy-es256-key", "refresh_token":"older-refresh",
+        "access":{"token":"old.access","expires_at_seconds":1_900_000_300_i64},
+    });
     let unknown_state = json!({"state":"retired"});
-    for unreadable in [older_ready, unknown_state] {
+    for unreadable in [older_ready, legacy_es256, unknown_state] {
         let mut issuer = TestIssuer::new().await;
         let login = LoginIssuer::start(&mut issuer);
         let store = FixtureCredential::empty();
@@ -219,6 +216,7 @@ async fn login_replaces_an_item_this_build_cannot_read_with_one_that_caches_the_
         assert_eq!(result, Ok(()));
         let document = store.document();
         assert_eq!(document["state"], "ready");
+        assert_saved_proof_key(&document, &login);
         assert!(store.refresh_matches(&login.refresh));
         let access = &document["access"];
         let token = access["token"].as_str().unwrap();
@@ -265,10 +263,17 @@ async fn login_rejects_wrong_state_then_saves_the_s256_and_dpop_bound_grant() {
     assert_eq!(login.exchange_attempts.load(Ordering::SeqCst), 1);
     assert!(store.refresh_matches(&login.refresh));
     let document = store.document();
-    let pkcs8 = URL_SAFE_NO_PAD
-        .decode(document["private_key"].as_str().unwrap())
-        .unwrap();
-    let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8).unwrap();
+    assert_saved_proof_key(&document, &login);
+}
+
+fn assert_saved_proof_key(document: &Value, login: &LoginIssuer) {
+    assert!(document.get("private_key").is_none());
+    let encoded = document["ml_dsa_65_seed"].as_str().unwrap();
+    assert_eq!(encoded.len(), 43);
+    let seed = zeroize::Zeroizing::new(URL_SAFE_NO_PAD.decode(encoded).unwrap());
+    assert_eq!(seed.len(), 32);
+    let key = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &seed).unwrap();
+    assert_eq!(key.public_key().as_ref().len(), 1_952);
     assert!(login.proof_key.lock().unwrap().as_deref() == Some(key.public_key().as_ref()));
 }
 

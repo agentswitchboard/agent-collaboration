@@ -5,7 +5,7 @@ use serde_json::json;
 #[test]
 fn ready_item_round_trips_its_cached_access_and_an_item_without_one_asks_for_login() {
     let ready = StoredFleetCredential::Ready {
-        private_key: Zeroizing::new("fixture-key".to_owned()),
+        ml_dsa_65_seed: Zeroizing::new("fixture-key".to_owned()),
         refresh_token: Zeroizing::new("fixture-refresh".to_owned()),
         access: CachedFleetAccess {
             token: Zeroizing::new("fixture.access.token".to_owned()),
@@ -16,12 +16,12 @@ fn ready_item_round_trips_its_cached_access_and_an_item_without_one_asks_for_log
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&encoded).unwrap(),
         json!({
-            "state":"ready", "private_key":"fixture-key", "refresh_token":"fixture-refresh",
+            "state":"ready", "ml_dsa_65_seed":"fixture-key", "refresh_token":"fixture-refresh",
             "access":{"token":"fixture.access.token", "expires_at_seconds":1_900_000_300},
         })
     );
     let Ok(StoredFleetCredential::Ready {
-        private_key,
+        ml_dsa_65_seed,
         refresh_token,
         access,
     }) = decode_item(&encoded)
@@ -29,20 +29,32 @@ fn ready_item_round_trips_its_cached_access_and_an_item_without_one_asks_for_log
         panic!("a saved ready item must decode as ready");
     };
     assert_eq!(
-        (private_key.as_str(), refresh_token.as_str()),
+        (ml_dsa_65_seed.as_str(), refresh_token.as_str()),
         ("fixture-key", "fixture-refresh")
     );
     assert_eq!(access.token.as_str(), "fixture.access.token");
     assert_eq!(access.expires_at_seconds, 1_900_000_300);
 
-    // The item v0.1.208 wrote: no cached access.
+    // The new shape still requires cached access.
     let older =
-        json!({"state":"ready", "private_key":"fixture-key", "refresh_token":"fixture-refresh"});
+        json!({"state":"ready", "ml_dsa_65_seed":"fixture-key", "refresh_token":"fixture-refresh"});
     let refused = decode_item(&serde_json::to_vec(&older).unwrap()).err();
     assert_eq!(refused, Some(FleetCredentialError::InvalidStoredCredential));
     let message = FleetCredentialError::InvalidStoredCredential.to_string();
     assert!(message.contains("codex-router central login [--target <file>]"));
     assert!(!message.contains("fixture"));
+}
+
+#[test]
+fn ready_item_with_a_legacy_es256_key_requires_login() {
+    let legacy = json!({
+        "state":"ready", "private_key":"legacy-p256", "refresh_token":"fixture-refresh",
+        "access":{"token":"fixture.access.token", "expires_at_seconds":1_900_000_300},
+    });
+    assert!(matches!(
+        decode_item(&serde_json::to_vec(&legacy).unwrap()),
+        Err(FleetCredentialError::InvalidStoredCredential)
+    ));
 }
 
 #[test]
@@ -73,7 +85,7 @@ fn login_recovery_names_the_optional_target_and_the_session_workspace_command() 
 #[test]
 fn decoding_refuses_an_empty_refresh_token_and_keeps_the_login_required_marker() {
     let empty_refresh = json!({
-        "state":"ready", "private_key":"fixture-key", "refresh_token":"",
+        "state":"ready", "ml_dsa_65_seed":"fixture-key", "refresh_token":"",
         "access":{"token":"fixture.access.token", "expires_at_seconds":1},
     });
     assert_eq!(

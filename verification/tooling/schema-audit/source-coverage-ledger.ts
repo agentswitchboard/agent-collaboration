@@ -94,6 +94,15 @@ export const LEDGER_BASE = {
 
 /** Current locations of historical entries whose ownership moved or split. */
 export const LEDGER_RELOCATIONS = new Map<string, readonly string[]>([
+  // The surviving issuer signature checks live in the runtime crypto adapters.
+  [
+    "crates/collaboration-central-cloudflare/src/sign_in_crypto.rs",
+    ["crates/collaboration-central-cloudflare/src/runtime_crypto.rs"],
+  ],
+  [
+    "crates/collaboration-central-tokio/src/sign_in_crypto.rs",
+    ["crates/collaboration-central-tokio/src/runtime_crypto.rs"],
+  ],
   [
     "crates/collaboration-service/src/conversation_operation_projection.rs",
     ["crates/switchboard-session-store/src/conversation_operation_projection.rs"],
