@@ -20,7 +20,7 @@ use fleet_runtime_ports::{
     workspace_decode_error::corrupt,
 };
 use std::collections::BTreeSet;
-use workspace_ids::{PersonId, SessionRef, WorkspaceId};
+use workspace_ids::{MachineId, PersonId, SessionRef, WorkspaceId};
 
 const SELECT_READABLE_SESSIONS: &str = "SELECT s.central_session_id,s.current_machine_id,s.current_agent_session_id,s.attachment_generation,s.workspace_id,s.agent_program,s.title,s.session_state,s.registered_at,s.settled_at \
 FROM actor_machine_sessions AS s \
@@ -30,6 +30,7 @@ AND EXISTS (SELECT 1 FROM workspace_members AS m WHERE m.workspace_id=s.workspac
 AND EXISTS (SELECT 1 FROM login_machine_allowances AS a WHERE a.machine_id=s.current_machine_id AND a.workspace_id=s.workspace_id AND a.state='active') \
 AND (?='' OR (s.title IS NOT NULL AND s.title LIKE ? ESCAPE '\\')) \
 AND (?='' OR s.registered_at<? OR (s.registered_at=? AND s.central_session_id<?)) \
+AND (? = '' OR s.current_machine_id = ?) \
 ORDER BY s.registered_at DESC, s.central_session_id DESC \
 LIMIT ?";
 
@@ -38,6 +39,7 @@ pub(crate) struct PersonSessionQuery<'query> {
     /// Workspaces where the person's active role grants `ReadSessions`.
     pub readable_workspaces: &'query BTreeSet<WorkspaceId>,
     pub person: &'query PersonId,
+    pub target_machine_id: Option<&'query MachineId>,
     pub title_contains: Option<&'query SessionTitle>,
     pub after: Option<&'query PersonSessionCursor>,
     /// Rows to read: the page's limit plus one to learn whether more follow.
@@ -69,6 +71,7 @@ pub(crate) async fn read_person_sessions(
             cursor.central_session_id.as_str(),
         )
     });
+    let machine_pin = query.target_machine_id.map_or("", MachineId::as_str);
     let limit = SafeInteger::new(i64::from(query.read_limit))
         .map_err(|_| corrupt("actor_machine_sessions.page_limit"))?;
     let rows = host
@@ -83,6 +86,8 @@ pub(crate) async fn read_person_sessions(
                 text(after_registered),
                 text(after_registered),
                 text(after_session),
+                text(machine_pin),
+                text(machine_pin),
                 SqlValue::Integer(limit),
             ],
         })

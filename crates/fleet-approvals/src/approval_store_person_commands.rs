@@ -28,7 +28,7 @@ where
         request_id: &ApprovalRequestId,
     ) -> Result<PendingApprovalReply<ApprovalReadReply>, ApprovalApplyFailure> {
         let scope =
-            ApprovalWorkspaceScope::for_person(self.transaction, admission.person()).await?;
+            ApprovalWorkspaceScope::for_person_admission(self.transaction, admission).await?;
         let applied = self
             .read_person_approval(
                 admission.organization(),
@@ -65,7 +65,7 @@ where
 
         let at = self.sample_applying_time()?;
         let scope =
-            ApprovalWorkspaceScope::for_person(self.transaction, admission.person()).await?;
+            ApprovalWorkspaceScope::for_person_admission(self.transaction, admission).await?;
         let mut records = read_approval_request_page_for_person(
             self.transaction,
             PersonApprovalPageQuery {

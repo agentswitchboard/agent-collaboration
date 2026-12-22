@@ -525,16 +525,28 @@ async fn live_mint_listener_sheds_excess_connections_and_bursts() {
         target_machine_id: machine(),
         previous: BrokerUpgradeAttemptOutcome::Initial {},
     };
-    for _ in 0..10 {
+    for index in 0..8 {
         let mut stream = UnixStream::connect(&path).await.unwrap();
         write_control(&mut stream, &ask).await.unwrap();
-        assert!(matches!(
-            read_secret_frame(&mut stream).await.unwrap(),
-            MintBearerResponse::Refused {
-                reason: MintRefusalReason::ProviderUnavailable,
-                ..
-            }
-        ));
+        let MintBearerResponse::Refused {
+            reason,
+            retry_after_ms,
+            ..
+        } = read_secret_frame(&mut stream).await.unwrap()
+        else {
+            panic!("unavailable provider returned a bearer");
+        };
+        if index < 3 {
+            assert_eq!(
+                (reason, retry_after_ms),
+                (MintRefusalReason::ProviderUnavailable, None)
+            );
+        } else {
+            assert_eq!(
+                (reason, retry_after_ms),
+                (MintRefusalReason::RateLimited, Some(5000))
+            );
+        }
         assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
     }
     let mut excess = UnixStream::connect(&path).await.unwrap();

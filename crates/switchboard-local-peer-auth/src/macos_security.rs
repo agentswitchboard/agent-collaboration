@@ -12,6 +12,7 @@ unsafe extern "C" {
     static kSecCodeInfoFlags: Ref;
     fn SecRequirementCreateWithString(text: Ref, flags: u32, out: Output) -> i32;
     static kSecCodeInfoUnique: Ref;
+    static kSecCodeInfoEntitlements: Ref;
     static kSecCodeInfoEntitlementsDict: Ref;
     fn SecCodeCopyGuestWithAttributes(host: Ref, attrs: Ref, flags: u32, out: Output) -> i32;
     fn SecCodeCheckValidityWithErrors(code: Ref, flags: u32, req: Ref, error: Output) -> i32;
@@ -81,7 +82,7 @@ pub fn verify_file(path: &[u8], rule: &PeerPolicy<'_>) -> Check<Hash> {
         let url = owned(CFURLCreateFromFileSystemRepresentation(null(), bytes, n, 0))?;
         let code = copied(|out| SecStaticCodeCreateWithPath(url.0, 0, out))?;
         let req = requirement(rule.identifier, rule.team_id)?;
-        require(SecStaticCodeCheckValidity(code.0, 0, req.0) == 0)?;
+        require(SecStaticCodeCheckValidity(code.0, CHECK_ALL_ARCHITECTURES, req.0) == 0)?;
         signing_identity(&code, false, rule)
     }
 }
@@ -108,11 +109,25 @@ pub fn verify_connected_peer(fd: BorrowedFd<'_>, rule: &PeerPolicy<'_>) -> Check
         Ok(VerifiedPeer { euid, ruid, cdhash })
     }
 }
+const CHECK_ALL_ARCHITECTURES: u32 = 1;
+const CS_VALID: i64 = 0x1;
+const CS_ADHOC: i64 = 0x2;
+const CS_GET_TASK_ALLOW: i64 = 0x4;
+const CS_INVALID_ALLOWED: i64 = 0x20;
+const CS_RUNTIME: i64 = 0x10000;
+const CS_LINKER_SIGNED: i64 = 0x20000;
+const CS_DEBUGGED: i64 = 0x10000000;
+
+const FORBIDDEN_SIG: i64 = CS_ADHOC | CS_LINKER_SIGNED;
+const FORBIDDEN_STATUS: i64 = FORBIDDEN_SIG | CS_GET_TASK_ALLOW | CS_INVALID_ALLOWED | CS_DEBUGGED;
+// Keep runtime-only peers usable until both signing pipelines ship hard and kill.
+const REQUIRED_HARDENED: i64 = CS_RUNTIME;
 fn flags_allowed(signature: i64, status: Option<i64>, hardened: bool) -> bool {
-    let runtime = |word: i64| !hardened || word & 0x10000 != 0;
-    signature & 2 == 0
-        && runtime(signature)
-        && status.is_none_or(|s| s & (1 | 2 | 0x20 | 0x10000000) == 1 && runtime(s))
+    let hardened_ok = |word: i64| !hardened || word & REQUIRED_HARDENED == REQUIRED_HARDENED;
+    signature & FORBIDDEN_SIG == 0
+        && hardened_ok(signature)
+        && status
+            .is_none_or(|s| s & CS_VALID == CS_VALID && s & FORBIDDEN_STATUS == 0 && hardened_ok(s))
 }
 fn signing_identity(code: &Owned, live: bool, rule: &PeerPolicy<'_>) -> Check<Hash> {
     let options = if live { 2 | 8 } else { 2 };
@@ -130,8 +145,12 @@ fn signing_identity(code: &Owned, live: bool, rule: &PeerPolicy<'_>) -> Check<Ha
         let status = live.then(|| number(kSecCodeInfoStatus)).transpose()?;
         require(flags_allowed(sig, status, rule.require_hardened_runtime))?;
         let ent = get(kSecCodeInfoEntitlementsDict);
-        if !ent.is_null() {
+        if ent.is_null() {
+            let raw = get(kSecCodeInfoEntitlements);
+            require(raw.is_null() || CFDataGetLength(raw) == 0)?;
+        } else {
             let mut remaining = CFDictionaryGetCount(ent);
+            require(remaining >= 0)?;
             if !rule.require_empty_entitlements {
                 for (i, key) in rule.allowed_entitlements.iter().enumerate() {
                     if !rule.allowed_entitlements.iter().take(i).any(|k| k == key)

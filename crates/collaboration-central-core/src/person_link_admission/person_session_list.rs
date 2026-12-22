@@ -10,7 +10,7 @@ use central_link_protocol::{
         PersonSessionSummary,
     },
 };
-use central_person_link::PersonSocketAttachment;
+use central_person_link::{PersonClientType, PersonSocketAttachment};
 use central_storage::StoreFailure;
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
@@ -30,6 +30,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         correlation: &CorrelationId,
         target: &OrganizationId,
     ) -> Result<PersonSessionPage, StoreFailure> {
+        if connection.client_type() == PersonClientType::TuiGateway
+            && connection.target_machine_id().is_none()
+        {
+            return Err(StoreFailure::Unavailable);
+        }
         let host = self.execution.statement_host();
         let readable = ActiveWorkspaces::read(
             host,
@@ -44,6 +49,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             PersonSessionQuery {
                 readable_workspaces: &readable,
                 person: connection.person(),
+                target_machine_id: connection.target_machine_id(),
                 title_contains: request.title_contains.as_ref(),
                 after: request.after.as_ref(),
                 read_limit: limit + 1,

@@ -46,6 +46,10 @@ pub(crate) enum ApprovalVisibility {
 }
 
 impl ApprovalLookup {
+    pub(crate) fn machine_id(&self) -> &workspace_ids::MachineId {
+        &self.scope.run.enrollment.machine_id
+    }
+
     pub(crate) fn from_row(result: &ReadOutcome, cells: &[SqlValue]) -> Result<Self, StoreFailure> {
         let stored = StoredApprovalHeader::read_named(result, cells)?;
         let scope = decode_scope(&stored)?;
