@@ -128,9 +128,9 @@ async fn create_lookup_replay_and_name_uniqueness_are_atomic() -> support::Resul
 #[tokio::test]
 async fn expired_digest_returns_verified_facts_but_person_decisions_stay_refused() {
     let fixture = Fixture::new().await;
-    assert_eq!(fixture.provision().await.0, 200);
-    fixture.floors().await;
     let statement = signed::stamp(ORG, NOW_SECONDS).unwrap();
+    assert_eq!(fixture.provision_statement(&statement).await.0, 200);
+    fixture.floors().await;
     let expires = NOW_SECONDS - 60 + signed::LIFETIME_SECONDS;
     let later = expires + 1;
     fixture
@@ -145,7 +145,7 @@ async fn expired_digest_returns_verified_facts_but_person_decisions_stay_refused
     assert_eq!(status, 200, "expired stored facts remain readable");
     assert_eq!(
         digest,
-        json!({"digest":signed::digest(&statement),"expiresAt":expires,"signingKeyId":"stamp-a"})
+        json!({"digest":signed::digest(&statement),"expiresAt":expires,"signingKeyId":"019f0000-0000-7000-8000-00000000aa07"})
     );
     assert!(expires < later);
     assert_eq!(
@@ -163,7 +163,8 @@ async fn expired_digest_returns_verified_facts_but_person_decisions_stay_refused
 #[tokio::test]
 async fn not_yet_valid_digest_returns_facts_without_live_authority() {
     let fixture = Fixture::new().await;
-    assert_eq!(fixture.provision().await.0, 200);
+    let statement = signed::stamp(ORG, NOW_SECONDS).unwrap();
+    assert_eq!(fixture.provision_statement(&statement).await.0, 200);
     fixture.floors().await;
     let before_issuance = NOW_SECONDS - 120;
     fixture
@@ -171,7 +172,6 @@ async fn not_yet_valid_digest_returns_facts_without_live_authority() {
         .set_utc(chrono::DateTime::from_timestamp(before_issuance, 0).unwrap());
     fixture.runtime().await;
     let before = owned_rows(&fixture).await;
-    let statement = signed::stamp(ORG, NOW_SECONDS).unwrap();
     let (status, facts) = fixture.post(DIGEST, &json!({"organizationId":ORG})).await;
     assert_eq!(
         status, 200,
@@ -180,7 +180,7 @@ async fn not_yet_valid_digest_returns_facts_without_live_authority() {
     assert_eq!(
         facts,
         json!({"digest":signed::digest(&statement),
-        "expiresAt":NOW_SECONDS-60+signed::LIFETIME_SECONDS,"signingKeyId":"stamp-a"})
+        "expiresAt":NOW_SECONDS-60+signed::LIFETIME_SECONDS,"signingKeyId":"019f0000-0000-7000-8000-00000000aa07"})
     );
     assert_eq!(
         fixture.device_approval().await,

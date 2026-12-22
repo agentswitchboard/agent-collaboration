@@ -76,7 +76,7 @@ async fn provision_repeat_restart_and_predecessor_renewal_preserve_existing_mode
     let digest = f.digest(A).await?.value()?;
     assert_eq!(
         digest,
-        json!({"digest":signed::digest(&statement),"expiresAt":signed::NOW_SECONDS-60+signed::LIFETIME_SECONDS,"signingKeyId":"stamp-a"})
+        json!({"digest":signed::digest(&statement),"expiresAt":signed::NOW_SECONDS-60+signed::LIFETIME_SECONDS,"signingKeyId":"019f0000-0000-7000-8000-00000000aa07"})
     );
     f.reopen().await?;
     assert_eq!(f.provision(A, &statement).await?.status, 200);
@@ -161,7 +161,7 @@ async fn unstamped_routes_and_forged_foreign_unpublished_expired_profiles_fail_c
         (signed::stamp(B, signed::NOW_SECONDS)?, 403),
         (
             signed::sign(
-                &json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"unpublished"}),
+                &json!({"typ":"fleet-organization-stamp+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa11"}),
                 &signed::claims(A, signed::NOW_SECONDS),
                 9,
             )?,
@@ -190,8 +190,8 @@ async fn unstamped_routes_and_forged_foreign_unpublished_expired_profiles_fail_c
         );
     }
     for header in [
-        json!({"typ":"wrong+jwt","alg":"EdDSA","kid":"stamp-a"}),
-        json!({"typ":"fleet-organization-stamp+jwt","alg":"ES256","kid":"stamp-a"}),
+        json!({"typ":"wrong+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"}),
+        json!({"typ":"fleet-organization-stamp+jwt","alg":"ES256","kid":"019f0000-0000-7000-8000-00000000aa07"}),
     ] {
         assert_eq!(
             f.provision(
@@ -242,7 +242,7 @@ async fn cold_tampered_foreign_and_retired_stamps_refuse_without_rewriting_store
                 )
                 .await?
             }
-            _ => f.keys.retire("stamp-b")?,
+            _ => f.keys.retire("019f0000-0000-7000-8000-00000000aa08")?,
         }
         let before = f.snapshot().await?;
         let root = f.root.path().to_owned();
@@ -333,7 +333,7 @@ async fn cold_tampered_foreign_and_retired_stamps_refuse_without_rewriting_store
 
 #[expect(
     clippy::panic_in_result_fn,
-    reason = "The real fetched key adapter must honor the retained 300-second boundary."
+    reason = "The real fetched key adapter must honor the retained 60-second boundary."
 )]
 #[tokio::test]
 async fn a_warm_key_cache_refuses_a_retired_key_once_its_refresh_bound_passes() -> Result {
@@ -341,8 +341,8 @@ async fn a_warm_key_cache_refuses_a_retired_key_once_its_refresh_bound_passes() 
     let first = signed::stamp_under_second_key(A, signed::NOW_SECONDS)?;
     assert_eq!(f.provision(A, &first).await?.status, 200);
     let warmed = f.keys.fetches();
-    f.keys.retire("stamp-b")?;
-    f.clock.advance(Duration::from_millis(299_999)).await?;
+    f.keys.retire("019f0000-0000-7000-8000-00000000aa08")?;
+    f.clock.advance(Duration::from_millis(59_999)).await?;
     let inside = f
         .provision(
             A,

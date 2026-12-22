@@ -3,7 +3,7 @@ use crate::IssuerSignatureVerifier;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use fleet_identity_protocol::{OrganizationId, UnixSeconds};
 use fleet_runtime_ports::{
-    Clock, Ed25519Verification, IssuerKeySource, SignatureValidity, canonical_uuid_v7,
+    Clock, IssuerKeySource, MlDsa65Verification, SignatureValidity, canonical_uuid_v7,
 };
 use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
@@ -129,16 +129,16 @@ fn decode_segment(segment: &str) -> Result<Vec<u8>, McpPortalTokenRefusal> {
     Ok(bytes)
 }
 
-pub struct McpPortalTokenVerifier<Ed, Keys> {
-    signatures: IssuerSignatureVerifier<Ed, Keys>,
+pub struct McpPortalTokenVerifier<Ml, Keys> {
+    signatures: IssuerSignatureVerifier<Ml, Keys>,
     clock: Arc<dyn Clock>,
     issuer: String,
 }
 
-impl<Ed: Ed25519Verification, Keys: IssuerKeySource> McpPortalTokenVerifier<Ed, Keys> {
+impl<Ml: MlDsa65Verification, Keys: IssuerKeySource> McpPortalTokenVerifier<Ml, Keys> {
     #[must_use]
     pub fn new(
-        signatures: IssuerSignatureVerifier<Ed, Keys>,
+        signatures: IssuerSignatureVerifier<Ml, Keys>,
         clock: Arc<dyn Clock>,
         issuer: String,
     ) -> Self {
@@ -167,10 +167,10 @@ impl<Ed: Ed25519Verification, Keys: IssuerKeySource> McpPortalTokenVerifier<Ed, 
         let signature = decode_segment(signature)?;
         let header: PortalHeader =
             serde_json::from_slice(&decode_segment(header)?).map_err(|_| Rejected)?;
-        if signature.len() != 64
-            || header.alg != "EdDSA"
+        if signature.len() != fleet_runtime_ports::ML_DSA_65_SIGNATURE_BYTES
+            || header.alg != "ML-DSA-65"
             || header.typ != MCP_PORTAL_TOKEN_TYPE
-            || header.kid.is_empty()
+            || !canonical_uuid_v7(&header.kid)
         {
             return Err(Rejected);
         }
@@ -202,7 +202,18 @@ impl<Ed: Ed25519Verification, Keys: IssuerKeySource> McpPortalTokenVerifier<Ed, 
         {
             Ok(SignatureValidity::Valid) => {}
             Ok(SignatureValidity::Invalid) => return Err(Rejected),
-            Err(_) => return Err(Unavailable),
+            Err(
+                fleet_contracts::IssuerSignatureRefusal::Keys(
+                    fleet_contracts::IssuerKeysUnavailable::RegressiveKeySetOrder
+                    | fleet_contracts::IssuerKeysUnavailable::ConflictingKeySetAtSameOrder
+                    | fleet_contracts::IssuerKeysUnavailable::MalformedKeySet
+                    | fleet_contracts::IssuerKeysUnavailable::CacheUnavailable
+                    | fleet_contracts::IssuerKeysUnavailable::RefreshThrottled
+                    | fleet_contracts::IssuerKeysUnavailable::InvalidClock
+                    | fleet_contracts::IssuerKeysUnavailable::Fetch { .. },
+                )
+                | fleet_contracts::IssuerSignatureRefusal::Crypto { .. },
+            ) => return Err(Unavailable),
         }
         if self.clock.now().unix_millis().div_euclid(1000) >= claims.exp.0 {
             return Err(Rejected);

@@ -145,13 +145,7 @@ async fn matching_stamp_restores_timer_on_startup() {
         rows.rows,
         vec![vec![
             text(fixture.caller.organization_id().as_str()),
-            text(
-                signed::stamp(
-                    organization().as_str(),
-                    fixture.clock.utc_now().timestamp() - 3600
-                )
-                .unwrap()
-            )
+            text(&fixture.initial_organization_statement)
         ]]
     );
     assert_eq!(

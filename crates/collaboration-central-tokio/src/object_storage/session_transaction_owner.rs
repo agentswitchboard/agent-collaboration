@@ -104,7 +104,7 @@ impl OrganizationSessionTransactions for NativeSessionTransactions {
 }
 
 pub(crate) fn fill_session_secret(bytes: &mut [u8; 32]) -> Result<(), SessionEntropyUnavailable> {
-    use ring::rand::{SecureRandom, SystemRandom};
+    use aws_lc_rs::rand::{SecureRandom, SystemRandom};
     SystemRandom::new()
         .fill(bytes)
         .map_err(|_| SessionEntropyUnavailable)

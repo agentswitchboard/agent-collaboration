@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use axum::{
     Form, Json, Router,
     extract::State,
@@ -20,10 +21,6 @@ use central_person_link_client::{
     RefreshUncertainty,
 };
 use collaboration_central_conformance::signin_fixtures::fresh_request_id;
-use ring::{
-    rand::SystemRandom,
-    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
-};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -268,12 +265,7 @@ async fn login_rejects_wrong_state_then_saves_the_s256_and_dpop_bound_grant() {
     let pkcs8 = URL_SAFE_NO_PAD
         .decode(document["private_key"].as_str().unwrap())
         .unwrap();
-    let key = EcdsaKeyPair::from_pkcs8(
-        &ECDSA_P256_SHA256_FIXED_SIGNING,
-        &pkcs8,
-        &SystemRandom::new(),
-    )
-    .unwrap();
+    let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8).unwrap();
     assert!(login.proof_key.lock().unwrap().as_deref() == Some(key.public_key().as_ref()));
 }
 

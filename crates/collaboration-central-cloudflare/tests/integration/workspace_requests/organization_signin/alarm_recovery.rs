@@ -70,7 +70,7 @@ async fn prepare(f: &Fixture) -> TestResult<(m::Timestamp, Value)> {
     }
     Ok((
         due,
-        json!({"digest":signed::digest(&statement),"expiresAt":now.timestamp()-60+signed::LIFETIME_SECONDS,"signingKeyId":"stamp-a"}),
+        json!({"digest":signed::digest(&statement),"expiresAt":now.timestamp()-60+signed::LIFETIME_SECONDS,"signingKeyId":"019f0000-0000-7000-8000-00000000aa07"}),
     ))
 }
 async fn digest(f: &Fixture) -> TestResult<(u16, Value)> {

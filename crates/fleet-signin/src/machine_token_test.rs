@@ -1,8 +1,9 @@
 use super::*;
 use crate::IssuerKeyCache;
+use crate::issuer_test_support::{TestIssuerCrypto, issuer_signature};
+use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use fleet_runtime_ports::SyncTime;
-use fleet_runtime_ports::{KeyFetchFailure, RawJwks, VerifyFailure};
-use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use fleet_runtime_ports::{KeyFetchFailure, RawJwks};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -20,27 +21,6 @@ impl Clock for FixedClock {
         SyncTime::from_unix_millis(NOW * 1000)
     }
 }
-#[derive(Clone)]
-struct RingVerifier;
-impl Ed25519Verification for RingVerifier {
-    async fn verify_ed25519(
-        &self,
-        key: &[u8],
-        signed: &[u8],
-        signature: &[u8],
-    ) -> Result<SignatureValidity, VerifyFailure> {
-        Ok(
-            if UnparsedPublicKey::new(&ED25519, key)
-                .verify(signed, signature)
-                .is_ok()
-            {
-                SignatureValidity::Valid
-            } else {
-                SignatureValidity::Invalid
-            },
-        )
-    }
-}
 struct KeySource {
     public: Vec<u8>,
     unavailable: bool,
@@ -55,14 +35,14 @@ impl IssuerKeySource for KeySource {
         if self.unavailable {
             return Err(KeyFetchFailure::Unreachable);
         }
-        Ok(RawJwks { body: serde_json::to_vec(&json!({"keys":[{"kid":"key", "kty":"OKP", "crv":"Ed25519", "x": URL_SAFE_NO_PAD.encode(&self.public)}]})).unwrap(), cache_control: None })
+        Ok(RawJwks { body: serde_json::to_vec(&json!({"key_set_order":{"restore_epoch":0,"generation":1},"keys":[{"kid":"019f0000-0000-7000-8000-00000000aa07", "kty":"AKP","alg":"ML-DSA-65","use":"sig","pub": URL_SAFE_NO_PAD.encode(&self.public)}]})).unwrap(), cache_control: None })
     }
 }
 fn fixture(
     unavailable: bool,
 ) -> (
-    MachineTokenVerifier<RingVerifier, KeySource>,
-    Ed25519KeyPair,
+    MachineTokenVerifier<TestIssuerCrypto, KeySource>,
+    PqdsaKeyPair,
 ) {
     fixture_with_fetch_count(unavailable, Arc::default())
 }
@@ -71,13 +51,13 @@ fn fixture_with_fetch_count(
     unavailable: bool,
     calls: Arc<AtomicUsize>,
 ) -> (
-    MachineTokenVerifier<RingVerifier, KeySource>,
-    Ed25519KeyPair,
+    MachineTokenVerifier<TestIssuerCrypto, KeySource>,
+    PqdsaKeyPair,
 ) {
-    let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+    let key = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[7; 32]).unwrap();
     let clock: Arc<dyn Clock> = Arc::new(FixedClock);
     let signatures = IssuerSignatureVerifier::new(
-        RingVerifier,
+        TestIssuerCrypto,
         KeySource {
             public: key.public_key().as_ref().to_vec(),
             unavailable,
@@ -111,6 +91,22 @@ async fn cheap_machine_token_refusals_do_not_fetch_issuer_keys() {
     expired["iat"] = json!(NOW - 600);
     expired["exp"] = json!(NOW - 60);
     for (name, token) in [
+        (
+            "legacy",
+            sign(
+                &key,
+                json!({"typ":"at+jwt","alg":"EdDSA","kid":"019f0000-0000-7000-8000-00000000aa07"}),
+                claims(),
+            ),
+        ),
+        (
+            "invalid kid",
+            sign(
+                &key,
+                json!({"typ":"at+jwt","alg":"ML-DSA-65","kid":"legacy"}),
+                claims(),
+            ),
+        ),
         ("short signature", format!("{signed}.AA")),
         ("wrong audience", token(&key, wrong_audience)),
         ("expired", token(&key, expired)),
@@ -135,19 +131,19 @@ async fn cheap_machine_token_refusals_do_not_fetch_issuer_keys() {
 fn claims() -> Value {
     json!({"iss":"issuer", "aud":"machine", "iat":NOW, "exp":NOW+600, "grant_expires_at":NOW+300, "organization_id":ID, "client_id":ID, "azp":ID, "principal":{"kind":"machine", "machine_id":ID, "enrollment_id":ID}, "sub":"ignored", "extension":true})
 }
-fn sign(key: &Ed25519KeyPair, header: Value, claims: Value) -> String {
+fn sign(key: &PqdsaKeyPair, header: Value, claims: Value) -> String {
     let header = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap());
     let claims = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
     let signed = format!("{header}.{claims}");
     format!(
         "{signed}.{}",
-        URL_SAFE_NO_PAD.encode(key.sign(signed.as_bytes()).as_ref())
+        URL_SAFE_NO_PAD.encode(issuer_signature(key, &signed))
     )
 }
-fn token(key: &Ed25519KeyPair, claims: Value) -> String {
+fn token(key: &PqdsaKeyPair, claims: Value) -> String {
     sign(
         key,
-        json!({"alg":"EdDSA", "typ":"at+jwt", "kid":"key"}),
+        json!({"alg":"ML-DSA-65", "typ":"at+jwt", "kid":"019f0000-0000-7000-8000-00000000aa07"}),
         claims,
     )
 }
@@ -260,7 +256,7 @@ async fn rejects_wrong_profile_ids_and_grant_without_leeway() {
 #[tokio::test]
 async fn rejects_tampered_signatures_and_distinguishes_unavailable_keys() {
     let (verifier, key) = fixture(false);
-    let other_key = Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap();
+    let other_key = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[8; 32]).unwrap();
     assert_eq!(
         verifier
             .verify(&token(&other_key, claims()), Some(&organization()))
@@ -272,7 +268,7 @@ async fn rejects_tampered_signatures_and_distinguishes_unavailable_keys() {
             .verify(
                 &sign(
                     &key,
-                    json!({"alg":"EdDSA", "typ":"JWT", "kid":"key"}),
+                    json!({"alg":"ML-DSA-65", "typ":"JWT", "kid":"019f0000-0000-7000-8000-00000000aa07"}),
                     claims()
                 ),
                 Some(&organization())
@@ -331,10 +327,10 @@ async fn accepts_exact_issued_at_and_lifetime_limits_but_rejects_bad_headers() {
             .is_ok()
     );
     for header in [
-        json!({"alg":"none", "typ":"at+jwt", "kid":"key"}),
-        json!({"alg":"EdDSA", "kid":"key"}),
-        json!({"alg":"EdDSA", "typ":"at+jwt", "kid":""}),
-        json!({"alg":"EdDSA", "typ":"at+jwt", "kid":"unknown"}),
+        json!({"alg":"none", "typ":"at+jwt", "kid":"019f0000-0000-7000-8000-00000000aa07"}),
+        json!({"alg":"ML-DSA-65", "kid":"019f0000-0000-7000-8000-00000000aa07"}),
+        json!({"alg":"ML-DSA-65", "typ":"at+jwt", "kid":""}),
+        json!({"alg":"ML-DSA-65", "typ":"at+jwt", "kid":"unknown"}),
     ] {
         assert_eq!(
             verifier
@@ -347,11 +343,11 @@ async fn accepts_exact_issued_at_and_lifetime_limits_but_rejects_bad_headers() {
 
 #[tokio::test]
 async fn wrong_issuer_is_rejected_before_fetch_and_empty_policy_is_unavailable() {
-    let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+    let key = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[7; 32]).unwrap();
     let clock: Arc<dyn Clock> = Arc::new(FixedClock);
     let calls = Arc::new(AtomicUsize::new(0));
     let signatures = IssuerSignatureVerifier::new(
-        RingVerifier,
+        TestIssuerCrypto,
         KeySource {
             public: key.public_key().as_ref().to_vec(),
             unavailable: false,
@@ -390,7 +386,9 @@ async fn wrong_issuer_is_rejected_before_fetch_and_empty_policy_is_unavailable()
 #[tokio::test]
 async fn duplicate_private_claim_is_rejected_even_when_both_values_match() {
     let (verifier, key) = fixture(false);
-    let encoded_header = URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","typ":"at+jwt","kid":"key"}"#);
+    let encoded_header = URL_SAFE_NO_PAD.encode(
+        br#"{"alg":"ML-DSA-65","typ":"at+jwt","kid":"019f0000-0000-7000-8000-00000000aa07"}"#,
+    );
     let claim_body = serde_json::to_string(&claims()).unwrap();
     let duplicate = format!(
         "{{\"organization_id\":\"{ID}\",{}",
@@ -400,7 +398,7 @@ async fn duplicate_private_claim_is_rejected_even_when_both_values_match() {
     let signed = format!("{encoded_header}.{encoded_claims}");
     let token = format!(
         "{signed}.{}",
-        URL_SAFE_NO_PAD.encode(key.sign(signed.as_bytes()).as_ref())
+        URL_SAFE_NO_PAD.encode(issuer_signature(&key, &signed))
     );
     assert_eq!(
         verifier.verify(&token, Some(&organization())).await,

@@ -162,6 +162,7 @@ pub(super) struct Fixture {
     pub clock: Arc<router_clock::GatedClock>,
     pub root: tempfile::TempDir,
     pub keys: signed::SignInKeys,
+    pub initial_organization_statement: String,
 }
 impl Fixture {
     pub async fn bind_fixture_session(
@@ -239,14 +240,13 @@ impl Fixture {
         use runtime_primitives::Clock;
         let now = clock.now().unix_millis().div_euclid(1000);
         let runtime = host.central(&organization()).await.unwrap();
+        let initial_organization_statement =
+            signed::stamp(organization().as_str(), now - 3600).unwrap();
         assert!(runtime.runtime().statement_host().read(Statement { sql: "SELECT name FROM sqlite_schema WHERE type='table' AND name='machine_credentials'", args: vec![] }).await.unwrap().rows.is_empty());
         runtime
             .provision_organization(&fleet_contracts::ProvisionOrganization {
                 organization_id: organization(),
-                organization_statement: signed::stamp(organization().as_str(), now - 3600)
-                    .unwrap()
-                    .try_into()
-                    .unwrap(),
+                organization_statement: initial_organization_statement.clone().try_into().unwrap(),
             })
             .await
             .unwrap();
@@ -269,6 +269,7 @@ impl Fixture {
             clock,
             root,
             keys,
+            initial_organization_statement,
         }
     }
     /// Re-admits the fixture session with a machine token minted at the clock's

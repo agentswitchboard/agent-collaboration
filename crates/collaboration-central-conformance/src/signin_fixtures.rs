@@ -1,8 +1,8 @@
 //! Real sign-in signatures and loopback key publication for both host suites.
 //! Every business time is supplied by the scenario's injected clock.
 use crate::ConformanceResult;
+use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{Value, json};
 #[cfg(feature = "session-link-test-support")]
 mod approval_case_registration;
@@ -54,32 +54,33 @@ pub const LIFETIME_SECONDS: i64 = 10_368_000;
 /// The ruled machine login deadline, independent of the production policy constant.
 pub const MACHINE_IDLE_LIMIT_SECONDS: i64 = 60 * 24 * 60 * 60;
 
-pub fn signing_key(seed: u8) -> ConformanceResult<Ed25519KeyPair> {
+pub fn signing_key(seed: u8) -> ConformanceResult<PqdsaKeyPair> {
     // Public test fixture only: never a deployment signing key.
-    Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).map_err(|_| "fixture seed".into())
+    PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[seed; 32]).map_err(|_| "fixture seed".into())
 }
 
-/// The keys the fixture sign-in service publishes: `stamp-a` (seed 7) and
-/// `stamp-b` (seed 8). Seed 9 signs with an unpublished key.
+pub const FIRST_ISSUER_KEY: &str = "019f0000-0000-7000-8000-00000000aa07";
+const SECOND_ISSUER_KEY: &str = "019f0000-0000-7000-8000-00000000aa08";
+
+/// Seed 9 signs with an unpublished key.
 pub fn published_keys() -> ConformanceResult<Value> {
-    let key = |kid: &str, seed: u8| -> ConformanceResult<Value> {
-        Ok(json!({"kid":kid,"kty":"OKP","crv":"Ed25519","alg":"EdDSA",
-            "x":URL_SAFE_NO_PAD.encode(signing_key(seed)?.public_key().as_ref())}))
-    };
-    Ok(json!({"keys":[key("stamp-a", 7)?, key("stamp-b", 8)?]}))
+    published_keys_except(&[])
 }
 
 /// The published set without the keys the fixture has retired.
 pub fn published_keys_except(retired: &[String]) -> ConformanceResult<Value> {
-    let mut keys = published_keys()?;
-    if let Some(list) = keys.get_mut("keys").and_then(Value::as_array_mut) {
-        list.retain(|key| {
-            key.get("kid")
-                .and_then(Value::as_str)
-                .is_none_or(|kid| !retired.iter().any(|gone| gone == kid))
-        });
+    published_at_generation(retired, 1 + u64::try_from(retired.len())?)
+}
+
+fn published_at_generation(retired: &[String], generation: u64) -> ConformanceResult<Value> {
+    let mut keys = Vec::new();
+    for (kid, seed) in [(FIRST_ISSUER_KEY, 7), (SECOND_ISSUER_KEY, 8)] {
+        if !retired.iter().any(|gone| gone == kid) {
+            let public = URL_SAFE_NO_PAD.encode(signing_key(seed)?.public_key().as_ref());
+            keys.push(json!({"kid":kid,"kty":"AKP","alg":"ML-DSA-65","use":"sig","pub":public}));
+        }
     }
-    Ok(keys)
+    Ok(json!({"key_set_order":{"restore_epoch":0,"generation":generation},"keys":keys}))
 }
 
 pub fn claims(organization: &str, now_seconds: i64) -> Value {
@@ -96,27 +97,27 @@ pub fn sign(header: &Value, claims: &Value, seed: u8) -> ConformanceResult<Strin
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(header)?),
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?)
     );
-    let signature = signing_key(seed)?.sign(signed.as_bytes());
-    Ok(format!(
-        "{signed}.{}",
-        URL_SAFE_NO_PAD.encode(signature.as_ref())
-    ))
+    let mut signature = vec![0; 3309];
+    signing_key(seed)?
+        .sign(signed.as_bytes(), &mut signature)
+        .map_err(|_| "fixture signing")?;
+    Ok(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature)))
 }
 
 pub fn stamp_header() -> Value {
-    json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"stamp-a"})
+    json!({"typ":"fleet-organization-stamp+jwt","alg":"ML-DSA-65","kid":FIRST_ISSUER_KEY})
 }
 
 pub fn stamp(organization: &str, now_seconds: i64) -> ConformanceResult<String> {
     sign(&stamp_header(), &claims(organization, now_seconds), 7)
 }
 
-/// A valid statement signed by the published `stamp-b` key (seed 8).
+/// A valid statement signed by the published second key (seed 8).
 pub fn stamp_under_second_key(organization: &str, now_seconds: i64) -> ConformanceResult<String> {
     stamp_under_second_key_at(organization, now_seconds, 0)
 }
 
-/// A valid setup statement under `stamp-b`, issued `issued_offset` seconds
+/// A valid setup statement under second, issued `issued_offset` seconds
 /// after the fixture stamp: different bytes for each offset.
 pub fn stamp_under_second_key_at(
     organization: &str,
@@ -126,7 +127,7 @@ pub fn stamp_under_second_key_at(
     let mut claims = claims(organization, now_seconds);
     set_claim(&mut claims, "iat", json!(now_seconds - 60 + issued_offset))?;
     sign(
-        &json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"stamp-b"}),
+        &json!({"typ":"fleet-organization-stamp+jwt","alg":"ML-DSA-65","kid":SECOND_ISSUER_KEY}),
         &claims,
         8,
     )

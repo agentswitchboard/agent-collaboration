@@ -2,11 +2,12 @@
 use super::*;
 use crate::IssuerKeyCache;
 use crate::IssuerSignatureVerifier;
+use crate::issuer_test_support::{TestIssuerCrypto, issuer_signature};
+use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use fleet_runtime_ports::{
     Clock, KeyFetchFailure, ProofJwk, RawJwks, SignatureValidity, SyncTime, VerifyFailure,
 };
-use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -23,28 +24,6 @@ struct FixedClock;
 impl Clock for FixedClock {
     fn now(&self) -> SyncTime {
         SyncTime::from_unix_millis(NOW * 1000)
-    }
-}
-
-#[derive(Clone)]
-struct RingVerifier;
-impl Ed25519Verification for RingVerifier {
-    async fn verify_ed25519(
-        &self,
-        key: &[u8],
-        signed: &[u8],
-        signature: &[u8],
-    ) -> Result<SignatureValidity, VerifyFailure> {
-        Ok(
-            if UnparsedPublicKey::new(&ED25519, key)
-                .verify(signed, signature)
-                .is_ok()
-            {
-                SignatureValidity::Valid
-            } else {
-                SignatureValidity::Invalid
-            },
-        )
     }
 }
 
@@ -73,8 +52,7 @@ impl IssuerKeySource for CountedKeys {
     async fn fetch_issuer_keys(&self) -> Result<RawJwks, KeyFetchFailure> {
         self.fetches.fetch_add(1, Ordering::SeqCst);
         Ok(RawJwks {
-            body: serde_json::to_vec(&json!({"keys":[{"kid":"key","kty":"OKP","crv":"Ed25519",
-                "x":URL_SAFE_NO_PAD.encode(&self.public)}]}))
+            body: serde_json::to_vec(&json!({"key_set_order":{"restore_epoch":0,"generation":1},"keys":[{"kid":"019f0000-0000-7000-8000-00000000aa07","kty":"AKP","alg":"ML-DSA-65","use":"sig","pub":URL_SAFE_NO_PAD.encode(&self.public)}]}))
             .unwrap(),
             cache_control: None,
         })
@@ -82,19 +60,19 @@ impl IssuerKeySource for CountedKeys {
 }
 
 struct Fixture {
-    verifier: PersonProofVerifier<RingVerifier, NoProofs, CountedKeys>,
-    key: Ed25519KeyPair,
+    verifier: PersonProofVerifier<TestIssuerCrypto, NoProofs, CountedKeys>,
+    key: PqdsaKeyPair,
     fetches: Arc<AtomicUsize>,
     organization: OrganizationId,
 }
 
 fn fixture() -> Fixture {
-    let key = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
+    let key = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[9; 32]).unwrap();
     let fetches = Arc::<AtomicUsize>::default();
     let clock: Arc<dyn Clock> = Arc::new(FixedClock);
     let verifier = PersonProofVerifier::new(
         IssuerSignatureVerifier::new(
-            RingVerifier,
+            TestIssuerCrypto,
             CountedKeys {
                 public: key.public_key().as_ref().to_vec(),
                 fetches: fetches.clone(),
@@ -132,14 +110,18 @@ fn claims(client: PersonClientType) -> Value {
     })
 }
 
-fn sign(key: &Ed25519KeyPair, claims: &Value) -> String {
-    let header = URL_SAFE_NO_PAD
-        .encode(serde_json::to_vec(&json!({"alg":"EdDSA","typ":"at+jwt","kid":"key"})).unwrap());
+fn sign(key: &PqdsaKeyPair, claims: &Value) -> String {
+    let header = URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(
+            &json!({"alg":"ML-DSA-65","typ":"at+jwt","kid":"019f0000-0000-7000-8000-00000000aa07"}),
+        )
+        .unwrap(),
+    );
     let claims = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap());
     let signed = format!("{header}.{claims}");
     format!(
         "{signed}.{}",
-        URL_SAFE_NO_PAD.encode(key.sign(signed.as_bytes()).as_ref())
+        URL_SAFE_NO_PAD.encode(issuer_signature(key, &signed))
     )
 }
 
@@ -283,7 +265,9 @@ async fn claims_that_need_no_key_are_refused_before_any_fetch() {
     }
     let short = format!(
         "{}.{}.{}",
-        URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","typ":"at+jwt","kid":"key"}"#),
+        URL_SAFE_NO_PAD.encode(
+            br#"{"alg":"ML-DSA-65","typ":"at+jwt","kid":"019f0000-0000-7000-8000-00000000aa07"}"#
+        ),
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&base).unwrap()),
         URL_SAFE_NO_PAD.encode([0_u8; 63]),
     );
@@ -342,7 +326,7 @@ async fn issued_at_skew_is_five_seconds_and_a_forged_signature_still_fails() {
             .unwrap_err(),
         PersonRequestRefusal::PersonClaims,
     );
-    let other = Ed25519KeyPair::from_seed_unchecked(&[3; 32]).unwrap();
+    let other = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[3; 32]).unwrap();
     assert_eq!(
         fixture
             .verifier
@@ -409,4 +393,61 @@ async fn gateway_profile_binds_a_machine_only_on_the_cli_route() {
             PersonRequestRefusal::PersonClaims
         );
     }
+}
+
+#[tokio::test]
+async fn invalid_issuer_and_proof_headers_are_refused_without_a_key_fetch() {
+    let fixture = fixture();
+    let token = sign(&fixture.key, &claims(PersonClientType::Web));
+    let proof = |alg: &str, typ: &str| {
+        let jwk = json!({"kty":"EC","crv":"P-256","x":URL_SAFE_NO_PAD.encode([1;32]),"y":URL_SAFE_NO_PAD.encode([2;32])});
+        let head = URL_SAFE_NO_PAD.encode(json!({"typ":typ,"alg":alg,"jwk":jwk}).to_string());
+        format!("{head}.e30.AA")
+    };
+    let admin = |token: &str| format!("DPoP {token}");
+    for (bad, reason) in [
+        (
+            proof("EdDSA", "dpop+jwt"),
+            PersonRequestRefusal::UnsupportedHeader,
+        ),
+        (
+            proof("ES256", "JWT"),
+            PersonRequestRefusal::UnsupportedHeader,
+        ),
+        ("malformed".into(), PersonRequestRefusal::MalformedJwt),
+    ] {
+        assert_eq!(
+            fixture
+                .verifier
+                .verify("/admin", "POST", &admin(&token), &bad)
+                .await
+                .unwrap_err(),
+            reason
+        );
+    }
+    let (_, rest) = token.split_once('.').unwrap();
+    for (alg, kid) in [
+        ("EdDSA", "019f0000-0000-7000-8000-00000000aa07"),
+        ("ML-DSA-65", "legacy"),
+    ] {
+        let head = URL_SAFE_NO_PAD.encode(json!({"alg":alg,"kid":kid,"typ":"at+jwt"}).to_string());
+        let bad = format!("{head}.{rest}");
+        assert_eq!(
+            fixture
+                .verifier
+                .verify_person_link(&bad, expectation(&fixture, PersonClientType::Web))
+                .await
+                .unwrap_err(),
+            PersonRequestRefusal::UnsupportedHeader
+        );
+        assert_eq!(
+            fixture
+                .verifier
+                .verify("/admin", "POST", &admin(&bad), &proof("ES256", "dpop+jwt"))
+                .await
+                .unwrap_err(),
+            PersonRequestRefusal::UnsupportedHeader
+        );
+    }
+    assert_eq!(fixture.fetches.load(Ordering::SeqCst), 0);
 }

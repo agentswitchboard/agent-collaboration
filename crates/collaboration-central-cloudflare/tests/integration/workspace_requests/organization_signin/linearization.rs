@@ -168,14 +168,18 @@ async fn first_stamp_rolls_back_on_physical_alarm_failure_then_arms_and_fires_on
             .await
             .unwrap()
     );
-    assert_eq!(f.provision().await, (503, serde_json::Value::Null));
+    let original = stamp::stamp(ORG, NOW_SECONDS).unwrap();
+    assert_eq!(
+        f.provision_statement(&original).await,
+        (503, serde_json::Value::Null)
+    );
     let after: Option<i64> = runtime.control("raw-alarm-time", &()).await.unwrap();
     assert_eq!(after, before);
     assert_eq!(f.counts().await, before_rows);
     let reset: Result<bool, central_storage::StoreFailure> = runtime.control("crash", &()).await;
     assert!(reset.is_err());
     assert_eq!(f.counts().await, before_rows);
-    assert_eq!(f.provision().await.0, 200);
+    assert_eq!(f.provision_statement(&original).await.0, 200);
     let armed: Option<i64> = runtime.control("raw-alarm-time", &()).await.unwrap();
     assert_eq!(armed, Some(due.timestamp_millis()));
     f.clock

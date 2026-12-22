@@ -1,8 +1,9 @@
 //! Observable issuer retention over the actual private provision and digest routes.
 use super::{
-    IssuerOrder, IssuerReply, NOW_SECONDS, TrustTraceHost, claims, digest, first_statement,
+    IssuerOrder, IssuerReply, NOW_SECONDS, SECOND_ISSUER_KEY, TrustTraceHost, claims, digest,
+    first_statement,
     issuer_order::{FAILED_ISSUER_FETCH_BACKOFF_MS, await_fetch},
-    published_keys, published_keys_except, set_claim, sign, stamp,
+    published_at_generation, set_claim, sign, stamp,
     trust_trace::expect_reply,
 };
 use crate::ConformanceResult;
@@ -17,28 +18,25 @@ pub enum ScriptedKeyReply {
 }
 
 impl ScriptedKeyReply {
-    fn into_issuer_reply(self) -> ConformanceResult<IssuerReply> {
+    fn into_issuer_reply(self, generation: u64) -> ConformanceResult<IssuerReply> {
         Ok(match self {
-            Self::FirstKey => {
-                IssuerReply::Document(published_keys_except(&["stamp-b".to_owned()])?)
-            }
-            Self::BothKeys => IssuerReply::Document(published_keys()?),
+            Self::FirstKey => IssuerReply::Document(published_at_generation(
+                &[SECOND_ISSUER_KEY.to_owned()],
+                generation,
+            )?),
+            Self::BothKeys => IssuerReply::Document(published_at_generation(&[], generation)?),
             Self::Malformed => IssuerReply::Document(json!({})),
             Self::Transient => IssuerReply::Unavailable,
         })
     }
 
     fn wire_with_max_age(self, max_age_seconds: u64) -> ConformanceResult<IssuerReply> {
-        match self {
-            Self::FirstKey => Ok(IssuerReply::CacheableDocument {
-                document: published_keys_except(&["stamp-b".to_owned()])?,
+        match self.into_issuer_reply(1)? {
+            IssuerReply::Document(document) => Ok(IssuerReply::CacheableDocument {
+                document,
                 max_age_seconds,
             }),
-            Self::BothKeys => Ok(IssuerReply::CacheableDocument {
-                document: published_keys()?,
-                max_age_seconds,
-            }),
-            Self::Malformed | Self::Transient => self.into_issuer_reply(),
+            other => Ok(other),
         }
     }
 }
@@ -64,7 +62,7 @@ pub struct IssuerTracePlan {
     pub probes: Vec<IssuerProbe>,
 }
 
-const FRESH_FOR_MS: i64 = 300_000;
+const FRESH_FOR_MS: i64 = 60_000;
 /// C1: a fresh set without the token's key is refreshed at most once per this
 /// long, counted from the last fetch attempt, failed ones included.
 const FORCED_REFRESH_COOLDOWN_MS: i64 = 30_000;
@@ -150,7 +148,7 @@ pub async fn prove_issuer_trace(
     let mut candidate = claims(organization, NOW_SECONDS);
     set_claim(&mut candidate, "replaces", json!(digest(&unrelated)))?;
     let stale_successor = sign(
-        &json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"stamp-b"}),
+        &json!({"typ":"fleet-organization-stamp+jwt","alg":"ML-DSA-65","kid":SECOND_ISSUER_KEY}),
         &candidate,
         8,
     )?;
@@ -351,7 +349,7 @@ async fn probe_issuer_key(
     } else {
         issuer
             .hold_next_fetch()
-            .send_issuer_reply(response.into_issuer_reply()?)?;
+            .send_issuer_reply(response.into_issuer_reply(u64::try_from(before)? + 2)?)?;
         oracle.record_fetch_attempt(now);
         oracle.record_issuer_receipt(response, now);
         match (key, response) {

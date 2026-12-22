@@ -14,6 +14,8 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+const FIRST_KID: &str = "019f0000-0000-7000-8000-00000000aa07";
+const NEXT_KID: &str = "019f0000-0000-7000-8000-00000000aa08";
 const NOW_MILLIS: i64 = 1_793_462_400_000;
 const SOURCE: &str = "https://configured.example.invalid/jwks";
 
@@ -83,12 +85,16 @@ fn key_id(value: &str) -> IssuerKeyId {
     IssuerKeyId::try_from(value.to_owned()).unwrap()
 }
 
-fn keys(identity: &str, public_key: [u8; 32]) -> RawJwks {
+fn keys(identity: &str, generation: u8) -> RawJwks {
+    ordered_keys(identity, generation, generation)
+}
+
+fn ordered_keys(identity: &str, generation: u8, byte: u8) -> RawJwks {
     RawJwks {
         body: serde_json::to_vec(&serde_json::json!({
-            "keys":[{
-                "kid":identity, "kty":"OKP", "crv":"Ed25519",
-                "x":URL_SAFE_NO_PAD.encode(public_key)
+            "key_set_order":{"restore_epoch":0,"generation":generation},"keys":[{
+                "kid":identity, "kty":"AKP","alg":"ML-DSA-65","use":"sig",
+                "pub":URL_SAFE_NO_PAD.encode([byte;1952])
             }]
         }))
         .unwrap(),
@@ -102,14 +108,15 @@ fn at(offset_millis: i64) -> chrono::DateTime<chrono::Utc> {
 
 #[tokio::test]
 async fn a_known_fresh_key_needs_no_second_fetch() {
-    let source = ConfiguredSource::new(vec![FetchStep::Answer(Ok(keys("known", [1; 32])))]);
+    let source = ConfiguredSource::new(vec![FetchStep::Answer(Ok(keys(FIRST_KID, 1)))]);
     let cache = IssuerKeyCache::default();
     for _ in 0..2 {
-        let selected = resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id("known"))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(selected.public_key(), &[1; 32]);
+        let selected =
+            resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id(FIRST_KID))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(selected.public_key(), &[1; 1952]);
     }
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
 }
@@ -117,11 +124,11 @@ async fn a_known_fresh_key_needs_no_second_fetch() {
 #[tokio::test]
 async fn an_unknown_cached_key_waits_out_the_cooldown_then_refetches_once() {
     let source = ConfiguredSource::new(vec![
-        FetchStep::Answer(Ok(keys("known", [1; 32]))),
-        FetchStep::Answer(Ok(keys("known", [2; 32]))),
+        FetchStep::Answer(Ok(keys(FIRST_KID, 1))),
+        FetchStep::Answer(Ok(keys(FIRST_KID, 2))),
     ]);
     let cache = IssuerKeyCache::default();
-    resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id("known"))
+    resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id(FIRST_KID))
         .await
         .unwrap();
     // C1: inside the cooldown an unknown kid is refused with no fetch.
@@ -139,7 +146,7 @@ async fn an_unknown_cached_key_waits_out_the_cooldown_then_refetches_once() {
 
 #[tokio::test]
 async fn a_cold_unknown_key_never_fetches_twice() {
-    let source = ConfiguredSource::new(vec![FetchStep::Answer(Ok(keys("known", [1; 32])))]);
+    let source = ConfiguredSource::new(vec![FetchStep::Answer(Ok(keys(FIRST_KID, 1)))]);
     let refused = resolve_issuer_key(
         &source,
         &IssuerKeyCache::default(),
@@ -156,12 +163,12 @@ async fn a_cold_unknown_key_never_fetches_twice() {
 #[tokio::test]
 async fn different_unknown_requests_share_one_forced_refresh_per_cooldown() {
     let source = ConfiguredSource::new(vec![
-        FetchStep::Answer(Ok(keys("known", [1; 32]))),
-        FetchStep::Answer(Ok(keys("known", [1; 32]))),
-        FetchStep::Answer(Ok(keys("known", [1; 32]))),
+        FetchStep::Answer(Ok(keys(FIRST_KID, 1))),
+        FetchStep::Answer(Ok(keys(FIRST_KID, 1))),
+        FetchStep::Answer(Ok(keys(FIRST_KID, 1))),
     ]);
     let cache = IssuerKeyCache::default();
-    resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id("known"))
+    resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id(FIRST_KID))
         .await
         .unwrap();
     source.clock.0.store(NOW_MILLIS + 30_000, Ordering::SeqCst);
@@ -171,7 +178,7 @@ async fn different_unknown_requests_share_one_forced_refresh_per_cooldown() {
         assert!(matches!(refused, Ok(None)));
         assert_eq!(source.calls.load(Ordering::SeqCst), 2, "{unknown}");
     }
-    resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id("known"))
+    resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id(FIRST_KID))
         .await
         .unwrap();
     assert_eq!(source.calls.load(Ordering::SeqCst), 2);
@@ -180,19 +187,19 @@ async fn different_unknown_requests_share_one_forced_refresh_per_cooldown() {
 #[tokio::test]
 async fn a_rotated_key_is_selected_from_the_forced_refresh_after_the_cooldown() {
     let source = ConfiguredSource::new(vec![
-        FetchStep::Answer(Ok(keys("old", [1; 32]))),
-        FetchStep::Answer(Ok(keys("new", [8; 32]))),
+        FetchStep::Answer(Ok(keys(FIRST_KID, 1))),
+        FetchStep::Answer(Ok(keys(NEXT_KID, 8))),
     ]);
     let cache = IssuerKeyCache::default();
-    resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id("old"))
+    resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id(FIRST_KID))
         .await
         .unwrap();
     source.clock.0.store(NOW_MILLIS + 30_000, Ordering::SeqCst);
-    let selected = resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id("new"))
+    let selected = resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id(NEXT_KID))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(selected.public_key(), &[8; 32]);
+    assert_eq!(selected.public_key(), &[8; 1952]);
     assert_eq!(source.calls.load(Ordering::SeqCst), 2);
 }
 
@@ -214,19 +221,19 @@ async fn concurrent_cold_misses_share_one_fetch() {
             resolve_issuer_key(&*source, &cache, source.clock.as_ref(), &key_id(kid)).await
         })
     };
-    let first = resolve("known");
+    let first = resolve(FIRST_KID);
     entered_receiver.await.unwrap();
-    let waiting = [resolve("known"), resolve("missing")];
+    let waiting = [resolve(FIRST_KID), resolve("missing")];
     tokio::task::yield_now().await;
-    assert!(response_sender.send(keys("known", [5; 32])).is_ok());
+    assert!(response_sender.send(keys(FIRST_KID, 5)).is_ok());
     assert_eq!(
         first.await.unwrap().unwrap().unwrap().public_key(),
-        &[5; 32]
+        &[5; 1952]
     );
     let [known, missing] = waiting;
     assert_eq!(
         known.await.unwrap().unwrap().unwrap().public_key(),
-        &[5; 32]
+        &[5; 1952]
     );
     assert!(missing.await.unwrap().unwrap().is_none());
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
@@ -236,14 +243,14 @@ async fn concurrent_cold_misses_share_one_fetch() {
 async fn a_failed_expiry_refresh_never_falls_back_to_old_keys() {
     let source = ConfiguredSource::new(vec![
         FetchStep::Answer(Err(KeyFetchFailure::Unreachable)),
-        FetchStep::Answer(Ok(keys("old", [2; 32]))),
+        FetchStep::Answer(Ok(keys(FIRST_KID, 2))),
     ]);
     let cache = IssuerKeyCache::default();
     cache
-        .remember(SOURCE.to_owned(), keys("old", [1; 32]), at(0))
+        .remember(SOURCE.to_owned(), keys(FIRST_KID, 1), at(0))
         .unwrap();
-    source.clock.0.store(NOW_MILLIS + 300_000, Ordering::SeqCst);
-    let old = key_id("old");
+    source.clock.0.store(NOW_MILLIS + 60_000, Ordering::SeqCst);
+    let old = key_id(FIRST_KID);
     let resolve = || resolve_issuer_key(&source, &cache, source.clock.as_ref(), &old);
     assert!(matches!(
         resolve().await,
@@ -251,7 +258,7 @@ async fn a_failed_expiry_refresh_never_falls_back_to_old_keys() {
             reason: KeyFetchFailure::Unreachable
         })
     ));
-    source.clock.0.store(NOW_MILLIS + 329_999, Ordering::SeqCst);
+    source.clock.0.store(NOW_MILLIS + 89_999, Ordering::SeqCst);
     assert!(matches!(
         resolve().await,
         Err(IssuerKeysUnavailable::Fetch {
@@ -259,8 +266,8 @@ async fn a_failed_expiry_refresh_never_falls_back_to_old_keys() {
         })
     ));
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
-    source.clock.0.store(NOW_MILLIS + 330_000, Ordering::SeqCst);
-    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[2; 32]);
+    source.clock.0.store(NOW_MILLIS + 90_000, Ordering::SeqCst);
+    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[2; 1952]);
     assert_eq!(source.calls.load(Ordering::SeqCst), 2);
 }
 
@@ -278,20 +285,20 @@ async fn cache_lifetime_is_measured_from_the_key_response_receipt() {
         let source = source.clone();
         let cache = cache.clone();
         tokio::spawn(async move {
-            resolve_issuer_key(&*source, &cache, source.clock.as_ref(), &key_id("known")).await
+            resolve_issuer_key(&*source, &cache, source.clock.as_ref(), &key_id(FIRST_KID)).await
         })
     };
     entered_receiver.await.unwrap();
-    assert!(response_sender.send(keys("known", [4; 32])).is_ok());
+    assert!(response_sender.send(keys(FIRST_KID, 4)).is_ok());
     let selected = resolving.await.unwrap().unwrap().unwrap();
-    assert_eq!(selected.public_key(), &[4; 32]);
-    assert!(cache.fresh(SOURCE, at(399_999)).unwrap().is_some());
-    assert!(cache.fresh(SOURCE, at(400_000)).unwrap().is_none());
+    assert_eq!(selected.public_key(), &[4; 1952]);
+    assert!(cache.fresh(SOURCE, at(159_999)).unwrap().is_some());
+    assert!(cache.fresh(SOURCE, at(160_000)).unwrap().is_none());
 }
 
 #[tokio::test]
 async fn an_invalid_initial_receipt_clock_refuses_before_the_issuer_can_be_called() {
-    let source = ConfiguredSource::new(vec![FetchStep::Answer(Ok(keys("known", [1; 32])))]);
+    let source = ConfiguredSource::new(vec![FetchStep::Answer(Ok(keys(FIRST_KID, 1)))]);
     source.clock.0.store(i64::MAX, Ordering::SeqCst);
 
     assert!(matches!(
@@ -299,7 +306,7 @@ async fn an_invalid_initial_receipt_clock_refuses_before_the_issuer_can_be_calle
             &source,
             &IssuerKeyCache::default(),
             source.clock.as_ref(),
-            &key_id("known")
+            &key_id(FIRST_KID)
         )
         .await,
         Err(IssuerKeysUnavailable::InvalidClock)
@@ -317,14 +324,14 @@ async fn a_cold_failure_is_shared_and_throttled_until_backoff_elapses() {
             response: response_receiver,
             received_at_millis: NOW_MILLIS + 10_000,
         },
-        FetchStep::Answer(Ok(keys("known", [6; 32]))),
+        FetchStep::Answer(Ok(keys(FIRST_KID, 6))),
     ]));
     let cache = Arc::new(IssuerKeyCache::default());
     let resolve = || {
         let source = source.clone();
         let cache = cache.clone();
         tokio::spawn(async move {
-            resolve_issuer_key(&*source, &cache, source.clock.as_ref(), &key_id("known")).await
+            resolve_issuer_key(&*source, &cache, source.clock.as_ref(), &key_id(FIRST_KID)).await
         })
     };
     let leader = resolve();
@@ -353,7 +360,7 @@ async fn a_cold_failure_is_shared_and_throttled_until_backoff_elapses() {
     source.clock.0.store(NOW_MILLIS + 40_000, Ordering::SeqCst);
     assert_eq!(
         resolve().await.unwrap().unwrap().unwrap().public_key(),
-        &[6; 32]
+        &[6; 1952]
     );
     assert_eq!(source.calls.load(Ordering::SeqCst), 2);
 }
@@ -363,7 +370,7 @@ async fn rotation_waiter_uses_the_key_from_the_in_flight_fetch() {
     let (entered_sender, entered_receiver) = oneshot::channel();
     let (response_sender, response_receiver) = oneshot::channel();
     let source = ConfiguredSource::new(vec![
-        FetchStep::Answer(Ok(keys("old", [1; 32]))),
+        FetchStep::Answer(Ok(keys(FIRST_KID, 1))),
         FetchStep::Held {
             entered: entered_sender,
             response: response_receiver,
@@ -372,10 +379,10 @@ async fn rotation_waiter_uses_the_key_from_the_in_flight_fetch() {
     ]);
     let cache = IssuerKeyCache::default();
     let resolve = |kid| resolve_issuer_key(&source, &cache, source.clock.as_ref(), kid);
-    let old = key_id("old");
+    let old = key_id(FIRST_KID);
     resolve(&old).await.unwrap().unwrap();
     source.clock.0.store(NOW_MILLIS + 30_000, Ordering::SeqCst);
-    let rotated = key_id("new");
+    let rotated = key_id(NEXT_KID);
     let mut leader = std::pin::pin!(resolve(&rotated));
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(leader.as_mut().poll(&mut context).is_pending());
@@ -383,9 +390,9 @@ async fn rotation_waiter_uses_the_key_from_the_in_flight_fetch() {
     source.clock.0.store(NOW_MILLIS + 30_005, Ordering::SeqCst);
     let mut waiter = std::pin::pin!(resolve(&rotated));
     assert!(waiter.as_mut().poll(&mut context).is_pending());
-    assert!(response_sender.send(keys("new", [8; 32])).is_ok());
+    assert!(response_sender.send(keys(NEXT_KID, 8)).is_ok());
     for result in [leader.await, waiter.await] {
-        assert_eq!(result.unwrap().unwrap().public_key(), &[8; 32]);
+        assert_eq!(result.unwrap().unwrap().public_key(), &[8; 1952]);
     }
     assert_eq!(source.calls.load(Ordering::SeqCst), 2);
 }
@@ -400,10 +407,10 @@ async fn a_zero_ttl_result_serves_known_keys_and_throttles_unknown_keys_for_thir
             response: response_receiver,
             received_at_millis: NOW_MILLIS + 31_000,
         },
-        FetchStep::Answer(Ok(keys("known", [2; 32]))),
+        FetchStep::Answer(Ok(keys(FIRST_KID, 2))),
     ]);
     let cache = IssuerKeyCache::default();
-    let known = key_id("known");
+    let known = key_id(FIRST_KID);
     let resolve = || resolve_issuer_key(&source, &cache, source.clock.as_ref(), &known);
     let mut leader = std::pin::pin!(resolve());
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -411,15 +418,15 @@ async fn a_zero_ttl_result_serves_known_keys_and_throttles_unknown_keys_for_thir
     entered_receiver.await.unwrap();
     let mut waiter = std::pin::pin!(resolve());
     assert!(waiter.as_mut().poll(&mut context).is_pending());
-    let mut response = keys("known", [1; 32]);
+    let mut response = keys(FIRST_KID, 1);
     response.cache_control = Some("max-age=0".to_owned());
     assert!(response_sender.send(response).is_ok());
     for result in [leader.await, waiter.await] {
-        assert_eq!(result.unwrap().unwrap().public_key(), &[1; 32]);
+        assert_eq!(result.unwrap().unwrap().public_key(), &[1; 1952]);
     }
 
     source.clock.0.store(NOW_MILLIS + 60_999, Ordering::SeqCst);
-    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[1; 32]);
+    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[1; 1952]);
     assert!(
         resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id("unknown"))
             .await
@@ -428,7 +435,7 @@ async fn a_zero_ttl_result_serves_known_keys_and_throttles_unknown_keys_for_thir
     );
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
     source.clock.0.store(NOW_MILLIS + 61_000, Ordering::SeqCst);
-    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[2; 32]);
+    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[2; 1952]);
     assert_eq!(source.calls.load(Ordering::SeqCst), 2);
 }
 
@@ -442,10 +449,10 @@ async fn interrupted_cold_fetch_throttles_retries_for_thirty_seconds() {
             response: response_receiver,
             received_at_millis: NOW_MILLIS,
         },
-        FetchStep::Answer(Ok(keys("known", [7; 32]))),
+        FetchStep::Answer(Ok(keys(FIRST_KID, 7))),
     ]);
     let cache = IssuerKeyCache::default();
-    let known = key_id("known");
+    let known = key_id(FIRST_KID);
     let resolve = || resolve_issuer_key(&source, &cache, source.clock.as_ref(), &known);
     {
         let mut interrupted = std::pin::pin!(resolve());
@@ -453,7 +460,7 @@ async fn interrupted_cold_fetch_throttles_retries_for_thirty_seconds() {
         assert!(interrupted.as_mut().poll(&mut context).is_pending());
         entered_receiver.await.unwrap();
     }
-    assert!(response_sender.send(keys("known", [1; 32])).is_err());
+    assert!(response_sender.send(keys(FIRST_KID, 1)).is_err());
     source.clock.0.store(NOW_MILLIS + 29_999, Ordering::SeqCst);
     assert!(matches!(
         resolve().await,
@@ -461,7 +468,7 @@ async fn interrupted_cold_fetch_throttles_retries_for_thirty_seconds() {
     ));
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
     source.clock.0.store(NOW_MILLIS + 30_000, Ordering::SeqCst);
-    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[7; 32]);
+    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[7; 1952]);
     assert_eq!(source.calls.load(Ordering::SeqCst), 2);
 }
 
@@ -470,12 +477,12 @@ async fn interrupted_cold_fetch_throttles_retries_for_thirty_seconds() {
 #[tokio::test]
 async fn a_failed_forced_refresh_starts_the_cooldown_too() {
     let source = ConfiguredSource::new(vec![
-        FetchStep::Answer(Ok(keys("known", [1; 32]))),
+        FetchStep::Answer(Ok(keys(FIRST_KID, 1))),
         FetchStep::Answer(Err(KeyFetchFailure::Unreachable)),
         FetchStep::Answer(Err(KeyFetchFailure::Unreachable)),
     ]);
     let cache = IssuerKeyCache::default();
-    resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id("known"))
+    resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id(FIRST_KID))
         .await
         .unwrap();
     source.clock.0.store(NOW_MILLIS + 30_000, Ordering::SeqCst);
@@ -493,4 +500,35 @@ async fn a_failed_forced_refresh_starts_the_cooldown_too() {
         resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id("missing")).await;
     assert!(matches!(retried, Err(IssuerKeysUnavailable::Fetch { .. })));
     assert_eq!(source.calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn refused_orders_never_become_unknown_keys_or_extend_the_retained_lifetime() {
+    let known = key_id(FIRST_KID);
+    let missing = key_id(NEXT_KID);
+    for (order, reason) in [
+        (1, IssuerKeysUnavailable::RegressiveKeySetOrder),
+        (2, IssuerKeysUnavailable::ConflictingKeySetAtSameOrder),
+    ] {
+        let source = ConfiguredSource::new(vec![
+            FetchStep::Answer(Ok(keys(known.as_str(), 2))),
+            FetchStep::Answer(Ok(ordered_keys(missing.as_str(), order, 4))),
+            FetchStep::Answer(Ok(ordered_keys(known.as_str(), order, 4))),
+        ]);
+        let cache = IssuerKeyCache::default();
+        let resolve = |kid| resolve_issuer_key(&source, &cache, source.clock.as_ref(), kid);
+        assert!(resolve(&known).await.unwrap().is_some());
+        source.clock.0.store(NOW_MILLIS + 30_000, Ordering::SeqCst);
+        for _ in 0..2 {
+            assert_eq!(resolve(&missing).await.err(), Some(reason));
+        }
+        assert_eq!(
+            resolve(&known).await.unwrap().unwrap().public_key(),
+            &[2; 1952]
+        );
+        assert_eq!(source.calls.load(Ordering::SeqCst), 2);
+        source.clock.0.store(NOW_MILLIS + 60_000, Ordering::SeqCst);
+        assert_eq!(resolve(&known).await.err(), Some(reason));
+        assert_eq!(source.calls.load(Ordering::SeqCst), 3);
+    }
 }

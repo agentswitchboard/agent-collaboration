@@ -451,7 +451,7 @@ async fn setup_private_observe_matches_rows_and_external_fresh_restart() -> Conf
     let observed = bridge.observe(organization).await?;
     let expected = json!({
         "statement":statement,
-        "stamp":{"digest":signed::digest(&statement),"keyId":"stamp-a","expiresAt":signed::NOW_SECONDS-60+signed::LIFETIME_SECONDS},
+        "stamp":{"digest":signed::digest(&statement),"keyId":"019f0000-0000-7000-8000-00000000aa07","expiresAt":signed::NOW_SECONDS-60+signed::LIFETIME_SECONDS},
         "records":[
             {"kind":"organizationProvisioned","requestId":organization,"targetId":organization,"createdAtMillis":signed::NOW_SECONDS*1000},
             {"kind":"workspaceCreated","requestId":operation,"targetId":operation,"createdAtMillis":signed::NOW_SECONDS*1000}

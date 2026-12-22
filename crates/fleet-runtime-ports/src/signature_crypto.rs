@@ -12,15 +12,6 @@ pub enum VerifyFailure {
     Crypto,
 }
 
-pub trait Ed25519Verification: Clone + Send + Sync + 'static {
-    fn verify_ed25519(
-        &self,
-        public_key: &[u8],
-        signed: &[u8],
-        signature: &[u8],
-    ) -> impl Future<Output = Result<SignatureValidity, VerifyFailure>> + Send;
-}
-
 /// ES256 proof signatures; the host supplies the mechanics.
 pub trait Es256Verification: Clone + Send + Sync + 'static {
     fn verify_es256(

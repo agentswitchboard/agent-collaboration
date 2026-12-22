@@ -58,7 +58,7 @@ async fn cold_tampered_stamp_refuses_valid_setup_and_keeps_an_unaffected_org_rea
     let f = Fixture::new().await;
     initialize_clock(&f, B).await;
     let original = signed::stamp(ORG, NOW_SECONDS).unwrap();
-    assert_eq!(f.provision().await.0, 200);
+    assert_eq!(f.provision_statement(&original).await.0, 200);
     assert_eq!(f.post(PROVISION,&json!({"organizationId":B,"organizationStatement":signed::stamp(B,NOW_SECONDS).unwrap()})).await.0,200);
     f.execute(
         "UPDATE signin_organization_identity SET organization_statement=?",
@@ -73,7 +73,7 @@ async fn cold_tampered_stamp_refuses_valid_setup_and_keeps_an_unaffected_org_rea
         (503, Value::Null)
     );
     assert_eq!(
-        f.provision().await.0,
+        f.provision_statement(&original).await.0,
         409,
         "a setup retry must not answer over a refused stamp"
     );
@@ -93,7 +93,7 @@ async fn cold_tampered_stamp_refuses_valid_setup_and_keeps_an_unaffected_org_rea
 async fn injected_clock_reaches_a_never_named_org_and_a_live_org_renewal_then_expiry() {
     let f = Fixture::new().await;
     let first = signed::stamp(ORG, NOW_SECONDS).unwrap();
-    assert_eq!(f.provision().await.0, 200);
+    assert_eq!(f.provision_statement(&first).await.0, 200);
     let start = NOW_SECONDS * 1000;
     assert_eq!(
         f.read("SELECT created_at,updated_at FROM signin_change_records ORDER BY id")
@@ -206,7 +206,7 @@ async fn injected_clock_reaches_a_never_named_org_and_a_live_org_renewal_then_ex
         f.post(DIGEST, &json!({"organizationId":ORG})).await,
         (
             200,
-            json!({"digest":signed::digest(&renewal),"expiresAt":expiry,"signingKeyId":"stamp-a"})
+            json!({"digest":signed::digest(&renewal),"expiresAt":expiry,"signingKeyId":"019f0000-0000-7000-8000-00000000aa07"})
         ),
         "the live org returns verified stored facts exactly at exp without granting authority"
     );
@@ -245,7 +245,7 @@ async fn cold_expired_valid_stamp_refuses_and_an_unaffected_organization_stays_r
         f.post(DIGEST, &json!({"organizationId":ORG})).await,
         (
             200,
-            json!({"digest":signed::digest(&short),"expiresAt":NOW_SECONDS+2,"signingKeyId":"stamp-a"})
+            json!({"digest":signed::digest(&short),"expiresAt":NOW_SECONDS+2,"signingKeyId":"019f0000-0000-7000-8000-00000000aa07"})
         ),
         "a valid stored stamp observed cold at exp still returns facts"
     );
@@ -279,7 +279,9 @@ async fn cold_retired_key_refuses_exact_retry_and_new_org_but_preserves_the_rema
     assert_eq!(f.post(PROVISION,&json!({"organizationId":B,"organizationStatement":signed::stamp(B,NOW_SECONDS).unwrap()})).await.0,200);
     assert_eq!(f.post(DIGEST, &json!({"organizationId":ORG})).await.0, 200);
     let before = snapshot(&f).await;
-    f.keys.retire("stamp-b").unwrap();
+    f.keys
+        .retire("019f0000-0000-7000-8000-00000000aa08")
+        .unwrap();
     cold_reset(&f, ORG).await;
     cold_reset(&f, B).await;
     assert_eq!(
@@ -335,7 +337,8 @@ async fn cold_retired_key_refuses_exact_retry_and_new_org_but_preserves_the_rema
 #[tokio::test]
 async fn cold_foreign_compact_with_the_correct_row_id_refuses_every_stamped_call() {
     let f = Fixture::new().await;
-    assert_eq!(f.provision().await.0, 200);
+    let original = signed::stamp(ORG, NOW_SECONDS).unwrap();
+    assert_eq!(f.provision_statement(&original).await.0, 200);
     for statement in [
         Statement {
             sql: "SELECT 1",
@@ -378,7 +381,7 @@ async fn cold_foreign_compact_with_the_correct_row_id_refuses_every_stamped_call
         (503, Value::Null)
     );
     assert_eq!(
-        f.provision().await.0,
+        f.provision_statement(&original).await.0,
         409,
         "valid A setup is refused over the untrusted B compact"
     );

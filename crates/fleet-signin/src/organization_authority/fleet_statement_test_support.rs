@@ -3,14 +3,12 @@ use super::{
     VerifiedFleetOrganizationStatement,
 };
 use crate::IssuerKeyCache;
+use crate::issuer_test_support::{TestIssuerCrypto, issuer_signature};
+use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::{Clock, SyncTime};
-use fleet_runtime_ports::{
-    Ed25519Verification, IssuerKeySource, KeyFetchFailure, RawJwks, SignatureValidity,
-    VerifyFailure,
-};
-use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use fleet_runtime_ports::{IssuerKeySource, KeyFetchFailure, RawJwks};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -28,44 +26,21 @@ impl Clock for ControlledClock {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct RealEd25519;
-impl Ed25519Verification for RealEd25519 {
-    async fn verify_ed25519(
-        &self,
-        key: &[u8],
-        signed: &[u8],
-        signature: &[u8],
-    ) -> Result<SignatureValidity, VerifyFailure> {
-        Ok(
-            if UnparsedPublicKey::new(&ED25519, key)
-                .verify(signed, signature)
-                .is_ok()
-            {
-                SignatureValidity::Valid
-            } else {
-                SignatureValidity::Invalid
-            },
-        )
-    }
-}
-
-pub(crate) struct FixtureKeys;
+pub(crate) struct FixtureKeys(pub(crate) Arc<std::sync::atomic::AtomicUsize>);
 impl IssuerKeySource for FixtureKeys {
     fn configured_source(&self) -> &str {
         "https://sign-in.example.invalid/api/auth/jwks"
     }
     async fn fetch_issuer_keys(&self) -> Result<RawJwks, KeyFetchFailure> {
+        self.0.fetch_add(1, Ordering::SeqCst);
         let key = signing_key();
-        let next_key = Ed25519KeyPair::from_seed_unchecked(&[8; 32])
+        let next_key = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[8; 32])
             .map_err(|_| KeyFetchFailure::Unreachable)?;
         Ok(RawJwks {
-            body: serde_json::to_vec(&json!({"keys":[{
-                "kid":"stamp-fixture", "kty":"OKP", "crv":"Ed25519", "alg":"EdDSA",
-                "x":URL_SAFE_NO_PAD.encode(key.public_key().as_ref())
+            body: serde_json::to_vec(&json!({"key_set_order":{"restore_epoch":0,"generation":1},"keys":[{
+                "kid":"019f0000-0000-7000-8000-00000000aa07", "kty":"AKP","alg":"ML-DSA-65","use":"sig","pub":URL_SAFE_NO_PAD.encode(key.public_key().as_ref())
             }, {
-                "kid":"next-stamp-fixture", "kty":"OKP", "crv":"Ed25519", "alg":"EdDSA",
-                "x":URL_SAFE_NO_PAD.encode(next_key.public_key().as_ref())
+                "kid":"019f0000-0000-7000-8000-00000000aa08", "kty":"AKP","alg":"ML-DSA-65","use":"sig","pub":URL_SAFE_NO_PAD.encode(next_key.public_key().as_ref())
             }]}))
             .map_err(|_| KeyFetchFailure::Unreachable)?,
             cache_control: None,
@@ -73,9 +48,9 @@ impl IssuerKeySource for FixtureKeys {
     }
 }
 
-fn signing_key() -> Ed25519KeyPair {
+pub(crate) fn signing_key() -> PqdsaKeyPair {
     // Public test fixture only: never a deployment/private-user signing key.
-    Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap()
+    PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[7; 32]).unwrap()
 }
 
 pub(crate) fn claims() -> Value {
@@ -85,12 +60,14 @@ pub(crate) fn claims() -> Value {
     .unwrap()
 }
 pub(crate) fn header() -> Value {
-    json!({"typ":"fleet-organization-stamp+jwt", "alg":"EdDSA", "kid":"stamp-fixture"})
+    json!({"typ":"fleet-organization-stamp+jwt", "alg":"ML-DSA-65", "kid":"019f0000-0000-7000-8000-00000000aa07"})
 }
 
 pub(crate) fn signed_statement(header: &Value, claims: &Value) -> String {
-    let key = if header.get("kid").and_then(Value::as_str) == Some("next-stamp-fixture") {
-        Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap()
+    let key = if header.get("kid").and_then(Value::as_str)
+        == Some("019f0000-0000-7000-8000-00000000aa08")
+    {
+        PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[8; 32]).unwrap()
     } else {
         signing_key()
     };
@@ -101,12 +78,21 @@ pub(crate) fn signed_statement(header: &Value, claims: &Value) -> String {
     );
     format!(
         "{signed}.{}",
-        URL_SAFE_NO_PAD.encode(key.sign(signed.as_bytes()).as_ref())
+        URL_SAFE_NO_PAD.encode(issuer_signature(&key, &signed))
     )
 }
 
 pub(crate) fn verifier() -> (
-    FleetOrganizationStatementVerifier<RealEd25519, FixtureKeys>,
+    FleetOrganizationStatementVerifier<TestIssuerCrypto, FixtureKeys>,
+    Arc<ControlledClock>,
+) {
+    counted_verifier(Arc::default())
+}
+
+pub(crate) fn counted_verifier(
+    fetches: Arc<std::sync::atomic::AtomicUsize>,
+) -> (
+    FleetOrganizationStatementVerifier<TestIssuerCrypto, FixtureKeys>,
     Arc<ControlledClock>,
 ) {
     let clock = Arc::new(ControlledClock(AtomicI64::new(NOW)));
@@ -118,8 +104,8 @@ pub(crate) fn verifier() -> (
     .unwrap();
     (
         FleetOrganizationStatementVerifier::new(
-            RealEd25519,
-            FixtureKeys,
+            TestIssuerCrypto,
+            FixtureKeys(fetches),
             Arc::new(IssuerKeyCache::default()),
             clock.clone(),
             trust,
@@ -132,36 +118,9 @@ pub(crate) fn organization(value: &str) -> OrganizationId {
     value.to_owned().try_into().unwrap()
 }
 
-pub(crate) async fn verified_fixture() -> VerifiedFleetOrganizationStatement {
-    verifier()
-        .0
-        .verify(&signed_statement(&header(), &claims()))
-        .await
-        .unwrap()
-}
-
-pub(crate) async fn verified_claims(input: Value) -> VerifiedFleetOrganizationStatement {
-    verifier()
-        .0
-        .verify(&signed_statement(&header(), &input))
-        .await
-        .unwrap()
-}
-
-pub(crate) async fn verified_next_key(input: Value) -> VerifiedFleetOrganizationStatement {
-    let mut next_header = header();
-    next_header["kid"] = json!("next-stamp-fixture");
-    verifier()
-        .0
-        .verify(&signed_statement(&next_header, &input))
-        .await
-        .unwrap()
-}
-
-pub(crate) async fn verified_foreign_organization() -> VerifiedFleetOrganizationStatement {
-    let mut input = claims();
-    input["sub"] = json!(FOREIGN_ORGANIZATION);
-    input["organization_id"] = json!(FOREIGN_ORGANIZATION);
+pub(crate) async fn verified_foreign_organization(
+    compact: &str,
+) -> VerifiedFleetOrganizationStatement {
     let trust = FleetOrganizationStatementTrust::new(
         "https://sign-in.example.invalid".into(),
         "https://central.example.invalid/identity".into(),
@@ -169,13 +128,13 @@ pub(crate) async fn verified_foreign_organization() -> VerifiedFleetOrganization
     )
     .unwrap();
     FleetOrganizationStatementVerifier::new(
-        RealEd25519,
-        FixtureKeys,
+        TestIssuerCrypto,
+        FixtureKeys(Default::default()),
         Arc::default(),
         Arc::new(ControlledClock(AtomicI64::new(NOW))),
         trust,
     )
-    .verify(&signed_statement(&header(), &input))
+    .verify(compact)
     .await
     .unwrap()
 }

@@ -234,6 +234,11 @@ impl Fixture {
     }
     pub async fn provision(&self) -> (u16, Value) {
         let stamp = fixture::stamp(ORG, NOW_SECONDS).unwrap();
+        self.provision_statement(&stamp).await
+    }
+
+    /// Use the original signed bytes for digest, renewal and exact replay checks.
+    pub async fn provision_statement(&self, stamp: &str) -> (u16, Value) {
         self.post(
             PROVISION,
             &json!({"organizationId":ORG,"organizationStatement":stamp}),

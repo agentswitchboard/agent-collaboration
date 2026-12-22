@@ -63,7 +63,7 @@ async fn private_keys_admission_and_cache_rejects_public_url_build() -> Result<(
         let mut claims = signed::claims(ORGANIZATION, now);
         claims["iat"] = json!(issued);
         signed::sign(
-            &json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"unpublished"}),
+            &json!({"typ":"fleet-organization-stamp+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa11"}),
             &claims,
             9,
         )
@@ -77,6 +77,14 @@ async fn private_keys_admission_and_cache_rejects_public_url_build() -> Result<(
     fixture.host.assert_jwks_requests(2).await?;
     // Thirty seconds after that fetch, an unknown kid forces exactly one refresh.
     renewal::advance(&fixture, 30).await?;
+    // Advertise a longer lifetime so the receiver's 60-second cap determines expiry.
+    fixture
+        .keys()
+        .hold_next_fetch()
+        .send_issuer_reply(signed::IssuerReply::CacheableDocument {
+            document: signed::published_keys()?,
+            max_age_seconds: 3_600,
+        })?;
     let status = provision(&fixture.client, &fixture.host, &unknown(now - 59)?).await?;
     if status != 422 {
         return Err(format!("unpublished key got HTTP {status}, expected 422").into());
@@ -85,7 +93,7 @@ async fn private_keys_admission_and_cache_rejects_public_url_build() -> Result<(
 
     // That refresh at t+31 resets the expiry. Use the clock one second before
     // expiry, then exactly at expiry, with a fresh signed stamp each time.
-    for (advance, offset, requests) in [(299, 1, 3), (1, 2, 4)] {
+    for (advance, offset, requests) in [(59, 1, 3), (1, 2, 4)] {
         renewal::advance(&fixture, advance).await?;
         let stamp = signed::first_statement(ORGANIZATION, now, offset)?;
         let status = provision(&fixture.client, &fixture.host, &stamp).await?;

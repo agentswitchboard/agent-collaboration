@@ -18,7 +18,7 @@ fn expected_metadata(compact: &str, issued_offset: i64) -> Value {
     json!({
         "digest":signed::digest(compact),
         "expiresAt":NOW_SECONDS - 60 + issued_offset + signed::LIFETIME_SECONDS,
-        "signingKeyId":"stamp-a"
+        "signingKeyId":"019f0000-0000-7000-8000-00000000aa07"
     })
 }
 

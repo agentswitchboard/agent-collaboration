@@ -1,6 +1,7 @@
 //! Worker sign-in trust configured explicitly for org-scoped central runtimes.
 
-use crate::sign_in_crypto::{WorkerEd25519, WorkerEs256};
+use crate::runtime_crypto::WorkerMlDsa65;
+use crate::sign_in_crypto::WorkerEs256;
 use collaboration_central_core::{
     SignInTrustSettings,
     organization_authority::{PersonLinkAudiences, SignInVerification, SignInVerifiers},
@@ -187,7 +188,7 @@ impl CloudflareSignInTrust {
             organization,
         )?;
         let statement_verifier = FleetOrganizationStatementVerifier::new(
-            WorkerEd25519,
+            WorkerMlDsa65,
             self.keys.clone(),
             self.cache.clone(),
             clock.clone(),
@@ -195,7 +196,7 @@ impl CloudflareSignInTrust {
         );
         let signatures = || {
             IssuerSignatureVerifier::new(
-                WorkerEd25519,
+                WorkerMlDsa65,
                 self.keys.clone(),
                 self.cache.clone(),
                 clock.clone(),

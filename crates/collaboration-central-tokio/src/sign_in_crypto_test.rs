@@ -1,11 +1,14 @@
-use super::{NativeEd25519, NativeEs256};
+use super::NativeEs256;
+use crate::runtime_crypto::NativeMlDsa65;
+use aws_lc_rs::{
+    rand::SystemRandom,
+    signature::{
+        ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair,
+    },
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use fleet_runtime_ports::{
-    Ed25519Verification, Es256Verification, ProofJwk, SignatureValidity, VerifyFailure,
-};
-use ring::{
-    rand::SystemRandom,
-    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair},
+    Es256Verification, MlDsa65Verification, ProofJwk, SignatureValidity, VerifyFailure,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
@@ -15,35 +18,37 @@ type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
     reason = "Assertions check real signature outcomes while fixture errors propagate."
 )]
 #[tokio::test]
-async fn ed25519_rejects_a_changed_message_and_an_unpublished_signer() -> TestResult {
+async fn ml_dsa_65_rejects_a_changed_message_and_an_unpublished_signer() -> TestResult {
     // Arrange: fixed public test fixture seeds, never deployment keys.
-    let signer =
-        Ed25519KeyPair::from_seed_unchecked(&[7; 32]).map_err(|_| "fixture Ed25519 key")?;
-    let other_signer =
-        Ed25519KeyPair::from_seed_unchecked(&[8; 32]).map_err(|_| "fixture second Ed25519 key")?;
+    let signer = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[7; 32])
+        .map_err(|_| "fixture ML-DSA-65 key")?;
+    let other_signer = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[8; 32])
+        .map_err(|_| "fixture second ML-DSA-65 key")?;
     let message = b"signed organization statement";
-    let signature = signer.sign(message);
+    let mut signature = vec![0; fleet_runtime_ports::ML_DSA_65_SIGNATURE_BYTES];
+    signer
+        .sign(message, &mut signature)
+        .map_err(|_| "fixture signature")?;
+    let signature: &fleet_runtime_ports::MlDsa65Signature = signature.as_slice().try_into()?;
+    let key = signer.public_key().as_ref().try_into()?;
+    let other_key = other_signer.public_key().as_ref().try_into()?;
 
     // Act / Assert: these outcomes fail if the adapter ignores signatures.
     assert_eq!(
-        NativeEd25519
-            .verify_ed25519(signer.public_key().as_ref(), message, signature.as_ref())
+        NativeMlDsa65
+            .verify_ml_dsa_65(key, message, signature)
             .await,
         Ok(SignatureValidity::Valid)
     );
     assert_eq!(
-        NativeEd25519
-            .verify_ed25519(signer.public_key().as_ref(), b"changed", signature.as_ref())
+        NativeMlDsa65
+            .verify_ml_dsa_65(key, b"changed", signature)
             .await,
         Ok(SignatureValidity::Invalid)
     );
     assert_eq!(
-        NativeEd25519
-            .verify_ed25519(
-                other_signer.public_key().as_ref(),
-                message,
-                signature.as_ref()
-            )
+        NativeMlDsa65
+            .verify_ml_dsa_65(other_key, message, signature)
             .await,
         Ok(SignatureValidity::Invalid)
     );
@@ -60,9 +65,8 @@ async fn es256_verifies_fixed_width_proofs_and_refuses_tampering() -> TestResult
     let random = SystemRandom::new();
     let document = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random)
         .map_err(|_| "fixture P-256 document")?;
-    let signer =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, document.as_ref(), &random)
-            .map_err(|_| "fixture P-256 signer")?;
+    let signer = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, document.as_ref())
+        .map_err(|_| "fixture P-256 signer")?;
     let public_key = signer.public_key().as_ref();
     let key = ProofJwk {
         kty: "EC".into(),
@@ -73,7 +77,7 @@ async fn es256_verifies_fixed_width_proofs_and_refuses_tampering() -> TestResult
     let message = b"signed DPoP proof";
     let signature = signer.sign(&random, message).map_err(|_| "fixture proof")?;
 
-    // Act / Assert: both acceptance and rejection go through ring verification.
+    // Act / Assert: both acceptance and rejection go through AWS-LC verification.
     assert_eq!(
         NativeEs256
             .verify_es256(&key, message, signature.as_ref())

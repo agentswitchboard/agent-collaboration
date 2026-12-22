@@ -282,7 +282,7 @@ fn refused_bearers(
         (
             "unpublished signing key".into(),
             sign(
-                &json!({"typ":"at+jwt","alg":"EdDSA","kid":"stamp-a"}),
+                &json!({"typ":"at+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"}),
                 &client_claims(owner, route, NOW_SECONDS, 100, 140)?,
                 9,
             )?,

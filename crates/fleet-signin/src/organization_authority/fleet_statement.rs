@@ -7,7 +7,7 @@ use fleet_contracts::{
 };
 use fleet_identity_protocol::{OrganizationId, UnixSeconds};
 use fleet_runtime_ports::{Clock, SyncTime};
-use fleet_runtime_ports::{Ed25519Verification, IssuerKeySource, SignatureValidity};
+use fleet_runtime_ports::{IssuerKeySource, MlDsa65Verification, SignatureValidity};
 use std::sync::Arc;
 
 /// Owner choice 3f: a statement lives 120 days and is renewed with 60 days left.
@@ -109,7 +109,7 @@ pub struct FleetOrganizationStatementVerifier<Crypto, Keys> {
     trust: FleetOrganizationStatementTrust,
 }
 
-impl<Crypto: Ed25519Verification, Keys: IssuerKeySource>
+impl<Crypto: MlDsa65Verification, Keys: IssuerKeySource>
     FleetOrganizationStatementVerifier<Crypto, Keys>
 {
     #[must_use]
@@ -159,10 +159,12 @@ impl<Crypto: Ed25519Verification, Keys: IssuerKeySource>
         if parsed.header.typ != "fleet-organization-stamp+jwt" {
             return Err(StoredStatementRefusal::WrongTokenType);
         }
-        if parsed.header.alg != "EdDSA" {
+        if parsed.header.alg != "ML-DSA-65" {
             return Err(StoredStatementRefusal::UnsupportedAlgorithm);
         }
-        if parsed.signature.len() != 64 {
+        if !fleet_runtime_ports::canonical_uuid_v7(&parsed.header.kid)
+            || parsed.signature.len() != fleet_runtime_ports::ML_DSA_65_SIGNATURE_BYTES
+        {
             return Err(StoredStatementRefusal::Malformed);
         }
         let key_id: IssuerKeyId = parsed

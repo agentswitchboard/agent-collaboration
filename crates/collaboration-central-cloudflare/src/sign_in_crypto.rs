@@ -1,8 +1,6 @@
 //! WebCrypto signature mechanics; core owns sign-in key and token profiles.
 
-use fleet_runtime_ports::{
-    Ed25519Verification, Es256Verification, ProofJwk, SignatureValidity, VerifyFailure,
-};
+use fleet_runtime_ports::{Es256Verification, ProofJwk, SignatureValidity, VerifyFailure};
 use js_sys::{Array, Object, futures::JsFuture};
 use serde::Serialize;
 use std::future::Future;
@@ -10,63 +8,6 @@ use worker::{
     send::SendFuture,
     wasm_bindgen::{JsCast, JsValue},
 };
-
-#[derive(Clone)]
-pub(crate) struct WorkerEd25519;
-
-impl Ed25519Verification for WorkerEd25519 {
-    fn verify_ed25519(
-        &self,
-        public_key: &[u8],
-        signed: &[u8],
-        signature: &[u8],
-    ) -> impl Future<Output = Result<SignatureValidity, VerifyFailure>> + Send {
-        let public_key = public_key.to_vec();
-        let signed = signed.to_vec();
-        let signature = signature.to_vec();
-        SendFuture::new(
-            async move { verify_ed25519_signature(&public_key, &signed, &signature).await },
-        )
-    }
-}
-
-#[derive(Serialize)]
-struct EdAlgorithm {
-    name: &'static str,
-}
-
-async fn verify_ed25519_signature(
-    public_key: &[u8],
-    signed: &[u8],
-    signature: &[u8],
-) -> Result<SignatureValidity, VerifyFailure> {
-    let global: web_sys::WorkerGlobalScope = js_sys::global().unchecked_into();
-    let subtle = global.crypto().map_err(|_| VerifyFailure::Crypto)?.subtle();
-    let algorithm = serde_wasm_bindgen::to_value(&EdAlgorithm { name: "Ed25519" })
-        .map_err(|_| VerifyFailure::UnsupportedKey)?
-        .dyn_into::<Object>()
-        .map_err(|_| VerifyFailure::UnsupportedKey)?;
-    let usages = Array::new();
-    usages.push(&JsValue::from_str("verify"));
-    let raw = js_sys::Uint8Array::from(public_key);
-    let key = JsFuture::from(
-        subtle
-            .import_key_with_object("raw", &raw, &algorithm, false, &usages)
-            .map_err(|_| VerifyFailure::UnsupportedKey)?,
-    )
-    .await
-    .map_err(|_| VerifyFailure::UnsupportedKey)?
-    .dyn_into::<web_sys::CryptoKey>()
-    .map_err(|_| VerifyFailure::UnsupportedKey)?;
-    let result = JsFuture::from(
-        subtle
-            .verify_with_object_and_u8_array_and_u8_array(&algorithm, &key, signature, signed)
-            .map_err(|_| VerifyFailure::Crypto)?,
-    )
-    .await
-    .map_err(|_| VerifyFailure::Crypto)?;
-    signature_validity(result)
-}
 
 #[derive(Clone)]
 pub(crate) struct WorkerEs256;

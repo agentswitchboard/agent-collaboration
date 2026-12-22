@@ -136,7 +136,8 @@ async fn cold_tampered_stamp_refuses_and_late_record_failure_rolls_back_stamp() 
         runtime.run_batch(trigger).await.unwrap(),
         BatchOutcome::Applied { .. }
     ));
-    assert_eq!(f.provision().await.0, 503);
+    let original = stamp::stamp(ORG, NOW_SECONDS).unwrap();
+    assert_eq!(f.provision_statement(&original).await.0, 503);
     assert_eq!(
         f.post(DIGEST, &json!({"organizationId":ORG})).await,
         (404, serde_json::Value::Null),
@@ -166,8 +167,7 @@ async fn cold_tampered_stamp_refuses_and_late_record_failure_rolls_back_stamp() 
             .unwrap(),
         BatchOutcome::Applied { .. }
     ));
-    assert_eq!(f.provision().await.0, 200);
-    let original = stamp::stamp(ORG, NOW_SECONDS).unwrap();
+    assert_eq!(f.provision_statement(&original).await.0, 200);
     let tampered = stamp::tamper_signature(&original).unwrap();
     f.execute(
         "UPDATE signin_organization_identity SET organization_statement=?",
@@ -202,9 +202,11 @@ async fn warm_key_refresh_boundary_rechecks_stored_and_incoming_stamps() {
         200
     );
     let warmed = f.keys.fetches();
-    f.keys.retire("stamp-b").unwrap();
+    f.keys
+        .retire("019f0000-0000-7000-8000-00000000aa08")
+        .unwrap();
     f.clock
-        .set_utc(chrono::DateTime::from_timestamp_millis(NOW_SECONDS * 1000 + 299_999).unwrap());
+        .set_utc(chrono::DateTime::from_timestamp_millis(NOW_SECONDS * 1000 + 59_999).unwrap());
     f.runtime().await;
     let inside = stamp::stamp_under_second_key_at(ORG, NOW_SECONDS, 1).unwrap();
     assert_eq!(
@@ -218,7 +220,7 @@ async fn warm_key_refresh_boundary_rechecks_stored_and_incoming_stamps() {
     );
     let inside_fetches = f.keys.fetches();
     f.clock
-        .set_utc(chrono::DateTime::from_timestamp_millis(NOW_SECONDS * 1000 + 300_000).unwrap());
+        .set_utc(chrono::DateTime::from_timestamp_millis(NOW_SECONDS * 1000 + 60_000).unwrap());
     f.runtime().await;
     let outside = stamp::stamp_under_second_key_at(ORG, NOW_SECONDS, 2).unwrap();
     assert_eq!(
@@ -271,7 +273,8 @@ async fn lost_provisioning_answer_survives_cold_reopen_and_exact_retry() {
         .control("lose-provisioning-reply", &())
         .await
         .unwrap();
-    assert_eq!(f.provision().await.0, 503);
+    let original = stamp::stamp(ORG, NOW_SECONDS).unwrap();
+    assert_eq!(f.provision_statement(&original).await.0, 503);
     let before=f.read("SELECT (SELECT json_group_array(json_array(id,organization_statement,created_at,updated_at)) FROM signin_organization_identity),(SELECT json_group_array(json_array(id,request_id,kind,origin,target_id,created_at,updated_at)) FROM signin_change_records)").await;
     assert_eq!(
         f.read("SELECT id FROM signin_change_records")
@@ -283,7 +286,7 @@ async fn lost_provisioning_answer_survives_cold_reopen_and_exact_retry() {
     let reset: Result<bool, central_storage::StoreFailure> = runtime.control("crash", &()).await;
     assert!(reset.is_err());
     f.runtime().await;
-    assert_eq!(f.provision().await.0, 200);
+    assert_eq!(f.provision_statement(&original).await.0, 200);
     let after=f.read("SELECT (SELECT json_group_array(json_array(id,organization_statement,created_at,updated_at)) FROM signin_organization_identity),(SELECT json_group_array(json_array(id,request_id,kind,origin,target_id,created_at,updated_at)) FROM signin_change_records)").await;
     assert!(
         after == before,
@@ -363,8 +366,9 @@ async fn provisioning_does_not_rewrite_existing_workspace_machine_or_credential_
     let workspaces = f.read("SELECT * FROM directory_workspaces").await;
     let machines = f.read("SELECT * FROM login_machines").await;
     let approvals = f.read("SELECT * FROM login_machine_approvals").await;
-    assert_eq!(f.provision().await.0, 200);
-    assert_eq!(f.provision().await.0, 200);
+    let original = stamp::stamp(ORG, NOW_SECONDS).unwrap();
+    assert_eq!(f.provision_statement(&original).await.0, 200);
+    assert_eq!(f.provision_statement(&original).await.0, 200);
     assert_eq!(
         f.read("SELECT * FROM directory_workspaces").await,
         workspaces
@@ -448,7 +452,7 @@ async fn expired_after_cold_reset_and_foreign_stored_stamps_refuse_without_rewri
                 digest,
                 (
                     200,
-                    json!({"digest":stamp::digest(&original),"expiresAt":NOW_SECONDS+1,"signingKeyId":"stamp-a"})
+                    json!({"digest":stamp::digest(&original),"expiresAt":NOW_SECONDS+1,"signingKeyId":"019f0000-0000-7000-8000-00000000aa07"})
                 ),
                 "expiry supersedes only digest readiness, not signature or admission checks"
             );

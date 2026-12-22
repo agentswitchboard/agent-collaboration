@@ -14,7 +14,19 @@ use outbound_tls_peer_test_support::{KeyExchangeMatrix, PeerEndpoint, PeerReply}
 
 use super::{NativeSignInKeys, NativeSignInTrust};
 
-const JWKS: &str = r#"{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"matrix","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}]}"#;
+fn jwks() -> String {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let keys = (1u8..=3)
+        .map(|n| {
+            serde_json::json!({
+                "kid":format!("019f0000-0000-7000-8000-00000000aa0{n}"),
+                "kty":"AKP","alg":"ML-DSA-65","use":"sig",
+                "pub":URL_SAFE_NO_PAD.encode([n;fleet_runtime_ports::ML_DSA_65_PUBLIC_KEY_BYTES])
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({"keys":keys,"key_set_order":{"restore_epoch":0,"generation":1}}).to_string()
+}
 
 fn settings(jwks_url: String) -> SignInTrustSettings {
     SignInTrustSettings {
@@ -44,7 +56,7 @@ async fn fetch_keys(matrix: &KeyExchangeMatrix, endpoint: PeerEndpoint) -> Resul
         .fetch_issuer_keys()
         .await
         .map_err(|error| format!("{error:?}"))?;
-    if fetched.body == JWKS.as_bytes() {
+    if fetched.body == jwks().as_bytes() {
         Ok(())
     } else {
         Err(format!(
@@ -59,7 +71,7 @@ async fn issuer_key_fetch_reads_keys_from_every_matrix_peer() {
     crate::test_support::install_tls_provider().unwrap();
     let matrix = KeyExchangeMatrix::start(
         &[b"h2", b"http/1.1"],
-        Arc::new(|_request| PeerReply::json(JWKS)),
+        Arc::new(|_request| PeerReply::json(jwks())),
     )
     .await
     .unwrap();

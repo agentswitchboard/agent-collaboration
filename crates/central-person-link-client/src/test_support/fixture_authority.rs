@@ -1,13 +1,13 @@
 use crate::{FleetCredentialError, FleetCredentialStore, clock_uuid};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use ring::{
+use aws_lc_rs::{
     digest::{SHA256, digest},
     rand::SystemRandom,
     signature::{
-        ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, ED25519, EcdsaKeyPair,
-        Ed25519KeyPair, KeyPair, UnparsedPublicKey,
+        ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65,
+        ML_DSA_65_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
     },
 };
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -57,8 +57,7 @@ impl FixtureCredential {
         let pkcs8 =
             EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).unwrap();
         let key =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &random)
-                .unwrap();
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref()).unwrap();
         let public = key.public_key().as_ref();
         let coordinates = json!({
             "crv":"P-256", "kty":"EC", "x":B64.encode(public.get(1..33).unwrap()),
@@ -155,31 +154,29 @@ impl Drop for FixtureCredential {
     }
 }
 
-pub struct IssuerKey(Ed25519KeyPair);
+pub struct IssuerKey(PqdsaKeyPair);
 
 impl IssuerKey {
     pub fn generate() -> Self {
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
-        Self(Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap())
+        Self(PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap())
     }
 
     pub fn jwks(&self) -> Value {
-        json!({"keys":[{"kid":"fixture-ed25519","kty":"OKP","crv":"Ed25519","alg":"EdDSA",
-             "x":B64.encode(self.0.public_key().as_ref())}]})
+        json!({"key_set_order":{"restore_epoch":0,"generation":1},"keys":[{"kid":"019f0000-0000-7000-8000-00000000aa07","kty":"AKP","alg":"ML-DSA-65","use":"sig","pub":B64.encode(self.0.public_key().as_ref())}]})
     }
 
     pub fn sign(&self, typ: &str, claims: &Value) -> String {
-        let header = json!({"typ":typ,"alg":"EdDSA","kid":"fixture-ed25519"});
+        let header =
+            json!({"typ":typ,"alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"});
         let input = format!("{}.{}", segment(&header), segment(claims));
-        format!(
-            "{input}.{}",
-            B64.encode(self.0.sign(input.as_bytes()).as_ref())
-        )
+        let mut signature = vec![0; 3309];
+        self.0.sign(input.as_bytes(), &mut signature).unwrap();
+        format!("{input}.{}", B64.encode(signature))
     }
 
     pub fn read_access_token(&self, token: &str) -> Option<Value> {
         let (input, signature) = token.rsplit_once('.')?;
-        UnparsedPublicKey::new(&ED25519, self.0.public_key().as_ref())
+        UnparsedPublicKey::new(&ML_DSA_65, self.0.public_key().as_ref())
             .verify(input.as_bytes(), &B64.decode(signature).ok()?)
             .ok()?;
         let (_, claims) = input.split_once('.')?;

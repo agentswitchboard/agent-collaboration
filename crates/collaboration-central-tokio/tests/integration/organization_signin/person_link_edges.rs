@@ -398,7 +398,8 @@ async fn native_upgrades_share_retained_keys_from_a_zero_ttl_issuer() -> Result 
     with_host(async |host| {
         host.stamp_organization().await?;
         install_floors(A, &async |path, body, _headers| host.post(path, body).await).await?;
-        host.advance(Duration::from_secs(301)).await?;
+        // Cross the original publication's 60-second lifetime before serving max-age=0.
+        host.advance(Duration::from_secs(61)).await?;
         let now = host.inner.clock_time();
         let owner = signed::Person::owner(A, now)?;
         let url = LinkRoute::Cli.sibling(&host.public.person_url(A))?;

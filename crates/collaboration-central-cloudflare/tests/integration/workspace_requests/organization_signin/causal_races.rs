@@ -62,7 +62,7 @@ async fn held_renewal_refuses_after_second_renewal_commits_and_retains_exact_win
     let f = Fixture::new().await;
     let runtime = f.runtime().await;
     let original = signed::stamp(ORG, NOW_SECONDS).unwrap();
-    assert_eq!(f.provision().await.0, 200);
+    assert_eq!(f.provision_statement(&original).await.0, 200);
     let first = signed::renewal(ORG, &original, NOW_SECONDS, 1).unwrap();
     let second = signed::renewal(ORG, &original, NOW_SECONDS, 2).unwrap();
     let _: bool = runtime

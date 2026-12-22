@@ -1,10 +1,10 @@
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use reqwest::header::HeaderValue;
-use ring::{
+use aws_lc_rs::{
     digest::{SHA256, digest},
     rand::{SecureRandom, SystemRandom},
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
 };
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use reqwest::header::HeaderValue;
 use router_clock::RuntimeClock;
 use serde::Serialize;
 use url::Url;
@@ -43,12 +43,8 @@ impl DpopKey {
     pub(crate) fn import(encoded: &str) -> Result<Self, FleetCredentialError> {
         let invalid = FleetCredentialError::InvalidStoredCredential;
         let document = Zeroizing::new(URL_SAFE_NO_PAD.decode(encoded).map_err(|_| invalid)?);
-        let signing = EcdsaKeyPair::from_pkcs8(
-            &ECDSA_P256_SHA256_FIXED_SIGNING,
-            &document,
-            &SystemRandom::new(),
-        )
-        .map_err(|_| invalid)?;
+        let signing = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &document)
+            .map_err(|_| invalid)?;
         let public = signing.public_key().as_ref();
         let [4, coordinates @ ..] = public else {
             return Err(invalid);
@@ -146,3 +142,7 @@ fn encode_segment(value: &impl Serialize) -> Result<String, FleetCredentialError
     let bytes = serde_json::to_vec(value).map_err(|_| FleetCredentialError::Proof)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
+
+#[cfg(test)]
+#[path = "dpop_proof_test.rs"]
+mod tests;

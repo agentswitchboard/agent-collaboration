@@ -170,7 +170,7 @@ async fn p1_1_central_object_caches_migrate_and_stamped_org_identity_across_hot_
     let stamp = signed::stamp(ORG, NOW_SECONDS).unwrap();
 
     assert_eq!(
-        fixture.provision().await,
+        fixture.provision_statement(&stamp).await,
         (200, json!({"result":"provisioned"}))
     );
     assert_counts(&runtime, 1, 1).await;

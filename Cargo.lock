@@ -1002,6 +1002,7 @@ name = "central-person-link-client"
 version = "0.1.253"
 dependencies = [
  "approval-request-protocol",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "central-link-protocol",
@@ -1022,7 +1023,6 @@ dependencies = [
  "rcgen",
  "reqwest 0.12.28",
  "reqwest-websocket",
- "ring",
  "router-clock",
  "rustls",
  "security-framework",
@@ -1800,6 +1800,7 @@ name = "collaboration-central-conformance"
 version = "0.1.253"
 dependencies = [
  "approval-request-protocol",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "central-engine-model",
@@ -1813,7 +1814,6 @@ dependencies = [
  "futures-util",
  "reqwest 0.12.28",
  "reqwest-websocket",
- "ring",
  "rustls",
  "serde",
  "serde_json",
@@ -1831,6 +1831,7 @@ version = "0.1.253"
 dependencies = [
  "agent-automation",
  "approval-request-protocol",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "central-engine-model",
@@ -1864,7 +1865,6 @@ dependencies = [
  "http",
  "jsonschema",
  "message-board",
- "ring",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -1922,7 +1922,6 @@ dependencies = [
  "outbound-tls-peer-test-support",
  "reqwest 0.12.28",
  "reqwest-websocket",
- "ring",
  "router-clock",
  "runtime-primitives",
  "rustix",
@@ -3187,7 +3186,6 @@ dependencies = [
  "getrandom 0.4.3",
  "hegeltest",
  "hmac 0.12.1",
- "ring",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -3200,6 +3198,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
  "trybuild",
  "url",
  "uuid",

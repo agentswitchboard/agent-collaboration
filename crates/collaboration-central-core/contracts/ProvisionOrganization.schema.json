@@ -7,7 +7,7 @@
       "type": "string"
     },
     "OrganizationStatement": {
-      "maxLength": 4096,
+      "maxLength": 8192,
       "minLength": 5,
       "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
       "type": "string"

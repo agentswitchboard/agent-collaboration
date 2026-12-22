@@ -97,7 +97,7 @@ pub fn statement_refusal_case(
             statement_with_header(
                 organization,
                 now_seconds,
-                json!({"typ":"at+jwt","alg":"EdDSA","kid":"stamp-a"}),
+                json!({"typ":"at+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"}),
                 7,
             )?,
             "WrongTokenType",
@@ -108,7 +108,7 @@ pub fn statement_refusal_case(
             statement_with_header(
                 organization,
                 now_seconds,
-                json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"stamp-z"}),
+                json!({"typ":"fleet-organization-stamp+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa10"}),
                 9,
             )?,
             "BadSignature",
@@ -135,7 +135,7 @@ fn further_refusal_case(
             statement_with_header(
                 organization,
                 now_seconds,
-                json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":""}),
+                json!({"typ":"fleet-organization-stamp+jwt","alg":"ML-DSA-65","kid":""}),
                 7,
             )?,
             "Malformed",
@@ -146,7 +146,7 @@ fn further_refusal_case(
             statement_with_header(
                 organization,
                 now_seconds,
-                json!({"typ":"fleet-organization-stamp+jwt","alg":"RS256","kid":"stamp-a"}),
+                json!({"typ":"fleet-organization-stamp+jwt","alg":"RS256","kid":"019f0000-0000-7000-8000-00000000aa07"}),
                 7,
             )?,
             "UnsupportedAlgorithm",

@@ -1,9 +1,9 @@
 use super::NativeSignInTrust;
+use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use collaboration_central_core::SignInTrustSettings;
 use fleet_contracts::FleetOrganizationStatementRefusal;
 use fleet_identity_protocol::OrganizationId;
-use ring::signature::{Ed25519KeyPair, KeyPair};
 use router_clock::ManualClock;
 use runtime_primitives::SyncTime;
 use serde_json::json;
@@ -49,7 +49,7 @@ fn settings(jwks_url: String) -> SignInTrustSettings {
 }
 
 fn statement(organization: &str) -> TestResult<String> {
-    let header = json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"stamp-a"});
+    let header = json!({"typ":"fleet-organization-stamp+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"});
     let claims = json!({
         "purpose":"fleet-organization-stamp","version":1,
         "iss":"https://sign-in.example.invalid",
@@ -63,13 +63,13 @@ fn statement(organization: &str) -> TestResult<String> {
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?)
     );
     // Fixed public test seed, never a deployment signing key.
-    let signer =
-        Ed25519KeyPair::from_seed_unchecked(&[7; 32]).map_err(|_| "fixture Ed25519 key")?;
-    let signature = signer.sign(signed.as_bytes());
-    Ok(format!(
-        "{signed}.{}",
-        URL_SAFE_NO_PAD.encode(signature.as_ref())
-    ))
+    let signer = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[7; 32])
+        .map_err(|_| "fixture ML-DSA-65 key")?;
+    let mut signature = vec![0; fleet_runtime_ports::ML_DSA_65_SIGNATURE_BYTES];
+    signer
+        .sign(signed.as_bytes(), &mut signature)
+        .map_err(|_| "fixture signature")?;
+    Ok(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature)))
 }
 
 struct PublishedKeys {
@@ -82,8 +82,8 @@ struct PublishedKeys {
 
 impl PublishedKeys {
     async fn start() -> TestResult<Self> {
-        let signer =
-            Ed25519KeyPair::from_seed_unchecked(&[7; 32]).map_err(|_| "fixture Ed25519 key")?;
+        let signer = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[7; 32])
+            .map_err(|_| "fixture ML-DSA-65 key")?;
         let public_key = URL_SAFE_NO_PAD.encode(signer.public_key().as_ref());
         let retired = Arc::new(AtomicBool::new(false));
         let fetches = Arc::new(AtomicUsize::new(0));
@@ -94,15 +94,11 @@ impl PublishedKeys {
             axum::routing::get(move || {
                 let public_key = public_key.clone();
                 let retired = published_retired.load(Ordering::SeqCst);
-                published_fetches.fetch_add(1, Ordering::SeqCst);
+                let generation = published_fetches.fetch_add(1, Ordering::SeqCst)+1;
                 async move {
-                    let keys = if retired {
-                        json!({"keys":[]})
-                    } else {
-                        json!({"keys":[{"kid":"stamp-a","kty":"OKP","crv":"Ed25519",
-                            "alg":"EdDSA","x":public_key}]})
-                    };
-                    // A larger provider max-age must still obey core's 300s cap.
+                    let kid = if retired {"019f0000-0000-7000-8000-00000000aa08"} else {"019f0000-0000-7000-8000-00000000aa07"};
+                    let keys = json!({"key_set_order":{"restore_epoch":0,"generation":generation},"keys":[{"kid":kid,"kty":"AKP","alg":"ML-DSA-65","use":"sig","pub":public_key}]});
+                    // A larger provider max-age must still obey core's 60s cap.
                     (
                         [("cache-control", "public, max-age=3600")],
                         axum::Json(keys),
@@ -142,7 +138,7 @@ impl PublishedKeys {
 )]
 #[tokio::test]
 async fn native_factory_preserves_org_binding_refresh_bound_and_current_clock() -> TestResult {
-    // Arrange: actual HTTP publication and ring verification, one injected clock.
+    // Arrange: actual HTTP publication and AWS-LC verification, one injected clock.
     let keys = PublishedKeys::start().await?;
     let clock = Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(
         NOW_SECONDS * 1000,
@@ -167,7 +163,7 @@ async fn native_factory_preserves_org_binding_refresh_bound_and_current_clock() 
     assert!(other.verify_statement(&other_stamp).await.is_ok());
     let first_fetches = keys.fetches.load(Ordering::SeqCst);
     keys.retired.store(true, Ordering::SeqCst);
-    clock.advance(Duration::from_millis(299_999))?;
+    clock.advance(Duration::from_millis(59_999))?;
     let inside_bound = verifier.verify_statement(&stamp).await;
     let inside_fetches = keys.fetches.load(Ordering::SeqCst);
     clock.advance(Duration::from_millis(1))?;
@@ -191,7 +187,7 @@ async fn native_factory_preserves_org_binding_refresh_bound_and_current_clock() 
     keys.retired.store(false, Ordering::SeqCst);
     clock.advance(Duration::from_secs(30))?;
     assert!(verifier.verify_statement(&stamp).await.is_ok());
-    clock.advance(Duration::from_secs(300))?;
+    clock.advance(Duration::from_secs(510))?;
     assert!(matches!(
         verifier.verify_statement(&stamp).await,
         Err(FleetOrganizationStatementRefusal::Expired)
@@ -233,6 +229,85 @@ async fn native_factory_refuses_invalid_trust_configuration() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn loopback_http_fetch_verifies_a_statement_signed_by_the_third_akp_key() {
+    use collaboration_central_conformance::signin_fixtures as signed;
+
+    let keys = signed::SignInKeys::start().await.unwrap();
+    let mut document = signed::published_keys().unwrap();
+    let third_id = "019f0000-0000-7000-8000-00000000aa09";
+    let third = signed::signing_key(9).unwrap();
+    let published = document["keys"].as_array_mut().unwrap();
+    published.push(json!({
+        "kid":third_id, "kty":"AKP", "alg":"ML-DSA-65", "use":"sig",
+        "pub":URL_SAFE_NO_PAD.encode(third.public_key().as_ref())
+    }));
+    assert_eq!(published.len(), 3);
+    let size = serde_json::to_vec(&document).unwrap().len();
+    assert!((8_000..8_500).contains(&size));
+    assert!(size < super::MAX_JWKS_BODY_BYTES);
+    keys.hold_next_fetch()
+        .send_issuer_reply(signed::IssuerReply::Document(document))
+        .unwrap();
+    let mut header = signed::stamp_header();
+    header["kid"] = json!(third_id);
+    let compact = signed::sign(&header, &signed::claims(ORGANIZATION, NOW_SECONDS), 9).unwrap();
+    let trust = NativeSignInTrust::new(settings(keys.url.clone())).unwrap();
+    let clock = ManualClock::starting_at(SyncTime::from_unix_millis(NOW_SECONDS * 1000)).unwrap();
+    let verifier = trust
+        .for_organization(
+            OrganizationId::try_from(ORGANIZATION.to_owned()).unwrap(),
+            Arc::new(SignInTestClock(Arc::new(clock))),
+        )
+        .unwrap();
+
+    let verified = verifier.verify_statement(&compact).await.unwrap();
+    assert_eq!(verified.digest().as_str(), signed::digest(&compact));
+    let facts = verifier
+        .verify_stored_statement_facts(&compact)
+        .await
+        .unwrap();
+    let metadata = fleet_contracts::OrganizationStatementDigestReply::from(facts);
+    assert_eq!(metadata.signing_key_id.as_str(), third_id);
+    assert_eq!(keys.fetches(), 1);
+    keys.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn malformed_issuer_keys_make_a_valid_person_link_unavailable() {
+    use collaboration_central_conformance::signin_fixtures as signed;
+    use collaboration_central_core::central_link_gate::CentralLinkRoute;
+
+    let keys = signed::SignInKeys::start().await.unwrap();
+    keys.hold_next_fetch()
+        .send_issuer_reply(signed::IssuerReply::Document(json!({
+            "keys": [], "key_set_order":{"restore_epoch":0,"generation":1}
+        })))
+        .unwrap();
+    let mut configured = settings(keys.url.clone());
+    configured.web_link_audience = signed::WEB_LINK_AUDIENCE.to_owned();
+    let trust = NativeSignInTrust::new(configured).unwrap();
+    let clock = ManualClock::starting_at(SyncTime::from_unix_millis(NOW_SECONDS * 1000)).unwrap();
+    let organization = OrganizationId::try_from(ORGANIZATION.to_owned()).unwrap();
+    let verifier = trust
+        .for_link_upgrade(
+            organization.clone(),
+            Arc::new(SignInTestClock(Arc::new(clock))),
+        )
+        .unwrap();
+    let person = signed::Person::owner(ORGANIZATION, NOW_SECONDS).unwrap();
+    let token = signed::person_link::person_link_bearer(&person, NOW_SECONDS, 100, 140).unwrap();
+
+    assert_eq!(
+        verifier
+            .verify_public_link(CentralLinkRoute::Web, &token, &organization)
+            .await,
+        Err(axum::http::StatusCode::SERVICE_UNAVAILABLE)
+    );
+    assert_eq!(keys.fetches(), 1);
+    keys.shutdown().await.unwrap();
+}
+
 /// L1: the key fetch follows no redirect and reads at most 64 KiB.
 #[expect(
     clippy::panic_in_result_fn,
@@ -242,8 +317,8 @@ async fn native_factory_refuses_invalid_trust_configuration() -> TestResult {
 async fn native_keys_refuse_a_redirect_and_an_oversized_document() -> TestResult {
     let keys = PublishedKeys::start().await?;
     let published = keys.url.clone();
-    let signer =
-        Ed25519KeyPair::from_seed_unchecked(&[7; 32]).map_err(|_| "fixture Ed25519 key")?;
+    let signer = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[7; 32])
+        .map_err(|_| "fixture ML-DSA-65 key")?;
     let public_key = URL_SAFE_NO_PAD.encode(signer.public_key().as_ref());
     let router = axum::Router::new()
         .route(
@@ -257,8 +332,8 @@ async fn native_keys_refuse_a_redirect_and_an_oversized_document() -> TestResult
             "/large",
             axum::routing::get(move || {
                 // A valid key document, padded past the cap with JSON whitespace.
-                let mut document = serde_json::to_vec(&json!({"keys":[{"kid":"stamp-a",
-                    "kty":"OKP","crv":"Ed25519","alg":"EdDSA","x":public_key}]}))
+                let mut document = serde_json::to_vec(&json!({"key_set_order":{"restore_epoch":0,"generation":1},"keys":[{"kid":"019f0000-0000-7000-8000-00000000aa07",
+                    "kty":"AKP","alg":"ML-DSA-65","use":"sig","pub":public_key}]}))
                 .unwrap_or_default();
                 document.resize(64 * 1024 + 1, b' ');
                 async move { document }
@@ -388,7 +463,7 @@ async fn a_listed_app_origin_never_becomes_a_trusted_jwt_issuer() {
     .unwrap();
     claims["iss"] = json!(app_origin);
     let wrong_issuer = signed::sign(
-        &json!({"typ":"at+jwt","alg":"EdDSA","kid":"stamp-a"}),
+        &json!({"typ":"at+jwt","alg":"ML-DSA-65","kid":"019f0000-0000-7000-8000-00000000aa07"}),
         &claims,
         7,
     )
@@ -406,6 +481,63 @@ async fn a_listed_app_origin_never_becomes_a_trusted_jwt_issuer() {
             .verify_public_link(CentralLinkRoute::Web, &wrong_issuer, &organization)
             .await,
         Err(axum::http::StatusCode::UNAUTHORIZED),
+    );
+    assert_eq!(keys.fetches.load(Ordering::SeqCst), 1);
+    keys.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_person_access_token_and_request_proof_use_their_distinct_algorithms() {
+    use collaboration_central_conformance::signin_fixtures as signed;
+    use fleet_signin::person_proof::{
+        PersonProofVerifier, PersonRequestPolicy, PersonRequestRefusal,
+    };
+    let keys = PublishedKeys::start().await.unwrap();
+    let trust = NativeSignInTrust::new(settings(keys.url.clone())).unwrap();
+    let clock = Arc::new(SignInTestClock(Arc::new(
+        ManualClock::starting_at(SyncTime::from_unix_millis(NOW_SECONDS * 1000)).unwrap(),
+    )));
+    let source = super::NativeSignInKeys {
+        client: trust.client,
+        source: keys.url.clone(),
+    };
+    let signatures = super::IssuerSignatureVerifier::new(
+        super::NativeMlDsa65,
+        source,
+        trust.cache,
+        clock.clone(),
+    );
+    let verifier = PersonProofVerifier::new(
+        signatures,
+        super::NativeEs256,
+        clock,
+        PersonRequestPolicy {
+            issuer: signed::ISSUER.into(),
+            audience: signed::ADMIN_AUDIENCE.into(),
+            public_origin: signed::PUBLIC_ORIGIN.into(),
+        },
+    );
+    let person = signed::Person::owner(ORGANIZATION, NOW_SECONDS).unwrap();
+    let jti = signed::fresh_request_id(NOW_SECONDS).unwrap();
+    let headers = person
+        .headers("/admin", &json!({}), &jti, NOW_SECONDS)
+        .unwrap();
+    let [("authorization", authorization), ("dpop", proof)] = headers.as_slice() else {
+        panic!("missing fixture headers")
+    };
+    let checked = verifier
+        .verify("/admin", "POST", authorization, proof)
+        .await
+        .unwrap();
+    assert_eq!(checked.facts().person_id, signed::OWNER);
+    assert_eq!(checked.facts().request_id.to_string(), jti);
+    let changed = signed::tamper_signature(proof).unwrap();
+    assert_eq!(
+        verifier
+            .verify("/admin", "POST", authorization, &changed)
+            .await
+            .unwrap_err(),
+        PersonRequestRefusal::ProofSignature
     );
     assert_eq!(keys.fetches.load(Ordering::SeqCst), 1);
     keys.shutdown().await.unwrap();

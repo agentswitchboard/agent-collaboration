@@ -15,7 +15,7 @@ async fn fleet_statement_accepts_a_real_signature_with_the_exact_sign_in_profile
     let statement = signed_statement(&header(), &claims());
     let verified = verifier.verify(&statement).await.unwrap();
     assert_eq!(verified.organization_id(), &organization(ORGANIZATION));
-    assert_eq!(verified.key_id(), "stamp-fixture");
+    assert_eq!(verified.key_id(), "019f0000-0000-7000-8000-00000000aa07");
     assert_eq!(verified.expires_at().0, 1_800_000_600);
     assert!(verified.replaces().is_none());
 }
@@ -25,7 +25,10 @@ async fn fleet_statement_refuses_a_forged_signature() {
     let (verifier, _) = verifier();
     let valid = signed_statement(&header(), &claims());
     let (signed, _) = valid.rsplit_once('.').unwrap();
-    let forged = format!("{signed}.{}", URL_SAFE_NO_PAD.encode([0; 64]));
+    let forged = format!(
+        "{signed}.{}",
+        URL_SAFE_NO_PAD.encode([0; fleet_runtime_ports::ML_DSA_65_SIGNATURE_BYTES])
+    );
     assert_eq!(
         verifier.verify(&forged).await.unwrap_err(),
         Refusal::Profile(StoredStatementRefusal::BadSignature)
@@ -250,7 +253,7 @@ async fn stored_facts_keep_expired_bounds_without_changing_normal_verification()
             .unwrap();
 
         // Assert: the factual result grants no current validity to any caller.
-        assert_eq!(facts.key_id(), "stamp-fixture");
+        assert_eq!(facts.key_id(), "019f0000-0000-7000-8000-00000000aa07");
         assert_eq!(facts.expires_at().0, 1_800_000_600);
         assert!(facts.digest().as_str() == format!("{:x}", Sha256::digest(statement.as_bytes())));
         assert_eq!(
@@ -273,7 +276,7 @@ async fn stored_facts_keep_future_issuance_without_changing_normal_verification(
         .verify_stored_statement_facts(&statement)
         .await
         .unwrap();
-    assert_eq!(facts.key_id(), "stamp-fixture");
+    assert_eq!(facts.key_id(), "019f0000-0000-7000-8000-00000000aa07");
     assert_eq!(facts.expires_at().0, 1_800_000_600);
     assert!(facts.digest().as_str() == format!("{:x}", Sha256::digest(statement.as_bytes())));
     assert_eq!(
@@ -287,7 +290,10 @@ async fn stored_facts_and_normal_verification_share_signature_and_profile_refusa
     let (verifier, _) = verifier();
     let valid = signed_statement(&header(), &claims());
     let (signed, _) = valid.rsplit_once('.').unwrap();
-    let forged = format!("{signed}.{}", URL_SAFE_NO_PAD.encode([0; 64]));
+    let forged = format!(
+        "{signed}.{}",
+        URL_SAFE_NO_PAD.encode([0; fleet_runtime_ports::ML_DSA_65_SIGNATURE_BYTES])
+    );
     assert_eq!(
         Refusal::from(
             verifier
@@ -416,4 +422,57 @@ async fn applying_time_recheck_has_only_temporal_refusals() {
     assert_eq!(sample(issued_ms), Ok(()));
     assert_eq!(sample(expires_ms - 1), Ok(()));
     assert_eq!(sample(expires_ms), Err(StampTimeRefusal::Expired));
+}
+
+#[tokio::test]
+async fn stamp_size_and_protected_header_are_checked_before_fetch() {
+    use crate::issuer_test_support::issuer_signature;
+    use crate::organization_authority::fleet_statement_test_support::{
+        counted_verifier, signing_key,
+    };
+    use fleet_contracts::OrganizationStatement;
+    let fetches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (verifier, _) = counted_verifier(fetches.clone());
+    for (field, value, reason) in [
+        ("alg", "EdDSA", StoredStatementRefusal::UnsupportedAlgorithm),
+        ("kid", "legacy", StoredStatementRefusal::Malformed),
+    ] {
+        let mut invalid = header();
+        invalid[field] = json!(value);
+        assert_eq!(
+            verifier
+                .verify(&signed_statement(&invalid, &claims()))
+                .await
+                .unwrap_err(),
+            Refusal::Profile(reason)
+        );
+    }
+
+    // Pad the JSON with legal whitespace so the signature covers the exact limit.
+    let mut head = header().to_string();
+    while !head.len().is_multiple_of(3) {
+        head.push(' ');
+    }
+    let encoded = URL_SAFE_NO_PAD.encode(head);
+    let mut body = claims().to_string();
+    body.extend(std::iter::repeat_n(
+        ' ',
+        (8192 - 4412 - 2 - encoded.len()) * 3 / 4 - body.len(),
+    ));
+    let input = format!("{encoded}.{}", URL_SAFE_NO_PAD.encode(body));
+    let signature = URL_SAFE_NO_PAD.encode(issuer_signature(&signing_key(), &input));
+    let compact = format!("{input}.{signature}");
+    assert_eq!(compact.len(), 8192);
+    let oversized = format!("{compact}A");
+    assert!(OrganizationStatement::try_from(oversized.clone()).is_err());
+    assert!(OrganizationStatement::try_from(compact.clone()).is_ok());
+    for malformed in [oversized, format!("{input}.AB"), format!("{input}.AA==")] {
+        assert!(matches!(
+            super::ParsedFleetStatement::parse(&malformed),
+            Err(StoredStatementRefusal::Malformed)
+        ));
+    }
+    assert_eq!(fetches.load(Ordering::SeqCst), 0);
+    assert!(verifier.verify(&compact).await.is_ok());
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
 }

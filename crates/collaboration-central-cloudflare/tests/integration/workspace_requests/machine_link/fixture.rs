@@ -273,7 +273,8 @@ async fn open_sign_in_runtime(
     }
     if private_keys_probe {
         // The trap can validate stamp-b. The distinct stamp-a key is private only.
-        settings["publicTrapJwks"] = signed::published_keys_except(&["stamp-a".to_owned()])?;
+        settings["publicTrapJwks"] =
+            signed::published_keys_except(&["019f0000-0000-7000-8000-00000000aa07".to_owned()])?;
         if std::env::var_os("CODEX_ROUTER_TEST_LEGACY_JWKS_URL").is_some() {
             // Supply the old setting solely when running the explicit wrong-build check.
             settings["textBindings"]["CENTRAL_SIGN_IN_JWKS_URL"] =

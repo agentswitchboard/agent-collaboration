@@ -279,7 +279,7 @@ async fn unreachable_key_publication_logs_one_unavailable_refusal_without_statem
         UNREACHABLE,
         signed::NOW_SECONDS,
         json!({
-            "typ":"fleet-organization-stamp+jwt", "alg":"EdDSA", "kid":"stamp-y"
+            "typ":"fleet-organization-stamp+jwt", "alg":"ML-DSA-65", "kid":"019f0000-0000-7000-8000-00000000aa13"
         }),
         9,
     )?;

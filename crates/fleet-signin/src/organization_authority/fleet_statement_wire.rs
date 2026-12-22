@@ -70,6 +70,9 @@ pub(super) struct ParsedFleetStatement {
 
 impl ParsedFleetStatement {
     pub fn parse(statement: &str) -> Result<Self, StoredStatementRefusal> {
+        if statement.len() > fleet_contracts::OrganizationStatement::MAXIMUM_STATEMENT_BYTES {
+            return Err(StoredStatementRefusal::Malformed);
+        }
         let mut parts = statement.split('.');
         let header = parts.next().ok_or(StoredStatementRefusal::Malformed)?;
         let claims = parts.next().ok_or(StoredStatementRefusal::Malformed)?;
@@ -89,6 +92,10 @@ impl ParsedFleetStatement {
 }
 
 fn decode(value: &str) -> Result<Vec<u8>, StoredStatementRefusal> {
+    if value.is_empty() {
+        return Err(StoredStatementRefusal::Malformed);
+    }
+    // This engine rejects padding, the standard alphabet and nonzero trailing bits.
     URL_SAFE_NO_PAD
         .decode(value)
         .map_err(|_| StoredStatementRefusal::Malformed)

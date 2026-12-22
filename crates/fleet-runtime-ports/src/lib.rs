@@ -31,9 +31,7 @@ pub use ml_dsa_65::{
     MlDsa65Seed, MlDsa65Signature, MlDsa65Signing, MlDsa65SigningFailure, MlDsa65SigningKey,
     MlDsa65Verification,
 };
-pub use signature_crypto::{
-    Ed25519Verification, Es256Verification, ProofJwk, SignatureValidity, VerifyFailure,
-};
+pub use signature_crypto::{Es256Verification, ProofJwk, SignatureValidity, VerifyFailure};
 pub use time_and_ids::{Clock, IdSource, SyncTime, canonical_uuid_v7, uuid_v7};
 pub use workspace_stores::WorkspaceStores;
 
