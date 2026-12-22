@@ -24,6 +24,7 @@ struct TestKeys {
     fetches: Arc<AtomicUsize>,
     clock: Arc<TestClock>,
     receipt: Option<i64>,
+    jwks: Value,
 }
 
 impl IssuerKeySource for TestKeys {
@@ -37,12 +38,8 @@ impl IssuerKeySource for TestKeys {
             self.receipt.ok_or(KeyFetchFailure::Unreachable)?,
             Ordering::SeqCst,
         );
-        let public = URL_SAFE_NO_PAD.encode(key().public_key().as_ref());
         Ok(RawJwks {
-            body: serde_json::to_vec(
-                &json!({"keys":[{"kid":"portal","kty":"OKP","crv":"Ed25519","x":public}]}),
-            )
-            .unwrap(),
+            body: serde_json::to_vec(&self.jwks).unwrap(),
             cache_control: None,
         })
     }
@@ -116,6 +113,7 @@ async fn verify_for_issuer(
         fetches: fetches.clone(),
         clock: clock.clone(),
         receipt,
+        jwks: json!({"keys":[{"kid":"portal","kty":"OKP","crv":"Ed25519","x":URL_SAFE_NO_PAD.encode(key().public_key().as_ref())}]}),
     };
     let signatures = IssuerSignatureVerifier::new(
         TestCrypto,
@@ -252,6 +250,7 @@ async fn malformed_compact_or_header_does_not_fetch() {
     let (head, body) = input.split_once('.').unwrap();
     for invalid in [
         format!("pcv1.{token}"),
+        format!("pcv2.{token}"),
         format!("{token}."),
         input.to_owned(),
         format!("{head}=.{body}.{signature}"),
@@ -373,4 +372,67 @@ fn issued_at_and_expiry_define_a_bounded_acceptance_window() {
     assert_eq!(boundary_reach.len(), 7);
     assert_eq!(free_reach.values().sum::<u64>(), CASES);
     assert!(boundary_reach.values().all(|&count| count == CASES));
+}
+
+#[derive(Deserialize)]
+struct SignInGolden {
+    issuer: String,
+    organization_id: OrganizationId,
+    workspace_id: WorkspaceId,
+    person_id: PersonId,
+    now_seconds: i64,
+    expires_at: UnixSeconds,
+    jwks: Value,
+    portal_caller_token: String,
+    connect_grant_token: String,
+    sealed_capability_token: String,
+}
+
+#[tokio::test]
+async fn mcp_portal_token_cross_repo_golden() {
+    let golden: SignInGolden =
+        serde_json::from_str(include_str!("../fixtures/mcp_portal_token_golden.json")).unwrap();
+    let clock = Arc::new(TestClock(AtomicI64::new(golden.now_seconds)));
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let source = TestKeys {
+        fetches: fetches.clone(),
+        clock: clock.clone(),
+        receipt: Some(golden.now_seconds),
+        jwks: golden.jwks,
+    };
+    let signatures = IssuerSignatureVerifier::new(
+        TestCrypto,
+        source,
+        Arc::<IssuerKeyCache>::default(),
+        clock.clone(),
+    );
+    let verifier = McpPortalTokenVerifier::new(signatures, clock, golden.issuer);
+    let org = &golden.organization_id;
+    let workspace = &golden.workspace_id;
+    // Check refusals before the valid token can warm the issuer cache.
+    assert!(golden.sealed_capability_token.starts_with("pcv2."));
+    for token in [
+        golden.connect_grant_token.as_str(),
+        golden.sealed_capability_token.as_str(),
+        "pcv1.c3ludGhldGlj",
+    ] {
+        assert_eq!(
+            verifier.verify(token, org, workspace).await,
+            Err(McpPortalTokenRefusal::Rejected)
+        );
+        assert_eq!(fetches.load(Ordering::SeqCst), 0);
+    }
+    let verified = verifier
+        .verify(&golden.portal_caller_token, org, workspace)
+        .await
+        .unwrap();
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(verified.workspace_id(), workspace);
+    assert_eq!(verified.expires_at(), golden.expires_at);
+    assert_eq!(
+        verified.into_caller(),
+        McpPortalCallerClaim::Person {
+            person_id: golden.person_id
+        }
+    );
 }
