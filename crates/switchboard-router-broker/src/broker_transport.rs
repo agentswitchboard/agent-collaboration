@@ -41,7 +41,7 @@ enum SocketKind {
 impl SocketKind {
     fn limits(self) -> Limits {
         match self {
-            Self::Mint => Limits::MINT,
+            Self::Mint => Limits::MINT_ACCEPT,
             Self::Broker => Limits::BROKER,
         }
     }

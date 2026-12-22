@@ -3,7 +3,7 @@ use router_clock::ManualClock;
 
 #[test]
 fn buckets_refill_on_the_injected_clock_without_banking_idle_time() {
-    for (kind, burst, interval) in [(SocketKind::Mint, 10, 500), (SocketKind::Broker, 16, 250)] {
+    for (kind, burst, interval) in [(SocketKind::Mint, 8, 500), (SocketKind::Broker, 16, 250)] {
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let mut bucket = AcceptRateLimiter::new(clock.clone(), kind.limits());
         for _ in 0..burst {
