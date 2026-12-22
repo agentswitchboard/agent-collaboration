@@ -12,6 +12,11 @@ import { z } from "zod";
 import { fingerprint } from "../machines/owned-process.ts";
 import { Receipt } from "../receipt.ts";
 import { IncompleteListingError } from "./cloudflare-listing-guard.ts";
+import {
+  createCloudflareApiClient,
+  createGuardedStagingDeploy,
+  type CloudflareApiClient,
+} from "./cloudflare-staging-inventory.ts";
 import { StagingDeploy, type StagingDeployMutationGuard } from "./staging-deploy.ts";
 
 // Observe spawn itself, even if the deploy preload fails before running its script.
@@ -61,6 +66,7 @@ test("incomplete inventory stops StagingDeploy before the deploy process starts"
     },
     new Receipt(directory.path),
     inventory.productPin,
+    cleanGuard,
   );
 
   const children = await observeChildren(async (): Promise<void> => {
@@ -84,12 +90,15 @@ const accountId = "0000000000000000000000000000cafe";
 const fixtureToken = "private-synthetic-token";
 const approvedAccount = { id: accountId, name: "private-fixture" };
 const deployScript = "process.exitCode = 0";
-const cleanGuard: StagingDeployMutationGuard = {
+const deployPolicy = {
   approvedAccountId: accountId,
   approvedAccountName: approvedAccount.name,
-  fetchAccounts: async (): Promise<(typeof approvedAccount)[]> => [approvedAccount],
   neverTouchNames: ["private-protected"],
   candidateNames: ["new-fixture"],
+};
+const cleanGuard: StagingDeployMutationGuard = {
+  ...deployPolicy,
+  fetchAccounts: async (): Promise<(typeof approvedAccount)[]> => [approvedAccount],
 };
 
 function checkRedaction(text: string): void {
@@ -97,31 +106,43 @@ function checkRedaction(text: string): void {
     assert.ok(!text.includes(sensitive));
 }
 
-interface DeployScenario {
+type DeployScenario = {
   readonly directory: string;
   readonly inventoryArguments: string[];
-  readonly guard?: StagingDeployMutationGuard;
   readonly refusal?: string;
+} & ({ readonly guard: StagingDeployMutationGuard } | { readonly client: CloudflareApiClient });
+
+async function fixtureDeclaration(
+  directory: string,
+  inventoryArguments: string[],
+): Promise<StagingDeploy["declaration"]> {
+  const bundle = join(directory, "fixture-bundle.ts");
+  await writeFile(bundle, "export function createClient() { return { fetch: globalThis.fetch }; }");
+  return {
+    executable: { path: process.execPath, sha256: await fingerprint(process.execPath) },
+    arguments: ["--eval", deployScript],
+    inventoryArguments,
+    cwd: directory,
+    timeoutSeconds: 10,
+    cfBundle: { path: bundle, sha256: await fingerprint(bundle) },
+    undiciFactoryExport: "createClient",
+  };
 }
 
 async function observeDeploy(scenario: DeployScenario): Promise<string[]> {
-  const { directory, inventoryArguments, guard, refusal } = scenario;
-  const bundle = join(directory, "fixture-bundle.ts");
-  await writeFile(bundle, "export function createClient() { return { fetch: globalThis.fetch }; }");
-  const deploy = new StagingDeploy(
-    {
-      executable: { path: process.execPath, sha256: await fingerprint(process.execPath) },
-      arguments: ["--eval", deployScript],
-      inventoryArguments,
-      cwd: directory,
-      timeoutSeconds: 10,
-      cfBundle: { path: bundle, sha256: await fingerprint(bundle) },
-      undiciFactoryExport: "createClient",
-    },
-    new Receipt(directory),
-    "fixture-pin",
-    guard,
-  );
+  const { directory, inventoryArguments, refusal } = scenario;
+  const declaration = await fixtureDeclaration(directory, inventoryArguments);
+  const receipt = new Receipt(directory);
+  const deploy =
+    "client" in scenario
+      ? createGuardedStagingDeploy({
+          ...deployPolicy,
+          declaration,
+          receipt,
+          productPin: "fixture-pin",
+          client: scenario.client,
+        })
+      : new StagingDeploy(declaration, receipt, "fixture-pin", scenario.guard);
   const children = await observeChildren(async (): Promise<void> => {
     if (refusal === undefined) assert.equal((await deploy.run()).kind, "deployed");
     else
@@ -185,6 +206,7 @@ test("even a later truncated raw page prevents both saving and spawning", async 
     await observeDeploy({
       directory: directory.path,
       inventoryArguments: fixtureArguments(2, []),
+      guard: cleanGuard,
       refusal: "truncatedPages",
     }),
     [],
@@ -200,16 +222,114 @@ test("guarded deployment refuses an omitted name inventory before spawn", async 
     refusal: "malformedEnvelope",
   });
 });
-test("unguarded deployment still accepts an inventory without names", async (): Promise<void> => {
-  await using directory = await mkdtempDisposable(join(tmpdir(), "deploy-no-guard-"));
-  await observeDeploy({
-    directory: directory.path,
-    inventoryArguments: fixtureArguments(1, undefined),
+
+function malformedGuard(error: unknown): boolean {
+  assert.ok(error instanceof IncompleteListingError);
+  assert.equal(error.reason, "malformedEnvelope");
+  checkRedaction(error.message + JSON.stringify(error));
+  return true;
+}
+
+const unusedArtifact = { path: "/unused", sha256: "0".repeat(64) };
+const unusedDeclaration: StagingDeploy["declaration"] = {
+  executable: unusedArtifact,
+  cfBundle: unusedArtifact,
+  arguments: [],
+  inventoryArguments: [],
+  cwd: "/unused",
+  timeoutSeconds: 10,
+  undiciFactoryExport: "unused",
+};
+
+test("missing or malformed deploy guards refuse construction without spawning", async (): Promise<void> => {
+  const args = [unusedDeclaration, new Receipt(unusedDeclaration.cwd), "fixture-pin"];
+  const children = await observeChildren(async (): Promise<void> => {
+    assert.throws(() => Reflect.construct(StagingDeploy, args), malformedGuard);
+    for (const invalid of [
+      null,
+      { ...cleanGuard, approvedAccountId: "" },
+      { ...cleanGuard, approvedAccountId: " private-id " },
+      { ...cleanGuard, approvedAccountName: "  " },
+      { ...cleanGuard, approvedAccountName: "private-name " },
+      { ...cleanGuard, fetchAccounts: fixtureToken },
+      { ...cleanGuard, neverTouchNames: fixtureToken },
+      { ...cleanGuard, neverTouchNames: ["private-test", ""] },
+      { ...cleanGuard, candidateNames: null },
+      { ...cleanGuard, candidateNames: ["  "] },
+      { ...cleanGuard, candidateNames: [42] },
+    ]) {
+      assert.throws(() => Reflect.construct(StagingDeploy, [...args, invalid]), malformedGuard);
+    }
   });
+  assert.equal(children.length, 0);
+});
+
+for (const [field, padded] of [
+  ["neverTouchNames", " private-protected"],
+  ["candidateNames", "private-protected "],
+] as const) {
+  test(`padded ${field} refuse construction before spawn`, async (): Promise<void> => {
+    const guard = { ...cleanGuard, [field]: [padded] };
+    const receipt = new Receipt(unusedDeclaration.cwd);
+    const children = await observeChildren(async (): Promise<void> => {
+      assert.throws(
+        () => new StagingDeploy(unusedDeclaration, receipt, "fixture-pin", guard),
+        malformedGuard,
+      );
+    });
+    assert.equal(children.length, 0);
+  });
+}
+
+test("run revalidates the guard before fingerprinting or spawning inventory", async (): Promise<void> => {
+  const receipt = new Receipt(unusedDeclaration.cwd);
+  const deploy = new StagingDeploy(unusedDeclaration, receipt, "fixture-pin", cleanGuard);
+  assert.ok(Reflect.set(deploy, "mutationGuard", { ...cleanGuard, approvedAccountId: "" }));
+  const children = await observeChildren(async (): Promise<void> => {
+    await assert.rejects(deploy.run(), malformedGuard);
+  });
+  assert.equal(children.length, 0);
+});
+
+test("run enforces the original protected and candidate names after caller edits", async (): Promise<void> => {
+  await using directory = await mkdtempDisposable(join(tmpdir(), "deploy-snapshot-"));
+  const inventoryArguments = fixtureArguments(1, []);
+  const declaration = await fixtureDeclaration(directory.path, inventoryArguments);
+  const guard = {
+    ...cleanGuard,
+    neverTouchNames: ["private-protected"],
+    candidateNames: ["private-protected"],
+  };
+  const deploy = new StagingDeploy(declaration, new Receipt(directory.path), "fixture-pin", guard);
+  guard.neverTouchNames.length = 0;
+  guard.candidateNames[0] = "new-fixture";
+  guard.approvedAccountId = "private-other";
+
+  const children = await observeChildren(async (): Promise<void> => {
+    await assert.rejects(deploy.run(), (error: unknown): boolean => {
+      assert.ok(error instanceof IncompleteListingError);
+      assert.equal(error.reason, "neverTouchName");
+      checkRedaction(error.message + JSON.stringify(error));
+      return true;
+    });
+  });
+  assert.deepEqual(
+    children.map((child): string[] => child.spawnargs),
+    [[process.execPath, ...inventoryArguments]],
+  );
 });
 
 for (const [reason, overrides] of [
   ["accountMismatch", { approvedAccountId: "private-wrong" }],
+  [
+    "accountMismatch",
+    {
+      fetchAccounts: async (): Promise<(typeof approvedAccount)[]> => [
+        approvedAccount,
+        { ...approvedAccount, id: "private-other" },
+      ],
+    },
+  ],
   [
     "httpError",
     {
@@ -221,7 +341,9 @@ for (const [reason, overrides] of [
   ["neverTouchName", { candidateNames: ["private-protected"] }],
   ["nameAlreadyExists", { candidateNames: ["existing-worker"] }],
 ] as const) {
-  test(`a complete inventory cannot bypass the deploy guard for ${reason}`, async (): Promise<void> => {
+  const label =
+    reason === "accountMismatch" && "fetchAccounts" in overrides ? "multiple accounts" : reason;
+  test(`a complete inventory cannot bypass the deploy guard for ${label}`, async (): Promise<void> => {
     await using directory = await mkdtempDisposable(join(tmpdir(), "deploy-guard-"));
     const files = await observeDeploy({
       directory: directory.path,
@@ -231,6 +353,56 @@ for (const [reason, overrides] of [
     });
     assert.equal(files.length, 1);
     assert.match(files[0] ?? "", /^deployment-.*-before\.json$/);
+  });
+}
+
+for (const [label, refusal] of [
+  ["single account", undefined],
+  ["two accounts", "accountMismatch"],
+  ["repeated first page", "truncatedPages"],
+  ["missing metadata", "missingResultInfo"],
+] as const) {
+  test(`guarded deploy factory checks /accounts over HTTP: ${label}`, async (): Promise<void> => {
+    await using directory = await mkdtempDisposable(join(tmpdir(), "deploy-accounts-"));
+    const requests: string[] = [];
+    await using server = createServer((req, res): void => {
+      requests.push(req.url ?? "");
+      if (req.headers.authorization !== `Bearer ${fixtureToken}`) {
+        res.writeHead(403).end();
+        return;
+      }
+      const result =
+        label === "two accounts" ? [approvedAccount, { id: "private-other" }] : [approvedAccount];
+      const info =
+        label === "missing metadata"
+          ? undefined
+          : { page: 1, total_pages: label === "repeated first page" ? 2 : 1 };
+      res.end(JSON.stringify({ success: true, result, result_info: info }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const client = createCloudflareApiClient({
+      token: fixtureToken,
+      baseUrl: `http://127.0.0.1:${address.port}`,
+    });
+    const files = await observeDeploy({
+      directory: directory.path,
+      inventoryArguments: fixtureArguments(1, []),
+      client,
+      ...(refusal === undefined ? {} : { refusal }),
+    });
+    assert.deepEqual(
+      requests,
+      label === "repeated first page"
+        ? ["/accounts?page=1", "/accounts?page=2"]
+        : ["/accounts?page=1"],
+    );
+    assert.equal(
+      files.some((file): boolean => file.endsWith("-after-1.json")),
+      refusal === undefined,
+    );
   });
 }
 

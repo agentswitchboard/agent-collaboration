@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   scanTextForStagingLeaks,
+  sweepStagingArtifactRoots,
   sweepStagingArtifacts,
   type HygieneFindingCategory,
   type HygieneFinding,
@@ -45,6 +46,9 @@ function runCli(args: string[], exit: number): string {
   const result = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
   assert.equal(result.status, exit);
   const combined = (result.stdout + result.stderr).toLowerCase();
+  for (const [index, arg] of args.entries()) {
+    if (args[index - 1] === "--root") assert.ok(!combined.includes(arg.toLowerCase()));
+  }
   for (const [, , , value] of samples)
     assert.ok(!combined.includes(value.toLowerCase().replace(/[{}"]/g, "")));
   for (const sensitive of [
@@ -79,7 +83,19 @@ test("sanitized receipts, transcripts and reports pass the sweep and CLI", async
     findings: [],
   };
   assert.deepEqual(sweepStagingArtifacts(dir.path), expected);
-  assert.deepEqual(JSON.parse(runCli(["--root", dir.path, "--json"], 0)), expected);
+  assert.deepEqual(JSON.parse(runCli(["--root", dir.path, "--json"], 0)), {
+    ...expected,
+    roots: [
+      {
+        rootIndex: 0,
+        ok: true,
+        filesScanned: 3,
+        skippedSymlinks: 0,
+        skippedBinary: 0,
+        findingCount: 0,
+      },
+    ],
+  });
 });
 test("every named rule reports only its exact file, line, category and rule", async (): Promise<void> => {
   await using dir = await mkdtempDisposable(join(tmpdir(), "hygiene-"));
@@ -101,7 +117,19 @@ test("every named rule reports only its exact file, line, category and rule", as
   const report = { ok: false, filesScanned: 1, skippedSymlinks: 0, skippedBinary: 0, findings };
   assert.deepEqual(sweepStagingArtifacts(root, { privateIdentifiers: [privateId] }), report);
   const args = ["--root", root, "--private-identifiers-file", identifiers];
-  assert.deepEqual(JSON.parse(runCli([...args, "--json"], 1)), report);
+  assert.deepEqual(JSON.parse(runCli([...args, "--json"], 1)), {
+    ...report,
+    roots: [
+      {
+        rootIndex: 0,
+        ok: false,
+        filesScanned: 1,
+        skippedSymlinks: 0,
+        skippedBinary: 0,
+        findingCount: samples.length,
+      },
+    ],
+  });
   assert.match(runCli(args, 1), /cf-api-token-assignment/);
 });
 test("a secret repeated in a filename is never part of a finding", (): void => {
@@ -217,6 +245,24 @@ test("invalid or empty sweeps exit 2, repeated roots include both clean and dirt
     filesScanned: 2,
     skippedSymlinks: 0,
     skippedBinary: 2,
+    roots: [
+      {
+        rootIndex: 0,
+        ok: true,
+        filesScanned: 1,
+        skippedSymlinks: 0,
+        skippedBinary: 1,
+        findingCount: 0,
+      },
+      {
+        rootIndex: 1,
+        ok: false,
+        filesScanned: 1,
+        skippedSymlinks: 0,
+        skippedBinary: 1,
+        findingCount: 1,
+      },
+    ],
     findings: [
       {
         file: "<redacted>",
@@ -227,6 +273,59 @@ test("invalid or empty sweeps exit 2, repeated roots include both clean and dirt
     ],
   });
 });
+
+test("a sweep requires at least one root", (): void => {
+  assert.throws(() => sweepStagingArtifactRoots([]), { message: "Root required" });
+});
+const clean = { ok: true, filesScanned: 1, skippedSymlinks: 0, skippedBinary: 0, findingCount: 0 };
+const empty = { ...clean, ok: false, filesScanned: 0 };
+const skipped = { ...empty, skippedSymlinks: 1, skippedBinary: 1 };
+const dirty = { ...clean, ok: false, findingCount: 1 };
+for (const [label, first, second, exit] of [
+  ["clean and empty", clean, empty, 2],
+  ["clean and binary/symlink only", clean, skipped, 2],
+  ["two clean roots", clean, clean, 0],
+  ["empty and dirty", empty, dirty, 1],
+] as const) {
+  test(`mandatory root coverage for ${label}`, async (): Promise<void> => {
+    await using dir = await mkdtempDisposable(join(tmpdir(), "hygiene-"));
+    const left = join(dir.path, "first");
+    const right = join(dir.path, "second");
+    mkdirSync(left);
+    mkdirSync(right);
+    if (first === clean) writeFileSync(join(left, "report"), "safe");
+    if (second === clean) writeFileSync(join(right, "report"), "safe");
+    if (second === skipped) {
+      writeFileSync(join(right, "binary"), "\0");
+      symlinkSync(join(left, "report"), join(right, "link"));
+    }
+    if (second === dirty) writeFileSync(join(right, "log"), "CF_API_TOKEN=fixture-secret");
+    const findings =
+      second === dirty
+        ? [{ file: "log", line: 1, category: "cloudflareToken", ruleId: "cf-api-token-assignment" }]
+        : [];
+    const expected = {
+      ok: exit === 0,
+      filesScanned: exit === 0 ? 2 : 1,
+      skippedSymlinks: second.skippedSymlinks,
+      skippedBinary: second.skippedBinary,
+      findings,
+      roots: [
+        { rootIndex: 0, ...first },
+        { rootIndex: 1, ...second },
+      ],
+    };
+    const args = ["--root", left, "--root", right];
+    assert.deepEqual(sweepStagingArtifactRoots([left, right]), expected);
+    assert.deepEqual(JSON.parse(runCli([...args, "--json"], exit)), expected);
+    const output = runCli(args, exit);
+    assert.deepEqual(output.trim().split("\n"), [
+      ...(exit === 1 ? ["log 1 cloudflareToken cf-api-token-assignment"] : []),
+      ...(exit === 0 ? [] : [`Root ${exit === 1 ? 0 : 1} uncovered (0 files scanned)`]),
+      `Roots 2  Files scanned ${expected.filesScanned}  Skipped binary ${expected.skippedBinary}  Findings ${findings.length}`,
+    ]);
+  });
+}
 
 test("seeded leak and neutral pairs preserve exact locations and redact values across all seven categories", (): void => {
   let state = 0x51a9e;

@@ -11,6 +11,7 @@ import {
 } from "./cloudflare-listing-guard.ts";
 import {
   createCloudflareApiClient,
+  createCloudflareStagingMutationGuard,
   executeGuardedStagingMutation,
   listCloudflareStagingInventory,
   type CloudflareApiClient,
@@ -129,6 +130,20 @@ function refused(reason: IncompleteListingReason): (error: unknown) => boolean {
     return true;
   };
 }
+test("the deploy guard honors account pagination and its request budget", async (): Promise<void> => {
+  await withApi(async ({ client, requests }): Promise<void> => {
+    const limited = createCloudflareStagingMutationGuard(client, { ...policy, maxPages: 1 });
+    await assert.rejects(limited.fetchAccounts(), refused("maxPagesExceeded"));
+    assert.equal(requests.length, 1);
+    const guard = createCloudflareStagingMutationGuard(client, { ...policy, maxPages: 2 });
+    assert.deepEqual(await guard.fetchAccounts(), [account]);
+    assert.deepEqual(queries(requests, accountsPath), [
+      { page: "1", per_page: "2" },
+      { page: "1", per_page: "2" },
+      { page: "2", per_page: "2" },
+    ]);
+  });
+});
 test("guarded inventory follows only paginated endpoints and reads the latest deployment", async (): Promise<void> => {
   await withApi(async ({ client, requests }): Promise<void> => {
     let calls = 0;
