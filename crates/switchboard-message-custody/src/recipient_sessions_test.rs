@@ -26,6 +26,11 @@ use workspace_model::{
     central_mail::{MessageDelivery, MessageSender, MessageState},
 };
 
+#[test]
+fn lookup_budget_leaves_room_for_the_client_reply() {
+    assert_eq!(super::RECIPIENT_LOOKUP_BUDGET, Duration::from_secs(10));
+}
+
 const fn observation(at_least: usize, complete: bool) -> SessionInventoryAnswer {
     if complete {
         SessionInventoryAnswer::Complete(at_least)
@@ -309,7 +314,7 @@ async fn budget_defers_with_one_or_zero_claims_when_a_source_is_still_pending() 
         });
         let clock = ManualClock::starting_at(SyncTime::from_unix_millis(0)).unwrap();
         let target = "target".parse().unwrap();
-        let budget = Duration::from_secs(30);
+        let budget = super::RECIPIENT_LOOKUP_BUDGET;
         let mut lookup =
             directory.query_until(&target, &clock, clock.monotonic_now().after(budget));
         let mut cx = Context::from_waker(Waker::noop());
@@ -360,7 +365,7 @@ async fn custody_keeps_two_proved_claims_when_answer_and_deadline_are_ready_toge
         Arc::new(directory),
         clock.clone(),
     );
-    let budget = Duration::from_secs(30);
+    let budget = super::RECIPIENT_LOOKUP_BUDGET;
     let advance = async {
         clock
             .not_due_check_now(clock.monotonic_now().after(budget))

@@ -12,11 +12,11 @@ use workspace_model::{
     central_mail::{MessageBody, MessageDelivery},
 };
 
-use super::InboxRow;
 use super::{
     HandoffState, InboxDecision, InboxOfferFamily, InboxStore, InboxStoreError, StoredDelivery,
     WakeHandoff, read_delivery, update_delivery,
 };
+use super::{InboxRow, inbox_row_scan::indexed_inbox_rows};
 use crate::StoreScan;
 
 /// A single notice attempt can cover several messages for one recipient.
@@ -251,35 +251,50 @@ impl InboxStore {
         limit: usize,
         now: Timestamp,
     ) -> Result<StoreScan<Vec<workspace_model::central_mail::MessageRecord>>, InboxStoreError> {
-        let rows = select_inbox_rows!(
-            "message_json",
-            r#"WHERE CASE WHEN json_valid(delivery_state_json) AND json_valid(message_json)
-                    THEN json_extract(delivery_state_json, '$.family') IS NOT 'system'
-                         OR json_extract(message_json, '$.body.kind') = 'wake'
-                    ELSE 1 END
-                 ORDER BY created_at, message_id"#,
-        )
-        .fetch_all(&mut self.store.connection)
-        .await?;
-        let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
-        Ok(scan.map_healthy(|rows| {
-            rows.into_iter()
-                .rev()
-                .filter_map(|row| row.visible_to(target, now))
-                .take(limit)
-                .collect()
-        }))
+        // One snapshot keeps offsets stable across concurrent arrivals and retention.
+        let mut transaction = self.store.transaction(TransactionStart::Deferred).await?;
+        let malformed = indexed_inbox_rows!(malformed_json)
+            .fetch_all(&mut *transaction)
+            .await?;
+        let mut corrupt_rows: Vec<_> = malformed
+            .into_iter()
+            .filter_map(|row| row.decode().err())
+            .collect();
+
+        let mut healthy = Vec::new();
+        let chunk = limit.saturating_mul(2).clamp(32, 256);
+        let chunk_size = i64::try_from(chunk).unwrap_or(256);
+        let mut offset = 0_i64;
+        while healthy.len() < limit {
+            let rows = indexed_inbox_rows!(visible_direct_inbox, target, chunk_size, offset)
+                .fetch_all(&mut *transaction)
+                .await?;
+            let last_chunk = rows.len() < chunk;
+            let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
+            corrupt_rows.extend(scan.corrupt_rows);
+            // Expired waiting messages and corrupt candidates do not consume the limit.
+            healthy.extend(
+                scan.healthy
+                    .into_iter()
+                    .filter_map(|row| row.visible_to(target, now))
+                    .take(limit - healthy.len()),
+            );
+            if last_chunk {
+                break;
+            }
+            offset += chunk_size;
+        }
+        transaction.commit().await?;
+        Ok(StoreScan {
+            healthy,
+            corrupt_rows,
+        })
     }
 
     pub async fn has_handoff_receipt_owed(&mut self) -> Result<bool, InboxStoreError> {
-        let owed = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM inbox_messages
-                WHERE CASE WHEN json_valid(delivery_state_json)
-                    THEN json_extract(delivery_state_json, '$.handoff.state.receipt.kind') = 'owed'
-                    ELSE 0 END)",
-        )
-        .fetch_one(&mut self.store.connection)
-        .await?;
+        let owed = indexed_inbox_rows!(owed_handoff_receipts)
+            .fetch_one(&mut self.store.connection)
+            .await?;
         Ok(owed)
     }
 
@@ -297,24 +312,9 @@ impl InboxStore {
     pub async fn scan_waiting_notice_handoffs(
         &mut self,
     ) -> Result<StoreScan<Vec<DirectHandoffRow>>, InboxStoreError> {
-        let rows = select_inbox_rows!(
-            "message_json",
-            r#"WHERE CASE WHEN json_valid(delivery_state_json) THEN
-                    json_extract(delivery_state_json, '$.family') IS NOT 'system' AND
-                    CASE WHEN json_extract(delivery_state_json, '$.handoff.kind') = 'direct' THEN
-                        COALESCE(json_extract(delivery_state_json, '$.handoff.state.kind')
-                            NOT IN ('writing', 'notKnown', 'notSeen', 'noticeRefused', 'seen'), 1)
-                    ELSE COALESCE(json_extract(delivery_state_json, '$.handoff.kind')
-                            NOT IN ('completed', 'notRequired'), 1) END
-                    ELSE 1 END
-                 AND CASE WHEN json_valid(message_json) THEN
-                    json_extract(message_json, '$.body.delivery') IS NOT 'queue' AND
-                    json_extract(message_json, '$.body.delivery') IS NOT 'steer'
-                    ELSE 1 END
-                 ORDER BY created_at, message_id"#,
-        )
-        .fetch_all(&mut self.store.connection)
-        .await?;
+        let rows = indexed_inbox_rows!(waiting_direct_notices)
+            .fetch_all(&mut self.store.connection)
+            .await?;
         let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
         Ok(scan.map_healthy(|rows| {
             rows.into_iter()

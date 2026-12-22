@@ -15,11 +15,151 @@ use crate::StoreScan;
 
 const INBOX_RETENTION_MILLIS: i64 = 60 * 24 * 60 * 60 * 1_000;
 
+// Keep these predicates aligned with the partial indexes. The plan tests explain
+// these same checked queries, including their projection and ordering.
+macro_rules! indexed_inbox_rows {
+    (board_notice_handoffs) => {
+        select_inbox_rows!(
+            "message_json",
+            r#"WHERE (CASE WHEN json_valid(delivery_state_json) THEN
+                   COALESCE(
+                       json_extract(delivery_state_json, '$.handoff.kind')
+                           NOT IN ('completed', 'notRequired', 'direct', 'wake', 'pending'),
+                       1
+                   )
+                   OR (
+                       json_extract(delivery_state_json, '$.handoff.kind') = 'pending'
+                       AND CASE WHEN json_valid(message_json)
+                           THEN COALESCE(json_extract(message_json, '$.body.kind') = 'notice', 1)
+                           ELSE 1 END
+                   )
+               ELSE 1 END) = 1
+               ORDER BY created_at, message_id"#,
+        )
+    };
+    (pending_handoffs) => {
+        select_inbox_rows!(
+            "message_json",
+            r#"WHERE (CASE WHEN json_valid(delivery_state_json) THEN
+                   COALESCE(
+                       json_extract(delivery_state_json, '$.handoff.kind')
+                           NOT IN ('completed', 'notRequired', 'direct', 'boardNotice', 'wake'),
+                       1
+                   )
+                   OR (
+                       json_extract(delivery_state_json, '$.handoff.kind') = 'direct'
+                       AND COALESCE(
+                           json_extract(delivery_state_json, '$.handoff.state.kind')
+                               NOT IN ('writing', 'notSeen', 'noticeRefused', 'seen'),
+                           1
+                       )
+                   )
+                   OR (
+                       message_json IS NOT NULL
+                       AND json_extract(delivery_state_json, '$.handoff.kind') = 'notRequired'
+                   )
+               ELSE 1 END) = 1
+               ORDER BY created_at, message_id"#,
+        )
+    };
+    (wake_handoffs) => {
+        select_inbox_rows!(
+            "message_json",
+            r#"WHERE (CASE WHEN json_valid(delivery_state_json) THEN
+                   json_extract(delivery_state_json, '$.handoff.kind') = 'wake'
+                   OR (
+                       json_extract(delivery_state_json, '$.handoff.kind') = 'pending'
+                       AND CASE WHEN json_valid(message_json)
+                           THEN COALESCE(json_extract(message_json, '$.body.kind') = 'wake', 1)
+                           ELSE 1 END
+                   )
+               ELSE 1 END) = 1
+               ORDER BY created_at, message_id"#,
+        )
+    };
+    (waiting_direct_notices) => {
+        select_inbox_rows!(
+            "message_json",
+            r#"WHERE (CASE WHEN json_valid(delivery_state_json) THEN
+                   json_extract(delivery_state_json, '$.family') IS NOT 'system'
+                   AND CASE WHEN json_extract(delivery_state_json, '$.handoff.kind') = 'direct' THEN
+                       COALESCE(
+                           json_extract(delivery_state_json, '$.handoff.state.kind')
+                               NOT IN ('writing', 'notKnown', 'notSeen', 'noticeRefused', 'seen'),
+                           1
+                       )
+                   ELSE COALESCE(
+                           json_extract(delivery_state_json, '$.handoff.kind')
+                               NOT IN ('completed', 'notRequired'),
+                           1
+                       ) END
+               ELSE 1 END) = 1
+               AND (CASE WHEN json_valid(message_json) THEN
+                   json_extract(message_json, '$.body.delivery') IS NOT 'queue'
+                   AND json_extract(message_json, '$.body.delivery') IS NOT 'steer'
+               ELSE 1 END) = 1
+               ORDER BY created_at, message_id"#,
+        )
+    };
+    (pending_receipts) => {
+        select_inbox_rows!(
+            "message_json",
+            r#"WHERE (CASE WHEN json_valid(delivery_state_json)
+                   THEN json_extract(delivery_state_json, '$.receipt.kind') IS NOT 'confirmed'
+                   ELSE 1 END) = 1
+               ORDER BY created_at, message_id"#,
+        )
+    };
+    (owed_handoff_receipts) => {
+        sqlx::query_scalar::<sqlx::Sqlite, bool>(
+            "SELECT EXISTS(SELECT 1 FROM inbox_messages
+             WHERE json_valid(delivery_state_json) = 1
+               AND json_extract(delivery_state_json, '$.handoff.state.receipt.kind') = 'owed')"
+        )
+    };
+    (visible_direct_inbox, $target:expr, $limit:expr, $offset:expr) => {
+        select_inbox_rows!(
+            "message_json",
+            r#"WHERE json_valid(delivery_state_json) = 1
+                 AND json_valid(message_json) = 1
+                 AND json_extract(delivery_state_json, '$.decision.kind') = 'accepted'
+                 AND json_extract(message_json, '$.body.kind') IN ('direct', 'wake')
+                 AND COALESCE(
+                     json_extract(delivery_state_json, '$.handoff.kind') = 'direct'
+                     AND json_extract(delivery_state_json, '$.handoff.state.kind') IN ('notSeen', 'noticeRefused'),
+                     0
+                 ) = 0
+                 AND COALESCE(
+                     json_extract(delivery_state_json, '$.handoff.kind') = 'wake'
+                     AND json_extract(delivery_state_json, '$.handoff.state.kind') = 'refused',
+                     0
+                 ) = 0
+                 AND json_extract(message_json, '$.target.machineId') = ?
+                 AND json_extract(message_json, '$.target.sessionId') = ?
+               ORDER BY created_at DESC, message_id DESC LIMIT ? OFFSET ?"#,
+            $target.machine_id.as_str(), $target.session_id.as_str(), $limit, $offset,
+        )
+    };
+    (malformed_json) => {
+        select_inbox_rows!(
+            "message_json",
+            r#"WHERE json_valid(delivery_state_json) = 0
+                  OR (message_json IS NOT NULL AND json_valid(message_json) = 0)
+               ORDER BY created_at, message_id"#,
+        )
+    };
+}
+pub(super) use indexed_inbox_rows;
+
 impl InboxStore {
     pub async fn pending_handoffs(
         &mut self,
     ) -> Result<StoreScan<Vec<MessageRecord>>, InboxStoreError> {
-        Ok(self.unfinished_handoff_rows().await?.map_healthy(|rows| {
+        let rows = indexed_inbox_rows!(pending_handoffs)
+            .fetch_all(&mut self.store.connection)
+            .await?;
+        let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
+        Ok(scan.map_healthy(|rows| {
             rows.into_iter()
                 .filter(|delivery| {
                     matches!(
@@ -35,22 +175,13 @@ impl InboxStore {
         }))
     }
 
-    /// Every row whose handover has not completed and that still holds what it owes, in
-    /// arrival order. A row whose state cannot be read is included, so its scan reports it.
+    /// Wake candidates in arrival order, including rows with unreadable state.
     pub(super) async fn unfinished_handoff_rows(
         &mut self,
     ) -> Result<StoreScan<Vec<StoredDelivery>>, InboxStoreError> {
-        let rows = select_inbox_rows!(
-            "message_json",
-            r#"WHERE CASE WHEN json_valid(delivery_state_json)
-               THEN json_extract(delivery_state_json, '$.handoff.kind') IS NOT 'completed'
-                    AND (message_json IS NOT NULL
-                         OR json_extract(delivery_state_json, '$.handoff.kind') IS NOT 'notRequired')
-               ELSE 1 END
-             ORDER BY created_at, message_id"#,
-        )
-        .fetch_all(&mut self.store.connection)
-        .await?;
+        let rows = indexed_inbox_rows!(wake_handoffs)
+            .fetch_all(&mut self.store.connection)
+            .await?;
         Ok(rows.into_iter().map(InboxRow::decode).collect())
     }
 
@@ -58,15 +189,9 @@ impl InboxStore {
     pub async fn pending_receipts(
         &mut self,
     ) -> Result<StoreScan<Vec<InboxReceipt>>, InboxStoreError> {
-        let rows = select_inbox_rows!(
-            "message_json",
-            r#"WHERE CASE WHEN json_valid(delivery_state_json)
-                        THEN json_extract(delivery_state_json, '$.receipt.kind') IS NOT 'confirmed'
-                        ELSE 1 END
-             ORDER BY created_at, message_id"#,
-        )
-        .fetch_all(&mut self.store.connection)
-        .await?;
+        let rows = indexed_inbox_rows!(pending_receipts)
+            .fetch_all(&mut self.store.connection)
+            .await?;
         Ok(rows
             .into_iter()
             .map(|row| row.decode().map(StoredDelivery::into_receipt))
@@ -172,3 +297,7 @@ async fn retention_candidates(
             .collect()
     }))
 }
+
+#[cfg(test)]
+#[path = "inbox_index_query_plan_test.rs"]
+mod tests;

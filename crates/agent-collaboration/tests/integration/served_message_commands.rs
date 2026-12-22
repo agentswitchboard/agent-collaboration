@@ -32,10 +32,10 @@ impl MessageSessionDirectory for CliFixture {
         &'lookup self,
         session_id: &'lookup SessionId,
     ) -> Pin<Box<dyn Future<Output = MessageSessionPresence> + Send + 'lookup>> {
-        Box::pin(ready(if session_id.as_str() == "message-fixture-caller" {
-            MessageSessionPresence::KnownOnce
-        } else {
-            MessageSessionPresence::UnknownSession
+        Box::pin(ready(match session_id.as_str() {
+            "message-fixture-caller" => MessageSessionPresence::KnownOnce,
+            "incomplete-directory" => MessageSessionPresence::CouldNotTell,
+            _ => MessageSessionPresence::UnknownSession,
         }))
     }
 }
@@ -122,28 +122,33 @@ async fn command(directory: &Path, caller: &str, arguments: &[&str]) -> std::pro
         .unwrap()
 }
 
-#[tokio::test]
-async fn cli_send_and_status_use_the_harness_report_on_the_served_unix_socket() {
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
-    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+fn served_messages()
+-> Result<(tempfile::TempDir, ServedCollaborationApi), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir_in("/tmp")?;
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let fixture = Arc::new(CliFixture);
     let ops = MessageOperations::new(
         Arc::new(V0MessageAdmission::new(
-            "019a0000-0000-7000-8000-000000000028".parse().unwrap(),
+            "019a0000-0000-7000-8000-000000000028".parse()?,
             fixture.clone(),
         )),
         fixture,
-        Arc::new(router_clock::ManualClock::new(MARK.parse().unwrap())),
+        Arc::new(router_clock::ManualClock::new(MARK.parse()?)),
     );
     let application = ApplicationFixture::new(
         "00000000-0000-4000-8000-000000000301",
         "00000000-0000-4000-8000-000000000302",
-    )
-    .unwrap()
+    )?
     .build()
     .with_messages(ops);
-    let api = ServedCollaborationApi::start(directory.path(), application).unwrap();
+    let api = ServedCollaborationApi::start(directory.path(), application)?;
 
+    Ok((directory, api))
+}
+
+#[tokio::test]
+async fn cli_send_and_status_use_the_harness_report_on_the_served_unix_socket() {
+    let (directory, api) = served_messages().unwrap();
     let send = command(
         directory.path(),
         "message-fixture-caller",
@@ -299,5 +304,91 @@ async fn cli_send_and_status_use_the_harness_report_on_the_served_unix_socket() 
             && unknown_text.contains("agent-collaboration whoami"),
         "expected actionable unknownSession text, got: {unknown_text}"
     );
+    api.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn incomplete_directory_reaches_each_message_command_as_a_typed_refusal() {
+    let (directory, api) = served_messages().unwrap();
+    let schemas = collaboration_client::protocol::protocol_type_schemas().unwrap();
+    for (arguments, schema) in [
+        (
+            &["message", "inbox"][..],
+            "MessageToolResult_for_MessageInboxPage",
+        ),
+        (
+            &[
+                "message",
+                "send",
+                "--to",
+                TARGET,
+                "--body",
+                "hello",
+                "--request-id",
+                REQUEST,
+            ],
+            "MessageToolResult_for_MessageSendOutcome",
+        ),
+        (
+            &["message", "status", "--request-id", REQUEST],
+            "MessageToolResult_for_MessageWriteStatus",
+        ),
+    ] {
+        let output = command(directory.path(), "incomplete-directory", arguments).await;
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let record: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(jsonschema::is_valid(&schemas[schema], &record), "{record}");
+        assert_eq!(
+            record,
+            serde_json::to_value(MessageToolResult::<MessageInboxPage>::Refused(
+                MessageToolRefusal::Caller(MessageCallerRefusal::CouldNotTell)
+            ))
+            .unwrap()
+        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("agent-collaboration message:"));
+    }
+    api.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_socket_keeps_machine_stdout_clean_and_reports_the_cause_in_both_modes() {
+    let (directory, api) = served_messages().unwrap();
+    let socket = directory
+        .path()
+        .join(collaboration_client::protocol::ApiSocketPath::ServiceSocket.file_name());
+    std::fs::remove_file(socket).unwrap();
+    let marker = "sensitive-fixture-marker";
+    let schemas = collaboration_client::protocol::protocol_type_schemas().unwrap();
+    for json in [true, false] {
+        let mut cli = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"));
+        cli.args(["message", "inbox", "--service-directory"])
+            .arg(directory.path())
+            .env("SWITCHBOARD_SESSION_ID", "message-fixture-caller")
+            .env("SWITCHBOARD_MCP_BEARER_TOKEN", marker);
+        if json {
+            cli.arg("--json");
+        }
+        let output = cli.output().await.unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!stdout.contains(marker) && !stderr.contains(marker));
+        let diagnostic = if json {
+            let record: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+            assert!(jsonschema::is_valid(
+                &schemas["MessageToolResult_for_MessageInboxPage"],
+                &record
+            ));
+            assert_eq!(
+                record,
+                serde_json::json!({"kind":"refused","value":{"kind":"transportUnavailable"}})
+            );
+            assert!(stderr.contains("agent-collaboration message:"), "{stderr}");
+            stderr
+        } else {
+            stdout
+        };
+        assert!(diagnostic.contains("socket-resolve"), "{diagnostic}");
+    }
     api.stop().await.unwrap();
 }

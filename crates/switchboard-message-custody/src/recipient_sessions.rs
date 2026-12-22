@@ -8,7 +8,9 @@ use std::{
 };
 pub use workspace_ids::SessionId;
 
-pub const RECIPIENT_LOOKUP_BUDGET: Duration = Duration::from_secs(30);
+/// Stay below the collaboration client's 30-second DEFAULT_CALL_TIMEOUT so a
+/// slow inventory can return CouldNotTell before the client drops the call.
+pub const RECIPIENT_LOOKUP_BUDGET: Duration = Duration::from_secs(10);
 
 /// The session directory's answer about one addressed session on this Mac.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

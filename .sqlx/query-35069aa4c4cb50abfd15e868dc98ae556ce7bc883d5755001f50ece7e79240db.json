@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT CAST(message_id AS BLOB) AS \"message_id!: Vec<u8>\", created_at, updated_at,\n                    CAST(expires_at AS INTEGER) AS \"expires_at?: i64\",\n                    CAST(message_json AS BLOB) AS \"message_json?: Vec<u8>\",\n                    (message_json IS NOT NULL) AS \"has_message!: bool\",\n                    CAST(delivery_state_json AS BLOB) AS \"delivery_state_json!: Vec<u8>\",\n                    (typeof(message_id) = 'text') AS \"key_is_text!: bool\",\n                    CASE WHEN typeof(created_at) <> 'integer' THEN 1\n                         WHEN typeof(updated_at) <> 'integer' THEN 2\n                         WHEN typeof(expires_at) NOT IN ('integer', 'null') THEN 3\n                         ELSE 0 END AS \"integer_fault!: i64\"\n             FROM inbox_messages WHERE CASE WHEN json_valid(delivery_state_json) AND json_valid(message_json)\n                    THEN json_extract(delivery_state_json, '$.family') IS NOT 'system'\n                         OR json_extract(message_json, '$.body.kind') = 'wake'\n                    ELSE 1 END\n                 ORDER BY created_at, message_id",
+  "query": "SELECT CAST(message_id AS BLOB) AS \"message_id!: Vec<u8>\", created_at, updated_at,\n                    CAST(expires_at AS INTEGER) AS \"expires_at?: i64\",\n                    CAST(message_json AS BLOB) AS \"message_json?: Vec<u8>\",\n                    (message_json IS NOT NULL) AS \"has_message!: bool\",\n                    CAST(delivery_state_json AS BLOB) AS \"delivery_state_json!: Vec<u8>\",\n                    (typeof(message_id) = 'text') AS \"key_is_text!: bool\",\n                    CASE WHEN typeof(created_at) <> 'integer' THEN 1\n                         WHEN typeof(updated_at) <> 'integer' THEN 2\n                         WHEN typeof(expires_at) NOT IN ('integer', 'null') THEN 3\n                         ELSE 0 END AS \"integer_fault!: i64\"\n             FROM inbox_messages WHERE (CASE WHEN json_valid(delivery_state_json) THEN\n                   json_extract(delivery_state_json, '$.handoff.kind') = 'wake'\n                   OR (\n                       json_extract(delivery_state_json, '$.handoff.kind') = 'pending'\n                       AND CASE WHEN json_valid(message_json)\n                           THEN COALESCE(json_extract(message_json, '$.body.kind') = 'wake', 1)\n                           ELSE 1 END\n                   )\n               ELSE 1 END) = 1\n               ORDER BY created_at, message_id",
   "describe": {
     "columns": [
       {
@@ -83,5 +83,5 @@
       false
     ]
   },
-  "hash": "43f1a3b195e2d9a3f6980735ce82402262d593ac4800a16950e08d65f619b4f1"
+  "hash": "35069aa4c4cb50abfd15e868dc98ae556ce7bc883d5755001f50ece7e79240db"
 }
