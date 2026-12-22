@@ -23,7 +23,8 @@ export function fieldIdentifier(name: string): string {
 }
 
 function variantIdentifier(value: string): string {
-  return value.replace(/(?:^|[-_])([a-z0-9])/g, (_, letter: string) => letter.toUpperCase());
+  const words = value === value.toUpperCase() ? value.toLowerCase() : value;
+  return words.replace(/(?:^|[-_])([a-z0-9])/g, (_, letter: string) => letter.toUpperCase());
 }
 
 function taggedVariantIdentifiers(tags: readonly string[]): readonly string[] {
@@ -276,6 +277,7 @@ function rawJsonDecoderPath(
         if (rawPath !== undefined) return rawPath;
       }
       return undefined;
+    case "nullableObject":
     case "reference": {
       const target = definitions.get(shape.pointer);
       if (target === undefined) throw new Error(`${path}: unresolved definition ${shape.pointer}`);
@@ -450,6 +452,13 @@ function renderDefinition(context: DefaultContext): string {
       ].join("\n");
     case "object":
       return renderObject(context, definition);
+    case "nullableObject":
+      return [
+        ...docs,
+        "#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]",
+        "#[serde(transparent)]",
+        `pub struct ${name}(pub Option<${definitionName(definition.pointer)}>);`,
+      ].join("\n");
     case "alias":
       return [...docs, `pub type ${name} = ${rustType(definition.shape)};`].join("\n");
     case "tagged":
@@ -480,9 +489,9 @@ function renderDefinition(context: DefaultContext): string {
   }
 }
 
-interface RequestBinding {
+export interface RequestBinding {
   readonly method: string;
-  readonly params: string;
+  readonly params: string | null;
   readonly response: string;
 }
 
@@ -568,7 +577,20 @@ export function renderRustBindings(
     renderDeclaration(definition, definitions),
   );
   const pairings = bindings.map(({ method, params, response }): RustBindingPairing => {
-    const requestName = definitionName(params);
+    const requestName = params === null ? "LogoutAccountParams" : definitionName(params);
+    if (params === null) {
+      declarations.push({
+        name: requestName,
+        exports: [requestName],
+        references: [],
+        needsSerde: true,
+        source: [
+          `// ${method} declares Option<()> and has no v2 params definition.`,
+          "#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]",
+          `pub struct ${requestName};`,
+        ].join("\n"),
+      });
+    }
     const responseName = definitionName(response);
     return {
       name: `pair_${fieldIdentifier(method.replaceAll("/", "_"))}`,
