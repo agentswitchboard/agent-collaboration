@@ -1,8 +1,8 @@
 use crate::{
     BrokerRole,
     cdhash_manifest::{
-        CdhashManifest, ML_DSA_65_PUBLIC_KEY_BYTES, TEAM, TUI_CDHASH_MANIFEST_FILE,
-        TUI_CDHASH_MANIFEST_SIG_FILE,
+        CdhashManifest, ML_DSA_65_PUBLIC_KEY_BYTES, ManifestDirAccess, TEAM,
+        TUI_CDHASH_MANIFEST_FILE, TUI_CDHASH_MANIFEST_SIG_FILE,
     },
 };
 use std::{io, os::fd::AsFd};
@@ -121,8 +121,15 @@ pub fn load_release_authenticator(
     verifying_key: Option<&[u8; ML_DSA_65_PUBLIC_KEY_BYTES]>,
 ) -> Result<MacOsPeerAuthenticator, ReleaseTrustError> {
     let key = verifying_key.ok_or(ReleaseTrustError::UnprovisionedKey)?;
+    // Hold one descriptor across both reads so a directory swap cannot redirect either file.
+    let access = ManifestDirAccess::OwnerPrivate0700;
+    let directory = access
+        .open_directory(manifest_dir)
+        .map_err(|_| ReleaseTrustError::MissingManifest)?;
     let read = |name: &str| {
-        std::fs::read(manifest_dir.join(name)).map_err(|_| ReleaseTrustError::MissingManifest)
+        access
+            .read_bounded_manifest_file(&directory, name)
+            .map_err(|_| ReleaseTrustError::MissingManifest)
     };
     let manifest = CdhashManifest::verify(
         &read(TUI_CDHASH_MANIFEST_FILE)?,

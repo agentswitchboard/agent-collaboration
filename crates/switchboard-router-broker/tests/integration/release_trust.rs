@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 #[test]
 fn installed_manifest_requires_the_pinned_signer_and_release_floor() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = super::broker_sessions::private_root();
     let key = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[33; 32]).unwrap();
     let public: &[u8; ML_DSA_65_PUBLIC_KEY_BYTES] = key.public_key().as_ref().try_into().unwrap();
     let wrong_key: Box<[u8; ML_DSA_65_PUBLIC_KEY_BYTES]> = vec![0; ML_DSA_65_PUBLIC_KEY_BYTES]
@@ -126,7 +126,7 @@ fn part_a_golden_cross_repo_vector_verifies_and_rejects_tampering() {
     assert_eq!(record.key_id, "11fdcbcb80ba4f97");
     assert_eq!(key_id(&public), record.key_id);
 
-    let temp = tempfile::tempdir().unwrap();
+    let temp = super::broker_sessions::private_root();
     let dir = temp.path();
     install_manifest(dir, GOLDEN_MANIFEST, GOLDEN_SIGNATURE);
     assert!(load_release_authenticator(dir, Some(&public)).is_ok());
@@ -199,7 +199,7 @@ fn pinned_release_verifying_key_matches_key_id_and_fails_closed() {
     );
     assert_eq!(key_id(pinned), "f71d7ab80cb82f09");
 
-    let temp = tempfile::tempdir().unwrap();
+    let temp = super::broker_sessions::private_root();
     let dir = temp.path();
     assert!(matches!(
         load_release_authenticator(dir, RELEASE_TUI_MANIFEST_VERIFYING_KEY),

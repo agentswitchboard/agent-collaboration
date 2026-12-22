@@ -3,6 +3,43 @@ use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use hegel::generators as gs;
 use serde_json::json;
 
+#[test]
+fn signed_binary_digest_detects_one_changed_byte_and_rejects_aliases() {
+    let mut fixture = fixture_manifest();
+    let mut binary = vec![42; 20_000];
+    let expected: [u8; 64] = digest(&SHA512, &binary).as_ref().try_into().unwrap();
+    let entry = fixture.entries.first_mut().unwrap();
+    entry.sha512_hex = lowercase_hex(&expected);
+    let id = entry.identifier.clone();
+    let signer = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[17; 32]).unwrap();
+    let raw = serde_json::to_vec(&fixture).unwrap();
+    let (signature, public) = sign_manifest(&raw, &signer);
+    let verified = CdhashManifest::verify(
+        &raw,
+        &serde_json::to_vec(&signature).unwrap(),
+        &public,
+        MIN_TUI_RELEASE_VERSION,
+    )
+    .unwrap();
+    assert_eq!(verified.release_version(), "0.1.0".parse().unwrap());
+    assert_eq!(verified.sha512(&id), Some(&expected));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("binary");
+    std::fs::write(&path, &binary).unwrap();
+    verified.verify_binary_file_sha512(&id, &path).unwrap();
+    assert!(
+        verified
+            .verify_binary_file_sha512("unknown", &path)
+            .is_err()
+    );
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    assert!(verified.verify_binary_file_sha512(&id, &alias).is_err());
+    *binary.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, &binary).unwrap();
+    assert!(verified.verify_binary_file_sha512(&id, &path).is_err());
+}
+
 type FixturePublicKey = Box<[u8; ML_DSA_65_PUBLIC_KEY_BYTES]>;
 
 fn fixture_manifest() -> ManifestFile {
