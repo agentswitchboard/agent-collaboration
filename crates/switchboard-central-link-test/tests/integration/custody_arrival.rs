@@ -245,7 +245,9 @@ async fn a_real_socket_offer_keeps_its_arrival_while_queued_behind_a_held_lookup
             .is_none()
     );
 
-    clock.advance(Duration::from_secs(15)).unwrap();
+    let queue_delay: Duration =
+        switchboard_message_custody::recipient_sessions::RECIPIENT_LOOKUP_BUDGET / 2;
+    clock.advance(queue_delay).unwrap();
     directory.release.notify_one();
     drop(commits.wait_for(|count| *count >= 2).await.unwrap());
     let receipt = reader

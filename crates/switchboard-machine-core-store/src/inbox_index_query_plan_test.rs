@@ -1,0 +1,341 @@
+//! Run the production projections, predicates and sort orders against the same mixed inbox.
+use super::super::{
+    DirectHandoff, HandoffReceiptState, HandoffState, InboxDecision, InboxOfferFamily,
+    InboxRowState, ReceiptConfirmation, WakeHandoff, tests::message,
+};
+use super::{InboxRow, InboxStore};
+use crate::{BoardNoticeHandoff, MachineLocalStore, RowCorruptionReason};
+use serde_json::json;
+use sqlx::{Execute, QueryBuilder, Row, Sqlite, SqliteConnection};
+use workspace_ids::{MessageId, SessionRef};
+use workspace_model::{
+    Timestamp,
+    central_mail::{MessageBody, MessageDelivery, MessageRecord},
+};
+
+fn key(number: i64) -> MessageId {
+    format!("019f0000-0000-7000-8000-{number:012}")
+        .parse()
+        .unwrap()
+}
+
+fn board_notice() -> MessageRecord {
+    let mut record = message(0);
+    record.body = serde_json::from_value(json!({
+        "kind": "notice",
+        "items": [{
+            "workspaceId": key(1), "threadId": key(2), "changeId": key(3), "position": 1,
+            "item": {"kind": "post", "id": key(4)}, "actor": key(5), "event": {"kind": "posted"}
+        }]
+    }))
+    .unwrap();
+    record
+}
+
+fn wake_message() -> MessageRecord {
+    let mut record = message(0);
+    record.body = MessageBody::Wake {
+        wake_id: key(6).as_str().parse().unwrap(),
+        text: "check the build".to_owned().try_into().unwrap(),
+        delivery: None,
+        generation_guard: None,
+    };
+    record
+}
+
+async fn insert_range(
+    connection: &mut SqliteConnection,
+    range: std::ops::RangeInclusive<i64>,
+    record: &MessageRecord,
+    handoff: HandoffState,
+    lifetime: Option<i64>,
+) {
+    let state = InboxRowState {
+        decision: InboxDecision::Accepted,
+        receipt: ReceiptConfirmation::Confirmed,
+        handoff,
+        target_generation: None,
+        family: if lifetime.is_some() {
+            InboxOfferFamily::Direct
+        } else {
+            InboxOfferFamily::System
+        },
+    };
+    let inserted = sqlx::query(
+        "WITH RECURSIVE ids(n) AS (VALUES(?) UNION ALL SELECT n+1 FROM ids WHERE n < ?),
+             deliveries AS (SELECT n, printf('019f0000-0000-7000-8000-%012d', n) AS id FROM ids)
+         INSERT INTO inbox_messages
+            (message_id, message_json, delivery_state_json, created_at, updated_at, expires_at)
+         SELECT id, json_set(?, '$.messageId', id), ?, n, n, n + ? FROM deliveries",
+    )
+    .bind(*range.start())
+    .bind(*range.end())
+    .bind(serde_json::to_string(record).unwrap())
+    .bind(serde_json::to_string(&state).unwrap())
+    .bind(lifetime)
+    .execute(connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        inserted.rows_affected(),
+        u64::try_from(range.count()).unwrap()
+    );
+}
+
+async fn seed_history(connection: &mut SqliteConnection) {
+    let mut other = message(0);
+    other.target.session_id = "another-session".parse().unwrap();
+    let seen = HandoffState::Direct {
+        state: DirectHandoff::Seen {
+            completed_at: Timestamp::from_timestamp_millis(8000).unwrap(),
+            receipt: HandoffReceiptState::Recorded,
+        },
+    };
+    let not_seen = HandoffState::Direct {
+        state: DirectHandoff::NotSeen,
+    };
+    insert_range(connection, 1..=475, &other, seen, Some(60_000)).await;
+    insert_range(connection, 476..=500, &message(0), seen, Some(60_000)).await;
+    insert_range(connection, 501..=2000, &other, not_seen, Some(60_000)).await;
+    insert_range(connection, 2001..=3500, &message(0), not_seen, Some(60_000)).await;
+    insert_range(
+        connection,
+        3501..=6500,
+        &board_notice(),
+        HandoffState::Completed,
+        None,
+    )
+    .await;
+    let mut wake = wake_message();
+    wake.target = other.target;
+    insert_range(
+        connection,
+        6501..=6700,
+        &wake,
+        HandoffState::Wake {
+            state: WakeHandoff::Seen {
+                completed_at: Timestamp::from_timestamp_millis(8000).unwrap(),
+                receipt: HandoffReceiptState::Recorded,
+            },
+        },
+        None,
+    )
+    .await;
+}
+
+async fn seed_active_work(connection: &mut SqliteConnection) {
+    insert_range(
+        connection,
+        6701..=6703,
+        &board_notice(),
+        HandoffState::Pending,
+        None,
+    )
+    .await;
+    let mut other = message(0);
+    other.target.session_id = "another-session".parse().unwrap();
+    insert_range(
+        connection,
+        6704..=6705,
+        &other,
+        HandoffState::Direct {
+            state: DirectHandoff::Waiting,
+        },
+        Some(90_000),
+    )
+    .await;
+    let mut wake = wake_message();
+    wake.target = other.target;
+    insert_range(connection, 6706..=6706, &wake, HandoffState::Pending, None).await;
+    sqlx::query("UPDATE inbox_messages SET delivery_state_json =
+        json_set(delivery_state_json, '$.handoff.state.receipt.kind', 'owed', '$.receipt.kind', 'pending')
+        WHERE message_id = ?")
+        .bind(key(500).as_str()).execute(&mut *connection).await.unwrap();
+    sqlx::query(
+        "INSERT INTO inbox_messages
+        (message_id, message_json, delivery_state_json, created_at, updated_at, expires_at)
+        VALUES (?, NULL, 'not json', 6707, 6707, NULL)",
+    )
+    .bind(key(6707).as_str())
+    .execute(connection)
+    .await
+    .unwrap();
+}
+
+async fn assert_query_plans(connection: &mut SqliteConnection, target: &SessionRef) {
+    let plans = [
+        (
+            "board_notice_handoffs",
+            indexed_inbox_rows!(board_notice_handoffs).sql(),
+        ),
+        (
+            "pending_handoffs",
+            indexed_inbox_rows!(pending_handoffs).sql(),
+        ),
+        ("wake_handoffs", indexed_inbox_rows!(wake_handoffs).sql()),
+        (
+            "waiting_direct_notices",
+            indexed_inbox_rows!(waiting_direct_notices).sql(),
+        ),
+        (
+            "pending_receipts",
+            indexed_inbox_rows!(pending_receipts).sql(),
+        ),
+        (
+            "owed_handoff_receipts",
+            indexed_inbox_rows!(owed_handoff_receipts).sql(),
+        ),
+        (
+            "visible_direct_inbox",
+            indexed_inbox_rows!(visible_direct_inbox, target, 40_i64, 0_i64).sql(),
+        ),
+        ("malformed_json", indexed_inbox_rows!(malformed_json).sql()),
+    ];
+    for (name, sql) in plans {
+        let mut explain = QueryBuilder::<Sqlite>::new("EXPLAIN QUERY PLAN ");
+        explain.push(sql.as_str());
+        let mut query = explain.build();
+        let targeted = name == "visible_direct_inbox";
+        if targeted {
+            query = query
+                .bind(target.machine_id.as_str())
+                .bind(target.session_id.as_str())
+                .bind(40_i64)
+                .bind(0_i64);
+        }
+        let plan: Vec<String> = query
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.get("detail"))
+            .collect();
+        let index = format!("USING INDEX inbox_messages_{name}");
+        assert!(
+            plan.iter().any(|line| line.contains(&index)
+                && (!targeted || line.contains("SEARCH inbox_messages"))),
+            "{name}: {plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(
+                    |line| (line.starts_with("SCAN inbox_messages") && !line.contains(&index))
+                        || line.contains("USE TEMP B-TREE")
+                ),
+            "{name}: {plan:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mixed_inbox_uses_eight_indexes_and_preserves_custody_and_visibility() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = InboxStore::new(
+        MachineLocalStore::open(&root.path().join("inbox.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let target = message(0).target;
+    let now = Timestamp::from_timestamp_millis(90_000).unwrap();
+    seed_history(&mut store.store.connection).await;
+    assert!(!store.has_handoff_receipt_owed().await.unwrap());
+    seed_active_work(&mut store.store.connection).await;
+    assert_query_plans(&mut store.store.connection, &target).await;
+
+    let notices = store.scan_board_notice_handoffs().await.unwrap();
+    assert_eq!(
+        notices
+            .healthy
+            .into_iter()
+            .map(|row| (row.message_id, row.handoff))
+            .collect::<Vec<_>>(),
+        (6701..=6703)
+            .map(|n| (key(n), BoardNoticeHandoff::Waiting))
+            .collect::<Vec<_>>()
+    );
+    let pending = store.pending_handoffs().await.unwrap();
+    assert_eq!(
+        pending
+            .healthy
+            .into_iter()
+            .map(|row| row.message_id)
+            .collect::<Vec<_>>(),
+        (6701..=6706).map(key).collect::<Vec<_>>()
+    );
+    let waiting = store.scan_waiting_notice_handoffs().await.unwrap();
+    assert_eq!(
+        waiting
+            .healthy
+            .into_iter()
+            .map(|row| row.message_id)
+            .collect::<Vec<_>>(),
+        [key(6704), key(6705)]
+    );
+    let wakes = store.scan_wake_handoffs().await.unwrap();
+    assert_eq!(
+        wakes
+            .healthy
+            .into_iter()
+            .map(|row| row.message_id)
+            .collect::<Vec<_>>(),
+        (6501..=6700).chain([6706]).map(key).collect::<Vec<_>>()
+    );
+    let receipts = store.pending_receipts().await.unwrap();
+    assert_eq!(
+        receipts
+            .healthy
+            .into_iter()
+            .map(|row| row.message_id)
+            .collect::<Vec<_>>(),
+        [key(500)]
+    );
+    assert!(store.has_handoff_receipt_owed().await.unwrap());
+    for faults in [
+        notices.corrupt_rows,
+        pending.corrupt_rows,
+        waiting.corrupt_rows,
+        wakes.corrupt_rows,
+        receipts.corrupt_rows,
+    ] {
+        assert_eq!(faults.len(), 1);
+        assert_eq!(faults[0].key, key(6707).as_str());
+        assert_eq!(faults[0].reason, RowCorruptionReason::InvalidJson);
+    }
+
+    // More than a full chunk of expired messages precedes the newest visible entry.
+    let mut expired = message(0);
+    if let MessageBody::Direct { delivery, .. } = &mut expired.body {
+        *delivery = MessageDelivery::Queue;
+    }
+    insert_range(
+        &mut store.store.connection,
+        6708..=6750,
+        &expired,
+        HandoffState::Pending,
+        Some(1),
+    )
+    .await;
+    // Rust-invalid but JSON-valid rows for this session and a different one.
+    sqlx::query("UPDATE inbox_messages SET expires_at = 'invalid' WHERE message_id IN (?, ?)")
+        .bind(key(6750).as_str())
+        .bind(key(6704).as_str())
+        .execute(&mut store.store.connection)
+        .await
+        .unwrap();
+    let page = store.direct_inbox_messages(&target, 20, now).await.unwrap();
+    assert_eq!(
+        page.healthy
+            .into_iter()
+            .map(|row| row.message_id)
+            .collect::<Vec<_>>(),
+        (481..=500).rev().map(key).collect::<Vec<_>>()
+    );
+    assert_eq!(page.corrupt_rows.len(), 2);
+    assert_eq!(page.corrupt_rows[0].key, key(6707).as_str());
+    assert_eq!(page.corrupt_rows[1].key, key(6750).as_str());
+    assert_eq!(page.corrupt_rows[1].field, "expires_at");
+    let empty = store.direct_inbox_messages(&target, 0, now).await.unwrap();
+    assert!(empty.healthy.is_empty());
+    assert_eq!(empty.corrupt_rows, page.corrupt_rows[..1]);
+}

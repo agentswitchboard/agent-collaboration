@@ -8,7 +8,6 @@
 //!
 //! A board notice does not wait for Central's receipt confirmation: Central has no later
 //! settlement that withdraws a board notice, so its receipt and its handover stay independent.
-//! The handover reuses the inbox's existing checked queries; it adds no SQL.
 
 use serde::{Deserialize, Serialize};
 use sqlite_storage_maintenance::TransactionStart;
@@ -20,8 +19,9 @@ use workspace_model::{
 };
 
 use super::{
-    HandoffCommit, HandoffState, InboxDecision, InboxOfferFamily, InboxStore, InboxStoreError,
-    NoticeAttemptId, StoredDelivery, read_delivery, update_delivery,
+    HandoffCommit, HandoffState, InboxDecision, InboxOfferFamily, InboxRow, InboxStore,
+    InboxStoreError, NoticeAttemptId, StoredDelivery, inbox_row_scan::indexed_inbox_rows,
+    read_delivery, update_delivery,
 };
 use crate::StoreScan;
 
@@ -136,7 +136,11 @@ impl InboxStore {
     pub async fn scan_board_notice_handoffs(
         &mut self,
     ) -> Result<StoreScan<Vec<BoardNoticeHandoffRow>>, InboxStoreError> {
-        Ok(self.unfinished_handoff_rows().await?.map_healthy(|rows| {
+        let rows = indexed_inbox_rows!(board_notice_handoffs)
+            .fetch_all(&mut self.store.connection)
+            .await?;
+        let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
+        Ok(scan.map_healthy(|rows| {
             rows.into_iter()
                 .filter_map(StoredDelivery::into_board_notice_handoff)
                 .collect()
