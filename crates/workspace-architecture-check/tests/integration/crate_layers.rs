@@ -686,6 +686,53 @@ fn session_registration_wires_host_to_the_existing_storage_owner() {
 }
 
 #[test]
+fn session_store_contracts_reject_inactive_optional_dependencies() {
+    let owner = "switchboard-session-store-contracts";
+    for (name, path, kind, expected) in [
+        (
+            "switchboard-session-store",
+            Some("/workspace/session-store"),
+            None,
+            format!("BD1: forbidden Normal dependency {owner} -> switchboard-session-store"),
+        ),
+        (
+            "sqlx",
+            None,
+            Some("build"),
+            format!("BD2: {owner} depends on effectful package sqlx"),
+        ),
+        (
+            "tokio",
+            None,
+            None,
+            format!("BD2: {owner} depends on effectful package tokio"),
+        ),
+        (
+            "nix",
+            None,
+            None,
+            format!("BD2: {owner} depends on effectful package nix"),
+        ),
+    ] {
+        let mut metadata = fixture_metadata("session-store", "workspace-ids", vec![]);
+        metadata.resolve.nodes.clear();
+        metadata.workspace_members.insert(owner.to_owned());
+        metadata.packages.push(serde_json::from_value(serde_json::json!({
+            "id": owner, "name": owner, "manifest_path": "/workspace/session-store-contracts/Cargo.toml",
+            "features": {"default": [], "probe": ["dep:alias"]},
+            "dependencies": [{
+                "name": name, "rename": "alias", "kind": kind, "optional": true,
+                "path": path, "source": path.is_none().then_some(harness_stage_policy::CRATES_IO),
+                "features": [], "uses_default_features": true
+            }]
+        })).expect("inactive optional dependency"));
+        let violation = workspace_boundaries::check_declared_session_owner_edges(&metadata)
+            .expect_err("the declared dependency must be rejected even with no resolved edge");
+        assert_eq!(violation.to_string(), expected);
+    }
+}
+
+#[test]
 fn session_owner_policy_covers_inactive_optional_declarations() {
     for (kind, expected) in [
         (

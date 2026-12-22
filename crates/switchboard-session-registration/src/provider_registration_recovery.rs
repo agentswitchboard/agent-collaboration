@@ -11,7 +11,7 @@ use switchboard_message_system::{
     CentralWorkOutcome, MessageSystemObservation, MessageSystemStatus, RegisteredWorkLink,
     WorkLinkEnrollment,
 };
-use switchboard_session_store::{
+use switchboard_session_store_contracts::{
     ProviderRegistrationCreator, ProviderRegistrationState, ProviderSessionEnding,
 };
 use tokio::sync::watch;

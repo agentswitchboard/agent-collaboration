@@ -1,0 +1,70 @@
+use crate::{ManagedEndpoint, SessionStoreError};
+use collaboration_protocol::{
+    ProviderIdentity, ProviderKind, ProviderRequestedPolicy, ProviderWorkingDirectory, SessionRef,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderSessionRecord {
+    pub target: SessionRef,
+    pub antigravity_account_id: Option<uuid::Uuid>,
+    pub working_directory: ProviderWorkingDirectory,
+    pub requested_policy: ProviderRequestedPolicy,
+    pub created_by: ProviderIdentity,
+    pub approver: ProviderIdentity,
+    pub updated_at_ms: i64,
+    /// What a resume needs to rebuild the session's setup.
+    pub resume: ProviderSessionResumeInputs,
+}
+
+/// What a resumed session needs to rebuild the setup it was created with
+/// (D1 R18; owner Decision 3, option A): the mode it was asked to start in,
+/// the work roots its creator named, and its scratch folder. A session
+/// recorded before these were kept has none of them, and a resume keeps the
+/// fallback: no Router allowance, every request asks the approver.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProviderSessionResumeInputs {
+    pub requested_mode: Option<String>,
+    pub work_roots: Option<Vec<ProviderWorkingDirectory>>,
+    pub scratch_folder: Option<ProviderWorkingDirectory>,
+}
+
+impl ProviderSessionRecord {
+    pub fn is_legacy_unpinned_antigravity(&self) -> bool {
+        self.antigravity_account_id.is_none()
+            && ManagedEndpoint::parse(&String::from(self.target.endpoint.endpoint_id.clone()))
+                == Some(ManagedEndpoint::Provider(ProviderKind::Antigravity))
+    }
+
+    pub fn validate_common(&self) -> Result<ManagedEndpoint, SessionStoreError> {
+        let endpoint_id = String::from(self.target.endpoint.endpoint_id.clone());
+        let endpoint =
+            ManagedEndpoint::parse(&endpoint_id).ok_or(SessionStoreError::InvalidRecord)?;
+        if self
+            .antigravity_account_id
+            .is_some_and(|pin| !crate::provider_operation_record::valid_pin(pin))
+            || self.created_by.session().is_some_and(|session| {
+                session.endpoint.service_id != self.target.endpoint.service_id
+            })
+            || self.approver.session().is_some_and(|session| {
+                session.endpoint.service_id != self.target.endpoint.service_id
+            })
+            || self.updated_at_ms < 0
+        {
+            return Err(SessionStoreError::InvalidRecord);
+        }
+        Ok(endpoint)
+    }
+
+    pub fn validate(&self) -> Result<(), SessionStoreError> {
+        let endpoint = self.validate_common()?;
+        let needs_account_pin = endpoint == ManagedEndpoint::Provider(ProviderKind::Antigravity);
+        if needs_account_pin != self.antigravity_account_id.is_some() {
+            return Err(SessionStoreError::InvalidRecord);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "provider_session_record_test.rs"]
+mod tests;

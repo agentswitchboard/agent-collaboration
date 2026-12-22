@@ -28,9 +28,8 @@ use collaboration_protocol::{
 use collaboration_runtime::{EndpointDirectory, SessionDeliveryRouter};
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
-use switchboard_session_store::{
-    ProviderOperationAdmission, ProviderOperationStore, ProviderSessionRecord,
-};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{ProviderOperationAdmission, ProviderSessionRecord};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 #[path = "../support/provider_delivery_fixture.rs"]

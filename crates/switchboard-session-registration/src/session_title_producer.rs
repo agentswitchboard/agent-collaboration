@@ -34,7 +34,7 @@ use crate::session_title_projection::{SessionTitleProjection, TitleUpdateSettlem
 use crate::session_title_settlement::RouterTitlePublishError;
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{AttachmentGeneration, SessionTitle, SessionTitleError};
-use switchboard_session_store::ProviderRegistrationState;
+use switchboard_session_store_contracts::ProviderRegistrationState;
 use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use workspace_ids::CentralSessionId;

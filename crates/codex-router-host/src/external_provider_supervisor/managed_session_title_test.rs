@@ -57,7 +57,7 @@ use switchboard_message_system::{
 use switchboard_session_registration::{
     OperatorWorkspaceSelection, ProviderStartAuthority, SessionTitleProducer,
 };
-use switchboard_session_store::ProviderRegistrationState;
+use switchboard_session_store_contracts::ProviderRegistrationState;
 use workspace_ids::{CentralSessionId, MachineId};
 
 use super::tests::{HostConversationFixture, fixture_session_key_custody};

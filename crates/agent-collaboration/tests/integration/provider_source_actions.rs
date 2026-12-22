@@ -12,7 +12,7 @@ use collaboration_protocol::{
 use serde_json::{Value, json};
 use std::{os::unix::fs::PermissionsExt as _, time::Duration};
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 use agent_session_inventory::test_support::recorded_api_listener;
 

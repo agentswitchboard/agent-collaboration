@@ -12,7 +12,7 @@ use switchboard_session_store::ProviderOperationStore;
 async fn cached_history_requires_the_current_managed_enrollment() {
     use collaboration_contracts::SessionEventHubError;
     use std::sync::RwLock;
-    use switchboard_session_store::{
+    use switchboard_session_store_contracts::{
         ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderSessionBinding,
         ProviderSessionRecord,
     };
@@ -117,19 +117,21 @@ async fn publish_uses_injected_clock_for_inventory_activity() {
     let owner: collaboration_protocol::ProviderIdentity =
         serde_json::from_value(serde_json::json!({"humanId": "owner"})).expect("owner");
     store
-        .record_session(&switchboard_session_store::ProviderSessionRecord {
-            antigravity_account_id: None,
-            target: serde_json::from_value(serde_json::to_value(&session).expect("target"))
-                .expect("target"),
-            working_directory: root.path().display().to_string().try_into().expect("cwd"),
-            requested_policy: collaboration_protocol::ProviderRequestedPolicy {
-                access: collaboration_protocol::RouterAccess::WriteRestricted,
+        .record_session(
+            &switchboard_session_store_contracts::ProviderSessionRecord {
+                antigravity_account_id: None,
+                target: serde_json::from_value(serde_json::to_value(&session).expect("target"))
+                    .expect("target"),
+                working_directory: root.path().display().to_string().try_into().expect("cwd"),
+                requested_policy: collaboration_protocol::ProviderRequestedPolicy {
+                    access: collaboration_protocol::RouterAccess::WriteRestricted,
+                },
+                created_by: owner.clone(),
+                approver: owner,
+                updated_at_ms: 10,
+                resume: Default::default(),
             },
-            created_by: owner.clone(),
-            approver: owner,
-            updated_at_ms: 10,
-            resume: Default::default(),
-        })
+        )
         .await
         .expect("record session");
     let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
@@ -165,19 +167,21 @@ async fn inventory_uses_first_user_message_and_existing_session_title() {
     let owner: collaboration_protocol::ProviderIdentity =
         serde_json::from_value(serde_json::json!({"humanId":"owner"})).expect("owner");
     store
-        .record_session(&switchboard_session_store::ProviderSessionRecord {
-            antigravity_account_id: None,
-            target: serde_json::from_value(serde_json::to_value(&session).expect("target"))
-                .expect("target"),
-            working_directory: root.path().display().to_string().try_into().expect("cwd"),
-            requested_policy: collaboration_protocol::ProviderRequestedPolicy {
-                access: collaboration_protocol::RouterAccess::WriteRestricted,
+        .record_session(
+            &switchboard_session_store_contracts::ProviderSessionRecord {
+                antigravity_account_id: None,
+                target: serde_json::from_value(serde_json::to_value(&session).expect("target"))
+                    .expect("target"),
+                working_directory: root.path().display().to_string().try_into().expect("cwd"),
+                requested_policy: collaboration_protocol::ProviderRequestedPolicy {
+                    access: collaboration_protocol::RouterAccess::WriteRestricted,
+                },
+                created_by: owner.clone(),
+                approver: owner,
+                updated_at_ms: 1,
+                resume: Default::default(),
             },
-            created_by: owner.clone(),
-            approver: owner,
-            updated_at_ms: 1,
-            resume: Default::default(),
-        })
+        )
         .await
         .expect("inventory");
     let hub = ProviderSessionEventHub::new(

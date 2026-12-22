@@ -23,7 +23,7 @@ use std::sync::{
     Barrier,
     atomic::{AtomicUsize, Ordering},
 };
-use switchboard_session_store::ProviderOperationAdmission;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 use tokio::runtime;
 
 #[path = "session_owner_admission_test_support.rs"]

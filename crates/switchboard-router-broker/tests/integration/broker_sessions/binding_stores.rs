@@ -14,10 +14,10 @@ use switchboard_credentials_store::{
 };
 use switchboard_router_broker::broker_wire::Binding;
 use switchboard_session_registration::{LiveSessions, StoredSessionReadDirectory};
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderSessionBinding, ProviderSessionRecord, ReadScopeNotifier,
-    StoredHarness, StoredSessionKind,
+use switchboard_session_store::{ProviderOperationStore, ReadScopeNotifier};
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderSessionBinding, ProviderSessionRecord, StoredHarness, StoredSessionKind,
 };
 use tokio::sync::Mutex;
 

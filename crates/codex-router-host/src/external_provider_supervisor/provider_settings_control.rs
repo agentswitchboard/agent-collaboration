@@ -14,7 +14,7 @@ use collaboration_protocol::{
     ProviderSettingsSetRequest, SessionRef,
 };
 use provider_session_machines::session_lifecycle_answers::state_answer;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 #[expect(
     clippy::result_large_err,

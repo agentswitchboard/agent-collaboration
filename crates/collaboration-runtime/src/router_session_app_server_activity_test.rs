@@ -3,7 +3,8 @@ use super::test_support::ScriptedSessionBackend;
 use super::*;
 use session_event_model::{SessionItem, SessionItemKind, SessionSettings};
 use switchboard_session_events::ProviderSessionEventHub;
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

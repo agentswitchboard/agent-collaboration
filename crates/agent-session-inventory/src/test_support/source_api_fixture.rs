@@ -130,7 +130,7 @@ impl SourceApiFixture {
             };
             use switchboard_session_events::ProviderSessionEventHub;
             use switchboard_session_store::ProviderOperationStore;
-            use switchboard_session_store::ProviderSessionRecord;
+            use switchboard_session_store_contracts::ProviderSessionRecord;
             let target: SessionRef = serde_json::from_value(serde_json::json!({
                 "endpoint":{"serviceId":service,"endpointId":"claude-local"},"sessionId":"shared-source-id"
             })).unwrap();

@@ -105,11 +105,11 @@ use std::{
     sync::{Arc, Mutex as StdMutex},
     time::Duration,
 };
-use switchboard_session_store::ProviderOperationAdmission;
-use switchboard_session_store::ProviderOperationAdmissionResult;
-use switchboard_session_store::ProviderOperationRecord;
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store::conversation_operation_snapshot as snapshot_from_record;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
+use switchboard_session_store_contracts::ProviderOperationAdmissionResult;
+use switchboard_session_store_contracts::ProviderOperationRecord;
+use switchboard_session_store_contracts::conversation_operation_snapshot as snapshot_from_record;
 use tokio::sync::Mutex;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 

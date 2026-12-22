@@ -9,7 +9,7 @@ use crate::provider_session_setup::session_work_roots::{
 use collaboration_protocol::ProviderWorkingDirectory;
 use provider_session_machines::harness_lifecycle::SessionWorkRoots;
 use std::path::{Path, PathBuf};
-use switchboard_session_store::ProviderSessionResumeInputs;
+use switchboard_session_store_contracts::ProviderSessionResumeInputs;
 
 fn folder(path: &Path) -> ProviderWorkingDirectory {
     ProviderWorkingDirectory::try_from(path.display().to_string()).expect("absolute folder")

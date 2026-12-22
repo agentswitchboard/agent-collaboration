@@ -44,10 +44,11 @@ use switchboard_message_system::{
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
     wake_tool_port::{LocalSessionCentralProof, LocalSessionProofProvider, WakeOperationFuture},
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderRegistrationRead, ProviderSessionBinding,
-    ProviderSessionRecord, StoredHarness, StoredSessionKind,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderRegistrationRead, ProviderSessionBinding, ProviderSessionRecord, StoredHarness,
+    StoredSessionKind,
 };
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;

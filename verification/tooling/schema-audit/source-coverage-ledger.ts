@@ -77,7 +77,10 @@ import { section as sqliteStorageMaintenance } from "./source-coverage-ledger/sq
 import { section as sqlxDurableObjectCore } from "./source-coverage-ledger/sqlx-durable-object-core.ts";
 import { section as sqlxDurableObject } from "./source-coverage-ledger/sqlx-durable-object.ts";
 import { section as switchboardSessionEvents } from "./source-coverage-ledger/switchboard-session-events.ts";
-import { section as switchboardSessionStore } from "./source-coverage-ledger/switchboard-session-store.ts";
+import {
+  contracts as switchboardSessionStoreContracts,
+  section as switchboardSessionStore,
+} from "./source-coverage-ledger/switchboard-session-store.ts";
 import { section as tailnetVerificationHost } from "./source-coverage-ledger/tailnet-verification-host.ts";
 import { section as uiPreferenceStore } from "./source-coverage-ledger/ui-preference-store.ts";
 import { section as workspaceArchitectureCheck } from "./source-coverage-ledger/workspace-architecture-check.ts";
@@ -96,13 +99,13 @@ export const LEDGER_BASE = {
 export const LEDGER_RELOCATIONS = new Map<string, readonly string[]>([
   [
     "crates/collaboration-service/src/conversation_operation_projection.rs",
-    ["crates/switchboard-session-store/src/conversation_operation_projection.rs"],
+    ["crates/switchboard-session-store-contracts/src/conversation_operation_projection.rs"],
   ],
   [
     "crates/collaboration-runtime/src/provider_operation_store.rs",
     [
       "crates/switchboard-session-store/src/provider_operation_store.rs",
-      "crates/switchboard-session-store/src/provider_operation_record.rs",
+      "crates/switchboard-session-store-contracts/src/provider_operation_record.rs",
     ],
   ],
   [
@@ -115,7 +118,10 @@ export const LEDGER_RELOCATIONS = new Map<string, readonly string[]>([
   ],
   [
     "crates/collaboration-runtime/src/provider_session_record.rs",
-    ["crates/switchboard-session-store/src/provider_session_record.rs"],
+    [
+      "crates/switchboard-session-store/src/provider_session_record.rs",
+      "crates/switchboard-session-store-contracts/src/provider_session_record.rs",
+    ],
   ],
 ]);
 
@@ -187,6 +193,7 @@ export const LEDGER_SECTIONS: readonly LedgerSection[] = [
   sqlxDurableObject,
   switchboardSessionEvents,
   switchboardSessionStore,
+  switchboardSessionStoreContracts,
   tailnetVerificationHost,
   uiPreferenceStore,
   workspaceArchitectureCheck,

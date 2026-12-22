@@ -14,7 +14,7 @@ use provider_session_machines::{
     session_turn_machine::TurnId,
 };
 use session_event_model::{InputId, PreparedPrompt, PromptContent, SessionState};
-use switchboard_session_store::ProviderOperationAdmission;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 
 impl SessionOwnerDoor {
     pub(crate) fn registry_for_test(&self) -> &SessionOwnerRegistry {

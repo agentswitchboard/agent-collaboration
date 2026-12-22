@@ -446,7 +446,7 @@ async fn restore_refusal_with_terminal_held(fail_terminal: bool) {
         request.requested_policy,
         request.requested_by,
         request.approver,
-        switchboard_session_store::ProviderSessionResumeInputs::default(),
+        switchboard_session_store_contracts::ProviderSessionResumeInputs::default(),
         host.inner.now_ms(),
     ));
     let completion = crate::external_provider_supervisor::provider_owner_operations::restore(

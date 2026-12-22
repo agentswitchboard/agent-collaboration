@@ -1,44 +1,16 @@
 //! Durable provider session metadata needed for load-on-demand and approvals.
 use crate::provider_operation_store::OneStatementWrite;
-use crate::provider_session_registration::{
-    ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationState,
-    ProviderSessionBinding, ProviderSessionEnding, StoredProviderRegistration,
-};
-use crate::{ManagedEndpoint, ProviderOperationStore, ProviderOperationStoreError};
+use crate::provider_session_registration::StoredProviderRegistration;
+use crate::{ProviderOperationStore, ProviderOperationStoreError};
 use collaboration_protocol::{
-    ConversationBindingIdentity, EndpointRef, OperationId, ProviderIdentity, ProviderKind,
-    ProviderOperationEffect, ProviderOperationKind, ProviderOperationStage,
-    ProviderReconciliationState, ProviderRequestedPolicy, ProviderWorkingDirectory, SessionId,
-    SessionRef,
+    ConversationBindingIdentity, EndpointRef, OperationId, ProviderOperationEffect,
+    ProviderOperationKind, ProviderOperationStage, ProviderReconciliationState,
+    ProviderWorkingDirectory, SessionId, SessionRef,
 };
 use serde::Serialize;
-
-pub use managed_registration::{ProviderRegistrationRead, ReadableProviderRegistration};
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProviderSessionRecord {
-    pub target: SessionRef,
-    pub antigravity_account_id: Option<uuid::Uuid>,
-    pub working_directory: ProviderWorkingDirectory,
-    pub requested_policy: ProviderRequestedPolicy,
-    pub created_by: ProviderIdentity,
-    pub approver: ProviderIdentity,
-    pub updated_at_ms: i64,
-    /// What a resume needs to rebuild the session's setup.
-    pub resume: ProviderSessionResumeInputs,
-}
-
-/// What a resumed session needs to rebuild the setup it was created with
-/// (D1 R18; owner Decision 3, option A): the mode it was asked to start in,
-/// the work roots its creator named, and its scratch folder. A session
-/// recorded before these were kept has none of them, and a resume keeps the
-/// fallback: no Router allowance, every request asks the approver.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct ProviderSessionResumeInputs {
-    pub requested_mode: Option<String>,
-    pub work_roots: Option<Vec<ProviderWorkingDirectory>>,
-    pub scratch_folder: Option<ProviderWorkingDirectory>,
-}
+use switchboard_session_store_contracts::{
+    ProviderSessionRecord, ProviderSessionResumeInputs, decode_pin,
+};
 
 /// The three resume inputs as their stored column values.
 struct StoredResumeInputs {
@@ -47,20 +19,20 @@ struct StoredResumeInputs {
     scratch_folder: Option<String>,
 }
 
-impl ProviderSessionResumeInputs {
+impl StoredResumeInputs {
     /// The requested mode is stored as the caller gave it (the protocol puts
     /// no rule on it); the folders are validated paths.
-    fn encode(&self) -> Result<StoredResumeInputs, ProviderOperationStoreError> {
-        let work_roots_json = self
+    fn encode(resume: &ProviderSessionResumeInputs) -> Result<Self, ProviderOperationStoreError> {
+        let work_roots_json = resume
             .work_roots
             .as_ref()
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
         Ok(StoredResumeInputs {
-            requested_mode: self.requested_mode.clone(),
+            requested_mode: resume.requested_mode.clone(),
             work_roots_json,
-            scratch_folder: self
+            scratch_folder: resume
                 .scratch_folder
                 .as_ref()
                 .map(|folder| String::from(folder.clone())),
@@ -69,63 +41,26 @@ impl ProviderSessionResumeInputs {
 
     /// Decodes stored columns; an invalid stored value is rejected, never
     /// coerced.
-    fn decode(stored: StoredResumeInputs) -> Result<Self, ProviderOperationStoreError> {
-        let work_roots = stored
+    fn decode(self) -> Result<ProviderSessionResumeInputs, ProviderOperationStoreError> {
+        let work_roots = self
             .work_roots_json
             .map(|json| {
                 serde_json::from_str::<Vec<ProviderWorkingDirectory>>(&json)
                     .map_err(|_| ProviderOperationStoreError::InvalidRecord)
             })
             .transpose()?;
-        let scratch_folder = stored
+        let scratch_folder = self
             .scratch_folder
             .map(|folder| {
                 ProviderWorkingDirectory::try_from(folder)
                     .map_err(|_| ProviderOperationStoreError::InvalidRecord)
             })
             .transpose()?;
-        Ok(Self {
-            requested_mode: stored.requested_mode,
+        Ok(ProviderSessionResumeInputs {
+            requested_mode: self.requested_mode,
             work_roots,
             scratch_folder,
         })
-    }
-}
-
-impl ProviderSessionRecord {
-    fn is_legacy_unpinned_antigravity(&self) -> bool {
-        self.antigravity_account_id.is_none()
-            && ManagedEndpoint::parse(&String::from(self.target.endpoint.endpoint_id.clone()))
-                == Some(ManagedEndpoint::Provider(ProviderKind::Antigravity))
-    }
-
-    fn validate_common(&self) -> Result<ManagedEndpoint, ProviderOperationStoreError> {
-        let endpoint_id = String::from(self.target.endpoint.endpoint_id.clone());
-        let endpoint = ManagedEndpoint::parse(&endpoint_id)
-            .ok_or(ProviderOperationStoreError::InvalidRecord)?;
-        if self
-            .antigravity_account_id
-            .is_some_and(|pin| !crate::provider_operation_record::valid_pin(pin))
-            || self.created_by.session().is_some_and(|session| {
-                session.endpoint.service_id != self.target.endpoint.service_id
-            })
-            || self.approver.session().is_some_and(|session| {
-                session.endpoint.service_id != self.target.endpoint.service_id
-            })
-            || self.updated_at_ms < 0
-        {
-            return Err(ProviderOperationStoreError::InvalidRecord);
-        }
-        Ok(endpoint)
-    }
-
-    fn validate(&self) -> Result<(), ProviderOperationStoreError> {
-        let endpoint = self.validate_common()?;
-        let needs_account_pin = endpoint == ManagedEndpoint::Provider(ProviderKind::Antigravity);
-        if needs_account_pin != self.antigravity_account_id.is_some() {
-            return Err(ProviderOperationStoreError::InvalidRecord);
-        }
-        Ok(())
     }
 }
 
@@ -157,7 +92,7 @@ impl ProviderOperationStore {
         let requested_policy_json = encode_json(&record.requested_policy)?;
         let created_by_json = encode_json(&record.created_by)?;
         let approver_json = encode_json(&record.approver)?;
-        let resume = record.resume.encode()?;
+        let resume = StoredResumeInputs::encode(&record.resume)?;
         let mut transaction = self
             .transaction(sqlite_storage_maintenance::TransactionStart::Immediate)
             .await?;
@@ -258,7 +193,7 @@ impl ProviderOperationStore {
         let requested_policy_json = encode_json(&record.requested_policy)?;
         let created_by_json = encode_json(&record.created_by)?;
         let approver_json = encode_json(&record.approver)?;
-        let resume = record.resume.encode()?;
+        let resume = StoredResumeInputs::encode(&record.resume)?;
         let saved = sqlx::query!(
             "INSERT INTO provider_session_records (
                 target_service_id,target_endpoint_id,target_session_id,
@@ -375,20 +310,19 @@ impl ProviderOperationStore {
             let approver = serde_json::from_str(&row.approver_json)
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
             let record = ProviderSessionRecord {
-                antigravity_account_id: crate::provider_operation_record::decode_pin(
-                    row.antigravity_account_id,
-                )?,
+                antigravity_account_id: decode_pin(row.antigravity_account_id)?,
                 target: target.clone(),
                 working_directory,
                 requested_policy,
                 created_by,
                 approver,
                 updated_at_ms: row.updated_at_ms,
-                resume: ProviderSessionResumeInputs::decode(StoredResumeInputs {
+                resume: StoredResumeInputs {
                     requested_mode: row.requested_mode,
                     work_roots_json: row.work_roots_json,
                     scratch_folder: row.scratch_folder,
-                })?,
+                }
+                .decode()?,
             };
             record.validate()?;
             record
@@ -437,9 +371,7 @@ impl ProviderOperationStore {
                 continue;
             }
             let record = ProviderSessionRecord {
-                antigravity_account_id: crate::provider_operation_record::decode_pin(
-                    row.antigravity_account_id,
-                )?,
+                antigravity_account_id: decode_pin(row.antigravity_account_id)?,
                 target,
                 working_directory: ProviderWorkingDirectory::try_from(row.working_directory)
                     .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
@@ -450,11 +382,12 @@ impl ProviderOperationStore {
                 approver: serde_json::from_str(&row.approver_json)
                     .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
                 updated_at_ms: row.updated_at_ms,
-                resume: ProviderSessionResumeInputs::decode(StoredResumeInputs {
+                resume: StoredResumeInputs {
                     requested_mode: row.requested_mode,
                     work_roots_json: row.work_roots_json,
                     scratch_folder: row.scratch_folder,
-                })?,
+                }
+                .decode()?,
             };
             // Sessions saved before account pins cannot be routed to a profile.
             if record.is_legacy_unpinned_antigravity() {

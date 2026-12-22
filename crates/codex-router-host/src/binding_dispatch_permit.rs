@@ -16,7 +16,8 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
-use switchboard_session_store::{ProviderOperationRecord, ProviderOperationStoreError};
+use switchboard_session_store::ProviderOperationStoreError;
+use switchboard_session_store_contracts::ProviderOperationRecord;
 use tokio::sync::{OnceCell, watch};
 use uuid::Uuid;
 

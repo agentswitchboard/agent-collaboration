@@ -50,19 +50,21 @@ async fn fixture() -> HubFixture {
     let owner: collaboration_protocol::ProviderIdentity =
         serde_json::from_value(serde_json::json!({"humanId":"owner"})).expect("owner");
     store
-        .record_session(&switchboard_session_store::ProviderSessionRecord {
-            antigravity_account_id: None,
-            target: serde_json::from_value(serde_json::to_value(&session).expect("target"))
-                .expect("target"),
-            working_directory: root.path().display().to_string().try_into().expect("cwd"),
-            requested_policy: collaboration_protocol::ProviderRequestedPolicy {
-                access: collaboration_protocol::RouterAccess::WriteRestricted,
+        .record_session(
+            &switchboard_session_store_contracts::ProviderSessionRecord {
+                antigravity_account_id: None,
+                target: serde_json::from_value(serde_json::to_value(&session).expect("target"))
+                    .expect("target"),
+                working_directory: root.path().display().to_string().try_into().expect("cwd"),
+                requested_policy: collaboration_protocol::ProviderRequestedPolicy {
+                    access: collaboration_protocol::RouterAccess::WriteRestricted,
+                },
+                created_by: owner.clone(),
+                approver: owner,
+                updated_at_ms: 1,
+                resume: Default::default(),
             },
-            created_by: owner.clone(),
-            approver: owner,
-            updated_at_ms: 1,
-            resume: Default::default(),
-        })
+        )
         .await
         .expect("inventory");
     HubFixture {

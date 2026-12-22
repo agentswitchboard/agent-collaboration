@@ -26,7 +26,8 @@ use router_clock::ManualClock;
 use serde_json::json;
 use switchboard_message_system::test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient};
 use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
-use switchboard_session_store::{ProviderOperationStore, ProviderRegistrationState};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderRegistrationState;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 

@@ -56,7 +56,8 @@ use switchboard_session_registration::{
     ApprovalSessionRecord, OperatorWorkspaceSelection, ProviderSessionRegistration,
     ProviderStartAuthority,
 };
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{ApprovalRequestId, CentralSessionId, RouterRunId, WorkspaceId};

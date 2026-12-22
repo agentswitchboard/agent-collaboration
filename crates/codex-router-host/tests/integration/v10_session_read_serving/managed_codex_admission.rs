@@ -36,7 +36,8 @@ use switchboard_session_registration::{
     InteractiveAdmissionFailure, InteractiveAdmissionInput, InteractiveAdmissionOutcome,
     InteractiveAdmissionRefusal,
 };
-use switchboard_session_store::{ProviderOperationStore, ProviderRegistrationState, StoredHarness};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{ProviderRegistrationState, StoredHarness};
 use switchboard_ticket_authority::LocalOwnerProofAuthority;
 use tokio_util::sync::CancellationToken;
 

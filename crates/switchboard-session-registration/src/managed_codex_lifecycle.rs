@@ -16,7 +16,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
-use switchboard_session_store::{
+use switchboard_session_store_contracts::{
     ProviderRegistrationState, ProviderSessionRecord, ProviderSessionResumeInputs,
 };
 use tokio_util::sync::CancellationToken;

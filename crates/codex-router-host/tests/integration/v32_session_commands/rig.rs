@@ -36,7 +36,8 @@ use switchboard_session_payloads::{Item, ItemBody, UserBody};
 use switchboard_session_read_service::{
     DirectoryLookup, ReadSessionDirectory, RevocationGate, SessionDirectoryEntry,
 };
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{AttachmentGeneration, RequestId, RouterRunId, SessionId};
 

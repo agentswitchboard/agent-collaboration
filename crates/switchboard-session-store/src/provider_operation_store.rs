@@ -2,7 +2,7 @@
 //!
 //! This store intentionally has no request, prompt, reply, diagnostic, or transcript input.
 
-use crate::{ProviderOperationStoreError, provider_operation_record::ProviderOperationRecord};
+use crate::ProviderOperationStoreError;
 use collaboration_protocol::{
     ConversationBindingIdentity, OperationId, ProviderBindingIdentity, ProviderOperationEffect,
     ProviderOperationKind, ProviderOperationStage, ProviderReconciliationState, SessionRef,
@@ -15,6 +15,10 @@ use sqlx::{
 use std::{
     path::{Path, PathBuf},
     time::Duration,
+};
+use switchboard_session_store_contracts::{
+    ProviderOperationAdmission, ProviderOperationAdmissionResult, ProviderOperationRecord,
+    decode_pin, valid_pin,
 };
 
 use sqlite_storage_maintenance::{
@@ -47,23 +51,8 @@ const EXPECTED_COLUMNS: [&str; 15] = [
     "antigravity_account_id",
 ];
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProviderOperationAdmission {
-    pub operation_id: OperationId,
-    pub operation_kind: ProviderOperationKind,
-    pub binding: ConversationBindingIdentity,
-    pub admitted_at_ms: i64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ProviderOperationAdmissionResult {
-    Admitted(ProviderOperationRecord),
-    Existing(ProviderOperationRecord),
-}
-
 #[path = "provider_uncertain_operations.rs"]
 mod uncertain_operations;
-pub use uncertain_operations::{StoredUncertainOperation, StoredUncertainOperationsScan};
 
 pub struct ProviderOperationStore {
     pub(crate) connection: SqliteConnection,
@@ -405,9 +394,7 @@ fn validate_create_pin(
 ) -> Result<(), ProviderOperationStoreError> {
     let required = kind == ProviderOperationKind::ConversationCreate
         && matches!(binding, ConversationBindingIdentity::ExternalProvider{binding} if binding.runtime.provider==collaboration_protocol::ProviderKind::Antigravity);
-    if required != pin.is_some()
-        || pin.is_some_and(|id| !crate::provider_operation_record::valid_pin(id))
-    {
+    if required != pin.is_some() || pin.is_some_and(|id| !valid_pin(id)) {
         return Err(ProviderOperationStoreError::InvalidRecord);
     }
     Ok(())
@@ -436,9 +423,7 @@ fn decode_record(
         _ => return Err(ProviderOperationStoreError::InvalidRecord),
     };
     let record = ProviderOperationRecord {
-        antigravity_account_id: crate::provider_operation_record::decode_pin(
-            row.antigravity_account_id,
-        )?,
+        antigravity_account_id: decode_pin(row.antigravity_account_id)?,
         operation_id: OperationId::try_from(row.operation_id)
             .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
         operation_kind: decode_enum(row.operation_kind)?,

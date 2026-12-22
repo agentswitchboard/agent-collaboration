@@ -17,7 +17,7 @@ use script::{
     refuse_session_request, replay_after_stream_marker, send_activity,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
-use switchboard_session_store::ProviderOperationRecord;
+use switchboard_session_store_contracts::ProviderOperationRecord;
 
 fn live_generation(owner: &SessionOwnerAddress) -> SessionGeneration {
     let SessionLifecycle::Live { generation } = owner.snapshots().borrow().lifecycle else {

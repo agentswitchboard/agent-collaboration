@@ -36,10 +36,11 @@ use switchboard_credentials_store::{
 use switchboard_message_system::{
     CentralWorkPort, EnrollmentPair, RegisteredWorkLink, WorkLinkEnrollment,
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderSessionBinding, ProviderSessionRecord,
-    ProviderSessionResumeInputs, StoredHarness, StoredSessionKind,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderSessionBinding, ProviderSessionRecord, ProviderSessionResumeInputs, StoredHarness,
+    StoredSessionKind,
 };
 use tokio::sync::Mutex;
 

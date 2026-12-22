@@ -1,36 +1,17 @@
 //! Checked transitions for the managed phase of the existing provider row.
 
 use super::{
-    OneStatementWrite, ProviderOperationStore, ProviderOperationStoreError,
-    ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationState,
-    ProviderSessionBinding, ProviderSessionEnding, ProviderSessionRecord, SessionRef,
-    StoredProviderRegistration, encode_json,
+    OneStatementWrite, ProviderOperationStore, ProviderOperationStoreError, ProviderSessionRecord,
+    SessionRef, StoredProviderRegistration, StoredResumeInputs, encode_json,
 };
+use crate::provider_session_registration::{allows_session_read, validate_target};
 use collaboration_protocol::{EndpointId, EndpointRef, SessionId, UuidIdentity};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
-
-#[derive(Eq, PartialEq)]
-pub struct ReadableProviderRegistration {
-    pub target: SessionRef,
-    pub attachment: ProviderRegistrationAttachment,
-    pub binding: ProviderSessionBinding,
-}
-
-/// The current read decision for a durable registered row.
-pub enum ProviderRegistrationRead {
-    /// The attachment is known, but the current scope has withheld its sealed secret.
-    Withheld(ProviderRegistrationAttachment),
-    Readable(ReadableProviderRegistration),
-}
-
-impl ProviderRegistrationRead {
-    pub fn attachment(&self) -> &ProviderRegistrationAttachment {
-        match self {
-            Self::Withheld(attachment) => attachment,
-            Self::Readable(registration) => &registration.attachment,
-        }
-    }
-}
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationRead,
+    ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
+    ReadableProviderRegistration,
+};
 
 impl ProviderOperationStore {
     #[cfg(any(test, feature = "test-support"))]
@@ -277,7 +258,7 @@ impl ProviderOperationStore {
             .await?
             .into_iter()
             .filter_map(|(target, state)| {
-                if !state.allows_session_read(&target, self.registration_read_scope.as_ref()) {
+                if !allows_session_read(&state, &target, self.registration_read_scope.as_ref()) {
                     return None;
                 }
                 match state {
@@ -335,7 +316,7 @@ impl ProviderOperationStore {
         launch: &ProviderRegistrationLaunch,
     ) -> Result<(), ProviderOperationStoreError> {
         record.validate()?;
-        launch.validate_target(&record.target)?;
+        validate_target(launch, &record.target)?;
         let service_id = String::from(record.target.endpoint.service_id.clone());
         let endpoint_id = String::from(record.target.endpoint.endpoint_id.clone());
         let agent_session_id = String::from(record.target.session_id.clone());
@@ -343,7 +324,7 @@ impl ProviderOperationStore {
         let policy = encode_json(&record.requested_policy)?;
         let creator = encode_json(&record.created_by)?;
         let approver = encode_json(&record.approver)?;
-        let resume = record.resume.encode()?;
+        let resume = StoredResumeInputs::encode(&record.resume)?;
         let attachment = encode_json(attachment)?;
         let launch = encode_json(launch)?;
         let inserted = sqlx::query!(
@@ -397,7 +378,7 @@ impl ProviderOperationStore {
         }
         let state = self.provider_registration_state(target).await?;
         Ok(state.is_some_and(|state| {
-            !state.allows_session_read(target, self.registration_read_scope.as_ref())
+            !allows_session_read(&state, target, self.registration_read_scope.as_ref())
         }))
     }
 

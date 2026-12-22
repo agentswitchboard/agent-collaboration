@@ -355,7 +355,7 @@ async fn stop_managed_host(stage: &str) {
             .unwrap(),
     };
     let registration = store.provider_registration_state(&target).await.unwrap();
-    use switchboard_session_store::ProviderRegistrationState;
+    use switchboard_session_store_contracts::ProviderRegistrationState;
     match stage {
         "admitted" | "dispatched" => assert!(registration.is_none()),
         "launched" => assert!(matches!(

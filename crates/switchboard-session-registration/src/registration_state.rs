@@ -7,9 +7,10 @@ use std::{
     sync::{Arc, PoisonError, RwLock},
 };
 use switchboard_message_system::RegisteredWorkLink;
-use switchboard_session_store::{
+use switchboard_session_store::ReadScopeNotifier;
+use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationState,
-    ProviderSessionBinding, ReadScopeNotifier,
+    ProviderSessionBinding,
 };
 use tokio_util::sync::CancellationToken;
 use workspace_ids::CentralSessionId;

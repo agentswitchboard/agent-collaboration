@@ -21,7 +21,8 @@ use collaboration_runtime::{
 use router_clock::{ManualClock, RuntimeClock};
 use serde_json::json;
 use switchboard_coordination_ports::schedule_tools::StartFailureReason as Reason;
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 async fn stored_session(
     prompt: &str,

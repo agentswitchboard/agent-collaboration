@@ -198,7 +198,8 @@ const APPROVAL_HOLDER: (&str, &[&str]) = (
     ],
 );
 
-const PURE_CRATES: [(&str, &[&str]); 11] = [
+const PURE_CRATES: [(&str, &[&str]); 12] = [
+    super::session_owner_layers::SESSION_STORE_CONTRACTS,
     ("workspace-ids", &[]),
     (
         "workspace-model",
@@ -445,7 +446,7 @@ fn graph(edges: &[(&str, &str, DependencyKind)]) -> NonDevDependencyGraph {
     let mut graph = NonDevDependencyGraph {
         workspace_members: names
             .keys()
-            .filter(|name| !matches!(name.as_str(), "tokio" | "sqlx-sqlite"))
+            .filter(|name| !matches!(name.as_str(), "tokio" | "sqlx" | "sqlx-sqlite"))
             .cloned()
             .collect(),
         names,
@@ -484,6 +485,34 @@ fn lent_transaction_allows_sqlx_without_a_backend() {
     ] {
         let with_backend = format!("{neutral}\n{backend} v0.9");
         assert!(check_package_tree_output(&with_backend, &[], LENT_TRANSACTION).is_err());
+    }
+}
+
+#[test]
+fn session_store_contracts_reject_storage_and_runtime_edges() {
+    let contracts = "switchboard-session-store-contracts";
+    for kind in [DependencyKind::Normal, DependencyKind::Build] {
+        assert!(
+            check_boundaries(&graph(&[
+                (contracts, "collaboration-protocol", kind),
+                (contracts, "workspace-ids", kind)
+            ]))
+            .is_ok()
+        );
+        let violation = check_boundaries(&graph(&[(contracts, "switchboard-session-store", kind)]))
+            .expect_err("contracts cannot depend on their implementation");
+        assert_eq!(
+            violation.to_string(),
+            format!("BD1: forbidden {kind:?} dependency {contracts} -> switchboard-session-store")
+        );
+        for effect in ["sqlx", "tokio"] {
+            let violation = check_boundaries(&graph(&[(contracts, effect, kind)]))
+                .expect_err("contracts must stay pure");
+            assert_eq!(
+                violation.to_string(),
+                format!("BD2: {contracts} depends on effectful package {effect}")
+            );
+        }
     }
 }
 

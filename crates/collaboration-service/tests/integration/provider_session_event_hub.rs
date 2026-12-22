@@ -12,7 +12,7 @@ use switchboard_session_events::HubReceiveError;
 use switchboard_session_events::ProviderSessionEventHub;
 use switchboard_session_events::receive_hub_event;
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

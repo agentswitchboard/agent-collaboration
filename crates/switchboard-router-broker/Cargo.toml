@@ -46,6 +46,7 @@ switchboard-central-link.workspace = true
 switchboard-credentials-store.workspace = true
 switchboard-session-read-service.workspace = true
 switchboard-session-store.workspace = true
+switchboard-session-store-contracts.workspace = true
 tempfile = "3.27.0"
 
 [[test]]

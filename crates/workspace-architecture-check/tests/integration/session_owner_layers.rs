@@ -1,11 +1,17 @@
 //! Direct dependencies for the Mac session registration, store, and event owners.
 
+pub(super) const SESSION_STORE_CONTRACTS: (&str, &[&str]) = (
+    "switchboard-session-store-contracts",
+    &["collaboration-protocol", "workspace-ids"],
+);
+
 pub(super) const SESSION_STORE: (&str, &[&str]) = (
     "switchboard-session-store",
     &[
         "collaboration-protocol",
         "sqlite-storage-maintenance",
         "switchboard-credentials-store",
+        SESSION_STORE_CONTRACTS.0,
         // Registration rows persist canonical machine, Central session, and workspace IDs.
         "workspace-ids",
     ],
@@ -24,6 +30,8 @@ pub(super) const SESSION_EVENTS: (&str, &[&str]) = (
         // view stamps the read contract's item (session-stream/DEL-12).
         "switchboard-session-payloads",
         "switchboard-session-store",
+        // Removed alongside switchboard-session-store in DEL-10 Slice 2
+        SESSION_STORE_CONTRACTS.0,
         // Central's registration binds the session log's workspace (D43).
         "workspace-ids",
     ],
@@ -75,6 +83,7 @@ pub(super) const SESSION_REGISTRATION: (&str, &[&str]) = (
         // Production adapters for ReadSessionDirectory and ApprovalWaitDisclosure (mac-cutover/DEL-15).
         "switchboard-session-read-service",
         "switchboard-session-store",
+        SESSION_STORE_CONTRACTS.0,
         "workspace-ids",
     ],
 );

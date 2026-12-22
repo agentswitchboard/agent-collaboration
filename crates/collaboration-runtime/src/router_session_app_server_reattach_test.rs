@@ -2,6 +2,7 @@ use super::test_support::ScriptedSessionBackend;
 use super::*;
 use session_event_model::SessionEvent;
 use std::{os::unix::fs::PermissionsExt, sync::Arc};
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::net::UnixListener;
 use tokio_tungstenite::client_async;
 
@@ -222,7 +223,7 @@ async fn concrete_hub_epoch_resync_reattaches_same_tui_socket()
     )
     .await?;
     store
-        .record_session(&switchboard_session_store::ProviderSessionRecord {
+        .record_session(&ProviderSessionRecord {
             antigravity_account_id: None,
             target: stored_target,
             working_directory: ProviderWorkingDirectory::try_from(

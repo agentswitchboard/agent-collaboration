@@ -12,7 +12,8 @@ use collaboration_protocol::{
 use message_board::SessionRef;
 use session_event_model::{InputId, ItemFamily, SessionEvent};
 use switchboard_session_payloads::{Item, ItemBody};
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 

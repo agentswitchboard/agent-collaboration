@@ -70,6 +70,7 @@ use switchboard_session_registration::{
     ProviderStartAuthority, SessionAdmissionPushWake,
 };
 use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderRegistrationState;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
@@ -481,10 +482,7 @@ impl MacNode {
             .provider_registration_state(&target)
             .await
             .unwrap();
-        let Some(switchboard_session_store::ProviderRegistrationState::Registered {
-            binding, ..
-        }) = state
-        else {
+        let Some(ProviderRegistrationState::Registered { binding, .. }) = state else {
             panic!("expected registered provider session");
         };
         let session_str = String::from(target.session_id.clone());

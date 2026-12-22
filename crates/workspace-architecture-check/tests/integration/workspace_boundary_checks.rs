@@ -229,6 +229,24 @@ pub(in super::super) fn check_declared_session_owner_edges(
         .iter()
         .filter(|package| metadata.workspace_members.contains(&package.id))
         .collect();
+    // Optional dependencies can be absent from the resolved pure-crate graph.
+    let (contracts, allowed) = super::super::session_owner_layers::SESSION_STORE_CONTRACTS;
+    if let Some(package) = workspace_packages
+        .iter()
+        .find(|package| package.name == contracts)
+    {
+        for dependency in &package.dependencies {
+            let name = dependency.name.as_str();
+            if is_effectful(name) || name == "nix" {
+                return Err(format!("BD2: {contracts} depends on effectful package {name}").into());
+            }
+            if dependency.path.is_some() {
+                let kind = dependency.kind.unwrap_or(DependencyKind::Normal);
+                check_closed_workspace_edge(contracts, name, kind, allowed)?;
+            }
+        }
+    }
+
     for (owner, allowed) in [SESSION_STORE, SESSION_EVENTS, SESSION_REGISTRATION]
         .into_iter()
         .chain(HARNESS_LAYERS)

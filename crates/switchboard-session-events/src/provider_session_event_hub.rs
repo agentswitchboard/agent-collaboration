@@ -702,7 +702,7 @@ impl ProviderSessionEventHub {
             .map_err(|_| SessionEventHubError::Unavailable)?;
         if !matches!(
             state,
-            Some(switchboard_session_store::ProviderRegistrationState::Ended { .. })
+            Some(switchboard_session_store_contracts::ProviderRegistrationState::Ended { .. })
         ) {
             return Ok(());
         }

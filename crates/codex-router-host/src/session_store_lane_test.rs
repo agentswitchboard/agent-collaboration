@@ -8,7 +8,7 @@ use collaboration_protocol::{
 };
 use router_clock::ManualClock;
 use std::path::{Path, PathBuf};
-use switchboard_session_store::ProviderSessionResumeInputs;
+use switchboard_session_store_contracts::ProviderSessionResumeInputs;
 use uuid::Uuid;
 
 pub(crate) struct StoreFixture {

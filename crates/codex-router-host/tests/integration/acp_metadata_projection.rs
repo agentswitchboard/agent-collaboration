@@ -14,7 +14,8 @@ use collaboration_runtime::{HistoricalTurn, render_historical_turn};
 use serde_json::{Value, json};
 use session_event_model::{SessionEvent, SessionItemKind, StopReason, TurnOutcome};
 use switchboard_session_events::ProviderSessionEventHub;
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
 
 const METADATA_PROVIDER: &str = concat!(

@@ -75,7 +75,7 @@ use fleet_identity_protocol::{
 use router_clock::RuntimeClock as _;
 use serde_json::json;
 use switchboard_message_system::CentralWorkOutcome;
-use switchboard_session_store::ProviderRegistrationState;
+use switchboard_session_store_contracts::ProviderRegistrationState;
 use workspace_ids::{MachineId, WorkspaceId};
 
 use fixture::{TwoMacRemoteCreateStack, captured_token_for, post_mcp_http};

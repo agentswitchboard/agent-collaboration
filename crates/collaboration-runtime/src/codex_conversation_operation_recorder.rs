@@ -10,8 +10,9 @@ use std::{
     io,
     sync::{Arc, Mutex as StdMutex},
 };
-use switchboard_session_store::{
-    ProviderOperationAdmission, ProviderOperationAdmissionResult, ProviderOperationStore,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderOperationAdmission, ProviderOperationAdmissionResult,
 };
 use tokio::sync::{Mutex, Notify};
 

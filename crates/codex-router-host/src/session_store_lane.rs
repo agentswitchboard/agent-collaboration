@@ -14,9 +14,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
-use switchboard_session_store::{
-    ProviderOperationAdmission, ProviderOperationRecord, ProviderOperationStore,
-    ProviderOperationStoreError, ProviderSessionRecord,
+use switchboard_session_store::{ProviderOperationStore, ProviderOperationStoreError};
+use switchboard_session_store_contracts::{
+    ProviderOperationAdmission, ProviderOperationRecord, ProviderSessionRecord,
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify, oneshot};
 use tokio_util::sync::CancellationToken;

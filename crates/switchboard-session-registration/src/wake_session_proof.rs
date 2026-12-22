@@ -15,9 +15,8 @@ use switchboard_message_system::{
         WakeOperationFuture, WakeToolRefusal,
     },
 };
-use switchboard_session_store::{
-    ProviderOperationStoreError, ProviderRegistrationRead, ReadableProviderRegistration,
-};
+use switchboard_session_store::ProviderOperationStoreError;
+use switchboard_session_store_contracts::{ProviderRegistrationRead, ReadableProviderRegistration};
 use workspace_ids::SessionRef;
 
 use crate::wake_link_refusal::project_wake_link_refusal;

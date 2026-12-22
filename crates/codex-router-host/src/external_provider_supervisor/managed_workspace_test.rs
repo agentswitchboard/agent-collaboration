@@ -32,7 +32,7 @@ use switchboard_message_system::{
     CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
 };
-use switchboard_session_store::{ProviderRegistrationState, ProviderSessionBinding};
+use switchboard_session_store_contracts::{ProviderRegistrationState, ProviderSessionBinding};
 use workspace_ids::WorkspaceId;
 
 use super::tests::{HostConversationFixture, fixture_session_key_custody, start_register_wire_tap};

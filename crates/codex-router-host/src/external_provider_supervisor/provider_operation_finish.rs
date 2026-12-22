@@ -70,7 +70,7 @@ impl SupervisorInner {
         failure: &ConversationOperationFailure,
         reconciliation: ProviderReconciliationState,
     ) -> Result<
-        switchboard_session_store::ProviderOperationRecord,
+        switchboard_session_store_contracts::ProviderOperationRecord,
         switchboard_session_store::ProviderOperationStoreError,
     > {
         let row = store

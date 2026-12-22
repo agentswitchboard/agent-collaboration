@@ -6,8 +6,9 @@ use collaboration_protocol::{
 };
 use router_clock::ManualClock;
 use std::sync::Mutex;
-use switchboard_session_store::{
-    ProviderOperationAdmission, ProviderOperationAdmissionResult, ProviderOperationStore,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderOperationAdmission, ProviderOperationAdmissionResult,
 };
 
 #[tokio::test]
@@ -34,7 +35,7 @@ async fn checked_success_stamps_the_target_and_terminal_at_separate_clock_reads(
     let terminal_at = 500;
     let clock = ManualClock::new(chrono::DateTime::from_timestamp_millis(target_at).unwrap());
     let saw_target = Mutex::new(None);
-    let observe_target = |record: &switchboard_session_store::ProviderOperationRecord| {
+    let observe_target = |record: &switchboard_session_store_contracts::ProviderOperationRecord| {
         *saw_target.lock().unwrap() = Some(record.clone());
         clock.set_utc(chrono::DateTime::from_timestamp_millis(terminal_at).unwrap());
     };

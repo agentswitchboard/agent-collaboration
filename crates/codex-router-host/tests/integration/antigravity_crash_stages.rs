@@ -8,10 +8,11 @@ use collaboration_protocol::{
     ProviderRuntimeIdentity, ProviderTransport, RouterAccess,
 };
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
-use switchboard_session_store::{
-    ProviderOperationAdmission, ProviderOperationAdmissionResult, ProviderOperationStoreError,
-    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
-    ProviderSessionBinding, ProviderSessionRecord, StoredHarness, StoredSessionKind,
+use switchboard_session_store::ProviderOperationStoreError;
+use switchboard_session_store_contracts::{
+    ProviderOperationAdmission, ProviderOperationAdmissionResult, ProviderRegistrationAttachment,
+    ProviderRegistrationCreator, ProviderRegistrationLaunch, ProviderSessionBinding,
+    ProviderSessionRecord, StoredHarness, StoredSessionKind,
 };
 
 fn binding() -> ProviderBindingIdentity {

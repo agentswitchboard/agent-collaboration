@@ -26,7 +26,7 @@ use provider_session_machines::{
     session_turn_machine::TurnId,
 };
 use session_event_model::InputId;
-use switchboard_session_store::ProviderOperationAdmission;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 
 impl SessionOwnerRegistry {
     /// Test-only helper for registry tests that inspect raw transport slots.

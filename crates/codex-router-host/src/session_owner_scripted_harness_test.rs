@@ -27,7 +27,7 @@ use provider_session_machines::{
 use session_event_model::{SessionEvent, SessionState, SkillView};
 use std::{num::NonZeroUsize, sync::Arc};
 use switchboard_session_events::ProviderSessionEventHub;
-use switchboard_session_store::ProviderOperationAdmission;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 

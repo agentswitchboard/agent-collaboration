@@ -8,7 +8,7 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn failed_startup_scan_withholds_until_retry_validates_and_recovers_launch() {
-    use switchboard_session_store::{
+    use switchboard_session_store_contracts::{
         ProviderRegistrationCreator, ProviderRegistrationLaunch, ProviderRegistrationRead,
         StoredHarness, StoredSessionKind,
     };

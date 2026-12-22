@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 68] = [
+const LAYER_POLICY: [(&str, &[&str]); 69] = [
     ("switchboard-local-peer-auth", &[]),
     (
         "switchboard-router-broker",
@@ -441,6 +441,7 @@ const LAYER_POLICY: [(&str, &[&str]); 68] = [
     (
         "collaboration-runtime",
         &[
+            session_owner_layers::SESSION_STORE_CONTRACTS.0,
             "collaboration-contracts",
             "provider-session-machines",
             "workspace-model",
@@ -451,6 +452,7 @@ const LAYER_POLICY: [(&str, &[&str]); 68] = [
     (
         "collaboration-service",
         &[
+            session_owner_layers::SESSION_STORE_CONTRACTS.0,
             "central-tool-port",
             "switchboard-coordination-ports",
             "switchboard-workspace-ports",
@@ -463,6 +465,7 @@ const LAYER_POLICY: [(&str, &[&str]); 68] = [
     (
         "agent-session-inventory",
         &[
+            session_owner_layers::SESSION_STORE_CONTRACTS.0,
             "node-test-fixture",
             "collaboration-contracts",
             "collaboration-runtime",
@@ -495,12 +498,11 @@ const LAYER_POLICY: [(&str, &[&str]); 68] = [
             "switchboard-outbound-tls",
         ],
     ),
+    session_owner_layers::SESSION_STORE_CONTRACTS,
     session_owner_layers::SESSION_REGISTRATION,
     session_owner_layers::SESSION_READ_SERVICE,
     session_owner_layers::SESSION_COMMAND_SERVICE,
-    // The Mac's ticket authority receiver (sessions/DEL-23): it applies Central's feed with
-    // sign-in's shared receiver and admission, mirrors it into the read service's release
-    // barrier, and is the machine link's feed sink.
+    // The Mac ticket receiver mirrors the feed into the read barrier (sessions/DEL-23).
     (
         "switchboard-ticket-authority",
         &[
@@ -526,6 +528,7 @@ const LAYER_POLICY: [(&str, &[&str]); 68] = [
     (
         "codex-router-host",
         &[
+            session_owner_layers::SESSION_STORE_CONTRACTS.0,
             "switchboard-router-broker",
             "switchboard-machine-core-store",
             "switchboard-approval-custody",
@@ -533,12 +536,8 @@ const LAYER_POLICY: [(&str, &[&str]); 68] = [
             "switchboard-credentials-store",
             "switchboard-message-system",
             "switchboard-session-registration",
-            // The Host makes the read release barrier and the machine link's ticket authority
-            // receiver that drives it (sessions/DEL-23).
+            // The Host wires the session read barrier and command ports (DEL-23, DEL-15).
             "switchboard-session-read-service",
-            // The Host wires the command owner's agent and Central ports (session-stream/DEL-15),
-            // whose calls name the log's session keys and events and the payloads' turn and
-            // item types.
             "switchboard-session-command-service",
             "switchboard-session-log",
             "switchboard-session-payloads",

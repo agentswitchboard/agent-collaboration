@@ -33,10 +33,11 @@ use switchboard_message_system::{
     test_support::EnrolledFixtureMac,
     wake_tool_port::{CentralSessionId, LocalSessionProofProvider},
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderRegistrationState, ProviderSessionBinding,
-    ProviderSessionRecord, StoredHarness, StoredSessionKind,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderRegistrationState, ProviderSessionBinding, ProviderSessionRecord, StoredHarness,
+    StoredSessionKind,
 };
 use workspace_ids::WakeId;
 use workspace_model::s4a_wake_wire::WakeDeliveryState;

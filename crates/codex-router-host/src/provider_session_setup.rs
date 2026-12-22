@@ -10,7 +10,7 @@ use provider_session_machines::harness_lifecycle::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use switchboard_session_store::ProviderSessionResumeInputs;
+use switchboard_session_store_contracts::ProviderSessionResumeInputs;
 
 /// A session's requested mode and why the agent's mode differs, for show.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

@@ -4,7 +4,7 @@ use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAc
 use router_clock::ManualClock;
 use session_event_model::{SessionEvent, SessionState};
 use std::sync::Arc;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 #[tokio::test]
 async fn supervisor_with_no_bindings_starts_at_the_injected_time() {

@@ -10,10 +10,10 @@ use collaboration_protocol::{
 use collaboration_runtime::CodexConversationOperationRecorder;
 use sqlx::{Connection, Row, SqliteConnection};
 use std::{collections::HashSet, path::PathBuf};
-use switchboard_session_store::ProviderOperationAdmission;
-use switchboard_session_store::ProviderOperationAdmissionResult;
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store::ProviderOperationStoreError;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
+use switchboard_session_store_contracts::ProviderOperationAdmissionResult;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -160,7 +160,7 @@ fn admission(id: &str, admitted_at_ms: i64) -> TestResult<ProviderOperationAdmis
 
 fn admitted_record(
     result: ProviderOperationAdmissionResult,
-) -> TestResult<switchboard_session_store::ProviderOperationRecord> {
+) -> TestResult<switchboard_session_store_contracts::ProviderOperationRecord> {
     match result {
         ProviderOperationAdmissionResult::Admitted(record) => Ok(record),
         ProviderOperationAdmissionResult::Existing(_) => {

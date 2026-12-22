@@ -1,7 +1,9 @@
 //! Generated histories of the production registration read-scope chain.
 
 use hegel::generators as gs;
-use switchboard_session_store::{ProviderSessionEnding, StoredEndCause, StoredSessionSettlement};
+use switchboard_session_store_contracts::{
+    ProviderSessionEnding, StoredEndCause, StoredSessionSettlement,
+};
 
 use crate::{
     ProviderSessionRegistration, RegistrationFailure,

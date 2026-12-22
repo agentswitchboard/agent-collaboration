@@ -7,9 +7,9 @@ use collaboration_protocol::{
     ProviderRequestedPolicy, ProviderSettingName, ProviderSettingsMappingStatus,
     ProviderWorkingDirectory, SessionRef,
 };
-use switchboard_session_store::{
-    ProviderOperationRecord, ProviderOperationStore, ProviderOperationStoreError,
-    ProviderSessionRecord, ProviderSessionResumeInputs,
+use switchboard_session_store::{ProviderOperationStore, ProviderOperationStoreError};
+use switchboard_session_store_contracts::{
+    ProviderOperationRecord, ProviderSessionRecord, ProviderSessionResumeInputs,
 };
 
 pub(crate) enum ProviderOperationCompletion {

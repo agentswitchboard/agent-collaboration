@@ -232,7 +232,7 @@ async fn shipping_host_refuses_wake_for_unknown_legacy_provisional_and_ended_cal
     use router_clock::RuntimeClock;
     use switchboard_central_link::DialAddress;
     use switchboard_message_system::test_support::EnrolledFixtureMac;
-    use switchboard_session_store::ProviderSessionRecord;
+    use switchboard_session_store_contracts::ProviderSessionRecord;
 
     let root = private_root();
     let clock = clock();

@@ -7,7 +7,7 @@ async fn managed_notice_fixture(
     use collaboration_protocol::{ConversationBindingIdentity, ProviderOperationKind};
     use provider_session_machines::session_lifecycle_machine::RestoreVia;
     use serde_json::json;
-    use switchboard_session_store::{ProviderOperationAdmission, ProviderSessionRecord};
+    use switchboard_session_store_contracts::{ProviderOperationAdmission, ProviderSessionRecord};
 
     let root = tempfile::tempdir().unwrap();
     let receipt = root.path().join("wire.json");
