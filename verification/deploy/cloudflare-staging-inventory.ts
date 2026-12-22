@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import {
+  assertCompleteCloudflarePage,
   fetchCompleteCloudflareListing,
   guardStagingMutation,
   IncompleteListingError,
@@ -16,7 +17,7 @@ interface ApiResponse {
   readonly body: unknown;
 }
 export interface CloudflareApiClient {
-  fetchPage(path: string, query: CloudflareApiPageRequest): Promise<ApiResponse>;
+  fetchPage(path: string, query?: CloudflareApiPageRequest): Promise<ApiResponse>;
 }
 interface ClientOptions {
   readonly baseUrl?: string;
@@ -25,31 +26,20 @@ interface ClientOptions {
   readonly timeoutMs?: number;
 }
 export function createCloudflareApiClient(options: ClientOptions): CloudflareApiClient {
-  const {
-    token,
-    fetchImpl = fetch,
-    timeoutMs = 30000,
-    baseUrl = "https://api.cloudflare.com/client/v4",
-  } = options;
+  const { token, fetchImpl = fetch, timeoutMs = 30000 } = options;
+  const baseUrl = options.baseUrl ?? "https://api.cloudflare.com/client/v4";
   if (!token.trim() || !URL.canParse(baseUrl)) throw new Error("Invalid Cloudflare configuration");
   const base = new URL(baseUrl);
   const local = base.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(base.hostname);
-  if (
-    (base.protocol !== "https:" && !local) ||
-    base.username ||
-    base.password ||
-    base.search ||
-    base.hash
-  )
+  const allowed = base.protocol === "https:" || local;
+  if (!allowed || base.username || base.password || base.search || base.hash)
     throw new Error("Invalid Cloudflare endpoint");
   return {
-    async fetchPage(
-      path: string,
-      { page, perPage, cursor }: CloudflareApiPageRequest,
-    ): Promise<ApiResponse> {
+    async fetchPage(path: string, query?: CloudflareApiPageRequest): Promise<ApiResponse> {
+      const { page, perPage, cursor } = query ?? { page: 1 };
       const url = new URL(base);
       url.pathname = base.pathname.replace(/\/$/, "") + path;
-      url.searchParams.set("page", String(page));
+      if (query) url.searchParams.set("page", String(page));
       if (perPage !== undefined) url.searchParams.set("per_page", String(perPage));
       if (cursor !== undefined) url.searchParams.set("cursor", cursor);
       let response: Response;
@@ -105,6 +95,7 @@ interface InventoryInput {
 type DurableNamespace = z.infer<typeof cloudflareDurableObjectNamespaceSchema>;
 type KvNamespace = z.infer<typeof cloudflareKvNamespaceSchema>;
 type D1Database = z.infer<typeof cloudflareD1DatabaseSchema>;
+type RawNamespace = DurableNamespace | KvNamespace | D1Database;
 export interface CloudflareStagingInventory {
   readonly complete: true;
   readonly accountVerified: true;
@@ -112,7 +103,7 @@ export interface CloudflareStagingInventory {
   readonly pinnedVersionHealthy: boolean;
   readonly versions: readonly z.infer<typeof cloudflareWorkerVersionSchema>[];
   readonly activeWeights: readonly z.infer<typeof weightSchema>[];
-  readonly rawNamespaces: readonly (DurableNamespace | KvNamespace | D1Database)[];
+  readonly rawNamespaces: readonly RawNamespace[];
   readonly existingNames: readonly string[];
   readonly workers: readonly z.infer<typeof cloudflareWorkerScriptSchema>[];
   readonly d1Databases: readonly D1Database[];
@@ -124,11 +115,44 @@ interface InventoryResult {
   readonly accountsListing: readonly { readonly id: string; readonly name?: string }[];
 }
 
+const wrappedEnvelope = z.looseObject({ result: z.record(z.string(), z.unknown()) });
+// Preserve the outer envelope so the shared guard still validates errors and totals.
+function unwrapListing(
+  body: unknown,
+  key: "items" | "deployments",
+  { page, perPage }: CloudflareApiPageRequest,
+): unknown {
+  const envelope = wrappedEnvelope.safeParse(body);
+  if (!envelope.success) throw new IncompleteListingError("malformedEnvelope", { page });
+  const items = z.array(z.unknown()).safeParse(envelope.data.result[key]);
+  if (!items.success) throw new IncompleteListingError("malformedEnvelope", { page });
+  if (
+    envelope.data.result_info === undefined &&
+    perPage !== undefined &&
+    items.data.length >= perPage
+  )
+    throw new IncompleteListingError("truncatedPages", { page });
+  return { ...envelope.data, result: items.data };
+}
+
+async function fetchSinglePageCloudflareListing<TItem>(
+  client: CloudflareApiClient,
+  path: string,
+  itemSchema: z.ZodType<TItem>,
+  wrapper?: "deployments",
+): Promise<readonly TItem[]> {
+  const { status, body } = await client.fetchPage(path);
+  if (!Number.isInteger(status) || status < 200 || status >= 300)
+    throw new IncompleteListingError("httpError", { page: 1, status });
+  return assertCompleteCloudflarePage(
+    wrapper ? unwrapListing(body, wrapper, { page: 1 }) : body,
+    itemSchema,
+    { requireResultInfo: false },
+  );
+}
+
 // Pagination order alone must not look like a namespace change during reconciliation.
-function byResourceId(
-  left: DurableNamespace | KvNamespace | D1Database,
-  right: DurableNamespace | KvNamespace | D1Database,
-): number {
+function byResourceId(left: RawNamespace, right: RawNamespace): number {
   const a = "uuid" in left ? left.uuid : left.id;
   const b = "uuid" in right ? right.uuid : right.id;
   return a < b ? -1 : a > b ? 1 : 0;
@@ -140,12 +164,21 @@ export async function listCloudflareStagingInventory(
 ): Promise<InventoryResult> {
   const { perPage, maxPages, approvedAccountId, approvedAccountName, workerName, pinnedVersionId } =
     input;
-  function list<TItem>(path: string, schema: z.ZodType<TItem>): Promise<readonly TItem[]> {
+  function list<TItem>(
+    path: string,
+    schema: z.ZodType<TItem>,
+    shape: "array" | "items" = "array",
+  ): Promise<readonly TItem[]> {
     return fetchCompleteCloudflareListing(
-      (req): Promise<ApiResponse> =>
-        client.fetchPage(path, perPage === undefined ? req : { ...req, perPage }),
+      async (req): Promise<ApiResponse> => {
+        const query = perPage === undefined ? req : { ...req, perPage };
+        const { status, body } = await client.fetchPage(path, query);
+        if (shape === "items" && Number.isInteger(status) && status >= 200 && status < 300)
+          return { status, body: unwrapListing(body, "items", query) };
+        return { status, body };
+      },
       schema,
-      { requireResultInfo: true, ...(maxPages === undefined ? {} : { maxPages }) },
+      { requireResultInfo: shape === "array", ...(maxPages === undefined ? {} : { maxPages }) },
     );
   }
   const accounts = await list("/accounts", cloudflareAccountSchema);
@@ -158,7 +191,11 @@ export async function listCloudflareStagingInventory(
     throw new IncompleteListingError("accountMismatch", { accountCount: accounts.length });
   const root = `/accounts/${encodeURIComponent(approvedAccountId)}`;
   const scripts = `${root}/workers/scripts`;
-  const workers = await list(scripts, cloudflareWorkerScriptSchema);
+  const workers = await fetchSinglePageCloudflareListing(
+    client,
+    scripts,
+    cloudflareWorkerScriptSchema,
+  );
   const d1Databases = await list(`${root}/d1/database`, cloudflareD1DatabaseSchema);
   const kvNamespaces = await list(`${root}/storage/kv/namespaces`, cloudflareKvNamespaceSchema);
   const durableObjectNamespaces = await list(
@@ -167,21 +204,26 @@ export async function listCloudflareStagingInventory(
   );
   const script =
     workerName === undefined ? undefined : `${scripts}/${encodeURIComponent(workerName)}`;
-  const versions = script ? await list(`${script}/versions`, cloudflareWorkerVersionSchema) : [];
+  const versions = script
+    ? await list(`${script}/versions`, cloudflareWorkerVersionSchema, "items")
+    : [];
   const deployments = script
-    ? await list(`${script}/deployments`, cloudflareWorkerDeploymentSchema)
+    ? await fetchSinglePageCloudflareListing(
+        client,
+        `${script}/deployments`,
+        cloudflareWorkerDeploymentSchema,
+        "deployments",
+      )
     : [];
   // The supplied deployment listing is newest first.
   const activeWeights = deployments[0]?.versions ?? [];
   const pinnedVersionHealthy =
-    pinnedVersionId === undefined
-      ? workerName === undefined || versions.length > 0
-      : activeWeights.some(
-          (weight): boolean => weight.version_id === pinnedVersionId && weight.percentage === 100,
-        ) &&
-        activeWeights.every(
-          (weight): boolean => weight.version_id === pinnedVersionId || weight.percentage === 0,
-        );
+    workerName !== undefined &&
+    pinnedVersionId !== undefined &&
+    activeWeights.filter((weight): boolean => weight.version_id === pinnedVersionId).length === 1 &&
+    activeWeights.every(
+      (weight): boolean => weight.percentage === (weight.version_id === pinnedVersionId ? 100 : 0),
+    );
   const existingNames = new Set(workers.map((worker): string => worker.id));
   for (const database of d1Databases) existingNames.add(database.name);
   for (const namespace of kvNamespaces) existingNames.add(namespace.title);
@@ -250,10 +292,7 @@ async function printInventory(): Promise<void> {
   const approvedAccountId = requiredEnv(values["approved-account-id-env"]);
   const nameEnv = values["approved-account-name-env"];
   const baseUrl = values["base-url"];
-  const client = createCloudflareApiClient({
-    token,
-    ...(baseUrl === undefined ? {} : { baseUrl }),
-  });
+  const client = createCloudflareApiClient(baseUrl === undefined ? { token } : { token, baseUrl });
   const positive = z.coerce.number().int().positive();
   const { inventory } = await listCloudflareStagingInventory(client, {
     productPin: id.parse(values["product-pin"]),

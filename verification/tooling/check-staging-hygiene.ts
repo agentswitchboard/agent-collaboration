@@ -35,6 +35,7 @@ export interface StagingHygieneReport {
   readonly ok: boolean;
   readonly filesScanned: number;
   readonly skippedSymlinks: number;
+  readonly skippedBinary: number;
   readonly findings: readonly HygieneFinding[];
 }
 
@@ -229,6 +230,7 @@ export function sweepStagingArtifacts(
   const excluded = new Set(options.excludeRelativePaths);
   const files: string[] = [];
   let skippedSymlinks = 0;
+  let skippedBinary = 0;
   function visit(directory: string): void {
     for (const name of readdirSync(join(root, directory))) {
       const relative = directory ? directory + "/" + name : name;
@@ -237,8 +239,10 @@ export function sweepStagingArtifacts(
       if (stat.isSymbolicLink()) skippedSymlinks++;
       else if (stat.isDirectory()) {
         if (name !== ".git" && name !== "node_modules") visit(relative);
-      } else if (stat.isFile() && !binaryExtensions.has(extname(name).toLowerCase()))
-        files.push(relative);
+      } else if (stat.isFile()) {
+        if (binaryExtensions.has(extname(name).toLowerCase())) skippedBinary++;
+        else files.push(relative);
+      }
     }
   }
   visit("");
@@ -246,11 +250,20 @@ export function sweepStagingArtifacts(
   let filesScanned = 0;
   for (const file of files.sort()) {
     const text = readText(join(root, file), maxBytes);
-    if (text === undefined) continue;
+    if (text === undefined) {
+      skippedBinary++;
+      continue;
+    }
     filesScanned++;
     for (const finding of scanTextForStagingLeaks(file, text, options)) findings.push(finding);
   }
-  return { ok: filesScanned > 0 && !findings.length, filesScanned, skippedSymlinks, findings };
+  return {
+    ok: filesScanned > 0 && !findings.length,
+    filesScanned,
+    skippedSymlinks,
+    skippedBinary,
+    findings,
+  };
 }
 
 function runSweep(): number {
@@ -275,18 +288,22 @@ function runSweep(): number {
   );
   const filesScanned = reports.reduce((sum, item): number => sum + item.filesScanned, 0);
   const skippedSymlinks = reports.reduce((sum, item): number => sum + item.skippedSymlinks, 0);
+  const skippedBinary = reports.reduce((sum, item): number => sum + item.skippedBinary, 0);
   const findings = reports.flatMap((item): readonly HygieneFinding[] => item.findings);
   const report: StagingHygieneReport = {
     ok: filesScanned > 0 && !findings.length,
     filesScanned,
     skippedSymlinks,
+    skippedBinary,
     findings,
   };
   if (values.json) console.log(JSON.stringify(report));
   else {
     for (const finding of findings)
       console.log(finding.file, finding.line, finding.category, finding.ruleId);
-    console.log("Files scanned", filesScanned, "Findings", findings.length);
+    console.log(
+      `Files scanned ${filesScanned}  Skipped binary ${skippedBinary}  Findings ${findings.length}`,
+    );
   }
   return report.ok ? 0 : findings.length ? 1 : 2;
 }

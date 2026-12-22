@@ -84,6 +84,7 @@ export class StagingDeploy {
     await this.receipt.save(`deployment-${invocation}-before.json`, before);
     const guard = this.mutationGuard;
     if (!guard) return this.deployAndReconcile(invocation, before);
+    if (before.existingNames === undefined) throw new IncompleteListingError("malformedEnvelope");
     const accountsListing = await guard.fetchAccounts().catch((error: unknown): never => {
       if (error instanceof IncompleteListingError) throw error;
       throw new IncompleteListingError("httpError");
@@ -91,7 +92,7 @@ export class StagingDeploy {
     return guardStagingMutation({
       ...guard,
       accountsListing,
-      existingNames: before.existingNames ?? [],
+      existingNames: before.existingNames,
       onMutate: (): Promise<DeployOutcome> => this.deployAndReconcile(invocation, before),
     });
   }

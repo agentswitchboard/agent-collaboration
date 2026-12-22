@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import { command } from "../machines/owned-process.ts";
 import {
   IncompleteListingError,
@@ -29,38 +30,46 @@ const policy = {
 };
 const prefix = `/client/v4/accounts/${account.id}/`;
 const accountsPath = "/client/v4/accounts";
-const endpoints = [
-  "workers/scripts",
-  "d1/database",
-  "storage/kv/namespaces",
-  "workers/durable_objects/namespaces",
-  "workers/scripts/test%2Fname/versions",
-  "workers/scripts/test%2Fname/deployments",
+const scriptsPath = prefix + "workers/scripts";
+const versionsPath = scriptsPath + "/test%2Fname/versions";
+const deploymentsPath = scriptsPath + "/test%2Fname/deployments";
+const databasePath = prefix + "d1/database";
+const paginated = [
+  accountsPath,
+  databasePath,
+  prefix + "storage/kv/namespaces",
+  prefix + "workers/durable_objects/namespaces",
+  versionsPath,
 ];
+const success = { success: true, errors: [], messages: [] };
+const workers = [{ id: "worker-1", unused: token }, { id: "worker-2" }];
+const deployments = [1, 2].map((number) => ({
+  id: `deployment-${number}`,
+  versions: [{ version_id: `version-${number}`, percentage: 100 }],
+}));
 function replyFor(path: string, page: number): unknown {
+  if (path === scriptsPath) return { ...success, result: workers };
+  if (path === deploymentsPath) return { ...success, result: { deployments } };
   if (path === accountsPath)
     return {
-      success: true,
-      result: [account],
-      result_info: { page, total_count: 1, total_pages: 1 },
+      ...success,
+      result: page === 1 ? [account] : [],
+      result_info: { page, total_count: 1, total_pages: 2 },
     };
   const records: Record<string, unknown> = {
-    "workers/scripts": { id: `worker-${page}`, unused: token },
     "d1/database": { uuid: `db-${page}`, name: `database-${page}` },
     "storage/kv/namespaces": { id: `kv-${3 - page}`, title: `cache-${3 - page}` },
     "workers/durable_objects/namespaces": {
       id: `do-${page}`,
       name: page === 1 ? "worker-1" : "object-2",
     },
-    "workers/scripts/test%2Fname/versions": { id: `version-${page}` },
-    "workers/scripts/test%2Fname/deployments": {
-      id: `deployment-${page}`,
-      versions: [{ version_id: `version-${page}`, percentage: 100 }],
-    },
   };
   return {
-    success: true,
-    result: [records[path.slice(prefix.length)]],
+    ...success,
+    result:
+      path === versionsPath
+        ? { items: [{ id: `version-${page}` }] }
+        : [records[path.slice(prefix.length)]],
     result_info: { page, count: 1, total_count: 2, total_pages: 2 },
   };
 }
@@ -115,7 +124,7 @@ function refused(reason: IncompleteListingReason): (error: unknown) => boolean {
     return true;
   };
 }
-test("all six multi-page listings contribute to the guarded inventory exactly once", async (): Promise<void> => {
+test("guarded inventory follows only paginated endpoints and reads the latest deployment", async (): Promise<void> => {
   await withApi(async ({ client, requests }): Promise<void> => {
     let calls = 0;
     const inventory = await executeGuardedStagingMutation(client, {
@@ -151,16 +160,31 @@ test("all six multi-page listings contribute to the guarded inventory exactly on
       { uuid: "db-2", name: "database-2" },
     ]);
     assertSanitized(JSON.stringify(inventory));
-    assert.equal(requests[0]?.pathname, accountsPath);
-    assert.equal(requests.length, 13);
-    for (const endpoint of endpoints)
+    assert.deepEqual(
+      requests.slice(0, 2).map((url): string => url.pathname),
+      [accountsPath, accountsPath],
+    );
+    assert.equal(requests.length, 12);
+    for (const endpoint of [scriptsPath, deploymentsPath])
       assert.deepEqual(
         requests
-          .filter((url): boolean => url.pathname === prefix + endpoint)
-          .map((url): string | null => url.searchParams.get("page")),
-        ["1", "2"],
+          .filter((url): boolean => url.pathname === endpoint)
+          .map((url): string => url.search),
+        [""],
       );
-    assert.ok(requests.every((url): boolean => url.searchParams.get("per_page") === "1"));
+    for (const endpoint of paginated)
+      assert.deepEqual(
+        requests
+          .filter((url): boolean => url.pathname === endpoint)
+          .map((url): (string | null)[] => [
+            url.searchParams.get("page"),
+            url.searchParams.get("per_page"),
+          ]),
+        [
+          ["1", "1"],
+          ["2", "1"],
+        ],
+      );
     const { inventory: stale } = await listCloudflareStagingInventory(client, {
       ...policy,
       pinnedVersionId: "version-2",
@@ -242,13 +266,113 @@ for (const [label, reason, override] of [
     await withApi(
       async (api): Promise<void> => {
         await rejectMutation(api, reason, "new-worker", label === "budget" ? 1 : 5);
+        assert.equal(api.requests.at(-1)?.pathname, databasePath);
         if (label === "cycle")
           assert.equal(api.requests.at(-1)?.searchParams.get("cursor"), "private-cursor");
       },
-      (path, page): unknown => (path === prefix + "workers/scripts" ? override(page) : undefined),
+      (path, page): unknown => {
+        if (path === accountsPath)
+          return { ...success, result: [account], result_info: { total_pages: 1 } };
+        return path === databasePath ? override(page) : undefined;
+      },
     );
   });
 }
+test("an additional account on page two prevents every resource request", async (): Promise<void> => {
+  await withApi(
+    async (api): Promise<void> => {
+      await rejectMutation(api, "accountMismatch");
+      assert.deepEqual(
+        api.requests.map((url): string => url.pathname),
+        [accountsPath, accountsPath],
+      );
+    },
+    (path, page): unknown =>
+      path === accountsPath
+        ? {
+            ...success,
+            result: [page === 1 ? account : { id: "private-other" }],
+            result_info: { page, total_pages: 2, total_count: 2 },
+          }
+        : undefined,
+  );
+});
+
+function envelope(result: unknown, info?: Record<string, unknown>): unknown {
+  return { ...success, result, result_info: info };
+}
+const onePage = { total_pages: 1 };
+const extraPage = { total_pages: 2 };
+const nextCursor = { cursor: "private-next" };
+const items = [{ id: "v1" }];
+for (const [label, path, body, reason] of [
+  ["scripts HTTP error", scriptsPath, "httpError", "httpError"],
+  ["scripts extra page", scriptsPath, envelope(workers, extraPage), "truncatedPages"],
+  ["scripts cursor", scriptsPath, envelope(workers, nextCursor), "truncatedCursor"],
+  ["scripts count", scriptsPath, envelope(workers, { total_count: 3 }), "countMismatch"],
+  ["scripts full page", scriptsPath, envelope(workers, { per_page: 2 }), "truncatedPages"],
+  ["bare versions", versionsPath, envelope(items, onePage), "malformedEnvelope"],
+  ["missing items", versionsPath, envelope({}), "malformedEnvelope"],
+  ["non-array items", versionsPath, envelope({ items: {} }), "malformedEnvelope"],
+  ["full versions without metadata", versionsPath, envelope({ items }), "truncatedPages"],
+  ["versions HTTP error", versionsPath, "httpError", "httpError"],
+  ["bare deployments", deploymentsPath, envelope(deployments, onePage), "malformedEnvelope"],
+  ["missing deployments", deploymentsPath, envelope({ items }), "malformedEnvelope"],
+  [
+    "deployments extra page",
+    deploymentsPath,
+    envelope({ deployments }, extraPage),
+    "truncatedPages",
+  ],
+  ["deployments cursor", deploymentsPath, envelope({ deployments }, nextCursor), "truncatedCursor"],
+] as const) {
+  test(`mutation refuses ${label}`, async (): Promise<void> => {
+    await withApi(
+      async (api): Promise<void> => {
+        await rejectMutation(api, reason);
+        assert.equal(api.requests.at(-1)?.pathname, path);
+      },
+      (requested): unknown => (requested === path ? body : undefined),
+    );
+  });
+}
+
+test("a short wrapped versions page needs no metadata and deployments may include totals", async (): Promise<void> => {
+  await withApi(
+    async ({ client }): Promise<void> => {
+      const { inventory } = await listCloudflareStagingInventory(client, {
+        ...policy,
+        perPage: 2,
+        pinnedVersionId: "version-1",
+      });
+      assert.deepEqual(inventory.versions, [{ id: "version-1" }]);
+      assert.equal(inventory.pinnedVersionHealthy, true);
+    },
+    (path): unknown => {
+      if (path === versionsPath) return { ...success, result: { items: [{ id: "version-1" }] } };
+      if (path === deploymentsPath)
+        return {
+          ...success,
+          result: { deployments },
+          result_info: { total_pages: 1, total_count: 2 },
+        };
+      return undefined;
+    },
+  );
+});
+test("a populated listing alone cannot prove a pin with no worker or version specified", async (): Promise<void> => {
+  await withApi(async ({ client }): Promise<void> => {
+    const { approvedAccountId, productPin } = policy;
+    for (const input of [
+      policy,
+      { approvedAccountId, productPin },
+      { approvedAccountId, productPin, pinnedVersionId: "version-1" },
+    ]) {
+      const { inventory } = await listCloudflareStagingInventory(client, input);
+      assert.equal(inventory.pinnedVersionHealthy, false);
+    }
+  });
+});
 test("each kind of existing resource and protected names prevent mutation", async (): Promise<void> => {
   await withApi(async (api): Promise<void> => {
     for (const candidate of ["worker-2", "database-2", "cache-2", "object-2"])
@@ -257,38 +381,38 @@ test("each kind of existing resource and protected names prevent mutation", asyn
   });
 });
 
-test("split traffic and empty version listings cannot certify a healthy pin", async (): Promise<void> => {
-  await withApi(
-    async ({ client }): Promise<void> => {
-      const { inventory } = await listCloudflareStagingInventory(client, {
-        ...policy,
-        pinnedVersionId: "version-1",
-      });
-      assert.equal(inventory.pinnedVersionHealthy, false);
-      const unpinned = await listCloudflareStagingInventory(client, policy);
-      assert.equal(unpinned.inventory.pinnedVersionHealthy, false);
-    },
-    (path): unknown => {
-      if (path.endsWith("/versions"))
-        return { success: true, result: [], result_info: { total_pages: 0 } };
-      if (path.endsWith("/deployments"))
-        return {
-          success: true,
-          result: [
-            {
-              id: "split",
-              versions: [
-                { version_id: "version-1", percentage: 50 },
-                { version_id: "version-2", percentage: 50 },
-              ],
-            },
-          ],
-          result_info: { total_pages: 1 },
-        };
-      return undefined;
-    },
-  );
-});
+for (const [pinWeight, otherWeight, secondId, healthy] of [
+  [50, 50, "version-2", false],
+  [100, 1, "version-2", false],
+  [100, 100, "version-1", false],
+  [100, 0, "version-2", true],
+] as const) {
+  test(`latest deployment weights ${pinWeight}/${otherWeight} with a named pin`, async (): Promise<void> => {
+    const weights = [
+      { version_id: "version-1", percentage: pinWeight },
+      { version_id: secondId, percentage: otherWeight },
+    ];
+    await withApi(
+      async ({ client }): Promise<void> => {
+        const { inventory } = await listCloudflareStagingInventory(client, {
+          ...policy,
+          pinnedVersionId: "version-1",
+        });
+        assert.equal(inventory.pinnedVersionHealthy, healthy);
+        assert.deepEqual(inventory.activeWeights, weights);
+        const unpinned = await listCloudflareStagingInventory(client, policy);
+        assert.equal(unpinned.inventory.pinnedVersionHealthy, false);
+      },
+      (path): unknown => {
+        if (path === versionsPath && pinWeight === 50)
+          return envelope({ items: [] }, { total_pages: 0 });
+        if (path === deploymentsPath)
+          return envelope({ deployments: [{ id: "split", versions: weights }] }, onePage);
+        return undefined;
+      },
+    );
+  });
+}
 
 test("an injected fetch abort is sanitized and the default URL retains the API prefix", async (): Promise<void> => {
   let requested = "";
@@ -320,6 +444,89 @@ test("refuses unsafe endpoints and empty tokens without printing them", (): void
   }
   assert.throws(() => createCloudflareApiClient({ token: "  " }));
 });
+async function inventoryCli(
+  baseUrl: string,
+  maxPages: string = "2",
+  name: string = account.name,
+): Promise<Awaited<ReturnType<typeof command>>> {
+  return command(
+    process.execPath,
+    [
+      fileURLToPath(new URL("./cloudflare-staging-inventory.ts", import.meta.url)),
+      "--base-url",
+      baseUrl,
+      "--product-pin",
+      policy.productPin,
+      "--approved-account-name-env",
+      "FIXTURE_NAME",
+      "--worker-name",
+      policy.workerName,
+      "--pinned-version-id",
+      "version-1",
+      "--per-page",
+      "1",
+      "--max-pages",
+      maxPages,
+    ],
+    {
+      environment: {
+        CF_API_TOKEN: token,
+        CF_STAGING_APPROVED_ACCOUNT_ID: account.id,
+        FIXTURE_NAME: name,
+      },
+    },
+  );
+}
+test("inventory CLI honors account name, page limits, worker and pinned version", async (): Promise<void> => {
+  await withApi(async ({ baseUrl, requests }): Promise<void> => {
+    const result = await inventoryCli(baseUrl);
+    assert.equal(result.exit, 0);
+    assert.equal(result.stderr, "");
+    assertSanitized(result.stdout);
+    const inventory = z
+      .object({
+        pinnedVersionHealthy: z.boolean(),
+        versions: z.array(z.object({ id: z.string() })),
+      })
+      .parse(JSON.parse(result.stdout));
+    assert.equal(inventory.pinnedVersionHealthy, true);
+    assert.deepEqual(inventory.versions, [{ id: "version-1" }, { id: "version-2" }]);
+    assert.ok(
+      requests.some(
+        (url): boolean => url.pathname === versionsPath && url.searchParams.get("per_page") === "1",
+      ),
+    );
+    for (const [limit, name, reason] of [
+      ["1", account.name, "maxPagesExceeded"],
+      ["2", "private-wrong", "accountMismatch"],
+    ] as const) {
+      const refusal = await inventoryCli(baseUrl, limit, name);
+      assert.equal(refusal.exit, 1);
+      assert.equal(refusal.stdout, "");
+      assertSanitized(refusal.stderr);
+      assert.equal(refusal.stderr.trim(), reason);
+    }
+  });
+});
+for (const [label, secret] of [
+  ["token", token],
+  ["account ID", account.id],
+] as const) {
+  test(`inventory CLI suppresses a script ID containing the ${label}`, async (): Promise<void> => {
+    await withApi(
+      async ({ baseUrl, requests }): Promise<void> => {
+        const result = await inventoryCli(baseUrl);
+        assert.equal(requests.at(-1)?.pathname, deploymentsPath);
+        assert.equal(result.exit, 1);
+        assert.equal(result.stdout, "");
+        assertSanitized(result.stderr);
+        assert.equal(result.stderr.trim(), "Inventory unavailable");
+      },
+      (path): unknown =>
+        path === scriptsPath ? { ...success, result: [{ id: `worker-${secret}` }] } : undefined,
+    );
+  });
+}
 test("CLI refuses private error bodies and missing inputs with sanitized stderr", async (): Promise<void> => {
   await withApi(
     async ({ baseUrl }): Promise<void> => {

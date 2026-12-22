@@ -151,7 +151,10 @@ async function observeDeploy(scenario: DeployScenario): Promise<string[]> {
   return files;
 }
 
-function fixtureArguments(totalPages: number): string[] {
+function fixtureArguments(
+  totalPages: number,
+  existingNames: readonly string[] | undefined,
+): string[] {
   const completePage = {
     success: true,
     result: [approvedAccount],
@@ -167,7 +170,7 @@ function fixtureArguments(totalPages: number): string[] {
       versions: [],
       activeWeights: [],
       rawNamespaces: [],
-      existingNames: ["existing-worker"],
+      existingNames,
       rawCloudflarePages: [
         completePage,
         { ...completePage, result_info: { total_pages: totalPages } },
@@ -181,11 +184,28 @@ test("even a later truncated raw page prevents both saving and spawning", async 
   assert.deepEqual(
     await observeDeploy({
       directory: directory.path,
-      inventoryArguments: fixtureArguments(2),
+      inventoryArguments: fixtureArguments(2, []),
       refusal: "truncatedPages",
     }),
     [],
   );
+});
+
+test("guarded deployment refuses an omitted name inventory before spawn", async (): Promise<void> => {
+  await using directory = await mkdtempDisposable(join(tmpdir(), "deploy-missing-names-"));
+  await observeDeploy({
+    directory: directory.path,
+    inventoryArguments: fixtureArguments(1, undefined),
+    guard: cleanGuard,
+    refusal: "malformedEnvelope",
+  });
+});
+test("unguarded deployment still accepts an inventory without names", async (): Promise<void> => {
+  await using directory = await mkdtempDisposable(join(tmpdir(), "deploy-no-guard-"));
+  await observeDeploy({
+    directory: directory.path,
+    inventoryArguments: fixtureArguments(1, undefined),
+  });
 });
 
 for (const [reason, overrides] of [
@@ -205,13 +225,52 @@ for (const [reason, overrides] of [
     await using directory = await mkdtempDisposable(join(tmpdir(), "deploy-guard-"));
     const files = await observeDeploy({
       directory: directory.path,
-      inventoryArguments: fixtureArguments(1),
+      inventoryArguments: fixtureArguments(1, ["existing-worker"]),
       guard: { ...cleanGuard, ...overrides },
       refusal: reason,
     });
     assert.equal(files.length, 1);
     assert.match(files[0] ?? "", /^deployment-.*-before\.json$/);
   });
+}
+
+function fixtureListing(path: string, page: number, twoAccounts: boolean): unknown {
+  const success = { success: true, errors: [], messages: [] };
+  const root = `/accounts/${accountId}`;
+  const scripts = `${root}/workers/scripts`;
+  if (path === scripts)
+    return {
+      ...success,
+      result: [{ id: "worker-1", discarded: fixtureToken }, { id: "worker-2" }],
+    };
+  if (path === `${scripts}/worker-1/versions`)
+    return {
+      ...success,
+      result: { items: [{ id: "version-1" }] },
+      result_info: { page, total_pages: 1, total_count: 1 },
+    };
+  if (path === `${scripts}/worker-1/deployments`)
+    return {
+      ...success,
+      result: {
+        deployments: [
+          { id: "deployment", versions: [{ version_id: "version-1", percentage: 100 }] },
+        ],
+      },
+    };
+  if (path === `${root}/d1/database`)
+    return {
+      ...success,
+      result: [{ uuid: `db-${page}`, name: `database-${page}` }],
+      result_info: { page, total_pages: 2, total_count: 2 },
+    };
+  const result =
+    path === "/accounts"
+      ? twoAccounts
+        ? [approvedAccount, approvedAccount]
+        : [approvedAccount]
+      : [];
+  return { ...success, result, result_info: { page, total_pages: 1, total_count: result.length } };
 }
 
 for (const scenario of [
@@ -227,8 +286,6 @@ for (const scenario of [
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       paths.push(url.pathname);
       const page = Number(url.searchParams.get("page"));
-      const accounts = url.pathname === "/accounts";
-      const workers = url.pathname === `/accounts/${accountId}/workers/scripts`;
       if (
         req.headers.authorization !== `Bearer ${fixtureToken}` ||
         (scenario === "second page fails" && page === 2)
@@ -236,24 +293,7 @@ for (const scenario of [
         res.writeHead(500).end(fixtureToken);
         return;
       }
-      const result = accounts
-        ? scenario === "two accounts"
-          ? [approvedAccount, approvedAccount]
-          : [approvedAccount]
-        : workers
-          ? [{ id: `worker-${page}`, discarded: fixtureToken }]
-          : [];
-      res.end(
-        JSON.stringify({
-          success: true,
-          result,
-          result_info: {
-            page,
-            total_pages: workers ? 2 : 1,
-            total_count: workers ? 2 : result.length,
-          },
-        }),
-      );
+      res.end(JSON.stringify(fixtureListing(url.pathname, page, scenario === "two accounts")));
     });
     process.env.FIXTURE_DEPLOY_TOKEN = fixtureToken;
     process.env.FIXTURE_DEPLOY_ACCOUNT = accountId;
@@ -272,6 +312,10 @@ for (const scenario of [
         "FIXTURE_DEPLOY_TOKEN",
         "--approved-account-id-env",
         "FIXTURE_DEPLOY_ACCOUNT",
+        "--worker-name",
+        "worker-1",
+        "--pinned-version-id",
+        "version-1",
       ];
       const existing = scenario === "existing resource";
       const files = await observeDeploy({
@@ -286,9 +330,9 @@ for (const scenario of [
         const before = files.find((file): boolean => file.endsWith("-before.json"));
         assert.ok(before);
         const saved = z
-          .object({ existingNames: z.array(z.string()) })
+          .object({ existingNames: z.array(z.string()), pinnedVersionHealthy: z.literal(true) })
           .parse(JSON.parse(await readFile(join(directory.path, before), "utf8")));
-        assert.deepEqual(saved.existingNames, ["worker-1", "worker-2"]);
+        assert.deepEqual(saved.existingNames, ["database-1", "database-2", "worker-1", "worker-2"]);
         assert.equal(
           files.some((file): boolean => file.endsWith("-after-1.json")),
           !existing,
@@ -299,7 +343,7 @@ for (const scenario of [
         );
       } else {
         assert.equal(files.length, 0);
-        assert.equal(paths.length, scenario === "two accounts" ? 1 : 3);
+        assert.equal(paths.length, scenario === "two accounts" ? 1 : 4);
       }
     } finally {
       delete process.env.FIXTURE_DEPLOY_TOKEN;

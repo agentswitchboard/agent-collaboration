@@ -71,7 +71,13 @@ test("sanitized receipts, transcripts and reports pass the sweep and CLI", async
     join(dir.path, "report.md"),
     "<staging-vault-worker> <staging-central-host> *.workers.dev *.ts.net <test.workers.dev> <host.tail.ts.net> /home/<user>/",
   );
-  const expected = { ok: true, filesScanned: 3, skippedSymlinks: 0, findings: [] };
+  const expected = {
+    ok: true,
+    filesScanned: 3,
+    skippedSymlinks: 0,
+    skippedBinary: 0,
+    findings: [],
+  };
   assert.deepEqual(sweepStagingArtifacts(dir.path), expected);
   assert.deepEqual(JSON.parse(runCli(["--root", dir.path, "--json"], 0)), expected);
 });
@@ -92,7 +98,7 @@ test("every named rule reports only its exact file, line, category and rule", as
     category,
     ruleId,
   }));
-  const report = { ok: false, filesScanned: 1, skippedSymlinks: 0, findings };
+  const report = { ok: false, filesScanned: 1, skippedSymlinks: 0, skippedBinary: 0, findings };
   assert.deepEqual(sweepStagingArtifacts(root, { privateIdentifiers: [privateId] }), report);
   const args = ["--root", root, "--private-identifiers-file", identifiers];
   assert.deepEqual(JSON.parse(runCli([...args, "--json"], 1)), report);
@@ -168,6 +174,7 @@ test("symlinks are counted without following them, binary and excluded entries a
   const report = sweepStagingArtifacts(root, { excludeRelativePaths: ["excluded"] });
   assert.equal(report.filesScanned, 2);
   assert.equal(report.skippedSymlinks, 1);
+  assert.equal(report.skippedBinary, 2);
   assert.deepEqual(
     report.findings.map((finding): string => finding.file),
     ["a.txt", "a/nested"],
@@ -197,6 +204,8 @@ test("invalid or empty sweeps exit 2, repeated roots include both clean and dirt
   const dirty = join(dir.path, "dirty");
   mkdirSync(dirty);
   writeFileSync(join(root, "report"), "safe");
+  writeFileSync(join(root, "image.PNG"), "binary");
+  writeFileSync(join(dirty, "raw"), "\0");
   writeFileSync(join(dirty, privateId), "CF_API_TOKEN=fixture-secret");
   writeFileSync(file, privateId);
   const result = runCli(
@@ -207,6 +216,7 @@ test("invalid or empty sweeps exit 2, repeated roots include both clean and dirt
     ok: false,
     filesScanned: 2,
     skippedSymlinks: 0,
+    skippedBinary: 2,
     findings: [
       {
         file: "<redacted>",
@@ -216,4 +226,50 @@ test("invalid or empty sweeps exit 2, repeated roots include both clean and dirt
       },
     ],
   });
+});
+
+test("seeded leak and neutral pairs preserve exact locations and redact values across all seven categories", (): void => {
+  let state = 0x51a9e;
+  function draw(): number {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state;
+  }
+  function varyCase(text: string): string {
+    return text.replace(/[a-z]/gi, (letter: string): string =>
+      draw() >>> 31 ? letter.toUpperCase() : letter.toLowerCase(),
+    );
+  }
+  const file = "generated.log";
+  const counts = new Map<HygieneFindingCategory, number>();
+  for (let round = 0; round < 16; round++) {
+    for (const [category, ruleId, lead, tail] of [
+      ["cloudflareToken", "cf-api-token-assignment", varyCase("CF_API_TOKEN="), ""],
+      ["bearerOrJwt", "authorization-bearer", varyCase("Authorization: Bearer "), ""],
+      ["sessionCookie", "cookie-secret-header", varyCase("Cookie: sb_session="), ""],
+      ["vaultOrSigningSecret", "secret-field-value", varyCase('"client_secret":"'), '"'],
+      ["authenticatorSeed", "authenticator-seed-assignment", varyCase("OTP_SEED="), ""],
+      [
+        "privateStagingIdentifier",
+        "concrete-workers-dev-host",
+        "https://",
+        varyCase(".workers.dev"),
+      ],
+      ["localHomePath", "unix-home-path", "/home/", "/report"],
+    ] as const) {
+      const secret = `fixture-${draw().toString(36)}-${draw().toString(36)}`;
+      const placeholder = `<${secret}>`;
+      const line = 1 + (draw() % 19);
+      const newline = draw() >>> 31 ? "\n" : "\r\n";
+      const prefix = ("context" + newline).repeat(line - 1) + `event-${draw()} `;
+      const suffix = ` end-${draw()}` + newline.repeat(draw() % 5);
+      const record = (value: string): string => prefix + lead + value + tail + suffix;
+      const findings = scanTextForStagingLeaks(file, record(secret));
+      assert.deepEqual(findings, [{ file, line, category, ruleId }]);
+      assert.ok(!JSON.stringify(findings).includes(secret));
+      assert.deepEqual(scanTextForStagingLeaks(file, record(placeholder)), []);
+      counts.set(category, (counts.get(category) ?? 0) + 1);
+    }
+  }
+  assert.equal(counts.size, 7);
+  for (const count of counts.values()) assert.equal(count, 16);
 });
