@@ -50,7 +50,20 @@ fn signed_peer_matches_disk_and_pin() {
 }
 
 #[test]
-fn unlisted_entitlement_refused_on_disk_and_live() {
+fn unlisted_entitlement_refused_on_disk_and_live() -> Result<(), Box<dyn std::error::Error>> {
+    check_entitlement("com.apple.security.network.client", true)
+}
+
+#[test]
+fn task_access_is_rejected_on_disk_and_in_the_live_guest() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_entitlement("com.apple.security.get-task-allow", false)
+}
+
+fn check_entitlement(
+    entitlement: &str,
+    allow_live: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     use std::{
         os::{fd::AsFd, unix::net::UnixListener},
         process::{Command, Stdio},
@@ -58,60 +71,59 @@ fn unlisted_entitlement_refused_on_disk_and_live() {
     use switchboard_local_peer_auth::{PeerAuthError, verify_connected_peer};
     let dir = super::broker_sessions::private_root();
     let socket = dir.path().join("s");
-    let listener = UnixListener::bind(&socket).unwrap();
+    let listener = UnixListener::bind(&socket)?;
     let identities = Command::new("security")
         .args(["find-identity", "-v", "-p", "codesigning"])
-        .output()
-        .unwrap();
-    assert!(identities.status.success());
-    let listing = String::from_utf8(identities.stdout).unwrap();
+        .output()?;
+    if !identities.status.success() {
+        return Err("failed to list fixture signing identities".into());
+    }
+    let listing = String::from_utf8(identities.stdout)?;
     let identity = listing
         .lines()
         .find(|line| line.contains("Developer ID Application:") && line.contains(policy().team_id))
         .and_then(|line| line.split_whitespace().nth(1))
-        .expect("Developer ID for signed fixture");
+        .ok_or("Developer ID for signed fixture unavailable")?;
     let client = dir.path().join("peer");
     let plist = dir.path().join("peer.plist");
-    let entitlement = "com.apple.security.get-task-allow";
     std::fs::write(
         &plist,
         format!("<plist version=\"1.0\"><dict><key>{entitlement}</key><true/></dict></plist>"),
-    )
-    .unwrap();
-    std::fs::copy("/usr/bin/nc", &client).unwrap();
-    assert!(
-        Command::new("codesign")
-            .args([
-                "--force",
-                "--timestamp=none",
-                "--sign",
-                identity,
-                "--identifier",
-                policy().identifier,
-                "--options",
-                "runtime",
-                "--entitlements"
-            ])
-            .arg(&plist)
-            .arg(&client)
-            .status()
-            .unwrap()
-            .success()
-    );
+    )?;
+    std::fs::copy("/usr/bin/nc", &client)?;
+    if !Command::new("codesign")
+        .args([
+            "--force",
+            "--timestamp=none",
+            "--sign",
+            identity,
+            "--identifier",
+            policy().identifier,
+            "--options",
+            "runtime,hard,kill",
+            "--entitlements",
+        ])
+        .arg(&plist)
+        .arg(&client)
+        .status()?
+        .success()
+    {
+        return Err("failed to sign peer with entitlement".into());
+    }
     let permitted = PeerPolicy {
         require_empty_entitlements: false,
         allowed_entitlements: &[entitlement],
         ..policy()
     };
-    let hash = verify_executable_on_disk(&client, &permitted).unwrap();
+    let hash = verify_executable_on_disk(&client, &permitted)
+        .map_err(|_| "valid control signature rejected on disk")?;
     let mut child = Command::new(&client)
         .arg("-U")
         .arg(&socket)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let (peer, _) = listener.accept().unwrap();
+        .spawn()?;
+    let (peer, _) = listener.accept()?;
     let live = verify_connected_peer(peer.as_fd(), &permitted);
     let results = [
         policy(),
@@ -128,13 +140,26 @@ fn unlisted_entitlement_refused_on_disk_and_live() {
     });
     drop(peer);
     child.stdin.take();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.stdout.is_empty());
-    assert_eq!(live.unwrap().cdhash, hash);
-    for (disk, connection) in results {
-        assert!(matches!(disk, Err(PeerAuthError::Rejected)));
-        assert!(matches!(connection, Err(PeerAuthError::Rejected)));
+    let output = child.wait_with_output()?;
+    if !output.stdout.is_empty() {
+        return Err("peer received application bytes during authentication".into());
     }
+    match (allow_live, live) {
+        (true, Ok(peer)) if peer.cdhash == hash => (),
+        (false, Err(PeerAuthError::Rejected)) => (),
+        _ => return Err(format!("incorrect live entitlement decision for {entitlement}").into()),
+    }
+    for (disk, connection) in results {
+        if !matches!(
+            (disk, connection),
+            (Err(PeerAuthError::Rejected), Err(PeerAuthError::Rejected))
+        ) {
+            return Err(
+                format!("incorrect rejection for unlisted entitlement {entitlement}").into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]

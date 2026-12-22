@@ -310,7 +310,7 @@ jobs:
           for executable in codex-router agent-collaboration agent-sessions; do
             codesign --force --sign "${signing_identity}" \
               --identifier "${CODE_IDENTIFIER_PREFIX}.${executable}" \
-              --options runtime --timestamp \
+              --options runtime,hard,kill --timestamp \
               "target/release/${executable}"
           done
 
@@ -364,7 +364,7 @@ jobs:
             signature="$(codesign -dv --verbose=2 "${binary}" 2>&1)"
             if ! grep -qx "Identifier=${CODE_IDENTIFIER_PREFIX}.$(basename "${binary}")" <<<"${signature}" ||
               ! grep -qx "TeamIdentifier=${DEVELOPER_ID_TEAM}" <<<"${signature}" ||
-              ! grep -q "flags=.*runtime" <<<"${signature}"; then
+              ! grep -q "flags=.*hard.*kill.*runtime" <<<"${signature}"; then
               echo "${binary} is not signed as ${CODE_IDENTIFIER_PREFIX}.$(basename "${binary}") by team ${DEVELOPER_ID_TEAM} with the hardened runtime" >&2
               exit 1
             fi

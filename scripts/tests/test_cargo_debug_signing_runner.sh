@@ -43,10 +43,11 @@ set -euo pipefail
 case "$1" in
   -dv)
     file="$2"
-    marker="$(grep -E '^# (SIGNED|LEGACY|ADHOC|WRONGTEAM) ' "$file" 2>/dev/null | tail -1 || true)"
+    marker="$(grep -E '^# (SIGNED|RUNTIME|LEGACY|ADHOC|WRONGTEAM) ' "$file" 2>/dev/null | tail -1 || true)"
     read -r _ kind identifier <<<"${marker:-# LINKER linker-signed}"
     case "$kind" in
-      SIGNED) printf 'Identifier=%s\nTeamIdentifier=974QD84WVC\nCodeDirectory v=20500 size=123 flags=0x10000(runtime) hashes=1\n' "$identifier" >&2 ;;
+      SIGNED) printf 'Identifier=%s\nTeamIdentifier=974QD84WVC\nCodeDirectory v=20500 size=123 flags=0x10300(hard,kill,runtime) hashes=1\n' "$identifier" >&2 ;;
+      RUNTIME) printf 'Identifier=%s\nTeamIdentifier=974QD84WVC\nCodeDirectory v=20500 size=123 flags=0x10000(runtime) hashes=1\n' "$identifier" >&2 ;;
       LEGACY) printf 'Identifier=%s\nTeamIdentifier=974QD84WVC\nCodeDirectory v=20400 size=123 flags=0x0(none)\n' "$identifier" >&2 ;;
       WRONGTEAM) printf 'Identifier=%s\nTeamIdentifier=WRONGTEAM1\n' "$identifier" >&2 ;;
       *) printf 'Identifier=%s\nSignature=adhoc\nTeamIdentifier=not set\n' "$identifier" >&2 ;;
@@ -65,7 +66,7 @@ case "$1" in
         *) file="$1"; shift ;;
       esac
     done
-    [[ "$options" == runtime ]] || { echo 'missing --options runtime' >&2; exit 20; }
+    [[ "$options" == runtime,hard,kill ]] || { echo 'missing --options runtime,hard,kill' >&2; exit 20; }
     echo "# SIGNED $identifier" >> "$file"
     echo "$identifier" >> "$FAKE_SIGN_LOG"
     ;;
@@ -274,6 +275,14 @@ echo '# LEGACY dev.shravansunder.agent-sessions.debug' >> "$legacy"
 : > "$FAKE_SIGN_LOG"
 "$runner" --sign-only "$legacy"
 grep -qx 'dev.shravansunder.agent-sessions.debug' "$FAKE_SIGN_LOG"
+: > "$FAKE_SIGN_LOG"
+"$runner" --sign-only "$legacy"
+[[ ! -s "$FAKE_SIGN_LOG" ]]
+# 12. A runtime-only Developer ID signature from the previous runner is stale.
+echo '# RUNTIME dev.shravansunder.agent-sessions.debug' >> "$legacy"
+"$runner" --sign-only "$legacy"
+grep -qx 'dev.shravansunder.agent-sessions.debug' "$FAKE_SIGN_LOG"
+[[ "$(tail -1 "$legacy")" == '# SIGNED dev.shravansunder.agent-sessions.debug' ]]
 : > "$FAKE_SIGN_LOG"
 "$runner" --sign-only "$legacy"
 [[ ! -s "$FAKE_SIGN_LOG" ]]
