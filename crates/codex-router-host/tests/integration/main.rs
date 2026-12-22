@@ -59,6 +59,7 @@ mod provider_face_composition;
 #[path = "../support/provider_fixture_launch.rs"]
 mod provider_fixture_launch;
 mod provider_full_access_refusal;
+mod provider_injected_session_inspect;
 mod provider_native_models;
 mod provider_native_skills;
 mod provider_pending_hub_races;

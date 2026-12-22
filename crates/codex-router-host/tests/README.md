@@ -15,6 +15,11 @@ Runtime replacement cases hold a real status probe across an app-server schema
 change and require one Unavailable terminal for each cancelled operator request.
 Library unit tests remain colocated with their implementations.
 
+`provider_injected_session_inspect` creates an ACP session in the isolated
+fixture and reloads it with bearer authentication enabled. The provider calls
+the injected endpoints itself. The test checks native reads, stored rows,
+cross-endpoint refusals and the retired path.
+
 The D1 send roots drive a real Host through the real client and API with ACP
 fixtures whose receipts record every frame the agent read:
 `provider_send_behaviour` (one send behaviour: cannot steer, an explicit queue
@@ -109,8 +114,10 @@ an externally provisioned `SWITCHBOARD_MCP_BEARER_TOKEN`; run it as
 one `ManualClock`. Its pieces are a native Tokio Central (`MachineLinkFixture`), one
 enrolled Mac's real `MessageSystem` and SQLite outbox, and the served
 collaboration API. It calls them through `CollaborationClient`, the CLI's
-library, on `/mcp/workspace`, and once as raw MCP. Its journeys:
+library, on `/mcp/workspace`, and over raw MCP. Its journeys:
 
+- session and workspace inventories, coordination isolation and the retired
+  `/mcp` path on one listener (`three_endpoint_inventory_case`);
 - every board, work-trail and inbox tool answering with Central's result;
 - the area, project, deliverable and issue writes applied by Central and read
   back: an update that keeps an omitted description, a project close refused

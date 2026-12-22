@@ -23,4 +23,5 @@ mod outbox_overlay_case;
 mod refused_write_case;
 mod relation_writes_case;
 mod stack_fixture;
+mod three_endpoint_inventory_case;
 mod unsent_write_case;

@@ -71,6 +71,7 @@ pub(super) struct OfferedNotice {
 pub(super) struct ScriptedNoticePort {
     scripts: Mutex<BTreeMap<String, VecDeque<ScriptedSession>>>,
     ready_calls: watch::Sender<Vec<String>>,
+    claim_counts: Arc<Mutex<Vec<usize>>>,
     offered: Arc<watch::Sender<Vec<OfferedNotice>>>,
 }
 
@@ -86,6 +87,7 @@ impl ScriptedNoticePort {
                     .collect(),
             ),
             ready_calls: watch::channel(Vec::new()).0,
+            claim_counts: Arc::default(),
             offered: Arc::new(watch::channel(Vec::new()).0),
         })
     }
@@ -116,10 +118,15 @@ impl ScriptedNoticePort {
     pub(super) fn offered(&self) -> Vec<OfferedNotice> {
         self.offered.borrow().clone()
     }
+
+    pub(super) fn claim_counts(&self) -> Vec<usize> {
+        self.claim_counts.lock().unwrap().clone()
+    }
 }
 
 struct ScriptedRun {
     answer: Option<NoticeWriteOutcome>,
+    claim_counts: Arc<Mutex<Vec<usize>>>,
     offered: Arc<watch::Sender<Vec<OfferedNotice>>>,
 }
 
@@ -127,6 +134,7 @@ impl ManagedNoticeRun for ScriptedRun {
     fn offer(self: Box<Self>, notice: ClaimedNotice) -> NoticeFuture<'static, NoticeWriteOutcome> {
         let taken = notice.while_live(|| {
             self.offered.send_modify(|offered| {
+                self.claim_counts.lock().unwrap().push(notice.count());
                 offered.push(OfferedNotice {
                     session: notice.target().session_id.as_str().to_owned(),
                     text: notice.text(),
@@ -171,9 +179,14 @@ impl ManagedNoticePort for ScriptedNoticePort {
             None => panic!("session {session} was asked for an unscripted notice"),
         };
         let offered = self.offered.clone();
+        let claim_counts = self.claim_counts.clone();
         Box::pin(async move {
             answer.map(|answer| {
-                Box::new(ScriptedRun { answer, offered }) as Box<dyn ManagedNoticeRun>
+                Box::new(ScriptedRun {
+                    answer,
+                    claim_counts,
+                    offered,
+                }) as Box<dyn ManagedNoticeRun>
             })
         })
     }
