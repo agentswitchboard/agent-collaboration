@@ -254,3 +254,124 @@ async fn upstream_rate_limit_cools_down_all_targets_for_ten_seconds() {
     clock.advance(Duration::from_millis(1)).unwrap();
     assert!(service.charge(id(89)).is_ok());
 }
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+mod debug_enrollment {
+    use super::*;
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+        path::Path,
+    };
+
+    const ISSUER: &str = "https://signin.example.invalid";
+    const CREDENTIAL: &str = "debug-fleet-credential.json";
+
+    fn enrolled_root() -> io::Result<tempfile::TempDir> {
+        switchboard_outbound_tls::install_post_quantum_tls_provider().map_err(io::Error::other)?;
+        let root = tempfile::tempdir()?;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+        let target = serde_json::json!({
+            "issuer": ISSUER,
+            "organizationId": id(2),
+            "centralAdminAudience": "https://central.example.invalid/admin",
+            "centralPublicOrigin": "https://central.example.invalid",
+            "ownerFleetCliClientId": "fixture-client",
+        });
+        fs::write(root.path().join("central-target.json"), target.to_string())?;
+        let marker = serde_json::json!({"state": "loginRequired", "refresh_attempt": id(4)});
+        let path = root.path().join(CREDENTIAL);
+        fs::write(&path, marker.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        Ok(root)
+    }
+
+    fn enroll(root: &Path, clock: &Arc<ManualClock>) -> PersonMintService {
+        PersonMintService::for_enrollment(root, id(2), id(1), ISSUER.into(), clock.clone())
+    }
+
+    #[tokio::test]
+    async fn insecure_file_disables_mint_instead_of_using_keychain() -> io::Result<()> {
+        let root = enrolled_root()?;
+        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let path = root.path().join(CREDENTIAL);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        let service = enroll(root.path(), &clock);
+        if service.provider.is_some() {
+            return Err(io::Error::other("0644 credential enabled a mint provider"));
+        }
+        if !matches!(
+            request(&service, id(88), &clock).await,
+            Response::Refused {
+                reason: Reason::LoginRequired,
+                ..
+            }
+        ) {
+            return Err(io::Error::other(
+                "rejected credential did not require login",
+            ));
+        }
+
+        let original = root.path().join("original");
+        fs::rename(&path, &original)?;
+        fs::set_permissions(&original, fs::Permissions::from_mode(0o600))?;
+        symlink(original, path)?;
+        if enroll(root.path(), &clock).provider.is_some() {
+            return Err(io::Error::other("symlink enabled a mint provider"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mint_reads_the_isolated_login_marker_and_locks_in_its_root() -> io::Result<()> {
+        let root = enrolled_root()?;
+        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let lock = root.path().join("debug-central-login.lock");
+        let service = enroll(root.path(), &clock);
+        if service.provider.is_none() || lock.try_exists()? {
+            return Err(io::Error::other(
+                "expected an idle provider before first mint",
+            ));
+        }
+        if !matches!(
+            request(&service, id(88), &clock).await,
+            Response::Refused {
+                reason: Reason::LoginRequired,
+                ..
+            }
+        ) || !lock.is_file()
+        {
+            return Err(io::Error::other(
+                "mint did not lock and reject the isolated login marker",
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_absence_in_a_private_root_keeps_the_keychain_provider() -> io::Result<()> {
+        let root = enrolled_root()?;
+        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        fs::remove_file(root.path().join(CREDENTIAL))?;
+        // Constructing the provider does not load its Keychain item.
+        if enroll(root.path(), &clock).provider.is_none() {
+            return Err(io::Error::other("missing file disabled normal enrollment"));
+        }
+        let forbidden = root.path().join(".CODEX-ROUTER");
+        fs::create_dir(&forbidden)?;
+        fs::set_permissions(&forbidden, fs::Permissions::from_mode(0o700))?;
+        fs::copy(
+            root.path().join("central-target.json"),
+            forbidden.join("central-target.json"),
+        )?;
+        fs::write(forbidden.join(CREDENTIAL), b"{}")?;
+        fs::set_permissions(
+            forbidden.join(CREDENTIAL),
+            fs::Permissions::from_mode(0o600),
+        )?;
+        if enroll(&forbidden, &clock).provider.is_some() {
+            return Err(io::Error::other("forbidden root enabled a provider"));
+        }
+        Ok(())
+    }
+}

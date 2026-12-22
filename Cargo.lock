@@ -6647,6 +6647,7 @@ dependencies = [
  "switchboard-credentials-store",
  "switchboard-local-peer-auth",
  "switchboard-machine-core-store",
+ "switchboard-outbound-tls",
  "switchboard-session-read-service",
  "switchboard-session-registration",
  "switchboard-session-store",
