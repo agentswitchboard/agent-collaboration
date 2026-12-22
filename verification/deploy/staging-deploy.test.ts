@@ -230,10 +230,19 @@ function malformedGuard(error: unknown): boolean {
   return true;
 }
 
+const unusedArtifact = { path: "/unused", sha256: "0".repeat(64) };
+const unusedDeclaration: StagingDeploy["declaration"] = {
+  executable: unusedArtifact,
+  cfBundle: unusedArtifact,
+  arguments: [],
+  inventoryArguments: [],
+  cwd: "/unused",
+  timeoutSeconds: 10,
+  undiciFactoryExport: "unused",
+};
+
 test("missing or malformed deploy guards refuse construction without spawning", async (): Promise<void> => {
-  await using directory = await mkdtempDisposable(join(tmpdir(), "deploy-no-guard-"));
-  const declaration = await fixtureDeclaration(directory.path, fixtureArguments(1, []));
-  const args = [declaration, new Receipt(directory.path), "fixture-pin"];
+  const args = [unusedDeclaration, new Receipt(unusedDeclaration.cwd), "fixture-pin"];
   const children = await observeChildren(async (): Promise<void> => {
     assert.throws(() => Reflect.construct(StagingDeploy, args), malformedGuard);
     for (const invalid of [
@@ -255,17 +264,59 @@ test("missing or malformed deploy guards refuse construction without spawning", 
   assert.equal(children.length, 0);
 });
 
+for (const [field, padded] of [
+  ["neverTouchNames", " private-protected"],
+  ["candidateNames", "private-protected "],
+] as const) {
+  test(`padded ${field} refuse construction before spawn`, async (): Promise<void> => {
+    const guard = { ...cleanGuard, [field]: [padded] };
+    const receipt = new Receipt(unusedDeclaration.cwd);
+    const children = await observeChildren(async (): Promise<void> => {
+      assert.throws(
+        () => new StagingDeploy(unusedDeclaration, receipt, "fixture-pin", guard),
+        malformedGuard,
+      );
+    });
+    assert.equal(children.length, 0);
+  });
+}
+
 test("run revalidates the guard before fingerprinting or spawning inventory", async (): Promise<void> => {
-  await using directory = await mkdtempDisposable(join(tmpdir(), "deploy-recheck-"));
-  const declaration = await fixtureDeclaration(directory.path, fixtureArguments(1, []));
-  const guard = { ...cleanGuard };
-  const deploy = new StagingDeploy(declaration, new Receipt(directory.path), "fixture-pin", guard);
-  guard.approvedAccountId = "";
-  declaration.executable.path = join(directory.path, "missing");
+  const receipt = new Receipt(unusedDeclaration.cwd);
+  const deploy = new StagingDeploy(unusedDeclaration, receipt, "fixture-pin", cleanGuard);
+  assert.ok(Reflect.set(deploy, "mutationGuard", { ...cleanGuard, approvedAccountId: "" }));
   const children = await observeChildren(async (): Promise<void> => {
     await assert.rejects(deploy.run(), malformedGuard);
   });
   assert.equal(children.length, 0);
+});
+
+test("run enforces the original protected and candidate names after caller edits", async (): Promise<void> => {
+  await using directory = await mkdtempDisposable(join(tmpdir(), "deploy-snapshot-"));
+  const inventoryArguments = fixtureArguments(1, []);
+  const declaration = await fixtureDeclaration(directory.path, inventoryArguments);
+  const guard = {
+    ...cleanGuard,
+    neverTouchNames: ["private-protected"],
+    candidateNames: ["private-protected"],
+  };
+  const deploy = new StagingDeploy(declaration, new Receipt(directory.path), "fixture-pin", guard);
+  guard.neverTouchNames.length = 0;
+  guard.candidateNames[0] = "new-fixture";
+  guard.approvedAccountId = "private-other";
+
+  const children = await observeChildren(async (): Promise<void> => {
+    await assert.rejects(deploy.run(), (error: unknown): boolean => {
+      assert.ok(error instanceof IncompleteListingError);
+      assert.equal(error.reason, "neverTouchName");
+      checkRedaction(error.message + JSON.stringify(error));
+      return true;
+    });
+  });
+  assert.deepEqual(
+    children.map((child): string[] => child.spawnargs),
+    [[process.execPath, ...inventoryArguments]],
+  );
 });
 
 for (const [reason, overrides] of [

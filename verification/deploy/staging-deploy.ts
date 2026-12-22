@@ -32,22 +32,33 @@ export interface StagingDeployMutationGuard {
   readonly neverTouchNames: readonly string[];
   readonly candidateNames: readonly string[];
 }
-const accountLabel = z
+const unpaddedName = z
   .string()
   .min(1)
   .refine((value): boolean => value === value.trim());
-const resourceNames = z.array(z.string().trim().min(1));
+const resourceNames = z.array(unpaddedName);
 const mutationGuardSchema = z.object({
-  approvedAccountId: accountLabel,
-  approvedAccountName: accountLabel.optional(),
-  fetchAccounts: z.custom((value): boolean => typeof value === "function"),
+  approvedAccountId: unpaddedName,
+  approvedAccountName: unpaddedName.optional(),
+  fetchAccounts: z.custom<StagingDeployMutationGuard["fetchAccounts"]>(
+    (value): boolean => typeof value === "function",
+  ),
   neverTouchNames: resourceNames,
   candidateNames: resourceNames,
 });
 
-function assertValidMutationGuard(guard: unknown): asserts guard is StagingDeployMutationGuard {
-  if (!mutationGuardSchema.safeParse(guard).success)
-    throw new IncompleteListingError("malformedEnvelope");
+function assertValidMutationGuard(guard: unknown): StagingDeployMutationGuard {
+  const parsed = mutationGuardSchema.safeParse(guard);
+  if (!parsed.success) throw new IncompleteListingError("malformedEnvelope");
+  const { approvedAccountName, approvedAccountId, fetchAccounts, neverTouchNames, candidateNames } =
+    parsed.data;
+  return Object.freeze({
+    approvedAccountId,
+    ...(approvedAccountName === undefined ? {} : { approvedAccountName }),
+    fetchAccounts,
+    neverTouchNames: Object.freeze(neverTouchNames),
+    candidateNames: Object.freeze(candidateNames),
+  });
 }
 
 type Inventory = z.infer<typeof inventorySchema>;
@@ -67,11 +78,10 @@ export class StagingDeploy {
     productPin: string,
     mutationGuard: StagingDeployMutationGuard,
   ) {
-    assertValidMutationGuard(mutationGuard);
+    this.mutationGuard = assertValidMutationGuard(mutationGuard);
     this.declaration = declaration;
     this.receipt = receipt;
     this.productPin = productPin;
-    this.mutationGuard = mutationGuard;
   }
   private async inventory(): Promise<Inventory> {
     const result = await command(
@@ -92,8 +102,7 @@ export class StagingDeploy {
     return inventory;
   }
   async run(): Promise<DeployOutcome> {
-    const guard = this.mutationGuard;
-    assertValidMutationGuard(guard);
+    const guard = assertValidMutationGuard(this.mutationGuard);
     if (
       (await fingerprint(this.declaration.executable.path)) !==
         this.declaration.executable.sha256 ||
