@@ -1,0 +1,286 @@
+//! DEL-04 V4. Durable direct notices across minute marks and reconnects.
+#![expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "Fail at the unexpected notice, decision or stored inbox row."
+)]
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use central_link_client::{LinkLaneDisposition, ValidatedDeliveryOffer};
+use central_link_protocol::{DeliveryMessage, DirectOfferBody};
+use router_clock::{ManualClock, RuntimeClock};
+use switchboard_machine_core_store::{DirectHandoff, InboxDecision, InboxStore, MachineLocalStore};
+use switchboard_message_custody::{
+    handover_notice::NoticeDeferred, receipt_delivery::ReceiptFrameOutcome,
+    recipient_inbox::InboxOfferResult,
+};
+use workspace_model::central_mail::MessageBody;
+
+use super::{
+    batch_replay::new_admission,
+    board_notice_fixtures::{
+        MINUTE, OfferedNotice, ScriptedNoticePort, ScriptedSession, TO_FIRST_MARK,
+        before_first_mark, custody_over, direct_offer, inbox, keep, session, start, stop, written,
+    },
+};
+
+const BATCH: [(&str, &str); 5] = [
+    ("019f0000-0000-7000-8000-000000000101", "msg-1"),
+    ("019f0000-0000-7000-8000-000000000102", "msg-2"),
+    ("019f0000-0000-7000-8000-000000000103", "msg-3"),
+    ("019f0000-0000-7000-8000-000000000104", "msg-4"),
+    ("019f0000-0000-7000-8000-000000000105", "msg-5"),
+];
+const CANARY: &str = "019f0000-0000-7000-8000-000000000106";
+const WAITING: &str = "019f0000-0000-7000-8000-000000000107";
+const DUPLICATE: &str = "019f0000-0000-7000-8000-000000000108";
+
+fn batch_offer((id, text): (&str, &str)) -> ValidatedDeliveryOffer {
+    let (mut message, time_left) = direct_offer(id, "alpha").into_parts();
+    let DeliveryMessage::Direct(direct) = message.as_mut() else {
+        panic!("expected a direct offer");
+    };
+    let DirectOfferBody::Direct { body, .. } = &mut direct.body;
+    *body = text.to_owned().try_into().unwrap();
+    ValidatedDeliveryOffer::new(message, time_left).unwrap()
+}
+
+pub(super) fn single_notice(target: &str) -> OfferedNotice {
+    OfferedNotice {
+        session: target.to_owned(),
+        text: "You have 1 new message. Read them with message_inbox.".to_owned(),
+        board_notices: vec![],
+    }
+}
+
+pub(super) async fn open_inbox(database: &Path) -> InboxStore {
+    InboxStore::new(MachineLocalStore::open(database).await.unwrap())
+}
+
+pub(super) async fn handoff(store: &mut InboxStore, id: &str) -> DirectHandoff {
+    let scan = store.scan_direct_handoffs().await.unwrap();
+    assert!(scan.corrupt_rows.is_empty(), "{:?}", scan.corrupt_rows);
+    scan.healthy
+        .iter()
+        .find(|row| row.message_id.as_str() == id)
+        .unwrap_or_else(|| panic!("missing direct message {id}"))
+        .handoff
+}
+
+// The writer observes the offer before custody commits its outcome.
+pub(super) async fn until_seen(store: &mut InboxStore, id: &str) {
+    for _ in 0..1_000 {
+        if matches!(handoff(store, id).await, DirectHandoff::Seen { .. }) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("{id} never reached Seen: {:?}", handoff(store, id).await);
+}
+
+pub(super) async fn assert_alpha_inbox(
+    store: &mut InboxStore,
+    clock: &ManualClock,
+    expected: &[(&str, &str)],
+) {
+    let scan = store
+        .direct_inbox_messages(&session("alpha"), 20, clock.utc_now())
+        .await
+        .unwrap();
+    assert!(scan.corrupt_rows.is_empty(), "{:?}", scan.corrupt_rows);
+    let mut contents: Vec<_> = scan
+        .healthy
+        .iter()
+        .map(|message| {
+            assert_eq!(message.target, session("alpha"));
+            let MessageBody::Direct { body, .. } = &message.body else {
+                panic!("expected a direct message");
+            };
+            (message.message_id.as_str(), body.as_str())
+        })
+        .collect();
+    contents.sort_unstable();
+    assert_eq!(contents, expected);
+}
+
+#[tokio::test]
+async fn five_direct_messages_in_one_minute_produce_one_batched_handover_and_full_inbox_read() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("machine_local.sqlite");
+    let clock = before_first_mark();
+    keep(
+        &database,
+        &clock,
+        BATCH.into_iter().map(batch_offer).collect(),
+    )
+    .await;
+    let port = ScriptedNoticePort::new([
+        ("alpha", vec![written(&clock)]),
+        ("bravo", vec![written(&clock)]),
+    ]);
+    let mut store = open_inbox(&database).await;
+    let running = start(custody_over(&database, &clock, port.clone()).await);
+
+    clock.advance(TO_FIRST_MARK).unwrap();
+    let batch = OfferedNotice {
+        session: "alpha".to_owned(),
+        text: "You have 5 new messages. Read them with message_inbox.".to_owned(),
+        board_notices: vec![],
+    };
+    assert_eq!(port.wait_for_offers(1).await, std::slice::from_ref(&batch));
+    assert_eq!(port.claim_counts(), [5]);
+    for (id, _) in BATCH {
+        until_seen(&mut store, id).await;
+    }
+    assert_alpha_inbox(&mut store, &clock, &BATCH).await;
+
+    keep(&database, &clock, vec![direct_offer(CANARY, "bravo")]).await;
+    clock.advance(MINUTE).unwrap();
+    until_seen(&mut store, CANARY).await;
+    let failures = stop(running).await;
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(port.offered(), [batch, single_notice("bravo")]);
+    assert_eq!(port.ready_order(), ["alpha", "bravo"]);
+}
+
+#[tokio::test]
+async fn direct_message_waits_across_quiet_mark_when_session_not_running_then_hands_over() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("machine_local.sqlite");
+    let clock = before_first_mark();
+    keep(
+        &database,
+        &clock,
+        vec![
+            direct_offer(WAITING, "alpha"),
+            direct_offer(CANARY, "bravo"),
+        ],
+    )
+    .await;
+    let port = ScriptedNoticePort::new([
+        (
+            "alpha",
+            vec![
+                ScriptedSession::NotReady(NoticeDeferred::WaitingForSession),
+                written(&clock),
+            ],
+        ),
+        ("bravo", vec![written(&clock)]),
+    ]);
+    let mut store = open_inbox(&database).await;
+    let running = start(custody_over(&database, &clock, port.clone()).await);
+
+    clock.advance(TO_FIRST_MARK).unwrap();
+    port.wait_for_ready_calls(2).await;
+    until_seen(&mut store, CANARY).await;
+    assert_eq!(port.ready_order(), ["alpha", "bravo"]);
+    assert_eq!(port.offered(), [single_notice("bravo")]);
+    assert_eq!(handoff(&mut store, WAITING).await, DirectHandoff::Waiting);
+
+    clock.advance(MINUTE).unwrap();
+    until_seen(&mut store, WAITING).await;
+    let failures = stop(running).await;
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(port.ready_order(), ["alpha", "bravo", "alpha"]);
+    assert_eq!(
+        port.offered(),
+        [single_notice("bravo"), single_notice("alpha")]
+    );
+}
+
+async fn reconnect_and_offer(
+    database: &Path,
+    clock: &Arc<ManualClock>,
+    expected: InboxOfferResult,
+) {
+    let connection = new_admission(session("alpha").machine_id, clock.clone()).connection;
+    let mut recipient = inbox(database, clock).await;
+    let result = recipient
+        .receive_offer(direct_offer(DUPLICATE, "alpha"), clock.utc_now())
+        .await
+        .unwrap();
+    assert_eq!(result, expected);
+    // Lose each answer so the next connection must recover the durable receipt.
+    let frame = recipient
+        .prepare_receipts(&connection)
+        .await
+        .unwrap()
+        .unwrap();
+    let command = frame.command(clock.monotonic_now().after(MINUTE));
+    assert_eq!(command.connection, connection);
+    assert_eq!(command.receipts.receipts().len(), 1);
+    assert_eq!(
+        command
+            .receipts
+            .receipts()
+            .first()
+            .unwrap()
+            .message_id
+            .as_str(),
+        DUPLICATE
+    );
+    assert_eq!(
+        recipient
+            .settle_receipts(frame, Some(&connection), LinkLaneDisposition::AnswerLost)
+            .await
+            .unwrap(),
+        ReceiptFrameOutcome::RetryPending
+    );
+}
+
+#[tokio::test]
+async fn same_direct_message_reoffered_three_times_across_reconnects_and_restarts_hands_over_once()
+{
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("machine_local.sqlite");
+    let clock = before_first_mark();
+    let decision = InboxDecision::Accepted;
+    reconnect_and_offer(&database, &clock, InboxOfferResult::Recorded { decision }).await;
+    let reconnect = Duration::from_secs(3);
+    for _ in 0..2 {
+        clock.advance(reconnect).unwrap();
+        reconnect_and_offer(
+            &database,
+            &clock,
+            InboxOfferResult::AlreadyDecided { decision },
+        )
+        .await;
+    }
+    let port = ScriptedNoticePort::new([
+        ("alpha", vec![written(&clock)]),
+        ("bravo", vec![written(&clock)]),
+    ]);
+    let running = start(custody_over(&database, &clock, port.clone()).await);
+    clock.advance(TO_FIRST_MARK - reconnect * 2).unwrap();
+    until_seen(&mut open_inbox(&database).await, DUPLICATE).await;
+    let failures = stop(running).await;
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(port.offered(), [single_notice("alpha")]);
+
+    let mut recipient = inbox(&database, &clock).await;
+    let result = recipient
+        .receive_offer(direct_offer(DUPLICATE, "alpha"), clock.utc_now())
+        .await
+        .unwrap();
+    assert_eq!(result, InboxOfferResult::AlreadyDecided { decision });
+    drop(recipient);
+    let mut store = open_inbox(&database).await;
+    assert!(matches!(
+        handoff(&mut store, DUPLICATE).await,
+        DirectHandoff::Seen { .. }
+    ));
+
+    keep(&database, &clock, vec![direct_offer(CANARY, "bravo")]).await;
+    let running = start(custody_over(&database, &clock, port.clone()).await);
+    clock.advance(MINUTE).unwrap();
+    until_seen(&mut store, CANARY).await;
+    let failures = stop(running).await;
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(port.ready_order(), ["alpha", "bravo"]);
+    assert_eq!(
+        port.offered(),
+        [single_notice("alpha"), single_notice("bravo")]
+    );
+    assert_alpha_inbox(&mut store, &clock, &[(DUPLICATE, "ship it")]).await;
+}
