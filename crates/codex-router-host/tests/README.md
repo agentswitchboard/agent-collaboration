@@ -145,6 +145,25 @@ library, on `/mcp/workspace`, and over raw MCP. Its journeys:
 - a post that ends unsent after 15 minutes;
 - a post Central refuses.
 
+The DEL-04 journey in `del04_cli_mcp_parity_case` runs on the served Unix
+socket by default. It checks a refused post before joining, a successful
+post after joining, both inbox scopes, and work log filters and supersession.
+Its compiled CLI variant and the three DEL-05 cases are ignored by default.
+`del05_board_writes_cli_mcp_parity_case` covers area, project, deliverable and
+issue writes. `del05_role_dependency_cli_mcp_parity_case` checks transfers and
+dependency edges. `del05_backlog_reference_cli_mcp_parity_case` checks closure,
+item references and external links. Each compares CLI and raw MCP results on
+the same socket and checks Central's SQLite rows.
+
+Run all four compiled cases from the repository root. On a development Mac,
+sign the CLI before running the tests.
+
+```sh
+CCACHE_DISABLE=1 CCACHE_DIR="$PWD/target/ccache" cargo gc build -p agent-collaboration --bin agent-collaboration
+scripts/cargo_debug_signing_runner.sh --sign-only target/debug/agent-collaboration
+AGENT_COLLABORATION_BINARY="$PWD/target/debug/agent-collaboration" CCACHE_DISABLE=1 CCACHE_DIR="$PWD/target/ccache" cargo gc nextest run --locked --profile ci -p codex-router-host --features runtime-test-support --test integration --run-ignored only --no-tests=fail -E 'test(del04_compiled_cli_and_served_mcp_parity_against_real_central) | test(del05_board_writes_compiled_cli_and_mcp_parity_against_real_central) | test(del05_role_dependency_compiled_cli_and_mcp_parity_against_real_central) | test(del05_backlog_reference_compiled_cli_and_mcp_parity_against_real_central)'
+```
+
 `joined_wake_stack` (debug builds) drives the S4a wake lifecycle end-to-end on
 one `ManualClock` across real Tokio Central (`MachineLinkFixture`), real
 `RegisterFleetSessionRpc` session proofs, an enrolled Mac's real
