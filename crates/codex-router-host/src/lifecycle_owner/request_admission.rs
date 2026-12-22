@@ -43,6 +43,7 @@ const fn classify_operator_request(
         | OperatorRequest::AwaitHostStart
         | OperatorRequest::StopHost
         | OperatorRequest::SessionWorkspace { .. }
+        | OperatorRequest::BindRexSurface { .. }
         | OperatorRequest::AdmitSession { .. }
         | OperatorRequest::CheckSessionApproval { .. }
         | OperatorRequest::RequestFullAccess { .. }
@@ -66,6 +67,7 @@ const fn drain_operation(
 }
 
 pub(super) struct OperatorWork {
+    pub(super) peer: Option<(u32, i32)>,
     pub(super) request: OperatorRequest,
     pub(super) response: mpsc::Sender<OperatorFrame>,
     pub(super) reexecuting_ack: tokio::sync::oneshot::Receiver<()>,
@@ -109,6 +111,7 @@ pub(super) struct ActiveStatusObservation {
 }
 
 pub(super) struct OperatorRuntimeContext<'a> {
+    pub(super) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     pub(super) state: &'a mut RuntimeState,
     pub(super) app_server: &'a mut Option<AppServerChild>,
     pub(super) router_child: &'a mut Option<RouterChild>,
@@ -155,6 +158,10 @@ pub(super) fn spawn_operator_connection(
         let (reexecuting_ack_sender, reexecuting_ack_receiver) = tokio::sync::oneshot::channel();
         if operator_sender
             .send(OperatorWork {
+                peer: stream
+                    .peer_cred()
+                    .ok()
+                    .and_then(|cred| Some((cred.uid(), cred.pid()?))),
                 request,
                 response: response_sender,
                 reexecuting_ack: reexecuting_ack_receiver,
@@ -234,6 +241,17 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
         return;
     }
     match work.request {
+        request @ OperatorRequest::BindRexSurface { .. } => {
+            context
+                .connection_tasks
+                .spawn(super::session_admission_work::bind_rex_surface(
+                    context.rex_binding,
+                    work.peer,
+                    request,
+                    snapshot,
+                    work.response,
+                ));
+        }
         request @ OperatorRequest::SessionWorkspace { .. } => {
             let Some(admission) = context.interactive_admission else {
                 send_terminal_response(

@@ -174,6 +174,7 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
     let (_ack, reexecuting_ack) = tokio::sync::oneshot::channel();
     handle_operator_work(
         OperatorWork {
+            peer: None,
             request: if scenario == AdmissionCase::MalformedRouterOnly {
                 OperatorRequest::RestartRouter
             } else {
@@ -185,6 +186,7 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
             reexecuting_ack,
         },
         OperatorRuntimeContext {
+            rex_binding: None,
             state: &mut state,
             app_server: &mut app_server,
             router_child: &mut router_child,

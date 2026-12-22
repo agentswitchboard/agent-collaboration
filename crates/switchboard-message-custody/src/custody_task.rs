@@ -498,7 +498,21 @@ async fn handle_tool(
             read,
             reply,
         } => {
-            let _ = reply.send(custody.inbox.lock().await.read_inbox(&session, read).await);
+            let result = custody.inbox.lock().await.read_inbox(&session, read).await;
+            if let Ok(page) = &result
+                && let Some(port) = custody
+                    .notice_port
+                    .as_ref()
+                    .and_then(|notices| notices.fallback_nudge())
+            {
+                let ids: Vec<_> = page
+                    .messages()
+                    .iter()
+                    .map(|item| item.message_id.clone())
+                    .collect();
+                port.notify_inbox_read(session.address(), &ids);
+            }
+            let _ = reply.send(result);
         }
     }
 }

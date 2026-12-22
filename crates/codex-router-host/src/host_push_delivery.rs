@@ -35,6 +35,8 @@ pub(crate) struct HostTextRoutes {
 }
 
 pub(crate) struct HostPushDelivery {
+    pub(crate) fallback:
+        Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     pub(crate) provider_supervisor: Option<Arc<ExternalProviderSupervisor>>,
     pub(crate) routes: HostTextRoutes,
     pub(crate) claude_sessions: Arc<ClaudeCodeSessionRegistry>,
@@ -51,47 +53,59 @@ impl HostPushDelivery {
                 machine.clone(),
             )) as Arc<dyn ManagedNoticePort>
         });
-        Arc::new(CompositeManagedNoticePort::new(
-            managed_acp,
-            Arc::new(CodexAppServerNoticeAdapter::new(
-                self.codex_route(),
-                self.routes.codex_endpoint.clone(),
-                machine.clone(),
-                self.clock.clone(),
-            )),
-            Arc::new(ClaudePeerNoticeAdapter::new(self.claude_terminals(machine))),
-        ))
+        Arc::new(
+            CompositeManagedNoticePort::new(
+                managed_acp,
+                Arc::new(CodexAppServerNoticeAdapter::new(
+                    self.codex_route(),
+                    self.routes.codex_endpoint.clone(),
+                    machine.clone(),
+                    self.clock.clone(),
+                )),
+                Arc::new(
+                    ClaudePeerNoticeAdapter::new(self.claude_terminals(machine))
+                        .with_rex(self.fallback.is_some()),
+                ),
+            )
+            .with_fallback(self.fallback.clone()),
+        )
     }
 
     pub(crate) fn wake_port(&self, machine: &MachineId) -> Arc<dyn WakeDeliveryPort> {
         let managed_acp = self.provider_supervisor.as_ref().map(|supervisor| {
             supervisor.wake_delivery_tier(machine.clone(), self.machine_label.clone())
         });
-        Arc::new(CompositeWakeDeliveryPort::new(
-            machine.clone(),
-            self.proof_provider.clone(),
-            WakeDeliveryTiers {
-                managed_acp,
-                codex_app_server: Arc::new(CodexAppServerWakeAdapter::new(
-                    self.codex_route(),
-                    self.routes.codex_endpoint.clone(),
-                    machine.clone(),
-                    self.machine_label.clone(),
-                    self.clock.clone(),
-                )),
-                claude_peer: Arc::new(ClaudePeerWakeAdapter::new(
-                    self.claude_terminals(machine),
-                    self.machine_label.clone(),
-                )),
-            },
-        ))
+        Arc::new(
+            CompositeWakeDeliveryPort::new(
+                machine.clone(),
+                self.proof_provider.clone(),
+                WakeDeliveryTiers {
+                    managed_acp,
+                    codex_app_server: Arc::new(CodexAppServerWakeAdapter::new(
+                        self.codex_route(),
+                        self.routes.codex_endpoint.clone(),
+                        machine.clone(),
+                        self.machine_label.clone(),
+                        self.clock.clone(),
+                    )),
+                    claude_peer: Arc::new(
+                        ClaudePeerWakeAdapter::new(
+                            self.claude_terminals(machine),
+                            self.machine_label.clone(),
+                        )
+                        .with_rex(self.fallback.is_some()),
+                    ),
+                },
+            )
+            .with_fallback(self.fallback.clone()),
+        )
     }
 
-    fn codex_route(&self) -> Arc<dyn CodexHostTextRoute> {
+    pub(crate) fn codex_route(&self) -> Arc<dyn CodexHostTextRoute> {
         self.routes.codex_route.clone()
     }
 
-    fn claude_terminals(&self, machine: &MachineId) -> ClaudePeerTerminals {
+    pub(crate) fn claude_terminals(&self, machine: &MachineId) -> ClaudePeerTerminals {
         ClaudePeerTerminals {
             machine: machine.clone(),
             registry: self.claude_sessions.clone(),

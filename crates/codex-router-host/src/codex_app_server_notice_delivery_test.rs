@@ -487,3 +487,28 @@ async fn the_composite_settles_a_refused_codex_steer_without_reaching_the_termin
         assert!(writer.writes().is_empty());
     }
 }
+
+#[tokio::test]
+async fn rex_codex_approval_auto_writes_are_final_even_on_refusal() {
+    use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
+    for (route, expected) in [
+        (ScriptedCodexRoute::running(turn_started), Answer::Received),
+        (ScriptedCodexRoute::running(steer_rejected), Answer::Failed),
+        (ScriptedCodexRoute::running(outcome_unknown), Answer::Failed),
+        (
+            ScriptedCodexRoute::running(transport_failed),
+            Answer::Failed,
+        ),
+    ] {
+        let notice = notice_adapter(route.clone(), manual_clock());
+        assert_eq!(
+            notice
+                .approval(&mail_target(MACHINE), "only the id".to_owned())
+                .await,
+            expected
+        );
+        assert!(
+            matches!(route.writes().as_slice(),[(_,text,NativeMessageDelivery::Auto)] if text=="only the id")
+        );
+    }
+}

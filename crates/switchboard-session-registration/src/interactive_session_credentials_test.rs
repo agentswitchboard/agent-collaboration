@@ -81,6 +81,150 @@ const WORKSPACE: &str = "019f0000-0000-7000-8000-00000000b004";
 const APPROVAL: &str = "019f0000-0000-7000-8000-00000000b005";
 const OTHER: &str = "019f0000-0000-7000-8000-00000000b006";
 
+#[tokio::test]
+async fn interactive_admission_requires_active_matching_machine_program_and_endpoint() {
+    use router_clock::{ManualClock, RuntimeClock};
+    use switchboard_credentials_store::{
+        CredentialsStore, EnrollmentRowChange, EnrollmentRowWrite, SessionCredentialWrite,
+        StoredEnrollmentRow,
+    };
+    use workspace_ids::SessionRef;
+
+    let root = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2030-03-17T17:46:40Z".parse().unwrap()));
+    let now = clock.utc_now().timestamp_millis();
+    let mut store = CredentialsStore::open_in_directory_with_clock(root.path(), clock.as_ref())
+        .await
+        .unwrap();
+    let machine_id = store.load_or_create_machine_id(now).await.unwrap();
+    let pair = EnrollmentPair::new(
+        ORGANIZATION.parse().unwrap(),
+        "https://central.example/".parse().unwrap(),
+    )
+    .unwrap();
+    let calls = CentralWorkPort::for_registered_test_lane(
+        CentralCallHandle::default(),
+        pair,
+        machine_id.clone(),
+    );
+    let address = |name: &str| SessionRef {
+        machine_id: machine_id.clone(),
+        session_id: name.parse().unwrap(),
+    };
+    let applied = store
+        .write_enrollment_row(&machine_id, 0, now, |_| {
+            EnrollmentRowChange::<()>::Write(StoredEnrollmentRow::Active {
+                generation: 1,
+                organization_id: ORGANIZATION.into(),
+                deployment: "https://central.example/".into(),
+                enrollment_id: ENROLLMENT.into(),
+                owner_person_id: None,
+                sealed: vec![1; 30],
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(applied, EnrollmentRowWrite::Applied);
+    let store = Arc::new(tokio::sync::Mutex::new(store));
+    let sessions = InteractiveSessionCredentials::new(
+        calls,
+        KeychainDataKeyCustody::with_keychain(root.path().join("secrets"), Arc::new(FixtureKey)),
+        store.clone(),
+        None,
+        clock,
+    );
+    let codex = InteractiveHarness::Codex;
+    assert!(
+        !sessions
+            .is_admitted_interactive_session(&address("absent"), codex)
+            .await
+            .unwrap()
+    );
+    for (index, (name, program, endpoint, enrollment)) in [
+        (
+            "valid",
+            StoredCredentialHarness::Codex,
+            "codex-local",
+            ENROLLMENT,
+        ),
+        (
+            "wrong-program",
+            StoredCredentialHarness::Claude,
+            "codex-local",
+            ENROLLMENT,
+        ),
+        (
+            "wrong-endpoint",
+            StoredCredentialHarness::Codex,
+            "claude-local",
+            ENROLLMENT,
+        ),
+        (
+            "inactive",
+            StoredCredentialHarness::Codex,
+            "codex-local",
+            OTHER,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let target = address(name);
+        let row = SessionCredentialWrite::new(
+            format!("019f0000-0000-7000-8000-00000000da0{index}")
+                .parse()
+                .unwrap(),
+            machine_id.clone(),
+            ORGANIZATION.to_owned(),
+            enrollment.to_owned(),
+            WORKSPACE.parse().unwrap(),
+            program,
+            "019f0000-0000-7000-8000-00000000da11".into(),
+            endpoint.into(),
+            target.session_id.clone(),
+            vec![1; 32],
+        )
+        .unwrap();
+        store
+            .lock()
+            .await
+            .save_session_credential(&row, now)
+            .await
+            .unwrap();
+        // A mismatched program or endpoint must get past the session-only lookup.
+        assert_eq!(
+            sessions
+                .holds_active_credential(&target.session_id)
+                .await
+                .unwrap(),
+            enrollment == ENROLLMENT
+        );
+        assert_eq!(
+            sessions
+                .is_admitted_interactive_session(&target, codex)
+                .await
+                .unwrap(),
+            name == "valid",
+            "{name}"
+        );
+    }
+    let mut target = address("valid");
+    assert!(
+        !sessions
+            .is_admitted_interactive_session(&target, InteractiveHarness::Claude)
+            .await
+            .unwrap()
+    );
+    target.machine_id = OTHER.parse().unwrap();
+    assert_ne!(target.machine_id, machine_id);
+    assert!(
+        !sessions
+            .is_admitted_interactive_session(&target, codex)
+            .await
+            .unwrap()
+    );
+}
+
 struct FixtureKey;
 
 impl KeychainAccess for FixtureKey {

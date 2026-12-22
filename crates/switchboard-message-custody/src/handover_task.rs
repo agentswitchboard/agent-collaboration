@@ -309,6 +309,19 @@ impl HandoverRunner {
             ready = self.port.ready(target) => ready,
         };
         let Ok(ready) = ready else {
+            if matches!(ready, Err(crate::handover_notice::NoticeDeferred::NotOpen))
+                && let Some(port) = self.port.fallback_nudge()
+                && !self.stop.borrow().stopped
+                && self.clock.monotonic_now() < visit_deadline
+            {
+                use crate::fallback_nudge::{WaitingFallbackBatch, WaitingFallbackPayload};
+                port.enqueue_waiting(WaitingFallbackBatch {
+                    target: target.clone(),
+                    payload: WaitingFallbackPayload::Direct {
+                        message_ids: rows.into_iter().map(|row| row.message_id).collect(),
+                    },
+                });
+            }
             return Ok(RecipientTurn::Continue);
         };
         let now = self.clock.utc_now();
@@ -489,3 +502,7 @@ fn group_by_recipient<Row>(
     }
     groups
 }
+
+#[cfg(test)]
+#[path = "fallback_nudge_test.rs"]
+mod fallback_tests;

@@ -90,6 +90,7 @@ members = [
     "crates/switchboard-credentials-store",
     "crates/switchboard-machine-core-store",
     "crates/switchboard-message-custody",
+    "crates/switchboard-rex-delivery",
     "crates/collaboration-protocol",
     "crates/collaboration-central-core",
     "crates/collaboration-central-cloudflare",
@@ -191,6 +192,7 @@ fleet-store-sqlx = { path = "crates/fleet-store-sqlx", version = "0.1.156" }
 router-clock = { path = "crates/router-clock", version = "0.1.136" }
 switchboard-credentials-store = { path = "crates/switchboard-credentials-store", version = "0.1.179" }
 switchboard-machine-core-store = { path = "crates/switchboard-machine-core-store", version = "0.1.158" }
+switchboard-rex-delivery = { path = "crates/switchboard-rex-delivery", version = "0.1.253" }
 switchboard-message-custody = { path = "crates/switchboard-message-custody", version = "0.1.158" }
 switchboard-session-events = { path = "crates/switchboard-session-events", version = "0.1.158" }
 switchboard-session-log = { path = "crates/switchboard-session-log", version = "0.1.181" }

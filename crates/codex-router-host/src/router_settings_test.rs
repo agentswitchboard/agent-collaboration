@@ -297,3 +297,43 @@ fn d136_retired_sessions_does_not_disable_provider_or_port_settings() {
         28741
     );
 }
+
+#[test]
+fn rex_fallback_is_opt_in_and_does_not_break_existing_sections() {
+    use switchboard_rex_delivery::domain::RexFallbackConfig;
+    let root = tempfile::tempdir().unwrap();
+    let read = || {
+        read_router_settings_section::<RexFallbackConfig>(
+            root.path(),
+            RouterSettingsSection::RexFallback,
+        )
+        .unwrap()
+        .value
+        .unwrap_or_default()
+    };
+    assert!(!read().enabled);
+    write_settings(
+        root.path(),
+        r#"{"ports":{"router":28741},"rex_fallback":{"enabled":true}}"#,
+    );
+    let config = read();
+    assert!(config.enabled);
+    assert_eq!(
+        (
+            config.cooldown_secs,
+            config.focused_quiet_window_secs,
+            config.skip_when_focused,
+            config.rex_binary_path
+        ),
+        (60, 5, false, None)
+    );
+    assert!(
+        read_router_settings_section::<PortSettingsSection>(
+            root.path(),
+            RouterSettingsSection::Ports
+        )
+        .unwrap()
+        .value
+        .is_some()
+    );
+}

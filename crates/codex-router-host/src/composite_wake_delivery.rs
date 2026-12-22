@@ -49,18 +49,27 @@ impl WakeDeliveryTiers {
 }
 
 pub(crate) struct CompositeWakeDeliveryPort {
+    fallback: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     machine: MachineId,
     proof_provider: Arc<dyn LocalSessionProofProvider>,
     tiers: WakeDeliveryTiers,
 }
 
 impl CompositeWakeDeliveryPort {
+    pub(crate) fn with_fallback(
+        mut self,
+        fallback: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
+    ) -> Self {
+        self.fallback = fallback;
+        self
+    }
     pub(crate) fn new(
         machine: MachineId,
         proof_provider: Arc<dyn LocalSessionProofProvider>,
         tiers: WakeDeliveryTiers,
     ) -> Self {
         Self {
+            fallback: None,
             machine,
             proof_provider,
             tiers,
@@ -81,6 +90,17 @@ impl WakeDeliveryPort for CompositeWakeDeliveryPort {
                     WakeTierOutcome::NotMine => {}
                     WakeTierOutcome::Handled(outcome) => return outcome,
                 }
+            }
+            if let Some(port) = &self.fallback {
+                use switchboard_message_custody::fallback_nudge::{
+                    WaitingFallbackBatch, WaitingFallbackPayload,
+                };
+                port.enqueue_waiting(WaitingFallbackBatch {
+                    target: request.target,
+                    payload: WaitingFallbackPayload::Wake {
+                        message_ids: vec![request.message_id],
+                    },
+                });
             }
             // No harness runs the session now. The wake stays waiting for a later mark.
             Ok(WakeHandoverOutcome::Deferred)

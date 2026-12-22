@@ -568,3 +568,50 @@ async fn higher_generation_wake_target_change_between_scan_and_claim_blocks_old_
         }
     ));
 }
+
+#[tokio::test]
+async fn rex_slow_consumer_is_outside_the_two_second_wake_share() {
+    let fixture = ClaimFixture::new().await;
+    let stop = CustodyStop::new();
+    let clock = fixture.clock.clone();
+    let mut runner = WakeHandoverRunner::new(
+        None,
+        fixture.inbox.clone(),
+        clock.clone(),
+        stop.0.subscribe(),
+    );
+    let (send, mut recv) = mpsc::unbounded_channel();
+    let slow_clock = clock.clone();
+    let worker = tokio::spawn(async move {
+        let id = recv.recv().await.unwrap();
+        slow_clock.sleep_for(Duration::from_secs(10)).await;
+        id
+    });
+    let start = clock.monotonic_now();
+    let end = SyncTime::from_unix_millis(clock.now().unix_millis() + 2000);
+    assert!(
+        runner
+            .visit_mark(&ObserveOffer(send), end, &mut |error| panic!("{error:?}"))
+            .await
+    );
+    assert_eq!(clock.monotonic_now(), start);
+    clock
+        .not_due_check_now(start.after(Duration::from_secs(10)))
+        .await;
+    let scan = fixture
+        .inbox
+        .lock()
+        .await
+        .store
+        .scan_wake_handoffs()
+        .await
+        .unwrap();
+    assert!(
+        scan.healthy
+            .iter()
+            .any(|row| row.message_id == fixture.record.message_id
+                && row.handoff == WakeHandoff::Waiting)
+    );
+    clock.advance(Duration::from_secs(10)).unwrap();
+    assert_eq!(worker.await.unwrap(), fixture.record.message_id);
+}

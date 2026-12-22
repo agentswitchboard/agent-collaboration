@@ -45,13 +45,21 @@ pub enum OperatorRequest {
     UpdateCodex,
     /// Restart the retained router child.
     RestartRouter,
-    /// Admit a directly opened interactive chat. Without `approval_id` a new chat raises its
-    /// Mac owner's `session_admission` approval and stores nothing; with the approved id it
-    /// is registered with Central and given a persistent Hop 1 bearer token. Not a
-    /// lifecycle mutation.
+    /// Select a workspace for admission, poll an approval, or manage workspace defaults.
     SessionWorkspace {
         action: switchboard_session_registration::WorkspaceAction,
     },
+    /// Bind an already admitted interactive chat to its local Rex pane after checking
+    /// the operator socket peer. Failure leaves the session's admission intact.
+    BindRexSurface {
+        session_id: String,
+        harness: String,
+        rex_server: String,
+        rex_block: String,
+    },
+    /// Admit a directly opened interactive chat. A new chat first requests the Mac
+    /// owner's approval. With the approved id it registers with Central and receives
+    /// a persistent Hop 1 bearer token.
     AdmitSession {
         selection: Box<switchboard_session_registration::AdmissionSelection>,
         session_id: String,

@@ -593,22 +593,51 @@ impl InteractiveSessionCredentials {
         &self,
         session_id: &workspace_ids::SessionId,
     ) -> Result<bool, InteractiveAdmissionFailure> {
+        Ok(self
+            .active_interactive_credential(session_id)
+            .await?
+            .is_some())
+    }
+
+    /// Check the local machine and harness against the same credential that passed
+    /// the active enrollment and interactive ownership checks.
+    pub async fn is_admitted_interactive_session(
+        &self,
+        session: &workspace_ids::SessionRef,
+        harness: InteractiveHarness,
+    ) -> Result<bool, InteractiveAdmissionFailure> {
+        let credential = self
+            .active_interactive_credential(&session.session_id)
+            .await?;
+        Ok(credential.is_some_and(|row| {
+            row.machine_id == session.machine_id
+                && row.agent_program == harness.stored()
+                && row.endpoint_id == harness.endpoint_id()
+        }))
+    }
+
+    async fn active_interactive_credential(
+        &self,
+        session_id: &workspace_ids::SessionId,
+    ) -> Result<Option<StoredSessionCredential>, InteractiveAdmissionFailure> {
         let Some(credential) = self
             .credential_for(session_id)
             .await
             .map_err(|_| InteractiveAdmissionFailure::Store)?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(enrollment) = self.active_enrollment().await? else {
-            return Ok(false);
+            return Ok(None);
         };
         if !credential_uses_enrollment(&credential, &enrollment) {
-            return Ok(false);
+            return Ok(None);
         }
-        self.is_interactive(&credential)
+        let interactive = self
+            .is_interactive(&credential)
             .await
-            .map_err(|()| InteractiveAdmissionFailure::Store)
+            .map_err(|()| InteractiveAdmissionFailure::Store)?;
+        Ok(interactive.then_some(credential))
     }
 
     pub(super) async fn active_enrollment(

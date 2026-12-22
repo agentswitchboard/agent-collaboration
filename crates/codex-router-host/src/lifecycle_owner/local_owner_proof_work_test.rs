@@ -135,11 +135,13 @@ impl OperatorDispatch {
         let mut connection_tasks = tokio::task::JoinSet::new();
         handle_operator_work(
             OperatorWork {
+                peer: None,
                 request,
                 response: sender,
                 reexecuting_ack,
             },
             OperatorRuntimeContext {
+                rex_binding: None,
                 state: &mut self.state,
                 app_server: &mut app_server,
                 router_child: &mut router_child,

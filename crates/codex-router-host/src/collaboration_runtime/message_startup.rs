@@ -68,6 +68,7 @@ pub(super) struct HostMessageInventory {
 /// The services `start_message_services` composes for the collaboration application.
 #[derive(Default)]
 pub(super) struct HostMessageServices {
+    pub(super) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     pub(super) broker: Option<super::broker_composition::BrokerServing>,
     pub(super) system: Option<MessageSystem>,
     pub(super) messages: MessageOperations,
@@ -222,16 +223,22 @@ pub(super) async fn start_message_services(
     // The notice port reads the credentials store
     // through this slot and answers `Failed` (Central re-offers) until it is installed.
     let notice_credentials: crate::external_provider_supervisor::NoticeCredentials = Arc::default();
+    let enrolled_machine = enrollment.as_ref().map(|active| active.machine.clone());
+    let rex_binding = crate::rex_composition::compose_rex(
+        &router_root,
+        enrolled_machine.as_ref(),
+        Arc::downgrade(&interactive_sessions),
+        clock.clone(),
+        inventories.shutdown.clone(),
+    )?;
+    let fallback = rex_binding.as_ref().map(|binding| binding.fallback.clone());
     if let Some(supervisor) = &inventories.provider_supervisor {
-        events = events
-            .with_approval_notice_delivery(
-                supervisor.approval_notice_delivery_port(Arc::clone(&notice_credentials)),
-            )
-            .with_remote_create_executor(supervisor.remote_create_executor());
+        events = events.with_remote_create_executor(supervisor.remote_create_executor());
     }
     // Notices and wakes reach Codex threads and Claude Code terminals whether or not
     // managed providers run; a managed ACP owner, when there is one, is asked first.
     let push = Arc::new(crate::host_push_delivery::HostPushDelivery {
+        fallback: fallback.clone(),
         provider_supervisor: inventories.provider_supervisor.clone(),
         routes: inventories.host_text_routes,
         claude_sessions: claude_sessions_for_push,
@@ -239,6 +246,13 @@ pub(super) async fn start_message_services(
         proof_provider: proof_provider.clone(),
         clock: clock.clone(),
     });
+    events = events.with_approval_notice_delivery(Arc::new(
+        crate::composite_approval_notice_delivery::CompositeApprovalNoticeDeliveryPort::new(
+            enrolled_machine,
+            notice_credentials.clone(),
+            push.clone(),
+        ),
+    ));
     let wake_push = Arc::clone(&push);
     events = events
         .with_managed_notice(move |machine| push.notice_port(machine))
@@ -357,7 +371,8 @@ pub(super) async fn start_message_services(
     let calls = system.central_calls();
     let wake = WakeCoordinator::new(calls.clone(), proof_provider.clone(), clock.clone());
     let schedule = ScheduleCoordinator::new(calls.clone(), proof_provider.clone(), clock.clone());
-    let approval = ApprovalCoordinator::new(calls.clone(), proof_provider.clone(), clock.clone());
+    let approval = ApprovalCoordinator::new(calls.clone(), proof_provider.clone(), clock.clone())
+        .with_fallback_nudge(fallback);
     let warm_hooks: Vec<_> = inventories
         .provider_cache_warms
         .iter()
@@ -406,6 +421,7 @@ pub(super) async fn start_message_services(
         schedules: ScheduleOperations::new(admission.clone(), Arc::new(schedule), clock.clone()),
         approvals: ApprovalOperations::new(admission.clone(), Arc::new(approval), clock),
         keep_warm: KeepWarmOperations::new(admission, Arc::new(keep_warm)),
+        rex_binding,
         interactive_admission: Some(interactive_admission),
         session_admission_push_wake: Some(session_admission_push_wake),
         session_read,

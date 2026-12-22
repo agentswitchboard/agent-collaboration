@@ -32,6 +32,8 @@ const SECRET_BYTES: [u8; 32] = [7; 32];
 #[derive(Clone, Copy)]
 enum Script {
     Answer,
+    Visible,
+    EndedOnly,
     Lose,
     RejectProof,
     LinkDown,
@@ -74,7 +76,9 @@ impl ScriptedLink {
 
     fn outcome<Reply>(&self, reply: Reply) -> CentralWorkOutcome<Reply> {
         match self.script {
-            Script::Answer => CentralWorkOutcome::Answered(reply),
+            Script::Answer | Script::Visible | Script::EndedOnly => {
+                CentralWorkOutcome::Answered(reply)
+            }
             Script::Lose => CentralWorkOutcome::AnswerLost(CallEnding::Deadline),
             Script::RejectProof => {
                 CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::SessionProofNotAccepted)
@@ -96,10 +100,27 @@ impl ApprovalWorkLink for Arc<ScriptedLink> {
         _deadline: ClockInstant,
     ) -> WorkCall<'_, ListApprovalsForSessionReply> {
         self.record(&target, &call);
-        let reply = ListApprovalsForSessionReply::Page {
-            items: Vec::new(),
-            next: None,
+        let items = if matches!(self.script, Script::Visible | Script::EndedOnly) {
+            use switchboard_coordination_ports::approval_tools::{
+                ApprovalSummaryEnding, ApprovalSummaryState, RequestSummary,
+            };
+            let waiting = RequestSummary::from(&visible_request());
+            let ended = RequestSummary {
+                request_id: ENDED.parse().unwrap(),
+                state: ApprovalSummaryState::Ended {
+                    ending: ApprovalSummaryEnding::Decided,
+                },
+                ..waiting.clone()
+            };
+            if matches!(self.script, Script::EndedOnly) {
+                vec![ended]
+            } else {
+                vec![ended, waiting]
+            }
+        } else {
+            Vec::new()
         };
+        let reply = ListApprovalsForSessionReply::Page { items, next: None };
         Box::pin(std::future::ready(self.outcome(reply)))
     }
 
@@ -110,9 +131,14 @@ impl ApprovalWorkLink for Arc<ScriptedLink> {
         _deadline: ClockInstant,
     ) -> WorkCall<'_, ReadApprovalForSessionReply> {
         self.record(&target, &call);
-        Box::pin(std::future::ready(
-            self.outcome(ReadApprovalForSessionReply::NotVisible {}),
-        ))
+        let reply = if matches!(self.script, Script::Visible) {
+            ReadApprovalForSessionReply::Request {
+                view: Box::new(visible_request()),
+            }
+        } else {
+            ReadApprovalForSessionReply::NotVisible {}
+        };
+        Box::pin(std::future::ready(self.outcome(reply)))
     }
 
     fn decide(
@@ -365,4 +391,89 @@ fn a_proof_debug_print_never_shows_the_secret() {
     let printed = format!("{proof:?} {call:?}");
     let secret = serde_json::to_value(SessionSecret::from_bytes(&SECRET_BYTES)).unwrap();
     assert!(!printed.contains(secret.as_str().unwrap()), "{printed}");
+}
+
+const ENDED: &str = "019f0000-0000-7000-8000-000000000009";
+
+fn visible_request() -> switchboard_coordination_ports::approval_tools::RequestView {
+    serde_json::from_value(json!({
+        "kind":"providerApproval", "requestId":REQUEST, "sessionId":CENTRAL_SESSION,
+        "offer":{"title":"Read the plan","description":null,"subject":null,
+            "options":[{"id":1,"label":"Once","effect":"allow","lasts":{"kind":"thisRequest"}}]},
+        "state":{"kind":"waiting","status":"pending"},
+        "window":{"raisedAt":"2026-12-05T10:00:00Z","deadline":"2026-12-05T11:00:00Z"}
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn rex_observations_follow_successful_caller_scoped_approval_answers() {
+    #[derive(Default)]
+    struct Observations(Mutex<Vec<Vec<ApprovalRequestId>>>);
+    impl switchboard_message_custody::fallback_nudge::FallbackNudgePort for Observations {
+        fn enqueue_waiting(
+            &self,
+            _: switchboard_message_custody::fallback_nudge::WaitingFallbackBatch,
+        ) {
+        }
+        fn notify_inbox_read(
+            &self,
+            _: &SessionRef,
+            _: &[switchboard_message_custody::handover_notice::MessageId],
+        ) {
+        }
+        fn notify_approvals_observed(&self, target: &SessionRef, ids: &[ApprovalRequestId]) {
+            assert_eq!(target, caller().address());
+            self.0.lock().unwrap().push(ids.to_vec());
+        }
+    }
+    let observations = Arc::new(Observations::default());
+    let port = coordinator(Script::Answer, true)
+        .0
+        .with_fallback_nudge(Some(observations.clone()));
+    let caller = caller();
+    let visible = coordinator(Script::Visible, true)
+        .0
+        .with_fallback_nudge(Some(observations.clone()));
+    let request: ApprovalRequestId = REQUEST.parse().unwrap();
+    let cursor = Some(ENDED.parse().unwrap());
+    visible.read(&caller, request.clone()).await.unwrap();
+    assert_eq!(*observations.0.lock().unwrap(), [vec![request.clone()]]);
+    visible.list(&caller, None).await.unwrap();
+    visible.list(&caller, cursor.clone()).await.unwrap();
+    let ended_only = coordinator(Script::EndedOnly, true)
+        .0
+        .with_fallback_nudge(Some(observations.clone()));
+    ended_only.list(&caller, None).await.unwrap();
+    let page = vec![ENDED.parse().unwrap(), request.clone()];
+    let expected = vec![
+        vec![request],
+        page.clone(),
+        page,
+        vec![ENDED.parse().unwrap()],
+    ];
+    assert_eq!(*observations.0.lock().unwrap(), expected);
+    port.read(&caller, ENDED.parse().unwrap()).await.unwrap();
+    port.list(&caller, cursor).await.unwrap();
+    assert_eq!(
+        *observations.0.lock().unwrap(),
+        expected,
+        "an empty continuation cannot clear pending approvals"
+    );
+    observations.0.lock().unwrap().clear();
+    port.list(&caller, None).await.unwrap();
+    port.decide(&caller, decide_call()).await.unwrap();
+    port.pass_on(&caller, pass_on_call()).await.unwrap();
+    let lost = coordinator(Script::Lose, true)
+        .0
+        .with_fallback_nudge(Some(observations.clone()));
+    assert!(lost.list(&caller, None).await.is_err());
+    assert_eq!(
+        *observations.0.lock().unwrap(),
+        [
+            vec![],
+            vec![decide_call().request_id],
+            vec![pass_on_call().request_id]
+        ]
+    );
 }

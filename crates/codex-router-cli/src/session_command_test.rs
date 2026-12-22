@@ -597,3 +597,129 @@ async fn pending_admission_without_enrolled_origin_still_prints_approval_id_with
         SessionCommandError::MissingApprovalOrigin.to_string()
     );
 }
+
+#[tokio::test]
+async fn rex_binding_is_a_second_exchange_and_an_old_hosts_eof_preserves_admission() {
+    use crate::session_test_host::{select, serve_socket_script};
+    for accepted in [false, true] {
+        let root = operator_socket_root();
+        let summary = admitted_summary(root.path());
+        let bind: crate::session_test_host::ScriptedAnswer = Box::new(|request| {
+            HostTerminalResponse::new(
+                request,
+                TerminalClassification::Succeeded,
+                snapshot(),
+                "bound".into(),
+            )
+        });
+        let server = serve_socket_script(
+            root.path(),
+            vec![
+                Some(Box::new(select)),
+                Some(Box::new(move |request| {
+                    HostTerminalResponse::new(
+                        request,
+                        TerminalClassification::Succeeded,
+                        snapshot(),
+                        "admitted".into(),
+                    )
+                    .with_admitted_session(summary)
+                })),
+                accepted.then_some(bind),
+            ],
+        );
+        let context = crate::CliContext::new(vec![
+            ("CLAUDE_CODE_SESSION_ID".into(), "chat-9".into()),
+            ("REX_SERVER".into(), "unix:///private/rex.sock".into()),
+            (
+                "REX_BLOCK".into(),
+                "block:019f0000-0000-7000-8000-000000000009".into(),
+            ),
+        ]);
+        let mut stdout = Vec::new();
+        run_session_admit(
+            SessionAdmitArguments {
+                router_root: Some(root.path().into()),
+                json: true,
+                ..admit(None, None)
+            },
+            &context,
+            &idle_clock(),
+            &mut stdout,
+        )
+        .await
+        .unwrap();
+        let requests = server.await.unwrap();
+        assert!(
+            matches!(requests.as_slice(),[OperatorRequest::SessionWorkspace{..},OperatorRequest::AdmitSession{..},OperatorRequest::BindRexSurface{session_id,harness,..}] if session_id=="chat-9" && harness=="claude")
+        );
+        let value: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(value["rex_bound"], accepted);
+        assert_eq!(value["machineId"], MACHINE);
+    }
+}
+#[test]
+fn rex_never_binds_an_overridden_session_or_incomplete_environment() {
+    for missing in [
+        "REX_SERVER",
+        "REX_BLOCK",
+        "explicit",
+        "switchboard",
+        "mismatch",
+    ] {
+        let mut env = vec![
+            ("CLAUDE_CODE_SESSION_ID", "chat-9"),
+            ("REX_SERVER", "unix:///test"),
+            ("REX_BLOCK", "block:1"),
+        ];
+        env.retain(|(key, _)| *key != missing);
+        if missing == "switchboard" {
+            env.push((super::SWITCHBOARD_SESSION_VARIABLE, "chat-9"));
+        }
+        let context =
+            crate::CliContext::new(env.into_iter().map(|(k, v)| (k.into(), v.into())).collect());
+        let args = admit(
+            (missing == "explicit").then_some("chat-9"),
+            (missing == "mismatch").then_some("codex"),
+        );
+        let resolved = resolve_admission(&args, |k| context.env_var(k)).unwrap();
+        assert!(super::rex_binding_request(&args, &resolved, &context).is_none());
+    }
+}
+#[test]
+fn rex_pre_binding_codec_still_decodes_admit_but_refuses_the_new_variant() {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(rename_all = "snake_case", deny_unknown_fields)]
+    enum Before {
+        AdmitSession {
+            selection: Box<codex_router_host::AdmissionSelection>,
+            session_id: String,
+            workspace_id: String,
+            harness: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            approval_id: Option<String>,
+        },
+    }
+    let old = Before::AdmitSession {
+        selection: Box::new(crate::session_test_host::selection(false)),
+        session_id: "chat-9".into(),
+        workspace_id: WORKSPACE.into(),
+        harness: Some("claude".into()),
+        approval_id: None,
+    };
+    let frame = serde_json::json!({"protocol_version":1,"request":old});
+    let bytes = format!("{frame}\n");
+    let new = codex_router_host::decode_operator_request(bytes.as_bytes()).unwrap();
+    assert!(matches!(new, OperatorRequest::AdmitSession { .. }));
+    let encoded = codex_router_host::encode_operator_request(&new).unwrap();
+    let roundtrip: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(roundtrip, frame);
+    assert!(serde_json::from_value::<Before>(roundtrip["request"].clone()).is_ok());
+    let bind = OperatorRequest::BindRexSurface {
+        session_id: "chat-9".into(),
+        harness: "claude".into(),
+        rex_server: "unix:///test".into(),
+        rex_block: "block:1".into(),
+    };
+    assert!(serde_json::from_value::<Before>(serde_json::to_value(bind).unwrap()).is_err());
+}

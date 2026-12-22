@@ -1491,6 +1491,7 @@ dependencies = [
  "switchboard-message-custody",
  "switchboard-message-system",
  "switchboard-outbound-tls",
+ "switchboard-rex-delivery",
  "switchboard-router-broker",
  "switchboard-session-calls",
  "switchboard-session-command-service",
@@ -6602,6 +6603,26 @@ dependencies = [
  "rustls",
  "thiserror 2.0.18",
  "tokio",
+]
+
+[[package]]
+name = "switchboard-rex-delivery"
+version = "0.1.253"
+dependencies = [
+ "chrono",
+ "hegeltest",
+ "router-clock",
+ "rustix",
+ "serde",
+ "serde_json",
+ "switchboard-message-custody",
+ "switchboard-rex-delivery",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "workspace-ids",
 ]
 
 [[package]]

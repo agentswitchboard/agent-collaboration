@@ -564,6 +564,7 @@ impl CollaborationRuntime {
             provider_test_hub,
             external_provider_supervisor,
             mcp_tokens,
+            rex_binding: message_services.rex_binding,
             interactive_admission,
             provider_cache_warms,
             provider_delivery_route,

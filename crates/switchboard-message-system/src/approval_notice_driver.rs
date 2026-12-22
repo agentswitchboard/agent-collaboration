@@ -206,3 +206,29 @@ pub(crate) async fn deliver_through_gate(
 #[cfg(test)]
 #[path = "approval_notice_driver_test.rs"]
 mod tests;
+
+/// Drive a real notice and then take the shutdown gate in Host route tests.
+#[cfg(all(feature = "test-support", debug_assertions))]
+pub async fn deliver_then_shut_for_test(
+    port: &dyn ApprovalNoticeDeliveryPort,
+    session: CentralSessionId,
+    request: ApprovalRequestId,
+) -> ApprovalNoticeDelivery {
+    let gate = NoticeGate::default();
+    let mut result = None;
+    deliver_through_gate(
+        &gate,
+        port,
+        session,
+        request,
+        || true,
+        |answer| result = Some(answer),
+    )
+    .await;
+    gate.shut().await;
+    match result {
+        Some(Ok(ApprovalNoticeReply::Received {})) => ApprovalNoticeDelivery::Received,
+        Some(Ok(ApprovalNoticeReply::NotHere {})) => ApprovalNoticeDelivery::NotHere,
+        Some(Err(_)) | None => ApprovalNoticeDelivery::Failed,
+    }
+}
