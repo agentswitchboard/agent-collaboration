@@ -32,6 +32,24 @@ export interface StagingDeployMutationGuard {
   readonly neverTouchNames: readonly string[];
   readonly candidateNames: readonly string[];
 }
+const accountLabel = z
+  .string()
+  .min(1)
+  .refine((value): boolean => value === value.trim());
+const resourceNames = z.array(z.string().trim().min(1));
+const mutationGuardSchema = z.object({
+  approvedAccountId: accountLabel,
+  approvedAccountName: accountLabel.optional(),
+  fetchAccounts: z.custom((value): boolean => typeof value === "function"),
+  neverTouchNames: resourceNames,
+  candidateNames: resourceNames,
+});
+
+function assertValidMutationGuard(guard: unknown): asserts guard is StagingDeployMutationGuard {
+  if (!mutationGuardSchema.safeParse(guard).success)
+    throw new IncompleteListingError("malformedEnvelope");
+}
+
 type Inventory = z.infer<typeof inventorySchema>;
 export type DeployOutcome =
   | { readonly kind: "captureIncomplete"; readonly inventory: Inventory }
@@ -42,13 +60,14 @@ export class StagingDeploy {
   readonly declaration: Extract<Target, { kind: "staging" }>["deploy"];
   readonly receipt: Receipt;
   readonly productPin: string;
-  private readonly mutationGuard: StagingDeployMutationGuard | undefined;
+  private readonly mutationGuard: StagingDeployMutationGuard;
   constructor(
     declaration: Extract<Target, { kind: "staging" }>["deploy"],
     receipt: Receipt,
     productPin: string,
-    mutationGuard?: StagingDeployMutationGuard,
+    mutationGuard: StagingDeployMutationGuard,
   ) {
+    assertValidMutationGuard(mutationGuard);
     this.declaration = declaration;
     this.receipt = receipt;
     this.productPin = productPin;
@@ -73,6 +92,8 @@ export class StagingDeploy {
     return inventory;
   }
   async run(): Promise<DeployOutcome> {
+    const guard = this.mutationGuard;
+    assertValidMutationGuard(guard);
     if (
       (await fingerprint(this.declaration.executable.path)) !==
         this.declaration.executable.sha256 ||
@@ -82,8 +103,6 @@ export class StagingDeploy {
     const invocation = randomUUID();
     const before = await this.inventory();
     await this.receipt.save(`deployment-${invocation}-before.json`, before);
-    const guard = this.mutationGuard;
-    if (!guard) return this.deployAndReconcile(invocation, before);
     if (before.existingNames === undefined) throw new IncompleteListingError("malformedEnvelope");
     const accountsListing = await guard.fetchAccounts().catch((error: unknown): never => {
       if (error instanceof IncompleteListingError) throw error;

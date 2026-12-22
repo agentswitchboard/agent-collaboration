@@ -1,5 +1,8 @@
 import { parseArgs } from "node:util";
 import { z } from "zod";
+import type { Target } from "../declaration.ts";
+import type { Receipt } from "../receipt.ts";
+import { StagingDeploy, type StagingDeployMutationGuard } from "./staging-deploy.ts";
 import {
   assertCompleteCloudflarePage,
   fetchCompleteCloudflareListing,
@@ -83,14 +86,26 @@ export const cloudflareWorkerDeploymentSchema = z.object({
   versions: z.array(weightSchema).optional(),
 });
 
-interface InventoryInput {
+interface AccountListingOptions {
   readonly approvedAccountId: string;
   readonly approvedAccountName?: string;
-  readonly productPin: string;
-  readonly workerName?: string;
   readonly perPage?: number;
   readonly maxPages?: number;
+}
+interface InventoryInput extends AccountListingOptions {
+  readonly productPin: string;
+  readonly workerName?: string;
   readonly pinnedVersionId?: string;
+}
+interface MutationPolicy extends AccountListingOptions {
+  readonly neverTouchNames: readonly string[];
+  readonly candidateNames: readonly string[];
+}
+interface GuardedDeployOptions extends MutationPolicy {
+  readonly declaration: Extract<Target, { kind: "staging" }>["deploy"];
+  readonly receipt: Receipt;
+  readonly productPin: string;
+  readonly client: CloudflareApiClient;
 }
 type DurableNamespace = z.infer<typeof cloudflareDurableObjectNamespaceSchema>;
 type KvNamespace = z.infer<typeof cloudflareKvNamespaceSchema>;
@@ -198,21 +213,62 @@ function byResourceId(left: RawNamespace, right: RawNamespace): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-export async function listCloudflareStagingInventory(
+type ListResources = <TItem>(path: string, schema: z.ZodType<TItem>) => Promise<readonly TItem[]>;
+function createResourceLister(
   client: CloudflareApiClient,
-  input: InventoryInput,
-): Promise<InventoryResult> {
-  const { perPage, maxPages, approvedAccountId, approvedAccountName, workerName, pinnedVersionId } =
-    input;
-  function list<TItem>(path: string, schema: z.ZodType<TItem>): Promise<readonly TItem[]> {
+  { perPage, maxPages }: AccountListingOptions,
+): ListResources {
+  if (perPage !== undefined && (!Number.isSafeInteger(perPage) || perPage < 1))
+    throw new IncompleteListingError("malformedEnvelope");
+  return function list<TItem>(path: string, schema: z.ZodType<TItem>): Promise<readonly TItem[]> {
     return fetchCompleteCloudflareListing(
       (req): Promise<ApiResponse> =>
         client.fetchPage(path, perPage === undefined ? req : { ...req, perPage }),
       schema,
       { requireResultInfo: true, ...(maxPages === undefined ? {} : { maxPages }) },
     );
-  }
+  };
+}
+
+async function listAccounts(list: ListResources): Promise<InventoryResult["accountsListing"]> {
   const accounts = await list("/accounts", cloudflareAccountSchema);
+  return accounts.map(({ id, name }): InventoryResult["accountsListing"][number] =>
+    name === undefined ? { id } : { id, name },
+  );
+}
+
+export function createCloudflareStagingMutationGuard(
+  client: CloudflareApiClient,
+  input: MutationPolicy,
+): StagingDeployMutationGuard {
+  const { approvedAccountId, approvedAccountName, neverTouchNames, candidateNames } = input;
+  const list = createResourceLister(client, input);
+  return {
+    approvedAccountId,
+    ...(approvedAccountName === undefined ? {} : { approvedAccountName }),
+    neverTouchNames,
+    candidateNames,
+    fetchAccounts: (): Promise<InventoryResult["accountsListing"]> => listAccounts(list),
+  };
+}
+
+export function createGuardedStagingDeploy(options: GuardedDeployOptions): StagingDeploy {
+  return new StagingDeploy(
+    options.declaration,
+    options.receipt,
+    options.productPin,
+    createCloudflareStagingMutationGuard(options.client, options),
+  );
+}
+
+export async function listCloudflareStagingInventory(
+  client: CloudflareApiClient,
+  input: InventoryInput,
+): Promise<InventoryResult> {
+  const { perPage, maxPages, approvedAccountId, approvedAccountName, workerName, pinnedVersionId } =
+    input;
+  const list = createResourceLister(client, input);
+  const accounts = await listAccounts(list);
   const account = accounts[0];
   if (
     accounts.length !== 1 ||
@@ -255,9 +311,7 @@ export async function listCloudflareStagingInventory(
   for (const namespace of durableObjectNamespaces)
     if (namespace.name !== undefined) existingNames.add(namespace.name);
   return {
-    accountsListing: [
-      account.name === undefined ? { id: account.id } : { id: account.id, name: account.name },
-    ],
+    accountsListing: accounts,
     inventory: {
       complete: true,
       accountVerified: true,
@@ -278,9 +332,7 @@ export async function listCloudflareStagingInventory(
     },
   };
 }
-interface MutationInput<TResult> extends InventoryInput {
-  readonly neverTouchNames: readonly string[];
-  readonly candidateNames: readonly string[];
+interface MutationInput<TResult> extends InventoryInput, MutationPolicy {
   readonly onMutate: (inventory: CloudflareStagingInventory) => Promise<TResult>;
 }
 export async function executeGuardedStagingMutation<TResult>(

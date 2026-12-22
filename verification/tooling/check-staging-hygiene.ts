@@ -39,6 +39,18 @@ export interface StagingHygieneReport {
   readonly findings: readonly HygieneFinding[];
 }
 
+export interface StagingHygieneRootReceipt {
+  readonly rootIndex: number;
+  readonly ok: boolean;
+  readonly filesScanned: number;
+  readonly skippedSymlinks: number;
+  readonly skippedBinary: number;
+  readonly findingCount: number;
+}
+export interface MultiRootStagingHygieneReport extends StagingHygieneReport {
+  readonly roots: readonly StagingHygieneRootReceipt[];
+}
+
 type Detector = (line: string, onValue?: (value: string) => void) => boolean;
 type Rule = readonly [HygieneFindingCategory, string, Detector];
 
@@ -266,6 +278,31 @@ export function sweepStagingArtifacts(
   };
 }
 
+export function sweepStagingArtifactRoots(
+  rootDirs: readonly string[],
+  options: StagingHygieneOptions = {},
+): MultiRootStagingHygieneReport {
+  if (rootDirs.length === 0) throw new Error("Root required");
+  const reports = rootDirs.map((root): StagingHygieneReport =>
+    sweepStagingArtifacts(root, options),
+  );
+  return {
+    ok: reports.length > 0 && reports.every((item): boolean => item.ok),
+    filesScanned: reports.reduce((sum, item): number => sum + item.filesScanned, 0),
+    skippedSymlinks: reports.reduce((sum, item): number => sum + item.skippedSymlinks, 0),
+    skippedBinary: reports.reduce((sum, item): number => sum + item.skippedBinary, 0),
+    findings: reports.flatMap((item): readonly HygieneFinding[] => item.findings),
+    roots: reports.map((item, rootIndex): StagingHygieneRootReceipt => ({
+      rootIndex,
+      ok: item.ok,
+      filesScanned: item.filesScanned,
+      skippedSymlinks: item.skippedSymlinks,
+      skippedBinary: item.skippedBinary,
+      findingCount: item.findings.length,
+    })),
+  };
+}
+
 function runSweep(): number {
   const { values } = parseArgs({
     options: {
@@ -283,29 +320,20 @@ function runSweep(): number {
           .split(/\r?\n/)
           .map((line): string => line.trim())
           .filter((line): boolean => line !== "" && !line.startsWith("#"));
-  const reports = values.root.map((root): StagingHygieneReport =>
-    sweepStagingArtifacts(root, { privateIdentifiers }),
-  );
-  const filesScanned = reports.reduce((sum, item): number => sum + item.filesScanned, 0);
-  const skippedSymlinks = reports.reduce((sum, item): number => sum + item.skippedSymlinks, 0);
-  const skippedBinary = reports.reduce((sum, item): number => sum + item.skippedBinary, 0);
-  const findings = reports.flatMap((item): readonly HygieneFinding[] => item.findings);
-  const report: StagingHygieneReport = {
-    ok: filesScanned > 0 && !findings.length,
-    filesScanned,
-    skippedSymlinks,
-    skippedBinary,
-    findings,
-  };
+  const report = sweepStagingArtifactRoots(values.root, { privateIdentifiers });
   if (values.json) console.log(JSON.stringify(report));
   else {
-    for (const finding of findings)
+    for (const finding of report.findings)
       console.log(finding.file, finding.line, finding.category, finding.ruleId);
+    for (const root of report.roots) {
+      if (root.filesScanned === 0)
+        console.log(`Root ${root.rootIndex} uncovered (0 files scanned)`);
+    }
     console.log(
-      `Files scanned ${filesScanned}  Skipped binary ${skippedBinary}  Findings ${findings.length}`,
+      `Roots ${report.roots.length}  Files scanned ${report.filesScanned}  Skipped binary ${report.skippedBinary}  Findings ${report.findings.length}`,
     );
   }
-  return report.ok ? 0 : findings.length ? 1 : 2;
+  return report.ok ? 0 : report.findings.length > 0 ? 1 : 2;
 }
 if (import.meta.main) {
   try {
