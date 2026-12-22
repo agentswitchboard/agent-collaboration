@@ -168,6 +168,43 @@ pub(crate) struct CodexAppServerNoticeAdapter {
 }
 
 impl CodexAppServerNoticeAdapter {
+    pub(crate) async fn approval(
+        &self,
+        mail: &MailSessionRef,
+        prompt: String,
+    ) -> switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery {
+        use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
+        let Some(target) = local_codex_target(&self.machine, &self.codex_endpoint, mail) else {
+            return Answer::NotHere;
+        };
+        match self.route.presence(&target).await {
+            Ok(RoutePresence::Running) => {}
+            Ok(RoutePresence::NotMine | RoutePresence::NotRunning | RoutePresence::Wakeable) => {
+                return Answer::NotHere;
+            }
+            Ok(RoutePresence::LiveElsewhere { .. } | RoutePresence::Unreachable { .. })
+            | Err(_) => return Answer::Failed,
+        }
+        let Ok(text) = MessageText::try_from(prompt) else {
+            return Answer::Failed;
+        };
+        let result = self
+            .route
+            .write_host_text(CodexHostText {
+                target,
+                text,
+                mode: NativeMessageDelivery::Auto,
+                attempt: NoticeAttemptId::mint(self.clock.utc_now()),
+            })
+            .await;
+        match codex_write_verdict(&result) {
+            CodexWriteVerdict::Accepted => Answer::Received,
+            CodexWriteVerdict::SteerRefused
+            | CodexWriteVerdict::NotSubmitted
+            | CodexWriteVerdict::Unknown => Answer::Failed,
+        }
+    }
+
     pub(crate) fn new(
         route: Arc<dyn CodexHostTextRoute>,
         codex_endpoint: EndpointRef,

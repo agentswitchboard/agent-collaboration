@@ -52,6 +52,12 @@ pub enum OperatorRequest {
     SessionWorkspace {
         action: switchboard_session_registration::WorkspaceAction,
     },
+    BindRexSurface {
+        session_id: String,
+        harness: String,
+        rex_server: String,
+        rex_block: String,
+    },
     AdmitSession {
         selection: Box<switchboard_session_registration::AdmissionSelection>,
         session_id: String,

@@ -69,6 +69,62 @@ pub(super) async fn admit_interactive_session(
     let _sent = response.send(OperatorFrame::terminal(terminal)).await;
 }
 
+pub(super) async fn bind_rex_surface(
+    binding: Option<crate::rex_composition::RexHostBinding>,
+    peer: Option<(u32, i32)>,
+    request: OperatorRequest,
+    snapshot: HostSnapshot,
+    response: mpsc::Sender<OperatorFrame>,
+) {
+    use switchboard_rex_delivery::{domain::RexInteractiveHarness, registrar::RexBindRequest};
+    let bound = async {
+        let binding = binding?;
+        let (peer_uid, peer_pid) = peer?;
+        let OperatorRequest::BindRexSurface {
+            session_id,
+            harness,
+            rex_server,
+            rex_block,
+        } = &request
+        else {
+            return None;
+        };
+        let harness = match harness.as_str() {
+            "antigravity" => RexInteractiveHarness::Antigravity,
+            "claude" => RexInteractiveHarness::Claude,
+            "codex" => RexInteractiveHarness::Codex,
+            "cursor" => RexInteractiveHarness::Cursor,
+            _ => return None,
+        };
+        binding
+            .registrar
+            .bind(RexBindRequest {
+                session: workspace_ids::SessionRef {
+                    machine_id: binding.machine,
+                    session_id: session_id.parse().ok()?,
+                },
+                harness,
+                server: rex_server,
+                block: rex_block,
+                peer_uid,
+                peer_pid,
+            })
+            .await
+            .ok()
+    }
+    .await;
+    let (classification, message) = if bound.is_some() {
+        (TerminalClassification::Succeeded, "Rex surface bound")
+    } else {
+        (
+            TerminalClassification::Unavailable,
+            "Rex binding unavailable",
+        )
+    };
+    let terminal = HostTerminalResponse::new(request, classification, snapshot, message.into());
+    let _sent = response.send(OperatorFrame::terminal(terminal)).await;
+}
+
 #[cfg(test)]
 #[path = "session_admission_work_test.rs"]
 mod tests;

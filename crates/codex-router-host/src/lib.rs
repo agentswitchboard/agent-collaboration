@@ -20,6 +20,7 @@ mod claude_peer_notice_delivery;
 mod claude_provider_launch_environment;
 mod codex_app_server_notice_delivery;
 mod codex_conversation_recording_composition;
+mod composite_approval_notice_delivery;
 mod composite_notice_delivery;
 mod composite_wake_delivery;
 #[cfg(test)]
@@ -29,6 +30,7 @@ mod host_push_delivery;
 mod managed_owner_test_support;
 #[cfg(test)]
 mod push_delivery_test_support;
+mod rex_composition;
 pub use claude_code_peer_delivery_route::ClaudeCodePeerDeliveryRoute;
 mod codex_update_preparation;
 mod interactive_session_bearers;

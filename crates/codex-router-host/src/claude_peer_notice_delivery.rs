@@ -62,6 +62,30 @@ pub(crate) struct ClaudePeerTerminals {
 }
 
 impl ClaudePeerTerminals {
+    pub(crate) async fn approval(
+        &self,
+        target: &MailSessionRef,
+        prompt: &str,
+        rex_enabled: bool,
+    ) -> switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery {
+        use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
+        match self.lookup(target).await {
+            None | Some(Ok(PeerSessionLookup::Absent)) => Answer::NotHere,
+            Some(Ok(PeerSessionLookup::LiveUnsupported { .. })) if rex_enabled => Answer::NotHere,
+            Some(
+                Ok(PeerSessionLookup::Ambiguous { .. } | PeerSessionLookup::LiveUnsupported { .. })
+                | Err(_),
+            ) => Answer::Failed,
+            Some(Ok(PeerSessionLookup::Writable(peer))) => {
+                match self.writer.write_user_message(&peer, prompt).await {
+                    PeerSocketWriteOutcome::Written => Answer::Received,
+                    PeerSocketWriteOutcome::NotSubmitted { .. }
+                    | PeerSocketWriteOutcome::Unknown { .. } => Answer::Failed,
+                }
+            }
+        }
+    }
+
     /// `None` for another machine or a session id no Claude Code terminal can hold.
     async fn lookup(
         &self,
@@ -84,12 +108,20 @@ impl ClaudePeerTerminals {
 
 /// The Claude Code peer tier of notice handover.
 pub(crate) struct ClaudePeerNoticeAdapter {
+    rex_enabled: bool,
     terminals: ClaudePeerTerminals,
 }
 
 impl ClaudePeerNoticeAdapter {
+    pub(crate) fn with_rex(mut self, enabled: bool) -> Self {
+        self.rex_enabled = enabled;
+        self
+    }
     pub(crate) fn new(terminals: ClaudePeerTerminals) -> Self {
-        Self { terminals }
+        Self {
+            terminals,
+            rex_enabled: false,
+        }
     }
 }
 
@@ -107,6 +139,9 @@ impl ManagedNoticePort for ClaudePeerNoticeAdapter {
                 })
                     as Box<dyn ManagedNoticeRun>),
                 Some(Ok(PeerSessionLookup::Absent)) => Err(NoticeDeferred::NotOpen),
+                Some(Ok(PeerSessionLookup::LiveUnsupported { .. })) if self.rex_enabled => {
+                    Err(NoticeDeferred::NotOpen)
+                }
                 None
                 | Some(
                     Ok(
@@ -162,13 +197,19 @@ impl ManagedNoticeRun for ClaudePeerNoticeRun {
 /// The Claude Code peer tier of wake handover. A terminal has one way in, a user
 /// message, so `Auto` and `Steer` both write the wake and `Queue` waits.
 pub(crate) struct ClaudePeerWakeAdapter {
+    rex_enabled: bool,
     terminals: ClaudePeerTerminals,
     machine_label: MachineLabel,
 }
 
 impl ClaudePeerWakeAdapter {
+    pub(crate) fn with_rex(mut self, enabled: bool) -> Self {
+        self.rex_enabled = enabled;
+        self
+    }
     pub(crate) fn new(terminals: ClaudePeerTerminals, machine_label: MachineLabel) -> Self {
         Self {
+            rex_enabled: false,
             terminals,
             machine_label,
         }
@@ -218,6 +259,9 @@ impl WakeDeliveryTier for ClaudePeerWakeAdapter {
                 Some(Ok(PeerSessionLookup::Ambiguous { .. })) => Ok(WakeHandoverOutcome::Refused(
                     MessageRefusal::AmbiguousSession,
                 )),
+                Some(Ok(PeerSessionLookup::LiveUnsupported { .. })) if self.rex_enabled => {
+                    return WakeTierOutcome::NotMine;
+                }
                 Some(Ok(PeerSessionLookup::LiveUnsupported { .. }) | Err(_)) => {
                     Ok(WakeHandoverOutcome::Deferred)
                 }

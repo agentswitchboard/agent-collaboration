@@ -1,0 +1,36 @@
+[package]
+name = "switchboard-rex-delivery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[features]
+test-support = []
+
+[dependencies]
+chrono.workspace = true
+router-clock.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+switchboard-message-custody.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+workspace-ids.workspace = true
+
+[dev-dependencies]
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+router-clock = { workspace = true, features = ["test-support"] }
+switchboard-rex-delivery = { path = ".", features = ["test-support"] }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

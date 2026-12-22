@@ -366,3 +366,46 @@ fn a_proof_debug_print_never_shows_the_secret() {
     let secret = serde_json::to_value(SessionSecret::from_bytes(&SECRET_BYTES)).unwrap();
     assert!(!printed.contains(secret.as_str().unwrap()), "{printed}");
 }
+
+#[tokio::test]
+async fn rex_observations_follow_successful_caller_scoped_approval_answers() {
+    #[derive(Default)]
+    struct Observations(Mutex<Vec<Vec<ApprovalRequestId>>>);
+    impl switchboard_message_custody::fallback_nudge::FallbackNudgePort for Observations {
+        fn enqueue_waiting(
+            &self,
+            _: switchboard_message_custody::fallback_nudge::WaitingFallbackBatch,
+        ) {
+        }
+        fn notify_inbox_read(
+            &self,
+            _: &SessionRef,
+            _: &[switchboard_message_custody::handover_notice::MessageId],
+        ) {
+        }
+        fn notify_approvals_observed(&self, target: &SessionRef, ids: &[ApprovalRequestId]) {
+            assert_eq!(target, caller().address());
+            self.0.lock().unwrap().push(ids.to_vec());
+        }
+    }
+    let observations = Arc::new(Observations::default());
+    let port = coordinator(Script::Answer, true)
+        .0
+        .with_fallback_nudge(Some(observations.clone()));
+    let caller = caller();
+    port.list(&caller, None).await.unwrap();
+    port.decide(&caller, decide_call()).await.unwrap();
+    port.pass_on(&caller, pass_on_call()).await.unwrap();
+    let lost = coordinator(Script::Lose, true)
+        .0
+        .with_fallback_nudge(Some(observations.clone()));
+    assert!(lost.list(&caller, None).await.is_err());
+    assert_eq!(
+        *observations.0.lock().unwrap(),
+        [
+            vec![],
+            vec![decide_call().request_id],
+            vec![pass_on_call().request_id]
+        ]
+    );
+}

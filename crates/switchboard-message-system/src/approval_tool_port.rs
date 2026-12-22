@@ -109,6 +109,7 @@ impl ApprovalWorkLink for CentralWorkPort {
 
 /// One per Router: it holds no state of its own between calls.
 pub struct ApprovalCoordinator {
+    fallback_nudge: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     link: Box<dyn ApprovalWorkLink>,
     proof_provider: Arc<dyn LocalSessionProofProvider>,
     clock: Arc<dyn RuntimeClock>,
@@ -130,9 +131,25 @@ impl ApprovalCoordinator {
         clock: Arc<dyn RuntimeClock>,
     ) -> Self {
         Self {
+            fallback_nudge: None,
             link,
             proof_provider,
             clock,
+        }
+    }
+
+    #[must_use]
+    pub fn with_fallback_nudge(
+        mut self,
+        port: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
+    ) -> Self {
+        self.fallback_nudge = port;
+        self
+    }
+
+    fn observed(&self, caller: &AdmittedLocalSession, ids: &[ApprovalRequestId]) {
+        if let Some(port) = &self.fallback_nudge {
+            port.notify_approvals_observed(caller.address(), ids);
         }
     }
 
@@ -197,10 +214,16 @@ impl ApprovalCoordinationPort for ApprovalCoordinator {
         Box::pin(async move {
             let proof = self.required_proof(caller).await?;
             let (target, call) = session_call(proof, ListApprovalsForSessionRequest { cursor });
-            approval_reply(
+            let reply = approval_reply(
                 self.link.list(target, call, self.deadline()).await,
                 ApprovalLostAnswer::Read {},
-            )
+            )?;
+            let ListApprovalsForSessionReply::Page { items, .. } = &reply;
+            let ids: Vec<_> = items.iter().filter(|item| matches!(item.state, switchboard_coordination_ports::approval_tools::ApprovalSummaryState::Waiting {})).map(|item| item.request_id.clone()).collect();
+            if items.is_empty() || !ids.is_empty() {
+                self.observed(caller, &ids);
+            }
+            Ok(reply)
         })
     }
 
@@ -211,11 +234,20 @@ impl ApprovalCoordinationPort for ApprovalCoordinator {
     ) -> ApprovalOperationFuture<'call, ReadApprovalForSessionReply> {
         Box::pin(async move {
             let proof = self.required_proof(caller).await?;
-            let (target, call) = session_call(proof, ReadApprovalForSessionRequest { request_id });
-            approval_reply(
+            let (target, call) = session_call(
+                proof,
+                ReadApprovalForSessionRequest {
+                    request_id: request_id.clone(),
+                },
+            );
+            let reply = approval_reply(
                 self.link.read(target, call, self.deadline()).await,
                 ApprovalLostAnswer::Read {},
-            )
+            )?;
+            if matches!(reply, ReadApprovalForSessionReply::Request { .. }) {
+                self.observed(caller, &[request_id]);
+            }
+            Ok(reply)
         })
     }
 
@@ -226,11 +258,22 @@ impl ApprovalCoordinationPort for ApprovalCoordinator {
     ) -> ApprovalOperationFuture<'call, DecideApprovalAsSessionReply> {
         Box::pin(async move {
             let proof = self.required_proof(caller).await?;
+            let request_id = call.request_id.clone();
             let lost = ApprovalLostAnswer::Write {
                 operation_id: call.operation_id.clone(),
             };
             let (target, call) = session_call(proof, call.into_wire());
-            approval_reply(self.link.decide(target, call, self.deadline()).await, lost)
+            let reply =
+                approval_reply(self.link.decide(target, call, self.deadline()).await, lost)?;
+            if matches!(
+                reply,
+                DecideApprovalAsSessionReply::SavedDecision { .. }
+                    | DecideApprovalAsSessionReply::AlreadyDecided { .. }
+                    | DecideApprovalAsSessionReply::TooLate {}
+            ) {
+                self.observed(caller, &[request_id]);
+            }
+            Ok(reply)
         })
     }
 
@@ -241,11 +284,22 @@ impl ApprovalCoordinationPort for ApprovalCoordinator {
     ) -> ApprovalOperationFuture<'call, PassOnApprovalReply> {
         Box::pin(async move {
             let proof = self.required_proof(caller).await?;
+            let request_id = call.request_id.clone();
             let lost = ApprovalLostAnswer::Write {
                 operation_id: call.operation_id.clone(),
             };
             let (target, call) = session_call(proof, call.into_wire());
-            approval_reply(self.link.pass_on(target, call, self.deadline()).await, lost)
+            let reply =
+                approval_reply(self.link.pass_on(target, call, self.deadline()).await, lost)?;
+            if matches!(
+                reply,
+                PassOnApprovalReply::PassedOn { .. }
+                    | PassOnApprovalReply::AlreadyDecided { .. }
+                    | PassOnApprovalReply::TooLate {}
+            ) {
+                self.observed(caller, &[request_id]);
+            }
+            Ok(reply)
         })
     }
 }

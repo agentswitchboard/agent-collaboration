@@ -232,6 +232,12 @@ impl CollaborationLifecycle {
             .and_then(CollaborationRuntime::interactive_session_admission)
     }
 
+    pub(super) fn rex_binding(&self) -> Option<crate::rex_composition::RexHostBinding> {
+        self.runtime
+            .as_ref()
+            .and_then(|runtime| runtime.rex_binding.clone())
+    }
+
     pub(super) fn message_system_status(&self) -> Option<crate::MessageSystemObservation> {
         self.runtime
             .as_ref()

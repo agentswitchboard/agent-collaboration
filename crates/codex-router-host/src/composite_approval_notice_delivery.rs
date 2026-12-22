@@ -1,0 +1,122 @@
+//! Route the id-only prompt. Only a real control route can report receipt.
+use crate::{
+    codex_app_server_notice_delivery::CodexAppServerNoticeAdapter,
+    external_provider_supervisor::{NoticeCredentials, single_notice_prompt},
+    host_push_delivery::HostPushDelivery,
+};
+use futures_util::future::BoxFuture;
+use router_clock::{RuntimeClock, timeout};
+use std::{sync::Arc, time::Duration};
+use switchboard_message_custody::fallback_nudge::{
+    FallbackNudgePort, WaitingFallbackBatch, WaitingFallbackPayload,
+};
+use switchboard_message_system::approval_notice_driver::{
+    ApprovalNoticeDelivery as Answer, ApprovalNoticeDeliveryPort, ApprovalRequestId,
+    CentralSessionId,
+};
+use workspace_ids::SessionRef;
+
+const APPROVAL_TIER_WRITE_BUDGET: Duration = Duration::from_secs(5);
+type Lookup = Arc<
+    dyn Fn(CentralSessionId) -> BoxFuture<'static, Result<Option<SessionRef>, ()>> + Send + Sync,
+>;
+type Tier = Arc<dyn Fn(SessionRef, String) -> BoxFuture<'static, Answer> + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct CompositeApprovalNoticeDeliveryPort {
+    lookup: Lookup,
+    managed: Option<Arc<dyn ApprovalNoticeDeliveryPort>>,
+    codex: Tier,
+    claude: Tier,
+    fallback: Option<Arc<dyn FallbackNudgePort>>,
+    clock: Arc<dyn RuntimeClock>,
+}
+impl CompositeApprovalNoticeDeliveryPort {
+    pub(crate) fn new(credentials: NoticeCredentials, push: Arc<HostPushDelivery>) -> Self {
+        let managed = push
+            .provider_supervisor
+            .as_ref()
+            .map(|s| s.approval_notice_delivery_port(credentials.clone()));
+        let native = push.clone();
+        let peer = push.clone();
+        Self {
+            lookup: Arc::new(move |session| {
+                let slot = credentials.clone();
+                Box::pin(async move {
+                    let store = slot.get().ok_or(())?;
+                    let row = store
+                        .lock()
+                        .await
+                        .lookup_session_credential_by_central_id(&session)
+                        .await
+                        .map_err(|_| ())?;
+                    Ok(row.map(|r| SessionRef {
+                        machine_id: r.machine_id,
+                        session_id: r.agent_session_id,
+                    }))
+                })
+            }),
+            managed,
+            codex: Arc::new(move |target, prompt| {
+                let adapter = CodexAppServerNoticeAdapter::new(
+                    native.codex_route(),
+                    native.routes.codex_endpoint.clone(),
+                    target.machine_id.clone(),
+                    native.clock.clone(),
+                );
+                Box::pin(async move { adapter.approval(&target, prompt).await })
+            }),
+            claude: Arc::new(move |target, prompt| {
+                let terminals = peer.claude_terminals(&target.machine_id);
+                let enabled = peer.fallback.is_some();
+                Box::pin(async move { terminals.approval(&target, &prompt, enabled).await })
+            }),
+            fallback: push.fallback.clone(),
+            clock: push.clock.clone(),
+        }
+    }
+}
+impl ApprovalNoticeDeliveryPort for CompositeApprovalNoticeDeliveryPort {
+    fn deliver_notice(
+        &self,
+        session: CentralSessionId,
+        request_id: ApprovalRequestId,
+    ) -> BoxFuture<'static, Answer> {
+        let routes = self.clone();
+        Box::pin(async move {
+            let target = match (routes.lookup)(session.clone()).await {
+                Ok(Some(target)) => target,
+                Ok(None) => return Answer::NotHere,
+                Err(()) => return Answer::Failed,
+            };
+            if let Some(managed) = routes.managed {
+                let result = managed.deliver_notice(session, request_id.clone()).await;
+                if result != Answer::NotHere {
+                    return result;
+                }
+            }
+            for tier in [routes.codex, routes.claude] {
+                let write = tier(target.clone(), single_notice_prompt(&request_id));
+                let answer = timeout(routes.clock.as_ref(), APPROVAL_TIER_WRITE_BUDGET, write)
+                    .await
+                    .unwrap_or(Answer::Failed);
+                if answer != Answer::NotHere {
+                    return answer;
+                }
+            }
+            if let Some(port) = routes.fallback {
+                port.enqueue_waiting(WaitingFallbackBatch {
+                    target,
+                    payload: WaitingFallbackPayload::ApprovalNotice {
+                        approval_ids: vec![request_id],
+                    },
+                });
+            }
+            Answer::NotHere
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "composite_approval_notice_delivery_test.rs"]
+mod tests;

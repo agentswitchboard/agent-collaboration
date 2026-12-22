@@ -281,3 +281,53 @@ async fn a_supervisor_without_the_session_lets_the_wake_reach_the_open_terminal(
     assert_eq!(asked(&log), vec!["codex"]);
     assert_eq!(writer.writes().len(), 1);
 }
+
+#[tokio::test]
+async fn rex_hint_requires_current_generation_and_three_nonowners() {
+    use switchboard_message_custody::fallback_nudge::{
+        FallbackNudgePort, WaitingFallbackBatch, WaitingFallbackPayload,
+    };
+    struct Sink(tokio::sync::mpsc::Sender<WaitingFallbackBatch>);
+    impl FallbackNudgePort for Sink {
+        fn enqueue_waiting(&self, batch: WaitingFallbackBatch) {
+            self.0.try_send(batch).unwrap();
+        }
+        fn notify_inbox_read(&self, _: &workspace_ids::SessionRef, _: &[workspace_ids::MessageId]) {
+        }
+        fn notify_approvals_observed(
+            &self,
+            _: &workspace_ids::SessionRef,
+            _: &[workspace_ids::ApprovalRequestId],
+        ) {
+        }
+    }
+    for (generation, claude, expect_hint) in [
+        (GENERATION, WakeTierOutcome::NotMine, true),
+        (OTHER_MACHINE, WakeTierOutcome::NotMine, false),
+        (GENERATION, BUSY, false),
+    ] {
+        let log = Log::default();
+        let (send, mut recv) = tokio::sync::mpsc::channel(1);
+        let adapter = composite(
+            ScriptedProof::Issued(generation),
+            WakeDeliveryTiers {
+                managed_acp: None,
+                codex_app_server: tier(&log, "codex", WakeTierOutcome::NotMine),
+                claude_peer: tier(&log, "claude", claude),
+            },
+        )
+        .with_fallback(Some(Arc::new(Sink(send))));
+        let request = wake_request(MessageDelivery::Auto, true);
+        let expected = WaitingFallbackBatch {
+            target: request.target.clone(),
+            payload: WaitingFallbackPayload::Wake {
+                message_ids: vec![request.message_id.clone()],
+            },
+        };
+        let answer = adapter.deliver_wake(request).await.unwrap();
+        if expect_hint {
+            assert_eq!(answer, WakeHandoverOutcome::Deferred);
+        }
+        assert_eq!(recv.try_recv().ok(), expect_hint.then_some(expected));
+    }
+}

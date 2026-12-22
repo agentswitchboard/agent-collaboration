@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 70] = [
+const LAYER_POLICY: [(&str, &[&str]); 71] = [
     workspace_boundaries::ACCOUNT_CONTRACTS,
     workspace_boundaries::ACCOUNT_MACHINES,
     ("switchboard-local-peer-auth", &[]),
@@ -526,8 +526,19 @@ const LAYER_POLICY: [(&str, &[&str]); 70] = [
         &["switchboard-session-payloads"],
     ),
     (
+        "switchboard-rex-delivery",
+        &[
+            "fleet-identity-protocol",
+            "router-clock",
+            "switchboard-message-custody",
+            "workspace-ids",
+            "workspace-model",
+        ],
+    ),
+    (
         "codex-router-host",
         &[
+            "switchboard-rex-delivery",
             "switchboard-router-broker",
             "switchboard-machine-core-store",
             "switchboard-approval-custody",

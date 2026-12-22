@@ -187,6 +187,7 @@ pub enum CollaborationFailure {
     TailnetExposure(#[source] io::Error),
 }
 pub struct CollaborationRuntime {
+    pub(crate) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
     message_system: Option<switchboard_message_system::MessageSystem>,
     owner_human_id: Option<message_board::HumanId>,

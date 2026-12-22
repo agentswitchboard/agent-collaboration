@@ -85,6 +85,7 @@ pub async fn serve_one_operator_exchange(
     handle_operator_work(
         work,
         OperatorRuntimeContext {
+            rex_binding: None,
             state: &mut state,
             app_server: &mut app_server,
             router_child: &mut router_child,

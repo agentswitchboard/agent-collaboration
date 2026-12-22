@@ -48,6 +48,7 @@ switchboard-credentials-store.workspace = true
 switchboard-session-events.workspace = true
 switchboard-session-store.workspace = true
 switchboard-message-custody.workspace = true
+switchboard-rex-delivery.workspace = true
 switchboard-message-system.workspace = true
 switchboard-session-registration.workspace = true
 switchboard-session-read-service.workspace = true
@@ -92,6 +93,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+switchboard-rex-delivery = { workspace = true, features = ["test-support"] }
 reach-test-support.workspace = true
 codex-router-antigravity-pool = { workspace = true, features = ["test-support"] }
 central-engine-test-support.workspace = true
