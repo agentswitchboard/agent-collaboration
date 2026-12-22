@@ -198,7 +198,16 @@ const APPROVAL_HOLDER: (&str, &[&str]) = (
     ],
 );
 
-const PURE_CRATES: [(&str, &[&str]); 11] = [
+pub(super) const ACCOUNT_CONTRACTS: (&str, &[&str]) =
+    ("switchboard-account-contracts", &["workspace-ids"]);
+pub(super) const ACCOUNT_MACHINES: (&str, &[&str]) = (
+    "switchboard-account-machines",
+    &["state-machine-core", ACCOUNT_CONTRACTS.0],
+);
+
+const PURE_CRATES: [(&str, &[&str]); 13] = [
+    ACCOUNT_CONTRACTS,
+    ACCOUNT_MACHINES,
     ("workspace-ids", &[]),
     (
         "workspace-model",
@@ -266,6 +275,32 @@ pub(super) use checks::{
     check_boundaries, check_declared_session_owner_edges, check_declared_session_read_edges,
     check_harness_layers, is_effectful,
 };
+
+#[test]
+fn account_layers_reject_drivers_and_adapters_even_through_another_package() {
+    for (root, _) in [ACCOUNT_CONTRACTS, ACCOUNT_MACHINES] {
+        for forbidden in [
+            "fleet-identity-protocol",
+            "message-board",
+            "sqlx",
+            "tokio",
+            "codex-router-proxy",
+            "codex-router-host",
+            "codex-account-adapter",
+            "sixth-account-adapter",
+            "acp-provider-adapters",
+            "switchboard-harness-contracts",
+        ] {
+            for kind in [DependencyKind::Normal, DependencyKind::Build] {
+                let violation = check_boundaries(&graph(&[(root, forbidden, kind)])).unwrap_err();
+                assert!(violation.to_string().contains(forbidden), "{violation}");
+            }
+            let tree = format!("{root} v1\nintermediate v1\n{forbidden} v1");
+            let violation = check_package_tree_output(&tree, &[], root).unwrap_err();
+            assert!(violation.to_string().contains(forbidden), "{violation}");
+        }
+    }
+}
 
 #[test]
 fn pure_package_tree_rejects_effectful_transitive_dependencies() {

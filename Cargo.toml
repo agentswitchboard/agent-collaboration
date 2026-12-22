@@ -22,6 +22,8 @@ members = [
     "crates/central-storage",
     "crates/central-engine-model",
     "crates/state-machine-core",
+    "crates/switchboard-account-contracts",
+    "crates/switchboard-account-machines",
     "crates/provider-session-machines",
     "crates/switchboard-approval-holder",
     "crates/switchboard-approval-custody",
@@ -132,6 +134,8 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+switchboard-account-contracts = { path = "crates/switchboard-account-contracts", version = "0.1.253" }
+switchboard-account-machines = { path = "crates/switchboard-account-machines", version = "0.1.253" }
 approval-request-protocol = { path = "crates/approval-request-protocol", version = "0.1.158" }
 switchboard-approval-holder = { path = "crates/switchboard-approval-holder", version = "0.1.158" }
 switchboard-approval-custody = { path = "crates/switchboard-approval-custody", version = "0.1.179" }

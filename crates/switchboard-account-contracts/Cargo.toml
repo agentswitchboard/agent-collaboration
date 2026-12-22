@@ -1,0 +1,17 @@
+[package]
+name = "switchboard-account-contracts"
+autotests = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+workspace-ids.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+uuid = { version = "1.26.0", default-features = false }
+zeroize.workspace = true
