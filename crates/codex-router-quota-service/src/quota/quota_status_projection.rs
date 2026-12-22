@@ -2,7 +2,7 @@
 use super::QuotaRunRateEstimate;
 use super::{
     AccountAvailability, AccountId, Digest, QuotaEvidenceFreshness, QuotaSelectedAccountViewModel,
-    QuotaStatusAccountViewModel, QuotaStatusReport, QuotaStatusRow, QuotaStatusViewModel, Sha256,
+    QuotaStatusAccountViewModel, QuotaStatusReport, QuotaStatusRow, QuotaStatusViewModel, Sha512,
     V1_SHORT_WINDOW_SECONDS, V1_WEEKLY_WINDOW_SECONDS, active_clients_label,
     oauth_maintenance_state, quota_account_list_window_summary, quota_account_status,
     quota_connection_rate_summary, quota_display_pace_snapshot, quota_pace_summary,
@@ -103,7 +103,10 @@ pub fn quota_status_view_model(
 }
 
 fn account_display_tag(account_id: &AccountId) -> String {
-    let digest = Sha256::digest(account_id.as_str().as_bytes());
+    let digest = Sha512::new()
+        .chain_update(b"switchboard/quota-account-display-tag/v1\0")
+        .chain_update(account_id.as_str().as_bytes())
+        .finalize();
     digest
         .iter()
         .take(4)

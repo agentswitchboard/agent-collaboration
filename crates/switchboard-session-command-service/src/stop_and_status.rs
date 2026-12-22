@@ -12,7 +12,7 @@ use switchboard_session_log::{
     CommandEndOutcome, CommandEvent, CommandReceipt, ReceiptAction, RetiredStageEnd,
     SessionLogEventPayload,
 };
-use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId};
+use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha512Hex, TurnId};
 
 use crate::command_core::{Admitted, CommandCore, EffectCheck, OwnerState, UnrecordedStop};
 use crate::command_ports::StopOutcome;
@@ -25,7 +25,7 @@ impl CommandCore {
         state: &mut OwnerState,
         admitted: &Admitted,
         request_id: &str,
-        digest: &Sha256Hex,
+        digest: &Sha512Hex,
         target: &TurnId,
     ) -> CommandEnding {
         let running = self
@@ -62,7 +62,7 @@ impl CommandCore {
         }
         let receipt = CommandReceipt {
             sender: admitted.person.clone(),
-            content_sha256: digest.clone(),
+            content_sha512: digest.clone(),
             action: ReceiptAction::Interrupt {
                 turn_id: target.clone(),
             },
@@ -178,7 +178,7 @@ impl CommandCore {
         state: &mut OwnerState,
         admitted: &Admitted,
         request_id: &str,
-        digest: &Sha256Hex,
+        digest: &Sha512Hex,
         target: &TurnId,
     ) -> CommandEnding {
         if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
@@ -189,7 +189,7 @@ impl CommandCore {
             request_id.to_owned(),
             UnrecordedStop {
                 sender: admitted.person.clone(),
-                content_sha256: digest.clone(),
+                content_sha512: digest.clone(),
                 turn_id: target.clone(),
             },
         );

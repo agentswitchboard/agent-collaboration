@@ -45,7 +45,7 @@ use switchboard_session_command_service::{
     AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
     CommandAgentPort, CommandLimits, CommandServiceParts, CommandStep, CommandStepProbe,
     ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome,
-    SessionCommandService, StopOutcome, sha256_hex,
+    SessionCommandService, StopOutcome, sha512_hex,
 };
 use switchboard_session_events::{RecordingBudget, SessionLogWriter};
 use switchboard_session_log::{
@@ -492,7 +492,7 @@ impl ChildRun<'_> {
                 command: CommandEvent::Received {
                     receipt: CommandReceipt {
                         sender: PERSON.parse().expect("person"),
-                        content_sha256: sha256_hex(b"never saved"),
+                        content_sha512: sha512_hex(b"never saved"),
                         action: ReceiptAction::ResumeQueue,
                     },
                 },
@@ -608,7 +608,7 @@ async fn stage(
                 settings: PromptSettings::unchanged(),
                 encoded_len: NonZeroU64::new(u64::try_from(BODY.len()).expect("len"))
                     .expect("positive"),
-                sha256_hex: sha256_hex(BODY.as_bytes()),
+                sha512_hex: sha512_hex(BODY.as_bytes()),
                 media_type: "text/plain".into(),
                 name: "paste.txt".into(),
                 is_text: true,

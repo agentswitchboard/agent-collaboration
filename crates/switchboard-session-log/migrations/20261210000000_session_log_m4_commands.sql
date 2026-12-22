@@ -15,7 +15,7 @@ CREATE TABLE session_command_receipts (
     history_id TEXT NOT NULL REFERENCES session_histories (history_id),
     request_id TEXT NOT NULL, -- The sender's UUIDv7 for the command.
     sender_person_id TEXT NOT NULL, -- The person Central admitted, never a name in the request.
-    content_sha256 TEXT, -- The admitted content's digest; NULL for a retired request id,
+    content_sha512 TEXT, -- The admitted content's digest; NULL for a retired request id,
     -- which names no content.
     receipt_state TEXT NOT NULL, -- The newest receipt event's state.
     receipt_event_id TEXT NOT NULL REFERENCES session_events (event_id), -- The first receipt.
@@ -60,7 +60,7 @@ CREATE TABLE session_body_blobs (
     blob_id TEXT PRIMARY KEY NOT NULL, -- The Router's UUIDv7, named by the reference.
     session_log_id TEXT NOT NULL REFERENCES session_headers (session_log_id),
     request_id TEXT NOT NULL, -- The command whose prompt it belongs to.
-    sha256_hex TEXT NOT NULL,
+    sha512_hex TEXT NOT NULL,
     media_type TEXT NOT NULL,
     name TEXT NOT NULL,
     full_bytes INTEGER NOT NULL,

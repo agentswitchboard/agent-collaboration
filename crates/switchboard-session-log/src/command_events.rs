@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use switchboard_session_payloads::{
-    CommandReceiptState, CommandRefusalCode, ItemId, LargeBodyRef, Sha256Hex, StageId, TurnId,
+    CommandReceiptState, CommandRefusalCode, ItemId, LargeBodyRef, Sha512Hex, StageId, TurnId,
 };
 use workspace_ids::{PersonId, RequestId, TicketSigningKeyId, WorkspaceId};
 
@@ -108,7 +108,7 @@ pub enum QueueChangeKind {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CommandReceipt {
     pub sender: PersonId,
-    pub content_sha256: Sha256Hex,
+    pub content_sha512: Sha512Hex,
     pub action: ReceiptAction,
 }
 
@@ -244,7 +244,7 @@ pub enum CommandEvent {
     /// Refused with the reason, for a sender who may drive (R62).
     Refused {
         sender: PersonId,
-        content_sha256: Sha256Hex,
+        content_sha512: Sha512Hex,
         reason: CommandRefusalCode,
     },
     /// One waiting entry changed, by this command (R67) or by its expiry.

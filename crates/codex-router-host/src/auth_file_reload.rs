@@ -5,7 +5,7 @@
 use std::{convert::Infallible, future::Future, path::Path, pin::Pin, time::Duration};
 
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use tokio::sync::watch;
 
 use crate::login_reload_outcome::LoginReloadOutcome;
@@ -138,9 +138,9 @@ async fn debounce_auth_events(
 
 /// Only fingerprints and the account id survive decoding, never token strings.
 struct AuthRevision {
-    revision: [u8; 32],
+    revision: [u8; 64],
     account_id: String,
-    access_digest: [u8; 32],
+    access_digest: [u8; 64],
 }
 
 #[derive(Deserialize)]
@@ -185,8 +185,12 @@ async fn read_revision(path: &Path) -> Result<AuthRevision, &'static str> {
         return Err("failed: auth.json has empty ChatGPT account or access token");
     }
     Ok(AuthRevision {
-        revision: Sha256::digest(&bytes).into(),
+        revision: Sha512::digest(&bytes).into(),
         account_id: tokens.account_id,
-        access_digest: Sha256::digest(tokens.access_token.as_bytes()).into(),
+        access_digest: Sha512::digest(tokens.access_token.as_bytes()).into(),
     })
 }
+
+#[cfg(test)]
+#[path = "auth_file_reload_test.rs"]
+mod tests;

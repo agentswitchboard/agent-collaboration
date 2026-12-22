@@ -20,7 +20,9 @@ use zeroize::Zeroizing;
 use crate::{
     FleetCredentialError, FleetCredentialStore, FleetLoginError, FleetTarget, FleetTargetError,
     dpop_proof::{DpopKey, ProofRequest, oauth_nonce, sha256_base64url},
-    fleet_credential::{TokenGrant, exchange_token, load_item, save_login},
+    fleet_credential::{
+        OwnedExpectedCredential, TokenGrant, exchange_token, load_item, save_login,
+    },
 };
 
 const AUTHORIZATION_BUDGET: Duration = Duration::from_secs(300);
@@ -77,9 +79,12 @@ pub(crate) async fn login(
     .map_err(|_| FleetLoginError::Deadline)?
     .map_err(FleetCredentialError::from)?;
 
-    // The expected item is the raw bytes loaded above, never decoded, so a login
-    // replaces an item this build cannot read.
-    save_login(store, expected_item, private_key, tokens).await?;
+    // Explicit login can replace even an unreadable or unlabeled existing item.
+    let expected = match expected_item {
+        Some(loaded) => OwnedExpectedCredential::ReplaceExisting(loaded),
+        None => OwnedExpectedCredential::Absent,
+    };
+    save_login(store, expected, private_key, tokens).await?;
     Ok(())
 }
 

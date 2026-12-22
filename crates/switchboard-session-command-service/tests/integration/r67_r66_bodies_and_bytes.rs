@@ -11,7 +11,7 @@ use switchboard_session_calls::{
     CommandEnding, CommandResponse, FinalizeStageRequest, PromptSettings, PulledBackPart,
     QueueChange, ReadContractVersion, SessionCallResponse, StageResponse, StagedVerb,
 };
-use switchboard_session_command_service::{CommandLimits, sha256_hex};
+use switchboard_session_command_service::{CommandLimits, sha512_hex};
 use switchboard_session_log::{AdmittedPart, BodyBlobRead};
 use switchboard_session_payloads::{BodyBlobId, CommandRefusalCode};
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
@@ -52,7 +52,7 @@ async fn stage(
                 settings: PromptSettings::unchanged(),
                 encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("len"))
                     .expect("positive"),
-                sha256_hex: sha256_hex(body.as_bytes()),
+                sha512_hex: sha512_hex(body.as_bytes()),
                 media_type: "text/plain".into(),
                 name: "paste.txt".into(),
                 is_text: true,
@@ -203,7 +203,7 @@ async fn a_pulled_back_staged_prompt_returns_its_body_whole_and_a_repeat_after_r
     );
     assert_eq!(body_ref.blob_id, blob_id);
     assert_eq!(body_ref.full_bytes.get(), 2048);
-    assert_eq!(body_ref.sha256_hex, sha256_hex(body.as_bytes()));
+    assert_eq!(body_ref.sha512_hex, sha512_hex(body.as_bytes()));
     let whole = BodyRangeBody::Range {
         offset: 0,
         total_bytes: 2048,

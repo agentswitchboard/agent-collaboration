@@ -6,7 +6,7 @@ use switchboard_session_log::{
     CommandEndOutcome, CommandEvent, CommandReceipt, PromptVerb, QueueChangeKind, QueuePauseReason,
     ReceiptAction, SessionLogKey, WaitingEntryChange, WaitingState,
 };
-use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId};
+use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha512Hex, TurnId};
 
 use crate::command_core::{Admitted, CommandCore, OwnerState};
 use crate::command_steps::CommandStep;
@@ -21,7 +21,7 @@ impl CommandCore {
         state: &mut OwnerState,
         admitted: &Admitted,
         request_id: &str,
-        digest: &Sha256Hex,
+        digest: &Sha512Hex,
         named: EntryChange,
     ) -> CommandEnding {
         // Check 2 (R70): a change that waited behind another command is checked again.
@@ -93,7 +93,7 @@ impl CommandCore {
         };
         let receipt = CommandReceipt {
             sender: admitted.person.clone(),
-            content_sha256: digest.clone(),
+            content_sha512: digest.clone(),
             action: ReceiptAction::QueueChange {
                 target_request_id: target.clone(),
                 expected_version,
@@ -155,7 +155,7 @@ impl CommandCore {
         state: &mut OwnerState,
         admitted: &Admitted,
         request_id: &str,
-        digest: &Sha256Hex,
+        digest: &Sha512Hex,
     ) -> CommandEnding {
         // Check 2 (R70): a resume that waited behind another command is checked again.
         if let Some(refused) = self
@@ -166,7 +166,7 @@ impl CommandCore {
         }
         let receipt = CommandReceipt {
             sender: admitted.person.clone(),
-            content_sha256: digest.clone(),
+            content_sha512: digest.clone(),
             action: ReceiptAction::ResumeQueue,
         };
         let Ok(numbers) = self

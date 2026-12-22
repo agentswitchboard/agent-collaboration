@@ -3,7 +3,7 @@
 //! after the event that records its prompt ended before it was placed.
 
 use sqlx::{Row, SqliteConnection};
-use switchboard_session_payloads::{BodyBlobId, Item, ItemBody, Sha256Hex, UserBody};
+use switchboard_session_payloads::{BodyBlobId, Item, ItemBody, Sha512Hex, UserBody};
 
 use crate::{SessionLogKey, SessionLogStoreError, session_rows::stored_flag};
 
@@ -13,7 +13,7 @@ pub struct BodyBlobInput {
     pub blob_id: BodyBlobId,
     pub session_key: SessionLogKey,
     pub request_id: String,
-    pub sha256_hex: Sha256Hex,
+    pub sha512_hex: Sha512Hex,
     pub media_type: String,
     pub name: String,
     pub is_text: bool,
@@ -56,14 +56,14 @@ pub(crate) async fn insert_body(
         return Ok(false);
     };
     sqlx::query(
-        "INSERT INTO session_body_blobs (blob_id, session_log_id, request_id, sha256_hex, media_type, name, \
+        "INSERT INTO session_body_blobs (blob_id, session_log_id, request_id, sha512_hex, media_type, name, \
          full_bytes, is_text, body, released, created_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
     )
     .bind(input.blob_id.as_str())
     .bind(&session_log_id)
     .bind(&input.request_id)
-    .bind(input.sha256_hex.as_str())
+    .bind(input.sha512_hex.as_str())
     .bind(&input.media_type)
     .bind(&input.name)
     .bind(i64::try_from(input.body.len()).map_err(|_| SessionLogStoreError::InvalidRow("full_bytes"))?)
@@ -94,6 +94,16 @@ pub(crate) async fn release_body(
     .map_err(SessionLogStoreError::from_sqlx)
 }
 
+fn check_body_digest(row: &sqlx::sqlite::SqliteRow) -> Result<(), SessionLogStoreError> {
+    let digest: &str = row
+        .try_get("sha512_hex")
+        .map_err(|_| SessionLogStoreError::InvalidRow("sha512_hex"))?;
+    digest
+        .parse::<Sha512Hex>()
+        .map(|_| ())
+        .map_err(|_| SessionLogStoreError::InvalidRow("sha512_hex"))
+}
+
 /// Reads `[offset, offset + max_bytes)` of a session's body, or all of it when `max_bytes` is
 /// `None`. Another session's body reads as not found.
 pub(crate) async fn read_body(
@@ -104,7 +114,7 @@ pub(crate) async fn read_body(
     max_bytes: Option<u64>,
 ) -> Result<BodyBlobRead, SessionLogStoreError> {
     let row = sqlx::query(
-        "SELECT blobs.released, blobs.full_bytes, blobs.body FROM session_body_blobs AS blobs \
+        "SELECT blobs.released, blobs.full_bytes, blobs.body, blobs.sha512_hex FROM session_body_blobs AS blobs \
          JOIN session_headers AS headers ON headers.session_log_id = blobs.session_log_id \
          WHERE blobs.blob_id = ? AND headers.session_key = ?",
     )
@@ -116,6 +126,7 @@ pub(crate) async fn read_body(
     let Some(row) = row else {
         return Ok(BodyBlobRead::NotFound);
     };
+    check_body_digest(&row)?;
     if stored_flag(row.get(0), "released")? {
         return Ok(BodyBlobRead::Released);
     }
@@ -152,14 +163,16 @@ pub(crate) async fn full_text_words(
     else {
         return Ok(None);
     };
-    let row = sqlx::query("SELECT is_text, body FROM session_body_blobs WHERE blob_id = ?")
-        .bind(body_ref.blob_id.as_str())
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+    let row =
+        sqlx::query("SELECT is_text, body, sha512_hex FROM session_body_blobs WHERE blob_id = ?")
+            .bind(body_ref.blob_id.as_str())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
     let Some(row) = row else {
         return Ok(None);
     };
+    check_body_digest(&row)?;
     if !stored_flag(row.get(0), "is_text")? {
         return Ok(Some(body_ref.name.clone()));
     }

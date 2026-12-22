@@ -116,7 +116,9 @@ async fn a_refresh_that_cannot_take_the_lock_by_its_deadline_changes_nothing() {
 
     assert_eq!(result.unwrap_err(), PersonLinkError::Deadline);
     assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 0);
-    assert!(store.load().unwrap().unwrap().as_slice() == original.as_slice());
+    let unchanged = store.load().unwrap().unwrap();
+    assert!(unchanged.bytes.as_slice() == original.bytes.as_slice());
+    assert_eq!(unchanged.observed_label, original.observed_label);
     drop(held);
 }
 
@@ -170,7 +172,9 @@ async fn a_refresh_that_never_reached_signin_keeps_the_saved_login() {
             TokenExchangeError::Unreached
         ))
     );
-    assert!(store.load().unwrap().unwrap().as_slice() == original.as_slice());
+    let restored = store.load().unwrap().unwrap();
+    assert!(restored.bytes.as_slice() == original.bytes.as_slice());
+    assert_eq!(restored.observed_label, original.observed_label);
 
     let signin = issuer.refresh_routes(store.clone());
     let recovered = issuer.client(store.clone()).list_workspaces().await;

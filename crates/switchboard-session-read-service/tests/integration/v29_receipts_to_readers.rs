@@ -25,7 +25,7 @@ fn queued_prompt() -> SessionLogEventPayload {
         command: CommandEvent::Queued {
             receipt: CommandReceipt {
                 sender: person(2).to_string().parse().expect("sender"),
-                content_sha256: "a".repeat(64).parse().expect("digest"),
+                content_sha512: "a".repeat(128).parse().expect("digest"),
                 action: ReceiptAction::Prompt {
                     prompt: AdmittedPrompt {
                         verb: PromptVerb::Queue,

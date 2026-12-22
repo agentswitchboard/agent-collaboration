@@ -15,7 +15,7 @@ use switchboard_session_calls::{
     FinalizeStageRequest, PromptSettings, ReadContractVersion, RequestStatusOutcome, StageResponse,
     StagedVerb,
 };
-use switchboard_session_command_service::{CommandLimits, sha256_hex};
+use switchboard_session_command_service::{CommandLimits, sha512_hex};
 use switchboard_session_payloads::{CommandRefusalCode, StageId};
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 use tokio_util::sync::CancellationToken;
@@ -44,11 +44,33 @@ fn manifest(
         verb: StagedVerb::Auto,
         settings: PromptSettings::unchanged(),
         encoded_len: NonZeroU64::new(u64::try_from(text.len()).expect("len")).expect("positive"),
-        sha256_hex: sha256_hex(text.as_bytes()),
+        sha512_hex: sha512_hex(text.as_bytes()),
         media_type: "text/plain".into(),
         name: "paste.txt".into(),
         is_text: true,
     }
+}
+
+#[tokio::test]
+async fn a_stage_manifest_requires_the_full_sha512_of_the_body() {
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("stage-digest", Some(&shared)).await;
+    let request = manifest(&rig, &session, &rig.new_request_id(), "abc", None);
+    let mut wire = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        wire["sha512Hex"],
+        concat!(
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a",
+            "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        )
+    );
+    assert_eq!(
+        serde_json::from_value::<BeginStageRequest>(wire.clone()).unwrap(),
+        request
+    );
+    wire["sha512Hex"] = "a".repeat(64).into();
+    assert!(serde_json::from_value::<BeginStageRequest>(wire).is_err());
 }
 
 async fn begin(

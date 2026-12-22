@@ -132,6 +132,11 @@ fn credential_fingerprint_uses_unambiguous_length_framing() {
     let second = credential_fingerprint_for_test(&[b"a".as_slice(), b"bc".as_slice()]);
 
     assert_ne!(first, second);
+    let encoded: String = first.0.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        encoded,
+        "032c790615bac1848beef9d6f9e9098bb43a2ceae7f59d69ec6cd567382b93d7e57d95899e743f65f04f6f77b2c6e19275eb5b726f1263ba0dba693b58eb4def"
+    );
 }
 
 #[tokio::test]
@@ -650,7 +655,7 @@ fn collect_manifest(root: &Path, path: &Path, manifest: &mut BTreeMap<String, St
     } else if metadata.is_file() {
         let bytes =
             fs::read(path).unwrap_or_else(|error| panic!("fixture bytes should load: {error}"));
-        let hash = Sha256::digest(&bytes);
+        let hash = Sha512::digest(&bytes);
         manifest.insert(relative, format!("file:{mode:o}:{}:{hash:x}", bytes.len()));
     } else {
         manifest.insert(relative, format!("dir:{mode:o}"));

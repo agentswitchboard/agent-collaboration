@@ -8,7 +8,7 @@ use switchboard_session_log::{
     QueuePauseReason, SessionLogEventPayload, SessionLogKey,
 };
 use switchboard_session_payloads::{
-    CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, Sha256Hex, UserBody,
+    CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, Sha512Hex, UserBody,
 };
 
 use crate::agent_output_correlation::{AnsweringOutput, steered_into};
@@ -19,7 +19,7 @@ use crate::command_values::{
     Delivered, Delivery, SteerAnswer, command, command_sender, message_text, next_move,
     refused_event, unrecorded,
 };
-use crate::content_digest::sha256_hex;
+use crate::content_digest::sha512_hex;
 
 impl CommandCore {
     pub(crate) async fn deliver(&self, delivery: Delivery) -> Delivered {
@@ -28,8 +28,8 @@ impl CommandCore {
         let digest = delivery
             .receipt
             .as_ref()
-            .map(|receipt| receipt.content_sha256.clone())
-            .unwrap_or_else(|| sha256_hex(request_id.as_bytes()));
+            .map(|receipt| receipt.content_sha512.clone())
+            .unwrap_or_else(|| sha512_hex(request_id.as_bytes()));
         // Check 2 (R70): who may drive, again, before any effect.
         if let Some(stopped) = self.stop_unless_effect_allowed(&delivery, &digest).await {
             return stopped;
@@ -274,7 +274,7 @@ impl CommandCore {
     async fn stop_unless_effect_allowed(
         &self,
         delivery: &Delivery,
-        digest: &Sha256Hex,
+        digest: &Sha512Hex,
     ) -> Option<Delivered> {
         let immediate = delivery.receipt.is_some();
         let check = delivery
@@ -340,7 +340,7 @@ impl CommandCore {
                     let BodyBlobRead::Bytes { bytes, .. } = read else {
                         return Err(CommandRefusalCode::BodyHashMismatch);
                     };
-                    if sha256_hex(&bytes) != body_ref.sha256_hex {
+                    if sha512_hex(&bytes) != body_ref.sha512_hex {
                         return Err(CommandRefusalCode::BodyHashMismatch);
                     }
                     text.push_str(&String::from_utf8_lossy(&bytes));

@@ -23,7 +23,7 @@ mod fleet_login;
 mod gateway_upgrade;
 pub use gateway_upgrade::GatewayUpgrade;
 mod refresh_lock;
-pub use fleet_credential::FleetCredentialStore;
+pub use fleet_credential::{ExpectedCredential, FleetCredentialStore, LoadedCredential};
 #[cfg(target_os = "macos")]
 mod login_keychain;
 #[cfg(target_os = "macos")]

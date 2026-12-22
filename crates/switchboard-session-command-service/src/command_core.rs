@@ -11,7 +11,7 @@ use switchboard_session_events::{SessionLogCommitFailure, SessionLogWriter};
 use switchboard_session_log::{
     NewSessionLogEvent, SessionLogEventPayload, SessionLogHead, SessionLogIdMint, SessionLogKey,
 };
-use switchboard_session_payloads::{Sha256Hex, StageId, TurnId};
+use switchboard_session_payloads::{Sha512Hex, StageId, TurnId};
 use switchboard_session_ports::{VerifiedReadPrincipal, WorkspaceSessionPermission};
 use switchboard_session_read_service::{
     ReadSessionDirectory, ReleaseFence, RevocationGate, authorize_session_for,
@@ -104,7 +104,7 @@ pub(crate) struct OwnerState {
 /// under its id is refused.
 pub(crate) struct UnrecordedStop {
     pub(crate) sender: PersonId,
-    pub(crate) content_sha256: Sha256Hex,
+    pub(crate) content_sha512: Sha512Hex,
     pub(crate) turn_id: TurnId,
 }
 

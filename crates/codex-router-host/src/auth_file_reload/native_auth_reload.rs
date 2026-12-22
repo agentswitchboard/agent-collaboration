@@ -4,13 +4,13 @@ use std::path::Path;
 use codex_native_integration::NativeProtocolConnection;
 use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 
 pub(super) enum ReloadObservation {
     SignedOut,
     Chatgpt {
         account_id: Option<String>,
-        access_digest: [u8; 32],
+        access_digest: [u8; 64],
     },
 }
 
@@ -45,7 +45,7 @@ pub(super) async fn reload(socket: &Path) -> Result<ReloadObservation, &'static 
 
 async fn cached_access_digest(
     client: &mut NativeProtocolConnection,
-) -> Result<Option<[u8; 32]>, &'static str> {
+) -> Result<Option<[u8; 64]>, &'static str> {
     let response = client
         .request(
             "getAuthStatus",
@@ -57,7 +57,7 @@ async fn cached_access_digest(
         .map_err(|_| "failed: invalid cached authentication result")?;
     Ok(status
         .auth_token
-        .map(|token| Sha256::digest(token.as_bytes()).into()))
+        .map(|token| Sha512::digest(token.as_bytes()).into()))
 }
 
 #[derive(Deserialize)]

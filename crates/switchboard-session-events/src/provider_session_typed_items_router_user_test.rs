@@ -51,7 +51,7 @@ fn router_message(turn: &TurnId, text: &str) -> RouterUserMessage {
             media_type: "text/plain".to_owned(),
             name: "prompt.txt".to_owned(),
             full_bytes: DecimalCount::from(11_u64),
-            sha256_hex: "a".repeat(64).parse().expect("digest"),
+            sha512_hex: "a".repeat(128).parse().expect("digest"),
             part_order: 0,
         }),
         first_seen_at_ms: FirstSeenAtMs::try_from(42_u64).expect("first seen"),

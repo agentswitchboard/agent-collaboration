@@ -15,20 +15,20 @@ use crate::object_reader::{wire_object, wire_string_enum};
 
 const UUID_V7_PATTERN: &str =
     "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
-const SHA256_HEX_PATTERN: &str = "^[0-9a-f]{64}$";
+const SHA512_HEX_PATTERN: &str = "^[0-9a-f]{128}$";
 
 /// Why a Router-made id or a digest was refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandTextError {
     NotUuidV7,
-    NotSha256Hex,
+    NotSha512Hex,
 }
 
 impl fmt::Display for CommandTextError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::NotUuidV7 => "not a canonical lower-case UUIDv7",
-            Self::NotSha256Hex => "not 64 lower-case hex digits",
+            Self::NotSha512Hex => "not 128 lower-case hex digits",
         })
     }
 }
@@ -58,11 +58,11 @@ fn check_uuid_v7(value: &str) -> Result<(), CommandTextError> {
     }
 }
 
-fn check_sha256_hex(value: &str) -> Result<(), CommandTextError> {
-    if value.len() == 64 && value.bytes().all(is_lower_hex) {
+fn check_sha512_hex(value: &str) -> Result<(), CommandTextError> {
+    if value.len() == 128 && value.bytes().all(is_lower_hex) {
         Ok(())
     } else {
-        Err(CommandTextError::NotSha256Hex)
+        Err(CommandTextError::NotSha512Hex)
     }
 }
 
@@ -126,10 +126,10 @@ checked_text!(
     UUID_V7_PATTERN
 );
 checked_text!(
-    /// A whole body's SHA-256, as 64 lower-case hex digits.
-    Sha256Hex,
-    check_sha256_hex,
-    SHA256_HEX_PATTERN
+    /// A whole body's SHA-512, as 128 lower-case hex digits.
+    Sha512Hex,
+    check_sha512_hex,
+    SHA512_HEX_PATTERN
 );
 
 wire_object! {
@@ -141,7 +141,7 @@ wire_object! {
         pub media_type: String,
         pub name: String,
         pub full_bytes: DecimalCount,
-        pub sha256_hex: Sha256Hex,
+        pub sha512_hex: Sha512Hex,
         pub part_order: u32,
     }
 }

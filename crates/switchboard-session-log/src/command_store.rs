@@ -3,7 +3,7 @@
 
 use sqlx::Row;
 use switchboard_session_payloads::{
-    BodyBlobId, CommandReceiptState, CommandRefusalCode, ItemId, TurnId,
+    BodyBlobId, CommandReceiptState, CommandRefusalCode, ItemId, Sha512Hex, TurnId,
 };
 
 use crate::{
@@ -24,7 +24,7 @@ pub struct StoredReceipt {
     pub request_id: String,
     pub sender_person_id: String,
     /// `None` for a retired request id, which names no content.
-    pub content_sha256: Option<String>,
+    pub content_sha512: Option<Sha512Hex>,
     pub state: CommandReceiptState,
     /// The first receipt event's number.
     pub receipt_event_number: u64,
@@ -141,7 +141,7 @@ impl SessionLogStore {
         request_id: &str,
     ) -> Result<Option<StoredReceipt>, SessionLogStoreError> {
         let row = sqlx::query(
-            "SELECT receipts.request_id, receipts.sender_person_id, receipts.content_sha256, \
+            "SELECT receipts.request_id, receipts.sender_person_id, receipts.content_sha512, \
                     receipts.receipt_state, first.event_number, latest.event_number, \
                     receipts.turn_id, receipts.refusal_code \
              FROM session_command_receipts AS receipts \
@@ -160,7 +160,12 @@ impl SessionLogStore {
             Ok(StoredReceipt {
                 request_id: row.get(0),
                 sender_person_id: row.get(1),
-                content_sha256: row.get(2),
+                content_sha512: row
+                    .try_get::<Option<String>, _>("content_sha512")
+                    .map_err(|_| SessionLogStoreError::InvalidRow("content_sha512"))?
+                    .map(Sha512Hex::try_from)
+                    .transpose()
+                    .map_err(|_| SessionLogStoreError::InvalidRow("content_sha512"))?,
                 state: decode_state(&row.get::<String, _>(3))?,
                 receipt_event_number: stored_count(row.get(4), "event_number")?,
                 latest_event_number: stored_count(row.get(5), "event_number")?,

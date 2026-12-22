@@ -3,7 +3,7 @@
 //! answered unrecorded when it cannot (R60, D41).
 
 use switchboard_session_calls::CommandEnding;
-use switchboard_session_payloads::{CommandRefusalCode, Sha256Hex};
+use switchboard_session_payloads::{CommandRefusalCode, Sha512Hex};
 
 use crate::command_core::{Admitted, CommandCore, EffectCheck};
 use crate::command_values::{next_move, refused_event};
@@ -17,7 +17,7 @@ impl CommandCore {
         &self,
         admitted: &Admitted,
         request_id: &str,
-        content_sha256: &Sha256Hex,
+        content_sha512: &Sha512Hex,
     ) -> Option<CommandEnding> {
         match self.effect_allowed(&admitted.fence) {
             EffectCheck::Allowed => None,
@@ -25,7 +25,7 @@ impl CommandCore {
                 self.refuse(
                     admitted,
                     request_id,
-                    content_sha256,
+                    content_sha512,
                     CommandRefusalCode::PermissionWithdrawn,
                 )
                 .await,
@@ -39,14 +39,14 @@ impl CommandCore {
         &self,
         admitted: &Admitted,
         request_id: &str,
-        content_sha256: &Sha256Hex,
+        content_sha512: &Sha512Hex,
         reason: CommandRefusalCode,
     ) -> CommandEnding {
         let event_number = self
             .save(
                 &admitted.log_key,
                 request_id,
-                vec![refused_event(&admitted.person, content_sha256, reason)],
+                vec![refused_event(&admitted.person, content_sha512, reason)],
             )
             .await
             .ok()

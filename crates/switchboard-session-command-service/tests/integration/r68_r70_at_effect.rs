@@ -17,7 +17,7 @@ use switchboard_session_calls::{
     StagedVerb,
 };
 use switchboard_session_command_service::{
-    CommandStep, CommandStepProbe, ForkOutcome, SessionCommandService, sha256_hex,
+    CommandStep, CommandStepProbe, ForkOutcome, SessionCommandService, sha512_hex,
 };
 use switchboard_session_events::RecordingHealth;
 use switchboard_session_log::{CommandEndOutcome, CommandEvent, SessionLogEventPayload};
@@ -375,7 +375,7 @@ async fn a_staged_prompt_whose_sender_is_withdrawn_while_its_body_is_read_is_nev
                 settings: PromptSettings::unchanged(),
                 encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("len"))
                     .expect("positive"),
-                sha256_hex: sha256_hex(body.as_bytes()),
+                sha512_hex: sha512_hex(body.as_bytes()),
                 media_type: "text/plain".into(),
                 name: "paste.txt".into(),
                 is_text: true,

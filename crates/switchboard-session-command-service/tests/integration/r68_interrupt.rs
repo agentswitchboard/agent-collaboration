@@ -9,7 +9,7 @@ use switchboard_session_calls::{
     BeginStageRequest, CommandEnding, CommandResponse, FinalizeStageRequest, PromptSettings,
     ReadContractVersion, RequestStatusOutcome, StageResponse, StagedVerb,
 };
-use switchboard_session_command_service::{StopOutcome, sha256_hex};
+use switchboard_session_command_service::{StopOutcome, sha512_hex};
 use switchboard_session_events::{RecordingBehindReason, RecordingHealth, SessionLogCommitFailure};
 use switchboard_session_log::{SessionLogEventPayload, SessionLogSessionInput, SessionLogStore};
 use switchboard_session_payloads::{
@@ -169,7 +169,7 @@ async fn a_stop_retires_an_open_stage_whose_later_finalize_starts_no_turn() {
                 settings: PromptSettings::unchanged(),
                 encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("length"))
                     .expect("length"),
-                sha256_hex: sha256_hex(body.as_bytes()),
+                sha512_hex: sha512_hex(body.as_bytes()),
                 media_type: "text/plain".to_owned(),
                 name: "paste.txt".to_owned(),
                 is_text: true,

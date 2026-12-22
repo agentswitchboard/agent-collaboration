@@ -1,4 +1,12 @@
 #[test]
+fn telemetry_hash_uses_the_quota_sha512_domain() {
+    assert_eq!(
+        crate::quota::telemetry_hash("projection-account"),
+        "6dfd3c23fb1f8dde"
+    );
+}
+
+#[test]
 fn quota_status_telemetry_contract_uses_scrubbed_low_cardinality_labels() {
     let source = concat!(
         include_str!("quota_status_loader.rs"),

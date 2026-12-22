@@ -15,7 +15,7 @@ use codex_router_secret_store::account_tokens::openai_account_credential_bundle_
 use codex_router_secret_store::runtime_credential_store::RuntimeCredentialStore;
 use codex_router_state::account::AccountStatus;
 use sha2::Digest;
-use sha2::Sha256;
+use sha2::Sha512;
 use sqlx::ConnectOptions;
 use sqlx::Row;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -27,7 +27,7 @@ use tokio::task::JoinHandle;
 
 use super::reset_credit_policy::ActiveCredentialGeneration;
 
-const CREDENTIAL_FINGERPRINT_DOMAIN: &[u8] = b"codex-router/quota-reset/provider-authority/v1";
+const CREDENTIAL_FINGERPRINT_DOMAIN: &[u8] = b"codex-router/quota-reset/provider-authority/v2";
 const MAX_CONCURRENT_CREDENTIAL_READS: usize = 4;
 static CREDENTIAL_READ_PERMITS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT_CREDENTIAL_READS)));
@@ -53,7 +53,7 @@ pub(in crate::quota_reset) enum CredentialAuthorityError {
 
 /// Opaque comparison value binding every provider-effective credential field.
 #[derive(Eq, PartialEq)]
-pub(in crate::quota_reset) struct CredentialFingerprint([u8; 32]);
+pub(in crate::quota_reset) struct CredentialFingerprint([u8; 64]);
 
 impl fmt::Debug for CredentialFingerprint {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -339,7 +339,7 @@ fn credential_fingerprint(
 }
 
 fn credential_fingerprint_from_fields(fields: &[&[u8]]) -> CredentialFingerprint {
-    let mut digest = Sha256::new();
+    let mut digest = Sha512::new();
     digest.update(CREDENTIAL_FINGERPRINT_DOMAIN);
     for field in fields {
         digest.update((field.len() as u64).to_be_bytes());

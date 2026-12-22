@@ -2,6 +2,11 @@ use super::*;
 use crate::quota_display_facts::QuotaAccountStatus;
 
 #[test]
+fn display_tag_uses_the_account_sha512_domain() {
+    assert_eq!(account_display_tag(&observed_row().account_id), "d0edc5b9");
+}
+
+#[test]
 fn absent_credentials_require_login_even_without_a_maintenance_failure() {
     let mut row = observed_row();
     row.active_credential_generation = None;

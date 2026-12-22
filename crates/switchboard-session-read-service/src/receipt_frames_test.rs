@@ -13,7 +13,7 @@ fn queued() -> SessionLogEventPayload {
         command: CommandEvent::Queued {
             receipt: CommandReceipt {
                 sender: "019f0000-0000-7000-8000-0000000000aa".parse().unwrap(),
-                content_sha256: "a".repeat(64).parse().unwrap(),
+                content_sha512: "a".repeat(128).parse().unwrap(),
                 action: ReceiptAction::Prompt {
                     prompt: AdmittedPrompt {
                         verb: PromptVerb::Queue,

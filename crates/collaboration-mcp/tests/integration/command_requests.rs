@@ -9,7 +9,7 @@ use switchboard_session_calls::{
     CommandAction, CommandRequest, FinalizeStageRequest, PromptSettings, ReadContractVersion,
     RequestStatusRequest, StagedVerb,
 };
-use switchboard_session_command_service::sha256_hex;
+use switchboard_session_command_service::sha512_hex;
 
 use crate::read_ticket_fixture::{MACHINE, NOW_MS, v7};
 use crate::session_command_rig::CommandRig;
@@ -67,7 +67,7 @@ pub(crate) fn begin_stage(rig: &CommandRig, request: u16) -> Value {
         settings: PromptSettings::unchanged(),
         encoded_len: NonZeroU64::new(u64::try_from(STAGED_TEXT.len()).expect("len"))
             .expect("positive"),
-        sha256_hex: sha256_hex(STAGED_TEXT.as_bytes()),
+        sha512_hex: sha512_hex(STAGED_TEXT.as_bytes()),
         media_type: "text/plain".to_owned(),
         name: "prompt.txt".to_owned(),
         is_text: true,

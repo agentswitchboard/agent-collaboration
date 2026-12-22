@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha512};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -42,7 +42,7 @@ pub enum WorkWitnessEvent<'method> {
     },
     FrameId {
         method: &'method str,
-        rpc_id_sha256: String,
+        rpc_id_sha512: String,
     },
 }
 
@@ -149,12 +149,12 @@ pub(crate) fn record_frame_id(
     let Some(config) = WitnessConfig::load() else {
         return;
     };
-    match json_sha256(request_id) {
-        Ok(rpc_id_sha256) => config.record(
+    match json_sha512(request_id) {
+        Ok(rpc_id_sha512) => config.record(
             authorization,
             WorkWitnessEvent::FrameId {
                 method,
-                rpc_id_sha256,
+                rpc_id_sha512,
             },
         ),
         Err(_) => {
@@ -182,11 +182,11 @@ fn authorization_fingerprint(
         authorization.authorization_seq,
         target,
     ]);
-    json_sha256(&identity)
+    json_sha512(&identity)
 }
 
-fn json_sha256(value: &impl Serialize) -> Result<String, serde_json::Error> {
-    serde_json::to_vec(value).map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+fn json_sha512(value: &impl Serialize) -> Result<String, serde_json::Error> {
+    serde_json::to_vec(value).map(|bytes| format!("{:x}", Sha512::digest(bytes)))
 }
 
 fn append_row(directory: &Path, bytes: &[u8]) -> io::Result<()> {

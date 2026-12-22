@@ -1,6 +1,8 @@
-use crate::{FleetCredentialError, FleetCredentialStore, clock_uuid};
+use crate::{
+    ExpectedCredential, FleetCredentialError, FleetCredentialStore, LoadedCredential, clock_uuid,
+};
 use aws_lc_rs::{
-    digest::{SHA256, digest},
+    digest::{SHA256, SHA512, digest},
     rand::SystemRandom,
     signature::{
         ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65,
@@ -40,7 +42,7 @@ pub(super) fn fresh_request_id(now: i64) -> String {
 /// An in-memory login item. Clients sharing one `Arc` share its refresh lock
 /// file, so their refreshes contend on a real `flock`.
 pub struct FixtureCredential {
-    stored: Mutex<Option<Zeroizing<Vec<u8>>>>,
+    stored: Mutex<Option<LoadedCredential>>,
     pub refuse_successor: AtomicBool,
     pub public_key: Vec<u8>,
     pub jkt: String,
@@ -50,6 +52,14 @@ pub struct FixtureCredential {
 
 /// The access token the fixture item starts with; expired, so the first use refreshes.
 pub const EXPIRED_INITIAL_ACCESS: &str = "fixture.expired-initial.access";
+
+fn labeled_credential(bytes: Zeroizing<Vec<u8>>) -> LoadedCredential {
+    let label = format!("fixture-label:{}", B64.encode(digest(&SHA512, &bytes)));
+    LoadedCredential {
+        bytes,
+        observed_label: Some(label),
+    }
+}
 
 impl FixtureCredential {
     pub fn new() -> Arc<Self> {
@@ -89,7 +99,7 @@ impl FixtureCredential {
             fresh_request_id(INITIAL_SECONDS)
         ));
         Arc::new(Self {
-            stored: Mutex::new(stored),
+            stored: Mutex::new(stored.map(labeled_credential)),
             refuse_successor: AtomicBool::new(false),
             public_key,
             jkt,
@@ -112,23 +122,36 @@ impl FixtureCredential {
 
     pub fn document(&self) -> Value {
         let item = self.load().unwrap().unwrap();
-        serde_json::from_slice(&item).unwrap()
+        serde_json::from_slice(&item.bytes).unwrap()
     }
 }
 
 impl FleetCredentialStore for FixtureCredential {
-    fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, FleetCredentialError> {
+    fn load(&self) -> Result<Option<LoadedCredential>, FleetCredentialError> {
         let stored = self.stored.lock().map_err(|_| FleetCredentialError::Read)?;
         Ok(stored.clone())
     }
 
     fn compare_and_save(
         &self,
-        expected: Option<&[u8]>,
+        expected: ExpectedCredential<'_>,
         replacement: &[u8],
-    ) -> Result<(), FleetCredentialError> {
+    ) -> Result<LoadedCredential, FleetCredentialError> {
         let mut saved = self.stored.lock().map_err(|_| FleetCredentialError::Save)?;
-        if saved.as_ref().map(|value| value.as_slice()) != expected {
+        let matches_saved = |loaded: &LoadedCredential| {
+            saved.as_ref().is_some_and(|current| {
+                current.bytes.as_slice() == loaded.bytes.as_slice()
+                    && current.observed_label == loaded.observed_label
+            })
+        };
+        let matches = match expected {
+            ExpectedCredential::Absent => saved.is_none(),
+            ExpectedCredential::Observed(loaded) => {
+                loaded.observed_label.is_some() && matches_saved(loaded)
+            }
+            ExpectedCredential::ReplaceExisting(loaded) => matches_saved(loaded),
+        };
+        if !matches {
             return Err(FleetCredentialError::Changed);
         }
         let incoming: Value =
@@ -138,8 +161,9 @@ impl FleetCredentialStore for FixtureCredential {
         {
             return Err(FleetCredentialError::Save);
         }
-        *saved = Some(Zeroizing::new(replacement.to_vec()));
-        Ok(())
+        let written = labeled_credential(Zeroizing::new(replacement.to_vec()));
+        *saved = Some(written.clone());
+        Ok(written)
     }
 
     fn refresh_lock_path(&self) -> &Path {

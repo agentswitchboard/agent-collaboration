@@ -24,7 +24,7 @@ pub(crate) fn request(index: u32) -> String {
 pub(crate) fn receipt(text: &str) -> CommandReceipt {
     CommandReceipt {
         sender: SENDER.parse().expect("sender"),
-        content_sha256: "a".repeat(64).parse().expect("digest"),
+        content_sha512: "a".repeat(128).parse().expect("digest"),
         action: ReceiptAction::Prompt {
             prompt: AdmittedPrompt {
                 verb: PromptVerb::Queue,
@@ -210,7 +210,7 @@ async fn a_body_is_read_by_range_released_after_its_prompt_ends_and_swept_when_u
         blob_id: request(100 + index).parse().expect("blob id"),
         session_key: key.clone(),
         request_id: request_id.to_owned(),
-        sha256_hex: "b".repeat(64).parse().expect("digest"),
+        sha512_hex: "b".repeat(128).parse().expect("digest"),
         media_type: "text/plain".into(),
         name: "paste.txt".into(),
         is_text: true,
@@ -593,7 +593,7 @@ fn index_campaign(case: hegel::TestCase, reach: &KindReach) {
                             &id,
                             command(CommandEvent::Refused {
                                 sender: SENDER.parse().expect("sender"),
-                                content_sha256: "a".repeat(64).parse().expect("digest"),
+                                content_sha512: "a".repeat(128).parse().expect("digest"),
                                 reason: CommandRefusalCode::PermissionWithdrawn,
                             }),
                         )

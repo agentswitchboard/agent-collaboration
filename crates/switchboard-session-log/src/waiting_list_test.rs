@@ -14,7 +14,7 @@ fn queued(order: u32, state: WaitingState) -> CommandEvent {
     CommandEvent::Queued {
         receipt: CommandReceipt {
             sender: SENDER.parse().unwrap(),
-            content_sha256: "0".repeat(64).parse().unwrap(),
+            content_sha512: "0".repeat(128).parse().unwrap(),
             action: ReceiptAction::Prompt {
                 prompt: AdmittedPrompt {
                     verb: PromptVerb::Queue,
@@ -138,7 +138,7 @@ fn a_cancel_a_pull_back_a_refusal_and_a_failure_each_take_the_entry_out() {
             FIRST,
             CommandEvent::Refused {
                 sender: SENDER.parse().unwrap(),
-                content_sha256: "0".repeat(64).parse().unwrap(),
+                content_sha512: "0".repeat(128).parse().unwrap(),
                 reason: CommandRefusalCode::PermissionWithdrawn,
             },
         ),

@@ -8,12 +8,12 @@ use router_clock::{ClockInstant, RuntimeClock, timeout_at};
 use zeroize::Zeroizing;
 
 use crate::{
-    FleetCredentialError, FleetCredentialStore, FleetTarget, PersonLinkError, RefreshUncertainty,
-    TokenExchangeError, clock_uuid,
+    FleetCredentialError, FleetCredentialStore, FleetTarget, LoadedCredential, PersonLinkError,
+    RefreshUncertainty, TokenExchangeError, clock_uuid,
     dpop_proof::{DpopKey, ProofRequest},
     fleet_credential::{
-        CachedFleetAccess, FleetAccessGrant, StoredFleetCredential, TokenGrant, decode_item,
-        encode_item, exchange_token, load_item, save_item, save_login,
+        CachedFleetAccess, FleetAccessGrant, OwnedExpectedCredential, StoredFleetCredential,
+        TokenGrant, decode_item, encode_item, exchange_token, load_item, save_item, save_login,
     },
     refresh_lock::acquire_refresh_lock,
 };
@@ -64,7 +64,7 @@ pub(crate) async fn fleet_access(
         private_key,
         refresh_token,
         access,
-    } = decode_item(&loaded)?
+    } = decode_item(&loaded.bytes)?
     else {
         // Nobody holds the lock, so this marker is a refresh that may have spent the token.
         return Err(FleetCredentialError::SignInAgain(RefreshUncertainty::NoSavedSuccessor).into());
@@ -98,7 +98,7 @@ async fn saved_access(
     let Some(loaded) = load_item(store).await? else {
         return Ok(None);
     };
-    match decode_item(&loaded) {
+    match decode_item(&loaded.bytes) {
         Ok(StoredFleetCredential::Ready {
             private_key,
             access,
@@ -112,7 +112,7 @@ async fn saved_access(
 }
 
 struct SavedLogin {
-    loaded: Zeroizing<Vec<u8>>,
+    loaded: LoadedCredential,
     private_key: Zeroizing<String>,
     refresh_token: Zeroizing<String>,
     key: DpopKey,
@@ -142,7 +142,12 @@ async fn refresh_while_locked(
     let marker = encode_item(&StoredFleetCredential::LoginRequired {
         refresh_attempt: clock_uuid(clock.now().unix_millis()),
     })?;
-    save_item(store.clone(), Some(loaded.clone()), marker.clone()).await?;
+    let saved_marker = save_item(
+        store.clone(),
+        OwnedExpectedCredential::Observed(loaded.clone()),
+        marker,
+    )
+    .await?;
 
     let exchanged = timeout_at(
         clock,
@@ -160,9 +165,13 @@ async fn refresh_while_locked(
         Ok(Ok(tokens)) => tokens,
         Ok(Err(TokenExchangeError::Unreached)) => {
             // No request byte left this process, so the predecessor is still unspent.
-            save_item(store, Some(marker), loaded)
-                .await
-                .map_err(|_| FleetCredentialError::SignInAgain(RefreshUncertainty::Save))?;
+            save_item(
+                store,
+                OwnedExpectedCredential::Observed(saved_marker),
+                loaded.bytes,
+            )
+            .await
+            .map_err(|_| FleetCredentialError::SignInAgain(RefreshUncertainty::Save))?;
             return Err(FleetCredentialError::Exchange(TokenExchangeError::Unreached).into());
         }
         Ok(Err(error)) => {
@@ -182,11 +191,16 @@ async fn refresh_while_locked(
         },
         key,
     );
-    save_login(store, Some(marker), private_key, tokens)
-        .await
-        .map_err(|error| match error {
-            FleetCredentialError::Changed => error,
-            _ => FleetCredentialError::SignInAgain(RefreshUncertainty::Save),
-        })?;
+    save_login(
+        store,
+        OwnedExpectedCredential::Observed(saved_marker),
+        private_key,
+        tokens,
+    )
+    .await
+    .map_err(|error| match error {
+        FleetCredentialError::Changed => error,
+        _ => FleetCredentialError::SignInAgain(RefreshUncertainty::Save),
+    })?;
     Ok(grant)
 }

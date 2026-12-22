@@ -13,13 +13,13 @@
 use switchboard_session_calls::{BeginStageRequest, CommandEnding, StagedVerb};
 use switchboard_session_log::{AdmittedPart, BodyBlobInput, RetiredStageEnd, SessionLogKey};
 use switchboard_session_payloads::{
-    CommandRefusalCode, DecimalCount, LargeBodyRef, Sha256Hex, StageId,
+    CommandRefusalCode, DecimalCount, LargeBodyRef, Sha512Hex, StageId,
 };
 
 use crate::command_core::{Admitted, CommandCore, OwnerState};
 use crate::command_steps::CommandStep;
 use crate::command_values::{NewPrompt, PREVIEW_BYTES, PromptAsk, Stage, StageRefusal};
-use crate::content_digest::sha256_hex;
+use crate::content_digest::sha512_hex;
 use crate::stage_reservations::{ReservationRefused, StageCaps, StageClaim};
 
 impl CommandCore {
@@ -85,7 +85,7 @@ impl CommandCore {
         state: &'state OwnerState,
         admitted: &Admitted,
         request_id: &str,
-        digest: &Sha256Hex,
+        digest: &Sha512Hex,
     ) -> Option<Result<&'state Stage, CommandRefusalCode>> {
         let now = self.now_ms();
         let stage = state.stages.values().find(|stage| {
@@ -108,7 +108,7 @@ impl CommandCore {
         state: &'state mut OwnerState,
         admitted: &Admitted,
         request: BeginStageRequest,
-        digest: Sha256Hex,
+        digest: Sha512Hex,
     ) -> Result<&'state Stage, CommandRefusalCode> {
         if request.encoded_len.get() > self.limits.max_stage_bytes {
             return Err(CommandRefusalCode::PromptTooLarge);
@@ -237,7 +237,7 @@ impl CommandCore {
             .ok_or(CommandRefusalCode::StageRetired)?;
         let manifest = &stage.manifest;
         if stage.received_bytes() != manifest.encoded_len.get()
-            || sha256_hex(&stage.body) != manifest.sha256_hex
+            || sha512_hex(&stage.body) != manifest.sha512_hex
         {
             return Ok(self
                 .refuse(
@@ -257,7 +257,7 @@ impl CommandCore {
             media_type: manifest.media_type.clone(),
             name: manifest.name.clone(),
             full_bytes: DecimalCount::from(stage.received_bytes()),
-            sha256_hex: manifest.sha256_hex.clone(),
+            sha512_hex: manifest.sha512_hex.clone(),
             part_order: 0,
         };
         let preview = if manifest.is_text {
@@ -276,7 +276,7 @@ impl CommandCore {
                 blob_id: body_ref.blob_id.clone(),
                 session_key: admitted.log_key.clone(),
                 request_id: stage.request_id.clone(),
-                sha256_hex: body_ref.sha256_hex.clone(),
+                sha512_hex: body_ref.sha512_hex.clone(),
                 media_type: body_ref.media_type.clone(),
                 name: body_ref.name.clone(),
                 is_text: manifest.is_text,
