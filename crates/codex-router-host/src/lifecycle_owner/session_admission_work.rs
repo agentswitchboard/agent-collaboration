@@ -77,8 +77,17 @@ pub(super) async fn bind_rex_surface(
     response: mpsc::Sender<OperatorFrame>,
 ) {
     use switchboard_rex_delivery::{domain::RexInteractiveHarness, registrar::RexBindRequest};
+    let Some(binding) = binding else {
+        let terminal = HostTerminalResponse::new(
+            request,
+            TerminalClassification::Failed,
+            snapshot,
+            "Rex binding unavailable".into(),
+        );
+        let _sent = response.send(OperatorFrame::terminal(terminal)).await;
+        return;
+    };
     let bound = async {
-        let binding = binding?;
         let (peer_uid, peer_pid) = peer?;
         let OperatorRequest::BindRexSurface {
             session_id,

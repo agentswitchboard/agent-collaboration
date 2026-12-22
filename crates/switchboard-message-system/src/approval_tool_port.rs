@@ -19,9 +19,10 @@ use router_clock::{ClockInstant, RuntimeClock};
 use switchboard_coordination_ports::approval_tools::{
     AdmittedLocalSession, ApprovalCoordinationPort, ApprovalDecideCall, ApprovalLostAnswer,
     ApprovalOperationFuture, ApprovalPassOnCall, ApprovalRequestId, ApprovalSessionCall,
-    ApprovalToolRefusal, DecideApprovalAsSessionReply, DecideApprovalAsSessionRequest,
-    ListApprovalsForSessionReply, ListApprovalsForSessionRequest, PassOnApprovalReply,
-    PassOnApprovalRequest, ReadApprovalForSessionReply, ReadApprovalForSessionRequest,
+    ApprovalSummaryState, ApprovalToolRefusal, DecideApprovalAsSessionReply,
+    DecideApprovalAsSessionRequest, ListApprovalsForSessionReply, ListApprovalsForSessionRequest,
+    PassOnApprovalReply, PassOnApprovalRequest, ReadApprovalForSessionReply,
+    ReadApprovalForSessionRequest,
 };
 
 use crate::wake_tool_port::{
@@ -213,14 +214,19 @@ impl ApprovalCoordinationPort for ApprovalCoordinator {
     ) -> ApprovalOperationFuture<'call, ListApprovalsForSessionReply> {
         Box::pin(async move {
             let proof = self.required_proof(caller).await?;
+            let first_page = cursor.is_none();
             let (target, call) = session_call(proof, ListApprovalsForSessionRequest { cursor });
             let reply = approval_reply(
                 self.link.list(target, call, self.deadline()).await,
                 ApprovalLostAnswer::Read {},
             )?;
             let ListApprovalsForSessionReply::Page { items, .. } = &reply;
-            let ids: Vec<_> = items.iter().filter(|item| matches!(item.state, switchboard_coordination_ports::approval_tools::ApprovalSummaryState::Waiting {})).map(|item| item.request_id.clone()).collect();
-            if items.is_empty() || !ids.is_empty() {
+            let ids: Vec<_> = items
+                .iter()
+                .filter(|item| matches!(item.state, ApprovalSummaryState::Waiting {}))
+                .map(|item| item.request_id.clone())
+                .collect();
+            if (first_page && items.is_empty()) || !ids.is_empty() {
                 self.observed(caller, &ids);
             }
             Ok(reply)

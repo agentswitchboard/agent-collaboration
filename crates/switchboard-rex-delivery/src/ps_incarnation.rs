@@ -39,33 +39,45 @@ impl ProcessIncarnationPort for PsProcessIncarnationAdapter {
         Box::pin(async move {
             test_kill_process(Pid::from_raw(pid)?).ok()?;
             let field = self.field(pid, "lstart=").await?;
-            let start =
-                chrono::NaiveDateTime::parse_from_str(field.trim(), "%a %b %e %T %Y").ok()?;
-            Some(start.and_utc().timestamp_millis())
+            parse_start_ms(&field)
         })
     }
-    fn is_same_or_descendant(&self, mut caller: i32, ancestor: i32) -> BoxFuture<'_, bool> {
-        Box::pin(async move {
-            if caller <= 0 || ancestor <= 0 {
-                return false;
-            }
-            for _ in 0..32 {
-                if caller == ancestor {
-                    return true;
-                }
-                let Some(parent) = self
-                    .field(caller, "ppid=")
-                    .await
-                    .and_then(|s| s.trim().parse::<i32>().ok())
-                else {
-                    return false;
-                };
-                if parent <= 0 || parent == caller {
-                    return false;
-                }
-                caller = parent;
-            }
-            caller == ancestor
-        })
+    fn is_same_or_descendant(&self, caller: i32, ancestor: i32) -> BoxFuture<'_, bool> {
+        Box::pin(walk_ancestors(caller, ancestor, move |pid| async move {
+            self.field(pid, "ppid=").await?.trim().parse().ok()
+        }))
     }
 }
+
+fn parse_start_ms(field: &str) -> Option<i64> {
+    let start = chrono::NaiveDateTime::parse_from_str(field.trim(), "%a %b %e %T %Y").ok()?;
+    Some(start.and_utc().timestamp_millis())
+}
+
+async fn walk_ancestors<F: Future<Output = Option<i32>>>(
+    mut caller: i32,
+    ancestor: i32,
+    mut parent_of: impl FnMut(i32) -> F,
+) -> bool {
+    if caller <= 1 || ancestor <= 1 {
+        return false;
+    }
+    let mut visited = std::collections::BTreeSet::new();
+    for _ in 0..32 {
+        if caller == ancestor {
+            return true;
+        }
+        if !visited.insert(caller) {
+            return false;
+        }
+        let Some(parent) = parent_of(caller).await.filter(|pid| *pid > 1) else {
+            return false;
+        };
+        caller = parent;
+    }
+    caller == ancestor
+}
+
+#[cfg(test)]
+#[path = "ps_incarnation_test.rs"]
+mod tests;

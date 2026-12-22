@@ -105,3 +105,7 @@ pub(crate) fn compose_rex(
         fallback,
     }))
 }
+
+#[cfg(test)]
+#[path = "rex_composition_test.rs"]
+mod tests;

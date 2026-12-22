@@ -12,6 +12,9 @@ use switchboard_rex_delivery::{
 };
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{ApprovalRequestId, MessageId, SessionRef};
+#[path = "worker_history.rs"]
+mod history;
+use history::{ApprovalHistory, CampaignReach, draw_config};
 
 fn id(n: u16) -> String {
     format!("019f0000-0000-7000-8000-{n:012}")
@@ -49,6 +52,14 @@ struct Rig {
 }
 impl Rig {
     async fn new(skip: bool) -> Self {
+        Self::configured(RexFallbackConfig {
+            enabled: true,
+            skip_when_focused: skip,
+            ..Default::default()
+        })
+        .await
+    }
+    async fn configured(config: RexFallbackConfig) -> Self {
         let fake = Arc::new(FakeRex::default());
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let services = RexServices {
@@ -59,14 +70,7 @@ impl Rig {
             clock: clock.clone(),
         };
         let registrar = RexBindingRegistrar(services.clone());
-        let (port, worker) = RexFallbackNudgeWorker::new(
-            services,
-            RexFallbackConfig {
-                enabled: true,
-                skip_when_focused: skip,
-                ..Default::default()
-            },
-        );
+        let (port, worker) = RexFallbackNudgeWorker::new(services, config);
         let stop = CancellationToken::new();
         let rig = Self {
             fake,
@@ -206,18 +210,29 @@ async fn registration_and_each_pre_send_refusal_are_fail_closed() {
         );
     }
 }
-#[hegel::test(test_cases = 100)]
-fn frequent_arrivals_keep_the_first_quiet_deadline(case: hegel::TestCase) {
-    let gap = case.draw(gs::integers::<u64>().min_value(1).max_value(4));
+#[test]
+fn frequent_arrivals_keep_the_first_quiet_deadline() {
+    history::exercise(
+        100,
+        &["quiet burst delivered", "focused opt-out"],
+        quiet_burst,
+    );
+}
+fn quiet_burst(case: hegel::TestCase) -> usize {
+    let config = draw_config(&case);
+    let window = config.focused_quiet_window_secs;
+    let skip = config.skip_when_focused;
+    let cooldown = config.cooldown_secs;
+    let gap = case.draw(gs::integers::<u64>().min_value(1).max_value(window - 1));
     let burst = case.draw(gs::integers::<u16>().min_value(1).max_value(12));
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
         .block_on(async {
-            let mut r = Rig::new(false).await;
+            let mut r = Rig::configured(config).await;
             r.enqueue(1, direct(1));
             r.drive(0).await;
-            for second in 1..5 {
+            for second in 1..window {
                 if second % gap == 0 {
                     for n in 1..=burst {
                         r.enqueue(1, notice(n));
@@ -227,26 +242,48 @@ fn frequent_arrivals_keep_the_first_quiet_deadline(case: hegel::TestCase) {
                 assert!(r.sent().is_empty());
             }
             r.drive(1).await;
-            assert_eq!(r.sent(), [RexNudgeKind::Combined]);
             assert_eq!(
                 r.clock.monotonic_now(),
-                router_clock::ClockInstant::ZERO + Duration::from_secs(5)
+                router_clock::ClockInstant::ZERO + Duration::from_secs(window)
             );
+            if skip {
+                assert!(r.sent().is_empty());
+                assert!(!r.fake.state().calls.contains(&"format"));
+                return 1;
+            }
+            assert_eq!(r.sent(), [RexNudgeKind::Combined]);
             r.enqueue(1, direct(1));
             r.enqueue(1, notice(1));
-            r.drive(60).await;
-            assert_eq!(r.sent().len(), 1);
-        });
+            r.drive(cooldown).await;
+            r.drive(window).await;
+            assert_eq!(r.sent(), [RexNudgeKind::Combined]);
+            0
+        })
 }
-#[hegel::test(test_cases = 150)]
-fn suppressed_approvals_retry_once_unless_observed_or_expired(case: hegel::TestCase) {
-    let delay = case.draw(gs::integers::<u64>().min_value(1).max_value(59));
+#[test]
+fn suppressed_approvals_retry_once_unless_observed_or_expired() {
+    history::exercise(
+        150,
+        &[
+            "observed id",
+            "empty list",
+            "expiry",
+            "combined retry",
+            "approval retry",
+        ],
+        approval_retry,
+    );
+}
+fn approval_retry(case: hegel::TestCase) -> usize {
+    let config = draw_config(&case);
+    let cooldown = config.cooldown_secs;
+    let delay = case.draw(gs::integers::<u64>().min_value(1).max_value(cooldown - 1));
     let cause = case.draw(gs::integers::<u8>().max_value(4));
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
         .block_on(async {
-            let mut r = Rig::new(false).await;
+            let mut r = Rig::configured(config).await;
             r.fake.state().focused = false;
             r.enqueue(1, direct(1));
             r.drive(0).await;
@@ -255,7 +292,7 @@ fn suppressed_approvals_retry_once_unless_observed_or_expired(case: hegel::TestC
             r.drive(0).await;
             assert_eq!(r.sent().len(), 1);
             r.fake.state().status = "blocked".into();
-            r.drive(60 - delay).await;
+            r.drive(cooldown - delay).await;
             assert_eq!(r.sent().len(), 1);
             r.fake.state().status = "idle".into();
             match cause {
@@ -283,36 +320,54 @@ fn suppressed_approvals_retry_once_unless_observed_or_expired(case: hegel::TestC
             assert_eq!(r.sent(), expected);
             r.port.notify_inbox_read(&session(1), &[message(3)]);
             r.enqueue(1, direct(3));
-            r.drive(120).await;
+            if cause != 2 {
+                r.enqueue(1, notice(1));
+            }
+            r.drive(cooldown).await;
             assert_eq!(r.sent(), expected);
         });
+    usize::from(cause)
 }
 
-#[hegel::test(test_cases = 150)]
-fn arbitrary_histories_never_bypass_the_last_guard_or_repeat_delivered_mail(case: hegel::TestCase) {
+#[test]
+fn arbitrary_histories_never_bypass_the_last_guard_or_repeat_delivered_mail() {
+    let reach = CampaignReach::default();
+    hegel::Hegel::new(|case| run_history(case, &reach))
+        .settings(hegel::Settings::new().test_cases(150))
+        .run();
+    reach.assert_exercised();
+}
+
+fn run_history(case: hegel::TestCase, reach: &CampaignReach) {
+    let config = draw_config(&case);
+    let cooldown = Duration::from_secs(config.cooldown_secs);
+    let window = Duration::from_secs(config.focused_quiet_window_secs);
+    let skip = config.skip_when_focused;
     let steps = case.draw(gs::integers::<usize>().min_value(10).max_value(70));
-    let sequence: Vec<_> = (0..steps)
-        .map(|_| {
-            (
-                case.draw(gs::integers::<u8>().max_value(12)),
-                case.draw(gs::integers::<u16>().min_value(1).max_value(8)),
-                case.draw(gs::integers::<u64>().max_value(80)),
-            )
-        })
-        .collect();
+    let mut sequence = history::boundary_steps(&case, window, cooldown);
+    sequence.extend((0..steps).map(|_| {
+        (
+            case.draw(gs::integers::<u8>().max_value(12)),
+            case.draw(gs::integers::<u16>().min_value(1).max_value(8)),
+            case.draw(gs::integers::<u64>().max_value(80)),
+        )
+    }));
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
         .block_on(async {
-            let mut r = Rig::new(false).await;
+            let mut r = Rig::configured(config).await;
             let mut last = None;
             let mut quiet = None;
+            let mut approvals = ApprovalHistory::default();
             let mut known = std::collections::BTreeSet::new();
             let mut pending = std::collections::BTreeSet::new();
             let mut valid = true;
             let mut instance_number = 49_u16;
+            let mut restarted = false;
             for (op, n, dt) in sequence {
                 let mut elapsed = 0;
+                let mut new_approval = false;
                 match op {
                     0 | 1 => {
                         if !known.contains(&n) {
@@ -348,10 +403,15 @@ fn arbitrary_histories_never_bypass_the_last_guard_or_repeat_delivered_mail(case
                         pending.remove(&n);
                         r.port.notify_inbox_read(&session(1), &[message(n)]);
                     }
-                    8 => r.enqueue(1, notice(n)),
-                    9 => r
-                        .port
-                        .notify_approvals_observed(&session(1), &[approval(n)]),
+                    8 => {
+                        new_approval = approvals.enqueue(approval(n), r.clock.monotonic_now());
+                        r.enqueue(1, notice(n));
+                    }
+                    9 => {
+                        approvals.observe(approval(n));
+                        r.port
+                            .notify_approvals_observed(&session(1), &[approval(n)]);
+                    }
                     10 => {
                         r.fake.state().closed = true;
                         valid = false;
@@ -360,12 +420,21 @@ fn arbitrary_histories_never_bypass_the_last_guard_or_repeat_delivered_mail(case
                         // Every restart is a new server incarnation, even between two probes.
                         instance_number += 1;
                         r.fake.state().instance = id(instance_number).parse().unwrap();
+                        restarted = r.registrar.0.registry.get(&session(1)).is_some();
                         valid = false;
                     }
                     _ => {
+                        let invalidated =
+                            restarted && r.registrar.0.registry.get(&session(1)).is_none();
                         r.fake.state().closed = false;
                         r.fake.state().pid = 40;
                         assert!(r.bind(1).await);
+                        if invalidated {
+                            assert!(r.registrar.0.registry.get(&session(1)).is_some());
+                            reach.rebound();
+                        }
+                        restarted = false;
+                        approvals = ApprovalHistory::default();
                         known.clear();
                         pending.clear();
                         last = None;
@@ -380,23 +449,39 @@ fn arbitrary_histories_never_bypass_the_last_guard_or_repeat_delivered_mail(case
                 let state = r.fake.state();
                 let sampled = state.calls.contains(&"format");
                 if state.sent.len() > count {
+                    assert_eq!(state.sent.len(), count + 1);
                     assert!(valid && !state.closed && state.status == "working" && state.pid == 40);
                     assert!(state.calls.ends_with(&["ps", "process", "input"]));
                     if state.focused {
-                        assert!(sampled && state.composer == ComposerState::Empty);
-                        assert!(quiet.is_some_and(
-                            |at| now.saturating_duration_since(at) >= Duration::from_secs(5)
-                        ));
+                        assert!(!skip && sampled && state.composer == ComposerState::Empty);
+                        assert!(
+                            quiet.is_some_and(|at| now.saturating_duration_since(at) >= window)
+                        );
+                        reach.focused();
                     }
                     if let Some(previous) = last {
-                        assert!(now.saturating_duration_since(previous) >= Duration::from_secs(60));
+                        assert!(now.saturating_duration_since(previous) >= cooldown);
                     }
                     last = Some(now);
                     quiet = None;
-                    if state.sent.last().unwrap().1 != RexNudgeKind::Approval {
+                    let kind = state.sent.last().unwrap().1;
+                    if kind != RexNudgeKind::Inbox {
+                        approvals.record_delivery(now);
+                    }
+                    if kind != RexNudgeKind::Approval {
                         assert!(!pending.is_empty());
                         known.append(&mut pending);
                     }
+                    if kind == RexNudgeKind::Combined {
+                        reach.combined();
+                    }
+                } else if new_approval
+                    && state.calls.is_empty()
+                    && let Some(previous) = last
+                    && now < previous + cooldown
+                    && r.clock.has_not_due_check_now(previous + cooldown)
+                {
+                    reach.cooldown();
                 } else if sampled
                     && state.composer == ComposerState::Empty
                     && !state.calls.contains(&"ps")

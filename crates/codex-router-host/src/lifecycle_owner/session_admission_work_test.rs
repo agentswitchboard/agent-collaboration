@@ -26,6 +26,122 @@ fn snapshot() -> HostSnapshot {
 }
 
 #[tokio::test]
+#[cfg(all(
+    debug_assertions,
+    any(feature = "runtime-test-support", feature = "test-support")
+))]
+async fn rex_disabled_binding_fails_through_the_operator_socket() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::HostCoordinationPaths::for_router_root(root.path());
+    let host = crate::HostInstance::acquire(paths.clone()).unwrap();
+    let request = OperatorRequest::BindRexSurface {
+        session_id: "chat-1".to_owned(),
+        harness: "codex".to_owned(),
+        rex_server: "unix:///private/fixture.sock".to_owned(),
+        rex_block: "block:019f0000-0000-7000-8000-000000000001".to_owned(),
+    };
+    let client = async {
+        let mut stream = tokio::net::UnixStream::connect(paths.operator_socket())
+            .await
+            .unwrap();
+        stream
+            .write_all(&crate::encode_operator_request(&request).unwrap())
+            .await
+            .unwrap();
+        stream.shutdown().await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        crate::decode_operator_frame(&bytes).unwrap()
+    };
+    let (frame, ()) = tokio::join!(
+        client,
+        crate::lifecycle_owner::operator_exchange_test_support::serve_one_operator_exchange(
+            &host,
+            root.path(),
+            None
+        )
+    );
+    let OperatorFrame::Terminal(reply) = frame else {
+        panic!("missing binding reply")
+    };
+    assert_eq!(reply.request(), &request);
+    assert_eq!(reply.classification(), TerminalClassification::Failed);
+    assert_eq!(reply.message(), "Rex binding unavailable");
+}
+
+#[tokio::test]
+async fn rex_bind_requires_a_configured_binding_known_harness_and_kernel_peer() {
+    use switchboard_rex_delivery::{
+        domain::RexFallbackConfig,
+        registrar::{RexBindingRegistrar, RexServices},
+        test_support::FakeRex,
+        worker::RexFallbackNudgeWorker,
+    };
+    let fake = Arc::new(FakeRex::default());
+    let services = RexServices {
+        registry: Default::default(),
+        delivery: fake.clone(),
+        process: fake.clone(),
+        admission: fake.clone(),
+        clock: crate::push_delivery_test_support::manual_clock(),
+    };
+    let (fallback, _worker) = RexFallbackNudgeWorker::new(
+        services.clone(),
+        RexFallbackConfig {
+            enabled: true,
+            ..Default::default()
+        },
+    );
+    let binding = crate::rex_composition::RexHostBinding {
+        machine: "019f0000-0000-7000-8000-000000000011".parse().unwrap(),
+        registrar: RexBindingRegistrar(services),
+        fallback,
+    };
+    let target = workspace_ids::SessionRef {
+        machine_id: binding.machine.clone(),
+        session_id: "chat-1".parse().unwrap(),
+    };
+    let valid_peer = Some((501, 41));
+    use TerminalClassification::{Failed, Succeeded, Unavailable};
+    for (enabled, harness, peer, expected) in [
+        (false, "codex", valid_peer, Failed),
+        (true, "unknown", valid_peer, Unavailable),
+        (true, "codex", None, Unavailable),
+        (true, "codex", Some((502, 41)), Unavailable),
+        (true, "codex", Some((501, 0)), Unavailable),
+        (true, "codex", valid_peer, Succeeded),
+    ] {
+        let request = OperatorRequest::BindRexSurface {
+            session_id: target.session_id.to_string(),
+            harness: harness.to_owned(),
+            rex_server: "unix:///private/fixture.sock".to_owned(),
+            rex_block: "block:019f0000-0000-7000-8000-000000000001".to_owned(),
+        };
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
+        super::bind_rex_surface(
+            enabled.then(|| binding.clone()),
+            peer,
+            request.clone(),
+            snapshot(),
+            sender,
+        )
+        .await;
+        let Some(OperatorFrame::Terminal(reply)) = receiver.recv().await else {
+            panic!("missing binding response")
+        };
+        assert_eq!(reply.request(), &request);
+        assert_eq!(reply.classification(), expected);
+        assert!(receiver.recv().await.is_none());
+        assert_eq!(
+            binding.registrar.0.registry.get(&target).is_some(),
+            expected == Succeeded
+        );
+        assert_eq!(fake.state().calls.is_empty(), expected != Succeeded);
+    }
+}
+
+#[tokio::test]
 async fn a_refused_admission_answers_one_failed_terminal_with_the_reason_and_no_session() {
     let root = tempfile::tempdir().unwrap();
     let admission = Arc::new(
