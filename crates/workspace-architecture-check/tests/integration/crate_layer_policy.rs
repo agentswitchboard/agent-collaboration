@@ -528,11 +528,9 @@ const LAYER_POLICY: [(&str, &[&str]); 71] = [
     (
         "switchboard-rex-delivery",
         &[
-            "fleet-identity-protocol",
             "router-clock",
             "switchboard-message-custody",
             "workspace-ids",
-            "workspace-model",
         ],
     ),
     (

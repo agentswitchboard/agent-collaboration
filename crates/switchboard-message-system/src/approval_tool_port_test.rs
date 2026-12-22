@@ -33,6 +33,7 @@ const SECRET_BYTES: [u8; 32] = [7; 32];
 enum Script {
     Answer,
     Visible,
+    EndedOnly,
     Lose,
     RejectProof,
     LinkDown,
@@ -75,7 +76,9 @@ impl ScriptedLink {
 
     fn outcome<Reply>(&self, reply: Reply) -> CentralWorkOutcome<Reply> {
         match self.script {
-            Script::Answer | Script::Visible => CentralWorkOutcome::Answered(reply),
+            Script::Answer | Script::Visible | Script::EndedOnly => {
+                CentralWorkOutcome::Answered(reply)
+            }
             Script::Lose => CentralWorkOutcome::AnswerLost(CallEnding::Deadline),
             Script::RejectProof => {
                 CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::SessionProofNotAccepted)
@@ -97,7 +100,7 @@ impl ApprovalWorkLink for Arc<ScriptedLink> {
         _deadline: ClockInstant,
     ) -> WorkCall<'_, ListApprovalsForSessionReply> {
         self.record(&target, &call);
-        let items = if matches!(self.script, Script::Visible) {
+        let items = if matches!(self.script, Script::Visible | Script::EndedOnly) {
             use switchboard_coordination_ports::approval_tools::{
                 ApprovalSummaryEnding, ApprovalSummaryState, RequestSummary,
             };
@@ -109,7 +112,11 @@ impl ApprovalWorkLink for Arc<ScriptedLink> {
                 },
                 ..waiting.clone()
             };
-            vec![ended, waiting]
+            if matches!(self.script, Script::EndedOnly) {
+                vec![ended]
+            } else {
+                vec![ended, waiting]
+            }
         } else {
             Vec::new()
         };
@@ -434,7 +441,17 @@ async fn rex_observations_follow_successful_caller_scoped_approval_answers() {
     assert_eq!(*observations.0.lock().unwrap(), [vec![request.clone()]]);
     visible.list(&caller, None).await.unwrap();
     visible.list(&caller, cursor.clone()).await.unwrap();
-    let expected = vec![vec![request]; 3];
+    let ended_only = coordinator(Script::EndedOnly, true)
+        .0
+        .with_fallback_nudge(Some(observations.clone()));
+    ended_only.list(&caller, None).await.unwrap();
+    let page = vec![ENDED.parse().unwrap(), request.clone()];
+    let expected = vec![
+        vec![request],
+        page.clone(),
+        page,
+        vec![ENDED.parse().unwrap()],
+    ];
     assert_eq!(*observations.0.lock().unwrap(), expected);
     port.read(&caller, ENDED.parse().unwrap()).await.unwrap();
     port.list(&caller, cursor).await.unwrap();

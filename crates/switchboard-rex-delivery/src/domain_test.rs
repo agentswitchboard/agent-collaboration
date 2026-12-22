@@ -1,4 +1,29 @@
 use super::{RexInteractiveHarness as Harness, RexNudgeKind, RexServerUri};
+
+#[test]
+fn rex_harness_parses_only_exact_admission_names() {
+    for (name, expected) in [
+        ("antigravity", Harness::Antigravity),
+        ("claude", Harness::Claude),
+        ("codex", Harness::Codex),
+        ("cursor", Harness::Cursor),
+    ] {
+        assert_eq!(Harness::parse(name), Some(expected));
+    }
+    for other in [
+        "",
+        "agy",
+        "agent",
+        "node",
+        "Claude",
+        "claude-local",
+        "codex ",
+        "unknown",
+    ] {
+        assert_eq!(Harness::parse(other), None, "{other:?}");
+    }
+}
+
 #[test]
 fn strict_local_uris_and_interpreter_allowlist() {
     let uri = RexServerUri::parse("unix:///Library/Application%20Support/rex.sock").unwrap();

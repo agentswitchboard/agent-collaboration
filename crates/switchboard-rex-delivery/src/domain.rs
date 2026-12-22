@@ -11,6 +11,17 @@ pub enum RexInteractiveHarness {
 }
 
 impl RexInteractiveHarness {
+    /// Parse the harness spelling supplied by the local session admission command.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "antigravity" => Some(Self::Antigravity),
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            "cursor" => Some(Self::Cursor),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_shell(name: &str) -> bool {
         matches!(
             name,

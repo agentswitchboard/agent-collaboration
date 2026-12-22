@@ -98,13 +98,7 @@ pub(super) async fn bind_rex_surface(
         else {
             return None;
         };
-        let harness = match harness.as_str() {
-            "antigravity" => RexInteractiveHarness::Antigravity,
-            "claude" => RexInteractiveHarness::Claude,
-            "codex" => RexInteractiveHarness::Codex,
-            "cursor" => RexInteractiveHarness::Cursor,
-            _ => return None,
-        };
+        let harness = RexInteractiveHarness::parse(harness.as_str())?;
         binding
             .registrar
             .bind(RexBindRequest {

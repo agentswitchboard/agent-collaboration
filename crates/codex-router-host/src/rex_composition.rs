@@ -1,5 +1,4 @@
 //! Bind the local operator and delivery worker to the same enrollment and shutdown.
-use crate::external_provider_supervisor::NoticeCredentials;
 use std::{
     io,
     path::Path,
@@ -19,7 +18,6 @@ use workspace_ids::{MachineId, SessionRef};
 
 struct LocalAdmission {
     sessions: Weak<OnceLock<InteractiveSessionCredentials>>,
-    store: NoticeCredentials,
 }
 impl AdmittedSessionLookupPort for LocalAdmission {
     fn is_admitted_interactive_session<'a>(
@@ -29,35 +27,18 @@ impl AdmittedSessionLookupPort for LocalAdmission {
     ) -> BoxFuture<'a, Result<bool, AdmittedSessionLookupError>> {
         Box::pin(async move {
             let sessions = self.sessions.upgrade().ok_or(AdmittedSessionLookupError)?;
-            if !sessions
-                .get()
-                .ok_or(AdmittedSessionLookupError)?
-                .holds_active_credential(&session.session_id)
-                .await
-                .map_err(|_| AdmittedSessionLookupError)?
-            {
-                return Ok(false);
-            }
-            let credential = self
-                .store
-                .get()
-                .ok_or(AdmittedSessionLookupError)?
-                .lock()
-                .await
-                .lookup_session_credential_by_agent_session_id(&session.session_id)
-                .await
-                .map_err(|_| AdmittedSessionLookupError)?;
-            let expected = match harness {
+            let harness = match harness {
                 RexInteractiveHarness::Antigravity => InteractiveHarness::Antigravity,
                 RexInteractiveHarness::Claude => InteractiveHarness::Claude,
                 RexInteractiveHarness::Codex => InteractiveHarness::Codex,
                 RexInteractiveHarness::Cursor => InteractiveHarness::Cursor,
             };
-            Ok(credential.is_some_and(|c| {
-                c.machine_id == session.machine_id
-                    && c.agent_program.as_str() == expected.as_str()
-                    && c.endpoint_id == expected.endpoint_id()
-            }))
+            sessions
+                .get()
+                .ok_or(AdmittedSessionLookupError)?
+                .is_admitted_interactive_session(session, harness)
+                .await
+                .map_err(|_| AdmittedSessionLookupError)
         })
     }
 }
@@ -72,7 +53,6 @@ pub(crate) fn compose_rex(
     root: &Path,
     machine: Option<&MachineId>,
     sessions: Weak<OnceLock<InteractiveSessionCredentials>>,
-    store: NoticeCredentials,
     clock: Arc<dyn router_clock::RuntimeClock>,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> io::Result<Option<RexHostBinding>> {
@@ -94,7 +74,7 @@ pub(crate) fn compose_rex(
             std::env::home_dir(),
         )),
         process: Arc::new(PsProcessIncarnationAdapter(clock.clone())),
-        admission: Arc::new(LocalAdmission { sessions, store }),
+        admission: Arc::new(LocalAdmission { sessions }),
         clock,
     };
     let (fallback, worker) = RexFallbackNudgeWorker::new(services.clone(), config);

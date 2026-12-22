@@ -223,11 +223,11 @@ pub(super) async fn start_message_services(
     // The notice port reads the credentials store
     // through this slot and answers `Failed` (Central re-offers) until it is installed.
     let notice_credentials: crate::external_provider_supervisor::NoticeCredentials = Arc::default();
+    let enrolled_machine = enrollment.as_ref().map(|active| active.machine.clone());
     let rex_binding = crate::rex_composition::compose_rex(
         &router_root,
-        enrollment.as_ref().map(|active| &active.machine),
+        enrolled_machine.as_ref(),
         Arc::downgrade(&interactive_sessions),
-        notice_credentials.clone(),
         clock.clone(),
         inventories.shutdown.clone(),
     )?;
@@ -248,6 +248,7 @@ pub(super) async fn start_message_services(
     });
     events = events.with_approval_notice_delivery(Arc::new(
         crate::composite_approval_notice_delivery::CompositeApprovalNoticeDeliveryPort::new(
+            enrolled_machine,
             notice_credentials.clone(),
             push.clone(),
         ),

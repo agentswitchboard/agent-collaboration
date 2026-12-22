@@ -19,10 +19,9 @@ use router_clock::{ClockInstant, RuntimeClock};
 use switchboard_coordination_ports::approval_tools::{
     AdmittedLocalSession, ApprovalCoordinationPort, ApprovalDecideCall, ApprovalLostAnswer,
     ApprovalOperationFuture, ApprovalPassOnCall, ApprovalRequestId, ApprovalSessionCall,
-    ApprovalSummaryState, ApprovalToolRefusal, DecideApprovalAsSessionReply,
-    DecideApprovalAsSessionRequest, ListApprovalsForSessionReply, ListApprovalsForSessionRequest,
-    PassOnApprovalReply, PassOnApprovalRequest, ReadApprovalForSessionReply,
-    ReadApprovalForSessionRequest,
+    ApprovalToolRefusal, DecideApprovalAsSessionReply, DecideApprovalAsSessionRequest,
+    ListApprovalsForSessionReply, ListApprovalsForSessionRequest, PassOnApprovalReply,
+    PassOnApprovalRequest, ReadApprovalForSessionReply, ReadApprovalForSessionRequest,
 };
 
 use crate::wake_tool_port::{
@@ -221,11 +220,7 @@ impl ApprovalCoordinationPort for ApprovalCoordinator {
                 ApprovalLostAnswer::Read {},
             )?;
             let ListApprovalsForSessionReply::Page { items, .. } = &reply;
-            let ids: Vec<_> = items
-                .iter()
-                .filter(|item| matches!(item.state, ApprovalSummaryState::Waiting {}))
-                .map(|item| item.request_id.clone())
-                .collect();
+            let ids: Vec<_> = items.iter().map(|item| item.request_id.clone()).collect();
             if (first_page && items.is_empty()) || !ids.is_empty() {
                 self.observed(caller, &ids);
             }

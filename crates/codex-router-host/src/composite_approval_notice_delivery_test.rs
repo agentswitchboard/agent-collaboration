@@ -3,7 +3,7 @@ use super::{
     CompositeApprovalNoticeDeliveryPort, FallbackNudgePort, SessionRef, Tier, WaitingFallbackBatch,
     WaitingFallbackPayload,
 };
-use crate::push_delivery_test_support::{MACHINE, mail_target, manual_clock};
+use crate::push_delivery_test_support::{MACHINE, OTHER_MACHINE, mail_target, manual_clock};
 use router_clock::RuntimeClock;
 use std::{
     sync::{Arc, Mutex},
@@ -30,13 +30,50 @@ impl FallbackNudgePort for Hints {
     fn notify_approvals_observed(&self, _: &SessionRef, _: &[ApprovalRequestId]) {}
 }
 fn tier(answer: Answer, log: Arc<Mutex<Vec<u8>>>, index: u8) -> Tier {
-    Arc::new(move |target, text| {
+    Arc::new(move |machine, target, text| {
+        assert_eq!(machine.as_str(), MACHINE);
         assert_eq!(target, mail_target(MACHINE));
         assert!(text.contains("01934a50-1000-7000-8000-000000000030"));
         log.lock().unwrap().push(index);
         Box::pin(std::future::ready(answer))
     })
 }
+#[tokio::test]
+async fn foreign_approval_target_never_reaches_a_local_adapter() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let hints = Arc::new(Hints::default());
+    let record = log.clone();
+    let unexpected: Tier = Arc::new(move |_, target, _| {
+        record.lock().unwrap().push(target);
+        Box::pin(std::future::ready(Answer::NotHere))
+    });
+    for machine in [Some(MACHINE.parse().unwrap()), None] {
+        let port = CompositeApprovalNoticeDeliveryPort {
+            machine,
+            managed: None,
+            lookup: Arc::new(|_| {
+                Box::pin(std::future::ready(Ok(Some(mail_target(OTHER_MACHINE)))))
+            }),
+            codex: unexpected.clone(),
+            claude: unexpected.clone(),
+            fallback: Some(hints.clone()),
+            clock: manual_clock(),
+        };
+        let answer = port
+            .deliver_notice(
+                "01934a50-1000-7000-8000-000000000020".parse().unwrap(),
+                "01934a50-1000-7000-8000-000000000030".parse().unwrap(),
+            )
+            .await;
+        assert_eq!(answer, Answer::NotHere);
+    }
+    assert_eq!(
+        (log.lock().unwrap().len(), hints.0.lock().unwrap().len()),
+        (0, 0),
+        "foreign credential must reach neither native adapters nor Rex"
+    );
+}
+
 #[tokio::test]
 async fn rex_approval_precedence_and_shutdown_deadlines() {
     use Answer::{Failed, NotHere, Received};
@@ -53,6 +90,7 @@ async fn rex_approval_precedence_and_shutdown_deadlines() {
         let hints = Arc::new(Hints::default());
         let clock = manual_clock();
         let port = CompositeApprovalNoticeDeliveryPort {
+            machine: Some(MACHINE.parse().unwrap()),
             managed: managed.map(|a| Arc::new(Managed(a)) as Arc<dyn ApprovalNoticeDeliveryPort>),
             lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
             codex: tier(codex, log.clone(), 2),
@@ -94,7 +132,7 @@ async fn rex_approval_precedence_and_shutdown_deadlines() {
         for slow_codex in [true, false] {
             let mut slow = port.clone();
             let sleeper = clock.clone();
-            let stalled: Tier = Arc::new(move |_, _| {
+            let stalled: Tier = Arc::new(move |_, _, _| {
                 let clock = sleeper.clone();
                 Box::pin(async move {
                     clock.sleep_for(Duration::from_secs(10)).await;
@@ -175,6 +213,7 @@ async fn rex_ten_second_write_holds_neither_the_notice_gate_nor_wake_delivery() 
     );
     let log = Arc::new(Mutex::new(Vec::new()));
     let approvals = CompositeApprovalNoticeDeliveryPort {
+        machine: Some(MACHINE.parse().unwrap()),
         managed: None,
         lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
         codex: tier(Answer::NotHere, log.clone(), 2),

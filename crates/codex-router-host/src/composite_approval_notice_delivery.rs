@@ -14,16 +14,17 @@ use switchboard_message_system::approval_notice_driver::{
     ApprovalNoticeDelivery as Answer, ApprovalNoticeDeliveryPort, ApprovalRequestId,
     CentralSessionId,
 };
-use workspace_ids::SessionRef;
+use workspace_ids::{MachineId, SessionRef};
 
 const APPROVAL_TIER_WRITE_BUDGET: Duration = Duration::from_secs(5);
 type Lookup = Arc<
     dyn Fn(CentralSessionId) -> BoxFuture<'static, Result<Option<SessionRef>, ()>> + Send + Sync,
 >;
-type Tier = Arc<dyn Fn(SessionRef, String) -> BoxFuture<'static, Answer> + Send + Sync>;
+type Tier = Arc<dyn Fn(&MachineId, SessionRef, String) -> BoxFuture<'static, Answer> + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct CompositeApprovalNoticeDeliveryPort {
+    machine: Option<MachineId>,
     lookup: Lookup,
     managed: Option<Arc<dyn ApprovalNoticeDeliveryPort>>,
     codex: Tier,
@@ -32,7 +33,11 @@ pub(crate) struct CompositeApprovalNoticeDeliveryPort {
     clock: Arc<dyn RuntimeClock>,
 }
 impl CompositeApprovalNoticeDeliveryPort {
-    pub(crate) fn new(credentials: NoticeCredentials, push: Arc<HostPushDelivery>) -> Self {
+    pub(crate) fn new(
+        machine: Option<MachineId>,
+        credentials: NoticeCredentials,
+        push: Arc<HostPushDelivery>,
+    ) -> Self {
         let managed = push
             .provider_supervisor
             .as_ref()
@@ -40,6 +45,7 @@ impl CompositeApprovalNoticeDeliveryPort {
         let native = push.clone();
         let peer = push.clone();
         Self {
+            machine,
             lookup: Arc::new(move |session| {
                 let slot = credentials.clone();
                 Box::pin(async move {
@@ -57,17 +63,17 @@ impl CompositeApprovalNoticeDeliveryPort {
                 })
             }),
             managed,
-            codex: Arc::new(move |target, prompt| {
+            codex: Arc::new(move |machine, target, prompt| {
                 let adapter = CodexAppServerNoticeAdapter::new(
                     native.codex_route(),
                     native.routes.codex_endpoint.clone(),
-                    target.machine_id.clone(),
+                    machine.clone(),
                     native.clock.clone(),
                 );
                 Box::pin(async move { adapter.approval(&target, prompt).await })
             }),
-            claude: Arc::new(move |target, prompt| {
-                let terminals = peer.claude_terminals(&target.machine_id);
+            claude: Arc::new(move |machine, target, prompt| {
+                let terminals = peer.claude_terminals(machine);
                 let enabled = peer.fallback.is_some();
                 Box::pin(async move { terminals.approval(&target, &prompt, enabled).await })
             }),
@@ -89,6 +95,12 @@ impl ApprovalNoticeDeliveryPort for CompositeApprovalNoticeDeliveryPort {
                 Ok(None) => return Answer::NotHere,
                 Err(()) => return Answer::Failed,
             };
+            let Some(machine) = routes.machine.as_ref() else {
+                return Answer::NotHere;
+            };
+            if &target.machine_id != machine {
+                return Answer::NotHere;
+            }
             if let Some(managed) = routes.managed {
                 let result = managed.deliver_notice(session, request_id.clone()).await;
                 if result != Answer::NotHere {
@@ -96,7 +108,7 @@ impl ApprovalNoticeDeliveryPort for CompositeApprovalNoticeDeliveryPort {
                 }
             }
             for tier in [routes.codex, routes.claude] {
-                let write = tier(target.clone(), single_notice_prompt(&request_id));
+                let write = tier(machine, target.clone(), single_notice_prompt(&request_id));
                 let answer = timeout(routes.clock.as_ref(), APPROVAL_TIER_WRITE_BUDGET, write)
                     .await
                     .unwrap_or(Answer::Failed);
