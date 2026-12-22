@@ -12,7 +12,7 @@ use switchboard_session_log::{
     CommandEndOutcome, CommandEvent, CommandReceipt, ReceiptAction, SessionLogEventPayload,
     SessionLogKey, SessionLogSessionInput,
 };
-use switchboard_session_payloads::{CommandRefusalCode, ItemId, Sha256Hex};
+use switchboard_session_payloads::{CommandRefusalCode, ItemId, Sha512Hex};
 
 use crate::command_core::{Admitted, CommandCore, EffectCheck};
 use crate::command_ports::{ForkOutcome, ForkedChild};
@@ -24,7 +24,7 @@ impl CommandCore {
         &self,
         admitted: &Admitted,
         request_id: &str,
-        digest: &Sha256Hex,
+        digest: &Sha512Hex,
         title: &str,
     ) -> CommandEnding {
         let title = title.trim();
@@ -43,7 +43,7 @@ impl CommandCore {
         }
         let receipt = CommandReceipt {
             sender: admitted.person.clone(),
-            content_sha256: digest.clone(),
+            content_sha512: digest.clone(),
             action: ReceiptAction::Rename {
                 title: title.to_owned(),
             },
@@ -115,7 +115,7 @@ impl CommandCore {
         &self,
         admitted: &Admitted,
         request_id: &str,
-        digest: &Sha256Hex,
+        digest: &Sha512Hex,
         cut: Option<&ItemId>,
     ) -> CommandEnding {
         let can_fork = self
@@ -142,7 +142,7 @@ impl CommandCore {
         }
         let receipt = CommandReceipt {
             sender: admitted.person.clone(),
-            content_sha256: digest.clone(),
+            content_sha512: digest.clone(),
             action: ReceiptAction::Fork {
                 cut_item_id: cut.cloned(),
             },

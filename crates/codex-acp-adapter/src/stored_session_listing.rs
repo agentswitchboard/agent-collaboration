@@ -7,7 +7,7 @@ use codex_native_integration::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use sqlx::Row;
 use std::{
     future::Future,
@@ -54,7 +54,7 @@ impl NativeStoredSessions {
         // Bind opaque pagination to both inputs without embedding unbounded paths.
         let scope_fingerprint = format!(
             "{:x}",
-            Sha256::digest(serde_json::to_vec(&(&self.scope, &cwd)).map_err(io::Error::other)?)
+            Sha512::digest(serde_json::to_vec(&(&self.scope, &cwd)).map_err(io::Error::other)?)
         );
         let cursor = params
             .get("cursor")

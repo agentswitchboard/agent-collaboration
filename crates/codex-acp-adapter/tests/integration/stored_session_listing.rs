@@ -1,3 +1,4 @@
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use codex_acp_adapter::{AcpStoredSessions, NativeStoredSessions};
 use serde_json::json;
 use sqlx::{Connection, Executor, sqlite::SqliteConnectOptions};
@@ -5,14 +6,7 @@ use sqlx::{Connection, Executor, sqlite::SqliteConnectOptions};
 #[tokio::test]
 async fn catalog_pages_preserve_scope_and_long_directory_without_writing_history() {
     // Arrange: an owned database fixture, never the user's Codex history.
-    let root = std::env::temp_dir().join(format!(
-        "acp-stored-catalog-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = std::env::temp_dir().join(format!("acp-stored-catalog-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     let database = root.join("state_5.sqlite");
     let mut connection = sqlx::SqliteConnection::connect_with(
@@ -47,6 +41,30 @@ async fn catalog_pages_preserve_scope_and_long_directory_without_writing_history
     // Act: continue a page with the same long cwd, then try other scopes.
     let first = catalog.list(json!({"cwd": directory})).await.unwrap();
     let cursor = first["nextCursor"].as_str().unwrap();
+    let mut decoded: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(cursor).unwrap()).unwrap();
+    let fingerprint = decoded["scope_fingerprint"].as_str().unwrap();
+    assert_eq!(fingerprint.len(), 128);
+    assert!(
+        fingerprint
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    );
+    decoded["scope_fingerprint"] = "a".repeat(64).into();
+    let short_cursor = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&decoded).unwrap());
+    let short = catalog
+        .list(json!({"cwd": directory, "cursor": short_cursor}))
+        .await;
+    assert_eq!(short.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    decoded["scope_fingerprint"] = "0".repeat(128).into();
+    let mismatched = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&decoded).unwrap());
+    let wrong_hash = catalog
+        .list(json!({"cwd": directory, "cursor": mismatched}))
+        .await;
+    assert_eq!(
+        wrong_hash.unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
     let second = catalog
         .list(json!({"cwd": directory, "cursor": cursor}))
         .await

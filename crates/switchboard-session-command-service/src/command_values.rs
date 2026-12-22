@@ -11,7 +11,7 @@ use switchboard_session_log::{
     AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, QueueChangeKind, RetiredStageEnd,
     SessionLogEventPayload, SessionLogKey,
 };
-use switchboard_session_payloads::{BoundedText, CommandRefusalCode, Sha256Hex, StageId};
+use switchboard_session_payloads::{BoundedText, CommandRefusalCode, Sha512Hex, StageId};
 use switchboard_session_read_service::ReleaseFence;
 use workspace_ids::{PersonId, RequestId};
 
@@ -26,7 +26,7 @@ pub(crate) enum PromptAsk {
 /// A new prompt, admitted and checked for order, about to be decided.
 pub(crate) struct NewPrompt {
     pub(crate) request_id: String,
-    pub(crate) digest: Sha256Hex,
+    pub(crate) digest: Sha512Hex,
     pub(crate) ask: PromptAsk,
     pub(crate) parts: Vec<AdmittedPart>,
     pub(crate) model: Option<String>,
@@ -203,13 +203,13 @@ pub fn unrecorded(reason: CommandRefusalCode) -> CommandEnding {
 
 pub(crate) fn refused_event(
     sender: &PersonId,
-    content_sha256: &Sha256Hex,
+    content_sha512: &Sha512Hex,
     reason: CommandRefusalCode,
 ) -> SessionLogEventPayload {
     SessionLogEventPayload::Command {
         command: CommandEvent::Refused {
             sender: sender.clone(),
-            content_sha256: content_sha256.clone(),
+            content_sha512: content_sha512.clone(),
             reason,
         },
     }
@@ -224,7 +224,7 @@ pub(crate) struct Stage {
     pub(crate) request_id: String,
     pub(crate) sender: PersonId,
     pub(crate) manifest: BeginStageRequest,
-    pub(crate) digest: Sha256Hex,
+    pub(crate) digest: Sha512Hex,
     pub(crate) body: Vec<u8>,
     pub(crate) expires_at_ms: u64,
     pub(crate) retired: Option<RetiredStageEnd>,
@@ -251,7 +251,7 @@ impl Stage {
         self.expires_at_ms
     }
 
-    pub(crate) fn digest(&self) -> Sha256Hex {
+    pub(crate) fn digest(&self) -> Sha512Hex {
         self.digest.clone()
     }
 }

@@ -67,7 +67,7 @@ use opentelemetry::global;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::Digest;
-use sha2::Sha256;
+use sha2::Sha512;
 
 use crate::credential_resolution::AsyncProviderCredentialResolver;
 use crate::quota_display_model::QuotaSelectedAccountViewModel;

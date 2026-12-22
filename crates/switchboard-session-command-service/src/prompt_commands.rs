@@ -77,7 +77,7 @@ impl CommandCore {
         };
         let receipt = CommandReceipt {
             sender: admitted.person.clone(),
-            content_sha256: prompt.digest.clone(),
+            content_sha512: prompt.digest.clone(),
             action: ReceiptAction::Prompt {
                 prompt: admitted_prompt.clone(),
             },

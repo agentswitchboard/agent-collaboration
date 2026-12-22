@@ -54,14 +54,15 @@ fn refresh_lock_follows_the_item_under_the_flavour_directory_without_naming_the_
         REFRESH_LOCK_DIRECTORY == ".codex-router-debug"
     );
     let name = path.file_name().unwrap().to_str().unwrap();
-    assert_eq!(
-        name,
-        format!(
-            "central-login-{}.lock",
-            sha256_base64url(format!("{issuer}|owner").as_bytes())
-        )
-    );
+    assert_eq!(name, "central-login-1bb2816546c62651718981b5720fe514.lock");
     assert!(!name.contains("signin.example.invalid"));
+}
+
+#[test]
+fn version_label_uses_the_full_unpadded_sha512() {
+    let expected =
+        "3a81oZNherrMQXNJriBBMRLm-k6JqX6iCp7u5ktV05ohkpkqJ0_BqDa6PCOj_uu9RU1EI2Q86A4qmslPpUyknw";
+    assert_eq!(version_label(b"abc"), format!("{FLEET_SERVICE}:{expected}"));
 }
 
 #[test]

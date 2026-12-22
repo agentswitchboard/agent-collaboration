@@ -12,7 +12,7 @@ use switchboard_session_calls::{
 };
 use switchboard_session_log::{AdmittedPart, QueueChangeKind, SessionLogKey};
 use switchboard_session_payloads::{
-    CommandReceiptState, CommandRefusalCode, Item, ItemOrder, Sha256Hex, TurnId,
+    CommandReceiptState, CommandRefusalCode, Item, ItemOrder, Sha512Hex, TurnId,
 };
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 use tokio_util::sync::CancellationToken;
@@ -35,7 +35,7 @@ pub struct SessionCommandService {
 /// The checks every new request meets before it is decided (R60, R69, D41).
 struct NewRequest<'request> {
     request_id: &'request str,
-    digest: &'request Sha256Hex,
+    digest: &'request Sha512Hex,
     expires_at_ms: u64,
     sender_sequence: Option<u64>,
     /// An interrupt is accepted while recording is behind (D41).
@@ -172,13 +172,13 @@ impl SessionCommandService {
         state: &OwnerState,
         admitted: &Admitted,
         request_id: &str,
-        digest: &Sha256Hex,
+        digest: &Sha512Hex,
     ) -> Option<CommandEnding> {
         // D46: a stop sent once unrecorded answers its own repeat the same and sends nothing;
         // anything else under its id is a conflict.
         if let Some(stop) = state.unrecorded_stops.get(request_id) {
             return Some(
-                if stop.sender == admitted.person && stop.content_sha256 == *digest {
+                if stop.sender == admitted.person && stop.content_sha512 == *digest {
                     CommandEnding::StopRequestedRecordingUnavailable {
                         turn_id: stop.turn_id.clone(),
                     }
@@ -200,7 +200,7 @@ impl SessionCommandService {
             return Some(unrecorded(CommandRefusalCode::RequestRetired));
         }
         if receipt.sender_person_id != admitted.person.as_str()
-            || receipt.content_sha256.as_deref() != Some(digest.as_str())
+            || receipt.content_sha512.as_ref() != Some(digest)
         {
             return Some(unrecorded(CommandRefusalCode::RequestIdConflict));
         }

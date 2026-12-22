@@ -4,7 +4,7 @@
 //! the indexes always equal what the events alone rebuild.
 
 use sqlx::SqliteConnection;
-use switchboard_session_payloads::CommandReceiptState;
+use switchboard_session_payloads::{CommandReceiptState, Sha512Hex};
 
 use crate::{
     SessionLogEventPayload, SessionLogIdMint, SessionLogStoreError,
@@ -227,13 +227,13 @@ impl IndexScope<'_> {
         &mut self,
         request_id: &str,
         sender: &str,
-        content_sha256: Option<&str>,
+        content_sha512: Option<&Sha512Hex>,
         state: CommandReceiptState,
         refusal: Option<&str>,
     ) -> Result<(), SessionLogStoreError> {
         sqlx::query(
             "INSERT INTO session_command_receipts (receipt_row_id, session_log_id, history_id, request_id, \
-             sender_person_id, content_sha256, receipt_state, receipt_event_id, latest_event_id, turn_id, \
+             sender_person_id, content_sha512, receipt_state, receipt_event_id, latest_event_id, turn_id, \
              refusal_code, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
         )
         .bind(self.ids.mint_text(self.at_ms))
@@ -241,7 +241,7 @@ impl IndexScope<'_> {
         .bind(self.history_id)
         .bind(request_id)
         .bind(sender)
-        .bind(content_sha256)
+        .bind(content_sha512.map(Sha512Hex::as_str))
         .bind(stored_state(state))
         .bind(self.event_id)
         .bind(self.event_id)
@@ -373,7 +373,7 @@ async fn apply_command(
                 .open_receipt(
                     request_id,
                     receipt.sender.as_str(),
-                    Some(receipt.content_sha256.as_str()),
+                    Some(&receipt.content_sha512),
                     CommandReceiptState::Received,
                     None,
                 )
@@ -391,7 +391,7 @@ async fn apply_command(
                 .open_receipt(
                     request_id,
                     receipt.sender.as_str(),
-                    Some(receipt.content_sha256.as_str()),
+                    Some(&receipt.content_sha512),
                     own,
                     None,
                 )
@@ -415,7 +415,7 @@ async fn apply_command(
         }
         CommandEvent::Refused {
             sender,
-            content_sha256,
+            content_sha512,
             reason,
         } => {
             let reason = refusal_text(*reason);
@@ -425,7 +425,7 @@ async fn apply_command(
                         .open_receipt(
                             request_id,
                             sender.as_str(),
-                            Some(content_sha256.as_str()),
+                            Some(content_sha512),
                             CommandReceiptState::Refused,
                             Some(&reason),
                         )

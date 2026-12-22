@@ -1,11 +1,12 @@
 use super::{
-    Digest, KeyValue, QuotaStatusRow, Sha256, global, quota_window_label, routing_reason_json,
+    Digest, KeyValue, QuotaStatusRow, Sha512, global, quota_window_label, routing_reason_json,
 };
 #[cfg(feature = "quota-reset-test-harness")]
 use codex_router_state::sqlite::StateStoreError;
 
 pub fn telemetry_hash(value: &str) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = Sha512::new();
+    hasher.update(b"switchboard/quota-status-telemetry-hash/v1\0");
     hasher.update(value.as_bytes());
     let digest = hasher.finalize();
     digest

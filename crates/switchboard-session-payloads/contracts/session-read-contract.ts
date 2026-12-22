@@ -155,7 +155,7 @@ export type ItemOrder = DecimalCount;
  * hash and its order among the message's parts. A reader verifies the whole body against
  * the hash before using it (R79).
  */
-export type LargeBodyRef = { blobId: BodyBlobId; fullBytes: DecimalCount; mediaType: string; name: string; partOrder: number; sha256Hex: Sha256Hex };
+export type LargeBodyRef = { blobId: BodyBlobId; fullBytes: DecimalCount; mediaType: string; name: string; partOrder: number; sha512Hex: Sha512Hex };
 
 /**
  * A nonempty range starting at a one-based line number.
@@ -388,9 +388,9 @@ export type SessionRef = { machineId: MachineId; sessionId: SessionId };
 export type SessionTargetError = ({ kind: "itemTooLarge"; neededBytes: number } | { kind: "hitExpired" });
 
 /**
- * A whole body's SHA-256, as 64 lower-case hex digits.
+ * A whole body's SHA-512, as 128 lower-case hex digits.
  */
-export type Sha256Hex = string;
+export type Sha512Hex = string;
 
 /**
  * Why an authorized reader must take a fresh cut instead of continuing.

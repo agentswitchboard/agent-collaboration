@@ -583,8 +583,8 @@
           "minimum": 0,
           "type": "integer"
         },
-        "sha256Hex": {
-          "$ref": "#/$defs/Sha256Hex"
+        "sha512Hex": {
+          "$ref": "#/$defs/Sha512Hex"
         }
       },
       "required": [
@@ -592,7 +592,7 @@
         "mediaType",
         "name",
         "fullBytes",
-        "sha256Hex",
+        "sha512Hex",
         "partOrder"
       ],
       "type": "object"
@@ -1125,9 +1125,9 @@
         }
       ]
     },
-    "Sha256Hex": {
-      "description": "A whole body's SHA-256, as 64 lower-case hex digits.",
-      "pattern": "^[0-9a-f]{64}$",
+    "Sha512Hex": {
+      "description": "A whole body's SHA-512, as 128 lower-case hex digits.",
+      "pattern": "^[0-9a-f]{128}$",
       "type": "string"
     },
     "StartAgainReason": {

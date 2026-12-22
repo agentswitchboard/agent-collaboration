@@ -11,7 +11,7 @@
     reason = "A rig that cannot save its waiting prompts, or a missing message, fails its test."
 )]
 
-use switchboard_session_command_service::sha256_hex;
+use switchboard_session_command_service::sha512_hex;
 use switchboard_session_log::{
     AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, QueuedAuthority,
     ReceiptAction, SessionLogEventPayload, WaitingState,
@@ -37,7 +37,7 @@ async fn keep_waiting(rig: &Rig, session: &RigSession, words: &str) -> RequestId
         .expect("queue order");
     let receipt = CommandReceipt {
         sender: person.clone(),
-        content_sha256: sha256_hex(words.as_bytes()),
+        content_sha512: sha512_hex(words.as_bytes()),
         action: ReceiptAction::Prompt {
             prompt: AdmittedPrompt {
                 verb: PromptVerb::Queue,

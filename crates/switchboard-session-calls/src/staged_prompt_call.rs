@@ -5,7 +5,7 @@
 
 use std::num::NonZeroU64;
 
-use switchboard_session_payloads::{Sha256Hex, StageId, TurnId};
+use switchboard_session_payloads::{Sha512Hex, StageId, TurnId};
 use workspace_ids::{RequestId, SessionReadAddress};
 
 use crate::command_call::{ExpectedIdleState, PromptSettings};
@@ -41,7 +41,7 @@ wire_object! {
         pub settings: PromptSettings,
         /// The body's whole encoded length in bytes.
         pub encoded_len: NonZeroU64,
-        pub sha256_hex: Sha256Hex,
+        pub sha512_hex: Sha512Hex,
         pub media_type: String,
         pub name: String,
         /// Whether the body is text the person typed or pasted (searchable, R78).

@@ -11,7 +11,7 @@ use switchboard_session_calls::{
     CommandResponse, FinalizeStageRequest, PromptSettings, ReadContractVersion,
     SessionCallResponse, StageResponse, StagedVerb,
 };
-use switchboard_session_command_service::sha256_hex;
+use switchboard_session_command_service::sha512_hex;
 use switchboard_session_payloads::{CommandRefusalCode, StageId};
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 
@@ -43,7 +43,7 @@ async fn begin(
                 settings: PromptSettings::unchanged(),
                 encoded_len: NonZeroU64::new(u64::try_from(BODY.len()).expect("len"))
                     .expect("positive"),
-                sha256_hex: sha256_hex(BODY.as_bytes()),
+                sha512_hex: sha512_hex(BODY.as_bytes()),
                 media_type: "text/plain".into(),
                 name: "paste.txt".into(),
                 is_text: true,

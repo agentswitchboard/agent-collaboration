@@ -30,7 +30,7 @@ fn by_reference_receipt(blob_id: &str) -> CommandReceipt {
                         media_type: "text/plain".into(),
                         name: "paste.txt".into(),
                         full_bytes: DecimalCount::from(BODY_BYTES),
-                        sha256_hex: "b".repeat(64).parse().expect("digest"),
+                        sha512_hex: "b".repeat(128).parse().expect("digest"),
                         part_order: 0,
                     },
                     preview: "the preview".into(),
@@ -165,6 +165,81 @@ async fn the_waiting_total_counts_every_session_and_a_body_by_reference_whole() 
 }
 
 #[tokio::test]
+async fn a_stored_64_digit_receipt_digest_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = open_store(folder.path()).await;
+    let key = add_session(&mut store, "receipt-digest").await;
+    let id = request(1);
+    queue(
+        &mut store,
+        &key,
+        &id,
+        receipt("queued"),
+        WaitingState::Queued,
+    )
+    .await;
+    let path = folder
+        .path()
+        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    let mut raw = SqliteConnection::connect(&format!("sqlite://{}", path.display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE session_command_receipts SET content_sha512 = ? WHERE request_id = ?")
+        .bind("a".repeat(64))
+        .bind(&id)
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    raw.close().await.unwrap();
+
+    let result = store.receipt(&key, &id).await;
+    assert!(
+        matches!(
+            result,
+            Err(SessionLogStoreError::InvalidRow("content_sha512"))
+        ),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stored_64_digit_body_digest_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = open_store(folder.path()).await;
+    let key = add_session(&mut store, "body-digest").await;
+    let input = BodyBlobInput {
+        blob_id: request(2).parse().unwrap(),
+        session_key: key.clone(),
+        request_id: request(1),
+        sha512_hex: "b".repeat(128).parse().unwrap(),
+        media_type: "text/plain".into(),
+        name: "paste.txt".into(),
+        is_text: true,
+        body: b"body".to_vec(),
+    };
+    assert!(store.write_body_blob(&input, AT_MS).await.unwrap());
+    let path = folder
+        .path()
+        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    let mut raw = SqliteConnection::connect(&format!("sqlite://{}", path.display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE session_body_blobs SET sha512_hex = ? WHERE blob_id = ?")
+        .bind("b".repeat(64))
+        .bind(input.blob_id.as_str())
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    raw.close().await.unwrap();
+
+    let result = store.read_body_blob(&key, &input.blob_id, 0, None).await;
+    assert!(
+        matches!(result, Err(SessionLogStoreError::InvalidRow("sha512_hex"))),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_waiting_row_whose_queued_event_is_not_a_queued_prompt_is_refused() {
     // Arrange: a waiting row pointed at the received event of another request.
     let folder = tempfile::tempdir().expect("temp folder");
@@ -224,7 +299,7 @@ async fn the_restart_sweep_keeps_a_pulled_back_body_and_releases_a_cancelled_one
         blob_id: blob_id.parse().expect("blob id"),
         session_key: key.clone(),
         request_id: request_id.to_owned(),
-        sha256_hex: "b".repeat(64).parse().expect("digest"),
+        sha512_hex: "b".repeat(128).parse().expect("digest"),
         media_type: "text/plain".into(),
         name: "paste.txt".into(),
         is_text: true,

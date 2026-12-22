@@ -8,12 +8,12 @@ fn fixture_uuid(last_digit: char) -> Uuid {
 #[test]
 fn request_id_digest_matches_node_json_for_each_scalar_kind() {
     assert_eq!(
-        json_sha256(&42).expect("numeric request id"),
-        "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049"
+        json_sha512(&42).expect("numeric request id"),
+        "39ca7ce9ecc69f696bf7d20bb23dd1521b641f806cc7a6b724aaa6cdbffb3a023ff98ae73225156b2c6c9ceddbfc16f5453e8fa49fc10e5d96a3885546a46ef4"
     );
     assert_eq!(
-        json_sha256(&"42").expect("string request id"),
-        "8334c554c7276f59674810b92fff5197cd46bf6ccbe872742f9b04ca31dfe3d1"
+        json_sha512(&"42").expect("string request id"),
+        "656f9a2b527d915e2753cdd576a120e3185c18c4067a2f7706f1bc122d8875f2182ba46a4b317e6157d5e62c9b83f5726828772b55975814f40b99dab3c44d8b"
     );
 }
 
@@ -29,7 +29,7 @@ fn authorization_fingerprint_covers_nonce_and_every_field() {
             turn: TurnId(fixture_uuid('5')),
         },
     };
-    let expected = "5a8d36fd197a10107c4125da182a915c788ac4268f552377c61f72bde5387030";
+    let expected = "ce04a07f239ecf68edb6f3eaa8b4e951bfa3c5504cab06e59ba10f7dcedd69c1be6c1c01d400aa524deaa1f5275d9df5bb01afca016d8135591500c5c4b516bb";
     assert_eq!(
         authorization_fingerprint(nonce, &authorization).expect("fingerprint"),
         expected
@@ -99,7 +99,7 @@ fn witness_appends_private_records_without_identifiers_or_message_bodies() {
         &authorization,
         WorkWitnessEvent::FrameId {
             method: "session/prompt",
-            rpc_id_sha256: json_sha256(&"raw-fixture-id").expect("digest"),
+            rpc_id_sha512: json_sha512(&"raw-fixture-id").expect("digest"),
         },
     );
     let path = directory.path().join(BINDING_FILE);
@@ -120,6 +120,11 @@ fn witness_appends_private_records_without_identifiers_or_message_bodies() {
     assert_eq!(offered["workKind"], "prompt");
     assert_eq!(frame["event"], "frameId");
     assert_eq!(frame["method"], "session/prompt");
+    assert_eq!(
+        frame["rpcIdSha512"],
+        "3c457f3180863eca98cb088c058f4578dcf69cfd583af30dd1219c46e1aaf6c7c5fe56b7c024f8a988192efb6c4b46504ea5fc41a0e41dc1d59de2c8fe937009"
+    );
+    assert!(frame.get("rpcIdSha256").is_none());
     assert_eq!(
         offered["authorizationFingerprint"],
         frame["authorizationFingerprint"]

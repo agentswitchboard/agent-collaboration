@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use core_foundation::data::CFData;
+use ring::digest::{self, SHA512};
 use security_framework::{
     item::{
         ItemAddOptions, ItemAddValue, ItemClass, ItemSearchOptions, ItemUpdateOptions,
@@ -10,9 +12,7 @@ use security_framework::{
 };
 use zeroize::Zeroizing;
 
-use crate::{
-    FleetCredentialError, FleetCredentialStore, FleetTarget, dpop_proof::sha256_base64url,
-};
+use crate::{FleetCredentialError, FleetCredentialStore, FleetTarget};
 
 #[cfg(debug_assertions)]
 const FLEET_SERVICE: &str = "dev.shravansunder.codex-router.central-login.debug";
@@ -38,10 +38,9 @@ impl LoginKeychainCredential {
     /// item alone, so every process using this item takes the same lock.
     pub fn for_target(target: &FleetTarget, home: &Path) -> Self {
         let account = format!("{}|{}", target.issuer(), target.client_id());
-        let refresh_lock = home.join(REFRESH_LOCK_DIRECTORY).join(format!(
-            "central-login-{}.lock",
-            sha256_base64url(account.as_bytes())
-        ));
+        let refresh_lock = home
+            .join(REFRESH_LOCK_DIRECTORY)
+            .join(format!("central-login-{}.lock", refresh_lock_tag(&account)));
         Self {
             account,
             refresh_lock,
@@ -123,8 +122,24 @@ impl FleetCredentialStore for LoginKeychainCredential {
     }
 }
 
+fn refresh_lock_tag(account: &str) -> String {
+    let mut hash = digest::Context::new(&SHA512);
+    hash.update(b"switchboard/central-login-refresh-lock/v1\0");
+    hash.update(account.as_bytes());
+    hash.finish()
+        .as_ref()
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn sha512_base64url(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(digest::digest(&SHA512, bytes))
+}
+
 fn version_label(credential: &[u8]) -> String {
-    format!("{FLEET_SERVICE}:{}", sha256_base64url(credential))
+    format!("{FLEET_SERVICE}:{}", sha512_base64url(credential))
 }
 
 fn login_keychain() -> security_framework::base::Result<SecKeychain> {
