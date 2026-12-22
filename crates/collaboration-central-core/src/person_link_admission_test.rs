@@ -119,6 +119,15 @@ async fn admitted_gateway() -> (
     WorkspaceRuntime<SqliteCentral, OutsideWakeDispatch>,
     PersonSocketAttachment,
 ) {
+    gateway_with_sessions(false).await
+}
+
+async fn gateway_with_sessions(
+    seed_sessions: bool,
+) -> (
+    WorkspaceRuntime<SqliteCentral, OutsideWakeDispatch>,
+    PersonSocketAttachment,
+) {
     let signing = Ed25519KeyPair::from_seed_unchecked(&[37; 32]).unwrap();
     let keys = || IssuerKeys(signing.public_key().as_ref().to_vec());
     let time = HeldTime(SyncTime::from_unix_millis(NOW * 1000));
@@ -193,6 +202,9 @@ async fn admitted_gateway() -> (
         .execute(&mut db)
         .await
         .unwrap();
+    if seed_sessions {
+        seed_machine_sessions(&mut db).await;
+    }
     let token = signed(
         &signing,
         "at+jwt",
@@ -347,4 +359,69 @@ async fn gateway_create_handler_rejects_a_machine_outside_the_pin() {
             reason: LinkCallRefusal::UnknownCall
         }
     ));
+}
+
+async fn seed_machine_sessions(db: &mut sqlx::SqliteConnection) {
+    let at = "2026-12-10T10:00:00.000Z";
+    sqlx::query("INSERT INTO directory_workspaces(workspace_id,name,description,state,created_at,updated_at)
+        VALUES (?1,'Test','','active',?2,?2)")
+        .bind(key(20)).bind(at).execute(&mut *db).await.unwrap();
+    sqlx::query("INSERT INTO workspace_members(membership_id,workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id,created_at,updated_at)
+        VALUES (?1,?2,?3,'workspace_manager','active',1,'creator',?3,?4,?4)")
+        .bind(key(21)).bind(key(20)).bind(key(3)).bind(at).execute(&mut *db).await.unwrap();
+    for machine in [MACHINE_A, MACHINE_B] {
+        sqlx::query("INSERT INTO login_machines(machine_id,label,state,enrollment_generation,created_at,updated_at)
+            VALUES (?1,?1,'enrolled',1,?2,?2)")
+            .bind(key(machine)).bind(at).execute(&mut *db).await.unwrap();
+        sqlx::query("INSERT INTO login_machine_allowances(allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at,allowance_generation)
+            VALUES (?1,?2,?3,'active',?4,'person',?5,?5,1)")
+            .bind(key(30+machine)).bind(key(machine)).bind(key(20)).bind(key(40+machine)).bind(at).execute(&mut *db).await.unwrap();
+        sqlx::query("INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at) VALUES (?1,'session',?2,?2)")
+            .bind(key(50+machine)).bind(at).execute(&mut *db).await.unwrap();
+        sqlx::query("INSERT INTO actor_machine_sessions(central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at)
+            VALUES (?1,?2,?3,'chat',?2,?3,'chat',1,?4,'codex','ordinary','operator','hash','confirmed','active',?5,?5,?5)")
+            .bind(key(50+machine)).bind(key(machine)).bind(key(60+machine)).bind(key(20)).bind(at).execute(&mut *db).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn gateway_session_pin_precedes_page_limit_and_lookahead() {
+    let (runtime, gateway) = gateway_with_sessions(true).await;
+    let correlation = key(80).parse().unwrap();
+    let page = async |socket: &PersonSocketAttachment, limit: u16| {
+        runtime
+            .read_person_session_page(
+                socket,
+                serde_json::from_value(json!({"limit":limit})).unwrap(),
+                &correlation,
+                socket.organization(),
+            )
+            .await
+    };
+
+    let pinned = page(&gateway, 1).await.unwrap();
+    let [session] = pinned.sessions.as_slice() else {
+        panic!("expected one session")
+    };
+    assert_eq!(session.read_address.machine_id.as_str(), key(MACHINE_A));
+    assert_eq!(pinned.next, None);
+
+    let mut fields = serde_json::to_value(&gateway).unwrap();
+    fields.as_object_mut().unwrap().remove("targetMachineId");
+    let missing = serde_json::from_value(fields.clone()).unwrap();
+    assert!(matches!(
+        page(&missing, 1).await,
+        Err(StoreFailure::Unavailable)
+    ));
+    for client in ["web", "cli"] {
+        fields["clientType"] = json!(client);
+        let unpinned = serde_json::from_value(fields.clone()).unwrap();
+        let both = page(&unpinned, 2).await.unwrap();
+        let ids = both
+            .sessions
+            .iter()
+            .map(|s| s.read_address.machine_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [key(MACHINE_B), key(MACHINE_A)]);
+    }
 }

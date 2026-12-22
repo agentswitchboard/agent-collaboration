@@ -10,7 +10,8 @@ use central_storage::{SqlValue, StoreFailure};
 use fleet_engine::owner_sql::CheckedStorage;
 use fleet_engine::{checked_engine_statement, checked_subject_projection};
 use fleet_runtime_ports::workspace_decode_error::corrupt;
-use workspace_ids::{PersonId, WorkspaceId};
+use fleet_signin::ApprovalPersonAdmission;
+use workspace_ids::{MachineId, WorkspaceId};
 use workspace_model::workspace_membership::{StoredMembershipColumns, WorkspacePermission};
 
 use crate::approval_store_transaction::ApprovalStoreTransaction;
@@ -39,21 +40,22 @@ type CheckedDirectoryWorkspace = StoredDirectoryWorkspace<CheckedStorage>;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ApprovalWorkspaceScope {
     workspaces: Vec<WorkspaceId>,
+    machine_pin: Option<MachineId>,
 }
 
 impl ApprovalWorkspaceScope {
-    /// Every workspace where `person` holds an active membership granting
+    /// Every workspace where the admitted person holds an active membership granting
     /// `ApproveToolCalls`. Every stored membership value is decoded, so a damaged row
     /// fails as corrupt rather than silently narrowing what the person sees.
-    pub(crate) async fn for_person(
+    pub(crate) async fn for_person_admission(
         transaction: &mut impl ApprovalStoreTransaction,
-        person: &PersonId,
+        admission: &ApprovalPersonAdmission,
     ) -> Result<Self, StoreFailure> {
         let statement = checked_engine_statement!(
             query_file_as,
             [CheckedApprovalMembership],
             "src/queries/read_person_approval_workspaces.sql",
-            person_id = person.as_str().to_owned(),
+            person_id = admission.person().as_str().to_owned(),
         );
         let outcome = transaction.read_approval_statement(statement).await?;
         let mut workspaces = Vec::new();
@@ -81,7 +83,23 @@ impl ApprovalWorkspaceScope {
                 workspaces.push(workspace);
             }
         }
-        Ok(Self { workspaces })
+        Ok(Self {
+            workspaces,
+            machine_pin: admission.target_machine_id().cloned(),
+        })
+    }
+
+    pub(crate) fn machine_pin_arg(&self) -> String {
+        self.machine_pin
+            .as_ref()
+            .map_or("", MachineId::as_str)
+            .to_owned()
+    }
+
+    pub(crate) fn permits_machine(&self, machine_id: &MachineId) -> bool {
+        self.machine_pin
+            .as_ref()
+            .is_none_or(|pin| pin == machine_id)
     }
 
     /// The test-support fixture decider stands in for an approver in every workspace.
@@ -104,7 +122,10 @@ impl ApprovalWorkspaceScope {
                 .ok_or_else(|| corrupt("directory_workspaces.workspace_id"))?;
             workspaces.push(parse_workspace(stored)?);
         }
-        Ok(Self { workspaces })
+        Ok(Self {
+            workspaces,
+            machine_pin: None,
+        })
     }
 
     /// The scope as the JSON array the person approval reads bind.

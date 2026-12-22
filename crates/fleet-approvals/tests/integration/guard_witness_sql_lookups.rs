@@ -40,7 +40,7 @@ async fn people_lookup(
         request,
         destination,
         PEOPLE_LOOKUP,
-        &[Text(ORGANIZATION), Text(&request_one)],
+        &[Text(ORGANIZATION), Text(&request_one), Text("[]"), Text("")],
     )
     .await
 }

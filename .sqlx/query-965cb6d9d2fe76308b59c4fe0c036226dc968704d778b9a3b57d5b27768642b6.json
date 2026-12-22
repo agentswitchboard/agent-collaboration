@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT requests.approval_row_id, requests.organization_id, requests.machine_id, requests.enrollment_id,\n       requests.router_run_id, requests.request_id, requests.record_state, requests.ended_at\nFROM approval_request_destinations AS destination INDEXED BY approval_destinations_people_lookup\nCROSS JOIN approval_lifecycle_requests AS requests ON requests.approval_row_id = destination.approval_row_id\nLEFT JOIN approval_requests AS provenance ON provenance.approval_row_id = requests.approval_row_id\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND destination.destination_kind = 'people'\n  AND requests.organization_id = destination.organization_id\n  AND requests.request_id = destination.request_id\n  -- Only workspaces the person may approve in (D123). A row without provenance stays\n  -- selected so its decode fails corrupt (D120).\n  AND (provenance.approval_row_id IS NULL\n       OR provenance.workspace_id IN (SELECT value FROM json_each(?3)))\n",
+  "query": "SELECT requests.approval_row_id, requests.organization_id, requests.machine_id, requests.enrollment_id,\n       requests.router_run_id, requests.request_id, requests.record_state, requests.ended_at\nFROM approval_request_destinations AS destination INDEXED BY approval_destinations_people_lookup\nCROSS JOIN approval_lifecycle_requests AS requests ON requests.approval_row_id = destination.approval_row_id\nLEFT JOIN approval_requests AS provenance ON provenance.approval_row_id = requests.approval_row_id\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND destination.destination_kind = 'people'\n  AND requests.organization_id = destination.organization_id\n  AND requests.request_id = destination.request_id\n  -- Only workspaces the person may approve in (D123). A row without provenance stays\n  -- selected so its decode fails corrupt (D120).\n  AND (provenance.approval_row_id IS NULL\n       OR provenance.workspace_id IN (SELECT value FROM json_each(?3)))\n  AND (?4 = '' OR requests.machine_id = ?4)\n",
   "describe": {
     "columns": [
       {
@@ -93,7 +93,7 @@
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 4
     },
     "nullable": [
       false,
@@ -106,5 +106,5 @@
       true
     ]
   },
-  "hash": "758e376de4f5e947b094949640876affa0128a3a638e13ba029182baf206fb70"
+  "hash": "965cb6d9d2fe76308b59c4fe0c036226dc968704d778b9a3b57d5b27768642b6"
 }

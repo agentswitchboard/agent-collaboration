@@ -34,6 +34,7 @@ where
 {
     pub(super) async fn replay_person_decision(
         &mut self,
+        admission: &ApprovalPersonAdmission,
         retry: &VerifiedApprovalDecideRetry<'_>,
         retained_at: CentralTime,
     ) -> Result<Option<PendingApprovalReply<ApprovalDecideReply>>, ApprovalApplyFailure> {
@@ -44,7 +45,8 @@ where
         let at = self.sample_applying_time()?;
         // A retained-only retry still needs today's ApproveToolCalls membership: after a
         // removal the request is no longer visible and the link refuses the retry.
-        let scope = ApprovalWorkspaceScope::for_person(self.transaction, retry.person()).await?;
+        let scope =
+            ApprovalWorkspaceScope::for_person_admission(self.transaction, admission).await?;
         let record = read_people_approval_request(
             self.transaction,
             &request.organization,
@@ -54,6 +56,14 @@ where
         )
         .await?;
         let Some(record) = record else {
+            // A pinned retry must give the same answer as a pinned decision for
+            // every invisible request, without consulting the retained log.
+            if admission.target_machine_id().is_some() {
+                return Ok(Some(self.stage_reply(
+                    reply_address(admission),
+                    ApprovalTransitionOutput::with_reply(ApprovalDecideReply::NotVisible {}),
+                )));
+            }
             return Ok(None);
         };
         let Some(stored) = self
@@ -97,7 +107,7 @@ where
         // Visibility is decided before the retained-decision lookup, so a removed member's
         // replay is NotVisible and writes nothing.
         let scope =
-            ApprovalWorkspaceScope::for_person(self.transaction, admission.person()).await?;
+            ApprovalWorkspaceScope::for_person_admission(self.transaction, admission).await?;
         let record = read_people_approval_request(
             self.transaction,
             admission.organization(),

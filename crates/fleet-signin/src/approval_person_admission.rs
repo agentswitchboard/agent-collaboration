@@ -6,7 +6,7 @@ use fleet_identity_protocol::OrganizationId;
 use fleet_lent_transaction::OrganizationTransaction;
 use fleet_runtime_ports::SyncTime;
 use std::marker::PhantomData;
-use workspace_ids::PersonId;
+use workspace_ids::{MachineId, PersonId};
 
 use crate::{
     approval_person_commands::{
@@ -16,7 +16,7 @@ use crate::{
         decode_organization_floor, decode_person_floor, organization_floor_statement,
         person_floor_statement,
     },
-    person_proof::{AdmissionRefusal, PersonSocketAttachment},
+    person_proof::{AdmissionRefusal, PersonClientType, PersonSocketAttachment},
 };
 
 /// The stamped organization transaction can run the Sign-in owner's checked reads.
@@ -38,6 +38,7 @@ pub trait ApprovalPersonTransaction: OrganizationTransaction + Send {
 ///     ApprovalPersonAdmission {
 ///         person: "019a3dce-2000-7000-8000-000000000001".parse().unwrap(),
 ///         organization: "019a3dce-2000-7000-8000-000000000002".to_owned().try_into().unwrap(),
+///         target_machine_id: None,
 ///     }
 /// }
 /// ```
@@ -49,9 +50,15 @@ pub trait ApprovalPersonTransaction: OrganizationTransaction + Send {
 pub struct ApprovalPersonAdmission {
     person: PersonId,
     organization: OrganizationId,
+    target_machine_id: Option<MachineId>,
 }
 
 impl ApprovalPersonAdmission {
+    #[must_use]
+    pub const fn target_machine_id(&self) -> Option<&MachineId> {
+        self.target_machine_id.as_ref()
+    }
+
     #[must_use]
     pub const fn person(&self) -> &PersonId {
         &self.person
@@ -74,7 +81,10 @@ pub async fn admit_person_link_approval<'loan, Transaction: ApprovalPersonTransa
     StoreFailure,
 > {
     // The client-type policy for approvals, checked again inside the transaction.
-    if !attachment.client_type().allows_approval() {
+    if !attachment.client_type().allows_approval()
+        || (attachment.client_type() == PersonClientType::TuiGateway
+            && attachment.target_machine_id().is_none())
+    {
         return Ok(Err(AdmissionRefusal::NotPermitted));
     }
     let organization = attachment.organization();
@@ -117,6 +127,7 @@ pub async fn admit_person_link_approval<'loan, Transaction: ApprovalPersonTransa
     let identity = ApprovalPersonAdmission {
         person: person.clone(),
         organization: organization.clone(),
+        target_machine_id: attachment.target_machine_id().cloned(),
     };
     Ok(bind_approval_command(
         transaction,

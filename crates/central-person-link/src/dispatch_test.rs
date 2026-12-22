@@ -369,6 +369,7 @@ fn gateway_keeps_person_scope_and_pins_only_machine_calls() {
         PersonFrame::ListSessions { .. }
     ));
     for text in approval_calls() {
+        assert!(blocked(&missing, &text));
         assert!(matches!(
             dispatch(&gateway, &text),
             PersonFrame::Approval { .. }

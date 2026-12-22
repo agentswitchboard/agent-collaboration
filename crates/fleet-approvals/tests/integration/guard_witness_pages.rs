@@ -18,7 +18,9 @@ use fleet_signin::{
 };
 
 use super::{
-    approval_atomicity_person::{apply_person, person_attachment},
+    approval_atomicity_person::{
+        apply_person, first_page, gateway, person_attachment, second_machine,
+    },
     approval_store_cases::{fixture_with_owner, raise_and_commit},
     fixtures::{HOUR, key, person_id, provider, provider_stop},
     native_approval_store::{NativeApprovalStoreFixture, ReadCellFault},
@@ -94,6 +96,43 @@ fn corrupt_column(result: &Result<(), ApprovalApplyFailure>, column: &str) -> bo
             reason: CorruptReason::BadValue { column: found },
         })) if found == column
     )
+}
+
+#[tokio::test]
+async fn gateway_skips_a_foreign_expired_cutoff_and_checks_the_selected_machine_before_observing() {
+    let (fixture, holder) = stopped_at(0).await;
+    fixture.clock.set_millis(61 * DAY);
+    let web = person_attachment(&fixture, &holder).await;
+    let foreign = second_machine(&holder);
+    let command = first_page(&holder);
+    let (result, evidence) = apply_person(&fixture, None, &gateway(&web, &foreign), &command).await;
+    let (proof, output) = result.unwrap();
+    let PersonApprovalStoreReply::List(reply) = output.reply else {
+        panic!("expected page")
+    };
+    assert!(
+        matches!(reply.take_fixture_reply(&proof).unwrap(), ApprovalListReply::Page { items, next: None } if items.is_empty())
+    );
+    assert!(evidence.sql_writes.is_empty());
+
+    let pinned = gateway(&web, &holder);
+    let fault = ReadCellFault::text(
+        PEOPLE_PAGE,
+        0,
+        "machine_id",
+        foreign.run.enrollment.machine_id.as_str(),
+    );
+    let result = fixture
+        .apply_on_loan_with_read_fault(fault, async |loan, commit, ids| {
+            let admitted = admit_person_link_approval(&pinned, command.clone(), loan)
+                .await?
+                .unwrap();
+            apply_person_command(admitted, &commit, ids).await?;
+            Ok(())
+        })
+        .await
+        .map(|_| ());
+    assert!(corrupt_column(&result, "approval_requests.machine_id"));
 }
 
 #[tokio::test]

@@ -23,5 +23,6 @@ WHERE requests.organization_id = ?1
        OR provenance.workspace_id IN (SELECT value FROM json_each(?7)))
   -- One requesting session when asked, also before the page limit.
   AND (?8 IS NULL OR requests.holder_session_id = ?8)
+  AND (?9 = '' OR requests.machine_id = ?9)
 ORDER BY CASE WHEN ?5 = 1 THEN requests.ended_at END DESC, requests.request_id DESC
 LIMIT ?6

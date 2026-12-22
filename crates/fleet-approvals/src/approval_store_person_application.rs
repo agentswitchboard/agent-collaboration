@@ -105,7 +105,11 @@ pub async fn apply_person_command<Transaction: ApprovalPersonStoreTransaction>(
         }
         PersonApprovalAction::Retry(admitted) => {
             let Some(reply) = store
-                .replay_person_decision(&admitted.retained_decision(), retained_at)
+                .replay_person_decision(
+                    admitted.identity(),
+                    &admitted.retained_decision(),
+                    retained_at,
+                )
                 .await?
             else {
                 return Ok(None);

@@ -164,8 +164,9 @@ pub(crate) async fn read_people_approval_request(
         organization_id = organization.as_str().to_owned(),
         request_id = request_id.as_str().to_owned(),
         approval_workspaces = scope.bound()?,
+        machine_pin = scope.machine_pin_arg(),
     );
-    read_visible_approval(transaction, statement, at).await
+    read_visible_approval(transaction, statement, at, Some(scope)).await
 }
 
 pub(crate) async fn read_parent_approval_request(
@@ -185,7 +186,7 @@ pub(crate) async fn read_parent_approval_request(
         enrollment_id = parent.enrollment.enrollment_id.as_str().to_owned(),
         parent_session = parent.session_id.as_str().to_owned(),
     );
-    Ok(read_visible_approval(transaction, statement, at)
+    Ok(read_visible_approval(transaction, statement, at, None)
         .await?
         .filter(|record| {
             record
@@ -226,6 +227,7 @@ pub(crate) async fn read_session_approval_page(
         statement(0, limit_value)?,
         at,
         limit,
+        None,
     )
     .await?;
     Ok(records
@@ -411,6 +413,7 @@ pub(crate) async fn read_person_approval_page(
         statement(0, i64::from(limit.get()) + 1)?,
         at,
         with_next,
+        None,
     )
     .await
 }
@@ -455,6 +458,7 @@ pub(crate) async fn read_approval_request_page_for_person(
             limit = portable_integer(count, "approval_requests.page_limit")?,
             approval_workspaces = approval_workspaces.clone(),
             holder_session = query.session.map(|session| session.as_str().to_owned()),
+            machine_pin = query.scope.machine_pin_arg(),
         ))
     };
     read_visible_page(
@@ -463,20 +467,36 @@ pub(crate) async fn read_approval_request_page_for_person(
         statement(0, i64::from(query.limit) + 1)?,
         query.at,
         scan_limit,
+        Some(query.scope),
     )
     .await
+}
+
+// Observation may persist a cutoff. Check the selected holder first, even
+// for the expired row that never appears in the returned page.
+fn checked_lookup(
+    result: &ReadOutcome,
+    cells: &[SqlValue],
+    scope: Option<&ApprovalWorkspaceScope>,
+) -> Result<ApprovalLookup, StoreFailure> {
+    let lookup = ApprovalLookup::from_row(result, cells)?;
+    if scope.is_some_and(|scope| !scope.permits_machine(lookup.machine_id())) {
+        return Err(corrupt("approval_requests.machine_id"));
+    }
+    Ok(lookup)
 }
 
 async fn read_visible_approval(
     transaction: &mut impl ApprovalStoreTransaction,
     statement: Statement,
     at: EngineTime,
+    scope: Option<&ApprovalWorkspaceScope>,
 ) -> Result<Option<ApprovalReadRecord>, StoreFailure> {
     let result = transaction.read_approval_statement(statement).await?;
     let Some(cells) = only_row(&result)? else {
         return Ok(None);
     };
-    match ApprovalLookup::from_row(&result, cells)?
+    match checked_lookup(&result, cells, scope)?
         .observe(transaction, at)
         .await?
     {
@@ -493,11 +513,12 @@ async fn read_visible_page(
     select_visible: Statement,
     at: EngineTime,
     limit: usize,
+    scope: Option<&ApprovalWorkspaceScope>,
 ) -> Result<Vec<ApprovalReadRecord>, StoreFailure> {
     let expired = transaction.read_approval_statement(observe_expired).await?;
     if let Some(row) = only_row(&expired)?
         && matches!(
-            ApprovalLookup::from_row(&expired, row)?
+            checked_lookup(&expired, row, scope)?
                 .observe(transaction, at)
                 .await?,
             ApprovalVisibility::BeforeCutoff(_)
@@ -511,7 +532,7 @@ async fn read_visible_page(
     }
     let mut records = Vec::with_capacity(result.rows.len());
     for cells in &result.rows {
-        match ApprovalLookup::from_row(&result, cells)?
+        match checked_lookup(&result, cells, scope)?
             .observe(transaction, at)
             .await?
         {

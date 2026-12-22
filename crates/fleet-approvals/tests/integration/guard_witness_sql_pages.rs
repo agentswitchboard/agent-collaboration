@@ -90,6 +90,7 @@ async fn request_page_for_session(
                 Integer(10),
                 Null,
                 session.map_or(Null, Text),
+                Text(""),
             ],
         )
         .await

@@ -345,3 +345,241 @@ async fn an_individually_oversized_view_fails_the_people_page_closed() {
         ))
     ));
 }
+
+pub(super) fn gateway(
+    attachment: &PersonSocketAttachment,
+    holder: &ApprovalHolderScope,
+) -> PersonSocketAttachment {
+    let mut fields = serde_json::to_value(attachment).unwrap();
+    fields["clientType"] = serde_json::json!("tuiGateway");
+    fields["targetMachineId"] = serde_json::json!(holder.run.enrollment.machine_id);
+    let pinned: PersonSocketAttachment = serde_json::from_value(fields).unwrap();
+    assert!(pinned.is_well_formed());
+    pinned
+}
+
+pub(super) fn second_machine(holder: &ApprovalHolderScope) -> ApprovalHolderScope {
+    ApprovalHolderScope {
+        organization_id: holder.organization_id.clone(),
+        run: fleet_approvals::ApprovalRun {
+            enrollment: super::fixtures::enrollment(0xa111, 0xa112),
+            router_run: super::fixtures::router_run(0xa113),
+        },
+    }
+}
+
+pub(super) fn first_page(holder: &ApprovalHolderScope) -> ApprovalPersonOperation {
+    ApprovalPersonOperation::List(ApprovalListRequest {
+        organization: holder.organization_id.clone(),
+        filter: ApprovalListFilter::All,
+        cursor: None,
+        session_id: None,
+        limit: 1.try_into().unwrap(),
+    })
+}
+
+#[tokio::test]
+async fn gateway_approval_pin_filters_before_limit_and_cursor() {
+    let (fixture, holder, _, first, _) = waiting_approval("Pinned").await;
+    let other = second_machine(&holder);
+    super::approval_store_cases::register(&fixture, &other).await;
+    let session = super::fixtures::session(&other.run.enrollment, 0xa114);
+    fixture
+        .store_session(&other.organization_id, &session, None, true)
+        .await;
+    let second = provider(&key(&other.run, 2), &session, "Newer on another machine");
+    assert!(matches!(
+        raise_and_commit(&fixture, &other, &second).await.0,
+        RaiseReply::Receipt { .. }
+    ));
+    let web = person_attachment(&fixture, &holder).await;
+    let cli = socket_attachment(&fixture, &holder, "cli", &["approval:decide"]);
+    let command = first_page(&holder);
+
+    for (connection, expected, next) in [
+        (gateway(&web, &holder), first.request_id(), None),
+        (gateway(&web, &other), second.request_id(), None),
+        (cli, second.request_id(), Some(second.request_id())),
+        (web, second.request_id(), Some(second.request_id())),
+    ] {
+        let (result, evidence) = apply_person(&fixture, None, &connection, &command).await;
+        let (proof, output) = result.unwrap();
+        let PersonApprovalStoreReply::List(reply) = output.reply else {
+            panic!("expected list")
+        };
+        let ApprovalListReply::Page {
+            items,
+            next: cursor,
+        } = reply.take_fixture_reply(&proof).unwrap();
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.request_id())
+                .collect::<Vec<_>>(),
+            [expected]
+        );
+        assert_eq!(cursor.as_ref(), next);
+        assert!(evidence.sql_writes.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn gateway_approval_pin_prevents_foreign_reads_decisions_and_retained_retries() {
+    let (fixture, holder, _, raise, _) = waiting_approval("Machine-specific decision").await;
+    let web = person_attachment(&fixture, &holder).await;
+    let retry = retained_only_attachment(&fixture, &holder);
+    let other = second_machine(&holder);
+    let read = ApprovalPersonOperation::Read(ApprovalReadRequest {
+        organization: holder.organization_id.clone(),
+        request_id: raise.request_id().clone(),
+    });
+    let decide = ApprovalPersonOperation::Decide(ApprovalDecideRequest {
+        organization: holder.organization_id.clone(),
+        request_id: raise.request_id().clone(),
+        operation_id: operation_id(101),
+        answer: answer(1),
+    });
+
+    let (result, evidence) = apply_person(&fixture, None, &gateway(&web, &other), &read).await;
+    let (proof, output) = result.unwrap();
+    let PersonApprovalStoreReply::Read(reply) = output.reply else {
+        panic!("expected read")
+    };
+    assert!(matches!(
+        reply.take_fixture_reply(&proof).unwrap(),
+        ApprovalReadReply::NotVisible {}
+    ));
+    assert!(evidence.sql_writes.is_empty());
+    let (result, _) = apply_person(&fixture, None, &gateway(&web, &holder), &read).await;
+    let (proof, output) = result.unwrap();
+    let PersonApprovalStoreReply::Read(reply) = output.reply else {
+        panic!("expected read")
+    };
+    assert!(matches!(
+        reply.take_fixture_reply(&proof).unwrap(),
+        ApprovalReadReply::Request { .. }
+    ));
+
+    let assert_hidden = async |connection: &PersonSocketAttachment| {
+        let (result, evidence) = apply_person(&fixture, None, connection, &decide).await;
+        assert_eq!(
+            decision_reply(result.unwrap()),
+            (ApprovalDecideReply::NotVisible {}, 0)
+        );
+        assert!(evidence.sql_writes.is_empty());
+        assert!(
+            !evidence
+                .sql_reads
+                .iter()
+                .any(|sql| sql.contains("runtime_request_log"))
+        );
+    };
+    assert_hidden(&gateway(&web, &other)).await;
+    let (result, _) = apply_person(&fixture, None, &gateway(&web, &holder), &decide).await;
+    let (saved, offers) = decision_reply(result.unwrap());
+    assert!(matches!(saved, ApprovalDecideReply::SavedDecision { .. }));
+    assert_eq!(offers, 1);
+    for connection in [&web, &retry] {
+        assert_hidden(&gateway(connection, &other)).await;
+        let (result, evidence) =
+            apply_person(&fixture, None, &gateway(connection, &holder), &decide).await;
+        assert_eq!(decision_reply(result.unwrap()), (saved.clone(), 0));
+        assert!(
+            evidence
+                .sql_reads
+                .iter()
+                .any(|sql| sql.contains("runtime_request_log"))
+        );
+        assert!(evidence.sql_writes.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn gateway_approval_pin_prevents_foreign_deadline_effects_and_missing_pins_fail_admission() {
+    let (fixture, holder, _, raise, _) = waiting_approval("Past deadline").await;
+    fixture.clock.set_millis(HOUR);
+    let web = person_attachment(&fixture, &holder).await;
+    let other = gateway(&web, &second_machine(&holder));
+    let read = ApprovalPersonOperation::Read(ApprovalReadRequest {
+        organization: holder.organization_id.clone(),
+        request_id: raise.request_id().clone(),
+    });
+    for command in [read, first_page(&holder)] {
+        let (result, evidence) = apply_person(&fixture, None, &other, &command).await;
+        let (proof, output) = result.unwrap();
+        assert!(output.effects.release(&proof).unwrap().endings.is_empty());
+        assert!(evidence.sql_writes.is_empty());
+        assert_eq!(
+            fixture
+                .inspect_rows("SELECT record_state FROM approval_lifecycle_requests")
+                .await,
+            ["waiting"]
+        );
+    }
+
+    let missing = socket_attachment(&fixture, &holder, "tuiGateway", &["approval:decide"]);
+    let (result, evidence) = fixture
+        .apply_on_loan(None, async |loan, _, _| {
+            assert!(matches!(
+                admit_person_link_approval(&missing, first_page(&holder), loan).await?,
+                Err(fleet_signin::person_proof::AdmissionRefusal::NotPermitted)
+            ));
+            Ok(())
+        })
+        .await;
+    result.unwrap();
+    assert!(evidence.sql_writes.is_empty());
+}
+
+#[tokio::test]
+async fn gateway_rejects_a_mismatched_machine_in_header_page_or_provenance() {
+    use super::native_approval_store::ReadCellFault;
+    let (fixture, holder, _, raise, _) = waiting_approval("Corrupt machine").await;
+    let pinned = gateway(&person_attachment(&fixture, &holder).await, &holder);
+    let read = ApprovalPersonOperation::Read(ApprovalReadRequest {
+        organization: holder.organization_id.clone(),
+        request_id: raise.request_id().clone(),
+    });
+    for (statement, skip, column, command) in [
+        (
+            include_str!("../../src/queries/read_people_approval_request.sql"),
+            0,
+            "machine_id",
+            read.clone(),
+        ),
+        (
+            include_str!("../../src/queries/read_approval_due_subject.sql"),
+            0,
+            "provenance_machine_id",
+            read,
+        ),
+        (
+            include_str!("../../src/queries/read_person_approval_request_page.sql"),
+            1,
+            "machine_id",
+            first_page(&holder),
+        ),
+    ] {
+        let fault = ReadCellFault::text(
+            statement,
+            skip,
+            column,
+            second_machine(&holder).run.enrollment.machine_id.as_str(),
+        );
+        let result = fixture
+            .apply_on_loan_with_read_fault(fault, async |loan, commit, ids| {
+                let admitted = admit_person_link_approval(&pinned, command.clone(), loan)
+                    .await?
+                    .unwrap();
+                apply_person_command(admitted, &commit, ids).await?;
+                Ok(())
+            })
+            .await;
+        assert!(
+            matches!(result, Err(ApprovalApplyFailure::Store(central_storage::StoreFailure::Corrupt {
+            reason: central_storage::CorruptReason::BadValue { column: found },
+        })) if found == "approval_requests.machine_id"),
+            "expected corrupt machine for {column}"
+        );
+    }
+}
