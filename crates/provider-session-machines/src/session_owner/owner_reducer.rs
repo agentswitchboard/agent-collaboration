@@ -224,6 +224,21 @@ impl OwnerTransition {
             SessionOwnerCommand::CancelSetting { input, setting } => {
                 self.cancel_setting(&input, setting)
             }
+            SessionOwnerCommand::SeedSettingHold {
+                kind,
+                cause,
+                observed,
+                attempt,
+                requested,
+            } => self.seed_setting_hold(kind, cause, observed, attempt, requested),
+            SessionOwnerCommand::SeedKeepFastOff { attempt } => {
+                if !matches!(self.next.lifecycle(), SessionLifecycle::NotLoaded { .. }) {
+                    return Err(SessionOwnerRefusal::GenerationChanged.into());
+                }
+                self.cell_move(SessionCellEvent::KeepFastOff(true))?;
+                self.next.applied_setting_seeds.insert(attempt.0);
+                Ok(())
+            }
             SessionOwnerCommand::AcceptSettings { generation } => {
                 self.require_live(generation)?;
                 let effects = self.cell_move(SessionCellEvent::AcceptSettings)?;

@@ -4,13 +4,16 @@
 mod create_reply;
 
 use super::SessionOwnerDoor;
+use super::recovery::{CallsStopGuard, run_supervised_attempt};
 use crate::{
+    provider_session_setup::session_work_roots::ProviderWorkRoots,
     session_owner_execution::SessionOwnerExecution,
     session_owner_lifecycle_reports::{BoundSessionHarness, LifecycleObservationScope},
 };
 use acp_client_runtime::session_owner_task::{
     OwnerCallerWakes, OwnerCompletionPort, OwnerTaskError, SessionOwnerPorts,
 };
+use codex_router_antigravity_pool::AccountReservationGuard;
 use collaboration_protocol::{EndpointRef, OperationId, SessionId, SessionRef};
 use collaboration_service::PendingCreateTokenCustody;
 use create_reply::CreateOpeningReply;
@@ -36,6 +39,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+type AdoptedOwner = (SessionRef, Arc<super::SessionOwnerAddress>, CallsStopGuard);
 type PreparedCreate = Result<CreatePreparation, OwnerCreateFailure>;
 
 enum CreatePreparation {
@@ -65,17 +69,18 @@ pub(crate) enum OwnerCreateFailure {
 }
 
 struct ProvisionalCreate {
-    reservation: Option<std::sync::Weak<codex_router_antigravity_pool::AccountReservationGuard>>,
+    reservation: Option<std::sync::Weak<AccountReservationGuard>>,
     door: std::sync::Weak<SessionOwnerDoor>,
     endpoint: EndpointRef,
     operation: OperationId,
     input: Option<(OpenSetup, RequestedProviderSettings)>,
-    work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
+    work_roots: ProviderWorkRoots,
     bound: Option<BoundSessionHarness>,
     prepared: Arc<Mutex<Option<PreparedCreate>>>,
     rebase: Option<PublicationBatch>,
     settings: Option<OwnerCreateReport>,
     adopted: Option<SessionOwnerExecution>,
+    adoption: Option<oneshot::Sender<AdoptedOwner>>,
     response: Option<oneshot::Sender<Result<OwnerCreateReport, OwnerCreateFailure>>>,
     stop: CancellationToken,
     configuring: Option<CancellationToken>,
@@ -88,9 +93,7 @@ impl SessionOwnerDoor {
     pub(crate) fn provisional_snapshots_for_test(
         &self,
         operation: &OperationId,
-    ) -> Option<
-        tokio::sync::watch::Receiver<provider_session_machines::session_owner::SessionSnapshot>,
-    > {
+    ) -> Option<tokio::sync::watch::Receiver<super::SessionSnapshot>> {
         self.registry
             .provisional_owner(operation)
             .map(|owner| owner.handle.snapshots())
@@ -103,7 +106,7 @@ impl SessionOwnerDoor {
         operation: OperationId,
         setup: OpenSetup,
         requested: RequestedProviderSettings,
-        work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
+        work_roots: ProviderWorkRoots,
     ) -> Result<OwnerCreateReport, OwnerCreateFailure> {
         self.create_with_registration(
             endpoint, operation, setup, requested, work_roots, None, None, None,
@@ -121,12 +124,10 @@ impl SessionOwnerDoor {
         operation: OperationId,
         setup: OpenSetup,
         requested: RequestedProviderSettings,
-        work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
+        work_roots: ProviderWorkRoots,
         registration: Option<ProviderLaunchRegistration>,
         mcp_token_custody: Option<PendingCreateTokenCustody>,
-        reservation: Option<
-            std::sync::Weak<codex_router_antigravity_pool::AccountReservationGuard>,
-        >,
+        reservation: Option<std::sync::Weak<AccountReservationGuard>>,
     ) -> Result<OwnerCreateReport, OwnerCreateFailure> {
         if self.retired.is_cancelled() {
             return Err(OwnerCreateFailure::TransportUnavailable);
@@ -137,28 +138,28 @@ impl SessionOwnerDoor {
             .registry
             .begin_create(operation.clone(), self.connection)
             .map_err(|error| OwnerCreateFailure::Operation(error.to_string()))?;
-        let admitted = launch
-            .owner
+        let command = SessionOwnerCommand::Create {
+            operation: correlation,
+        };
+        let owner = launch.owner;
+        let admitted = owner
             .handle
-            .try_submit(
-                launch.owner.address,
-                SessionOwnerCommand::Create {
-                    operation: correlation,
-                },
-            )
+            .try_submit(owner.address, command)
             .map_err(|_| OwnerCreateFailure::TransportUnavailable)?;
         let (response, result) = oneshot::channel();
         let stop = self.shutdown.child_token();
         let recover_roots = work_roots.clone();
-        let provisional_operation = operation.clone();
+        let provisional = operation.clone();
+        let (adoption, mut adopted) = oneshot::channel();
         let ports = ProvisionalCreate {
+            adoption: Some(adoption),
             reservation,
             door: Arc::downgrade(self),
             endpoint,
             operation,
             input: Some((setup, requested)),
             work_roots,
-            bound: Some(self.bind(&launch.owner, stop.clone())),
+            bound: Some(self.bind(&owner, stop.clone())),
             prepared: Arc::default(),
             rebase: None,
             settings: None,
@@ -169,34 +170,22 @@ impl SessionOwnerDoor {
             registration,
             mcp_token_custody,
         };
-        let door = Arc::downgrade(self);
-        let incarnation = launch.owner.address.incarnation;
+        let door = ports.door.clone();
+        let incarnation = owner.address.incarnation;
+        let tasks = self.tasks.clone();
         self.tasks.spawn(async move {
-            let outcome = launch.task.run(ports, stop).await;
-            if let Err(error) = &outcome {
-                tracing::debug!(%error, "ACP create owner stopped");
-            }
+            let outcome = run_supervised_attempt(&tasks, launch.task, ports, stop).await;
             if let Some(door) = door.upgrade() {
-                let owner = door
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .find(|(_, entry)| entry.owner.address.incarnation == incarnation)
-                    .map(|(target, entry)| (target.clone(), entry.clone()));
-                if let Some((target, owner)) = owner {
+                if let Ok((target, owner, mut guard)) = adopted.try_recv() {
                     if outcome.is_err()
                         && let Some((task, ports, replacement)) =
                             door.recover_session(&target, &owner, recover_roots.clone())
                     {
+                        guard.disarm();
                         door.run_registered(target, task, ports, replacement, recover_roots);
-                    } else {
-                        owner.calls.stop();
                     }
                 } else {
-                    let _retired = door
-                        .registry
-                        .retire_create(&provisional_operation, incarnation);
+                    let _retired = door.registry.retire_create(&provisional, incarnation);
                 }
             }
         });
@@ -226,6 +215,9 @@ impl ProvisionalCreate {
         completions: &OwnerCompletionPort,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
         let door = self.door.upgrade().ok_or(OwnerTaskError::ExecutorStopped)?;
+        #[cfg(test)]
+        door.preparation_fixture
+            .panic_at(crate::session_owner_preparation_fixture::ControllerPanic::BeforeCreate);
         let (setup, requested) = self.input.take().ok_or(OwnerTaskError::ExecutorStopped)?;
         let completion = completions.reserve(address)?;
         if let Some(registration) = &self.registration
@@ -354,6 +346,13 @@ impl ProvisionalCreate {
                 self.work_roots.clone(),
                 self.bound.take().ok_or(OwnerTaskError::ExecutorStopped)?,
             )
+            .map_err(|_| OwnerTaskError::ExecutorStopped)?;
+        // The supervisor owns caller cleanup even if publication unwinds during adoption.
+        let guard = CallsStopGuard::new(&owner.calls);
+        self.adoption
+            .take()
+            .ok_or(OwnerTaskError::ExecutorStopped)?
+            .send((target.clone(), owner.clone(), guard))
             .map_err(|_| OwnerTaskError::ExecutorStopped)?;
         if let Some(batch) = self.rebase.take()
             && let Some(result) = ports.execute(

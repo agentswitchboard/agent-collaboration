@@ -213,6 +213,15 @@ pub(super) async fn apply(
                 rejection: SessionOwnerRejection::Refused(SessionOwnerRefusal::SettingsUnresolved),
                 ..
             } => SettingControlFailure::Unresolved(request.target.clone()),
+            crate::session_owner_door::OwnerDoorError::OwnerStopped => ProviderSettingsFailure {
+                kind: ProviderSettingsFailureKind::OutcomeUnknown,
+                target: Some(request.target.clone()),
+                setting: Some(crate::provider_operation_settlement::provider_setting_name(kind)),
+                value: Some(request.value.clone()),
+                stage: None,
+                advertised: Vec::new(),
+                message: "session controller stopped before the setting change settled; outcome is unknown".into(),
+            }.into(),
             other => failure(
                 ProviderSettingsFailureKind::Busy,
                 &request.target,
@@ -268,6 +277,15 @@ pub(super) async fn apply(
             refusal: SessionOwnerRefusal::SettingsUnresolved,
             ..
         } => return Err(SettingControlFailure::Unresolved(request.target)),
+        SessionOwnerReply::SettingNotSent {
+            refusal: SessionOwnerRefusal::EffectInProgress(
+                provider_session_machines::session_owner::EffectInProgress::ProviderDisconnected,
+            ), ..
+        } => return Err(failure(
+            ProviderSettingsFailureKind::Unavailable,
+            &request.target,
+            "setting change was not sent before the session controller restarted; send again",
+        ).into()),
         SessionOwnerReply::SettingNotSent { .. } => RemoteEffect::None,
         _ => {
             return Err(failure(

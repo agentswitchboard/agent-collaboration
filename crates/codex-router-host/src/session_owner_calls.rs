@@ -6,10 +6,12 @@ use acp_client_runtime::session_owner_task::{OwnerCallerWakes, OwnerCompletion};
 use collaboration_protocol::ProviderIdentity;
 use provider_session_machines::{
     SessionGeneration,
+    session_lifecycle_machine::LoadAttempt,
     session_owner::{
         AuthorizationTarget, CancelDrainReport, DeliveryPlacement, DispatchAuthorization,
         EffectOutcome, OwnerEvent, OwnerInput, RemoteEffect, RestoreResult, RevokeReason,
-        SessionOwnerReply,
+        RunAttempt, SessionOwnerReply,
+        owner_recovery::{PendingReplyKind, SettingHolds},
     },
     session_turn_machine::TurnId,
 };
@@ -32,10 +34,18 @@ pub struct SessionOwnerCalls {
     delivery_evidence: Mutex<BTreeMap<Uuid, OwnerDeliveryEvidence>>,
     active_turns: Mutex<BTreeMap<TurnId, Uuid>>,
     steer_targets: Mutex<BTreeMap<Uuid, SteerTarget>>,
-    replies: Mutex<BTreeMap<Uuid, oneshot::Sender<OwnedSettlement>>>,
+    replies: Mutex<BTreeMap<Uuid, PendingReply>>,
+    seeded_setting_holds: Mutex<SettingHolds>,
     reply_changed: Notify,
     cancels: Mutex<BTreeMap<CancelTarget, oneshot::Sender<CancelReceipt>>>,
-    dependent_restores: Mutex<BTreeMap<Uuid, oneshot::Sender<RestoreResult>>>,
+    dependent_restores: Mutex<BTreeMap<Uuid, DependentRestore>>,
+}
+
+type DependentRestore = (RunAttempt<LoadAttempt>, oneshot::Sender<RestoreResult>);
+
+struct PendingReply {
+    sender: oneshot::Sender<OwnedSettlement>,
+    kind: PendingReplyKind,
 }
 
 pub(crate) type CancelReceipt = Result<CancelDrainReport, RevokeReason>;
@@ -113,13 +123,18 @@ impl SessionOwnerCalls {
     }
 
     pub(crate) fn deliver_restore(
-        &self,
+        self: &Arc<Self>,
         operation: Uuid,
         result: RestoreResult,
         caller_wakes: &mut OwnerCallerWakes,
     ) {
-        if let Some(caller) = lock(&self.dependent_restores).remove(&operation) {
-            caller_wakes.send(caller, result);
+        if let Some((run, caller)) = lock(&self.dependent_restores).remove(&operation) {
+            let calls = self.clone();
+            caller_wakes.send_or_recover(caller, result, move |sender| {
+                lock(&calls.dependent_restores)
+                    .entry(operation)
+                    .or_insert((run, sender));
+            });
         }
     }
 
@@ -149,6 +164,7 @@ impl SessionOwnerCalls {
     }
 
     pub fn stop(&self) {
+        *lock(&self.seeded_setting_holds) = SettingHolds::default();
         lock(&self.replies).clear();
         lock(&self.cancels).clear();
         self.reply_changed.notify_waiters();
@@ -241,15 +257,55 @@ impl SessionOwnerCalls {
     }
 
     pub fn expect_settlement(&self, operation: Uuid) -> oneshot::Receiver<OwnedSettlement> {
-        let (send, receive) = oneshot::channel();
-        lock(&self.replies).insert(operation, send);
+        self.expect_settlement_with_kind(operation, PendingReplyKind::Untyped)
+    }
+
+    pub(crate) fn record_seeded_setting_holds(&self, holds: SettingHolds) {
+        *lock(&self.seeded_setting_holds) = holds;
+    }
+
+    pub(crate) fn seeded_setting_holds(&self) -> SettingHolds {
+        lock(&self.seeded_setting_holds).clone()
+    }
+
+    pub(crate) fn outstanding_setting_inputs(&self) -> Vec<InputId> {
+        lock(&self.replies)
+            .values()
+            .filter_map(|entry| match &entry.kind {
+                PendingReplyKind::Setting { input, .. } => Some(input.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn pending_non_inputs(&self) -> Vec<PendingReplyKind> {
+        lock(&self.replies)
+            .values()
+            .filter_map(|entry| match &entry.kind {
+                PendingReplyKind::Input | PendingReplyKind::Untyped => None,
+                kind => Some(kind.clone()),
+            })
+            .collect()
+    }
+
+    pub(crate) fn take_dependent_restores(&self) -> impl Iterator<Item = DependentRestore> {
+        std::mem::take(&mut *lock(&self.dependent_restores)).into_values()
+    }
+
+    pub(crate) fn expect_settlement_with_kind(
+        &self,
+        operation: Uuid,
+        kind: PendingReplyKind,
+    ) -> oneshot::Receiver<OwnedSettlement> {
+        let (sender, receive) = oneshot::channel();
+        lock(&self.replies).insert(operation, PendingReply { sender, kind });
         receive
     }
 
     pub(crate) fn settlement_requested(&self, operation: Uuid) -> bool {
         lock(&self.replies)
             .get(&operation)
-            .is_some_and(|reply| !reply.is_closed())
+            .is_some_and(|reply| !reply.sender.is_closed())
     }
 
     pub(crate) fn expect_acceptance(&self, operation: Uuid) -> oneshot::Receiver<InputAcceptance> {
@@ -319,9 +375,13 @@ impl SessionOwnerCalls {
         );
     }
 
-    pub fn expect_restore(&self, operation: Uuid) -> oneshot::Receiver<RestoreResult> {
+    pub fn expect_restore(
+        &self,
+        operation: Uuid,
+        run: RunAttempt<LoadAttempt>,
+    ) -> oneshot::Receiver<RestoreResult> {
         let (send, receive) = oneshot::channel();
-        lock(&self.dependent_restores).insert(operation, send);
+        lock(&self.dependent_restores).insert(operation, (run, send));
         receive
     }
 
@@ -389,28 +449,27 @@ impl SessionOwnerCalls {
             _ => InputAcceptance::Unknown,
         };
         self.accepted(operation, acceptance, caller_wakes.as_deref_mut());
-        if let Some(caller) = lock(&self.replies).remove(&operation) {
+        if let Some(PendingReply { sender, kind }) = lock(&self.replies).remove(&operation) {
             let settlement = OwnedSettlement {
                 reply,
                 saved,
                 turn_approver: joined.and_then(|target| target.different_approver),
             };
-            match (caller_wakes, recovery_input) {
-                (Some(wakes), Some(input)) => {
-                    let callers = self.clone();
-                    wakes.send_or_recover(caller, settlement, move |caller| {
-                        // Only the failed-owner path can see these entries again. It
-                        // classifies the input from the retained wire and store evidence.
+            if let Some(wakes) = caller_wakes {
+                let callers = self.clone();
+                wakes.send_or_recover(sender, settlement, move |sender| {
+                    // An unpublished reduction exits the task. Recovery still owns the waiter.
+                    if let Some(input) = recovery_input {
                         lock(&callers.outstanding)
                             .entry(input.input.clone())
                             .or_insert(input);
-                        lock(&callers.replies).entry(operation).or_insert(caller);
-                    });
-                }
-                (Some(wakes), None) => wakes.send(caller, settlement),
-                (None, _) => {
-                    let _caller_gone = caller.send(settlement);
-                }
+                    }
+                    lock(&callers.replies)
+                        .entry(operation)
+                        .or_insert(PendingReply { sender, kind });
+                });
+            } else {
+                let _caller_gone = sender.send(settlement);
             }
             self.reply_changed.notify_waiters();
         }

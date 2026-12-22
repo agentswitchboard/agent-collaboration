@@ -1,10 +1,11 @@
 use super::{OwnerRejection, OwnerResult, OwnerTransition};
 use crate::session_lifecycle_machine::RestoreVia;
 use crate::session_owner::{
-    AuthorizationStatus, AuthorizedWork, BatchId, HistoryAvailability, InputWait, ObservedSetting,
-    OwnerDeadline, OwnerEffect, OwnerInput, PublicationBatch, PublicationFact, PublicationGap,
-    PublicationResult, PublicationStatus, QueueEntrySnapshot, RestoreWait, RevokeReason,
-    SessionDeadline, SessionOwnerState, SessionPublication, SessionSnapshot, SettingWait,
+    AuthorizationStatus, AuthorizedWork, BatchId, HistoryAvailability, InFlightSettingSnapshot,
+    InputWait, ObservedSetting, OwnerDeadline, OwnerEffect, OwnerInput, PublicationBatch,
+    PublicationFact, PublicationGap, PublicationResult, PublicationStatus, QueueEntrySnapshot,
+    RestoreWait, RevokeReason, SessionDeadline, SessionOwnerState, SessionPublication,
+    SessionSnapshot, SettingWait, UnresolvedSettingSnapshot,
 };
 use crate::session_turn_machine::SessionTurn;
 use std::time::Duration;
@@ -130,6 +131,38 @@ impl SessionOwnerState {
             recent_steer: self.ports.recent_steer.clone(),
             settings,
             mode_reason: self.ports.mode_reason,
+            unresolved_settings: self
+                .cell
+                .settings
+                .iter()
+                .filter_map(|(&kind, state)| {
+                    UnresolvedSettingSnapshot::from_setting(state).map(|hold| (kind, hold))
+                })
+                .collect(),
+            in_flight_settings: self
+                .cell
+                .settings
+                .iter()
+                .filter_map(|(&kind, state)| {
+                    let crate::session_setting_machine::SessionSetting::Changing {
+                        application,
+                        observed,
+                        ..
+                    } = state
+                    else {
+                        return None;
+                    };
+                    Some((
+                        kind,
+                        InFlightSettingSnapshot {
+                            application: *application,
+                            observed: observed.clone(),
+                        },
+                    ))
+                })
+                .collect(),
+            applied_setting_seeds: self.applied_setting_seeds.clone(),
+            keep_fast_off: self.cell.keep_fast_off,
             settings_block_input: self.cell.settings_held(),
             setting_in_progress: self.setting.is_some(),
             publication: self.ports.publication,

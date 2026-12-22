@@ -8,12 +8,49 @@ use crate::session_owner::{
     SessionOwnerRefusal, SessionOwnerReply, SessionPublication, SessionStoreRequest,
     SettingEffectInProgress, SettingEvidence, SettingObservation, SettingReadback, SettingWait,
 };
-use crate::session_setting_machine::{SessionSettingEvent, SettingValueId};
+use crate::session_setting_machine::{
+    SessionSettingEvent, SettingApplication, SettingValueId, UnresolvedCause,
+};
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
 use session_event_model::InputId;
 use std::sync::Arc;
 
 impl OwnerTransition {
+    pub(super) fn seed_setting_hold(
+        &mut self,
+        kind: ProviderSettingKind,
+        cause: UnresolvedCause,
+        observed: SettingValueId,
+        attempt: SettingApplication,
+        requested: Option<SettingValueId>,
+    ) -> OwnerResult {
+        if !matches!(self.next.lifecycle(), SessionLifecycle::NotLoaded { .. }) {
+            return Err(SessionOwnerRefusal::GenerationChanged.into());
+        }
+        let outcome = match cause {
+            UnresolvedCause::OutcomeUnknown => SessionSettingEvent::OutcomeUnknown {
+                application: attempt,
+            },
+            UnresolvedCause::DefiniteFailure => SessionSettingEvent::Failed {
+                application: attempt,
+                confirmed_current: false,
+            },
+        };
+        // Replay the setting transitions locally. Only a new request may authorize a send.
+        for event in [
+            SessionSettingEvent::Observed { value: observed },
+            SessionSettingEvent::SetRequested {
+                to: requested.unwrap_or_else(|| SettingValueId(String::new())),
+                application: attempt,
+            },
+            outcome,
+        ] {
+            self.cell_move(SessionCellEvent::Setting { kind, event })?;
+        }
+        self.next.applied_setting_seeds.insert(attempt.0);
+        Ok(())
+    }
+
     pub(super) fn admit_setting(&mut self, request: QueuedSetting) -> OwnerResult {
         self.require_live(request.setting.change.generation)?;
         if self.next.setting.is_some() {

@@ -8,7 +8,7 @@ use provider_session_machines::{
     session_lifecycle_machine::{LoadAttempt, RestoreVia},
     session_owner::{
         OwnerEvent, OwnerInput, PromptAdmission, SessionOwnerCommand, SessionOwnerRejection,
-        SessionSnapshot,
+        SessionSnapshot, owner_recovery::PendingReplyKind,
     },
 };
 use session_event_model::PreparedPrompt;
@@ -161,10 +161,11 @@ impl SessionOwnerAddress {
         operation: Uuid,
         run: provider_session_machines::session_owner::RunAttempt<LoadAttempt>,
     ) -> Result<provider_session_machines::session_owner::RestoreResult, OwnerDoorError> {
-        let reply = self.calls.expect_restore(operation);
+        let reply = self.calls.expect_restore(operation, run);
         if let Err(error) = self
             .admit(SessionOwnerCommand::DependOnRestore { operation, run })
             .await
+            && !matches!(error, OwnerDoorError::OwnerStopped)
         {
             self.calls.release_operation(operation);
             return self
@@ -289,7 +290,9 @@ impl SessionOwnerAddress {
             command
         };
         self.calls.insert_content(&input, content);
-        let terminal = self.calls.expect_settlement(input.operation);
+        let terminal = self
+            .calls
+            .expect_settlement_with_kind(input.operation, PendingReplyKind::Input);
         let accepted = self.calls.expect_acceptance(input.operation);
         let admission = self.admit_with_fence(command, fence).await;
         #[cfg(any(test, feature = "test-support"))]
@@ -346,13 +349,17 @@ impl SessionOwnerAddress {
         operation: Uuid,
         command: SessionOwnerCommand,
     ) -> Result<OwnedSettlement, OwnerDoorError> {
-        let answer = self.calls.expect_settlement(operation);
-        let result = self.admit(command).await;
-        if let Err(error) = result {
-            self.calls.release_operation(operation);
-            return Err(error);
+        let kind = PendingReplyKind::from_command(&command, &self.snapshots().borrow());
+        let answer = self.calls.expect_settlement_with_kind(operation, kind);
+        match self.admit(command).await {
+            Ok(()) | Err(OwnerDoorError::OwnerStopped) => {
+                answer.await.map_err(|_| OwnerDoorError::OwnerStopped)
+            }
+            Err(error) => {
+                self.calls.release_operation(operation);
+                Err(error)
+            }
         }
-        answer.await.map_err(|_| OwnerDoorError::OwnerStopped)
     }
 
     #[cfg(all(debug_assertions, test))]
