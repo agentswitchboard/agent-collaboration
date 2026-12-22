@@ -4,23 +4,22 @@ use super::{SessionOwnerAddress, SessionOwnerDoor};
 #[cfg(test)]
 use crate::session_owner_preparation_fixture::ControllerPanic;
 use crate::{
-    session_owner_calls::{PendingReplyKind, SessionOwnerCalls, SettingHolds, SettingSeed},
-    session_owner_execution::SessionOwnerExecution,
-    session_owner_registry::{FailedOwnerSettlement, owner_proved_unsent},
-    session_store_lane::SessionStoreSettlement,
+    session_owner_calls::SessionOwnerCalls, session_owner_execution::SessionOwnerExecution,
+    session_owner_registry::FailedOwnerSettlement, session_store_lane::SessionStoreSettlement,
 };
 use acp_client_runtime::session_owner_task::{
     OwnerCommandRefusal, SessionOwnerPorts, SessionOwnerTask,
 };
 use collaboration_protocol::SessionRef;
-use provider_session_machines::session_owner::{
-    CloseOutcome, EffectInProgress, OwnerEvidence, RemoteEffect, RestoreDisposition,
-    RestoreFailure, RestorePhase, RestoreResult, RevokeReason, RunAttempt, SessionOwnerCommand,
-    SessionOwnerRefusal, SessionOwnerReply, UnresolvedSettingSnapshot,
-};
 use provider_session_machines::{
-    session_lifecycle_machine::LoadAttempt,
-    session_setting_machine::{SettingApplication, SettingValueId, UnresolvedCause},
+    session_owner::{
+        OwnerEvidence, RemoteEffect, RevokeReason, SessionOwnerCommand, SessionOwnerReply,
+        owner_recovery::{
+            SettingHolds, failed_owner_non_input_reply, owner_input_proved_unsent,
+            plan_recovery_seeds, retired_restore,
+        },
+    },
+    session_setting_machine::SettingApplication,
 };
 use session_event_model::InputId;
 use std::{collections::BTreeMap, sync::Arc};
@@ -187,7 +186,13 @@ impl SessionOwnerDoor {
         let (successor, ports) = self
             .prepare_adopted(target.clone(), registered, None, Some(failed), work_roots)
             .ok()?;
-        let seeds = recovery_seeds(previous, &slot_evidence);
+        let seeds = plan_recovery_seeds(
+            &previous.snapshots().borrow(),
+            &previous.calls.seeded_setting_holds(),
+            &previous.calls.pending_non_inputs(),
+            &slot_evidence,
+            &mut || SettingApplication(Uuid::now_v7()),
+        );
         let seed_acks = enqueue_seeds(&successor, seeds)?;
         self.sessions
             .lock()
@@ -250,7 +255,7 @@ fn settle_recovered_callers(
 ) {
     for input in callers.outstanding_inputs() {
         let saved = saved_by_input.remove(&input.input).unwrap_or(false);
-        let reply = if owner_proved_unsent(evidence.get(&input.input)) {
+        let reply = if owner_input_proved_unsent(evidence.get(&input.input)) {
             SessionOwnerReply::InputUnsent {
                 input,
                 reason: RevokeReason::ConnectionLost,
@@ -270,34 +275,10 @@ fn settle_recovered_callers(
 
 fn settle_non_inputs(callers: &Arc<SessionOwnerCalls>, evidence: &OwnerEvidence) {
     let pending_replies = callers.pending_non_inputs();
-    for pending in pending_replies.iter().cloned() {
-        let reply = match pending {
-            PendingReplyKind::Setting { input, setting, .. } => {
-                if owner_proved_unsent(evidence.get(&input)) {
-                    SessionOwnerReply::SettingNotSent {
-                        setting,
-                        refusal: SessionOwnerRefusal::EffectInProgress(
-                            EffectInProgress::ProviderDisconnected,
-                        ),
-                    }
-                } else {
-                    SessionOwnerReply::SettingFinished {
-                        setting,
-                        remote: RemoteEffect::Unknown,
-                        saved: false,
-                    }
-                }
-            }
-            PendingReplyKind::Close { run } => SessionOwnerReply::CloseFinished {
-                run,
-                outcome: CloseOutcome::OutcomeUnknown,
-            },
-            PendingReplyKind::Restore { attempt } => {
-                SessionOwnerReply::RestoreFinished(retired_restore(attempt))
-            }
-            PendingReplyKind::Untyped | PendingReplyKind::Input => continue,
-        };
-        callers.settle(reply, false, None);
+    for pending in &pending_replies {
+        if let Some(reply) = failed_owner_non_input_reply(pending, evidence) {
+            callers.settle(reply, false, None);
+        }
     }
     debug_assert!(
         callers
@@ -308,104 +289,6 @@ fn settle_non_inputs(callers: &Arc<SessionOwnerCalls>, evidence: &OwnerEvidence)
     );
     for (run, sender) in callers.take_dependent_restores() {
         let _caller_gone = sender.send(retired_restore(run));
-    }
-}
-
-fn retired_restore(attempt: RunAttempt<LoadAttempt>) -> RestoreResult {
-    RestoreResult {
-        attempt,
-        phase: RestorePhase::Attempted,
-        disposition: RestoreDisposition::Retired {
-            failure: RestoreFailure::OutcomeUnknown,
-            remote: RemoteEffect::Unknown,
-        },
-        observed: BTreeMap::new(),
-        replay: None,
-    }
-}
-
-fn next_attempt() -> SettingApplication {
-    SettingApplication(Uuid::now_v7())
-}
-
-fn recovery_seeds(previous: &SessionOwnerAddress, evidence: &OwnerEvidence) -> SettingHolds {
-    let snapshots = previous.snapshots();
-    let snapshot = snapshots.borrow();
-    let mut seeds = previous.calls.seeded_setting_holds();
-    // A published seed has handed authority to the cell, even after a later Set or Accept.
-    seeds
-        .settings
-        .retain(|_, seed| !snapshot.applied_setting_seeds.contains(&seed.attempt.0));
-    seeds.keep_fast_off = seeds
-        .keep_fast_off
-        .filter(|id| !snapshot.applied_setting_seeds.contains(&id.0));
-    if snapshot.keep_fast_off {
-        seeds.keep_fast_off = Some(next_attempt());
-    }
-    for (&kind, hold) in &snapshot.unresolved_settings {
-        seeds.settings.insert(
-            kind,
-            SettingSeed {
-                attempt: next_attempt(),
-                hold: hold.clone(),
-                requested: None,
-            },
-        );
-    }
-
-    let mut pending = BTreeMap::new();
-    for entry in previous.calls.pending_non_inputs() {
-        if let PendingReplyKind::Setting {
-            input,
-            setting,
-            requested,
-        } = entry
-        {
-            // A queued, unsent change must never mask a take of the same kind.
-            let request = pending.entry(setting.kind).or_insert(None);
-            if !owner_proved_unsent(evidence.get(&input)) {
-                *request = Some(requested);
-            }
-        }
-    }
-    for (&kind, observed) in &snapshot.in_flight_settings {
-        // An internal companion change may have no caller of its own.
-        if !matches!(pending.get(&kind), Some(None)) {
-            seeds
-                .settings
-                .insert(kind, unknown_seed(observed.clone(), None));
-        }
-    }
-    for (kind, requested) in pending {
-        if let Some(value) = requested {
-            let observed = seeds
-                .settings
-                .get(&kind)
-                .map(|seed| seed.hold.observed.clone())
-                .or_else(|| match &snapshot.settings.get(&kind)?.value {
-                    provider_session_machines::session_owner::ObservedSetting::Confirmed(value)
-                    | provider_session_machines::session_owner::ObservedSetting::LastConfirmed(
-                        value,
-                    ) => Some(value.clone()),
-                    provider_session_machines::session_owner::ObservedSetting::Unknown => None,
-                })
-                .unwrap_or_else(|| SettingValueId(String::new()));
-            seeds
-                .settings
-                .insert(kind, unknown_seed(observed, Some(value)));
-        }
-    }
-    seeds
-}
-
-fn unknown_seed(observed: SettingValueId, requested: Option<SettingValueId>) -> SettingSeed {
-    SettingSeed {
-        attempt: next_attempt(),
-        hold: UnresolvedSettingSnapshot {
-            cause: UnresolvedCause::OutcomeUnknown,
-            observed,
-        },
-        requested,
     }
 }
 

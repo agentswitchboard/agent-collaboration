@@ -2,6 +2,9 @@
 //! The caller executes effects and returns stamped observations as events.
 
 mod owner_ports;
+pub mod owner_recovery;
+#[cfg(test)]
+mod owner_recovery_test;
 mod owner_reducer;
 pub use owner_ports::*;
 

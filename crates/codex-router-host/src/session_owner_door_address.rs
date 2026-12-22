@@ -1,14 +1,14 @@
 //! Inherent command methods on `SessionOwnerAddress`.
 
 use super::{OwnerDeliveryHandle, OwnerDoorError, SessionOwnerAddress};
-use crate::session_owner_calls::{CancelReceipt, CancelTarget, OwnedSettlement, PendingReplyKind};
+use crate::session_owner_calls::{CancelReceipt, CancelTarget, OwnedSettlement};
 use provider_session_machines::{
     ProviderSettingsCatalog,
     harness_lifecycle::{CatalogueFact, CatalogueRequest, ReservedReply},
     session_lifecycle_machine::{LoadAttempt, RestoreVia},
     session_owner::{
         OwnerEvent, OwnerInput, PromptAdmission, SessionOwnerCommand, SessionOwnerRejection,
-        SessionSnapshot,
+        SessionSnapshot, owner_recovery::PendingReplyKind,
     },
 };
 use session_event_model::PreparedPrompt;

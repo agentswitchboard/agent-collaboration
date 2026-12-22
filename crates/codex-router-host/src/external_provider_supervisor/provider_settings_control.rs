@@ -213,9 +213,15 @@ pub(super) async fn apply(
                 rejection: SessionOwnerRejection::Refused(SessionOwnerRefusal::SettingsUnresolved),
                 ..
             } => SettingControlFailure::Unresolved(request.target.clone()),
-            crate::session_owner_door::OwnerDoorError::OwnerStopped => {
-                setting_outcome_unknown(&request.target, kind, request.value.clone()).into()
-            }
+            crate::session_owner_door::OwnerDoorError::OwnerStopped => ProviderSettingsFailure {
+                kind: ProviderSettingsFailureKind::OutcomeUnknown,
+                target: Some(request.target.clone()),
+                setting: Some(crate::provider_operation_settlement::provider_setting_name(kind)),
+                value: Some(request.value.clone()),
+                stage: None,
+                advertised: Vec::new(),
+                message: "session controller stopped before the setting change settled; outcome is unknown".into(),
+            }.into(),
             other => failure(
                 ProviderSettingsFailureKind::Busy,
                 &request.target,

@@ -1,11 +1,11 @@
 use super::{OwnerRejection, OwnerResult, OwnerTransition};
 use crate::session_lifecycle_machine::RestoreVia;
 use crate::session_owner::{
-    AuthorizationStatus, AuthorizedWork, BatchId, HistoryAvailability, InputWait, ObservedSetting,
-    OwnerDeadline, OwnerEffect, OwnerInput, PublicationBatch, PublicationFact, PublicationGap,
-    PublicationResult, PublicationStatus, QueueEntrySnapshot, RestoreWait, RevokeReason,
-    SessionDeadline, SessionOwnerState, SessionPublication, SessionSnapshot, SettingWait,
-    UnresolvedSettingSnapshot,
+    AuthorizationStatus, AuthorizedWork, BatchId, HistoryAvailability, InFlightSettingSnapshot,
+    InputWait, ObservedSetting, OwnerDeadline, OwnerEffect, OwnerInput, PublicationBatch,
+    PublicationFact, PublicationGap, PublicationResult, PublicationStatus, QueueEntrySnapshot,
+    RestoreWait, RevokeReason, SessionDeadline, SessionOwnerState, SessionPublication,
+    SessionSnapshot, SettingWait, UnresolvedSettingSnapshot,
 };
 use crate::session_turn_machine::SessionTurn;
 use std::time::Duration;
@@ -144,15 +144,21 @@ impl SessionOwnerState {
                 .settings
                 .iter()
                 .filter_map(|(&kind, state)| {
-                    if let crate::session_setting_machine::SessionSetting::Changing {
+                    let crate::session_setting_machine::SessionSetting::Changing {
+                        application,
                         observed,
                         ..
                     } = state
-                    {
-                        Some((kind, observed.clone()))
-                    } else {
-                        None
-                    }
+                    else {
+                        return None;
+                    };
+                    Some((
+                        kind,
+                        InFlightSettingSnapshot {
+                            application: *application,
+                            observed: observed.clone(),
+                        },
+                    ))
                 })
                 .collect(),
             applied_setting_seeds: self.applied_setting_seeds.clone(),

@@ -10,7 +10,9 @@ use super::{
     SettingEvidence,
 };
 use crate::session_lifecycle_machine::LoadAttempt;
-use crate::session_setting_machine::{SessionSetting, SettingValueId, UnresolvedCause};
+use crate::session_setting_machine::{
+    SessionSetting, SettingApplication, SettingValueId, UnresolvedCause,
+};
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
 use session_event_model::{
     CapabilityReport, SessionEvent, SessionSettings, SessionState, SkillView, TypedItemFact,
@@ -42,6 +44,12 @@ pub enum PublicationStatus {
 pub enum HistoryAvailability {
     Available,
     Unavailable,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InFlightSettingSnapshot {
+    pub application: SettingApplication,
+    pub observed: SettingValueId,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -83,7 +91,7 @@ pub struct SessionSnapshot {
     pub settings: BTreeMap<ProviderSettingKind, SettingEvidence>,
     pub mode_reason: Option<PermissionModeReason>,
     pub unresolved_settings: BTreeMap<ProviderSettingKind, UnresolvedSettingSnapshot>,
-    pub in_flight_settings: BTreeMap<ProviderSettingKind, SettingValueId>,
+    pub in_flight_settings: BTreeMap<ProviderSettingKind, InFlightSettingSnapshot>,
     /// Published with the hold so another failure cannot resurrect a resolved seed.
     pub applied_setting_seeds: std::collections::BTreeSet<uuid::Uuid>,
     pub keep_fast_off: bool,

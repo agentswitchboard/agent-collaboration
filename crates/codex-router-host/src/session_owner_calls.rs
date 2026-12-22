@@ -5,15 +5,14 @@ use crate::session_owner_notice::NoticeWriterTake;
 use acp_client_runtime::session_owner_task::{OwnerCallerWakes, OwnerCompletion};
 use collaboration_protocol::ProviderIdentity;
 use provider_session_machines::{
-    ProviderSettingKind, SessionGeneration,
-    session_lifecycle_machine::{CloseAttempt, LoadAttempt, SessionLifecycle},
+    SessionGeneration,
+    session_lifecycle_machine::LoadAttempt,
     session_owner::{
         AuthorizationTarget, CancelDrainReport, DeliveryPlacement, DispatchAuthorization,
-        EffectOutcome, OwnerEvent, OwnerInput, OwnerSetting, RemoteEffect, RestoreResult,
-        RevokeReason, RunAttempt, SessionOwnerCommand, SessionOwnerReply, SessionSnapshot,
-        UnresolvedSettingSnapshot,
+        EffectOutcome, OwnerEvent, OwnerInput, RemoteEffect, RestoreResult, RevokeReason,
+        RunAttempt, SessionOwnerReply,
+        owner_recovery::{PendingReplyKind, SettingHolds},
     },
-    session_setting_machine::{SettingApplication, SettingValueId},
     session_turn_machine::TurnId,
 };
 use session_event_model::{InputId, PreparedPrompt};
@@ -42,101 +41,11 @@ pub struct SessionOwnerCalls {
     dependent_restores: Mutex<BTreeMap<Uuid, DependentRestore>>,
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct SettingHolds {
-    pub(crate) settings: BTreeMap<ProviderSettingKind, SettingSeed>,
-    pub(crate) keep_fast_off: Option<SettingApplication>,
-}
-
-#[derive(Clone)]
-pub(crate) struct SettingSeed {
-    pub(crate) attempt: SettingApplication,
-    pub(crate) hold: UnresolvedSettingSnapshot,
-    pub(crate) requested: Option<SettingValueId>,
-}
 type DependentRestore = (RunAttempt<LoadAttempt>, oneshot::Sender<RestoreResult>);
 
 struct PendingReply {
     sender: oneshot::Sender<OwnedSettlement>,
     kind: PendingReplyKind,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum PendingReplyKind {
-    Input,
-    Restore {
-        attempt: RunAttempt<LoadAttempt>,
-    },
-    Close {
-        run: RunAttempt<CloseAttempt>,
-    },
-    Setting {
-        input: InputId,
-        setting: OwnerSetting,
-        requested: SettingValueId,
-    },
-    Untyped,
-}
-
-impl PendingReplyKind {
-    pub(crate) fn from_command(command: &SessionOwnerCommand, snapshot: &SessionSnapshot) -> Self {
-        use SessionOwnerCommand as Command;
-        match command {
-            Command::Restore { attempt, .. } => Self::Restore {
-                attempt: RunAttempt {
-                    generation: match snapshot.lifecycle {
-                        SessionLifecycle::NotLoaded { .. } => SessionGeneration::UNTRACKED,
-                        SessionLifecycle::Loading { generation, .. }
-                        | SessionLifecycle::Live { generation }
-                        | SessionLifecycle::Closing { generation, .. } => generation,
-                    },
-                    attempt: *attempt,
-                },
-            },
-            Command::Close {
-                generation,
-                attempt,
-            } => Self::Close {
-                run: RunAttempt {
-                    generation: *generation,
-                    attempt: *attempt,
-                },
-            },
-            Command::CloseWithCapability(request) => Self::Close { run: request.run },
-            Command::Set {
-                input,
-                setting,
-                value,
-                ..
-            }
-            | Command::SetInContext {
-                input,
-                setting,
-                value,
-                ..
-            } => Self::Setting {
-                input: input.clone(),
-                setting: *setting,
-                requested: value.clone(),
-            },
-            Command::Prompt { .. }
-            | Command::PromptWithSkills { .. }
-            | Command::Steer { .. }
-            | Command::SteerExisting { .. }
-            | Command::PlaceDelivery { .. }
-            | Command::QueueColdDelivery { .. }
-            | Command::WarmPrompt(_) => Self::Input,
-            Command::Create { .. }
-            | Command::DependOnRestore { .. }
-            | Command::CancelTurn { .. }
-            | Command::CancelQueued { .. }
-            | Command::CancelOperation { .. }
-            | Command::CancelSetting { .. }
-            | Command::AcceptSettings { .. }
-            | Command::SeedSettingHold { .. }
-            | Command::SeedKeepFastOff { .. } => Self::Untyped,
-        }
-    }
 }
 
 pub(crate) type CancelReceipt = Result<CancelDrainReport, RevokeReason>;

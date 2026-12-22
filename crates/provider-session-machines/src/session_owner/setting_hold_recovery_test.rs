@@ -163,7 +163,10 @@ fn unknown_fast_hold_overlaps_restore_fast_off_until_explicit_change() {
     );
     assert_eq!(
         state.snapshot().in_flight_settings[&kind],
-        SettingValueId("previous".into())
+        InFlightSettingSnapshot {
+            application: setting.change.attempt,
+            observed: SettingValueId("previous".into())
+        }
     );
     apply(
         &mut state,
@@ -219,7 +222,13 @@ fn companion_fast_change_is_visible_even_without_its_own_caller() {
     assert!(snapshot.unresolved_settings.is_empty());
     assert_eq!(
         snapshot.in_flight_settings,
-        BTreeMap::from([(ProviderSettingKind::Fast, SettingValueId(String::new()))])
+        BTreeMap::from([(
+            ProviderSettingKind::Fast,
+            InFlightSettingSnapshot {
+                application: fast,
+                observed: SettingValueId(String::new())
+            }
+        )])
     );
 }
 
