@@ -109,7 +109,15 @@ impl ParentSetup {
                 Some(SessionProof { session_id, secret })
             }
         };
-        let (session_id, secret) = create_bound(&mut socket, organization, 1, None).await?;
+        let (session_id, secret) = create_bound(
+            &mut socket,
+            organization,
+            1,
+            grandparent
+                .as_ref()
+                .map(|ancestor| (&ancestor.session_id, ancestor.secret.clone())),
+        )
+        .await?;
         let parent = SessionProof { session_id, secret };
         let (session_id, secret) = create_bound(
             &mut socket,
@@ -119,9 +127,6 @@ impl ParentSetup {
         )
         .await?;
         let child = SessionProof { session_id, secret };
-        if let Some(ancestor) = &grandparent {
-            seed_delegate_edge(fixture, &parent.session_id, &ancestor.session_id).await?;
-        }
         if matches!(chain, Chain::EndedParent) {
             use crate::session_link_scenarios::{
                 answer as session_answer, call as session_call, end,
@@ -356,6 +361,8 @@ enum Chain {
     KeptOption,
 }
 
+// Only the separate-socket race and delivery fixtures connect pre-existing actors.
+// ParentSetup registers its chain through the session service.
 async fn seed_delegate_edge(
     fixture: &impl ApprovalLinkFixture,
     child: &CentralSessionId,

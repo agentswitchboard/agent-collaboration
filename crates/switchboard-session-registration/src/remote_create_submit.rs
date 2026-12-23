@@ -382,6 +382,5 @@ fn remote_failure(
         target: None,
         endpoint: Some(endpoint),
         availability: None,
-        permission_denial: None,
     }
 }

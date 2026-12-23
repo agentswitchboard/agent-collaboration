@@ -4,7 +4,6 @@ export const files: readonly string[] = [
   "crates/acp-client-runtime/src/agent_session_client.rs",
   "crates/acp-client-runtime/src/approval_turn_cancellation.rs",
   "crates/acp-client-runtime/src/agent_session_client/external_approval_dispatch.rs",
-  "crates/acp-client-runtime/src/in_folder_allowance.rs",
   "crates/acp-client-runtime/src/provider_acp_error_mapping.rs",
   "crates/acp-client-runtime/src/agent_session_client/provider_approval_dispatch.rs",
   "crates/acp-client-runtime/src/agent_session_client/provider_auth_status_update.rs",

@@ -150,8 +150,39 @@ impl SessionStoreFixture {
         Ok(decision)
     }
 
-    /// One `session_facts` call in its own transaction, as a host makes it;
-    /// the query budgets measure exactly this call's reads.
+    pub async fn start_eligibility(
+        &self,
+        admitted: &ValidatedMachineConnection,
+        proposal: &fleet_identity_protocol::CheckSessionStartEligibility,
+    ) -> Result<fleet_identity_protocol::SessionStartEligibility, central_storage::StoreFailure>
+    {
+        let store = self.open_tokio_store().await;
+        let result = store
+            .run_transaction(async |connection| {
+                let mut lent = SqliteTransaction {
+                    connection,
+                    organization: &self.organization,
+                    reads: self.reads.clone(),
+                };
+                let decision = SessionService::in_transaction(&mut lent)
+                    .check_session_start_eligibility(
+                        admitted,
+                        proposal,
+                        time(3_000),
+                        &fleet_actor_identity::NoCentralCreateGrants,
+                    )
+                    .await?;
+                Ok(ControlFlow::<std::convert::Infallible, _>::Continue(
+                    decision,
+                ))
+            })
+            .await;
+        store.close().await;
+        let ControlFlow::Continue(decision) = result?;
+        Ok(decision)
+    }
+
+    /// One session facts call in its own transaction for the query budgets.
     pub async fn facts(&self, session_id: &CentralSessionId) -> SessionAvailability {
         let store = self.open_tokio_store().await;
         let result = store

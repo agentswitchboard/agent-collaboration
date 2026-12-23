@@ -218,7 +218,7 @@ fn in_folder_edit(folder: &Path) -> Value {
 
 /// Oracle: D1 spec R2 row "Confirms auto" — `--mode auto` on Claude asks for
 /// Claude's own `auto`; the agent confirms it, so the start reports actual
-/// auto with no reason and the in-folder allowance is on.
+/// auto with no reason and an explicit permission request still asks.
 #[tokio::test]
 async fn claude_auto_runs_its_own_auto() {
     let fixture = Fixture::start(
@@ -241,7 +241,10 @@ async fn claude_auto_runs_its_own_auto() {
     let approvals_asked = fixture.approvals_asked();
     fixture.client.shutdown().await;
     assert_eq!(auto.permission_mode, report("auto", Some("auto"), None));
-    assert_eq!(approvals_asked, 0, "the in-folder edit ran without asking");
+    assert_eq!(
+        approvals_asked, 1,
+        "the harness request reaches approval dispatch"
+    );
     assert_eq!(plan.permission_mode, report("plan", Some("plan"), None));
     assert_eq!(
         fixture.receipt()["modeRequests"],

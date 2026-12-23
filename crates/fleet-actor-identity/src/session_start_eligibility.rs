@@ -63,7 +63,7 @@ where
                     }
                     Err(_) => return unauthorized(),
                 };
-                if !matches!(live.launch.kind, SessionKind::Ordinary {}) {
+                if !self.creator_may_spawn_delegate(&live).await? {
                     return unauthorized();
                 }
                 Some(live.launch.workspace_id)

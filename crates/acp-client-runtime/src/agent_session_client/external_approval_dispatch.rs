@@ -12,7 +12,7 @@ use agent_client_protocol::schema::v1::{
     SelectedPermissionOutcome,
 };
 use agent_client_protocol::{Agent, ConnectionTo, Error, Responder};
-use session_event_model::{ApprovalRequest, PermissionDenialDetail};
+use session_event_model::ApprovalRequest;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -69,8 +69,6 @@ pub(super) async fn record_permission_refusal<P: AcpRequestPayloads>(
     }
 }
 
-/// Logs the refusal with why the in-folder allowance did not allow it: tool
-/// metadata and folder paths only, never a credential.
 async fn report_permission_refusal<P: AcpRequestPayloads>(
     state: &PermissionDispatchState<P>,
     provider_session_id: &str,
@@ -82,16 +80,11 @@ async fn report_permission_refusal<P: AcpRequestPayloads>(
         .await
         .clone()
         .unwrap_or_else(|| "unknown".to_owned());
-    let denial = reason.permission_denial();
     tracing::warn!(
         endpoint = %endpoint,
         provider_session_id,
         method = "session/request_permission",
         reason_code = reason.code(),
-        denial_reason = denial.map(|denial| denial.reason().code()),
-        tool_kind = denial.and_then(PermissionDenialDetail::tool_kind),
-        paths = ?denial.map(PermissionDenialDetail::paths),
-        effective_work_roots = ?denial.map(PermissionDenialDetail::effective_work_roots),
         "provider permission request refused",
     );
     #[cfg(any(test, feature = "test-observation"))]
@@ -163,29 +156,19 @@ pub(super) async fn handle_incoming_permission_request<P: AcpRequestPayloads>(
                 })
                 .cloned()
         });
-    // The Router's own MCP tools (D84) and a scoped grant (D1 R18)
-    // answer without sending the request to a person.
-    let mut permission_denial = None;
     if let Some(context) = context.as_ref()
-        && let Some(scope) = scope
-    {
-        match super::permission_answer_without_person::option_without_a_person(
+        && let Some(option) = super::permission_answer_without_person::option_without_a_person(
             &request,
-            scope,
-            permission_callbacks,
             permission_behavior,
             injected_mcp_names,
-        ) {
-            Ok(option) => {
-                return super::permission_answer_without_person::answer_without_a_person(
-                    context,
-                    responder,
-                    option,
-                    &dispatch_state.callback_claims,
-                );
-            }
-            Err(denial) => permission_denial = Some(denial),
-        }
+        )
+    {
+        return super::permission_answer_without_person::answer_without_a_person(
+            context,
+            responder,
+            option,
+            &dispatch_state.callback_claims,
+        );
     }
     if context.is_none() {
         record_permission_refusal(
@@ -196,24 +179,14 @@ pub(super) async fn handle_incoming_permission_request<P: AcpRequestPayloads>(
         )
         .await;
     }
-    spawn_external_approval_dispatch(
-        request,
-        responder,
-        connection,
-        context,
-        permission_denial,
-        dispatch_state,
-    )
+    spawn_external_approval_dispatch(request, responder, connection, context, dispatch_state)
 }
 
-/// `permission_denial` says why the Router did not allow the request itself;
-/// a managed refusal records it with the refusal.
 pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
     request: RequestPermissionRequest,
     responder: Responder<RequestPermissionResponse>,
     connection: ConnectionTo<Agent>,
     context: Option<ActiveApprovalContext<P>>,
-    permission_denial: Option<PermissionDenialDetail>,
     state: PermissionDispatchState<P>,
 ) -> Result<(), Error> {
     let request_id = serde_json::to_string(&(request.session_id.0.as_ref(), responder.id()))
@@ -328,7 +301,6 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
                     .map_err(|_| Error::internal_error())?;
             let reason = ExternalProviderApprovalRefusalReason::Managed {
                 refusal,
-                permission_denial,
             };
             let operation_id = context.operation_id.as_ref().clone();
             #[cfg(any(test, feature = "test-observation"))]

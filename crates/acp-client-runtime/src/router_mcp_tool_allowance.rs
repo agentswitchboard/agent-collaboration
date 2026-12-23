@@ -59,29 +59,6 @@ fn single_allow_once(options: &[PermissionOption]) -> Option<PermissionOptionId>
     allow_once.next().is_none().then_some(option)
 }
 
-/// Replay a permission offer through ACP decoding and the provider's actual
-/// matcher without exposing SDK types to provider adapters.
-#[cfg(feature = "test-support")]
-pub fn router_mcp_tool_allowance_for_test(
-    offer: serde_json::Value,
-    catalog: &[(&str, &str)],
-    behavior: &dyn crate::ProviderBehavior,
-) -> serde_json::Result<Option<String>> {
-    let request: agent_client_protocol::schema::v1::RequestPermissionRequest =
-        serde_json::from_value(offer)?;
-    let tools: Vec<_> = catalog
-        .iter()
-        .map(|&(server, tool)| RouterMcpTool {
-            server: server.to_owned(),
-            tool: tool.to_owned(),
-        })
-        .collect();
-    Ok(
-        router_mcp_tool_allowance(&request.tool_call, &request.options, &tools, behavior)
-            .map(|id| id.0.to_string()),
-    )
-}
-
 #[cfg(test)]
 #[path = "router_mcp_tool_allowance_test.rs"]
 mod tests;

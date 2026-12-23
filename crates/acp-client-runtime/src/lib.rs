@@ -60,7 +60,6 @@ mod fixture_legacy_client;
 mod fixture_policy;
 #[cfg(any(test, all(debug_assertions, feature = "test-observation")))]
 pub mod handover_test_control;
-mod in_folder_allowance;
 mod interaction_port;
 mod item_size_bounds;
 pub mod owner_acp_binding;
@@ -149,8 +148,6 @@ pub use provider_session_settings::{
     NotAppliedProviderSetting, ProviderSettingApplication, ProviderSettingRequest,
     RequestedProviderSettings,
 };
-#[cfg(feature = "test-support")]
-pub use router_mcp_tool_allowance::router_mcp_tool_allowance_for_test;
 pub use session_event_sink::{
     EventSinkClosed, GenerationPublication, HarnessCallbackEventSink, HistoryReplayFuture,
     HistoryReplayUnavailable, SessionEventSink,

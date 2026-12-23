@@ -114,7 +114,6 @@ async fn load_replay_live_events_and_requests_across_all_three_windows_never_gra
         Some(&json!({"outcome":{"outcome":"cancelled"}}))
     );
     assert!(restore_item_order(&observations).is_empty());
-    assert_ne!(client.in_folder_router_auto_for_test(&session), Some(true));
 
     agent.release_load_answers();
     // The mode request proves the owner consumed the load reply and captured
@@ -134,7 +133,6 @@ async fn load_replay_live_events_and_requests_across_all_three_windows_never_gra
         restore_item_order(&observations).is_empty(),
         "history and live events await activation"
     );
-    assert_ne!(client.in_folder_router_auto_for_test(&session), Some(true));
 
     agent.release_setting_answers();
     let restored = loading
@@ -142,7 +140,6 @@ async fn load_replay_live_events_and_requests_across_all_three_windows_never_gra
         .expect("load task")
         .expect("activation with accepted settings");
     assert_eq!(observed_mode(&restored), Some("auto"));
-    assert_eq!(client.in_folder_router_auto_for_test(&session), Some(true));
     agent.hold_next_prompt();
     let prompt = prompt_restored_session(&client, &session);
     tokio::pin!(prompt);
@@ -164,7 +161,7 @@ async fn load_replay_live_events_and_requests_across_all_three_windows_never_gra
         restore_window_permission(&agent, "after-activate", &session, &target_file).await;
     assert_eq!(
         after_activate.get("result"),
-        Some(&json!({"outcome":{"outcome":"selected","optionId":"allow"}}))
+        Some(&json!({"outcome":{"outcome":"cancelled"}}))
     );
     agent.release_held_prompt().await;
     prompt.await;

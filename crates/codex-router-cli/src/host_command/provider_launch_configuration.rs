@@ -28,24 +28,19 @@ pub(super) fn configured_provider_inputs(
                 .map(PathBuf::from)
                 .unwrap_or_default();
             let work_roots = configuration.work_roots(&home, &std::env::temp_dir());
-            // The agents' installed skill folders under this Host's home,
-            // read without asking and never written.
-            let read_only_roots = codex_router_host::agent_skill_read_only_roots(&home);
             let mut startups = vec![
                 configured_provider(
                     ProviderKind::ClaudeCode,
                     configuration.claude(),
                     explicit_launches,
                 )?
-                .with_work_roots(&work_roots)
-                .with_read_only_roots(&read_only_roots),
+                .with_work_roots(&work_roots),
                 configured_provider(
                     ProviderKind::Cursor,
                     configuration.cursor(),
                     explicit_launches,
                 )?
-                .with_work_roots(&work_roots)
-                .with_read_only_roots(&read_only_roots),
+                .with_work_roots(&work_roots),
             ];
             // Antigravity is opt-in: its settings entry or its explicit flag
             // starts it; neither means no Antigravity endpoint at all.
@@ -55,11 +50,7 @@ pub(super) fn configured_provider_inputs(
                 if let ExternalProviderStartup::Launch(binding) = &mut startup {
                     binding.antigravity_root = Some(router_root.to_path_buf());
                 }
-                startups.push(
-                    startup
-                        .with_work_roots(&work_roots)
-                        .with_read_only_roots(&read_only_roots),
-                );
+                startups.push(startup.with_work_roots(&work_roots));
             }
             Ok((startups, configuration.harness_accounts_v2()))
         }

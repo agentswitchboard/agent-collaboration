@@ -42,11 +42,6 @@ export const section: LedgerSection = {
       note: "answers session/request_permission with a typed RequestPermissionResponse (:104); request id is JSON text (:77)",
     },
     {
-      file: `${R}in_folder_allowance.rs`,
-      disposition: { kind: "converts", owners: ["acp"] },
-      note: "picks an allow-once optionId from a RequestPermissionRequest (:103); the reply is written in provider_connection_task.rs:201",
-    },
-    {
       file: `${R}provider_acp_error_mapping.rs`,
       disposition: { kind: "reads", owners: ["acp", "claude-extra"] },
       note: "reads error.data.errorKind strings by hand (:29-47) for diagnostic logging only (:148-179); the returned runtime error is chosen from the decoded ACP ErrorCode (:78-145)",

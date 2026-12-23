@@ -117,18 +117,6 @@ impl ExternalProviderStartup {
         }
     }
 
-    /// A launch whose auto sessions may read these folders without asking
-    /// and never write them; an unavailable provider is unchanged.
-    #[must_use]
-    pub fn with_read_only_roots(self, read_only_roots: &[std::path::PathBuf]) -> Self {
-        match self {
-            Self::Launch(binding) => {
-                Self::Launch(binding.with_read_only_roots(read_only_roots.to_vec()))
-            }
-            unavailable @ Self::Unavailable { .. } => unavailable,
-        }
-    }
-
     pub fn unavailable(
         provider: ProviderKind,
         reason: String,
@@ -178,7 +166,6 @@ pub(crate) async fn compose_provider_startup(
     service_epoch: &UuidIdentity,
     mcp_servers: &[acp_client_runtime::McpHttpServer],
     scratch_root: Option<std::path::PathBuf>,
-    hook_directory: Option<std::path::PathBuf>,
     mcp_tokens: Arc<collaboration_service::SessionMcpTokenRegistry>,
     clock: Arc<dyn router_clock::RuntimeClock>,
 ) -> io::Result<ProviderStartupComposition> {
@@ -193,7 +180,6 @@ pub(crate) async fn compose_provider_startup(
     let mut retirements = Vec::new();
     let mut cache_warm_endpoints = Vec::new();
     let mut work_roots = Vec::new();
-    let mut installed_hook = None;
     for mut provider in configured {
         if harness_accounts.is_some() {
             provider.resolve_managed_cursor()?;
@@ -244,7 +230,6 @@ pub(crate) async fn compose_provider_startup(
                     service_id: service_id.clone(),
                     endpoint_id: binding.endpoint_id.clone(),
                 };
-                let mut claude_node = None;
                 let behavior: Arc<dyn acp_client_runtime::ProviderBehavior> = match binding.provider
                 {
                     ProviderKind::Cursor => Arc::new(acp_provider_adapters::CursorAcpBehavior),
@@ -268,21 +253,12 @@ pub(crate) async fn compose_provider_startup(
                                 "Claude skill metadata launch is unqualified"
                             ),
                         }
-                        claude_node = prepared
-                            .qualification
-                            .as_ref()
-                            .ok()
-                            .map(|identity| identity.node.clone());
                         launch = prepared.launch;
                         Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
                             prepared.skill_source,
                         ))
                     }
                 };
-                // The Node a qualified Claude launch runs under also runs its
-                // work-roots hook (D1 R18).
-                let launch_node = claude_node
-                    .or_else(|| crate::provider_work_roots::launch_node(&launch.executable));
                 let hub_endpoint = message_board::SessionEndpointRef {
                     service_id: message_board::ServiceId::try_from(String::from(
                         service_id.clone(),
@@ -469,25 +445,10 @@ pub(crate) async fn compose_provider_startup(
                             description.endpoint.clone(),
                             binding.cache_warm,
                         ));
-                        // Claude's sessions in auto need the work-roots hook,
-                        // whatever the roots list holds: their working, scratch
-                        // and project tmp/ folders still bound them (D1 R18).
-                        let hook = match binding.provider {
-                            ProviderKind::Cursor | ProviderKind::Antigravity => {
-                                crate::provider_session_setup::session_work_roots::WorkRootsHook::NotNeeded
-                            }
-                            ProviderKind::ClaudeCode => claude_work_roots_hook(
-                                launch_node,
-                                hook_directory.as_deref(),
-                                &mut installed_hook,
-                            ),
-                        };
                         work_roots.push((
                             description.endpoint.clone(),
                             crate::provider_session_setup::session_work_roots::ProviderWorkRoots {
                                 roots: binding.work_roots.clone(),
-                                read_only_roots: binding.read_only_roots.clone(),
-                                hook,
                             },
                         ));
                         let retirement = first.as_ref().map_or_else(
@@ -715,36 +676,3 @@ fn provider_capabilities(
 #[cfg(test)]
 #[path = "provider_startup_composition_test.rs"]
 mod tests;
-
-/// The work-roots hook for Claude's sessions: installed once per Host and run
-/// by the launch's Node, or why it can't be.
-fn claude_work_roots_hook(
-    node: Option<std::path::PathBuf>,
-    hook_directory: Option<&std::path::Path>,
-    installed: &mut Option<std::path::PathBuf>,
-) -> crate::provider_session_setup::session_work_roots::WorkRootsHook {
-    use crate::provider_session_setup::session_work_roots::{AskOutsideHook, WorkRootsHook};
-    let Some(node) = node else {
-        tracing::warn!("the Claude launch runs no known Node, so Claude can't start in auto");
-        return WorkRootsHook::Unavailable("the Claude launch runs no known Node".to_owned());
-    };
-    let Some(directory) = hook_directory else {
-        return WorkRootsHook::Unavailable("the Host has no folder for the hook".to_owned());
-    };
-    let hook = match installed {
-        Some(hook) => hook.clone(),
-        None => match crate::provider_work_roots::install_work_roots_hook(directory) {
-            Ok(hook) => {
-                *installed = Some(hook.clone());
-                hook
-            }
-            Err(error) => {
-                tracing::warn!(%error, "the Claude work-roots hook could not be installed, so Claude can't start in auto");
-                return WorkRootsHook::Unavailable(format!(
-                    "the hook could not be installed: {error}"
-                ));
-            }
-        },
-    };
-    WorkRootsHook::Ready(AskOutsideHook { node, hook })
-}

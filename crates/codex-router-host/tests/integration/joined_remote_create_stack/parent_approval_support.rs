@@ -324,11 +324,20 @@ pub(super) async fn coordination(
     tool: &str,
     arguments: Value,
 ) -> ToolAnswer {
+    coordination_at(stack.mac_a.mcp_addr, bearer, tool, arguments).await
+}
+
+pub(super) async fn coordination_at(
+    address: std::net::SocketAddr,
+    bearer: Option<&str>,
+    tool: &str,
+    arguments: Value,
+) -> ToolAnswer {
     let mut request = reqwest::Client::builder()
         .no_proxy()
         .build()
         .unwrap()
-        .post(format!("http://{}/mcp/coordination", stack.mac_a.mcp_addr))
+        .post(format!("http://{address}/mcp/coordination"))
         .header("Content-Type", "application/json")
         .header("Accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", "2025-11-25");

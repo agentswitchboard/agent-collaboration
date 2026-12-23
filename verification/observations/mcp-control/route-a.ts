@@ -97,16 +97,6 @@ const routePlanSchema = z.strictObject({
     z.strictObject({
       kind: z.enum(["liveQueue", "liveSteer", "liveOtherSession", "liveQueueClose"]),
     }),
-    z.strictObject({ kind: z.enum(["allowanceAutoProbe", "allowanceDefault"]) }),
-    z.strictObject({
-      kind: z.literal("allowanceAutoSeed"),
-      observeRestoredDelete: z.literal(true).optional(),
-    }),
-    z.strictObject({
-      kind: z.literal("allowanceAutoReopen"),
-      record: pathSchema,
-      observeRestoredDelete: z.literal(true).optional(),
-    }),
   ]),
 });
 type RoutePlan = z.infer<typeof routePlanSchema>;
@@ -115,8 +105,7 @@ function isReopen(plan: RoutePlan): boolean {
   return (
     plan.journey.kind === "savedModeReopen" ||
     plan.journey.kind === "cancelRestartReopen" ||
-    plan.journey.kind === "hostAdmissionReopen" ||
-    plan.journey.kind === "allowanceAutoReopen"
+    plan.journey.kind === "hostAdmissionReopen"
   );
 }
 const publicationSchema = hostMcpPublicationSchema.extend({
@@ -198,11 +187,6 @@ function prepare(plan: RoutePlan) {
 
 function prepareProvider(plan: RoutePlan) {
   if (
-    (plan.journey.kind === "allowanceAutoProbe" || observesRestoredDelete(plan.journey)) &&
-    plan.cursor === undefined
-  )
-    throw new Error("the commissioned Auto action requires the Cursor route");
-  if (
     (plan.journey.kind === "refusedSteer" && plan.cursor === undefined) ||
     (plan.journey.kind === "cancelQueued" && plan.cursor !== undefined)
   )
@@ -230,13 +214,6 @@ function prepareProvider(plan: RoutePlan) {
     adapter,
     library: realpathSync(join(dirname(adapter), "lib.js")),
   };
-}
-
-function observesRestoredDelete(journey: RoutePlan["journey"]): boolean {
-  return (
-    (journey.kind === "allowanceAutoSeed" || journey.kind === "allowanceAutoReopen") &&
-    journey.observeRestoredDelete === true
-  );
 }
 
 function inventory(
@@ -344,36 +321,17 @@ function restartIntent(
 ): NonNullable<ControlPlan["sessionControl"]>["restart"] {
   return plan.journey.kind === "savedModeSeed" ||
     plan.journey.kind === "cancelRestartSeed" ||
-    plan.journey.kind === "hostAdmissionSeed" ||
-    plan.journey.kind === "allowanceAutoSeed"
+    plan.journey.kind === "hostAdmissionSeed"
     ? { phase: "seed", record: join(evidence, "seed.json") }
     : plan.journey.kind === "savedModeReopen" ||
         plan.journey.kind === "cancelRestartReopen" ||
-        plan.journey.kind === "hostAdmissionReopen" ||
-        plan.journey.kind === "allowanceAutoReopen"
+        plan.journey.kind === "hostAdmissionReopen"
       ? {
           phase: "reopen",
           record: plan.journey.record,
           sha256: sha256(plan.journey.record),
         }
       : undefined;
-}
-
-function allowancePhase(
-  journey: RoutePlan["journey"],
-): NonNullable<ControlPlan["sessionControl"]>["allowanceJourney"] {
-  switch (journey.kind) {
-    case "allowanceAutoSeed":
-      return "autoSeed";
-    case "allowanceAutoReopen":
-      return "autoReopen";
-    case "allowanceAutoProbe":
-      return "autoProbe";
-    case "allowanceDefault":
-      return "default";
-    default:
-      return undefined;
-  }
 }
 
 function routeCase(
@@ -389,11 +347,6 @@ function routeCase(
     case "hostAdmissionSeed":
     case "hostAdmissionReopen":
       return "hostAdmissionSmoke";
-    case "allowanceAutoSeed":
-    case "allowanceAutoReopen":
-    case "allowanceAutoProbe":
-    case "allowanceDefault":
-      return "inFolderAllowance";
     default:
       return journey.kind;
   }
@@ -408,8 +361,6 @@ function routePromptBudget(plan: RoutePlan): number {
       return 4;
     if (plan.journey.cursorCancelLoad === undefined) return 3;
   }
-  if (plan.journey.kind === "allowanceAutoProbe") return 3;
-  if (plan.journey.kind === "allowanceAutoSeed" && observesRestoredDelete(plan.journey)) return 1;
   return 2;
 }
 
@@ -422,7 +373,6 @@ function makeControlPlan(
 ): ControlPlan {
   if (plan.journey.kind === "preflight") throw new Error("preflight does not drive MCP cases");
   const evidence = join(prepared.evidence, "case");
-  const allowanceJourney = allowancePhase(plan.journey);
   const restart = restartIntent(plan, evidence);
   const caseName = routeCase(plan.journey);
   const actor = localActor();
@@ -471,20 +421,12 @@ function makeControlPlan(
       gateDirectory: capture,
       restore: "load",
       savedMode:
-        allowanceJourney === "autoSeed" ||
-        allowanceJourney === "autoReopen" ||
-        allowanceJourney === "autoProbe"
+        restoreReapply === "auto"
           ? "auto"
-          : allowanceJourney === "default"
+          : restoreReapply === "unconfirmed"
             ? "default"
-            : restoreReapply === "auto"
-              ? "auto"
-              : restoreReapply === "unconfirmed"
-                ? "default"
-                : (plan.cursor?.mode ?? "plan"),
+            : (plan.cursor?.mode ?? "plan"),
       ...(restoreReapply === undefined ? {} : { restoreReapply }),
-      ...(allowanceJourney === undefined ? {} : { allowanceJourney }),
-      ...(observesRestoredDelete(plan.journey) ? { observeRestoredDelete: true } : {}),
       ...(cursorCancelLoad === undefined ? {} : { cursorCancelLoad }),
       ...(primedCancelGuidance ? { primedCancelGuidance: true } : {}),
       ...(plan.journey.kind === "savedModeReopen" && plan.journey.observeSilentRestorePrompt

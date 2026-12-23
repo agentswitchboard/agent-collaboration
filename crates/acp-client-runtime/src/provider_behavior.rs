@@ -10,7 +10,7 @@ pub use switchboard_harness_contracts::SessionWorkRoots;
 /// (D1 R18; owner Decision 3): the mode its create asked for, its scratch
 /// folder and its work roots, built as a create builds them. The default
 /// rebuilds nothing, as for a session recorded before these were kept: no
-/// additional folders, no Router allowance, every request asks.
+/// additional folders or provider metadata.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionRestoreSetup {
     pub requested_mode: Option<String>,
@@ -36,23 +36,11 @@ pub trait ProviderBehavior: Send + Sync {
         &self,
         value: &serde_json::Value,
     ) -> provider_session_machines::ModelReasoningMetadata;
-    /// What `auto` means for this agent: its own mode realizing it, its ask-first
-    /// fallback, and how actions outside its grant are treated (R3, R7).
+    /// The agent's native mode, fallback and reporting policy for `auto`.
     fn auto_permission_mode(&self) -> crate::AutoPermissionMode;
     fn observe(&self, update: ProviderUpdate) -> Result<ProviderFacts, ProviderError>;
     fn prepare(&self, submission: ProviderSubmission) -> Result<Vec<PromptContent>, ProviderError>;
     fn compact(&self) -> Result<PreparedCompact, ProviderError>;
-    /// What a permission request touches when the agent states it only in the
-    /// request's title, not in ACP `locations`, `diff` content or
-    /// `rawInput` (D1 R4, R6). `None` when the title cannot be read for
-    /// certain, so the request asks; the default reads no titles.
-    fn stated_permission_target(
-        &self,
-        _action: PermissionRequestAction,
-        _title: &str,
-    ) -> Option<StatedPermissionTarget> {
-        None
-    }
 
     /// The `_meta` a new session's request carries so the agent's own
     /// settings take the Router's work roots (D1 R18); the default sends
@@ -140,25 +128,6 @@ pub enum SteerWire {
     /// at once; the turn ends with the last RPC's reply. Steering is offered
     /// whatever the agent advertises.
     ConcurrentPrompt,
-}
-
-/// The class of action a permission request asks for, as the in-folder
-/// allowance tells them apart.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PermissionRequestAction {
-    /// A file read, edit, delete or move.
-    FileAccess,
-    /// One shell command line.
-    ShellCommand,
-}
-
-/// The target an agent's title states for a permission request.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum StatedPermissionTarget {
-    /// The file the action touches.
-    File(std::path::PathBuf),
-    /// The exact command line the action runs.
-    Command(String),
 }
 
 /// Connection startup policy; the runtime owns advertised-method validation and ACP I/O.

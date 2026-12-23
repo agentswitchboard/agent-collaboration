@@ -195,7 +195,7 @@ fn malformed_annotation_containers_report_errors_without_hiding_valid_rows() {
 /// directory and the hook on every write and the shell; with no hook command
 /// it gets none.
 #[test]
-fn work_roots_become_claude_session_settings_with_the_hook() {
+fn native_auto_receives_directories_without_router_hooks() {
     // Arrange
     let behavior = ClaudeAcpBehavior::new(ClaudeSkillSource::Unavailable(
         SkillSourceError::UnestablishedClassification,
@@ -205,8 +205,6 @@ fn work_roots_become_claude_session_settings_with_the_hook() {
             std::path::PathBuf::from("/scratch/s"),
             std::path::PathBuf::from("/tmp/agents"),
         ],
-        read_only_roots: Vec::new(),
-        ask_outside_command: Some("'/node' '/hook.ts' '[\"/scratch/s\"]'".to_owned()),
         router_auto: true,
     };
     let auto_without_hook = acp_client_runtime::SessionWorkRoots {
@@ -225,17 +223,12 @@ fn work_roots_become_claude_session_settings_with_the_hook() {
         settings["permissions"]["additionalDirectories"],
         serde_json::json!(["/scratch/s", "/tmp/agents"])
     );
-    let hook = &settings["hooks"]["PreToolUse"][0];
-    assert_eq!(hook["matcher"], "Write|Edit|MultiEdit|NotebookEdit|Bash");
-    assert_eq!(hook["hooks"][0]["type"], "command");
-    assert_eq!(
-        hook["hooks"][0]["command"],
-        "'/node' '/hook.ts' '[\"/scratch/s\"]'"
-    );
+    assert!(settings.get("hooks").is_none());
     assert!(none.is_none(), "a named-mode start carries nothing");
     assert_eq!(
         marked.map(serde_json::Value::Object),
-        Some(json!({"codexRouter": {"startMode": "auto"}})),
-        "an auto start without its hook still says auto, so the entry refuses it"
+        Some(
+            json!({"codexRouter": {"startMode": "auto", "workRootSettings": {"permissions": {"additionalDirectories": []}}}})
+        ),
     );
 }

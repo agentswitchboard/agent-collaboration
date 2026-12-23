@@ -231,11 +231,10 @@ async fn answered_on_the_wire(stack: &TwoMacRemoteCreateStack, kind: MacCallKind
     }
 }
 
-/// Mac A raises its own provider approval on its link, as its custody would; the requesting
-/// session is an ordinary one, so the owner decides it and Central owes Mac A the ending.
-async fn raise_on_mac_a(
+pub(super) async fn raise_on_mac_a(
     stack: &TwoMacRemoteCreateStack,
     session: &CentralSessionId,
+    ordinal: u16,
 ) -> CentralApprovalRequestId {
     let calls = stack.mac_a.mac.system.central_calls();
     let enrollment = calls.registered_link().unwrap().enrollment().clone();
@@ -251,8 +250,7 @@ async fn raise_on_mac_a(
         enrollment_id: enrollment.enrollment_id.clone(),
         router_run,
     };
-    let raise =
-        provider_raise(&target, session, OWN_REQUEST_ORDINAL, ProviderAsk::Approval).unwrap();
+    let raise = provider_raise(&target, session, ordinal, ProviderAsk::Approval).unwrap();
     let request_id = raise.request_id().clone();
     let reply = calls
         .call::<RaiseApprovalRpc>(
@@ -375,7 +373,7 @@ async fn the_ninth_notice_is_refused_on_the_wire_while_every_other_kind_complete
         .clock
         .advance_to(SyncTime::from_unix_millis(due.timestamp_millis() - 1_000))
         .unwrap();
-    let own = raise_on_mac_a(&live.stack, &live.parent_central).await;
+    let own = raise_on_mac_a(&live.stack, &live.parent_central, OWN_REQUEST_ORDINAL).await;
 
     // Act: eight notices stall at the Host port.
     stall_the_cap(&live.stack, &mut live.holder, &live.child).await;

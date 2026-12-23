@@ -1,7 +1,6 @@
 //! The Router's work roots reach a session it starts in auto (D1 R18, V33):
 //! Claude's session/new carries them as the Router's per-session settings
-//! layer with its hook (the Router's Claude entry adds it to Claude's
-//! settings); Cursor's carries them as ACP additional directories. A
+//! layer without injected hooks. Cursor receives ACP additional directories. A
 //! session started in a named mode gets no work roots.
 
 #![expect(
@@ -26,14 +25,8 @@ fn frames(receipt: &Path) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// Oracle: D1 R18 and V33, "Claude's settings carry the roots and the hook"
-/// (wrong build: "the hook missing"): a Claude session started in auto on a
-/// binding with work roots sends session/new with the Router's work-root
-/// settings (_meta.codexRouter.workRootSettings) naming each existing root as an
-/// additional directory and the Router's installed hook, run under the
-/// launch's Node, on every write and the shell.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claude_session_in_auto_gets_the_work_roots_and_the_hook() {
+async fn claude_auto_receives_native_directories_without_router_hooks() {
     // Arrange
     let staging = tempfile::tempdir().expect("receipt folder");
     let receipt = staging.path().join("wire.json");
@@ -74,15 +67,8 @@ async fn a_claude_session_in_auto_gets_the_work_roots_and_the_hook() {
         .map(PathBuf::from)
         .collect::<Vec<_>>();
     assert!(directories.contains(&work_root), "{directories:?}");
-    let hook = &settings["hooks"]["PreToolUse"][0];
-    assert_eq!(hook["matcher"], "Write|Edit|MultiEdit|NotebookEdit|Bash");
-    let command = hook["hooks"][0]["command"].as_str().expect("hook command");
-    assert!(hook_installed, "the hook is installed under the Host root");
-    assert!(
-        command.contains(&installed_hook.display().to_string())
-            && command.contains(&work_root.display().to_string()),
-        "the command runs the installed hook over the session's roots: {command}"
-    );
+    assert!(settings.get("hooks").is_none());
+    assert!(!hook_installed);
 }
 
 /// Starts a Cursor session on the permission-mode fixture in `mode` with one
@@ -176,9 +162,6 @@ async fn cursor_session_directories(mode: &str, named: &[PathBuf]) -> (PathBuf, 
     (work_root, directories)
 }
 
-/// Oracle: D1 R18, "Cursor: allowance only, plus ACP additionalDirectories
-/// where it's accepted": a Cursor session started in auto is told the work
-/// root as an additional directory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cursor_session_in_auto_gets_the_work_roots_as_additional_directories() {
     // Arrange, Act
@@ -188,9 +171,7 @@ async fn a_cursor_session_in_auto_gets_the_work_roots_as_additional_directories(
     assert!(directories.contains(&work_root), "{directories:?}");
 }
 
-/// Oracle: D1 R18 applies to "a Router-started session in auto" only, and
-/// R5's named mode runs "with ... the allowance off": a Cursor session
-/// started in a named mode is not told the work roots.
+/// Only a session requesting auto receives the configured work roots.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_in_a_named_mode_gets_no_work_roots() {
     // Arrange, Act
@@ -231,11 +212,8 @@ fn claude_send_race(receipt: &Path) -> ExternalProviderLaunchBinding {
     .expect("Claude binding")
 }
 
-/// Oracle: D1 R18 and the Reviewer's D3, "a missing hook must fail closed":
-/// when the Host can't install the hook (its hooks folder is a file), a Claude
-/// start in auto is refused naming why, and nothing starts at the agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn claude_in_auto_is_refused_when_its_hook_cannot_be_installed() {
+async fn claude_auto_starts_with_a_blocked_hooks_path() {
     // Arrange: the Host root's hooks location is taken by a file.
     let root = tempfile::tempdir().expect("runtime root");
     std::fs::set_permissions(
@@ -250,7 +228,7 @@ async fn claude_in_auto_is_refused_when_its_hook_cannot_be_installed() {
     let owner = ComposedHost::human("work-roots-owner");
 
     // Act
-    let refused = submit_provider_create(
+    let created = submit_provider_create(
         &host.client,
         ConversationCreateRequest {
             settings: Some(collaboration_protocol::ProviderRequestedSettings {
@@ -283,21 +261,12 @@ async fn claude_in_auto_is_refused_when_its_hook_cannot_be_installed() {
     host.runtime.shutdown().await.expect("Host shutdown");
 
     // Assert
-    let refusal = format!("{refused:?}");
-    assert!(refused.is_err(), "the auto start is refused: {refusal}");
-    assert!(
-        refusal.contains("work-roots hook isn't available"),
-        "the refusal names the missing hook: {refusal}"
-    );
-    assert_eq!(session_news, 0, "nothing starts at the agent");
+    created.expect("native auto requires no hooks folder");
+    assert_eq!(session_news, 1);
 }
 
-/// Oracle: the Reviewer's D3, "install the boundary independently of whether
-/// the configurable roots list is empty": a Claude session in auto on a
-/// binding with no configured roots still carries the hook over its own
-/// folders.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn claude_in_auto_carries_the_hook_with_an_empty_roots_list() {
+async fn claude_auto_keeps_native_settings_with_empty_configured_roots() {
     // Arrange
     let staging = tempfile::tempdir().expect("receipt folder");
     let receipt = staging.path().join("wire.json");
@@ -315,11 +284,7 @@ async fn claude_in_auto_carries_the_hook_with_an_empty_roots_list() {
         .expect("session/new reached the agent");
     let layer = &session_new["params"]["_meta"]["codexRouter"];
     assert_eq!(layer["startMode"], "auto");
-    let command = layer["workRootSettings"]["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-        .as_str()
-        .expect("the hook command");
-    assert!(
-        command.contains("router-work-roots-hook.ts"),
-        "the installed hook runs: {command}"
-    );
+    let settings = &layer["workRootSettings"];
+    assert!(settings.get("hooks").is_none());
+    assert!(settings["permissions"]["additionalDirectories"].is_array());
 }

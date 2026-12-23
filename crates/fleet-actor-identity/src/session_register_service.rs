@@ -65,16 +65,10 @@ impl AdmittedCreator {
         }
     }
 
-    /// A delegate is asked for by its parent, an ordinary session; a delegate
-    /// asks for nothing; the operator starts only ordinary sessions.
+    /// A session may request only a delegate naming itself as parent.
     fn allows(&self, proposed: &SessionKind) -> Result<(), RegisterSessionRefusal> {
         match (self, proposed) {
             (Self::Session(_) | Self::CentralParentGrant(..), SessionKind::Ordinary {}) => {
-                Err(RegisterSessionRefusal::CreatorNotAllowed {})
-            }
-            (Self::Session(creator) | Self::CentralParentGrant(creator, _), _)
-                if matches!(creator.launch.kind, SessionKind::Delegate { .. }) =>
-            {
                 Err(RegisterSessionRefusal::CreatorNotAllowed {})
             }
             (
@@ -126,6 +120,37 @@ where
         + for<'r> Decode<'r, Transaction::Database>,
     for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
 {
+    const MAX_DELEGATE_DEPTH: usize = 2;
+
+    /// The immutable launch chain determines depth even after an ancestor ends.
+    pub(super) async fn creator_may_spawn_delegate(
+        &mut self,
+        creator: &RegisteredSession,
+    ) -> Result<bool, StoreFailure> {
+        let SessionKind::Delegate { parent } = &creator.launch.kind else {
+            return Ok(true);
+        };
+        let mut visited = vec![creator.launch.session_id.clone()];
+        let mut next = parent.clone();
+        loop {
+            if visited.contains(&next) {
+                return Err(corrupt("actor_delegates.parent_session_id"));
+            }
+            if visited.len() >= Self::MAX_DELEGATE_DEPTH {
+                return Ok(false);
+            }
+            let state = self.repository.for_approval_chain(&next).await?;
+            let ancestor = state
+                .session()
+                .ok_or_else(|| corrupt("actor_delegates.parent_session_id"))?;
+            visited.push(next);
+            match &ancestor.launch.kind {
+                SessionKind::Ordinary {} => return Ok(true),
+                SessionKind::Delegate { parent } => next = parent.clone(),
+            }
+        }
+    }
+
     pub async fn register(
         &mut self,
         connection: &ValidatedMachineConnection,
@@ -183,6 +208,12 @@ where
         };
         if let Err(reason) = creator.allows(&request.session_kind) {
             return refuse(reason);
+        }
+        // Remote parents have already passed this check in admit_central_grant.
+        if let AdmittedCreator::Session(session) = &creator
+            && !self.creator_may_spawn_delegate(session).await?
+        {
+            return refuse(RegisterSessionRefusal::CreatorNotAllowed {});
         }
         // `allows` admitted a delegate only from its parent, the creator.
         let parent_workspace = match (&request.session_kind, &creator) {
@@ -318,7 +349,7 @@ where
         answer(written?, grant_commit)
     }
 
-    /// Authenticate a live non-delegate Parent session on `connection` and check target-machine
+    /// Authenticate a live parent below the depth limit and check target-machine
     /// workspace equality and live standing before Central mints a remote-create grant.
     pub async fn authorize_parent_remote_create(
         &mut self,
@@ -353,8 +384,8 @@ where
                 ));
             }
         };
-        if matches!(live.launch.kind, SessionKind::Delegate { .. }) {
-            return Ok(Err(RemoteCreateAuthorizationRefusal::ParentIsDelegate));
+        if !self.creator_may_spawn_delegate(&live).await? {
+            return Ok(Err(RemoteCreateAuthorizationRefusal::CreatorNotAllowed));
         }
         let parent_workspace = live.launch.workspace_id.clone();
         let parent_attachment = ParentAttachmentFence {
@@ -611,7 +642,7 @@ where
                         RegisterFleetSessionReply::SessionEnded {},
                     ));
                 }
-                if matches!(live_parent.launch.kind, SessionKind::Delegate { .. }) {
+                if !self.creator_may_spawn_delegate(&live_parent).await? {
                     return Ok(CreatorAdmission::Answer(
                         RegisterFleetSessionReply::Refused {
                             reason: RegisterSessionRefusal::CreatorNotAllowed {},

@@ -212,17 +212,11 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
         assert_eq!(settled["stage"], "settlement", "{settled}");
         assert_eq!(settled["effect"], "applied", "{settled}");
         assert_eq!(settled["operationId"], PROMPT_OPERATION);
-        // No in-folder grant applies to this fixture session; the refusal says
-        // so and names the agent's own tool kind and title.
         assert_eq!(
             settled["message"],
-            "approvals are not available on this build; permission rejected (noInFolderGrant) for execute (PRIVATE_CANARY): paths=[]; effectiveWorkRoots=[]"
+            "approvals are not available on this build"
         );
-        assert_eq!(
-            settled["permissionDenial"],
-            json!({"reason":"noInFolderGrant","toolKind":"execute","title":"PRIVATE_CANARY"}),
-            "{settled}"
-        );
+        assert!(settled.get("permissionDenial").is_none());
     } else {
         assert_eq!(settled["output"]["kind"], "available", "{settled}");
         assert_eq!(

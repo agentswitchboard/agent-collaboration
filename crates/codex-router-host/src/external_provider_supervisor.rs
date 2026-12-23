@@ -474,7 +474,6 @@ pub(crate) fn failure(
         target,
         endpoint: None,
         availability: None,
-        permission_denial: None,
     }
 }
 

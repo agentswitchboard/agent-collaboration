@@ -491,7 +491,6 @@ pub(super) async fn fixture_session() -> OwnerOpenedSession {
         behavior: Arc::new(ConnectionCatalogueBehavior),
         buffer: Arc::default(),
         projection: None,
-        in_folder: None,
         provisional_permission: None,
         observed_tool_calls: Arc::default(),
         opening_disposal: None,

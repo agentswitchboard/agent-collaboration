@@ -439,42 +439,6 @@ impl OwnerAcpWire {
         self.cursor_plans.clone()
     }
 
-    pub(crate) fn register_folders(
-        &self,
-        run: TransportRun,
-        grant: crate::in_folder_allowance::InFolderGrant,
-    ) {
-        self.transport.install_folders(run, grant);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn router_auto_grant_for_test(&self, run: TransportRun) -> Option<bool> {
-        self.transport
-            .router_auto_grant_for_test(run, self.behavior.auto_permission_mode())
-    }
-
-    pub(crate) fn select_in_folder_permission(
-        &self,
-        session: &str,
-        tool: &str,
-        scope: (TransportRun, TurnId),
-        permission: Result<
-            crate::in_folder_allowance::InFolderPermission,
-            session_event_model::PermissionDenialDetail,
-        >,
-    ) -> Result<
-        agent_client_protocol::schema::v1::PermissionOptionId,
-        session_event_model::PermissionDenialDetail,
-    > {
-        self.transport.select_in_folder_permission(
-            session,
-            tool,
-            scope,
-            permission,
-            self.behavior.auto_permission_mode(),
-        )
-    }
-
     pub(crate) fn register_reader(&self, run: TransportRun) -> PromptTerminalReceiver {
         let (send, receive) = prompt_terminal_channel();
         #[cfg(feature = "test-observation")]

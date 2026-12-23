@@ -2,7 +2,6 @@
 
 use crate::{
     acp_transport::{CallbackKind, CallbackResolution, TransportRun},
-    in_folder_allowance::InFolderPermission,
     owner_wire::OwnerAcpWire,
 };
 use agent_client_protocol::{Agent, ConnectionTo, Dispatch, Error, HandleDispatchFrom, Handled};
@@ -48,20 +47,6 @@ impl OwnerCallbackRouting {
 
     pub(crate) fn current_scope(&self, session: &str) -> Option<(TransportRun, TurnId)> {
         self.wire.current_scope(session)
-    }
-
-    pub(crate) fn select_in_folder_permission(
-        &self,
-        session: &str,
-        tool: &str,
-        scope: (TransportRun, TurnId),
-        permission: Result<InFolderPermission, session_event_model::PermissionDenialDetail>,
-    ) -> Result<
-        agent_client_protocol::schema::v1::PermissionOptionId,
-        session_event_model::PermissionDenialDetail,
-    > {
-        self.wire
-            .select_in_folder_permission(session, tool, scope, permission)
     }
 }
 

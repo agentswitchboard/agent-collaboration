@@ -42,8 +42,13 @@ impl BudgetSample {
         let shell = std::env::var_os("SESSION_SQLITE_SCAN_CLI")
             .unwrap_or_else(|| OsString::from("sqlite3"));
         let reads = store.dispatched_reads();
+        // Registration also records writes. Only reads can be replayed against the immutable snapshot.
         let selected: Vec<_> = reads
             .into_iter()
+            .filter(|read| {
+                !read.sql.trim_start().starts_with("INSERT ")
+                    && !read.sql.trim_start().starts_with("UPDATE ")
+            })
             .filter(|read| {
                 !address_only
                     || read.sql.trim() == FIND_ADDRESS.trim()
@@ -146,10 +151,10 @@ async fn service_dispatches_bounded_reads_at_twenty_and_ten_thousand_rows() {
         let mut connection = store.open().await;
         // Fill with rows of the same machine so an unindexed machine scan cannot pass.
         sqlx::query("WITH RECURSIVE fixture_seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM fixture_seq WHERE n < ?) INSERT INTO actor_identities (actor_id,actor_kind,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),'session',?,? FROM fixture_seq")
-            .bind(size - 2).bind(FIXED_TIME).bind(FIXED_TIME).execute(&mut connection).await.unwrap();
+            .bind(size - 3).bind(FIXED_TIME).bind(FIXED_TIME).execute(&mut connection).await.unwrap();
         sqlx::query(SEED_SESSIONS)
             .bind(1_i64)
-            .bind(size - 2)
+            .bind(size - 3)
             .bind(store.caller.machine_id.as_str())
             .bind(store.caller.enrollment_id.as_str())
             .bind(id(WORKSPACE))
@@ -181,7 +186,7 @@ async fn service_dispatches_bounded_reads_at_twenty_and_ten_thousand_rows() {
             address_found <= 3,
             "address_found visited {address_found} rows"
         );
-        let (delegate, _) = registered(
+        let (delegate, child_secret) = registered(
             store
                 .apply(
                     Operation::Register(delegate("budget-child", &parent, &parent_secret, None)),
@@ -190,6 +195,33 @@ async fn service_dispatches_bounded_reads_at_twenty_and_ten_thousand_rows() {
                 .await
                 .unwrap(),
         );
+
+        let sample = BudgetSample::begin(&store);
+        let (grandchild, _) = registered(
+            store
+                .apply(
+                    Operation::Register(super::fixtures::delegate(
+                        "budget-grandchild",
+                        &delegate,
+                        &child_secret,
+                        None,
+                    )),
+                    0,
+                )
+                .await
+                .unwrap(),
+        );
+        let nested_register = sample.count(&store, false).await;
+        assert!(
+            (1..=32).contains(&nested_register),
+            "{size}: nested registration visited {nested_register} rows"
+        );
+        let sample = BudgetSample::begin(&store);
+        assert!(matches!(store.facts(&grandchild).await,
+            SessionAvailability::Live(LiveSessionFacts::Delegate { parent: recorded }) if recorded.session_id == delegate));
+        let nested_facts = sample.count(&store, false).await;
+        assert!(nested_facts <= LIVE_DELEGATE_FACTS_ROWS);
+        println!("{size} sessions: nested registration/facts {nested_register}/{nested_facts}");
 
         // One facts call: a live session also reads its workspace's directory
         // row and allowance, and a delegate its recorded parent.
@@ -262,6 +294,8 @@ async fn service_dispatches_bounded_reads_at_twenty_and_ten_thousand_rows() {
                 ended,
                 missing,
                 live_delegate,
+                nested_register,
+                nested_facts,
                 ended_delegate,
             ],
         ));

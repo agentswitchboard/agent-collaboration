@@ -31,7 +31,7 @@ unknown earlier outcomes refusing a send), `provider_queued_api_lifecycle` (the
 line's bound, refusals, close interrupting a turn, cancel (by the queue and,
 in `conversation_cancel_door`, by conversation cancel), provider stop,
 retention, in `permission_refusal` a queued and an unqueued permission
-refusal and the `permissionDenial` and message that say why, and in
+refusal and its message, and in
 `restart_stages` the clean-shutdown and hard-stop restart stages, the latter
 through a relaunched child), `provider_acp_busy_prompt` (the Router's ACP socket
 steering, queueing and not-sent answers), `provider_cache_warm` (Claude's
