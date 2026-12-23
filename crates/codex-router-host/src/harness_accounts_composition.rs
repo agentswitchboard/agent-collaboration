@@ -424,8 +424,17 @@ pub(crate) async fn compose_host_accounts(
     clock: Arc<dyn RuntimeClock>,
     pins: ProviderSessionAccountPinStore,
     hooks: Hooks,
-    cursor_cli: Option<std::path::PathBuf>,
+    providers: &mut [crate::ExternalProviderStartup],
 ) -> std::io::Result<Arc<HarnessAccountsRuntime>> {
+    let mut cursor_cli = None;
+    for provider in providers {
+        provider.resolve_managed_cursor()?;
+        if let crate::ExternalProviderStartup::Launch(binding) = provider
+            && binding.provider == collaboration_protocol::ProviderKind::Cursor
+        {
+            cursor_cli = Some(binding.launch.executable.clone());
+        }
+    }
     HarnessAccountsRuntime::compose_with_cli_paths(
         root,
         default_home,

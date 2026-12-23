@@ -14,7 +14,12 @@ use collaboration_protocol::{
     ProviderTransport, UuidIdentity,
 };
 use collaboration_runtime::new_service_uuid;
-use std::{io, sync::Arc};
+use std::{
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use switchboard_session_events::ProviderSessionEventHub;
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
@@ -34,7 +39,74 @@ pub enum ExternalProviderStartup {
     },
 }
 
+fn resolve_account_executable(
+    executable: &Path,
+    search_path: Option<&OsStr>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    if executable.is_absolute() {
+        return Some(executable.to_owned());
+    }
+    let mut directories = search_path
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute())
+        .collect::<Vec<_>>();
+    if let Some(local) = home
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(".local/bin"))
+        && !directories.contains(&local)
+    {
+        directories.push(local);
+    }
+    directories
+        .into_iter()
+        .map(|dir| dir.join(executable))
+        .find(|path| {
+            path.metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
 impl ExternalProviderStartup {
+    /// Resolve before the CLI probe clears its environment. The account registry
+    /// and ACP launch then share the same absolute executable.
+    pub(crate) fn resolve_managed_cursor(&mut self) -> io::Result<()> {
+        let Self::Launch(binding) = self else {
+            return Ok(());
+        };
+        if binding.provider != ProviderKind::Cursor || binding.launch.executable.is_absolute() {
+            return Ok(());
+        }
+        let launch = &mut binding.launch;
+        let path = launch
+            .environment
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "PATH")
+            .map(|(_, value)| std::ffi::OsString::from(value))
+            .or_else(|| std::env::var_os("PATH"));
+        match resolve_account_executable(
+            &launch.executable,
+            path.as_deref(),
+            std::env::home_dir().as_deref(),
+        ) {
+            Some(executable) => launch.executable = executable,
+            None => {
+                *self = Self::Unavailable {
+                    provider: ProviderKind::Cursor,
+                    reason: text(&format!(
+                        "Cursor executable '{}' was not found on PATH",
+                        launch.executable.display()
+                    ))?,
+                    fix: text(built_in_provider_profile(ProviderKind::Cursor).install_fix)?,
+                };
+            }
+        }
+        Ok(())
+    }
+
     /// A launch that starts its auto sessions with these work roots (D1 R18);
     /// an unavailable provider is unchanged.
     #[must_use]
@@ -122,7 +194,10 @@ pub(crate) async fn compose_provider_startup(
     let mut cache_warm_endpoints = Vec::new();
     let mut work_roots = Vec::new();
     let mut installed_hook = None;
-    for provider in configured {
+    for mut provider in configured {
+        if harness_accounts.is_some() {
+            provider.resolve_managed_cursor()?;
+        }
         match provider {
             ExternalProviderStartup::Unavailable {
                 provider,

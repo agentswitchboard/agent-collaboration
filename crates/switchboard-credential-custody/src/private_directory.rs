@@ -53,6 +53,44 @@ fn storage_error(_: impl std::fmt::Debug) -> CustodyError {
 }
 
 impl PrivateDirectory {
+    /// The Router root can be readable by other users. Open its private child
+    /// relative to the checked descriptor so no second path lookup can redirect it.
+    pub(crate) fn open_principal_bindings(root: &Path, now_ms: i64) -> Result<Self, CustodyError> {
+        if !(0..=MAX_SAFE_JS_INTEGER).contains(&now_ms) {
+            return Err(CustodyError::InvalidTimestamp);
+        }
+        if !root.is_absolute()
+            || root
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(CustodyError::UnsafeStorage);
+        }
+        let parent = File::from(
+            fs::open(
+                root.components().as_path(),
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|_| CustodyError::UnsafeStorage)?,
+        );
+        let meta = parent.metadata().map_err(storage_error)?;
+        if !meta.is_dir()
+            || meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.mode() & 0o022 != 0
+            || root
+                .canonicalize()
+                .map_err(|_| CustodyError::UnsafeStorage)?
+                != root
+        {
+            return Err(CustodyError::UnsafeStorage);
+        }
+        Ok(Self {
+            directory: ensure_private_child(&parent, "harness-principal-bindings")?,
+            opened_at_ms: u64::try_from(now_ms).map_err(storage_error)?,
+        })
+    }
+
     pub(crate) fn child(&self, name: &str) -> Result<Self, CustodyError> {
         self.verify_root()?;
         Ok(Self {

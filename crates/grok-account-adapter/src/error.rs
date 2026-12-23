@@ -8,6 +8,8 @@ pub enum GrokAdapterError {
     Locked,
     #[error("provider unavailable")]
     Unavailable,
+    #[error("headless usage probe unsupported by Grok CLI")]
+    HeadlessUsageRefused,
     #[error("Grok CLI execution failed")]
     CliFailed,
     #[error("invalid provider quota data")]

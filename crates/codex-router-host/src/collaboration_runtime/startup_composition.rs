@@ -177,6 +177,15 @@ impl CollaborationRuntime {
     }
 
     #[cfg(feature = "runtime-test-support")]
+    pub async fn wait_for_provider_retirement_for_test(&mut self) -> io::Result<()> {
+        self.provider_retirement_tasks
+            .join_next()
+            .await
+            .ok_or_else(|| io::Error::other("no provider retirement registered"))?
+            .map_err(io::Error::other)?
+    }
+
+    #[cfg(feature = "runtime-test-support")]
     pub async fn start_with_test_clock(
         inputs: CollaborationRuntimeInputs,
         worker_clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
@@ -214,7 +223,7 @@ impl CollaborationRuntime {
     pub(super) async fn start_with_optional_router_proxy_endpoint(
         account_root: Option<std::path::PathBuf>,
         inputs: CollaborationRuntimeInputs,
-        provider_launches: Vec<crate::ExternalProviderStartup>,
+        mut provider_launches: Vec<crate::ExternalProviderStartup>,
         router_executable_check: std::sync::Arc<dyn collaboration_mcp::RouterExecutableCheck>,
         router_proxy_endpoint: Option<SocketAddr>,
         prepared_exposure: Option<crate::tailscale_exposure::PreparedTailscaleExposure>,
@@ -362,16 +371,7 @@ impl CollaborationRuntime {
                 worker_clock.clone(),
                 pins,
                 account_notices.clone(),
-                provider_launches
-                    .iter()
-                    .find_map(|provider| match provider {
-                        crate::ExternalProviderStartup::Launch(binding)
-                            if binding.provider == collaboration_protocol::ProviderKind::Cursor =>
-                        {
-                            Some(binding.launch.executable.clone())
-                        }
-                        _ => None,
-                    }),
+                &mut provider_launches,
             )
             .await?;
             (Some(runtime), owner)

@@ -211,7 +211,7 @@ impl<C: GrokCliPort, V: AccountCredentialCustodyPort + Send + Sync> HarnessAccou
         .await
         .map_err(|_| AdapterPortError::Unavailable)?;
         match result {
-            Err(Error::Unavailable) => Err(AdapterPortError::NotSupported),
+            Err(Error::HeadlessUsageRefused) => Err(AdapterPortError::NotSupported),
             Ok(bytes) if crate::cli_port::headless_usage_refusal(&bytes) => {
                 Err(AdapterPortError::NotSupported)
             }

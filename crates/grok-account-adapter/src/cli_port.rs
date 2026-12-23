@@ -50,7 +50,7 @@ async fn invoke(home: &GrokProfileHome, exe: &Path, args: &[&str]) -> CliOutput 
             && (headless_usage_refusal(&bytes)
                 || (bytes.is_empty() && headless_usage_refusal(&stderr)))
         {
-            return Err(Error::Unavailable);
+            return Err(Error::HeadlessUsageRefused);
         }
         return Err(Error::CliFailed);
     }

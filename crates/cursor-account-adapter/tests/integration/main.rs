@@ -101,8 +101,18 @@ impl CursorCliPort for PrincipalCli {
 
 #[tokio::test]
 async fn principal_mismatch_preserves_the_first_binding_across_reopen() {
+    check_principal_binding(0o700).await;
+}
+
+#[tokio::test]
+async fn principal_mismatch_on_0755_router_root() {
+    check_principal_binding(0o755).await;
+}
+
+async fn check_principal_binding(root_mode: u32) {
     use switchboard_account_contracts::{AuthProbeResult as Auth, LocalPrincipalDigest};
     let (_dir, root) = fixture();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(root_mode)).unwrap();
     let profile = profile();
     let alice =
         br#"{"status":"authenticated","isAuthenticated":true,"email":"alice@example.invalid"}"#;

@@ -210,8 +210,7 @@ impl HarnessTokenSealer {
 
         const BINDING: &str = ".switchboard-principal.sealed.v1";
         let context = HarnessTokenContext::new(profile_id, harness, "local-principal", 1)?;
-        let directory = PrivateDirectory::open(router_root, now_ms, DataKeyCreation::MustExist)?
-            .child("harness-principal-bindings")?
+        let directory = PrivateDirectory::open_principal_bindings(router_root, now_ms)?
             .child(harness)?
             .child(&String::from(profile_id))?;
         let _lock = directory.lock(DataKeyCreation::MayCreate)?;

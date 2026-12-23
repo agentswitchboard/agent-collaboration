@@ -104,6 +104,9 @@ impl GrokCliPort for PrincipalCli {
     }
 
     async fn probe_usage_json(&self, _: &GrokProfileHome, _: &Path) -> CliOutput {
+        if self.0.is_empty() {
+            return Err(Error::Unavailable);
+        }
         Ok(Zeroizing::new(self.0.to_vec()))
     }
 
@@ -114,8 +117,18 @@ impl GrokCliPort for PrincipalCli {
 
 #[tokio::test]
 async fn principal_mismatch_preserves_the_first_binding_across_reopen() {
+    check_principal_binding(0o700).await;
+}
+
+#[tokio::test]
+async fn principal_mismatch_on_0755_router_root() {
+    check_principal_binding(0o755).await;
+}
+
+async fn check_principal_binding(root_mode: u32) {
     use switchboard_account_contracts::{AuthProbeResult as Auth, LocalPrincipalDigest};
     let (_dir, root) = fixture();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(root_mode)).unwrap();
     let profile = profile();
     let alice =
         br#"{"status":"authenticated","isAuthenticated":true,"email":"alice@example.invalid"}"#;
@@ -189,6 +202,10 @@ async fn headless_refusal_is_distinct_from_invalid_quota_json() {
         Err(AdapterPortError::NotSupported)
     );
     assert!(!refusal.policy().supports_quota_telemetry);
+    assert_eq!(
+        probe(b"").probe_quota(&p).await,
+        Err(AdapterPortError::Unavailable)
+    );
     assert_eq!(
         refusal.probe_auth(&p).await.unwrap(),
         switchboard_account_contracts::AuthProbeResult::Unavailable
