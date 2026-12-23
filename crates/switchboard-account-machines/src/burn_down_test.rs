@@ -297,3 +297,60 @@ fn unlimited_credits_only_back_overflow_and_never_bypass_refusals() {
         },
     );
 }
+
+/// A block that came only from timed windows ends exactly when the last window
+/// resets. Account-wide limits, spend control and a window without a reset time
+/// keep the profile blocked however much time passes.
+#[test]
+fn a_timed_window_block_ends_at_its_last_reset_and_no_other_block_does() {
+    hegel::Hegel::new(|case| {
+        let first = case.draw(gs::integers::<i64>().min_value(1).max_value(1_000_000));
+        let second = case.draw(gs::integers::<i64>().min_value(1).max_value(1_000_000));
+        let now = case.draw(gs::integers::<i64>().min_value(0).max_value(1_100_000));
+        let kind = match case.draw(gs::integers::<u8>().max_value(6)) {
+            0 => None,
+            1 => Some(RateLimitReachedType::ShortWindow),
+            2 => Some(RateLimitReachedType::WeeklyWindow),
+            3 => Some(RateLimitReachedType::RollingWindow),
+            4 => Some(RateLimitReachedType::SpendLimit),
+            5 => Some(RateLimitReachedType::ModelBucket),
+            _ => Some(RateLimitReachedType::AccountQuota),
+        };
+        let undated = case.draw(gs::booleans());
+        let spend = case.draw(gs::booleans());
+        let short = QuotaWindow::from_minutes(300, 100, Some(first)).unwrap();
+        let weekly = QuotaWindow::from_minutes(10_080, 100, (!undated).then_some(second)).unwrap();
+        let quota = ProfileQuotaHealth {
+            observed_at_ms: 0,
+            ordinary_usage_allowed: Some(false),
+            spend_control_reached: Some(spend),
+            rate_limit_reached_type: kind,
+            windows: vec![short, weekly],
+            ..Default::default()
+        };
+        let window_kind = matches!(
+            kind,
+            None | Some(
+                RateLimitReachedType::ShortWindow
+                    | RateLimitReachedType::WeeklyWindow
+                    | RateLimitReachedType::RollingWindow
+            )
+        );
+        let released = window_kind && !spend && !undated && now >= first.max(second);
+        let outcome = assess_burn_down(
+            Some(&quota),
+            None,
+            ProfileLoadSnapshot::default(),
+            &BTreeMap::new(),
+            None,
+            now,
+        );
+        assert_eq!(
+            outcome.is_ok(),
+            released,
+            "{kind:?} spend {spend} undated {undated} now {now}"
+        );
+    })
+    .settings(hegel::Settings::new().test_cases(300))
+    .run();
+}

@@ -303,6 +303,53 @@ impl ClaudeDoorLifecycleOwner {
         }
     }
 
+    /// The door the Host starts at boot, before any session exists: a starting or
+    /// ready door for the same home is reused, otherwise a new epoch starts. No
+    /// session is bound, so nothing can dispatch on it until a session confirms.
+    pub fn prepare_startup_door(&mut self, home: &ClaudeProfileHome) -> Result<DoorEpoch, Error> {
+        match self.doors.get(&home.profile_id) {
+            Some(door) if &door.home != home => Err(Error::InvalidProfileDirectory {
+                reason: "profile home changed on restart",
+            }),
+            Some(Door {
+                state: RuntimeState::Starting { epoch } | RuntimeState::Ready { epoch },
+                ..
+            }) => Ok(*epoch),
+            Some(Door {
+                state:
+                    RuntimeState::Stopped { .. }
+                    | RuntimeState::Unhealthy { .. }
+                    | RuntimeState::Stopping { .. },
+                ..
+            })
+            | None => self.start_door(home),
+        }
+    }
+
+    /// The boot worker for this epoch initialized: the door becomes ready. Only a
+    /// create specification for the door's own home and current epoch confirms it.
+    pub fn confirm_startup_door(&mut self, spec: &ClaudeLaunchSpec) -> Result<(), Error> {
+        let epoch = spec.epoch;
+        let door = self.door_mut(spec.profile_id)?;
+        if spec.mode != LaunchMode::Create || !spec.matches_home(&door.home) {
+            return Err(Error::DoorUnavailable);
+        }
+        match door.state {
+            RuntimeState::Starting { epoch: current } if current == epoch => {
+                door.transition(RuntimeEvent::Started { epoch })
+            }
+            RuntimeState::Ready { epoch: current } if current == epoch => Ok(()),
+            state @ (RuntimeState::Starting { .. }
+            | RuntimeState::Ready { .. }
+            | RuntimeState::Stopped { .. }
+            | RuntimeState::Unhealthy { .. }
+            | RuntimeState::Stopping { .. }) => Err(Error::StaleDoorEpoch {
+                expected: state.current_epoch(),
+                observed: epoch,
+            }),
+        }
+    }
+
     /// Phase one of a session launch: place the session on its profile's door
     /// without declaring any worker ready. A starting or ready door for the same
     /// home is joined; a stopped or recovered door starts a new epoch. The session

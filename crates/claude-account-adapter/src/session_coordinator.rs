@@ -11,8 +11,9 @@ use std::{
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountCredentialCustodyPort, AccountProfile, AccountProfileId, DoorEpoch, LaunchMode,
-    PersonId, ProfileQuotaHealth,
+    AccountCredentialCustodyPort, AccountHarnessKind, AccountProfile, AccountProfileId,
+    CredentialClass, DoorEpoch, LaunchMode, PersonId, ProfileAdminStatus, ProfileHomeKind,
+    ProfileQuotaHealth,
 };
 use switchboard_account_machines::{DoorAvailability, RuntimeState};
 use workspace_ids::SessionRef;
@@ -77,6 +78,59 @@ where
         }
     }
 
+    /// The Claude worker the Host starts at boot runs under one profile the owner
+    /// may use: their own personal profiles first, then commercial ones, each in
+    /// creation order. The first whose specification builds wins; its door waits in
+    /// Starting until `confirm_startup_launch`. A candidate whose specification
+    /// cannot be built has its door failed before the next is tried. `None` of them
+    /// usable is a refusal, never a launch on the ambient environment.
+    pub async fn prepare_startup_launch(
+        &self,
+        profiles: &[AccountProfile],
+        owner: &PersonId,
+    ) -> Result<ClaudeLaunchSpec, Error> {
+        let mut candidates: Vec<&AccountProfile> = profiles
+            .iter()
+            .filter(|profile| startup_candidate(profile, owner))
+            .collect();
+        candidates.sort_by_key(|profile| {
+            (
+                !matches!(profile.credential, CredentialClass::Personal { .. }),
+                profile.created_at_ms,
+                profile.profile_id,
+            )
+        });
+        let mut refusal = Error::NoEligibleProfile;
+        for profile in candidates {
+            let home = match self.adapter.prepare_door(profile).await {
+                Ok(home) => home,
+                Err(error) => {
+                    refusal = error;
+                    continue;
+                }
+            };
+            let epoch = self.lifecycle()?.prepare_startup_door(&home)?;
+            match self
+                .adapter
+                .launch_spec_for_requester(profile, owner, epoch, LaunchMode::Create)
+                .await
+            {
+                Ok(spec) => return Ok(spec),
+                Err(error) => {
+                    self.lifecycle()?
+                        .on_door_crashed(profile.profile_id, epoch)?;
+                    refusal = error;
+                }
+            }
+        }
+        Err(refusal)
+    }
+
+    /// The boot worker initialized under this specification.
+    pub fn confirm_startup_launch(&self, spec: &ClaudeLaunchSpec) -> Result<(), Error> {
+        self.lifecycle()?.confirm_startup_door(spec)
+    }
+
     /// Phase two, after the worker started and holds the session.
     pub fn confirm_launch(
         &self,
@@ -127,6 +181,18 @@ where
     pub fn runtime_rate_limit_health(&self, payload: &[u8]) -> Result<ProfileQuotaHealth, Error> {
         parse_claude_rate_limit_info(payload, self.clock.utc_now().timestamp_millis())
     }
+}
+
+/// An enabled, managed Claude profile this person may launch: their own personal
+/// profile, or a commercial one (whose lease decides the rest).
+fn startup_candidate(profile: &AccountProfile, owner: &PersonId) -> bool {
+    profile.harness == AccountHarnessKind::Claude
+        && profile.home == ProfileHomeKind::ManagedIsolated
+        && profile.admin_status == ProfileAdminStatus::Enabled
+        && match &profile.credential {
+            CredentialClass::Personal { owner_person_id } => owner_person_id == owner,
+            CredentialClass::OrgCommercial { .. } => true,
+        }
 }
 
 #[cfg(test)]

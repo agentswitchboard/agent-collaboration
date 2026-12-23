@@ -25,11 +25,41 @@ pub struct BurnDown {
     pub weight: u32,
 }
 
+/// A block that came only from timed windows ends once every window has reset.
+/// Account-wide limits, spend control and any window without a reset time stay
+/// blocked until the provider reports otherwise.
+fn window_block_has_elapsed(quota: &ProfileQuotaHealth, now_ms: i64) -> bool {
+    let window_limit = match quota.rate_limit_reached_type {
+        None
+        | Some(
+            RateLimitReachedType::ShortWindow
+            | RateLimitReachedType::WeeklyWindow
+            | RateLimitReachedType::RollingWindow,
+        ) => true,
+        Some(
+            RateLimitReachedType::SpendLimit
+            | RateLimitReachedType::ModelBucket
+            | RateLimitReachedType::AccountQuota,
+        ) => false,
+    };
+    window_limit
+        && quota.spend_control_reached != Some(true)
+        && !quota.windows.is_empty()
+        && quota
+            .windows
+            .iter()
+            .all(|w| w.resets_at_ms.is_some_and(|at| now_ms >= at))
+}
+
 /// Window exhaustion can switch the source of capacity. Account-wide limits cannot.
 pub(crate) fn uses_credit_reserve(
     quota: &ProfileQuotaHealth,
     floor: Option<WeeklyQuotaFloorBps>,
+    now_ms: i64,
 ) -> Result<bool, Reason> {
+    if window_block_has_elapsed(quota, now_ms) {
+        return Ok(false);
+    }
     if quota.ordinary_usage_allowed == Some(false) {
         return Err(Reason::OrdinaryUsageDisallowed);
     }
@@ -67,7 +97,7 @@ pub fn assess_burn_down(
     limit_id: Option<&str>,
     now_ms: i64,
 ) -> Result<BurnDown, Reason> {
-    let reserve = quota.map_or(Ok(false), |q| uses_credit_reserve(q, floor))?;
+    let reserve = quota.map_or(Ok(false), |q| uses_credit_reserve(q, floor, now_ms))?;
     let mut headroom = 10_000_u32;
     let mut drain = false;
     let mut conserve = false;

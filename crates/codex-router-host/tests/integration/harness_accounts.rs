@@ -18,6 +18,7 @@ use workspace_ids::SessionRef;
 mod claude_accounts;
 mod claude_launch_environment;
 mod claude_provider_binding;
+mod claude_startup;
 mod delivery;
 mod warm_scope;
 

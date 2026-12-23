@@ -65,12 +65,12 @@ async fn a_codex_profile_never_pins_onto_a_claude_session_and_a_stray_pin_is_not
             .await
     ));
     assert_eq!(f.pins.pinned_profile(&claude_session).await.unwrap(), None);
+    // The pin port itself refuses the cross-provider write.
+    assert_eq!(
+        f.pins.pin_if_absent(&claude_session, key(3)).await,
+        Err(AdapterPortError::NotSupported)
+    );
     // A Codex profile written onto a Claude session by any other path is never used.
-    f.pins.pin_if_absent(&claude_session, key(3)).await.unwrap();
-    assert!(refused_as_wrong_provider(
-        runtime.acquire_cache_warm_pin(&req, &claude_session).await
-    ));
-    use codex_router_host::WarmAccountPinGate;
     let target = f
         .store
         .lock()
@@ -79,6 +79,23 @@ async fn a_codex_profile_never_pins_onto_a_claude_session_and_a_stray_pin_is_not
         .await
         .unwrap()
         .unwrap();
+    f.store
+        .lock()
+        .await
+        .pin_account_profile_if_absent(&target, key(3).as_uuid())
+        .await
+        .unwrap();
+    assert_eq!(
+        f.pins.pinned_profile(&claude_session).await,
+        Err(AdapterPortError::NotSupported)
+    );
+    assert!(
+        runtime
+            .acquire_cache_warm_pin(&req, &claude_session)
+            .await
+            .is_err()
+    );
+    use codex_router_host::WarmAccountPinGate;
     assert!(runtime.acquire_warm_pin(&target).await.is_err());
 }
 

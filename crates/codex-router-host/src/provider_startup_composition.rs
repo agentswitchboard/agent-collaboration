@@ -85,6 +85,8 @@ pub(crate) struct ProviderStartupComposition {
 )]
 pub(crate) async fn compose_provider_startup(
     configured: Vec<ExternalProviderStartup>,
+    harness_accounts: Option<Arc<crate::HarnessAccountsRuntime>>,
+    account_owner: Option<workspace_ids::PersonId>,
     session_log: Arc<switchboard_session_events::SessionLogWriter>,
     store: Option<Arc<Mutex<ProviderOperationStore>>>,
     service_id: &UuidIdentity,
@@ -148,6 +150,29 @@ pub(crate) async fn compose_provider_startup(
                     )?);
                     continue;
                 }
+                // With accounts on, Claude starts only under one of the owner's
+                // managed profiles, never on the Host's ambient environment.
+                let claude_account = if binding.provider == ProviderKind::ClaudeCode
+                    && let Some(accounts) = &harness_accounts
+                {
+                    match start_claude_under_account(accounts, account_owner.as_ref(), &mut launch)
+                        .await
+                    {
+                        Ok(spec) => Some((accounts, spec)),
+                        Err(reason) => {
+                            endpoints.push(unavailable_endpoint(
+                                service_id,
+                                binding.provider,
+                                text(&format!("No usable managed Claude account: {reason}"))?,
+                                text("Sign in to an isolated Claude profile owned by this Mac's enrolled owner, then restart the Host")?,
+                                clock.as_ref(),
+                            )?);
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
                 let profile = built_in_provider_profile(binding.provider);
                 launch.persistence_target = profile.persistence_target;
                 let endpoint = EndpointRef {
@@ -259,6 +284,34 @@ pub(crate) async fn compose_provider_startup(
                     )
                     .await
                 };
+                // The account door becomes ready only once its worker initialized.
+                if let Some((accounts, spec)) = &claude_account {
+                    let ready = match &runtime {
+                        Ok(_) => accounts
+                            .confirm_claude_startup_door_ready(spec)
+                            .map_err(|error| error.to_string()),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    if let Err(reason) = ready {
+                        if let Err(error) =
+                            accounts.fail_claude_door_start(spec.profile_id, spec.epoch)
+                        {
+                            tracing::warn!(%error, "the Claude account door could not record its failed start");
+                        }
+                        if runtime.is_ok() {
+                            endpoints.push(unavailable_endpoint(
+                                service_id,
+                                binding.provider,
+                                text(&format!(
+                                    "Claude account door did not become ready: {reason}"
+                                ))?,
+                                text("Restart the Host")?,
+                                clock.as_ref(),
+                            )?);
+                            continue;
+                        }
+                    }
+                }
                 match runtime {
                     Ok(runtime) => {
                         runtime
@@ -402,6 +455,28 @@ pub(crate) async fn compose_provider_startup(
         retirements,
         cache_warm_endpoints,
     })
+}
+
+/// Put the boot Claude launch under one of the owner's managed profiles: the
+/// profile's cleared, allowlisted environment replaces the ambient one before the
+/// launch is qualified. Its door stays Starting until the worker initializes.
+async fn start_claude_under_account(
+    accounts: &crate::HarnessAccountsRuntime,
+    owner: Option<&workspace_ids::PersonId>,
+    launch: &mut crate::ExternalProviderLaunch,
+) -> Result<claude_account_adapter::ClaudeLaunchSpec, String> {
+    let owner = owner.ok_or("this Mac's enrollment names no owner")?;
+    let spec = accounts
+        .prepare_claude_startup_launch(owner)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = crate::apply_claude_launch_spec(launch, &spec) {
+        if let Err(failed) = accounts.fail_claude_door_start(spec.profile_id, spec.epoch) {
+            tracing::warn!(%failed, "the Claude account door could not record its failed start");
+        }
+        return Err(error.to_string());
+    }
+    Ok(spec)
 }
 
 fn provider_startup_failure_reason(

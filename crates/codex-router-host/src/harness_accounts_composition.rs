@@ -32,7 +32,34 @@ use workspace_ids::SessionRef;
 type Adapter = CodexAccountAdapter<UnixSocketCodexConnector>;
 pub(crate) type ClaudeAdapter = ClaudeAccountAdapter<NativeClaudeCli, HeldVaultCustodyPort>;
 pub(crate) type ClaudeCoordinator = ClaudeSessionCoordinator<NativeClaudeCli, HeldVaultCustodyPort>;
-type Hooks = ExhaustionDispatch<AccountExhaustionNoticeBridge>;
+type Hooks = Arc<StartupNoticeBridge>;
+
+/// The account runtime is composed before the providers start, but its notices go
+/// through delivery routes built after them. Until the bridge is attached, a
+/// notice is refused as unavailable.
+#[derive(Default)]
+pub struct StartupNoticeBridge(
+    std::sync::OnceLock<ExhaustionDispatch<AccountExhaustionNoticeBridge>>,
+);
+impl StartupNoticeBridge {
+    pub(crate) fn attach(&self, bridge: AccountExhaustionNoticeBridge) -> std::io::Result<()> {
+        self.0
+            .set(ExhaustionDispatch::new(bridge.pins.machine.clone(), bridge))
+            .map_err(|_| std::io::Error::other("duplicate account notice bridge"))
+    }
+}
+impl AccountRouterHookPort for StartupNoticeBridge {
+    async fn emit(
+        &self,
+        event: switchboard_account_contracts::AccountRouterHookEvent,
+    ) -> Result<(), AdapterPortError> {
+        self.0
+            .get()
+            .ok_or(AdapterPortError::Unavailable)?
+            .emit(event)
+            .await
+    }
+}
 type Launch = (AccountProfileId, CodexLaunchSpec, ReservationGuard);
 
 /// Sealed setup tokens live in their own private directory under the Router root.
@@ -142,7 +169,7 @@ impl AccountAdapterRegistry for HostAccountAdapterRegistry {
 }
 
 pub struct HarnessAccountsRuntime<R = HostAccountAdapterRegistry, H = Hooks> {
-    controller: AccountController<AccountStore, ProviderSessionAccountPinStore, H, R>,
+    controller: AccountController<Arc<AccountStore>, ProviderSessionAccountPinStore, H, R>,
     pub(crate) pins: ProviderSessionAccountPinStore,
     homes: CodexHomeManager,
     adapter: Arc<Adapter>,
@@ -221,8 +248,13 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         hooks: H,
         registry: impl FnOnce(HostAccountAdapters) -> R,
     ) -> std::io::Result<Self> {
-        let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
-            .await
+        let store = Arc::new(
+            AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
+                .await
+                .map_err(std::io::Error::other)?,
+        );
+        // The pin check reads profile harnesses through this same opened store.
+        pins.bind_profiles(store.clone())
             .map_err(std::io::Error::other)?;
         let homes = CodexHomeManager::for_router_root(root, default_home.to_owned())
             .map_err(std::io::Error::other)?;
@@ -271,7 +303,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
 
     pub fn controller(
         &self,
-    ) -> &AccountController<AccountStore, ProviderSessionAccountPinStore, H, R> {
+    ) -> &AccountController<Arc<AccountStore>, ProviderSessionAccountPinStore, H, R> {
         &self.controller
     }
 
@@ -431,9 +463,8 @@ pub(crate) async fn compose_host_accounts(
     default_home: &Path,
     clock: Arc<dyn RuntimeClock>,
     pins: ProviderSessionAccountPinStore,
-    bridge: AccountExhaustionNoticeBridge,
+    hooks: Hooks,
 ) -> std::io::Result<Arc<HarnessAccountsRuntime>> {
-    let hooks = ExhaustionDispatch::new(pins.machine.clone(), bridge);
     HarnessAccountsRuntime::compose(
         root,
         default_home,

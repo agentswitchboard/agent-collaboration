@@ -106,6 +106,31 @@ async fn claude_failover_is_sticky_per_session_and_stays_on_the_provider() {
                 && *time_until_earliest_reset_ms == Some(200_900))));
     assert!(!events.iter().any(|event| matches!(event,
         AccountRouterHookEvent::AccountFailoverTriggered { to_profile_id, .. } if *to_profile_id == key(5))));
+    // Claude has no full usage read, so recovery comes from the reset instant alone:
+    // one millisecond before it the pool stays exhausted, at it a session lands again.
+    let recovered = |events: &[AccountRouterHookEvent]| {
+        events.iter().any(|event| {
+            matches!(event, AccountRouterHookEvent::PoolRecovered { scope, observed_at_ms, .. }
+                if scope.harness == AccountHarnessKind::Claude && *observed_at_ms == 201_000)
+        })
+    };
+    f.clock.advance(Duration::from_millis(200_899)).unwrap();
+    assert!(matches!(
+        runtime
+            .select_and_pin_claude_session(&req, three, None)
+            .await,
+        Err(HarnessAccountsError::Exhausted(_))
+    ));
+    assert_eq!(f.pins.pinned_profile(three).await.unwrap(), None);
+    assert!(!recovered(&hooks.0.lock().unwrap()));
+    f.clock.advance(Duration::from_millis(1)).unwrap();
+    let (back, _, _third) = runtime
+        .select_and_pin_claude_session(&req, three, None)
+        .await
+        .unwrap();
+    assert!(back == a || back == b);
+    assert_eq!(f.pins.pinned_profile(three).await.unwrap(), Some(back));
+    assert!(recovered(&hooks.0.lock().unwrap()));
 }
 
 #[tokio::test]

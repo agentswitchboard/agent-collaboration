@@ -75,3 +75,23 @@ fn duration_and_basis_point_boundaries() {
         assert_eq!(WeeklyQuotaFloorBps::try_from(value).is_ok(), value <= 1500);
     }
 }
+
+#[test]
+fn canonical_endpoint_ids_name_exactly_their_harness() {
+    for (endpoint, harness) in [
+        ("codex-local", Some(AccountHarnessKind::Codex)),
+        ("claude-local", Some(AccountHarnessKind::Claude)),
+        ("antigravity-local", Some(AccountHarnessKind::Antigravity)),
+        ("cursor-local", Some(AccountHarnessKind::Cursor)),
+        ("Claude-local", None),
+        ("claude-local ", None),
+        ("grok-build-local", None),
+        ("", None),
+    ] {
+        assert_eq!(
+            AccountHarnessKind::from_canonical_endpoint_id(endpoint),
+            harness,
+            "{endpoint:?}"
+        );
+    }
+}

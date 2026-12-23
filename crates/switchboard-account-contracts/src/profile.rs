@@ -105,6 +105,20 @@ pub enum AccountHarnessKind {
     Cursor,
 }
 
+impl AccountHarnessKind {
+    /// The harness whose sessions a Router endpoint holds, by its canonical id.
+    /// Grok Build has no Router endpoint yet, so no id names it.
+    pub fn from_canonical_endpoint_id(endpoint_id: &str) -> Option<Self> {
+        match endpoint_id {
+            "codex-local" => Some(Self::Codex),
+            "claude-local" => Some(Self::Claude),
+            "antigravity-local" => Some(Self::Antigravity),
+            "cursor-local" => Some(Self::Cursor),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum CredentialClass {

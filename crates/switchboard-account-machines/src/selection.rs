@@ -94,8 +94,9 @@ fn check_runtime(candidate: &SelectionCandidate) -> Result<AccountProfileId, Pin
 }
 
 pub(crate) fn summary_block(quota: &ProfileQuotaHealth) -> Option<Reason> {
-    // Health is provider telemetry. The profile floor applies during selection.
-    crate::burn_down::uses_credit_reserve(quota, None).err()
+    // Health is provider telemetry, judged at the instant it was observed. The
+    // profile floor and the current time apply during selection.
+    crate::burn_down::uses_credit_reserve(quota, None, quota.observed_at_ms).err()
 }
 
 pub fn quota_capacity(

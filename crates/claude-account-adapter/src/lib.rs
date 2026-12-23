@@ -36,3 +36,5 @@ pub use quota::{ClaudeRateLimitRejection, parse_claude_usage_json, rate_limit_he
 pub use runtime_rate_limit::{CLAUDE_RATE_LIMIT_META_KEY, parse_claude_rate_limit_info};
 pub use session_coordinator::ClaudeSessionCoordinator;
 pub use setup_token::{SETUP_TOKEN_HARNESS_TAG, SETUP_TOKEN_KIND, SETUP_TOKEN_SCHEMA_REVISION};
+/// Door states returned by `ClaudeSessionCoordinator::door_state`.
+pub use switchboard_account_machines::RuntimeState;

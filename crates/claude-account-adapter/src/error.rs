@@ -61,6 +61,8 @@ pub enum ClaudeAdapterError {
     },
     #[error("Claude door unavailable")]
     DoorUnavailable,
+    #[error("no enabled managed Claude profile this person may launch")]
+    NoEligibleProfile,
     #[error("Claude profile filesystem operation failed")]
     Io(#[from] std::io::Error),
 }
@@ -92,6 +94,7 @@ impl From<ClaudeAdapterError> for AdapterPortError {
             | E::PinnedSessionFenced { .. }
             | E::PinnedProfileMismatch { .. }
             | E::DoorUnavailable
+            | E::NoEligibleProfile
             | E::Io(_) => Self::Unavailable,
         }
     }

@@ -177,3 +177,98 @@ async fn a_runtime_rejection_becomes_health_observed_now() {
     assert_eq!(health.observed_at_ms, clock.utc_now().timestamp_millis());
     assert_eq!(health.ordinary_usage_allowed, Some(false));
 }
+
+#[tokio::test]
+async fn the_boot_door_runs_the_owners_profile_and_readies_only_on_confirmation() {
+    let (_dir, _clock, coordinator) = coordinator();
+    let mut disabled = personal(1, 1);
+    disabled.admin_status = switchboard_account_contracts::ProfileAdminStatus::Disabled;
+    let someone_else = personal(2, 2);
+    let mut later = personal(3, 1);
+    later.created_at_ms = 5;
+    let owned = personal(4, 1);
+    let profiles = [disabled, someone_else, later, owned.clone(), commercial(5)];
+    let spec = coordinator
+        .prepare_startup_launch(&profiles, &person(1))
+        .await
+        .unwrap();
+    assert_eq!(
+        spec.profile_id, owned.profile_id,
+        "own personal, earliest first"
+    );
+    assert_eq!(spec.mode, LaunchMode::Create);
+    assert!(matches!(
+        coordinator.door_state(owned.profile_id).unwrap(),
+        Some(RuntimeState::Starting { .. })
+    ));
+    for skipped in [&profiles[0], &profiles[1], &profiles[2], &profiles[4]] {
+        assert_eq!(coordinator.door_state(skipped.profile_id).unwrap(), None);
+    }
+    coordinator.confirm_startup_launch(&spec).unwrap();
+    assert!(matches!(
+        coordinator.door_state(owned.profile_id).unwrap(),
+        Some(RuntimeState::Ready { .. })
+    ));
+    // The boot door binds no session: nothing dispatches until a session confirms.
+    assert!(
+        coordinator
+            .validate_prompt_dispatch(&session("one"), owned.profile_id, spec.epoch)
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn no_profile_for_the_owner_refuses_the_boot_door() {
+    let (_dir, _clock, coordinator) = coordinator();
+    let profiles = [personal(2, 2)];
+    assert!(matches!(
+        coordinator
+            .prepare_startup_launch(&profiles, &person(1))
+            .await,
+        Err(Error::NoEligibleProfile)
+    ));
+    assert!(matches!(
+        coordinator.prepare_startup_launch(&[], &person(1)).await,
+        Err(Error::NoEligibleProfile)
+    ));
+    assert_eq!(
+        coordinator.door_state(profiles[0].profile_id).unwrap(),
+        None
+    );
+}
+
+/// A commercial profile with no vault seam cannot build: its boot door fails with
+/// backoff and the refusal says why, rather than launching without credentials.
+#[tokio::test]
+async fn an_unbuildable_boot_profile_fails_its_door_and_refuses() {
+    let (_dir, _clock, coordinator) = coordinator();
+    let profile = commercial(5);
+    assert!(matches!(
+        coordinator
+            .prepare_startup_launch(std::slice::from_ref(&profile), &person(1))
+            .await,
+        Err(Error::VaultSeamUnavailable)
+    ));
+    assert!(matches!(
+        coordinator.door_state(profile.profile_id).unwrap(),
+        Some(RuntimeState::Unhealthy { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_boot_door_that_failed_cannot_be_confirmed() {
+    let (_dir, _clock, coordinator) = coordinator();
+    let owned = personal(4, 1);
+    let spec = coordinator
+        .prepare_startup_launch(std::slice::from_ref(&owned), &person(1))
+        .await
+        .unwrap();
+    coordinator
+        .on_door_crashed(spec.profile_id, spec.epoch)
+        .unwrap();
+    assert!(coordinator.confirm_startup_launch(&spec).is_err());
+    assert!(matches!(
+        coordinator.door_state(owned.profile_id).unwrap(),
+        Some(RuntimeState::Unhealthy { .. })
+    ));
+}

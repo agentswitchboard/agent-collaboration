@@ -5,10 +5,12 @@ use crate::{
     HarnessAccountsError, HarnessAccountsRuntime, harness_accounts_composition::selection_refusal,
 };
 use acp_client_runtime::{ExternalProviderLaunch, LaunchEnvPolicy};
-use claude_account_adapter::{ClaudeAdapterError, ClaudeEpochLivenessHandle, ClaudeLaunchSpec};
+use claude_account_adapter::{
+    ClaudeAdapterError, ClaudeEpochLivenessHandle, ClaudeLaunchSpec, RuntimeState,
+};
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
-    AccountRouterHookPort, DoorEpoch, LaunchMode, ProfileHomeKind, QuotaUpdateKind,
+    AccountRouterHookPort, DoorEpoch, LaunchMode, PersonId, ProfileHomeKind, QuotaUpdateKind,
 };
 use switchboard_account_controller::{
     AccountAdapterRegistry, ControllerError, PoolRequest, ReservationGuard,
@@ -31,6 +33,45 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .pins
             .require_session_harness(session, AccountHarnessKind::Claude)
             .await?)
+    }
+
+    /// The specification the Host's boot Claude worker runs under: one of the
+    /// owner's Claude profiles, its door left Starting. No session pin is written.
+    pub async fn prepare_claude_startup_launch(
+        &self,
+        owner: &PersonId,
+    ) -> Result<ClaudeLaunchSpec, HarnessAccountsError> {
+        let profiles = self
+            .controller()
+            .store()
+            .list_profiles(AccountHarnessKind::Claude)
+            .await?;
+        Ok(self.claude.prepare_startup_launch(&profiles, owner).await?)
+    }
+
+    /// The boot worker initialized: its door becomes ready.
+    pub fn confirm_claude_startup_door_ready(
+        &self,
+        spec: &ClaudeLaunchSpec,
+    ) -> Result<(), ClaudeAdapterError> {
+        self.claude.confirm_startup_launch(spec)
+    }
+
+    /// The boot worker failed to start: its door backs off.
+    pub fn fail_claude_door_start(
+        &self,
+        id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), ClaudeAdapterError> {
+        self.claude.on_door_crashed(id, epoch)
+    }
+
+    /// The current lifecycle state of one Claude profile's door, if it has one.
+    pub fn claude_door_state(
+        &self,
+        id: AccountProfileId,
+    ) -> Result<Option<RuntimeState>, ClaudeAdapterError> {
+        self.claude.door_state(id)
     }
 
     async fn claude_profile(

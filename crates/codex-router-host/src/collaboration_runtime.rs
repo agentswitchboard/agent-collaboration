@@ -370,6 +370,8 @@ mod message_system_test_start;
 pub use message_system_test_start::{
     MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT, TestTailscaleExposure,
 };
+#[path = "collaboration_runtime/account_startup.rs"]
+mod account_startup;
 #[path = "collaboration_runtime/native_backend.rs"]
 mod native_backend;
 #[path = "collaboration_runtime/provider_session_faces.rs"]
