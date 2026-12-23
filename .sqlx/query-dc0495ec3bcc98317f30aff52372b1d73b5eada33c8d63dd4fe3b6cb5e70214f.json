@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM quota_run_rate_observations WHERE observed_at_ms < ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "dc0495ec3bcc98317f30aff52372b1d73b5eada33c8d63dd4fe3b6cb5e70214f"
+}

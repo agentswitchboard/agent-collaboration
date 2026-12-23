@@ -385,3 +385,5 @@ at explicit barriers to check hook installation, caller drop, early child exit
 and wake progress after reauthentication.
 
 The `d136_admission` case requires a signed `CODEX_ROUTER_BINARY`. It observes the pending line before fixture owner approval, token issuance and same-chat recovery against a real enrolled test Mac and Tokio Central. `router_launch_faces` exercises the inherited channel for ACP and app-server clients.
+
+The integration target covers opt-in harness account startup, durable session pins, warm admission, restore fences and scoped exhaustion delivery.

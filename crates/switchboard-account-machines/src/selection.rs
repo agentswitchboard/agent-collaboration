@@ -162,6 +162,7 @@ impl SelectionCandidate {
             .map(|w| WindowExhaustionSummary {
                 kind: w.kind,
                 window_minutes: w.window_minutes,
+                remaining_bps: w.remaining_basis_points(),
                 remaining_percent: u8::try_from(w.remaining_basis_points() / 100).unwrap_or(100),
                 resets_at_ms: w.resets_at_ms,
                 time_until_reset_ms: time_left(w.resets_at_ms, now_ms),

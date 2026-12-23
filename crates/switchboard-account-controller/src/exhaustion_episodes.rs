@@ -15,6 +15,7 @@ enum ExhaustionEpisodeState {
     #[default]
     Available,
     Opening(Episode),
+    RetryOpening(Episode),
     Exhausted(Episode),
     Closing(Episode),
 }
@@ -48,9 +49,9 @@ impl ExhaustionEpisodeTracker {
         &self,
         scope: &ExhaustionScope,
         hooks: &impl AccountRouterHookPort,
-        edge: impl FnOnce(Option<ExhaustionEpisodeId>) -> Option<Event>,
+        edge: impl Fn(Option<ExhaustionEpisodeId>) -> Option<Event>,
     ) -> Result<(), AdapterPortError> {
-        use ExhaustionEpisodeState::{Available, Closing, Exhausted, Opening};
+        use ExhaustionEpisodeState::{Available, Closing, Exhausted, Opening, RetryOpening};
         let (mut guard, event, delivered) = {
             let mut states = self
                 .states
@@ -58,19 +59,31 @@ impl ExhaustionEpisodeTracker {
                 .map_err(|_| AdapterPortError::Unavailable)?;
             let state = states.entry(scope.clone()).or_default();
             let current = match *state {
-                Available => None,
+                Available | RetryOpening(_) => None,
                 Exhausted(episode) => Some(episode.episode_id),
                 Opening(_) | Closing(_) => return Ok(()),
             };
-            let Some(event) = edge(current) else {
+            let mut event = if let Some(event) = edge(current) {
+                event
+            } else if let RetryOpening(episode) = *state {
+                // A partial delivery may have reached some parents before recovery.
+                // Closing the same episode also clears their deduplication entries.
+                let Some(recovery) = edge(Some(episode.episode_id)) else {
+                    return Ok(());
+                };
+                recovery
+            } else {
                 return Ok(());
             };
-            let (pending, delivered) = match &event {
+            let (pending, delivered) = match &mut event {
                 Event::AllAccountsExhausted {
                     episode_id,
                     observed_at_ms,
                     ..
-                } if *state == Available => {
+                } if matches!(*state, Available | RetryOpening(_)) => {
+                    if let RetryOpening(previous) = *state {
+                        *episode_id = previous.episode_id;
+                    }
                     let episode = Episode {
                         episode_id: *episode_id,
                         opened_at_ms: *observed_at_ms,
@@ -78,7 +91,7 @@ impl ExhaustionEpisodeTracker {
                     (Opening(episode), Exhausted(episode))
                 }
                 Event::PoolRecovered { episode_id, .. } => {
-                    let Exhausted(episode) = *state else {
+                    let (Exhausted(episode) | RetryOpening(episode)) = *state else {
                         return Err(AdapterPortError::NotSupported);
                     };
                     if episode.episode_id != *episode_id {
@@ -96,7 +109,11 @@ impl ExhaustionEpisodeTracker {
                 tracker: self,
                 scope,
                 pending,
-                on_drop: *state,
+                on_drop: if let Opening(episode) = pending {
+                    RetryOpening(episode)
+                } else {
+                    *state
+                },
             };
             *state = pending;
             (guard, event, delivered)

@@ -110,6 +110,7 @@ impl CollaborationRuntime {
             None => None,
         };
         Box::pin(Self::start_with_optional_router_proxy_endpoint(
+            None,
             inputs,
             providers,
             Arc::new(collaboration_mcp::FixedRouterExecutableRelation(

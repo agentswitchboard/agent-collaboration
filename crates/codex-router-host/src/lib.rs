@@ -285,3 +285,19 @@ mod debug_readiness_timing;
 pub use debug_readiness_timing::record as record_debug_readiness_timing;
 
 mod provider_schedule_delivery;
+
+mod session_account_pin_store;
+pub use session_account_pin_store::ProviderSessionAccountPinStore;
+
+mod account_exhaustion_notice_bridge;
+pub use account_exhaustion_notice_bridge::{
+    AccountExhaustionNoticeBridge, MessageUnitExhaustionDelivery,
+};
+mod harness_accounts_composition;
+mod harness_warm_account_pin_gate;
+pub use harness_accounts_composition::{
+    HarnessAccountsError, HarnessAccountsRuntime, HostAccountAdapterRegistry,
+};
+
+#[cfg(feature = "runtime-test-support")]
+pub use provider_cache_warm::WarmAccountPinGate;

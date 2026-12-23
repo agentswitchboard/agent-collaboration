@@ -27,6 +27,11 @@ keychain-test-support = [
 workspace = true
 
 [dependencies]
+codex-account-adapter.workspace = true
+switchboard-account-contracts.workspace = true
+switchboard-account-controller.workspace = true
+switchboard-account-store.workspace = true
+getrandom.workspace = true
 codex-router-antigravity-pool.workspace = true
 collaboration-client = { path = "../collaboration-client", version = "0.1.14" }
 codex-router-quota-service = { version = "0.1.105", path = "../codex-router-quota-service" }

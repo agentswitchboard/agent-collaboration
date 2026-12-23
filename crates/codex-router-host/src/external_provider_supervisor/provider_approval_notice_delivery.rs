@@ -484,8 +484,47 @@ impl ApprovalNoticeAdapter {
 
     /// One id-only prompt on exactly `run`, and how it ended.
     async fn submit(&self, target: &SessionRef, run: ParentRun, text: String) -> SubmissionEnding {
+        self.0
+            .supervisor
+            .submit_observed_notice(target, run, text)
+            .await
+    }
+}
+
+impl ExternalProviderSupervisor {
+    pub(crate) async fn write_exhaustion_notice(
+        &self,
+        target: &SessionRef,
+        text: String,
+    ) -> ApprovalNoticeDelivery {
+        let Some(owner) = self
+            .session_door(target)
+            .and_then(|door| door.existing(target))
+        else {
+            return ApprovalNoticeDelivery::NotHere;
+        };
+        let Some(run) = live_run(&owner.snapshots().borrow()) else {
+            return ApprovalNoticeDelivery::NotHere;
+        };
+        if self
+            .submit_observed_notice(target, run, text)
+            .await
+            .settlement
+            == DrainSettlement::Accepted
+        {
+            ApprovalNoticeDelivery::Received
+        } else {
+            ApprovalNoticeDelivery::Failed
+        }
+    }
+    async fn submit_observed_notice(
+        &self,
+        target: &SessionRef,
+        run: ParentRun,
+        text: String,
+    ) -> SubmissionEnding {
         let definite = SubmissionEnding::before_submission(DrainSettlement::Definite);
-        let supervisor = &self.0.supervisor;
+        let supervisor = self;
         let Ok(Some(record)) = supervisor
             .inner
             .store

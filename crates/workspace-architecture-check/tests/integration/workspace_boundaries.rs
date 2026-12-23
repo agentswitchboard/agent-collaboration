@@ -307,6 +307,24 @@ pub(super) use checks::{
     check_harness_layers, is_effectful,
 };
 
+const ACCOUNT_LAYERS: [(&str, &[&str]); 5] = [
+    ACCOUNT_CONTRACTS,
+    ACCOUNT_MACHINES,
+    ACCOUNT_STORE,
+    ACCOUNT_CONTROLLER,
+    CODEX_ACCOUNT_ADAPTER,
+];
+
+#[test]
+fn account_layers_never_reach_the_proxy() {
+    for (root, _) in ACCOUNT_LAYERS {
+        for kind in [DependencyKind::Normal, DependencyKind::Build] {
+            let err = check_boundaries(&graph(&[(root, "codex-router-proxy", kind)])).unwrap_err();
+            assert!(err.to_string().contains("codex-router-proxy"), "{err}");
+        }
+    }
+}
+
 #[test]
 fn account_layers_reject_drivers_and_adapters_even_through_another_package() {
     for (root, _) in [ACCOUNT_CONTRACTS, ACCOUNT_MACHINES] {

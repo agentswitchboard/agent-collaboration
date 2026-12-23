@@ -7,10 +7,18 @@ use codex_router_host::{
 use collaboration_protocol::ProviderKind;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 pub(super) fn configured_provider_startups(
     router_root: &Path,
     explicit_launches: &[ExternalProviderLaunchBinding],
 ) -> Result<Vec<ExternalProviderStartup>, HostCommandError> {
+    configured_provider_inputs(router_root, explicit_launches).map(|(startups, _)| startups)
+}
+
+pub(super) fn configured_provider_inputs(
+    router_root: &Path,
+    explicit_launches: &[ExternalProviderLaunchBinding],
+) -> Result<(Vec<ExternalProviderStartup>, bool), HostCommandError> {
     let configuration = load_or_create_provider_settings(router_root);
     match configuration {
         Ok(configuration) => {
@@ -53,7 +61,7 @@ pub(super) fn configured_provider_startups(
                         .with_read_only_roots(&read_only_roots),
                 );
             }
-            Ok(startups)
+            Ok((startups, configuration.harness_accounts_v2()))
         }
         Err(error) => {
             let reason = error.to_string();
@@ -73,7 +81,7 @@ pub(super) fn configured_provider_startups(
             {
                 startups.push(unavailable(ProviderKind::Antigravity, reason, fix)?);
             }
-            Ok(startups)
+            Ok((startups, false))
         }
     }
 }

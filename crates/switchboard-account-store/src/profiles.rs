@@ -214,6 +214,20 @@ impl AccountProfileStorePort for AccountStore {
         )
     }
 
+    async fn prune_run_rate_observations(&self, older_than_ms: i64) -> Result<u64, Error> {
+        if older_than_ms < 0 {
+            return Err(Unavailable);
+        }
+        let result = sqlx::query!(
+            "DELETE FROM quota_run_rate_observations WHERE observed_at_ms < ?",
+            older_than_ms
+        )
+        .execute(&mut *self.connection.lock().await)
+        .await
+        .map_err(|_| Unavailable)?;
+        Ok(result.rows_affected())
+    }
+
     async fn load_run_rate_observations(
         &self,
         profile_id: AccountProfileId,

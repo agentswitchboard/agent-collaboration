@@ -17,7 +17,7 @@ workspace = true
 signin-test-support = [
     "dep:collaboration-central-core",
     "dep:collaboration-central-tokio",
-    "dep:router-clock",
+    "router-clock/test-support",
     "dep:runtime-primitives",
     "dep:chrono",
     "dep:fleet-identity-protocol",
@@ -87,9 +87,19 @@ test = true
 bench = false
 
 [dependencies]
+codex-account-adapter.workspace = true
+switchboard-account-contracts.workspace = true
+switchboard-account-controller.workspace = true
+switchboard-account-store.workspace = true
+getrandom.workspace = true
 collaboration-central-core = { path = "../collaboration-central-core", version = "0.1.150", features = ["test-support"], optional = true }
 collaboration-central-tokio = { path = "../collaboration-central-tokio", version = "0.1.150", features = ["test-support"], optional = true }
-router-clock = { workspace = true, features = ["test-support"], optional = true }
+router-clock.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+uuid.workspace = true
+vendor-protocol.workspace = true
+clap.workspace = true
 runtime-primitives = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.150", optional = true }
@@ -123,3 +133,9 @@ tracing-subscriber.workspace = true
 collaboration-central-conformance = { path = "../collaboration-central-conformance", version = "0.1.150", default-features = false, features = ["signin-test-support", "session-link-test-support"] }
 reqwest = { workspace = true, features = ["json"] }
 reqwest-websocket = "=0.5.1"
+
+[[bin]]
+name = "codex-account-smoke"
+path = "src/bin/codex_account_smoke.rs"
+test = true
+bench = false

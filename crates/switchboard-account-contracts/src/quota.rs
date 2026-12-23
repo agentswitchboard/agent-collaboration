@@ -172,6 +172,7 @@ pub struct WindowExhaustionSummary {
     pub kind: QuotaWindowKind,
     pub window_minutes: u32,
     pub remaining_percent: u8,
+    pub remaining_bps: u32,
     pub resets_at_ms: Option<i64>,
     pub time_until_reset_ms: Option<i64>,
 }

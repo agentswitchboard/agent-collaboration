@@ -46,3 +46,5 @@ unchanged; the case mapping records that one namespace adjustment.
 `e2e/antigravity_multi_account_e2e.rs` exercises native Antigravity account enrollment, reauthentication and child lock custody through the compiled CLI.
 
 The `d136_admission` process case drops the acknowledgement on a private operator socket after a successful selection. It checks the exact workspace and recovery command emitted by the compiled CLI. The Host integration suite owns the joined test Mac and Central journey.
+
+The integration target exercises the compiled harness-account CLI against a private profile store, including floor readback and refusal.

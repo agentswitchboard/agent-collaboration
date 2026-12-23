@@ -1,0 +1,364 @@
+#![deny(clippy::wildcard_enum_match_arm)]
+use codex_router_host::{
+    CollaborationRuntime, CollaborationRuntimeInputs, HarnessAccountsRuntime,
+    ProviderSessionAccountPinStore,
+};
+use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess};
+use router_clock::ManualClock;
+use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc, time::Duration};
+use switchboard_account_contracts::*;
+use switchboard_account_controller::*;
+use switchboard_account_store::HARNESS_ACCOUNTS_DATABASE;
+use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use workspace_ids::SessionRef;
+mod delivery;
+
+fn key(value: u8) -> AccountProfileId {
+    AccountProfileId::new_v7(1, [value; 10])
+}
+fn clock() -> Arc<ManualClock> {
+    Arc::new(ManualClock::new(
+        chrono::DateTime::from_timestamp_millis(100).unwrap(),
+    ))
+}
+fn isolated() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(".")
+        .unwrap();
+    let root = PathBuf::from(dir.path().file_name().unwrap());
+    (dir, root)
+}
+
+#[tokio::test]
+async fn only_opt_in_composes_account_storage() {
+    for enabled in [false, true] {
+        let (root_dir, _) = isolated();
+        let root = root_dir.path().canonicalize().unwrap();
+        // Keep the longest service socket within Darwin's 103-byte path budget.
+        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap();
+        let service = tempfile::Builder::new()
+            .prefix("")
+            .rand_bytes(2)
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(workspace)
+            .unwrap();
+        let directory = service.path().to_owned();
+        let runtime = CollaborationRuntime::start_with_harness_accounts(
+            CollaborationRuntimeInputs {
+                mcp_stdio_bridge: None,
+                directory,
+                codex_home: root.join("codex"),
+                backend_socket: root.join("backend.sock"),
+                mcp_bind: "127.0.0.1:0".parse().unwrap(),
+                native_schema: None,
+                peer_registry_directory: Some(root.join("peers")),
+                remote_control_server_name: None,
+                owner_human_id: None,
+            },
+            clock(),
+            enabled.then(|| root.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(runtime.harness_accounts().is_some(), enabled);
+        assert_eq!(root.join(HARNESS_ACCOUNTS_DATABASE).exists(), enabled);
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+fn quota(used: u8) -> ProfileQuotaHealth {
+    ProfileQuotaHealth {
+        observed_at_ms: 100,
+        ordinary_usage_allowed: Some(true),
+        spend_control_reached: Some(false),
+        windows: vec![QuotaWindow::from_minutes(10080, used, Some(200_100)).unwrap()],
+        ..Default::default()
+    }
+}
+
+#[derive(Clone, Default)]
+struct Registry(Arc<std::sync::Mutex<Vec<AccountProfileId>>>);
+impl AccountAdapterRegistry for Registry {
+    async fn runtime_status(&self, p: &AccountProfile) -> Result<RuntimeStatus, AdapterPortError> {
+        self.0.lock().unwrap().push(p.profile_id);
+        Ok(RuntimeStatus {
+            principal: PrincipalHealth::Authenticated,
+            runtime_alive: true,
+            cooldown_until_ms: None,
+        })
+    }
+    async fn initial_quota(
+        &self,
+        _: &AccountProfile,
+    ) -> Result<ProfileQuotaHealth, AdapterPortError> {
+        Ok(quota(1))
+    }
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    clock: Arc<ManualClock>,
+    pins: ProviderSessionAccountPinStore,
+    registry: Registry,
+    scope: ExhaustionScope,
+    owner: PersonId,
+    store: Arc<tokio::sync::Mutex<ProviderOperationStore>>,
+}
+impl Fixture {
+    async fn new() -> Self {
+        let (dir, root) = isolated();
+        let store = Arc::new(tokio::sync::Mutex::new(
+            ProviderOperationStore::open(&root.join("provider.sqlite"))
+                .await
+                .unwrap(),
+        ));
+        let service = String::from(key(1));
+        let owner: PersonId = String::from(key(2)).parse().unwrap();
+        let scope = ExhaustionScope {
+            harness: AccountHarnessKind::Codex,
+            machine_id: service.parse().unwrap(),
+            eligibility: CredentialClass::Personal {
+                owner_person_id: owner.clone(),
+            },
+        };
+        let pins = ProviderSessionAccountPinStore::new(
+            store.clone(),
+            service.try_into().unwrap(),
+            scope.machine_id.clone(),
+        );
+        Self {
+            _dir: dir,
+            root,
+            clock: clock(),
+            pins,
+            registry: Registry::default(),
+            scope,
+            owner,
+            store,
+        }
+    }
+    fn request<'a>(&'a self, active_sessions: &'a [SessionRef]) -> PoolRequest<'a> {
+        PoolRequest {
+            scope: &self.scope,
+            requester: &self.owner,
+            limit_id: None,
+            active_sessions,
+        }
+    }
+    async fn runtime<H: AccountRouterHookPort>(
+        &self,
+        hooks: H,
+    ) -> HarnessAccountsRuntime<Registry, H> {
+        HarnessAccountsRuntime::compose(
+            &self.root,
+            &self.root.join("default"),
+            self.clock.clone(),
+            self.pins.clone(),
+            hooks,
+            |_| self.registry.clone(),
+        )
+        .await
+        .unwrap()
+    }
+    async fn record(&self, name: &str, parent: Option<&str>) -> SessionRef {
+        let human = ProviderIdentity::try_human("human".into()).unwrap();
+        let target = |id: &str| collaboration_protocol::SessionRef {
+            endpoint: collaboration_protocol::EndpointRef {
+                service_id: self
+                    .scope
+                    .machine_id
+                    .as_str()
+                    .to_owned()
+                    .try_into()
+                    .unwrap(),
+                endpoint_id: "codex-local".to_owned().try_into().unwrap(),
+            },
+            session_id: id.to_owned().try_into().unwrap(),
+        };
+        self.store
+            .lock()
+            .await
+            .record_session(&ProviderSessionRecord {
+                target: target(name),
+                antigravity_account_id: None,
+                working_directory: "/fixture".to_owned().try_into().unwrap(),
+                requested_policy: ProviderRequestedPolicy {
+                    access: RouterAccess::WriteRestricted,
+                },
+                created_by: parent.map_or_else(
+                    || human.clone(),
+                    |name| {
+                        if name.starts_with("central-parent:") {
+                            ProviderIdentity::try_human(name.into()).unwrap()
+                        } else {
+                            ProviderIdentity::Session(target(name))
+                        }
+                    },
+                ),
+                approver: human,
+                updated_at_ms: 100,
+                resume: Default::default(),
+            })
+            .await
+            .unwrap();
+        SessionRef {
+            machine_id: self.scope.machine_id.clone(),
+            session_id: name.parse().unwrap(),
+        }
+    }
+    fn profile(&self, id: u8) -> AccountProfile {
+        AccountProfile {
+            profile_id: key(id),
+            label: ProfileLabel::try_from(format!("profile-{id}")).unwrap(),
+            harness: self.scope.harness,
+            credential: self.scope.eligibility.clone(),
+            admin_status: ProfileAdminStatus::Enabled,
+            home: ProfileHomeKind::ManagedIsolated,
+            weekly_quota_floor_bps: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            principal_slot_id: None,
+        }
+    }
+}
+#[derive(Default)]
+struct Events(std::sync::Mutex<Vec<AccountRouterHookEvent>>);
+impl AccountRouterHookPort for Events {
+    async fn emit(&self, event: AccountRouterHookEvent) -> Result<(), AdapterPortError> {
+        self.0.lock().unwrap().push(event);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn durable_codex_restore_and_load_neutral_warm_turns() {
+    let f = Fixture::new().await;
+    let hooks = Arc::new(Events::default());
+    let runtime = f.runtime(hooks.clone()).await;
+    let ctrl = runtime.controller();
+    use codex_router_host::WarmAccountPinGate;
+    let session = f.record("one", None).await;
+    let target = f
+        .store
+        .lock()
+        .await
+        .session_target(&session.session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(runtime.acquire_warm_pin(&target).await.unwrap().is_none());
+    let req = f.request(std::slice::from_ref(&session));
+    let store = ctrl.store();
+    store.save_profile(&f.profile(3)).await.unwrap();
+    let (a, spec, guard) = runtime
+        .select_and_pin_codex_session(&req, &session, None)
+        .await
+        .unwrap();
+    assert_eq!(a, key(3));
+    assert_eq!(spec.mode, LaunchMode::Create);
+    assert_eq!(f.pins.pinned_profile(&session).await.unwrap(), Some(a));
+    store.save_profile(&f.profile(4)).await.unwrap();
+    let b = key(4);
+    ctrl.observe_quota(&req, a, quota(30), QuotaUpdateKind::AuthoritativeFull, true)
+        .await
+        .unwrap();
+    let before = ctrl.load_snapshot_for(a).unwrap();
+    assert_eq!(before.active_sessions, 1);
+    let samples = store.load_run_rate_observations(a, 0).await.unwrap();
+    assert_eq!(samples.len(), 1);
+    f.registry.0.lock().unwrap().clear();
+    for _ in 0..6 {
+        let _warm = runtime.acquire_warm_pin(&target).await.unwrap().unwrap();
+        assert_eq!(f.pins.pinned_profile(&session).await.unwrap(), Some(a));
+        assert_eq!(ctrl.load_snapshot_for(a).unwrap(), before);
+        assert_eq!(
+            ctrl.load_snapshot_for(b).unwrap(),
+            ProfileLoadSnapshot::default()
+        );
+    }
+    assert_eq!(*f.registry.0.lock().unwrap(), vec![a; 6]);
+    assert_eq!(
+        store.load_run_rate_observations(a, 0).await.unwrap(),
+        samples
+    );
+    for status in [
+        ProfileAdminStatus::Draining,
+        ProfileAdminStatus::Disabled,
+        ProfileAdminStatus::Retired,
+    ] {
+        ctrl.set_admin_status(a, status).await.unwrap();
+        assert!(runtime.acquire_warm_pin(&target).await.is_err());
+        assert!(
+            runtime
+                .acquire_cache_warm_pin(&req, &session)
+                .await
+                .is_err()
+        );
+    }
+    ctrl.set_admin_status(a, ProfileAdminStatus::Enabled)
+        .await
+        .unwrap();
+    ctrl.observe_quota(
+        &req,
+        a,
+        quota(100),
+        QuotaUpdateKind::AuthoritativeFull,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(
+        runtime
+            .acquire_cache_warm_pin(&req, &session)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        ctrl.load_snapshot_for(b).unwrap(),
+        ProfileLoadSnapshot::default()
+    );
+    assert!(hooks.0.lock().unwrap().is_empty());
+    runtime
+        .on_codex_door_crashed(a, spec.door_epoch)
+        .await
+        .unwrap();
+    drop(guard);
+    assert!(
+        runtime
+            .validate_prompt_dispatch(&session, a, spec.door_epoch)
+            .await
+            .is_err()
+    );
+    f.clock.advance(Duration::from_secs(2)).unwrap();
+    let (restored, next, _guard) = runtime
+        .restore_pinned_codex_session(&req, &session)
+        .await
+        .unwrap();
+    assert_eq!(restored, a);
+    assert_eq!(
+        next.mode,
+        LaunchMode::RestorePinned {
+            session: session.clone()
+        }
+    );
+    assert_eq!(next.codex_home, spec.codex_home);
+    assert_ne!(next.door_epoch, spec.door_epoch);
+    runtime
+        .validate_prompt_dispatch(&session, a, next.door_epoch)
+        .await
+        .unwrap();
+    assert!(
+        runtime
+            .validate_prompt_dispatch(&session, b, next.door_epoch)
+            .await
+            .is_err()
+    );
+    assert_eq!(ctrl.prune_run_rate_observations(2000).await.unwrap(), 0);
+    assert_eq!(ctrl.prune_run_rate_observations(1999).await.unwrap(), 1);
+    assert!(ctrl.prune_run_rate_observations(-1).await.is_err());
+}

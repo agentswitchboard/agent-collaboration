@@ -9,6 +9,7 @@ mod debug_host_isolation;
 mod debug_plaintext_cli;
 #[cfg(unix)]
 mod enrollment_cli;
+mod harness_account;
 mod proxy_overload_passthrough;
 mod responses_account_recovery;
 mod tls_provider_startup;

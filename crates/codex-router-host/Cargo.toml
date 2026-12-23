@@ -31,6 +31,11 @@ keychain-test-support = [
 workspace = true
 
 [dependencies]
+codex-account-adapter.workspace = true
+switchboard-account-contracts.workspace = true
+switchboard-account-controller.workspace = true
+switchboard-account-store.workspace = true
+getrandom.workspace = true
 switchboard-router-broker.workspace = true
 switchboard-machine-core-store.workspace = true
 codex-router-antigravity-pool.workspace = true

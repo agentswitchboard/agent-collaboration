@@ -13,6 +13,8 @@ mod external_provider_recovery;
 mod external_provider_supervisor;
 mod fixed_mcp_bind;
 mod global_harness_selection;
+#[cfg(test)]
+mod harness_accounts;
 #[path = "../support/host_replacement_cleanup.rs"]
 mod host_replacement_cleanup;
 mod host_replacement_failures;

@@ -35,6 +35,7 @@ pub(crate) struct HostCollaborationInputs {
     pub antigravity_conversations_directory: Option<PathBuf>,
     pub router_proxy_endpoint: SocketAddr,
     pub remote_access: Option<crate::RemoteAccess>,
+    pub harness_accounts_v2: bool,
     pub provider_operation_retention_days: Option<std::num::NonZeroU32>,
 }
 
@@ -187,6 +188,7 @@ pub enum CollaborationFailure {
     TailnetExposure(#[source] io::Error),
 }
 pub struct CollaborationRuntime {
+    harness_accounts: Option<std::sync::Arc<crate::HarnessAccountsRuntime>>,
     pub(crate) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
     message_system: Option<switchboard_message_system::MessageSystem>,
@@ -236,6 +238,9 @@ pub struct CollaborationRuntime {
 }
 
 impl CollaborationRuntime {
+    pub fn harness_accounts(&self) -> Option<&crate::HarnessAccountsRuntime> {
+        self.harness_accounts.as_deref()
+    }
     /// The central message custody entry when this Host owns Router roots.
     pub fn message_front(&self) -> Option<switchboard_message_system::MessageFront> {
         self.message_system.as_ref().map(|system| system.front())

@@ -89,6 +89,12 @@ impl AccountProfileStorePort for Ports {
         self.0.samples.lock().unwrap().push((id, obs));
         Ok(())
     }
+    async fn prune_run_rate_observations(&self, cutoff: i64) -> Result<u64, Error> {
+        let mut samples = self.0.samples.lock().unwrap();
+        let before = samples.len();
+        samples.retain(|(_, sample)| sample.observed_at_ms >= cutoff);
+        Ok((before - samples.len()) as u64)
+    }
     async fn load_run_rate_observations(
         &self,
         id: Id,

@@ -102,6 +102,25 @@ impl<
             estimator: QuotaRunRateEstimator::new(freshness_window_ms),
         }
     }
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+    pub fn load_snapshot_for(
+        &self,
+        id: AccountProfileId,
+    ) -> Result<switchboard_account_contracts::ProfileLoadSnapshot, ControllerError> {
+        Ok(self.lock()?.book.snapshot(id, self.now()))
+    }
+    pub async fn prune_run_rate_observations(
+        &self,
+        retention_ms: i64,
+    ) -> Result<u64, ControllerError> {
+        if retention_ms < 0 {
+            return Err(AdapterPortError::Unavailable.into());
+        }
+        let cutoff = self.now().saturating_sub(retention_ms).max(0);
+        Ok(self.store.prune_run_rate_observations(cutoff).await?)
+    }
     fn now(&self) -> i64 {
         self.clock.utc_now().timestamp_millis()
     }
@@ -138,14 +157,17 @@ impl<
         if !request.authorized() {
             return Err(ControllerError::OutsideScope);
         }
+        let profiles = self.store.list_profiles(request.scope.harness).await?;
+        self.candidates(request, now, profiles).await
+    }
+    async fn candidates(
+        &self,
+        request: &PoolRequest<'_>,
+        now: i64,
+        profiles: Vec<switchboard_account_contracts::AccountProfile>,
+    ) -> Result<Vec<SelectionCandidate>, ControllerError> {
         let mut candidates = Vec::new();
-        for profile in self
-            .store
-            .list_profiles(request.scope.harness)
-            .await?
-            .into_iter()
-            .filter(|p| request.allows(p))
-        {
+        for profile in profiles.into_iter().filter(|p| request.allows(p)) {
             let id = profile.profile_id;
             // An administratively closed profile may already have no runtime.
             // Its absence must not prevent a healthy sibling from serving.
@@ -370,6 +392,47 @@ impl<
         self.acquire(request, session, pin, is_load_bearing).await
     }
 
+    /// Synthetic warm turns cannot consume a draining or quota-blocked door.
+    pub async fn acquire_cache_warm_pin(
+        &self,
+        request: &PoolRequest<'_>,
+        session: &SessionRef,
+    ) -> Result<(AccountProfileId, ReservationGuard), ControllerError> {
+        if session.machine_id != request.scope.machine_id || !request.authorized() {
+            return Err(ControllerError::OutsideScope);
+        }
+        let id = self
+            .pins
+            .pinned_profile(session)
+            .await?
+            .ok_or(ControllerError::OutsideScope)?;
+        let profile = self
+            .store
+            .load_profile(id)
+            .await?
+            .filter(|p| p.profile_id == id && request.allows(p))
+            .ok_or(ControllerError::OutsideScope)?;
+        let now = self.now();
+        let candidate = self
+            .candidates(request, now, vec![profile])
+            .await?
+            .pop()
+            .ok_or(ControllerError::OutsideScope)?;
+        request
+            .health(&candidate, now)
+            .map_err(|reason| PinnedProfileError {
+                profile_id: id,
+                reason,
+            })?;
+        Ok((
+            id,
+            ReservationGuard {
+                balancer: self.balancer.clone(),
+                id: None,
+            },
+        ))
+    }
+
     async fn acquire(
         &self,
         request: &PoolRequest<'_>,
@@ -388,7 +451,7 @@ impl<
             .find(|c| c.profile_id == id)
             .ok_or(ControllerError::OutsideScope)?;
         acquire_pinned_profile(candidate, request.requester.clone())?;
-        if quota_capacity(candidate, now, request.limit_id).is_err() {
+        if let Err(reason) = quota_capacity(candidate, now, request.limit_id) {
             let reset = candidate.earliest_reset(request.limit_id);
             let headroom = pool
                 .iter()
@@ -403,6 +466,8 @@ impl<
                     harness: request.scope.harness,
                     session: session.clone(),
                     profile_id: id,
+                    reason,
+                    load_snapshot: candidate.load_snapshot,
                     reset_at_ms: reset,
                     time_until_reset_ms: time_left(reset, now),
                     failover_headroom_available: headroom,
@@ -453,7 +518,7 @@ impl<
                     load_snapshot: loads(pool),
                     earliest_reset_at_ms: *earliest_reset_at_ms,
                     time_until_earliest_reset_ms: *time_until_earliest_reset_ms,
-                    affected_sessions: affected.into_iter().collect(),
+                    affected_sessions: affected.iter().cloned().collect(),
                     observed_at_ms: now,
                 })
             })

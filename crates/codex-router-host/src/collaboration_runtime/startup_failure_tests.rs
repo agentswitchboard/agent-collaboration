@@ -43,6 +43,7 @@ async fn assert_exposure_failure_cleanup(provider_launches: Vec<crate::ExternalP
     .expect("preflight");
     let result = Box::pin(
         CollaborationRuntime::start_with_optional_router_proxy_endpoint(
+            None,
             CollaborationRuntimeInputs {
                 mcp_stdio_bridge: None,
                 directory: root.path().to_owned(),

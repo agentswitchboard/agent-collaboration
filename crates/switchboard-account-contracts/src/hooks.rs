@@ -20,6 +20,8 @@ pub enum AccountRouterHookEvent {
         harness: AccountHarnessKind,
         session: workspace_ids::SessionRef,
         profile_id: AccountProfileId,
+        reason: ProfileIneligibilityReason,
+        load_snapshot: ProfileLoadSnapshot,
         reset_at_ms: Option<i64>,
         time_until_reset_ms: Option<i64>,
         failover_headroom_available: bool,
@@ -49,4 +51,10 @@ pub trait AccountRouterHookPort: Send + Sync {
         &self,
         event: AccountRouterHookEvent,
     ) -> impl Future<Output = Result<(), AdapterPortError>> + Send;
+}
+
+impl<T: AccountRouterHookPort> AccountRouterHookPort for std::sync::Arc<T> {
+    async fn emit(&self, event: AccountRouterHookEvent) -> Result<(), AdapterPortError> {
+        self.as_ref().emit(event).await
+    }
 }

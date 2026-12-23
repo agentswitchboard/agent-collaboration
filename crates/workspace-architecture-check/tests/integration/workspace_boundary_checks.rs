@@ -166,6 +166,18 @@ pub(in super::super) fn check_boundaries(
             "fleet-admin",
         ],
     )?;
+    for (name, _) in ACCOUNT_LAYERS {
+        if let Some(root) = graph.workspace_id(name)
+            && reachable(graph, root).iter().any(|id| {
+                graph
+                    .names
+                    .get(*id)
+                    .is_some_and(|s| s == "codex-router-proxy")
+            })
+        {
+            return Err(format!("{name} reaches codex-router-proxy").into());
+        }
+    }
     for name in PROXY_CRATES {
         let Some(source) = graph.workspace_id(name) else {
             continue;

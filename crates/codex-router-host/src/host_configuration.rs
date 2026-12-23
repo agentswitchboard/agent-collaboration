@@ -81,6 +81,7 @@ pub struct HostConfig {
     app_server_socket: PathBuf,
     managed_executable: PathBuf,
     external_provider_startups: Vec<crate::ExternalProviderStartup>,
+    harness_accounts_v2: bool,
     provider_operation_retention_days: Option<NonZeroU32>,
     deadlines: HostDeadlines,
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
@@ -103,6 +104,15 @@ pub struct HostConfigInputs {
 }
 
 impl HostConfig {
+    #[must_use]
+    pub const fn with_harness_accounts_v2(mut self, enabled: bool) -> Self {
+        self.harness_accounts_v2 = enabled;
+        self
+    }
+    #[must_use]
+    pub const fn harness_accounts_v2(&self) -> bool {
+        self.harness_accounts_v2
+    }
     /// Creates a host configuration from values already resolved by the CLI.
     #[must_use]
     pub fn new(inputs: HostConfigInputs) -> Self {
@@ -122,6 +132,7 @@ impl HostConfig {
             app_server_socket: inputs.app_server_socket,
             managed_executable: inputs.managed_executable,
             external_provider_startups: Vec::new(),
+            harness_accounts_v2: false,
             provider_operation_retention_days: None,
             deadlines: inputs.deadlines,
             #[cfg(all(debug_assertions, feature = "runtime-test-support"))]

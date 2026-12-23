@@ -14,6 +14,8 @@ use thiserror::Error;
 /// CLI execution failure.
 #[derive(Debug, Error)]
 pub enum CliError {
+    #[error("{0}")]
+    HarnessAccount(String),
     /// Another rustls provider was installed before this process's post-quantum
     /// TLS owner ran, so no outbound TLS client may start.
     #[error(transparent)]
