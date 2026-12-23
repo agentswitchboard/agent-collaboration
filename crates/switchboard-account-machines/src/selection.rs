@@ -174,6 +174,7 @@ impl SelectionCandidate {
             .windows
             .iter()
             .filter_map(|w| w.resets_at_ms)
+            .chain(quota.reset_at_ms)
             .chain(
                 limit_id
                     .and_then(|id| quota.buckets.get(id))

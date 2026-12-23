@@ -85,6 +85,8 @@ pub(crate) struct ProviderStartupComposition {
 )]
 pub(crate) async fn compose_provider_startup(
     configured: Vec<ExternalProviderStartup>,
+    harness_accounts: Option<Arc<crate::HarnessAccountsRuntime>>,
+    account_owner: Option<workspace_ids::PersonId>,
     session_log: Arc<switchboard_session_events::SessionLogWriter>,
     store: Option<Arc<Mutex<ProviderOperationStore>>>,
     service_id: &UuidIdentity,
@@ -219,6 +221,36 @@ pub(crate) async fn compose_provider_startup(
                     hub.as_ref()
                         .ok_or_else(|| io::Error::other("provider session hub unavailable"))?,
                 );
+                let cursor_start = if let (ProviderKind::Cursor, Some(runtime)) =
+                    (binding.provider, harness_accounts.as_ref())
+                {
+                    if launch.executable == std::path::Path::new("agent")
+                        && let Some(home) = std::env::home_dir()
+                    {
+                        launch.executable = home.join(".local/bin/agent");
+                    }
+                    let spec = match &account_owner {
+                        Some(person) => runtime
+                            .prepare_cursor_startup_launch(person, &launch.executable)
+                            .await
+                            .ok(),
+                        None => None,
+                    };
+                    let Some(spec) = spec else {
+                        endpoints.push(unavailable_endpoint(
+                            service_id,
+                            binding.provider,
+                            text("No eligible managed Cursor account")?,
+                            text("Sign in to an isolated Cursor profile for this machine owner")?,
+                            clock.as_ref(),
+                        )?);
+                        continue;
+                    };
+                    crate::apply_cursor_launch_spec(&mut launch, &spec);
+                    Some((runtime, spec))
+                } else {
+                    None
+                };
                 let mut accounts = Vec::new();
                 let mut first = None;
                 let runtime = if binding.provider == ProviderKind::Antigravity {
@@ -259,6 +291,26 @@ pub(crate) async fn compose_provider_startup(
                     )
                     .await
                 };
+                if let Some((accounts, spec)) = &cursor_start {
+                    if runtime.is_ok() {
+                        if accounts.confirm_cursor_startup_door_ready(spec).is_err() {
+                            let _ =
+                                accounts.fail_cursor_door_start(spec.profile_id(), spec.door_epoch);
+                            endpoints.push(unavailable_endpoint(
+                                service_id,
+                                binding.provider,
+                                text("Cursor account initialization expired")?,
+                                text("Restart the Host")?,
+                                clock.as_ref(),
+                            )?);
+                            continue;
+                        }
+                    } else {
+                        accounts
+                            .fail_cursor_door_start(spec.profile_id(), spec.door_epoch)
+                            .map_err(io::Error::other)?;
+                    }
+                }
                 match runtime {
                     Ok(runtime) => {
                         runtime

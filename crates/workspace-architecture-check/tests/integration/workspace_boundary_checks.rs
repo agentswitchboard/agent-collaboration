@@ -166,6 +166,9 @@ pub(in super::super) fn check_boundaries(
             "fleet-admin",
         ],
     )?;
+    for (name, allowed) in [GROK_ACCOUNT_ADAPTER, CURSOR_ACCOUNT_ADAPTER] {
+        check_closed_workspace_edges(graph, name, allowed)?;
+    }
     for (name, _) in ACCOUNT_LAYERS {
         if let Some(root) = graph.workspace_id(name)
             && reachable(graph, root).iter().any(|id| {

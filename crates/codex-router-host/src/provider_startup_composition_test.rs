@@ -41,6 +41,8 @@ async fn unavailable_provider_start_uses_host_timestamp() {
     .expect("session log");
     let startup = compose_provider_startup(
         vec![disabled],
+        None,
+        None,
         session_log,
         None,
         &identity,
@@ -114,6 +116,8 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
     .expect("session log");
     let startup = compose_provider_startup(
         vec![ExternalProviderStartup::Launch(binding)],
+        None,
+        None,
         session_log,
         Some(Arc::new(Mutex::new(store))),
         &identity,

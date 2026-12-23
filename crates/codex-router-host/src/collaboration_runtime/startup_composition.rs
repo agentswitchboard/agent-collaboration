@@ -153,6 +153,30 @@ impl CollaborationRuntime {
     }
 
     #[cfg(feature = "runtime-test-support")]
+    pub async fn start_with_account_providers(
+        inputs: CollaborationRuntimeInputs,
+        clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
+        account_root: Option<std::path::PathBuf>,
+        providers: Vec<crate::ExternalProviderStartup>,
+    ) -> io::Result<Self> {
+        Box::pin(Self::start_with_optional_router_proxy_endpoint(
+            account_root,
+            inputs,
+            providers,
+            std::sync::Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
+                RouterExecutableRelation::Match,
+            )),
+            None,
+            None,
+            clock,
+            None,
+            None,
+            false,
+        ))
+        .await
+    }
+
+    #[cfg(feature = "runtime-test-support")]
     pub async fn start_with_test_clock(
         inputs: CollaborationRuntimeInputs,
         worker_clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
@@ -291,8 +315,74 @@ impl CollaborationRuntime {
         // The writer outlives every listener and provider session: it stops last (lifecycle).
         let session_log_lifecycle =
             super::session_log_lifecycle::SessionLogLifecycle::start(session_log_task);
+        let account_notices =
+            Arc::new(crate::harness_accounts_composition::StartupNoticeBridge::default());
+        let (harness_accounts, account_owner) = if let Some(root) = account_root.as_deref() {
+            use switchboard_credentials_store::{
+                CREDENTIALS_DATABASE, MachineEnrollmentMetadataRow, StoredEnrollmentRowMetadata,
+                read_machine_enrollment_row,
+            };
+            let (machine, owner) =
+                match read_machine_enrollment_row(&root.join(CREDENTIALS_DATABASE))
+                    .await
+                    .map_err(io::Error::other)?
+                {
+                    MachineEnrollmentMetadataRow::Found {
+                        machine_id,
+                        enrollment:
+                            StoredEnrollmentRowMetadata::Active {
+                                owner_person_id, ..
+                            },
+                    } => (machine_id, owner_person_id),
+                    #[cfg(feature = "runtime-test-support")]
+                    _ if !enforce_mcp_session_auth => (
+                        String::from(service_id.clone())
+                            .parse()
+                            .map_err(io::Error::other)?,
+                        owner_human_id
+                            .as_ref()
+                            .and_then(|id| id.as_str().parse().ok()),
+                    ),
+                    _ => {
+                        return Err(io::Error::other(
+                            "account routing requires an enrolled machine",
+                        ));
+                    }
+                };
+            let pins = crate::ProviderSessionAccountPinStore::new(
+                provider_store
+                    .clone()
+                    .ok_or_else(|| io::Error::other("missing session pin store"))?,
+                service_id.clone(),
+                machine,
+            );
+            let runtime = crate::harness_accounts_composition::compose_host_accounts(
+                root,
+                &inputs.codex_home,
+                worker_clock.clone(),
+                pins,
+                account_notices.clone(),
+                provider_launches
+                    .iter()
+                    .find_map(|provider| match provider {
+                        crate::ExternalProviderStartup::Launch(binding)
+                            if binding.provider == collaboration_protocol::ProviderKind::Cursor
+                                && binding.launch.executable.is_absolute() =>
+                        {
+                            Some(binding.launch.executable.clone())
+                        }
+                        _ => None,
+                    }),
+            )
+            .await?;
+            (Some(runtime), owner)
+        } else {
+            (None, None)
+        };
         let startup = crate::provider_startup_composition::compose_provider_startup(
             provider_launches,
+            harness_accounts.clone(),
+            account_owner,
             std::sync::Arc::clone(&session_log),
             provider_store.clone(),
             &service_id,
@@ -540,28 +630,18 @@ impl CollaborationRuntime {
             },
         )
         .await?;
-        let harness_accounts = if let Some(root) = account_root {
-            let machine = match message_services.account_machine {
-                Some(machine) => machine,
-                #[cfg(feature = "runtime-test-support")]
-                None if !enforce_mcp_session_auth => String::from(service_id.clone())
-                    .parse()
-                    .map_err(io::Error::other)?,
-                None => {
-                    return Err(io::Error::other(
-                        "account routing requires an enrolled machine",
-                    ));
-                }
-            };
-            let pins = crate::ProviderSessionAccountPinStore::new(
-                provider_store
-                    .clone()
-                    .ok_or_else(|| io::Error::other("missing session pin store"))?,
-                service_id.clone(),
-                machine.clone(),
-            );
+        if let Some(accounts) = &harness_accounts {
+            let pins = accounts.pins.clone();
+            let machine = pins.machine.clone();
+            if enforce_mcp_session_auth
+                && message_services.account_machine.as_ref() != Some(&machine)
+            {
+                return Err(io::Error::other(
+                    "account routing requires an enrolled machine",
+                ));
+            }
             let bridge = crate::AccountExhaustionNoticeBridge {
-                pins: pins.clone(),
+                pins,
                 supervisor: external_provider_supervisor.as_ref().map(Arc::downgrade),
                 codex: crate::codex_app_server_notice_delivery::CodexAppServerNoticeAdapter::new(
                     host_text_routes.codex_route.clone(),
@@ -578,19 +658,9 @@ impl CollaborationRuntime {
                 messages: message_services.account_messages,
                 credentials: message_services.account_credentials,
             };
-            Some(
-                crate::harness_accounts_composition::compose_host_accounts(
-                    &root,
-                    &inputs.codex_home,
-                    worker_clock.clone(),
-                    pins,
-                    bridge,
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
+
+            account_notices.attach(bridge)?;
+        }
         if let (Some(slot), Some(runtime)) = (gate, &harness_accounts) {
             let pin_gate: Arc<dyn crate::provider_cache_warm::WarmAccountPinGate> = runtime.clone();
             slot.set(Arc::downgrade(&pin_gate))

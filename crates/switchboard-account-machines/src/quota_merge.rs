@@ -49,6 +49,9 @@ pub fn merge_quota_health(
     }
 
     let mut merged = incoming.clone();
+    if incoming.rate_limit_reached_type.is_none() {
+        merged.reset_at_ms = old.reset_at_ms;
+    }
     let mut refresh = false;
     if old.ordinary_usage_allowed == Some(false) {
         refresh |= incoming.ordinary_usage_allowed == Some(true);

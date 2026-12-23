@@ -28,6 +28,8 @@ members = [
     "crates/switchboard-account-store",
     "crates/switchboard-account-controller",
     "crates/codex-account-adapter",
+    "crates/grok-account-adapter",
+    "crates/cursor-account-adapter",
     "crates/provider-session-machines",
     "crates/switchboard-approval-holder",
     "crates/switchboard-approval-custody",
@@ -139,10 +141,12 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+grok-account-adapter = { path = "crates/grok-account-adapter", version = "0.1.253" }
+cursor-account-adapter = { path = "crates/cursor-account-adapter", version = "0.1.253" }
 codex-account-adapter = { path = "crates/codex-account-adapter", version = "0.1.253" }
 switchboard-account-contracts = { path = "crates/switchboard-account-contracts", version = "0.1.253" }
 switchboard-account-machines = { path = "crates/switchboard-account-machines", version = "0.1.253" }
-switchboard-credential-custody = { path = "crates/switchboard-credential-custody" }
+switchboard-credential-custody = { path = "crates/switchboard-credential-custody", version = "0.1.253" }
 switchboard-account-store = { path = "crates/switchboard-account-store", version = "0.1.253" }
 switchboard-account-controller = { path = "crates/switchboard-account-controller", version = "0.1.253" }
 approval-request-protocol = { path = "crates/approval-request-protocol", version = "0.1.158" }

@@ -39,6 +39,8 @@ pub use handoff_identity::*;
 pub use held_vault::HeldVaultCustodyPort;
 pub use keychain_backend::*;
 pub use onboarding_handoff::*;
+#[cfg(unix)]
+pub use private_directory::{ensure_private_child, ensure_private_directory};
 pub use sealed_envelope::encode_lp_fields;
 #[cfg(unix)]
 pub use sealed_file::*;

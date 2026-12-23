@@ -1,0 +1,295 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Abort the fixture on invalid setup or unexpected results."
+)]
+use cursor_account_adapter::{
+    CursorAccountAdapter, CursorAdapterError as Error, CursorCliPort, CursorProfileHomeManager,
+    SystemCursorCliPort,
+};
+use router_clock::ManualClock;
+use std::{
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+    sync::Arc,
+};
+use switchboard_account_contracts::{
+    AccountCredentialCustodyPort, AccountDirectoryLockPort, AccountHarnessKind, AccountProfile,
+    AccountProfileId, AdapterPortError, CommercialCredentialDelivery, CommercialLeaseOutcome,
+    CredentialClass, DoorEpoch, HarnessAccountAdapter, LaunchMode, LeaseId, PersonId,
+    PrincipalSlotId, ProfileAdminStatus, ProfileHomeKind,
+};
+use switchboard_credential_custody::{
+    CoreDataKeyCustody, DataKeyCreation, HarnessToken, HarnessTokenSealer, HeldVaultCustodyPort,
+    SealedFileCustodyBackend,
+};
+use zeroize::Zeroizing;
+
+fn id(n: u8) -> AccountProfileId {
+    AccountProfileId::new_v7(1, [n; 10])
+}
+fn owner() -> PersonId {
+    String::from(id(2)).parse().unwrap()
+}
+fn profile() -> AccountProfile {
+    AccountProfile {
+        profile_id: id(1),
+        label: "fixture".to_owned().try_into().unwrap(),
+        harness: AccountHarnessKind::Cursor,
+        home: ProfileHomeKind::ManagedIsolated,
+        credential: CredentialClass::Personal {
+            owner_person_id: owner(),
+        },
+        admin_status: ProfileAdminStatus::Enabled,
+        weekly_quota_floor_bps: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+        principal_slot_id: Some(PrincipalSlotId::new_v7(1, [3; 10])),
+    }
+}
+fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    (temp, root)
+}
+fn homes(root: &Path) -> CursorProfileHomeManager {
+    CursorProfileHomeManager::new(root, root.parent().unwrap()).unwrap()
+}
+fn adapter<V: AccountCredentialCustodyPort + Send + Sync>(
+    root: &Path,
+    vault: V,
+) -> CursorAccountAdapter<SystemCursorCliPort, V> {
+    let backend = Arc::new(SealedFileCustodyBackend::open(root.join("custody"), 100).unwrap());
+    let sealer = HarnessTokenSealer::from_key(
+        CoreDataKeyCustody::new(backend.as_ref(), backend.store_id())
+            .load(DataKeyCreation::MayCreate)
+            .unwrap(),
+    );
+    CursorAccountAdapter::new(
+        homes(root),
+        Arc::new(ManualClock::new(
+            chrono::DateTime::from_timestamp_millis(100).unwrap(),
+        )),
+        "/usr/bin/false".into(),
+        SystemCursorCliPort,
+        vault,
+        backend,
+        Arc::new(sealer),
+    )
+    .with_requester(owner())
+}
+#[tokio::test]
+async fn only_managed_homes_are_private_and_exclusively_locked() {
+    let (_dir, root) = fixture();
+    let manager = homes(&root);
+    let mut p = profile();
+    let home = manager.prepare_profile_home(&p).unwrap();
+    assert_eq!(
+        home.root(),
+        root.join("harness-profiles/cursor")
+            .join(String::from(id(1)))
+    );
+    for dir in [
+        home.root().to_owned(),
+        home.xdg_config(),
+        home.xdg_data(),
+        home.plugin_dir(),
+    ] {
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o7777, 0o700);
+    }
+    let lock = manager.lock_directory(&p).await.unwrap();
+    assert!(manager.lock_directory(&p).await.is_err());
+    drop(lock);
+    let _lock = manager.lock_directory(&p).await.unwrap();
+    p.home = ProfileHomeKind::DefaultHome;
+    assert_eq!(manager.prepare_profile_home(&p), Err(Error::OutsideScope));
+    p.home = ProfileHomeKind::ManagedIsolated;
+    p.harness = AccountHarnessKind::Codex;
+    assert_eq!(manager.prepare_profile_home(&p), Err(Error::OutsideScope));
+    assert!(CursorProfileHomeManager::new(&root, &root).is_err());
+    assert!(CursorProfileHomeManager::new(&root.join(".."), &root).is_err());
+    let next = home.root().parent().unwrap().join(String::from(id(4)));
+    symlink(home.root(), &next).unwrap();
+    p = profile();
+    p.profile_id = id(4);
+    assert_eq!(
+        manager.prepare_profile_home(&p),
+        Err(Error::UnsafeDirectory)
+    );
+    std::fs::set_permissions(home.xdg_data(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        manager.prepare_profile_home(&profile()),
+        Err(Error::UnsafeDirectory)
+    );
+}
+
+struct SuspendedLease;
+impl AccountCredentialCustodyPort for SuspendedLease {
+    async fn acquire_commercial_lease(
+        &self,
+        _: &AccountProfile,
+    ) -> Result<CommercialLeaseOutcome, AdapterPortError> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_pending_lease_fences_the_start_and_releases_the_directory() {
+    use std::task::{Context, Poll, Waker};
+    let (_temp, root) = fixture();
+    let mut p = profile();
+    p.credential = CredentialClass::OrgCommercial {
+        organization_id: "fixture".into(),
+        workspace_id: String::from(id(8)).parse().unwrap(),
+    };
+    let coordinator = cursor_account_adapter::CursorSessionCoordinator::new(
+        adapter(&root, SuspendedLease),
+        std::time::Duration::from_secs(1),
+    );
+    let session = workspace_ids::SessionRef {
+        machine_id: String::from(id(1)).parse().unwrap(),
+        session_id: "pending".parse().unwrap(),
+    };
+    let person = owner();
+    let mut task = Box::pin(coordinator.prepare_session(&p, &person, &session, LaunchMode::Create));
+    assert!(matches!(
+        task.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Pending
+    ));
+    assert_eq!(
+        coordinator.runtime_status(p.profile_id).unwrap(),
+        (false, None)
+    );
+    assert!(homes(&root).lock_directory(&p).await.is_err());
+    drop(task);
+    assert_eq!(
+        coordinator.runtime_status(p.profile_id).unwrap(),
+        (false, Some(1100))
+    );
+    let _reacquired = homes(&root).lock_directory(&p).await.unwrap();
+}
+
+struct Lease(i64);
+impl AccountCredentialCustodyPort for Lease {
+    async fn acquire_commercial_lease(
+        &self,
+        p: &AccountProfile,
+    ) -> Result<CommercialLeaseOutcome, AdapterPortError> {
+        assert!(matches!(
+            p.credential,
+            CredentialClass::OrgCommercial { .. }
+        ));
+        Ok(CommercialLeaseOutcome::Active {
+            lease_id: LeaseId::new_v7(1, [4; 10]),
+            expires_at_ms: self.0,
+            delivery: CommercialCredentialDelivery::DirectApiKeyLease {
+                env_vars: Zeroizing::new(vec![(
+                    "CURSOR_API_KEY".into(),
+                    "commercial-marker".into(),
+                )]),
+            },
+        })
+    }
+}
+
+#[tokio::test]
+async fn personal_keys_are_sealed_and_never_use_commercial_custody() {
+    let (_dir, root) = fixture();
+    let p = profile();
+    let a = adapter(&root, Lease(0));
+    a.store_personal_api_key(&p, &HarnessToken::copy_from("personal-marker").unwrap())
+        .unwrap();
+    drop(a);
+    let reopened = adapter(&root, Lease(0));
+    let epoch = DoorEpoch::initial().next().unwrap();
+    let spec = reopened
+        .launch_spec(&p, epoch, LaunchMode::Create)
+        .await
+        .unwrap();
+    assert_eq!(spec.door_epoch, epoch);
+    assert_eq!(
+        spec.arguments,
+        vec![
+            "--plugin-dir".to_owned(),
+            spec.home.plugin_dir().to_str().unwrap().to_owned()
+        ]
+    );
+    assert!(
+        spec.environment
+            .entries()
+            .iter()
+            .any(|(k, v)| k == "CURSOR_API_KEY" && v == "personal-marker")
+    );
+    assert!(!format!("{spec:?}").contains("personal-marker"));
+    let foreign = String::from(id(5)).parse().unwrap();
+    assert!(matches!(
+        reopened
+            .launch_for(&p, Some(&foreign), epoch, LaunchMode::Create)
+            .await,
+        Err(Error::OutsideScope)
+    ));
+    assert!(matches!(
+        reopened.extract_oauth_token(&p),
+        Err(Error::OAuthExtractionRefused)
+    ));
+    assert_eq!(
+        reopened.probe_auth(&p).await.unwrap(),
+        switchboard_account_contracts::AuthProbeResult::Unavailable
+    );
+    assert!(!reopened.policy().supports_quota_telemetry);
+    assert_eq!(
+        reopened.probe_quota(&p).await,
+        Err(AdapterPortError::NotSupported)
+    );
+}
+
+#[tokio::test]
+async fn active_lease_is_required_and_expiry_is_inclusive() {
+    let (_dir, root) = fixture();
+    let mut p = profile();
+    p.credential = CredentialClass::OrgCommercial {
+        organization_id: "fixture".into(),
+        workspace_id: String::from(id(8)).parse().unwrap(),
+    };
+    let epoch = DoorEpoch::initial().next().unwrap();
+    assert!(matches!(
+        adapter(&root, HeldVaultCustodyPort)
+            .launch_for(&p, None, epoch, LaunchMode::Create)
+            .await,
+        Err(Error::VaultSeamUnavailable)
+    ));
+    for expires in [99, 100, 101] {
+        let result = adapter(&root, Lease(expires))
+            .launch_for(&p, None, epoch, LaunchMode::Create)
+            .await;
+        if expires <= 100 {
+            assert_eq!(result.unwrap_err(), Error::LeaseExpired);
+        } else {
+            let spec = result.unwrap();
+            assert!(
+                spec.environment
+                    .entries()
+                    .iter()
+                    .any(|(_, v)| v == "commercial-marker")
+            );
+            assert!(!format!("{spec:?}").contains("commercial-marker"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn system_cli_passes_the_required_probe_and_login_arguments() {
+    let (_dir, root) = fixture();
+    let home = homes(&root).prepare_profile_home(&profile()).unwrap();
+    let echo = Path::new("/bin/echo");
+    let args = SystemCursorCliPort
+        .probe_status_json(&home, echo)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::str::from_utf8(&args).unwrap().trim(),
+        "status --format json"
+    );
+    let login = SystemCursorCliPort.start_login(&home, echo).await.unwrap();
+    assert_eq!(std::str::from_utf8(&login).unwrap().trim(), "login");
+}

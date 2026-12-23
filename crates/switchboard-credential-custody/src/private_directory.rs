@@ -15,6 +15,34 @@ use zeroize::Zeroizing;
 
 const LOCK: &str = ".custody.lock";
 
+pub fn ensure_private_directory(path: &Path) -> Result<(), CustodyError> {
+    PrivateDirectory::open(path, 0, DataKeyCreation::MayCreate).map(drop)
+}
+
+/// Open a single child of an already verified profile directory without following links.
+pub fn ensure_private_child(parent: &File, name: &str) -> Result<File, CustodyError> {
+    if Path::new(name).file_name() != Some(name.as_ref()) || name.contains('/') {
+        return Err(CustodyError::UnsafeStorage);
+    }
+    match fs::mkdirat(parent, name, Mode::from_raw_mode(0o700)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(_) => return Err(CustodyError::UnsafeStorage),
+    }
+    let fd = fs::openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| CustodyError::UnsafeStorage)?;
+    let child = PrivateDirectory {
+        directory: File::from(fd),
+        opened_at_ms: 0,
+    };
+    child.verify_root()?;
+    Ok(child.directory)
+}
+
 pub(crate) struct PrivateDirectory {
     directory: File,
     opened_at_ms: u64,

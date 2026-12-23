@@ -125,6 +125,8 @@ pub struct ProfileQuotaHealth {
     pub ordinary_usage_allowed: Option<bool>,
     pub spend_control_reached: Option<bool>,
     pub rate_limit_reached_type: Option<RateLimitReachedType>,
+    /// Account-wide retry deadline when the provider supplies no window utilization.
+    pub reset_at_ms: Option<i64>,
     pub windows: Vec<QuotaWindow>,
     pub credits_unlimited: Option<bool>,
     pub buckets: BTreeMap<String, BucketQuotaHealth>,

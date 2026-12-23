@@ -1,0 +1,51 @@
+use crate::{GrokAdapterError as Error, GrokLaunchEnvironment, GrokProfileHome};
+use std::{path::Path, process::Stdio};
+use zeroize::Zeroizing;
+pub type CliOutput = Result<Zeroizing<Vec<u8>>, Error>;
+pub trait GrokCliPort: Send + Sync {
+    fn probe_usage_json(
+        &self,
+        home: &GrokProfileHome,
+        executable: &Path,
+    ) -> impl Future<Output = CliOutput> + Send;
+    fn probe_auth_status(
+        &self,
+        home: &GrokProfileHome,
+        executable: &Path,
+    ) -> impl Future<Output = CliOutput> + Send;
+    fn start_device_login(
+        &self,
+        home: &GrokProfileHome,
+        executable: &Path,
+    ) -> impl Future<Output = CliOutput> + Send;
+}
+pub struct SystemGrokCliPort;
+async fn invoke(home: &GrokProfileHome, exe: &Path, args: &[&str]) -> CliOutput {
+    let env = GrokLaunchEnvironment::isolated(home)?;
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.kill_on_drop(true)
+        .env_clear()
+        .envs(env.entries().iter().map(|(k, v)| (k, v)))
+        .current_dir(home.root())
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.arg("--leader-socket").arg(home.leader_socket());
+    let output = cmd.output().await.map_err(|_| Error::Unavailable)?;
+    let bytes = Zeroizing::new(output.stdout);
+    if !output.status.success() {
+        return Err(Error::Unavailable);
+    }
+    Ok(bytes)
+}
+impl GrokCliPort for SystemGrokCliPort {
+    async fn probe_usage_json(&self, home: &GrokProfileHome, exe: &Path) -> CliOutput {
+        invoke(home, exe, &["usage", "--json"]).await
+    }
+    async fn probe_auth_status(&self, home: &GrokProfileHome, exe: &Path) -> CliOutput {
+        self.probe_usage_json(home, exe).await
+    }
+    async fn start_device_login(&self, home: &GrokProfileHome, exe: &Path) -> CliOutput {
+        invoke(home, exe, &["login", "--device-auth"]).await
+    }
+}

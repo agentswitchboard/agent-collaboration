@@ -15,7 +15,9 @@ use switchboard_account_controller::*;
 use switchboard_account_store::HARNESS_ACCOUNTS_DATABASE;
 use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
 use workspace_ids::SessionRef;
+mod cursor_startup;
 mod delivery;
+mod managed_profiles;
 mod warm_scope;
 
 fn key(value: u8) -> AccountProfileId {
@@ -169,7 +171,16 @@ impl Fixture {
                     .to_owned()
                     .try_into()
                     .unwrap(),
-                endpoint_id: "codex-local".to_owned().try_into().unwrap(),
+                endpoint_id: match self.scope.harness {
+                    AccountHarnessKind::Codex => "codex-local",
+                    AccountHarnessKind::GrokBuild => "grok-local",
+                    AccountHarnessKind::Cursor => "cursor-local",
+                    AccountHarnessKind::Claude => "claude-local",
+                    AccountHarnessKind::Antigravity => "antigravity-local",
+                }
+                .to_owned()
+                .try_into()
+                .unwrap(),
             },
             session_id: id.to_owned().try_into().unwrap(),
         };
