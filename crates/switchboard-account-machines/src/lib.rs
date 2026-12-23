@@ -10,6 +10,7 @@ mod reservation;
 mod run_rate;
 mod runtime_lifecycle_machine;
 mod selection;
+mod vault_lease_machine;
 mod weighted_deficit;
 
 pub use burn_down::*;
@@ -21,6 +22,7 @@ pub use reservation::*;
 pub use run_rate::*;
 pub use runtime_lifecycle_machine::*;
 pub use selection::*;
+pub use vault_lease_machine::*;
 pub use weighted_deficit::*;
 
 use state_machine_core::{EventTag, RefusalTag, StateTag, Transition, TransitionError};
@@ -30,6 +32,7 @@ pub enum AccountRefusal {
     RestartBackoff,
     EpochExhausted,
     ConflictingRevision,
+    InvalidLeaseWindow,
 }
 
 impl RefusalTag for AccountRefusal {
@@ -38,6 +41,7 @@ impl RefusalTag for AccountRefusal {
             Self::RestartBackoff => "restart_backoff",
             Self::EpochExhausted => "epoch_exhausted",
             Self::ConflictingRevision => "conflicting_revision",
+            Self::InvalidLeaseWindow => "invalid_lease_window",
         }
     }
 }

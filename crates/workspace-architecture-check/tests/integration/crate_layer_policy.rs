@@ -1,7 +1,8 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 74] = [
+const LAYER_POLICY: [(&str, &[&str]); 75] = [
+    workspace_boundaries::CREDENTIAL_CUSTODY,
     workspace_boundaries::CODEX_ACCOUNT_ADAPTER,
     workspace_boundaries::ACCOUNT_CONTRACTS,
     workspace_boundaries::ACCOUNT_MACHINES,

@@ -215,7 +215,12 @@ pub(super) const ACCOUNT_CONTRACTS: (&str, &[&str]) =
     ("switchboard-account-contracts", &["workspace-ids"]);
 pub(super) const ACCOUNT_MACHINES: (&str, &[&str]) = (
     "switchboard-account-machines",
-    &["state-machine-core", ACCOUNT_CONTRACTS.0],
+    &["state-machine-core", ACCOUNT_CONTRACTS.0, "workspace-ids"],
+);
+
+pub(super) const CREDENTIAL_CUSTODY: (&str, &[&str]) = (
+    "switchboard-credential-custody",
+    &[ACCOUNT_CONTRACTS.0, "workspace-ids"],
 );
 
 pub(super) const ACCOUNT_STORE: (&str, &[&str]) = (
@@ -307,13 +312,91 @@ pub(super) use checks::{
     check_harness_layers, is_effectful,
 };
 
-const ACCOUNT_LAYERS: [(&str, &[&str]); 5] = [
+const ACCOUNT_LAYERS: [(&str, &[&str]); 6] = [
+    CREDENTIAL_CUSTODY,
     ACCOUNT_CONTRACTS,
     ACCOUNT_MACHINES,
     ACCOUNT_STORE,
     ACCOUNT_CONTROLLER,
     CODEX_ACCOUNT_ADAPTER,
 ];
+
+#[test]
+fn custody_normal_and_build_trees_exclude_drivers_and_legacy_crypto() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let package = CREDENTIAL_CUSTODY.0;
+    for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+        check_package_tree(&root, package, Some(target)).unwrap();
+    }
+    for forbidden in [
+        "codex-router-proxy",
+        "codex-router-secret-store",
+        "ring",
+        "sha2",
+        "tokio",
+        "sqlx",
+        "sqlx-core",
+    ] {
+        let tree = format!("{package} v1\tdefault\t\nintermediate v2\t\t\n{forbidden} v3\t\t");
+        let error = check_package_tree_output(&tree, &[], package).unwrap_err();
+        assert!(error.to_string().contains(forbidden), "{error}");
+    }
+    for feature in ["keychain-test-guard", "test-support"] {
+        let tree = format!("{package} v1\tdefault,{feature}\t (*)");
+        let error = check_package_tree_output(&tree, &[], package).unwrap_err();
+        assert!(error.to_string().contains(feature), "{error}");
+    }
+}
+
+#[test]
+fn shipping_trees_exclude_custody_test_features() {
+    for package in ["codex-router-cli", "agent-collaboration"] {
+        for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+            let tree = production_tree(package, target);
+            for line in tree.lines() {
+                let name = line.split_whitespace().next().unwrap();
+                let features = line.split('|').nth(1).unwrap();
+                assert!(
+                    !features
+                        .split(',')
+                        .any(|f| matches!(f, "test-support" | "keychain-test-guard"))
+                        && !name.ends_with("-test-support"),
+                    "{package} {target}: {line}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn production_tree(package: &str, target: &str) -> String {
+    let output = std::process::Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--locked",
+            "--offline",
+            "-p",
+            package,
+            "--target",
+            target,
+            "-e",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}|{f}|",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tree = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(tree.split_whitespace().next(), Some(package));
+    tree
+}
 
 #[test]
 fn account_layers_never_reach_the_proxy() {

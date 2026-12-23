@@ -24,6 +24,7 @@ members = [
     "crates/state-machine-core",
     "crates/switchboard-account-contracts",
     "crates/switchboard-account-machines",
+    "crates/switchboard-credential-custody",
     "crates/switchboard-account-store",
     "crates/switchboard-account-controller",
     "crates/codex-account-adapter",
@@ -141,6 +142,7 @@ publish = false
 codex-account-adapter = { path = "crates/codex-account-adapter", version = "0.1.253" }
 switchboard-account-contracts = { path = "crates/switchboard-account-contracts", version = "0.1.253" }
 switchboard-account-machines = { path = "crates/switchboard-account-machines", version = "0.1.253" }
+switchboard-credential-custody = { path = "crates/switchboard-credential-custody" }
 switchboard-account-store = { path = "crates/switchboard-account-store", version = "0.1.253" }
 switchboard-account-controller = { path = "crates/switchboard-account-controller", version = "0.1.253" }
 approval-request-protocol = { path = "crates/approval-request-protocol", version = "0.1.158" }
@@ -298,6 +300,7 @@ specta-serde = "=0.0.15"
 specta-typescript = "=0.0.15"
 sqlx-macros-core = { version = "=0.9.0", default-features = false }
 syn = { version = "2.0.118", features = ["full", "parsing"] }
+tempfile = "3.27.0"
 thiserror = "2.0.18"
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "process", "io-util"] }
 tokio-rustls = { version = "=0.26.4", default-features = false, features = ["aws_lc_rs", "tls12"] }

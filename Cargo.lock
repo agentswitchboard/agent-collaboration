@@ -6350,6 +6350,7 @@ dependencies = [
  "switchboard-account-contracts",
  "thiserror 2.0.18",
  "uuid",
+ "workspace-ids",
 ]
 
 [[package]]
@@ -6486,6 +6487,25 @@ dependencies = [
  "serde_json",
  "workspace-ids",
  "workspace-model",
+]
+
+[[package]]
+name = "switchboard-credential-custody"
+version = "0.1.253"
+dependencies = [
+ "apple-native-keyring-store",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "keyring-core",
+ "rustix",
+ "security-framework",
+ "switchboard-account-contracts",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tracing",
+ "uuid",
+ "workspace-ids",
+ "zeroize",
 ]
 
 [[package]]

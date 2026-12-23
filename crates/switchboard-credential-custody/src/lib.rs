@@ -1,0 +1,47 @@
+//! Local secret custody and single-use onboarding handoffs.
+#![cfg_attr(
+    not(feature = "test-support"),
+    doc = r#"
+The default library exposes neither an in-memory secret store nor a browser sealer.
+
+```compile_fail,E0432
+use switchboard_credential_custody::MemorySecretCustodyBackend;
+```
+
+```compile_fail,E0432
+use switchboard_credential_custody::seal_onboarding_secret_for_challenge;
+```
+"#
+)]
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+
+mod custody_backend;
+mod data_key;
+mod error;
+mod handoff_identity;
+mod held_vault;
+mod keychain_backend;
+mod onboarding_handoff;
+#[cfg(unix)]
+mod private_directory;
+mod sealed_envelope;
+#[cfg(unix)]
+mod sealed_file;
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
+mod typed_sealers;
+
+pub use custody_backend::*;
+pub use data_key::*;
+pub use error::*;
+pub use handoff_identity::*;
+pub use held_vault::HeldVaultCustodyPort;
+pub use keychain_backend::*;
+pub use onboarding_handoff::*;
+pub use sealed_envelope::encode_lp_fields;
+#[cfg(unix)]
+pub use sealed_file::*;
+#[cfg(any(test, feature = "test-support"))]
+pub use test_support::*;
+pub use typed_sealers::*;
