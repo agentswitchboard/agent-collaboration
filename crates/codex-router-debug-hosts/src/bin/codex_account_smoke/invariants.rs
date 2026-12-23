@@ -101,6 +101,11 @@ pub(super) struct Snapshot {
     auth: Option<Fingerprint>,
 }
 impl Snapshot {
+    #[cfg(test)]
+    pub(super) fn for_test(routers: Processes, auth: Option<Fingerprint>) -> Self {
+        Self { routers, auth }
+    }
+
     pub fn capture(home: &Path) -> io::Result<Self> {
         let routers = processes()?;
         if routers.is_empty() {

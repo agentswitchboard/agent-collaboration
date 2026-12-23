@@ -239,6 +239,62 @@ async fn add(ports: &Ports, scope: &ExhaustionScope, key: u8) -> Id {
 }
 
 #[tokio::test]
+async fn cache_warm_preserves_load_and_refuses_an_unavailable_pin_without_failover_or_hooks() {
+    let ports = Ports::default();
+    let (person, scope) = scope(1);
+    let req = personal_pool(&person, &scope);
+    let ctrl = controller(&ports, 0);
+    let session = session(&scope, "warm");
+    let a = add(&ports, &scope, 1).await;
+    let (selected, _active) = ctrl
+        .select_and_pin_new_session(&req, &session, None, true)
+        .await
+        .unwrap();
+    assert_eq!(selected, a);
+    let b = add(&ports, &scope, 2).await;
+    let loads = || [a, b].map(|id| ctrl.load_snapshot_for(id).unwrap());
+    let baseline = loads();
+    assert_eq!(baseline[0].active_sessions, 1);
+    assert_eq!(baseline[1], Default::default());
+    let assert_neutral = || {
+        assert_eq!(loads(), baseline);
+        assert!(ports.0.events.lock().unwrap().is_empty());
+    };
+
+    let (pin, guard) = ctrl.acquire_cache_warm_pin(&req, &session).await.unwrap();
+    assert_eq!(pin, a);
+    assert_neutral();
+    drop(guard);
+    assert_neutral();
+
+    let assert_refused = async |reason| {
+        assert!(
+            matches!(
+                ctrl.acquire_cache_warm_pin(&req, &session).await,
+                Err(ControllerError::Pinned(error)) if error.profile_id == a && error.reason == reason
+            ),
+            "expected the warm pin on A to be refused for {reason:?}"
+        );
+        assert_eq!(ports.pinned_profile(&session).await.unwrap(), Some(a));
+        assert_neutral();
+    };
+    for (status, reason) in [
+        (Admin::Draining, Reason::Draining),
+        (Admin::Disabled, Reason::Disabled),
+        (Admin::Retired, Reason::Retired),
+    ] {
+        ctrl.set_admin_status(a, status).await.unwrap();
+        assert_refused(reason).await;
+    }
+
+    ctrl.set_admin_status(a, Admin::Enabled).await.unwrap();
+    ctrl.observe_quota(&req, a, quota(100), Kind::AuthoritativeFull, false)
+        .await
+        .unwrap();
+    assert_refused(Reason::RateLimitReached).await;
+}
+
+#[tokio::test]
 async fn sixth_harness_balances_concurrent_creates_and_never_reselects_a_pin() {
     let ports = Ports::default();
     let (person, scope) = scope(1);

@@ -1,6 +1,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 use super::*;
 use invariants::{fingerprint, routers, verify_processes};
+use std::fs;
 
 #[test]
 fn process_guard_checks_birth_even_when_pid_is_reused() {
@@ -28,7 +29,7 @@ fn native_provider_and_proxy_refusal() {
     }
 }
 #[test]
-fn state_root_rejects_aliases_and_fingerprint_detects_same_size_edits() {
+fn state_root_rejects_aliases_and_protected_directories() {
     let home = tempfile::tempdir().unwrap();
     let codex = home.path().join(".codex");
     std::fs::create_dir(&codex).unwrap();
@@ -42,10 +43,43 @@ fn state_root_rejects_aliases_and_fingerprint_detects_same_size_edits() {
     ] {
         assert!(isolated_root(&path, home.path(), &codex).is_err());
     }
-    let path = codex.join("auth.json");
+}
+
+#[test]
+fn snapshot_detects_auth_changes_even_when_size_and_mtime_match() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("auth.json");
+    let snapshot = || {
+        Snapshot::for_test(
+            routers("89 Tue Dec  1 11:12:13 2026 /bin/codex-router host"),
+            fingerprint(&path).unwrap(),
+        )
+    };
     assert!(fingerprint(&path).unwrap().is_none());
-    std::fs::write(&path, b"one").unwrap();
+    let missing = snapshot();
+    fs::write(&path, b"one").unwrap();
+    let original = snapshot();
+    assert_eq!(original.verify(&snapshot()).unwrap(), 1);
+    assert!(missing.verify(&original).is_err());
+
+    let metadata = fs::metadata(&path).unwrap();
+    let before_modified = metadata.modified().unwrap();
     let before = fingerprint(&path).unwrap();
-    std::fs::write(&path, b"two").unwrap();
+    fs::write(&path, b"two").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(before_modified)
+        .unwrap();
+    let after = fs::metadata(&path).unwrap();
+    assert_eq!(after.modified().unwrap(), before_modified);
+    assert_eq!(after.len(), metadata.len());
+    assert_eq!(after.ino(), metadata.ino());
     assert!(before != fingerprint(&path).unwrap());
+    let rewritten = snapshot();
+    assert!(original.verify(&rewritten).is_err());
+
+    fs::remove_file(&path).unwrap();
+    assert!(rewritten.verify(&snapshot()).is_err());
 }
