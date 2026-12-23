@@ -174,10 +174,9 @@ pub async fn run_async() -> i32 {
         )
         .await;
     }
-    let uses_async_dispatch = matches!(
-        &parsed_command,
-        Ok(CliCommand::Quota(_) | CliCommand::HarnessAccount(_))
-    ) || matches!(&parsed_command, Ok(CliCommand::Host(_)))
+    let uses_async_dispatch = matches!(&parsed_command, Ok(CliCommand::Quota(_)))
+        || matches!(&parsed_command, Ok(CliCommand::HarnessAccount(_)))
+        || matches!(&parsed_command, Ok(CliCommand::Host(_)))
         || matches!(&parsed_command, Ok(CliCommand::Doctor(_)))
         || matches!(&parsed_command, Ok(CliCommand::Session(_)));
     #[cfg(unix)]
