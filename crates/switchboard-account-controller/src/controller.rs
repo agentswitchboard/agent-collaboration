@@ -1,0 +1,548 @@
+use crate::{
+    exhaustion_episodes::ExhaustionEpisodeTracker,
+    pool::{AccountAdapterRegistry, PoolRequest, RuntimeStatus, loads},
+};
+use router_clock::RuntimeClock;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, MutexGuard},
+};
+use switchboard_account_contracts::{
+    AccountProfileId, AccountProfileStorePort, AccountRouterHookEvent as Event,
+    AccountRouterHookEventId, AccountRouterHookPort, AdapterPortError, ExhaustionEpisodeId,
+    ExhaustionScope, InvalidWeeklyQuotaFloor, ObservationId, ProfileAdminStatus,
+    ProfileQuotaHealth, QuotaRunRateObservation, QuotaUpdateKind, ReservationId,
+    SessionPinStorePort, WeeklyQuotaFloorBps,
+};
+use switchboard_account_machines::{
+    AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, HealthEvent,
+    PinnedProfileError, PrincipalHealth, QuotaRunRateEstimator, ReservationBook,
+    SelectionCandidate, SelectionError, WeightedDeficitSelector, acquire_pinned_profile,
+    quota_capacity, select_for_new_session, time_left,
+};
+use workspace_ids::SessionRef;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ControllerError {
+    #[error(transparent)]
+    Port(#[from] AdapterPortError),
+    #[error(transparent)]
+    Selection(#[from] SelectionError),
+    #[error(transparent)]
+    Pinned(#[from] PinnedProfileError),
+    #[error(transparent)]
+    Floor(#[from] InvalidWeeklyQuotaFloor),
+    #[error("no matching profile or session in this pool")]
+    OutsideScope,
+    #[error("stale quota observation")]
+    Stale,
+}
+
+#[derive(Default)]
+struct Balancer {
+    book: ReservationBook,
+    selectors: BTreeMap<ExhaustionScope, WeightedDeficitSelector>,
+}
+type SharedBalancer = Arc<Mutex<Balancer>>;
+
+#[must_use = "hold the reservation while the session is active"]
+pub struct ReservationGuard {
+    balancer: SharedBalancer,
+    id: Option<ReservationId>,
+}
+impl Drop for ReservationGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.id
+            && let Ok(mut balancer) = self.balancer.lock()
+        {
+            balancer.book.release(id);
+        }
+    }
+}
+
+pub struct AccountController<Store, Pins, Hooks, Adapters> {
+    clock: Arc<dyn RuntimeClock>,
+    entropy: Box<dyn Fn() -> [u8; 10] + Send + Sync>,
+    store: Store,
+    pins: Pins,
+    hooks: Hooks,
+    adapters: Adapters,
+    balancer: SharedBalancer,
+    health: Mutex<BTreeMap<AccountProfileId, AccountHealth>>,
+    episodes: ExhaustionEpisodeTracker,
+    estimator: QuotaRunRateEstimator,
+}
+
+impl<
+    Store: AccountProfileStorePort,
+    Pins: SessionPinStorePort,
+    Hooks: AccountRouterHookPort,
+    Adapters: AccountAdapterRegistry,
+> AccountController<Store, Pins, Hooks, Adapters>
+{
+    pub fn new(
+        clock: Arc<dyn RuntimeClock>,
+        entropy: impl Fn() -> [u8; 10] + Send + Sync + 'static,
+        store: Store,
+        pins: Pins,
+        hooks: Hooks,
+        adapters: Adapters,
+        freshness_window_ms: i64,
+    ) -> Self {
+        Self {
+            clock,
+            entropy: Box::new(entropy),
+            store,
+            pins,
+            hooks,
+            adapters,
+            balancer: SharedBalancer::default(),
+            health: Mutex::default(),
+            episodes: ExhaustionEpisodeTracker::default(),
+            estimator: QuotaRunRateEstimator::new(freshness_window_ms),
+        }
+    }
+    fn now(&self) -> i64 {
+        self.clock.utc_now().timestamp_millis()
+    }
+    fn event_id(&self, at: i64) -> AccountRouterHookEventId {
+        AccountRouterHookEventId::new_v7(at.unsigned_abs(), (self.entropy)())
+    }
+    fn lock(&self) -> Result<MutexGuard<'_, Balancer>, ControllerError> {
+        self.balancer
+            .lock()
+            .map_err(|_| AdapterPortError::Unavailable.into())
+    }
+
+    pub async fn set_weekly_floor(
+        &self,
+        id: AccountProfileId,
+        bps: Option<u16>,
+    ) -> Result<(), ControllerError> {
+        let floor = bps.map(WeeklyQuotaFloorBps::try_from).transpose()?;
+        Ok(self.store.set_weekly_floor(id, floor, self.now()).await?)
+    }
+    pub async fn set_admin_status(
+        &self,
+        id: AccountProfileId,
+        status: ProfileAdminStatus,
+    ) -> Result<(), ControllerError> {
+        Ok(self.store.set_admin_status(id, status, self.now()).await?)
+    }
+
+    async fn pool(
+        &self,
+        request: &PoolRequest<'_>,
+        now: i64,
+    ) -> Result<Vec<SelectionCandidate>, ControllerError> {
+        if !request.authorized() {
+            return Err(ControllerError::OutsideScope);
+        }
+        let mut candidates = Vec::new();
+        for profile in self
+            .store
+            .list_profiles(request.scope.harness)
+            .await?
+            .into_iter()
+            .filter(|p| request.allows(p))
+        {
+            let id = profile.profile_id;
+            // An administratively closed profile may already have no runtime.
+            // Its absence must not prevent a healthy sibling from serving.
+            let runtime = if matches!(
+                profile.admin_status,
+                ProfileAdminStatus::Disabled | ProfileAdminStatus::Retired
+            ) {
+                None
+            } else {
+                self.adapters.runtime_status(&profile).await.ok()
+            };
+            let runtime = runtime.unwrap_or(RuntimeStatus {
+                principal: PrincipalHealth::Unavailable,
+                runtime_alive: false,
+                cooldown_until_ms: None,
+            });
+            let previous = self
+                .health
+                .lock()
+                .map_err(|_| AdapterPortError::Unavailable)?
+                .get(&id)
+                .and_then(|h| h.quota.clone());
+            let quota = match previous {
+                Some(health) => Some(health),
+                None if runtime.principal != PrincipalHealth::Authenticated
+                    || !runtime.runtime_alive =>
+                {
+                    None
+                }
+                None => {
+                    let quota = self.adapters.initial_quota(&profile).await?;
+                    let (initial, _) = AccountHealthAndSelectionMachine::observe(
+                        &AccountHealth::default(),
+                        HealthEvent::Observe {
+                            quota,
+                            kind: QuotaUpdateKind::AuthoritativeFull,
+                        },
+                    )
+                    .ok_or(ControllerError::Stale)?;
+                    self.health
+                        .lock()
+                        .map_err(|_| AdapterPortError::Unavailable)?
+                        .entry(id)
+                        .or_insert(initial)
+                        .quota
+                        .clone()
+                }
+            };
+            let mut run_rate = BTreeMap::new();
+            if let Some(quota) = &quota
+                && let Some(longest) = quota.windows.iter().map(|w| w.window_minutes).max()
+            {
+                let observations = self
+                    .store
+                    .load_run_rate_observations(id, now.saturating_sub(i64::from(longest) * 60_000))
+                    .await?;
+                for w in &quota.windows {
+                    if let Some(reset) = w.resets_at_ms {
+                        run_rate.insert(
+                            w.window_minutes,
+                            self.estimator
+                                .estimate(now, w.window_minutes, reset, &observations),
+                        );
+                    }
+                }
+            }
+            candidates.push(SelectionCandidate {
+                profile_id: id,
+                harness: profile.harness,
+                label: profile.label,
+                credential: profile.credential,
+                admin_status: profile.admin_status,
+                weekly_quota_floor_bps: profile.weekly_quota_floor_bps,
+                principal: runtime.principal,
+                runtime_alive: runtime.runtime_alive,
+                cooldown_until_ms: runtime.cooldown_until_ms,
+                quota,
+                load_snapshot: Default::default(),
+                run_rate,
+            });
+        }
+        Ok(candidates)
+    }
+
+    fn sample_load(balancer: &mut Balancer, pool: &mut [SelectionCandidate], now: i64) {
+        for candidate in pool {
+            let mut load = balancer.book.snapshot(candidate.profile_id, now);
+            if let Some(rate) = candidate.run_rate.values().max_by_key(|r| r.bps_per_hour) {
+                load.confidence = rate.confidence;
+                load.run_rate_bps_per_hour = rate.bps_per_hour;
+            }
+            candidate.load_snapshot = load;
+        }
+    }
+
+    fn reserve(
+        &self,
+        balancer: &mut Balancer,
+        id: AccountProfileId,
+        now: i64,
+        bearing: bool,
+    ) -> Result<ReservationGuard, ControllerError> {
+        let reservation =
+            bearing.then(|| ReservationId::new_v7(now.unsigned_abs(), (self.entropy)()));
+        if let Some(key) = reservation
+            && !balancer.book.reserve(key, id, true)
+        {
+            return Err(AdapterPortError::Unavailable.into());
+        }
+        Ok(ReservationGuard {
+            balancer: self.balancer.clone(),
+            id: reservation,
+        })
+    }
+    fn activate(&self, guard: &ReservationGuard) -> Result<(), ControllerError> {
+        if let Some(id) = guard.id {
+            self.lock()?.book.activate(id, self.now());
+        }
+        Ok(())
+    }
+
+    pub async fn select_and_pin_new_session(
+        &self,
+        request: &PoolRequest<'_>,
+        session: &SessionRef,
+        previous: Option<AccountProfileId>,
+        is_load_bearing: bool,
+    ) -> Result<(AccountProfileId, ReservationGuard), ControllerError> {
+        if session.machine_id != request.scope.machine_id || !request.authorized() {
+            return Err(ControllerError::OutsideScope);
+        }
+        if let Some(pin) = self.pins.pinned_profile(session).await? {
+            return self.acquire(request, session, pin, is_load_bearing).await;
+        }
+        let now = self.now();
+        let mut pool = self.pool(request, now).await?;
+        // Selection and reservation share a critical section. No I/O holds this lock.
+        let selected = {
+            let mut balancer = self.lock()?;
+            Self::sample_load(&mut balancer, &mut pool, now);
+            let mut neutral = WeightedDeficitSelector::default();
+            let selector = if is_load_bearing {
+                balancer.selectors.entry(request.scope.clone()).or_default()
+            } else {
+                &mut neutral
+            };
+            match select_for_new_session(
+                request.scope.harness,
+                &pool,
+                request.requester.clone(),
+                now,
+                request.limit_id,
+                selector,
+            ) {
+                Ok(id) => Ok((id, self.reserve(&mut balancer, id, now, is_load_bearing)?)),
+                Err(error) => Err(error),
+            }
+        };
+        let (id, guard) = match selected {
+            Ok(winner) => winner,
+            Err(error) => {
+                self.exhausted(request, &pool, &error, now).await?;
+                return Err(error.into());
+            }
+        };
+        let winner = self.pins.pin_if_absent(session, id).await?;
+        if winner != id {
+            drop(guard);
+            return self
+                .acquire(request, session, winner, is_load_bearing)
+                .await;
+        }
+        self.activate(&guard)?;
+        if let Some(from) = previous
+            && let Some(old) = pool.iter().find(|c| c.profile_id == from)
+            && let Err(reason) = request.health(old, now)
+        {
+            self.hooks
+                .emit(Event::AccountFailoverTriggered {
+                    event_id: self.event_id(now),
+                    harness: request.scope.harness,
+                    from_profile_id: from,
+                    to_profile_id: id,
+                    reason,
+                    load_snapshot: loads(&pool),
+                    observed_at_ms: now,
+                })
+                .await?;
+        }
+        Ok((id, guard))
+    }
+
+    pub async fn acquire_pinned_session(
+        &self,
+        request: &PoolRequest<'_>,
+        session: &SessionRef,
+        is_load_bearing: bool,
+    ) -> Result<(AccountProfileId, ReservationGuard), ControllerError> {
+        if session.machine_id != request.scope.machine_id || !request.authorized() {
+            return Err(ControllerError::OutsideScope);
+        }
+        let pin = self
+            .pins
+            .pinned_profile(session)
+            .await?
+            .ok_or(ControllerError::OutsideScope)?;
+        self.acquire(request, session, pin, is_load_bearing).await
+    }
+
+    async fn acquire(
+        &self,
+        request: &PoolRequest<'_>,
+        session: &SessionRef,
+        id: AccountProfileId,
+        bearing: bool,
+    ) -> Result<(AccountProfileId, ReservationGuard), ControllerError> {
+        let now = self.now();
+        let mut pool = self.pool(request, now).await?;
+        {
+            let mut balancer = self.lock()?;
+            Self::sample_load(&mut balancer, &mut pool, now);
+        }
+        let candidate = pool
+            .iter()
+            .find(|c| c.profile_id == id)
+            .ok_or(ControllerError::OutsideScope)?;
+        acquire_pinned_profile(candidate, request.requester.clone())?;
+        if quota_capacity(candidate, now, request.limit_id).is_err() {
+            let reset = candidate.earliest_reset(request.limit_id);
+            let headroom = pool
+                .iter()
+                .any(|c| c.profile_id != id && request.health(c, now).is_ok());
+            if !headroom {
+                self.report_if_empty(request, &pool, now).await?;
+            }
+            self.hooks
+                .emit(Event::SessionPinnedAccountExhausted {
+                    event_id: self.event_id(now),
+                    harness: request.scope.harness,
+                    session: session.clone(),
+                    profile_id: id,
+                    reset_at_ms: reset,
+                    time_until_reset_ms: time_left(reset, now),
+                    failover_headroom_available: headroom,
+                    observed_at_ms: now,
+                })
+                .await?;
+        }
+        let guard = {
+            let mut balancer = self.lock()?;
+            self.reserve(&mut balancer, id, now, bearing)?
+        };
+        self.activate(&guard)?;
+        Ok((id, guard))
+    }
+
+    async fn exhausted(
+        &self,
+        request: &PoolRequest<'_>,
+        pool: &[SelectionCandidate],
+        error: &SelectionError,
+        now: i64,
+    ) -> Result<(), ControllerError> {
+        if pool.is_empty() {
+            return Ok(());
+        }
+        let SelectionError::NoHealthyProfile {
+            per_profile_breakdowns,
+            earliest_reset_at_ms,
+            time_until_earliest_reset_ms,
+            ..
+        } = error;
+        let mut affected = BTreeSet::new();
+        for session in request.active_sessions {
+            if session.machine_id == request.scope.machine_id
+                && let Some(pin) = self.pins.pinned_profile(session).await?
+                && pool.iter().any(|c| c.profile_id == pin)
+            {
+                affected.insert(session.clone());
+            }
+        }
+        self.episodes
+            .dispatch(request.scope, &self.hooks, |current| {
+                current.is_none().then(|| Event::AllAccountsExhausted {
+                    event_id: self.event_id(now),
+                    episode_id: ExhaustionEpisodeId::new_v7(now.unsigned_abs(), (self.entropy)()),
+                    scope: request.scope.clone(),
+                    per_profile_breakdowns: per_profile_breakdowns.clone(),
+                    load_snapshot: loads(pool),
+                    earliest_reset_at_ms: *earliest_reset_at_ms,
+                    time_until_earliest_reset_ms: *time_until_earliest_reset_ms,
+                    affected_sessions: affected.into_iter().collect(),
+                    observed_at_ms: now,
+                })
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn observe_quota(
+        &mut self,
+        request: &PoolRequest<'_>,
+        id: AccountProfileId,
+        quota: ProfileQuotaHealth,
+        kind: QuotaUpdateKind,
+        is_load_bearing: bool,
+    ) -> Result<Vec<AccountHealthEffect>, ControllerError> {
+        let profile = self
+            .store
+            .load_profile(id)
+            .await?
+            .filter(|p| p.profile_id == id && request.allows(p))
+            .ok_or(ControllerError::OutsideScope)?;
+        let now = self.now();
+        if quota.observed_at_ms > now {
+            return Err(ControllerError::Stale);
+        }
+        let states = self
+            .health
+            .get_mut()
+            .map_err(|_| AdapterPortError::Unavailable)?;
+        let (health, effects) = AccountHealthAndSelectionMachine::observe(
+            states.entry(id).or_default(),
+            HealthEvent::Observe {
+                quota: quota.clone(),
+                kind,
+            },
+        )
+        .ok_or(ControllerError::Stale)?;
+        states.insert(profile.profile_id, health);
+        if is_load_bearing {
+            for window in &quota.windows {
+                if let Some(reset_at_ms) = window.resets_at_ms
+                    && reset_at_ms > quota.observed_at_ms
+                {
+                    let observation = QuotaRunRateObservation {
+                        observed_at_ms: quota.observed_at_ms,
+                        window_minutes: window.window_minutes,
+                        reset_at_ms,
+                        remaining_bps: window.remaining_basis_points(),
+                    };
+                    self.store
+                        .record_run_rate_observation(
+                            ObservationId::new_v7(now.unsigned_abs(), (self.entropy)()),
+                            id,
+                            observation,
+                            now,
+                        )
+                        .await?;
+                }
+            }
+        }
+        let mut pool = self.pool(request, now).await?;
+        {
+            let mut balancer = self.lock()?;
+            Self::sample_load(&mut balancer, &mut pool, now);
+        }
+        let healthy = self.report_if_empty(request, &pool, now).await?;
+        if healthy > 0 && kind == QuotaUpdateKind::AuthoritativeFull {
+            self.episodes
+                .dispatch(request.scope, &self.hooks, |current| {
+                    current.map(|episode_id| Event::PoolRecovered {
+                        event_id: self.event_id(now),
+                        episode_id,
+                        scope: request.scope.clone(),
+                        healthy_count: u32::try_from(healthy).unwrap_or(u32::MAX),
+                        observed_at_ms: now,
+                    })
+                })
+                .await?;
+        }
+        Ok(effects)
+    }
+
+    async fn report_if_empty(
+        &self,
+        request: &PoolRequest<'_>,
+        pool: &[SelectionCandidate],
+        now: i64,
+    ) -> Result<usize, ControllerError> {
+        let mut reasons = BTreeMap::new();
+        for candidate in pool {
+            if let Err(reason) = request.health(candidate, now) {
+                reasons.insert(candidate.profile_id, reason);
+            }
+        }
+        let healthy = pool.len() - reasons.len();
+        if healthy == 0 && !pool.is_empty() {
+            let error = SelectionError::exhausted(
+                request.scope.harness,
+                pool,
+                reasons,
+                now,
+                request.limit_id,
+            );
+            self.exhausted(request, pool, &error, now).await?;
+        }
+        Ok(healthy)
+    }
+}

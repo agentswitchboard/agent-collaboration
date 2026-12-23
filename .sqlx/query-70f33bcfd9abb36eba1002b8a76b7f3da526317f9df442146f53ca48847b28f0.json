@@ -1,0 +1,170 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, harness, label, home_kind, credential_class, owner_person_id,\n                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps,\n                    principal_slot_id, created_at, updated_at\n             FROM account_profiles WHERE harness=? ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "harness",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "harness"
+          }
+        }
+      },
+      {
+        "name": "label",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "label"
+          }
+        }
+      },
+      {
+        "name": "home_kind",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "home_kind"
+          }
+        }
+      },
+      {
+        "name": "credential_class",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "credential_class"
+          }
+        }
+      },
+      {
+        "name": "owner_person_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "owner_person_id"
+          }
+        }
+      },
+      {
+        "name": "organization_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "organization_id"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "admin_status",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "admin_status"
+          }
+        }
+      },
+      {
+        "name": "weekly_quota_floor_bps",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "weekly_quota_floor_bps"
+          }
+        }
+      },
+      {
+        "name": "principal_slot_id",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "principal_slot_id"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "70f33bcfd9abb36eba1002b8a76b7f3da526317f9df442146f53ca48847b28f0"
+}

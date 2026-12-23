@@ -44,7 +44,16 @@ macro_rules! account_ids {
     )+};
 }
 
-account_ids!(AccountProfileId, CeremonyId, PrincipalSlotId, LeaseId);
+account_ids!(
+    AccountProfileId,
+    CeremonyId,
+    PrincipalSlotId,
+    LeaseId,
+    AccountRouterHookEventId,
+    ExhaustionEpisodeId,
+    ReservationId,
+    ObservationId
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DoorEpoch(u64);
@@ -87,7 +96,7 @@ impl ProfileLabel {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum AccountHarnessKind {
     Codex,
     Claude,
@@ -96,7 +105,7 @@ pub enum AccountHarnessKind {
     Cursor,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum CredentialClass {
     Personal {
@@ -124,6 +133,9 @@ pub struct AccountProfile {
     pub home: crate::ProfileHomeKind,
     pub credential: CredentialClass,
     pub admin_status: ProfileAdminStatus,
+    pub weekly_quota_floor_bps: Option<crate::WeeklyQuotaFloorBps>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
     pub principal_slot_id: Option<PrincipalSlotId>,
 }
 

@@ -1,0 +1,182 @@
+use super::*;
+use crate::test_support::campaign;
+use hegel::generators as gs;
+use switchboard_account_contracts::{QuotaWindow, RateLimitReachedType};
+
+fn capacity(windows: Vec<QuotaWindow>, floor: Option<u16>, burn: u32) -> Result<BurnDown, Reason> {
+    let rates = windows
+        .iter()
+        .map(|w| {
+            (
+                w.window_minutes,
+                QuotaRunRateEstimate {
+                    freshness: QuotaFreshness::Fresh,
+                    bps_per_hour: Some(burn),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    let quota = ProfileQuotaHealth {
+        windows,
+        ..Default::default()
+    };
+    assess_burn_down(
+        Some(&quota),
+        floor.map(|v| WeeklyQuotaFloorBps::try_from(v).unwrap()),
+        ProfileLoadSnapshot::default(),
+        &rates,
+        None,
+        0,
+    )
+}
+fn window(minutes: u32, bps: u32, reset: i64) -> QuotaWindow {
+    let used = u8::try_from((10_000 - bps) / 100).unwrap();
+    QuotaWindow::new(
+        minutes,
+        QuotaWindowKind::from_minutes(minutes),
+        used,
+        bps,
+        Some(reset),
+    )
+    .unwrap()
+}
+
+#[test]
+fn drain_requires_runway_in_each_present_window() {
+    campaign(
+        &[
+            "weekly",
+            "dual",
+            "rolling",
+            "short_100",
+            "weekly_200",
+            "horizon",
+            "floor",
+            "cushion",
+            "refused",
+            "no_windows",
+            "runway",
+        ],
+        |case, reach| {
+            let rate = case.draw(gs::integers::<u32>().min_value(1).max_value(4000));
+            let weekly = window(10080, rate + 200, 3_600_000);
+            let short = window(300, rate + 100, 3_600_000);
+            let single = capacity(vec![weekly], None, rate).unwrap();
+            assert_eq!(single.tier, CapacityTier::Drain);
+            reach.mark("weekly");
+            assert_eq!(
+                single,
+                capacity(vec![weekly, window(300, 10_000, 3_600_000)], None, rate).unwrap()
+            );
+            reach.mark("dual");
+            assert_eq!(
+                capacity(vec![weekly, short], None, rate).unwrap().tier,
+                CapacityTier::Drain
+            );
+            assert_eq!(
+                capacity(vec![weekly, window(300, rate + 99, 3_600_000)], None, rate)
+                    .unwrap()
+                    .tier,
+                CapacityTier::Conserve
+            );
+            reach.mark("short_100");
+            assert_eq!(
+                capacity(vec![window(10080, rate + 199, 3_600_000)], None, rate)
+                    .unwrap()
+                    .tier,
+                CapacityTier::Conserve
+            );
+            reach.mark("weekly_200");
+            assert_eq!(
+                capacity(vec![window(2880, 9000, 3_600_000)], None, rate)
+                    .unwrap()
+                    .tier,
+                CapacityTier::Drain
+            );
+            reach.mark("rolling");
+            for (reset, tier) in [
+                (172_800_000, CapacityTier::Drain),
+                (172_800_001, CapacityTier::Normal),
+            ] {
+                assert_eq!(
+                    capacity(vec![window(10080, 9000, reset)], None, 0)
+                        .unwrap()
+                        .tier,
+                    tier
+                );
+            }
+            reach.mark("horizon");
+            let floor = case.draw(gs::integers::<u16>().max_value(1500));
+            let min = u32::from(floor);
+            if min > 0 {
+                assert_eq!(
+                    capacity(vec![window(10080, min, 3_600_000)], Some(floor), 0),
+                    Err(Reason::BelowWeeklyQuotaFloor)
+                );
+                reach.mark("floor");
+            }
+            assert_eq!(
+                capacity(vec![window(10080, min + 300, 3_600_000)], Some(floor), 0)
+                    .unwrap()
+                    .tier,
+                CapacityTier::Conserve
+            );
+            assert_eq!(
+                capacity(vec![window(10080, min + 301, 3_600_000)], Some(floor), 0)
+                    .unwrap()
+                    .tier,
+                CapacityTier::Drain
+            );
+            reach.mark("cushion");
+            assert!(
+                WeeklyQuotaFloorBps::try_from(case.draw(gs::integers::<u16>().min_value(1501)))
+                    .is_err()
+            );
+            reach.mark("refused");
+            assert_eq!(
+                capacity(Vec::new(), None, rate).unwrap().tier,
+                CapacityTier::Normal
+            );
+            let blocked = ProfileQuotaHealth {
+                rate_limit_reached_type: Some(RateLimitReachedType::AccountQuota),
+                ..Default::default()
+            };
+            assert_eq!(
+                crate::selection::summary_block(&blocked),
+                Some(Reason::RateLimitReached)
+            );
+            reach.mark("no_windows");
+            let quota = ProfileQuotaHealth {
+                windows: vec![weekly],
+                ..Default::default()
+            };
+            for (runout, tier) in [
+                (899_999, CapacityTier::Conserve),
+                (900_000, CapacityTier::Drain),
+            ] {
+                let rates = BTreeMap::from([(
+                    10080,
+                    QuotaRunRateEstimate {
+                        projected_exhaustion_ms: Some(runout),
+                        ..Default::default()
+                    },
+                )]);
+                assert_eq!(
+                    assess_burn_down(
+                        Some(&quota),
+                        None,
+                        ProfileLoadSnapshot::default(),
+                        &rates,
+                        None,
+                        0
+                    )
+                    .unwrap()
+                    .tier,
+                    tier
+                );
+            }
+            reach.mark("runway");
+        },
+    );
+}

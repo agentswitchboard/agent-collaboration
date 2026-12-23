@@ -20,26 +20,15 @@ fn observe(allowed: Option<bool>, observed_at_ms: i64, kind: Kind) -> E {
 }
 
 #[test]
-fn table_includes_reclassification_and_both_drain_counts() {
-    let states = [
-        S::Unknown,
-        S::Healthy,
-        S::Degraded,
-        S::Blocked,
-        S::Draining { active_sessions: 1 },
-        S::Draining { active_sessions: 0 },
-        S::Retired,
-    ]
-    .map(|state| AccountHealth { state, quota: None });
+fn table_includes_every_health_reclassification() {
+    let states = [S::Unknown, S::Healthy, S::Degraded, S::Blocked]
+        .map(|state| AccountHealth { state, quota: None });
     check_table::<Machine>(
         &states,
         &[
             observe(None, 1, Kind::AuthoritativeFull),
             observe(Some(true), 1, Kind::AuthoritativeFull),
             observe(Some(false), 1, Kind::AuthoritativeFull),
-            E::Drain { active_sessions: 1 },
-            E::SessionEnded,
-            E::RetireComplete,
         ],
     );
 }
@@ -49,7 +38,6 @@ fn observe_history(
     reach: &mut ReachTracker,
     state: &mut AccountHealth,
     start: i64,
-    draining: Option<u32>,
 ) {
     let steps = case.draw(gs::integers::<u8>().min_value(3).max_value(20));
     for _ in 0..steps {
@@ -71,11 +59,7 @@ fn observe_history(
         let result = Machine::transition(state, observe(allowed, at, kind));
         if state.quota.is_some() && delta < 0 {
             assert_eq!(result, Err(TransitionError::Stale));
-            reach.mark(if draining.is_some() {
-                "stale_draining"
-            } else {
-                "stale"
-            });
+            reach.mark("stale");
             continue;
         }
 
@@ -89,11 +73,10 @@ fn observe_history(
             Kind::AuthoritativeFull if blocked && allowed.is_none() => Some(false),
             Kind::AuthoritativeFull => allowed,
         };
-        let status = match (draining, expected) {
-            (Some(active_sessions), _) => S::Draining { active_sessions },
-            (None, None) => S::Degraded,
-            (None, Some(false)) => S::Blocked,
-            (None, Some(true)) => S::Healthy,
+        let status = match expected {
+            None => S::Degraded,
+            Some(false) => S::Blocked,
+            Some(true) => S::Healthy,
         };
         let (next, effects) = result.unwrap();
         assert_eq!(next.state, status);
@@ -108,11 +91,7 @@ fn observe_history(
         );
         if blocked && kind == Kind::SparseIncremental && allowed == Some(true) {
             assert_eq!(effects, [AccountHealthEffect::RefreshRateLimits]);
-            reach.mark(if draining.is_some() {
-                "refresh_draining"
-            } else {
-                "refresh"
-            });
+            reach.mark("refresh");
         } else {
             assert!(effects.is_empty());
         }
@@ -123,8 +102,9 @@ fn observe_history(
             Kind::AuthoritativeFull => "full",
             Kind::SparseIncremental => "sparse",
         });
-        if draining.is_some() {
-            reach.mark("observe_draining");
+        if state.state == S::Degraded && next.state == S::Healthy && kind == Kind::AuthoritativeFull
+        {
+            reach.mark("degraded_recovery");
         }
         reach.mark(next.state_tag());
         *state = next;
@@ -132,87 +112,25 @@ fn observe_history(
 }
 
 #[test]
-fn health_updates_cannot_bypass_drain_or_undo_retirement() {
+fn health_updates_require_authoritative_recovery() {
     campaign(
         &[
             "unknown",
             "degraded",
-            "blocked",
             "healthy",
-            "refresh",
+            "blocked",
             "full",
             "sparse",
+            "refresh",
             "recovered",
-            "observe_draining",
-            "stale_draining",
-            "refresh_draining",
             "stale",
-            "draining",
-            "busy",
-            "empty",
-            "retired",
-            "terminal",
-            "not_allowed",
+            "degraded_recovery",
         ],
         |case, reach| {
             let mut state = AccountHealth::default();
             let at = case.draw(gs::integers::<i64>().min_value(0).max_value(1_000_000));
-            assert_eq!(state.state, S::Unknown);
-            reach.mark("unknown");
-            observe_history(case, reach, &mut state, at, None);
-            let count = case.draw(gs::integers::<u32>().max_value(40));
-            state = Machine::transition(
-                &state,
-                E::Drain {
-                    active_sessions: count,
-                },
-            )
-            .unwrap()
-            .0;
-            assert_eq!(
-                state.state,
-                S::Draining {
-                    active_sessions: count
-                }
-            );
-            reach.mark("draining");
-            assert!(matches!(
-                Machine::transition(&state, E::Drain { active_sessions: 0 }),
-                Err(TransitionError::NotAllowed { .. })
-            ));
-            reach.mark("not_allowed");
-            observe_history(case, reach, &mut state, at, Some(count));
-            for remaining in (0..count).rev() {
-                assert_eq!(
-                    Machine::transition(&state, E::RetireComplete),
-                    Err(TransitionError::Domain(AccountRefusal::SessionsRemain))
-                );
-                reach.mark("busy");
-                state = Machine::transition(&state, E::SessionEnded).unwrap().0;
-                assert_eq!(
-                    state.state,
-                    S::Draining {
-                        active_sessions: remaining
-                    }
-                );
-            }
-            assert!(matches!(
-                Machine::transition(&state, E::SessionEnded),
-                Err(TransitionError::NotAllowed { .. })
-            ));
-            reach.mark("empty");
-            state = Machine::transition(&state, E::RetireComplete).unwrap().0;
-            assert!(state.is_terminal());
-            assert_eq!(state.state, S::Retired);
-            reach.mark("retired");
-            assert_eq!(
-                Machine::transition(
-                    &state,
-                    observe(Some(true), at + 200, Kind::AuthoritativeFull)
-                ),
-                Err(TransitionError::Stale)
-            );
-            reach.mark("terminal");
+            reach.mark(state.state_tag());
+            observe_history(case, reach, &mut state, at);
         },
     );
 }

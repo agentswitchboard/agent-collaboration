@@ -1,9 +1,10 @@
-use crate::quota_merge::exhausted;
+use crate::{BurnDown, QuotaRunRateEstimate, WeightedDeficitSelector, assess_burn_down};
 use std::collections::BTreeMap;
 use switchboard_account_contracts::{
-    AccountProfileId, CredentialClass, FailoverPolicyMode, PersonId, ProfileAdminStatus,
-    ProfileIneligibilityReason as Reason, ProfileQuotaHealth, ProviderPolicyDescriptor,
-    QuotaWindow,
+    AccountHarnessKind, AccountProfileId, CredentialClass, PersonId, ProfileAdminStatus,
+    ProfileExhaustionBreakdown, ProfileIneligibilityReason as Reason, ProfileLabel,
+    ProfileLoadSnapshot, ProfileQuotaHealth, QuotaWindow, WeeklyQuotaFloorBps,
+    WindowExhaustionSummary,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +19,11 @@ pub enum PrincipalHealth {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionCandidate {
     pub profile_id: AccountProfileId,
+    pub harness: AccountHarnessKind,
+    pub label: ProfileLabel,
+    pub weekly_quota_floor_bps: Option<WeeklyQuotaFloorBps>,
+    pub load_snapshot: ProfileLoadSnapshot,
+    pub run_rate: BTreeMap<u32, QuotaRunRateEstimate>,
     pub credential: CredentialClass,
     pub admin_status: ProfileAdminStatus,
     pub principal: PrincipalHealth,
@@ -31,6 +37,9 @@ pub enum SelectionError {
     #[error("no healthy profile")]
     NoHealthyProfile {
         per_profile_reasons: BTreeMap<AccountProfileId, Reason>,
+        per_profile_breakdowns: Vec<ProfileExhaustionBreakdown>,
+        earliest_reset_at_ms: Option<i64>,
+        time_until_earliest_reset_ms: Option<i64>,
     },
 }
 
@@ -83,8 +92,7 @@ pub(crate) fn summary_block(quota: &ProfileQuotaHealth) -> Option<Reason> {
     } else if quota.spend_control_reached == Some(true) {
         Some(Reason::SpendControlReached)
     } else if quota.rate_limit_reached_type.is_some()
-        || exhausted(quota.primary)
-        || exhausted(quota.secondary)
+        || quota.windows.iter().any(QuotaWindow::exhausted)
     {
         Some(Reason::RateLimitReached)
     } else {
@@ -92,95 +100,159 @@ pub(crate) fn summary_block(quota: &ProfileQuotaHealth) -> Option<Reason> {
     }
 }
 
-fn usage_score(
+pub fn quota_capacity(
+    candidate: &SelectionCandidate,
+    now_ms: i64,
+    limit_id: Option<&str>,
+) -> Result<BurnDown, Reason> {
+    if let Some(reason) = candidate.quota.as_ref().and_then(summary_block) {
+        return Err(reason);
+    }
+    assess_burn_down(
+        candidate.quota.as_ref(),
+        candidate.weekly_quota_floor_bps,
+        candidate.load_snapshot,
+        &candidate.run_rate,
+        limit_id,
+        now_ms,
+    )
+}
+
+pub fn evaluate_candidate(
+    requested_harness: AccountHarnessKind,
     candidate: &SelectionCandidate,
     requester: &PersonId,
     now_ms: i64,
     limit_id: Option<&str>,
-    forbid_rotation: bool,
-) -> Result<u8, Reason> {
-    check_pin(candidate, requester).map_err(|err| err.reason)?;
-    if candidate.admin_status == ProfileAdminStatus::Draining {
-        return Err(Reason::Draining);
+) -> Result<BurnDown, Reason> {
+    if candidate.harness != requested_harness {
+        return Err(Reason::HarnessMismatch);
     }
+    match candidate.admin_status {
+        ProfileAdminStatus::Disabled => return Err(Reason::Disabled),
+        ProfileAdminStatus::Draining => return Err(Reason::Draining),
+        ProfileAdminStatus::Retired => return Err(Reason::Retired),
+        ProfileAdminStatus::Enabled => {}
+    }
+    check_pin(candidate, requester).map_err(|e| e.reason)?;
     if candidate
         .cooldown_until_ms
         .is_some_and(|until| until > now_ms)
     {
         return Err(Reason::CooldownActive);
     }
-    let mut usage = None;
-    if let Some(quota) = &candidate.quota {
-        if let Some(block) = summary_block(quota) {
-            return Err(block);
-        }
-        let bucket = limit_id.and_then(|id| quota.buckets.get(id));
-        if bucket.is_some_and(|b| b.exhausted()) {
-            return Err(Reason::BucketExhausted);
-        }
-        let bucket_used = bucket.and_then(|b| {
-            b.used_percent()
-                .or_else(|| b.remaining_percent().map(|p| 100 - p))
-        });
-        usage = [
-            quota.primary.map(QuotaWindow::used_percent),
-            quota.secondary.map(QuotaWindow::used_percent),
-            bucket_used,
-        ]
-        .into_iter()
-        .flatten()
-        .max();
-    }
-    if forbid_rotation && matches!(candidate.credential, CredentialClass::Personal { .. }) {
-        return Err(Reason::SingleAccountRotationForbidden);
-    }
-    // Unknown usage sorts behind all known eligible percentages.
-    Ok(usage.unwrap_or(100))
+    quota_capacity(candidate, now_ms, limit_id)
 }
 
-/// Count draining profiles until retirement or disablement. Filtering by health
-/// first would let a temporary outage rotate a single-account personal pool.
+pub fn time_left(reset: Option<i64>, now_ms: i64) -> Option<i64> {
+    reset.map(|at| at.saturating_sub(now_ms).max(0))
+}
+
+impl SelectionCandidate {
+    pub fn earliest_reset(&self, limit_id: Option<&str>) -> Option<i64> {
+        let quota = self.quota.as_ref()?;
+        quota
+            .windows
+            .iter()
+            .filter_map(|w| w.resets_at_ms)
+            .chain(
+                limit_id
+                    .and_then(|id| quota.buckets.get(id))
+                    .and_then(|b| b.resets_at_ms),
+            )
+            .min()
+    }
+    fn breakdown(&self, reason: Reason, now_ms: i64) -> ProfileExhaustionBreakdown {
+        let windows = self
+            .quota
+            .iter()
+            .flat_map(|q| &q.windows)
+            .map(|w| WindowExhaustionSummary {
+                kind: w.kind,
+                window_minutes: w.window_minutes,
+                remaining_percent: u8::try_from(w.remaining_basis_points() / 100).unwrap_or(100),
+                resets_at_ms: w.resets_at_ms,
+                time_until_reset_ms: time_left(w.resets_at_ms, now_ms),
+            })
+            .collect();
+        ProfileExhaustionBreakdown {
+            profile_id: self.profile_id,
+            label: self.label.clone(),
+            credential: self.credential.clone(),
+            reason,
+            windows,
+            load: self.load_snapshot,
+        }
+    }
+}
+
 pub fn select_for_new_session(
-    policy: &ProviderPolicyDescriptor,
+    requested_harness: AccountHarnessKind,
     candidates: &[SelectionCandidate],
     requester_person_id: PersonId,
     now_ms: i64,
     limit_id: Option<&str>,
+    selector: &mut WeightedDeficitSelector,
 ) -> Result<AccountProfileId, SelectionError> {
-    let mut personal = candidates.iter().filter(|candidate| {
-        matches!(
-            candidate.admin_status,
-            ProfileAdminStatus::Enabled | ProfileAdminStatus::Draining
-        ) && matches!(&candidate.credential, CredentialClass::Personal { owner_person_id }
-            if owner_person_id == &requester_person_id)
-    });
-    let forbid_rotation = match policy.failover_mode {
-        FailoverPolicyMode::SingleAccountOnly => personal.nth(1).is_some(),
-        FailoverPolicyMode::MultiAccountFailover => false,
-    };
+    let mut eligible = BTreeMap::new();
     let mut per_profile_reasons = BTreeMap::new();
-    let best = candidates
-        .iter()
-        .filter_map(|candidate| {
-            match usage_score(
-                candidate,
-                &requester_person_id,
-                now_ms,
-                limit_id,
-                forbid_rotation,
-            ) {
-                Ok(score) => Some((score, candidate.profile_id)),
-                Err(reason) => {
-                    per_profile_reasons.insert(candidate.profile_id, reason);
-                    None
-                }
+    for c in candidates {
+        match evaluate_candidate(requested_harness, c, &requester_person_id, now_ms, limit_id) {
+            Ok(capacity) => {
+                eligible
+                    .entry(capacity.tier)
+                    .or_insert_with(BTreeMap::new)
+                    .insert(c.profile_id, capacity.weight);
             }
-        })
-        .min();
-    best.map(|(_, id)| id)
-        .ok_or(SelectionError::NoHealthyProfile {
+            Err(reason) => {
+                per_profile_reasons.insert(c.profile_id, reason);
+            }
+        }
+    }
+    if let Some(id) = eligible
+        .values()
+        .next()
+        .and_then(|pool| selector.select(pool))
+    {
+        return Ok(id);
+    }
+    Err(SelectionError::exhausted(
+        requested_harness,
+        candidates,
+        per_profile_reasons,
+        now_ms,
+        limit_id,
+    ))
+}
+
+impl SelectionError {
+    pub fn exhausted(
+        requested_harness: AccountHarnessKind,
+        candidates: &[SelectionCandidate],
+        per_profile_reasons: BTreeMap<AccountProfileId, Reason>,
+        now_ms: i64,
+        limit_id: Option<&str>,
+    ) -> Self {
+        let earliest_reset_at_ms = candidates
+            .iter()
+            .filter(|c| c.harness == requested_harness)
+            .filter_map(|c| c.earliest_reset(limit_id))
+            .min();
+        let per_profile_breakdowns = candidates
+            .iter()
+            .filter_map(|c| {
+                per_profile_reasons
+                    .get(&c.profile_id)
+                    .map(|reason| c.breakdown(*reason, now_ms))
+            })
+            .collect();
+        Self::NoHealthyProfile {
             per_profile_reasons,
-        })
+            per_profile_breakdowns,
+            earliest_reset_at_ms,
+            time_until_earliest_reset_ms: time_left(earliest_reset_at_ms, now_ms),
+        }
+    }
 }
 
 #[cfg(test)]

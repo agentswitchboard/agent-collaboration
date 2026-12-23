@@ -6279,6 +6279,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchboard-account-controller"
+version = "0.1.253"
+dependencies = [
+ "chrono",
+ "hegeltest",
+ "reach-test-support",
+ "router-clock",
+ "switchboard-account-contracts",
+ "switchboard-account-machines",
+ "thiserror 2.0.18",
+ "tokio",
+ "workspace-ids",
+]
+
+[[package]]
 name = "switchboard-account-machines"
 version = "0.1.253"
 dependencies = [
@@ -6288,6 +6303,22 @@ dependencies = [
  "switchboard-account-contracts",
  "thiserror 2.0.18",
  "uuid",
+]
+
+[[package]]
+name = "switchboard-account-store"
+version = "0.1.253"
+dependencies = [
+ "hegeltest",
+ "reach-test-support",
+ "rustix",
+ "sqlite-storage-maintenance",
+ "sqlx",
+ "switchboard-account-contracts",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "workspace-ids",
 ]
 
 [[package]]

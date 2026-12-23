@@ -1,0 +1,279 @@
+#![cfg(test)]
+
+use switchboard_account_contracts::{
+    AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort, CredentialClass,
+    ObservationId, ProfileAdminStatus, ProfileHomeKind, ProfileLabel, QuotaRunRateObservation,
+    WeeklyQuotaFloorBps,
+};
+use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
+
+fn profile() -> AccountProfile {
+    let profile_id = AccountProfileId::new_v7(1, [4; 10]);
+    AccountProfile {
+        profile_id,
+        harness: AccountHarnessKind::Codex,
+        label: ProfileLabel::try_from("fixture".to_owned()).unwrap(),
+        home: ProfileHomeKind::ManagedIsolated,
+        credential: CredentialClass::Personal {
+            owner_person_id: String::from(AccountProfileId::new_v7(1, [3; 10]))
+                .parse()
+                .unwrap(),
+        },
+        admin_status: ProfileAdminStatus::Enabled,
+        principal_slot_id: None,
+        weekly_quota_floor_bps: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    }
+}
+
+#[tokio::test]
+async fn private_file_persists_profile_and_observations() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(HARNESS_ACCOUNTS_DATABASE);
+    let store = AccountStore::open(&path).await.unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            path.metadata().unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+    }
+    let mut row = profile();
+    let id = row.profile_id;
+    store.save_profile(&row).await.unwrap();
+    row.weekly_quota_floor_bps = Some(WeeklyQuotaFloorBps::try_from(1500).unwrap());
+    store
+        .set_weekly_floor(id, row.weekly_quota_floor_bps, 2)
+        .await
+        .unwrap();
+    row.admin_status = ProfileAdminStatus::Draining;
+    row.updated_at_ms = 3;
+    store
+        .set_admin_status(id, row.admin_status, 3)
+        .await
+        .unwrap();
+    let obs = QuotaRunRateObservation {
+        observed_at_ms: 3,
+        reset_at_ms: 900_000,
+        window_minutes: 300,
+        remaining_bps: 9087,
+    };
+    store
+        .record_run_rate_observation(ObservationId::new_v7(4, [1; 10]), id, obs, 4)
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    let store = AccountStore::open(&path).await.unwrap();
+    assert_eq!(store.load_profile(id).await.unwrap().as_ref(), Some(&row));
+    assert_eq!(store.list_profiles(row.harness).await.unwrap(), [row]);
+    assert!(
+        store
+            .list_profiles(AccountHarnessKind::Claude)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store.load_run_rate_observations(id, 3).await.unwrap(),
+        [obs]
+    );
+    assert!(
+        store
+            .load_run_rate_observations(id, 4)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store.set_weekly_floor(id, None, 5).await.unwrap();
+    assert_eq!(
+        store
+            .load_profile(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .weekly_quota_floor_bps,
+        None
+    );
+}
+
+#[tokio::test]
+async fn invalid_rows_fail_closed_and_profiles_cannot_change_owners() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(HARNESS_ACCOUNTS_DATABASE);
+    let store = AccountStore::open(&path).await.unwrap();
+    let mut row = profile();
+    let id = row.profile_id;
+    store.save_profile(&row).await.unwrap();
+    row.credential = CredentialClass::OrgCommercial {
+        organization_id: "org".into(),
+        workspace_id: String::from(id).parse().unwrap(),
+    };
+    assert!(store.save_profile(&row).await.is_err());
+    row.profile_id = AccountProfileId::new_v7(2, [3; 10]);
+    assert!(store.save_profile(&row).await.is_err());
+    row.label = ProfileLabel::try_from("commercial".to_owned()).unwrap();
+    store.save_profile(&row).await.unwrap();
+    assert_eq!(store.load_profile(row.profile_id).await.unwrap(), Some(row));
+    let mut raw = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    for (column, bad, good) in [
+        ("admin_status", Some("invalid"), Some("enabled")),
+        ("harness", Some("invalid"), Some("codex")),
+        ("credential_class", Some("invalid"), Some("personal")),
+        ("home_kind", Some("bad"), Some("managed_isolated")),
+        ("weekly_quota_floor_bps", Some("1501"), None),
+        ("weekly_quota_floor_bps", Some("-1"), None),
+        ("organization_id", Some("unexpected"), None),
+        ("principal_slot_id", Some("invalid"), None),
+        ("label", Some(" padded "), Some("fixture")),
+        (
+            "owner_person_id",
+            None,
+            Some("00000000-0001-7000-8000-000000000001"),
+        ),
+    ] {
+        let update = format!("UPDATE account_profiles SET {column}=? WHERE id=?");
+        sqlx::query(sqlx::AssertSqlSafe(update.clone()))
+            .bind(bad)
+            .bind(String::from(id))
+            .execute(&mut raw)
+            .await
+            .unwrap();
+        assert!(store.load_profile(id).await.is_err(), "{column}");
+        sqlx::query(sqlx::AssertSqlSafe(update))
+            .bind(good)
+            .bind(String::from(id))
+            .execute(&mut raw)
+            .await
+            .unwrap();
+        assert!(store.load_profile(id).await.unwrap().is_some());
+    }
+    let mut obs = QuotaRunRateObservation {
+        observed_at_ms: 100,
+        window_minutes: 300,
+        reset_at_ms: 900_000,
+        remaining_bps: 10_001,
+    };
+    let observation = ObservationId::new_v7(100, [9; 10]);
+    assert!(
+        store
+            .record_run_rate_observation(observation, id, obs, 100)
+            .await
+            .is_err()
+    );
+    obs.remaining_bps = 5000;
+    store
+        .record_run_rate_observation(observation, id, obs, 100)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE quota_run_rate_observations SET remaining_bps=-1")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    assert!(store.load_run_rate_observations(id, 0).await.is_err());
+}
+
+#[test]
+fn weekly_floor_histories_persist_atomic_values() {
+    use hegel::generators as gs;
+    use reach_test_support::ReachTracker;
+    let mut reach = ReachTracker::new(&["set", "clear", "invalid", "stale"]);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = rt
+        .block_on(AccountStore::open(
+            &dir.path().join(HARNESS_ACCOUNTS_DATABASE),
+        ))
+        .unwrap();
+    let row = profile();
+    let id = row.profile_id;
+    rt.block_on(store.save_profile(&row)).unwrap();
+    let mut now = 2;
+    hegel::Hegel::new(|case| {
+        let floor = case.draw(gs::integers::<u16>().max_value(1500));
+        let invalid = case.draw(gs::integers::<u16>().min_value(1501));
+        rt.block_on(async {
+            let value = Some(WeeklyQuotaFloorBps::try_from(floor).unwrap());
+            store.set_weekly_floor(id, value, now).await.unwrap();
+            assert_eq!(
+                store
+                    .load_profile(id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .weekly_quota_floor_bps,
+                value
+            );
+            reach.mark("set");
+            assert!(WeeklyQuotaFloorBps::try_from(invalid).is_err());
+            reach.mark("invalid");
+            assert!(store.set_weekly_floor(id, None, now - 1).await.is_err());
+            assert_eq!(
+                store
+                    .load_profile(id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .weekly_quota_floor_bps,
+                value
+            );
+            reach.mark("stale");
+            store.set_weekly_floor(id, None, now + 1).await.unwrap();
+            assert_eq!(
+                store
+                    .load_profile(id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .weekly_quota_floor_bps,
+                None
+            );
+            reach.mark("clear");
+        });
+        now += 2;
+    })
+    .settings(hegel::Settings::new().test_cases(300))
+    .run();
+    eprintln!("floor histories: {reach:?}");
+    reach.assert_all_reached();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn existing_database_permissions_are_enforced_and_aliases_refused() {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(HARNESS_ACCOUNTS_DATABASE);
+    AccountStore::open(&path)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    AccountStore::open(&path)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    assert_eq!(
+        path.metadata().unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+    let alias = dir.path().join("alias");
+    symlink(&path, &alias).unwrap();
+    assert!(AccountStore::open(&alias).await.is_err());
+    fs::hard_link(&path, dir.path().join("other")).unwrap();
+    assert!(AccountStore::open(&path).await.is_err());
+}

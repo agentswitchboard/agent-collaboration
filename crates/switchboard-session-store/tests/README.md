@@ -24,3 +24,6 @@ check that an invalid stored registration fails closed.
 `antigravity_legacy_pin` checks that inventory skips an otherwise valid
 Antigravity session without an account pin. Direct reads and writes reject it,
 and a corrupt timestamp still fails the inventory read.
+
+The registration cases also race Central and provider address writes to the
+same neutral account pin, then verify durability and refusal of invalid UUIDs.

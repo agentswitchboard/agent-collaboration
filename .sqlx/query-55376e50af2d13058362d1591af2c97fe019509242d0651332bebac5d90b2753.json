@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, window_minutes, reset_at_ms, remaining_bps,\n                    observed_at_ms, created_at, updated_at\n             FROM quota_run_rate_observations\n             WHERE profile_id=? AND observed_at_ms>=?\n             ORDER BY observed_at_ms, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "quota_run_rate_observations",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "window_minutes",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "quota_run_rate_observations",
+            "name": "window_minutes"
+          }
+        }
+      },
+      {
+        "name": "reset_at_ms",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "quota_run_rate_observations",
+            "name": "reset_at_ms"
+          }
+        }
+      },
+      {
+        "name": "remaining_bps",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "quota_run_rate_observations",
+            "name": "remaining_bps"
+          }
+        }
+      },
+      {
+        "name": "observed_at_ms",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "quota_run_rate_observations",
+            "name": "observed_at_ms"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "quota_run_rate_observations",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "quota_run_rate_observations",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "55376e50af2d13058362d1591af2c97fe019509242d0651332bebac5d90b2753"
+}

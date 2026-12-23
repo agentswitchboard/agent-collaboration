@@ -5,15 +5,16 @@ use hegel::generators as gs;
 use switchboard_account_contracts::{BucketQuotaHealth, RateLimitReachedType};
 
 fn sample(used: u8, at: i64) -> ProfileQuotaHealth {
-    let window = Some(QuotaWindow::new(used, Some(5), None).unwrap());
+    let windows = [300, 10080]
+        .map(|m| QuotaWindow::from_minutes(m, used, None).unwrap())
+        .to_vec();
     let bucket =
         BucketQuotaHealth::new("model".into(), Some(used), Some(100 - used), None).unwrap();
     ProfileQuotaHealth {
         ordinary_usage_allowed: Some(true),
         spend_control_reached: Some(false),
         observed_at_ms: at,
-        primary: window,
-        secondary: window,
+        windows,
         buckets: [("model".into(), bucket)].into(),
         ..Default::default()
     }
@@ -56,8 +57,8 @@ fn remaining_capacity_confirms_recovery_but_an_unknown_bucket_does_not() {
 const ORDINARY: u8 = 1;
 const SPEND: u8 = 2;
 const RATE: u8 = 4;
-const PRIMARY: u8 = 8;
-const SECONDARY: u8 = 16;
+const SHORT: u8 = 8;
+const WEEKLY: u8 = 16;
 const BUCKET: u8 = 32;
 
 fn block_subset(mask: u8, at: i64, used: u8) -> ProfileQuotaHealth {
@@ -72,11 +73,11 @@ fn block_subset(mask: u8, at: i64, used: u8) -> ProfileQuotaHealth {
     if mask & RATE != 0 {
         current.rate_limit_reached_type = Some(RateLimitReachedType::AccountQuota);
     }
-    if mask & PRIMARY != 0 {
-        current.primary = exhausted.primary;
+    if mask & SHORT != 0 {
+        current.windows[0] = exhausted.windows[0];
     }
-    if mask & SECONDARY != 0 {
-        current.secondary = exhausted.secondary;
+    if mask & WEEKLY != 0 {
+        current.windows[1] = exhausted.windows[1];
     }
     if mask & BUCKET != 0 {
         current.buckets = exhausted.buckets;
@@ -91,8 +92,8 @@ fn sparse_and_incomplete_full_reads_never_clear_a_block() {
             "ordinary_only",
             "spend_only",
             "rate_only",
-            "primary_only",
-            "secondary_only",
+            "short_only",
+            "weekly_only",
             "bucket_only",
             "combined",
             "sparse",
@@ -139,8 +140,8 @@ fn sparse_and_incomplete_full_reads_never_clear_a_block() {
             assert_eq!(null_read, expected);
             reach.mark("null_full");
             for (bit, label) in [
-                (PRIMARY, "missing_window"),
-                (SECONDARY, "missing_window"),
+                (SHORT, "missing_window"),
+                (WEEKLY, "missing_window"),
                 (BUCKET, "missing_bucket"),
             ] {
                 if mask & bit == 0 {
@@ -148,8 +149,12 @@ fn sparse_and_incomplete_full_reads_never_clear_a_block() {
                 }
                 let mut partial = recovery.clone();
                 match bit {
-                    PRIMARY => partial.primary = None,
-                    SECONDARY => partial.secondary = None,
+                    SHORT => {
+                        partial.windows.remove(0);
+                    }
+                    WEEKLY => {
+                        partial.windows.remove(1);
+                    }
                     _ => partial.buckets.clear(),
                 }
                 assert_eq!(
@@ -162,8 +167,8 @@ fn sparse_and_incomplete_full_reads_never_clear_a_block() {
                 ORDINARY => "ordinary_only",
                 SPEND => "spend_only",
                 RATE => "rate_only",
-                PRIMARY => "primary_only",
-                SECONDARY => "secondary_only",
+                SHORT => "short_only",
+                WEEKLY => "weekly_only",
                 BUCKET => "bucket_only",
                 _ => "combined",
             });

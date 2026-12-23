@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT account_profile_id FROM provider_session_records\n                 WHERE central_session_id=?",
+  "describe": {
+    "columns": [
+      {
+        "name": "account_profile_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "account_profile_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "a66adb3b10255fe5cca27a0320ab0e44843584a1c478bfd2f262242e6fe05074"
+}
