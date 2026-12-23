@@ -1,11 +1,18 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 use crate::{AccountExhaustionNoticeBridge, ProviderSessionAccountPinStore};
+use claude_account_adapter::{
+    ClaudeAccountAdapter, ClaudeAdapterError, ClaudeDoorLifecycleOwner, NativeClaudeCli,
+};
 use codex_account_adapter::{
     AppServerLifecycleOwner, CodexAccountAdapter, CodexAdapterError, CodexHomeManager,
     CodexLaunchSpec, UnixSocketCodexConnector,
 };
 use router_clock::RuntimeClock;
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
     AccountRouterHookPort, AdapterPortError, AuthProbeResult, DoorEpoch, HarnessAccountAdapter,
@@ -16,12 +23,19 @@ use switchboard_account_controller::{
     PrincipalHealth, ReservationGuard, RuntimeStatus, format_human_exhaustion_refusal,
 };
 use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
+use switchboard_credential_custody::{HeldVaultCustodyPort, SealedFileCustodyBackend};
 use tokio::sync::Mutex;
 use workspace_ids::SessionRef;
 
 type Adapter = CodexAccountAdapter<UnixSocketCodexConnector>;
+pub(crate) type ClaudeAdapter =
+    ClaudeAccountAdapter<NativeClaudeCli, SealedFileCustodyBackend, HeldVaultCustodyPort>;
 type Hooks = ExhaustionDispatch<AccountExhaustionNoticeBridge>;
 type Launch = (AccountProfileId, CodexLaunchSpec, ReservationGuard);
+
+/// Sealed setup tokens live in their own private directory under the Router root.
+const HARNESS_TOKEN_CUSTODY: &str = "harness-token-custody";
+const CLAUDE_EXECUTABLE: &str = "claude";
 
 #[derive(Debug, thiserror::Error)]
 pub enum HarnessAccountsError {
@@ -30,26 +44,68 @@ pub enum HarnessAccountsError {
     #[error(transparent)]
     Adapter(#[from] CodexAdapterError),
     #[error(transparent)]
+    ClaudeAdapter(#[from] ClaudeAdapterError),
+    #[error(transparent)]
     Port(#[from] AdapterPortError),
     #[error("{0}")]
     Exhausted(String),
 }
 
-pub struct HostAccountAdapterRegistry(Arc<Adapter>);
+pub(crate) fn selection_refusal(
+    request: &PoolRequest<'_>,
+    err: ControllerError,
+) -> HarnessAccountsError {
+    match &err {
+        ControllerError::Selection(reason) => {
+            HarnessAccountsError::Exhausted(format_human_exhaustion_refusal(request.scope, reason))
+        }
+        ControllerError::OutsideScope
+        | ControllerError::Stale
+        | ControllerError::Pinned(_)
+        | ControllerError::Floor(_)
+        | ControllerError::Port(_) => err.into(),
+    }
+}
+
+/// The harness adapters the registry dispatches to.
+#[derive(Clone)]
+pub struct HostAccountAdapters {
+    pub codex: Arc<Adapter>,
+    pub claude: Arc<ClaudeAdapter>,
+}
+
+#[derive(Clone)]
+pub struct HostAccountAdapterRegistry(HostAccountAdapters);
+impl HostAccountAdapterRegistry {
+    pub fn new(adapters: HostAccountAdapters) -> Self {
+        Self(adapters)
+    }
+}
+
+fn principal_health(probe: AuthProbeResult) -> PrincipalHealth {
+    match probe {
+        AuthProbeResult::Authenticated { .. } => PrincipalHealth::Authenticated,
+        AuthProbeResult::SignedOut => PrincipalHealth::SignedOut,
+        AuthProbeResult::ReauthRequired { .. } => PrincipalHealth::ReauthRequired,
+        AuthProbeResult::PrincipalMismatch { .. } => PrincipalHealth::PrincipalMismatch,
+        AuthProbeResult::Unavailable => PrincipalHealth::Unavailable,
+    }
+}
+
 impl AccountAdapterRegistry for HostAccountAdapterRegistry {
     async fn runtime_status(&self, p: &AccountProfile) -> Result<RuntimeStatus, AdapterPortError> {
-        if p.harness != AccountHarnessKind::Codex || p.home != ProfileHomeKind::ManagedIsolated {
+        if p.home != ProfileHomeKind::ManagedIsolated {
             return Err(AdapterPortError::NotSupported);
         }
-        let principal = match self.0.probe_auth(p).await? {
-            AuthProbeResult::Authenticated { .. } => PrincipalHealth::Authenticated,
-            AuthProbeResult::SignedOut => PrincipalHealth::SignedOut,
-            AuthProbeResult::ReauthRequired { .. } => PrincipalHealth::ReauthRequired,
-            AuthProbeResult::PrincipalMismatch { .. } => PrincipalHealth::PrincipalMismatch,
-            AuthProbeResult::Unavailable => PrincipalHealth::Unavailable,
+        let probe = match p.harness {
+            AccountHarnessKind::Codex => self.0.codex.probe_auth(p).await?,
+            AccountHarnessKind::Claude => self.0.claude.probe_auth(p).await?,
+            AccountHarnessKind::Antigravity
+            | AccountHarnessKind::GrokBuild
+            | AccountHarnessKind::Cursor => return Err(AdapterPortError::NotSupported),
         };
         Ok(RuntimeStatus {
-            principal,
+            principal: principal_health(probe),
             runtime_alive: true,
             cooldown_until_ms: None,
         })
@@ -58,7 +114,16 @@ impl AccountAdapterRegistry for HostAccountAdapterRegistry {
         &self,
         p: &AccountProfile,
     ) -> Result<ProfileQuotaHealth, AdapterPortError> {
-        self.0.probe_quota(p).await
+        if p.home != ProfileHomeKind::ManagedIsolated {
+            return Err(AdapterPortError::NotSupported);
+        }
+        match p.harness {
+            AccountHarnessKind::Codex => self.0.codex.probe_quota(p).await,
+            AccountHarnessKind::Claude => self.0.claude.probe_quota(p).await,
+            AccountHarnessKind::Antigravity
+            | AccountHarnessKind::GrokBuild
+            | AccountHarnessKind::Cursor => Err(AdapterPortError::NotSupported),
+        }
     }
 }
 
@@ -68,16 +133,58 @@ pub struct HarnessAccountsRuntime<R = HostAccountAdapterRegistry, H = Hooks> {
     homes: CodexHomeManager,
     adapter: Arc<Adapter>,
     pub(crate) lifecycle: Mutex<AppServerLifecycleOwner>,
+    pub(crate) claude: Arc<ClaudeAdapter>,
+    pub(crate) claude_lifecycle: Mutex<ClaudeDoorLifecycleOwner>,
+}
+
+/// Host environment variables a Claude child may inherit, read at the composition root.
+pub(crate) fn claude_launch_ambient() -> Vec<(String, String)> {
+    claude_account_adapter::filter_launch_allowlist(
+        std::env::vars_os().filter_map(|(name, value)| {
+            Some((name.into_string().ok()?, value.into_string().ok()?))
+        }),
+    )
+}
+
+async fn compose_claude(
+    root: &Path,
+    default_claude_home: PathBuf,
+    clock: Arc<dyn RuntimeClock>,
+) -> std::io::Result<ClaudeAdapter> {
+    let custody_root = root.join(HARNESS_TOKEN_CUSTODY);
+    let now_ms = clock.utc_now().timestamp_millis();
+    let custody =
+        tokio::task::spawn_blocking(move || SealedFileCustodyBackend::open(custody_root, now_ms))
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(std::io::Error::other)?;
+    let store = custody.store_id();
+    ClaudeAdapter::for_router_root(
+        root,
+        default_claude_home,
+        NativeClaudeCli::new(
+            PathBuf::from(CLAUDE_EXECUTABLE),
+            clock.clone(),
+            Duration::from_secs(10),
+            claude_launch_ambient(),
+        ),
+        Arc::new(custody),
+        store,
+        HeldVaultCustodyPort,
+        clock,
+    )
+    .map_err(std::io::Error::other)
 }
 
 impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime<R, H> {
     pub async fn compose(
         root: &Path,
         default_home: &Path,
+        default_claude_home: &Path,
         clock: Arc<dyn RuntimeClock>,
         pins: ProviderSessionAccountPinStore,
         hooks: H,
-        registry: impl FnOnce(Arc<Adapter>) -> R,
+        registry: impl FnOnce(HostAccountAdapters) -> R,
     ) -> std::io::Result<Self> {
         let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
             .await
@@ -93,7 +200,13 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             false,
             Duration::from_secs(900),
         ));
+        let claude =
+            Arc::new(compose_claude(root, default_claude_home.to_owned(), clock.clone()).await?);
         let lifecycle = Mutex::new(AppServerLifecycleOwner::new(
+            clock.clone(),
+            Duration::from_secs(1),
+        ));
+        let claude_lifecycle = Mutex::new(ClaudeDoorLifecycleOwner::new(
             clock.clone(),
             Duration::from_secs(1),
         ));
@@ -103,7 +216,10 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             store,
             pins.clone(),
             hooks,
-            registry(adapter.clone()),
+            registry(HostAccountAdapters {
+                codex: adapter.clone(),
+                claude: claude.clone(),
+            }),
             300_000,
         );
         Ok(Self {
@@ -112,6 +228,8 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             homes,
             adapter,
             lifecycle,
+            claude,
+            claude_lifecycle,
         })
     }
 
@@ -139,16 +257,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .controller
             .select_and_pin_new_session(request, session, previous, true)
             .await
-            .map_err(|err| match &err {
-                ControllerError::Selection(reason) => HarnessAccountsError::Exhausted(
-                    format_human_exhaustion_refusal(request.scope, reason),
-                ),
-                ControllerError::OutsideScope
-                | ControllerError::Stale
-                | ControllerError::Pinned(_)
-                | ControllerError::Floor(_)
-                | ControllerError::Port(_) => err.into(),
-            })?;
+            .map_err(|err| selection_refusal(request, err))?;
         let spec = self.launch(id, session, LaunchMode::Create).await?;
         Ok((id, spec, guard))
     }
@@ -197,6 +306,37 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         Ok(lifecycle.bind_session_launch(session, id, spec)?)
     }
 
+    /// Each harness keeps its own door fence; a warm turn checks the pinned profile's.
+    pub(crate) async fn validate_warm_dispatch_for(
+        &self,
+        session: &SessionRef,
+        id: AccountProfileId,
+    ) -> Result<(), HarnessAccountsError> {
+        let harness = self
+            .controller
+            .store()
+            .load_profile(id)
+            .await?
+            .map(|profile| profile.harness)
+            .ok_or(ControllerError::OutsideScope)?;
+        match harness {
+            AccountHarnessKind::Codex => self
+                .lifecycle
+                .lock()
+                .await
+                .validate_warm_dispatch(session, id)?,
+            AccountHarnessKind::Claude => self
+                .claude_lifecycle
+                .lock()
+                .await
+                .validate_warm_dispatch(session, id)?,
+            AccountHarnessKind::Antigravity
+            | AccountHarnessKind::GrokBuild
+            | AccountHarnessKind::Cursor => return Err(AdapterPortError::NotSupported.into()),
+        }
+        Ok(())
+    }
+
     pub async fn acquire_cache_warm_pin(
         &self,
         request: &PoolRequest<'_>,
@@ -206,10 +346,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .controller
             .acquire_cache_warm_pin(request, session)
             .await?;
-        self.lifecycle
-            .lock()
-            .await
-            .validate_warm_dispatch(session, id)?;
+        self.validate_warm_dispatch_for(session, id).await?;
         Ok((id, guard))
     }
     pub async fn on_codex_door_crashed(
@@ -247,6 +384,14 @@ fn entropy() -> Result<[u8; 10], AdapterPortError> {
     Ok(bytes)
 }
 
+/// Claude's default home sits beside Codex's: `~/.codex` pairs with `~/.claude`.
+fn default_claude_home_beside(codex_home: &Path) -> std::io::Result<PathBuf> {
+    codex_home
+        .parent()
+        .map(|home| home.join(".claude"))
+        .ok_or_else(|| std::io::Error::other("Codex home has no parent for the Claude home"))
+}
+
 pub(crate) async fn compose_host_accounts(
     root: &Path,
     default_home: &Path,
@@ -258,10 +403,11 @@ pub(crate) async fn compose_host_accounts(
     HarnessAccountsRuntime::compose(
         root,
         default_home,
+        &default_claude_home_beside(default_home)?,
         clock,
         pins,
         hooks,
-        HostAccountAdapterRegistry,
+        HostAccountAdapterRegistry::new,
     )
     .await
     .map(Arc::new)

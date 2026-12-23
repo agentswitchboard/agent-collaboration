@@ -1,9 +1,10 @@
 //! Package-scoped native and Wasm checks for backend and runtime dependencies.
 use super::{
     ACCOUNT_CONTRACTS, ACCOUNT_CONTROLLER, ACCOUNT_MACHINES, ACCOUNT_STORE, CENTRAL_WORKER,
-    CREDENTIAL_CUSTODY, FLEET_ACCESS, FLEET_DIRECTORY, FLEET_ENGINE, FLEET_MAIL, FLEET_NOTICES,
-    FLEET_PURE_CRATES, FLEET_SCHEDULES, FLEET_TIMER_POLICY, FLEET_WAKES, LENT_TRANSACTION,
-    PURE_CRATES, REQUEST_LOG, SESSION_READ_CRATES, TIMER_CRATES, WORKSPACE_SERVICE, is_effectful,
+    CLAUDE_ACCOUNT_ADAPTER, CREDENTIAL_CUSTODY, FLEET_ACCESS, FLEET_DIRECTORY, FLEET_ENGINE,
+    FLEET_MAIL, FLEET_NOTICES, FLEET_PURE_CRATES, FLEET_SCHEDULES, FLEET_TIMER_POLICY, FLEET_WAKES,
+    LENT_TRANSACTION, PURE_CRATES, REQUEST_LOG, SESSION_READ_CRATES, TIMER_CRATES,
+    WORKSPACE_SERVICE, is_effectful,
 };
 use std::{collections::BTreeSet, path::Path, process::Command};
 
@@ -36,6 +37,7 @@ pub(in crate::crate_layers) fn check_workspace_package_trees(
         .chain([
             ACCOUNT_CONTROLLER.0,
             CREDENTIAL_CUSTODY.0,
+            CLAUDE_ACCOUNT_ADAPTER.0,
             LENT_TRANSACTION,
             FLEET_ACCESS,
             FLEET_ENGINE,
@@ -149,10 +151,10 @@ pub(super) fn check_package_tree_output(
     allowed_support_packages: &[&str],
     package_name: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if package_name == CREDENTIAL_CUSTODY.0
+    if [CREDENTIAL_CUSTODY.0, CLAUDE_ACCOUNT_ADAPTER.0].contains(&package_name)
         && dependency_tree.split_whitespace().next() != Some(package_name)
     {
-        return Err("missing custody dependency tree root".into());
+        return Err(format!("missing {package_name} dependency tree root").into());
     }
     let private_read_root = SESSION_READ_CRATES
         .iter()
@@ -176,6 +178,10 @@ pub(super) fn check_package_tree_output(
                     format!("forbidden custody dependency or features: {package_line}").into(),
                 );
             }
+            continue;
+        }
+        if package_name == CLAUDE_ACCOUNT_ADAPTER.0 {
+            check_claude_adapter_line(package_line, dependency_name, enabled_features)?;
             continue;
         }
         if private_read_root {
@@ -251,6 +257,38 @@ pub(super) fn check_package_tree_output(
             .into());
         }
         return Err(format!("BD2: pure rules transitively reach {dependency_name}").into());
+    }
+    Ok(())
+}
+
+fn check_claude_adapter_line(
+    package_line: &str,
+    dependency_name: &str,
+    enabled_features: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let features = parse_cargo_tree_features(enabled_features);
+    if matches!(
+        dependency_name,
+        "codex-router-proxy"
+            | "codex-router-secret-store"
+            | "codex-router-host"
+            | "claude-sdk-harness"
+            | "acp-client-runtime"
+            | "acp-provider-adapters"
+            | "codex-account-adapter"
+            | "fleet-identity-protocol"
+            | "message-board"
+            | "ring"
+            | "sha2"
+    ) || dependency_name == ACCOUNT_STORE.0
+        || dependency_name == ACCOUNT_CONTROLLER.0
+        || dependency_name.starts_with("sqlx")
+        || features.contains("keychain-test-guard")
+        || features.contains("test-support")
+    {
+        return Err(
+            format!("forbidden Claude adapter dependency or features: {package_line}").into(),
+        );
     }
     Ok(())
 }

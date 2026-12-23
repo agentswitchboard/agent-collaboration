@@ -10,6 +10,20 @@ const ANTHROPIC_BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
 const ANTHROPIC_AUTH_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
 const LOCAL_ROUTER_TOKEN_KEY: &str = "local_router_token";
 
+/// Harness accounts give each Claude session its own profile environment, so the
+/// legacy loopback proxy pair is configured only while they are off.
+pub(crate) async fn provider_launches_for_accounts_mode(
+    startups: Vec<ExternalProviderStartup>,
+    harness_accounts_v2: bool,
+    router_endpoint: SocketAddr,
+    secret_root: Option<&Path>,
+) -> io::Result<Vec<ExternalProviderStartup>> {
+    if harness_accounts_v2 {
+        return Ok(startups);
+    }
+    configure_claude_provider_launches(startups, router_endpoint, secret_root).await
+}
+
 pub(crate) async fn configure_claude_provider_launches(
     startups: Vec<ExternalProviderStartup>,
     router_endpoint: SocketAddr,
@@ -81,6 +95,10 @@ fn set_environment_value(environment: &mut Vec<(String, String)>, name: &str, va
     environment.retain(|(existing_name, _)| existing_name != name);
     environment.push((name.to_owned(), value));
 }
+
+#[cfg(test)]
+#[path = "claude_provider_launch_mode_test.rs"]
+mod launch_mode_tests;
 
 #[cfg(test)]
 mod tests {

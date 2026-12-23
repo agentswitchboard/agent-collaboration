@@ -1,0 +1,34 @@
+//! Isolated Claude profile homes, setup-token custody and per-door session fences.
+//!
+//! This crate owns every `CLAUDE_CONFIG_DIR` directory, every Claude CLI probe and
+//! every launch-environment decision. The Host only wires it and copies the
+//! resulting pure-data launch specification onto a provider launch.
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+
+mod adapter;
+mod auth_status;
+mod cli_port;
+mod error;
+mod launch_spec;
+mod lifecycle;
+mod profile_directory;
+mod quota;
+mod setup_token;
+#[cfg(test)]
+mod test_fixtures;
+
+pub use adapter::ClaudeAccountAdapter;
+pub use auth_status::{ClaudeAuthStatus, map_auth_status, parse_claude_auth_status_json};
+pub use cli_port::{ClaudeCliFuture, ClaudeCliPort, NativeClaudeCli};
+pub use error::ClaudeAdapterError;
+pub use launch_spec::{
+    ANTHROPIC_API_KEY_ENV, ANTHROPIC_AUTH_TOKEN_ENV, ANTHROPIC_BASE_URL_ENV,
+    CLAUDE_CODE_OAUTH_TOKEN_ENV, CLAUDE_CONFIG_DIR_ENV, ClaudeCredentialSource, ClaudeLaunchSpec,
+    CommercialDeliveryKind, LAUNCH_ENV_ALLOWLIST, STRIPPED_LAUNCH_ENV, assert_no_bare_flag,
+    filter_launch_allowlist,
+};
+pub use lifecycle::{ClaudeDoorLifecycleOwner, ClaudeEpochLivenessHandle};
+pub use profile_directory::{ClaudeDirectoryLockGuard, ClaudeHomeManager, ClaudeProfileHome};
+pub use quota::{ClaudeRateLimitRejection, parse_claude_usage_json, rate_limit_health};
+pub use setup_token::{SETUP_TOKEN_HARNESS_TAG, SETUP_TOKEN_KIND, SETUP_TOKEN_SCHEMA_REVISION};

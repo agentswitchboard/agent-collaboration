@@ -15,6 +15,8 @@ use switchboard_account_controller::*;
 use switchboard_account_store::HARNESS_ACCOUNTS_DATABASE;
 use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
 use workspace_ids::SessionRef;
+mod claude_accounts;
+mod claude_launch_environment;
 mod delivery;
 mod warm_scope;
 
@@ -150,6 +152,7 @@ impl Fixture {
         HarnessAccountsRuntime::compose(
             &self.root,
             &self.root.join("default"),
+            &self.root.join(".claude"),
             self.clock.clone(),
             self.pins.clone(),
             hooks,

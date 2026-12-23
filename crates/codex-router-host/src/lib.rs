@@ -293,10 +293,12 @@ mod account_exhaustion_notice_bridge;
 pub use account_exhaustion_notice_bridge::{
     AccountExhaustionNoticeBridge, MessageUnitExhaustionDelivery,
 };
+mod harness_accounts_claude;
 mod harness_accounts_composition;
 mod harness_warm_account_pin_gate;
+pub use harness_accounts_claude::apply_claude_launch_spec;
 pub use harness_accounts_composition::{
-    HarnessAccountsError, HarnessAccountsRuntime, HostAccountAdapterRegistry,
+    HarnessAccountsError, HarnessAccountsRuntime, HostAccountAdapterRegistry, HostAccountAdapters,
 };
 
 #[cfg(feature = "runtime-test-support")]

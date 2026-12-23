@@ -32,9 +32,11 @@ workspace = true
 
 [dependencies]
 codex-account-adapter.workspace = true
+claude-account-adapter.workspace = true
 switchboard-account-contracts.workspace = true
 switchboard-account-controller.workspace = true
 switchboard-account-store.workspace = true
+switchboard-credential-custody.workspace = true
 getrandom.workspace = true
 switchboard-router-broker.workspace = true
 switchboard-machine-core-store.workspace = true

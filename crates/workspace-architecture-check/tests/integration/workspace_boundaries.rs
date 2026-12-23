@@ -211,6 +211,19 @@ pub(super) const CODEX_ACCOUNT_ADAPTER: (&str, &[&str]) = (
     ],
 );
 
+/// Claude homes, setup-token custody and door fences; it reaches no proxy, Host or SDK harness.
+pub(super) const CLAUDE_ACCOUNT_ADAPTER: (&str, &[&str]) = (
+    "claude-account-adapter",
+    &[
+        "router-clock",
+        "state-machine-core",
+        ACCOUNT_CONTRACTS.0,
+        ACCOUNT_MACHINES.0,
+        CREDENTIAL_CUSTODY.0,
+        "workspace-ids",
+    ],
+);
+
 pub(super) const ACCOUNT_CONTRACTS: (&str, &[&str]) =
     ("switchboard-account-contracts", &["workspace-ids"]);
 pub(super) const ACCOUNT_MACHINES: (&str, &[&str]) = (
@@ -312,13 +325,14 @@ pub(super) use checks::{
     check_harness_layers, is_effectful,
 };
 
-const ACCOUNT_LAYERS: [(&str, &[&str]); 6] = [
+const ACCOUNT_LAYERS: [(&str, &[&str]); 7] = [
     CREDENTIAL_CUSTODY,
     ACCOUNT_CONTRACTS,
     ACCOUNT_MACHINES,
     ACCOUNT_STORE,
     ACCOUNT_CONTROLLER,
     CODEX_ACCOUNT_ADAPTER,
+    CLAUDE_ACCOUNT_ADAPTER,
 ];
 
 #[test]
@@ -353,6 +367,15 @@ fn shipping_trees_exclude_custody_test_features() {
     for package in ["codex-router-cli", "agent-collaboration"] {
         for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
             let tree = production_tree(package, target);
+            // The Host composes custody, so the check below inspects a real custody node.
+            if package == "codex-router-cli" {
+                assert!(
+                    tree.lines()
+                        .any(|line| line.starts_with(&format!("{} v", CREDENTIAL_CUSTODY.0))),
+                    "{package} {target} must contain {}",
+                    CREDENTIAL_CUSTODY.0
+                );
+            }
             for line in tree.lines() {
                 let name = line.split_whitespace().next().unwrap();
                 let features = line.split('|').nth(1).unwrap();
@@ -419,6 +442,7 @@ fn account_layers_reject_drivers_and_adapters_even_through_another_package() {
             "codex-router-proxy",
             "codex-router-host",
             "codex-account-adapter",
+            "claude-account-adapter",
             "sixth-account-adapter",
             "acp-provider-adapters",
             "switchboard-harness-contracts",
@@ -748,6 +772,10 @@ fn proxy_boundary_rejects_direct_and_transitive_normal_and_build_edges() {
         .is_ok()
     );
 }
+
+#[cfg(test)]
+#[path = "claude_account_boundaries.rs"]
+mod claude_account_boundaries;
 
 #[cfg(test)]
 #[path = "approval_holder_dependency_test.rs"]
