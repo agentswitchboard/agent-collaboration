@@ -1,14 +1,17 @@
-//! The boot Claude worker under a managed account: its launch environment, the
-//! door it confirms, the usage reports that feed the account's health, and the
-//! retirement that ends that door's epoch.
+//! Claude workers under managed accounts: the launch environment of each, the
+//! door epoch that ends when a worker retires, and the endpoint's usage feed that
+//! carries every session's rate-limit reports to its pinned profile's health.
 use crate::HarnessAccountsRuntime;
 use claude_account_adapter::ClaudeLaunchSpec;
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 use switchboard_account_contracts::{AccountProfileId, DoorEpoch};
 use switchboard_session_events::{ProviderSessionEventHub, SessionUsageObserver};
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::{
+    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
-use workspace_ids::PersonId;
+use workspace_ids::{MachineId, PersonId, SessionRef};
 
 /// Put the boot Claude launch under one of the owner's managed profiles: the
 /// profile's cleared, allowlisted environment replaces the ambient one before the
@@ -32,21 +35,27 @@ pub(crate) async fn start_claude_under_account(
     Ok(spec)
 }
 
-/// The confirmed boot door. When the worker retires (or the Host lets go of it),
-/// its epoch ends: the door turns unhealthy with backoff, every session on it must
-/// restore onto its pin, and the usage feed stops.
+/// A confirmed worker door. When the worker retires (or the Host lets go of it),
+/// its epoch ends: the door turns unhealthy with backoff and every session on it
+/// must restore onto its pin.
 pub(crate) struct RetiringClaudeDoor {
     accounts: Arc<HarnessAccountsRuntime>,
     profile_id: AccountProfileId,
     epoch: DoorEpoch,
-    usage_stop: Option<CancellationToken>,
+}
+
+impl RetiringClaudeDoor {
+    pub(crate) fn new(accounts: &Arc<HarnessAccountsRuntime>, spec: &ClaudeLaunchSpec) -> Self {
+        Self {
+            accounts: accounts.clone(),
+            profile_id: spec.profile_id,
+            epoch: spec.epoch,
+        }
+    }
 }
 
 impl Drop for RetiringClaudeDoor {
     fn drop(&mut self) {
-        if let Some(stop) = &self.usage_stop {
-            stop.cancel();
-        }
         if let Err(error) = self
             .accounts
             .on_claude_door_crashed(self.profile_id, self.epoch)
@@ -60,61 +69,100 @@ impl Drop for RetiringClaudeDoor {
 /// it while a session history is locked.
 struct ClaudeUsageForwarder {
     endpoint_id: String,
-    reports: UnboundedSender<String>,
+    reports: UnboundedSender<(message_board::SessionRef, String)>,
 }
 
 impl SessionUsageObserver for ClaudeUsageForwarder {
     fn usage_observed(&self, session: &message_board::SessionRef, usage_json: &str) {
         if String::from(session.endpoint.endpoint_id.clone()) == self.endpoint_id {
-            let _feed_stopped = self.reports.send(usage_json.to_owned());
+            let _feed_stopped = self.reports.send((session.clone(), usage_json.to_owned()));
         }
     }
 }
 
-/// The confirmed boot door, and its usage reports fed into the profile's health
-/// until the door retires. No lock is held while the controller observes them.
-pub(crate) fn retiring_claude_door(
-    accounts: &Arc<HarnessAccountsRuntime>,
-    owner: PersonId,
-    spec: &ClaudeLaunchSpec,
-    hub: Option<&Arc<ProviderSessionEventHub>>,
-    endpoint_id: String,
-) -> RetiringClaudeDoor {
-    let profile_id = spec.profile_id;
-    let usage_stop = hub.and_then(|hub| {
-        let (reports, mut received) = unbounded_channel::<String>();
-        let installed = hub.install_usage_observer(Arc::new(ClaudeUsageForwarder {
+/// The Claude endpoint's usage feed: each report, with the session that made it,
+/// observed against that session's pinned profile until the endpoint retires.
+pub(crate) struct ClaudeUsageFeed {
+    stop: CancellationToken,
+    task: JoinHandle<()>,
+}
+
+impl ClaudeUsageFeed {
+    /// Feed `endpoint_id`'s usage reports into the owner's Claude account health.
+    /// The hub has one usage observer; a second endpoint asking gets nothing.
+    pub(crate) fn install(
+        accounts: &Arc<HarnessAccountsRuntime>,
+        owner: PersonId,
+        hub: &ProviderSessionEventHub,
+        endpoint_id: String,
+    ) -> Option<Self> {
+        let (reports, received) = unbounded_channel();
+        if !hub.install_usage_observer(Arc::new(ClaudeUsageForwarder {
             endpoint_id,
             reports,
-        }));
-        if !installed {
+        })) {
             tracing::warn!("another usage observer is installed; Claude rate limits are not fed");
             return None;
         }
-        let stop = CancellationToken::new();
-        let stopped = stop.clone();
         let accounts = accounts.clone();
-        tokio::spawn(async move {
-            loop {
-                let report = tokio::select! {
-                    () = stopped.cancelled() => break,
-                    report = received.recv() => report,
-                };
-                let Some(report) = report else { break };
+        let machine = accounts.pins.machine.clone();
+        Some(Self::spawn(received, machine, move |reporter, report| {
+            let (accounts, owner) = (accounts.clone(), owner.clone());
+            async move {
                 if let Err(error) = accounts
-                    .observe_claude_usage_update(&owner, profile_id, &report)
+                    .observe_claude_usage_update(&owner, &reporter, &report)
                     .await
                 {
                     tracing::warn!(%error, "a Claude usage report could not update its account");
                 }
             }
+        }))
+    }
+
+    /// Observe each report in order. An observation already running finishes; once
+    /// stopped, no further report is observed.
+    fn spawn<O, F>(
+        mut received: UnboundedReceiver<(message_board::SessionRef, String)>,
+        machine: MachineId,
+        mut observe: O,
+    ) -> Self
+    where
+        O: FnMut(SessionRef, String) -> F + Send + 'static,
+        F: Future<Output = ()> + Send,
+    {
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let next = tokio::select! {
+                    biased;
+                    () = stopped.cancelled() => break,
+                    next = received.recv() => next,
+                };
+                let Some((session, report)) = next else { break };
+                let Ok(session_id) = String::from(session.session_id).parse() else {
+                    tracing::warn!("a Claude usage report named an invalid session");
+                    continue;
+                };
+                let reporter = SessionRef {
+                    machine_id: machine.clone(),
+                    session_id,
+                };
+                observe(reporter, report).await;
+            }
         });
-        Some(stop)
-    });
-    RetiringClaudeDoor {
-        accounts: accounts.clone(),
-        profile_id,
-        epoch: spec.epoch,
-        usage_stop,
+        Self { stop, task }
+    }
+
+    /// Stop observing and wait for the observation in progress, if any, to finish.
+    pub(crate) async fn stop(self) {
+        self.stop.cancel();
+        if let Err(error) = self.task.await {
+            tracing::warn!(%error, "the Claude usage feed ended abnormally");
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "claude_account_startup_test.rs"]
+mod tests;

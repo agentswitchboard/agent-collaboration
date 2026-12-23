@@ -179,8 +179,8 @@ struct CursorStartupDoor {
 pub(crate) struct ProviderRetirement {
     signal: CancellationToken,
     cursor_door: Option<CursorStartupDoor>,
-    /// Dropping it ends the Claude boot door's epoch.
-    claude_door: Option<crate::claude_account_startup::RetiringClaudeDoor>,
+    /// The managed Claude endpoint's usage feed and boot worker epoch.
+    claude: Option<crate::claude_managed_workers::ClaudeEndpointRetirement>,
 }
 
 pub(crate) struct ProviderStartupComposition {
@@ -266,6 +266,9 @@ pub(crate) async fn compose_provider_startup(
                     )?);
                     continue;
                 }
+                // Every further managed Claude worker starts from this same launch,
+                // before any account configuration is applied to it.
+                let claude_template_launch = launch.clone();
                 // With accounts on, Claude starts only under one of the owner's
                 // managed profiles, never on the Host's ambient environment.
                 let claude_account = if binding.provider == ProviderKind::ClaudeCode
@@ -352,7 +355,7 @@ pub(crate) async fn compose_provider_startup(
                     crate::provider_operation_settlement::provider_auto_realization(
                         behavior.auto_permission_mode().realization,
                     );
-                let servers = mcp_servers
+                let servers: Vec<acp_client_runtime::McpHttpServer> = mcp_servers
                     .iter()
                     .cloned()
                     .map(|server| match &binding.mcp_stdio_bridge {
@@ -364,6 +367,18 @@ pub(crate) async fn compose_provider_startup(
                     hub.as_ref()
                         .ok_or_else(|| io::Error::other("provider session hub unavailable"))?,
                 );
+                let claude_template = claude_account.as_ref().map(|_| {
+                    let mut launch = claude_template_launch.clone();
+                    launch.persistence_target = profile.persistence_target;
+                    crate::claude_managed_workers::ClaudeWorkerTemplate {
+                        launch,
+                        servers: servers.clone(),
+                        hub: event_hub.clone(),
+                        hub_endpoint: hub_endpoint.clone(),
+                        clock: clock.clone(),
+                        endpoint_id: String::from(binding.endpoint_id.clone()),
+                    }
+                });
                 let cursor_start = if let (ProviderKind::Cursor, Some(runtime)) =
                     (binding.provider, harness_accounts.as_ref())
                 {
@@ -429,7 +444,7 @@ pub(crate) async fn compose_provider_startup(
                     )
                     .await
                 };
-                let mut claude_door = None;
+                let mut claude_managed = None;
                 // The account door becomes ready only once its worker initialized.
                 if let Some((accounts, spec)) = &claude_account {
                     let ready = match &runtime {
@@ -456,14 +471,13 @@ pub(crate) async fn compose_provider_startup(
                             )?);
                             continue;
                         }
-                    } else if let Some(owner) = account_owner.clone() {
-                        claude_door = Some(crate::claude_account_startup::retiring_claude_door(
-                            accounts,
-                            owner,
-                            spec,
-                            hub.as_ref(),
-                            String::from(binding.endpoint_id.clone()),
-                        ));
+                    } else if let (Some(owner), Some(template)) =
+                        (account_owner.clone(), claude_template)
+                    {
+                        claude_managed =
+                            Some(crate::claude_managed_workers::managed_claude_endpoint(
+                                accounts, owner, spec, template,
+                            ));
                     }
                 }
                 let cursor_door = if let Some((accounts, spec)) = cursor_start {
@@ -586,17 +600,19 @@ pub(crate) async fn compose_provider_startup(
                             || runtime.retirement(),
                             ProfileLaunch::endpoint_retirement,
                         );
+                        let (claude, claude_boot) = claude_managed.take().unzip();
                         retirements.push((
                             ProviderRetirement {
                                 signal: retirement,
                                 cursor_door,
-                                claude_door: claude_door.take(),
+                                claude,
                             },
                             description.clone(),
                         ));
                         endpoints.push(description);
                         let mut primary = runtime.into_binding(identity.clone());
                         primary.profile = first;
+                        primary.claude = claude_boot;
                         bindings.push(primary);
                         for (runtime, profile) in accounts {
                             let mut entry = runtime.into_binding(identity.clone());
@@ -696,11 +712,14 @@ pub(crate) async fn publish_provider_retirement(
     let ProviderRetirement {
         signal,
         cursor_door,
-        claude_door,
+        claude,
     } = retirement;
     signal.cancelled().await;
-    // The worker is gone: its account epochs end before the endpoint says so.
-    drop(claude_door);
+    // The worker is gone: its usage feed drains and its account epochs end
+    // before the endpoint says so.
+    if let Some(claude) = claude {
+        claude.retire().await;
+    }
     if let Some(door) = cursor_door
         && let Some(accounts) = door.accounts.upgrade()
         && let Err(error) = accounts.on_cursor_door_crashed(door.profile, door.epoch)

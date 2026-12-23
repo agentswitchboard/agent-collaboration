@@ -370,38 +370,7 @@ impl<
         if let Some(pin) = self.harness_pin(session).await? {
             return self.acquire(request, session, pin, is_load_bearing).await;
         }
-        let now = self.now();
-        let mut pool = self.pool(request, now).await?;
-        // Selection and reservation share a critical section. No I/O holds this lock.
-        let selected = {
-            let mut balancer = self.lock()?;
-            Self::sample_load(&mut balancer, &mut pool, now);
-            let mut neutral = WeightedDeficitSelector::default();
-            let selector = if is_load_bearing {
-                balancer.selectors.entry(request.scope.clone()).or_default()
-            } else {
-                &mut neutral
-            };
-            match select_for_new_session(
-                request.scope.harness,
-                &pool,
-                request.requester.clone(),
-                now,
-                request.limit_id,
-                selector,
-            ) {
-                Ok(id) => Ok((id, self.reserve(&mut balancer, id, now, is_load_bearing)?)),
-                Err(error) => Err(error),
-            }
-        };
-        let (id, guard) = match selected {
-            Ok(winner) => winner,
-            Err(error) => {
-                // A failed notice must preserve the selection refusal and its reset details.
-                let _ = self.exhausted(request, &pool, &error, now).await;
-                return Err(error.into());
-            }
-        };
+        let (id, guard, pool, now) = self.select_reserved(request, is_load_bearing).await?;
         let winner = self.pins.pin_if_absent(session, id).await?;
         if winner != id {
             // A competing writer won: its profile must also run this session's harness.
@@ -440,6 +409,95 @@ impl<
                 .await;
         }
         Ok(result)
+    }
+
+    /// Choose and reserve a healthy profile. Selection and reservation share one
+    /// critical section; no I/O holds the lock. An empty pool reports exhaustion.
+    async fn select_reserved(
+        &self,
+        request: &PoolRequest<'_>,
+        is_load_bearing: bool,
+    ) -> Result<
+        (
+            AccountProfileId,
+            ReservationGuard,
+            Vec<SelectionCandidate>,
+            i64,
+        ),
+        ControllerError,
+    > {
+        let now = self.now();
+        let mut pool = self.pool(request, now).await?;
+        let selected = {
+            let mut balancer = self.lock()?;
+            Self::sample_load(&mut balancer, &mut pool, now);
+            let mut neutral = WeightedDeficitSelector::default();
+            let selector = if is_load_bearing {
+                balancer.selectors.entry(request.scope.clone()).or_default()
+            } else {
+                &mut neutral
+            };
+            match select_for_new_session(
+                request.scope.harness,
+                &pool,
+                request.requester.clone(),
+                now,
+                request.limit_id,
+                selector,
+            ) {
+                Ok(id) => Ok((id, self.reserve(&mut balancer, id, now, is_load_bearing)?)),
+                Err(error) => Err(error),
+            }
+        };
+        match selected {
+            Ok((id, guard)) => Ok((id, guard, pool, now)),
+            Err(error) => {
+                // A failed notice must preserve the selection refusal and its reset details.
+                let _ = self.exhausted(request, &pool, &error, now).await;
+                Err(error.into())
+            }
+        }
+    }
+
+    /// The profile a session the harness has not named yet will be created under.
+    /// The reservation holds the choice until `pin_created_session` records it.
+    pub async fn select_for_new_session(
+        &self,
+        request: &PoolRequest<'_>,
+    ) -> Result<(AccountProfileId, ReservationGuard), ControllerError> {
+        if !request.authorized() {
+            return Err(ControllerError::OutsideScope);
+        }
+        let (id, guard, pool, now) = self.select_reserved(request, true).await?;
+        let healthy = pool
+            .iter()
+            .filter(|c| request.health(c, now).is_ok())
+            .count();
+        let _ = self.emit_recovery_if_exhausted(request, healthy, now).await;
+        Ok((id, guard))
+    }
+
+    /// Pin a session just created under `id`, the profile `select_for_new_session`
+    /// reserved. The session must run this pool's harness, and no other profile may
+    /// already hold it: a created session never moves.
+    pub async fn pin_created_session(
+        &self,
+        request: &PoolRequest<'_>,
+        session: &SessionRef,
+        id: AccountProfileId,
+        guard: &ReservationGuard,
+    ) -> Result<(), ControllerError> {
+        if session.machine_id != request.scope.machine_id || !request.authorized() {
+            return Err(ControllerError::OutsideScope);
+        }
+        self.require_session_harness(session, request.scope.harness)
+            .await?;
+        self.require_profile_harness(id, request.scope.harness)
+            .await?;
+        if self.pins.pin_if_absent(session, id).await? != id {
+            return Err(AdapterPortError::NotSupported.into());
+        }
+        self.activate(guard)
     }
 
     pub async fn acquire_pinned_session(

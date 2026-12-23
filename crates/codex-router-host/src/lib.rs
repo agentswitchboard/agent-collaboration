@@ -294,6 +294,7 @@ pub use account_exhaustion_notice_bridge::{
     AccountExhaustionNoticeBridge, MessageUnitExhaustionDelivery,
 };
 mod claude_account_startup;
+mod claude_managed_workers;
 mod harness_accounts_claude;
 mod harness_accounts_composition;
 mod harness_accounts_cursor;

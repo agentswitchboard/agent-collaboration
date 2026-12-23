@@ -515,6 +515,30 @@ impl ClaudeDoorLifecycleOwner {
         Ok(())
     }
 
+    /// Every session any worker holds or is starting, in a stable order.
+    pub fn active_sessions(&self) -> Vec<SessionRef> {
+        self.sessions
+            .iter()
+            .filter(|(_, pin)| matches!(pin, SessionPin::Live { .. } | SessionPin::Starting { .. }))
+            .map(|(session, _)| session.clone())
+            .collect()
+    }
+
+    /// Every session this profile's worker holds or is starting, in a stable order.
+    pub fn sessions_on(
+        &self,
+        profile_id: AccountProfileId,
+    ) -> std::collections::BTreeSet<SessionRef> {
+        self.sessions
+            .iter()
+            .filter(|(_, pin)| {
+                matches!(pin, SessionPin::Live { .. } | SessionPin::Starting { .. })
+                    && pin.profile_id() == profile_id
+            })
+            .map(|(session, _)| session.clone())
+            .collect()
+    }
+
     pub fn validate_prompt_dispatch(
         &self,
         session: &SessionRef,

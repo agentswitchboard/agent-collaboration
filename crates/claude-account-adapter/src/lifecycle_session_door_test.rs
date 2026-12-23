@@ -146,15 +146,9 @@ impl Run {
             return;
         }
         let now_ms = self.now_ms();
-        let epoch = match self.model.door {
-            ModelDoor::Starting(epoch) => {
-                reach.mark("prepare joins a starting door");
-                epoch
-            }
-            ModelDoor::Ready(epoch) => {
-                reach.mark("prepare joins a ready door");
-                epoch
-            }
+        let (epoch, joined) = match self.model.door {
+            ModelDoor::Starting(epoch) => (epoch, "prepare joins a starting door"),
+            ModelDoor::Ready(epoch) => (epoch, "prepare joins a ready door"),
             ModelDoor::Unhealthy { until_ms, .. } if now_ms < until_ms => {
                 assert!(matches!(result, Err(Error::DoorUnavailable)));
                 reach.mark("backoff refuses prepare");
@@ -163,17 +157,17 @@ impl Run {
             ModelDoor::Stopped | ModelDoor::Unhealthy { .. } => {
                 self.model.last_epoch += 1;
                 self.model.door = ModelDoor::Starting(self.model.last_epoch);
-                reach.mark("prepare starts a new epoch");
-                self.model.last_epoch
+                (self.model.last_epoch, "prepare starts a new epoch")
             }
         };
         assert_eq!(result.unwrap(), epoch_at(epoch));
         self.model.pins[index] = Some(ModelPin::Starting(epoch));
         self.modes[index] = mode;
+        self.check();
+        reach.mark(joined);
         if restore {
             reach.mark("restore prepared");
         }
-        self.check();
         reach.mark("starting session refuses dispatch");
     }
 
@@ -231,15 +225,17 @@ impl Run {
             .owner
             .confirm_door_ready(&self.sessions[index], &spec)
             .unwrap();
-        reach.mark(match self.model.door {
+        let readied = match self.model.door {
             ModelDoor::Starting(_) => "confirm readies the door",
             ModelDoor::Ready(_) | ModelDoor::Stopped | ModelDoor::Unhealthy { .. } => {
                 "confirm joins a ready door"
             }
-        });
+        };
         self.model.door = ModelDoor::Ready(epoch);
         self.model.pins[index] = Some(ModelPin::Live(epoch));
         assert!(handle.is_alive());
+        self.check();
+        reach.mark(readied);
     }
 
     fn fail(&mut self, index: usize, reach: &mut ReachTracker) {

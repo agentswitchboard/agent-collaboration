@@ -121,11 +121,18 @@ pub fn rate_limit_health(
         .map_err(|_| malformed("invalid rate-limit window"))?
         .into_iter()
         .collect();
+    // Without a window, the refusal's own deadline is the only thing that can end it.
+    let reset_at_ms = rejection
+        .window_minutes
+        .is_none()
+        .then_some(rejection.resets_at_ms)
+        .flatten();
     Ok(ProfileQuotaHealth {
         observed_at_ms,
         ordinary_usage_allowed: Some(false),
         spend_control_reached: Some(rejection.kind == RateLimitReachedType::SpendLimit),
         rate_limit_reached_type: Some(rejection.kind),
+        reset_at_ms,
         windows,
         ..ProfileQuotaHealth::default()
     })

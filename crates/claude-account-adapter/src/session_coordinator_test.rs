@@ -282,7 +282,18 @@ struct ScriptedPool {
     requester: PersonId,
     profile: AccountProfile,
     observed: std::sync::Mutex<Vec<Observed>>,
+    pinned: std::sync::Mutex<Vec<(SessionRef, AccountProfileId)>>,
+    reports: std::sync::Mutex<Vec<Reported>>,
+    machine: workspace_ids::MachineId,
 }
+
+/// One scoped report as the controller would receive it.
+type Reported = (
+    ExhaustionScope,
+    AccountProfileId,
+    Option<String>,
+    Vec<SessionRef>,
+);
 
 impl ScriptedPool {
     fn new(harness: AccountHarnessKind, profile: AccountProfile) -> Self {
@@ -291,7 +302,13 @@ impl ScriptedPool {
             requester: person(1),
             profile,
             observed: std::sync::Mutex::default(),
+            pinned: std::sync::Mutex::default(),
+            reports: std::sync::Mutex::default(),
+            machine: session("machine").machine_id,
         }
+    }
+    fn reports(&self) -> Vec<Reported> {
+        self.reports.lock().unwrap().clone()
     }
     fn observed(&self) -> Vec<Observed> {
         self.observed.lock().unwrap().clone()
@@ -331,6 +348,45 @@ impl ClaudeSessionPool for ScriptedPool {
             .lock()
             .unwrap()
             .push((id, health, kind, is_load_bearing));
+        Ok(())
+    }
+    async fn select_for_create(&self) -> Result<(AccountProfileId, ()), Error> {
+        Ok((self.profile.profile_id, ()))
+    }
+    async fn pin_created(
+        &self,
+        session: &SessionRef,
+        id: AccountProfileId,
+        _: &(),
+    ) -> Result<(), Error> {
+        self.pinned.lock().unwrap().push((session.clone(), id));
+        Ok(())
+    }
+}
+
+impl ClaudeQuotaSink for ScriptedPool {
+    type Error = Error;
+    fn machine_id(&self) -> &workspace_ids::MachineId {
+        &self.machine
+    }
+    async fn load_profile(&self, id: AccountProfileId) -> Result<Option<AccountProfile>, Error> {
+        Ok((id == self.profile.profile_id).then(|| self.profile.clone()))
+    }
+    async fn observe(&self, report: ClaudeQuotaReport<'_>) -> Result<(), Error> {
+        assert_eq!(report.kind, QuotaUpdateKind::SparseIncremental);
+        assert!(report.is_load_bearing);
+        self.observed.lock().unwrap().push((
+            report.profile_id,
+            report.health,
+            report.kind,
+            report.is_load_bearing,
+        ));
+        self.reports.lock().unwrap().push((
+            report.scope,
+            report.profile_id,
+            report.limit_id.map(str::to_owned),
+            report.affected_sessions.to_vec(),
+        ));
         Ok(())
     }
 }
@@ -379,8 +435,9 @@ async fn runtime_reports_become_sparse_load_bearing_observations() {
     let profile = personal(1, 1);
     let pool = ScriptedPool::new(AccountHarnessKind::Claude, profile.clone());
     let id = profile.profile_id;
+    let reporter = session("reporter");
     coordinator
-        .observe_usage_update(&pool, id, r#"{"used":10,"size":100}"#)
+        .observe_usage_update(&pool, id, &reporter, r#"{"used":10,"size":100}"#)
         .await
         .unwrap();
     assert!(pool.observed().is_empty());
@@ -388,6 +445,7 @@ async fn runtime_reports_become_sparse_load_bearing_observations() {
         .observe_usage_update(
             &pool,
             id,
+            &reporter,
             r#"{"used":10,"_meta":{"_claude/rateLimit":{"status":"rejected","rateLimitType":"seven_day","resetsAt":60}}}"#,
         )
         .await
@@ -415,9 +473,86 @@ async fn runtime_reports_become_sparse_load_bearing_observations() {
             .observe_usage_update(
                 &pool,
                 id,
+                &reporter,
                 r#"{"_meta":{"_claude/rateLimit":{"status":"?"}}}"#
             )
             .await,
         Err(Error::MalformedUsage { .. })
     ));
+}
+
+/// A live report reaches the profile's own pool on this machine, with the
+/// reporting session and every session the worker holds as recipients, and the
+/// rejected model's limit when the rejection is model-scoped.
+#[tokio::test]
+async fn a_live_rejection_names_its_pool_its_model_limit_and_every_session_it_reaches() {
+    let (_dir, _clock, coordinator) = coordinator();
+    let profile = personal(1, 1);
+    let pool = ScriptedPool::new(AccountHarnessKind::Claude, profile.clone());
+    let id = profile.profile_id;
+    let worker = coordinator.prepare_worker_launch(&pool, id).await.unwrap();
+    coordinator.confirm_startup_launch(&worker).unwrap();
+    let (held, reporter) = (session("held"), session("reporter"));
+    coordinator
+        .pin_created_session(&pool, &held, (id, worker.epoch), &())
+        .await
+        .unwrap();
+    assert_eq!(*pool.pinned.lock().unwrap(), [(held.clone(), id)]);
+    coordinator
+        .validate_prompt_dispatch(&held, id, worker.epoch)
+        .unwrap();
+    for (payload, limit) in [
+        (
+            r#"{"_meta":{"_claude/rateLimit":{"status":"rejected","rateLimitType":"seven_day_opus","resetsAt":60}}}"#,
+            Some("seven_day_opus".to_owned()),
+        ),
+        (
+            r#"{"_meta":{"_claude/rateLimit":{"status":"rejected","resetsAt":60}}}"#,
+            None,
+        ),
+    ] {
+        coordinator
+            .observe_usage_update(&pool, id, &reporter, payload)
+            .await
+            .unwrap();
+        let (scope, observed_id, observed_limit, affected) = pool.reports().pop().unwrap();
+        assert_eq!(observed_id, id);
+        assert_eq!(scope.harness, AccountHarnessKind::Claude);
+        assert_eq!(scope.machine_id, pool.machine);
+        assert_eq!(scope.eligibility, profile.credential);
+        assert_eq!(observed_limit, limit);
+        let mut expected = vec![held.clone(), reporter.clone()];
+        expected.sort();
+        assert_eq!(affected, expected);
+    }
+}
+
+/// A created session is pinned before it is live, and a session the lifecycle has
+/// not seen joins its pinned worker; one fenced by a crashed epoch stays refused.
+#[tokio::test]
+async fn pinned_sessions_dispatch_only_on_their_own_live_worker() {
+    let (_dir, _clock, coordinator) = coordinator();
+    let profile = personal(1, 1);
+    let pool = ScriptedPool::new(AccountHarnessKind::Claude, profile.clone());
+    let id = profile.profile_id;
+    let worker = coordinator.prepare_worker_launch(&pool, id).await.unwrap();
+    let cold = session("cold");
+    assert!(
+        coordinator
+            .admit_pinned_dispatch(&cold, id, worker.epoch)
+            .is_err()
+    );
+    coordinator.confirm_startup_launch(&worker).unwrap();
+    coordinator
+        .admit_pinned_dispatch(&cold, id, worker.epoch)
+        .unwrap();
+    coordinator
+        .admit_pinned_dispatch(&cold, id, worker.epoch)
+        .unwrap();
+    coordinator.on_door_crashed(id, worker.epoch).unwrap();
+    assert!(
+        coordinator
+            .admit_pinned_dispatch(&cold, id, worker.epoch)
+            .is_err()
+    );
 }

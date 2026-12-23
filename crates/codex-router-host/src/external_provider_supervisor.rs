@@ -1,6 +1,10 @@
 //! Host-owned admission and settlement for external ACP provider operations.
 
 mod account_doors;
+mod claude_managed_doors;
+pub(crate) use claude_managed_doors::{
+    ClaudeCreateHold, ClaudeManagedAccounts, ClaudeManagedBoot, StartedClaudeWorker,
+};
 mod binding_reconciliation;
 mod harness_connection;
 pub(crate) use harness_connection::{AccountDoorStarter, ProfileLaunch, StartedAccountDoor};
@@ -187,6 +191,8 @@ struct AdmissionTestPause {
 
 struct RuntimeBinding {
     profile: Option<ProfileLaunch>,
+    /// The boot worker of an endpoint whose Claude sessions run under accounts.
+    claude: Option<ClaudeManagedBoot>,
     identity: ProviderBindingIdentity,
     connection: Arc<dyn HarnessConnection>,
     retirement: CancellationToken,

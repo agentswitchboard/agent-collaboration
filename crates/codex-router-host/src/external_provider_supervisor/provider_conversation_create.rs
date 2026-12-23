@@ -227,6 +227,9 @@ impl ExternalProviderSupervisor {
             let family = codex_router_antigravity_pool::ModelFamily::for_model(
                 request.settings.as_ref().and_then(|settings| settings.model.as_deref()),
             );
+            // A managed Claude create runs on the worker of the profile selection
+            // chose, and is pinned there before it settles.
+            let mut claude_create = None;
             let (runtime, reserved) = if let Some(pool) = entry.pool() {
                 let reject = |error| super::account_doors::pool_failure(error, &request.operation_id, None);
                 let held = backend.within_admission(
@@ -235,6 +238,28 @@ impl ExternalProviderSupervisor {
                 let selected = backend.inner.account_door(entry, held.id(), &held.lease)
                     .await.map_err(reject)?;
                 (selected, Some(Arc::new(held)))
+            } else if let Some(claude) = entry.claude() {
+                let model = request.settings.as_ref().and_then(|settings| settings.model.as_deref());
+                let (door, create) = backend
+                    .within_admission(
+                        deadline,
+                        &request.operation_id,
+                        None,
+                        backend.inner.claude_door_for_create(entry, claude, model),
+                    )
+                    .await?
+                    .map_err(|reason| {
+                        failure(
+                            ConversationOperationFailureKind::Unavailable,
+                            ConversationOperationFailureStage::Validation,
+                            ProviderOperationEffect::None,
+                            &reason,
+                            request.operation_id.clone(),
+                            None,
+                        )
+                    })?;
+                claude_create = Some(create);
+                (door, None)
             } else {
                 let door = entry.single().cloned().ok_or_else(|| {
                     super::unavailable_failure(request.operation_id.clone(), None)
@@ -291,6 +316,7 @@ impl ExternalProviderSupervisor {
                     let prepare_scratch = backend.inner.prepare_scratch.clone();
                     let completion_inner = Arc::clone(&backend.inner);
                     let completion_backend = backend.clone();
+                    let pin_operation = operation_id.clone();
                     backend.spawn_operation_for_handoff(operation_id.clone(), live, async move {
                         let scratch_folder = match super::provider_session_scratch::prepare_provider_session_scratch(prepare_scratch.as_ref()).await {
                             Ok(scratch_folder) => scratch_folder,
@@ -556,6 +582,10 @@ impl ExternalProviderSupervisor {
                                     error,
                                 )),
                             }
+                        };
+                        let completion = match claude_create {
+                            Some(create) => create.pin(&completion_inner, pin_operation, managed, completion).await,
+                            None => completion,
                         };
                         let active_created_session = match &completion {
                             ProviderOperationCompletion::Success { target: Some(session), .. } => {

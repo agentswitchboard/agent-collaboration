@@ -438,6 +438,13 @@ async fn retiring_the_boot_worker_invalidates_its_confirmed_epoch() {
         panic!("the boot worker never confirmed its epoch");
     };
     let (_, session) = create_claude_session(&boot).await;
+    // The ordinary create pinned the session to the boot worker's profile and made
+    // it dispatchable on that worker's epoch.
+    let id = profile.profile_id;
+    assert_eq!(accounts.pinned_profile_for_test(&session).await, Some(id));
+    accounts
+        .validate_claude_prompt_dispatch(&session, id, epoch)
+        .unwrap();
     let scope = claude_scope(&boot, &owner());
     let owner = owner();
     let active = [session.clone()];
@@ -447,16 +454,6 @@ async fn retiring_the_boot_worker_invalidates_its_confirmed_epoch() {
         limit_id: None,
         active_sessions: &active,
     };
-    let (id, spec, guard) = accounts
-        .select_and_pin_claude_session(&request, &session, None)
-        .await
-        .unwrap();
-    assert_eq!((id, spec.epoch), (profile.profile_id, epoch));
-    accounts.confirm_claude_launch(&session, &spec).unwrap();
-    accounts
-        .validate_claude_prompt_dispatch(&session, id, epoch)
-        .unwrap();
-    drop(guard);
 
     // Stop the worker while the Host can still publish its retirement.
     boot.runtime
@@ -508,11 +505,81 @@ async fn retiring_the_boot_worker_invalidates_its_confirmed_epoch() {
     boot.runtime.shutdown().await.unwrap();
 }
 
-/// A rate-limit rejection the worker reports during a real turn reaches the
-/// account controller on its own: the next new session fails over to the other
-/// profile, and the rejected profile serves again from its reset instant.
+/// The session ids each profile's own worker ran a turn for, in order.
+fn turns_under(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
+    let turns = boot
+        .root
+        .join("accounts/claude")
+        .join(String::from(profile.profile_id))
+        .join("config/turns");
+    std::fs::read_to_string(turns)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// One prompt through the ordinary collaboration entry, finished once the turn
+/// shows up under the profile expected to run it.
+async fn prompt_and_wait(
+    boot: &Boot,
+    target: &collaboration_protocol::SessionRef,
+    runs_under: &AccountProfile,
+) -> bool {
+    let before = turns_under(boot, runs_under).len();
+    crate::provider_conversation_submission::submit_provider_prompt(
+        &boot.client,
+        collaboration_protocol::ConversationPromptRequest {
+            operation_id: collaboration_protocol::OperationId::generate(),
+            target: target.clone(),
+            generation: None,
+            requested_by: human(),
+            approver: human(),
+            prompt: collaboration_protocol::MessageContent::HumanUser {
+                text: collaboration_protocol::MessageText::try_from("go".to_owned()).unwrap(),
+            },
+            delivery: collaboration_protocol::MessageDelivery::Queue,
+            input_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let session = String::from(target.session_id.clone());
+    for _ in 0..10_000 {
+        let turns = turns_under(boot, runs_under);
+        if turns.len() > before && turns.last() == Some(&session) {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+async fn wait_until_blocked(
+    accounts: &codex_router_host::HarnessAccountsRuntime,
+    id: AccountProfileId,
+) -> bool {
+    for _ in 0..10_000 {
+        if accounts
+            .controller()
+            .quota_health(id)
+            .unwrap()
+            .is_some_and(|health| health.ordinary_usage_allowed == Some(false))
+        {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+/// Ordinary creates pick the worker by account: after a live rejection on the
+/// first profile, the next session is created on the second profile's own worker
+/// and runs its turns under that profile's configuration, the first session keeps
+/// running under its pin, and from the reset a new session runs under the first
+/// profile again. Nothing here selects, pins or reports a rate limit by hand.
 #[tokio::test]
-async fn a_reported_rate_limit_fails_new_sessions_over_and_recovers_at_its_reset() {
+async fn ordinary_creates_fail_over_to_another_profiles_worker_and_return_at_the_reset() {
     let first = claude_profile(3, owner());
     let mut second = claude_profile(4, owner());
     second.created_at_ms = 2;
@@ -526,65 +593,53 @@ async fn a_reported_rate_limit_fails_new_sessions_over_and_recovers_at_its_reset
     .await;
     assert!(boot.available);
     let accounts = boot.runtime.harness_accounts().unwrap();
-    assert!(matches!(
-        accounts.claude_door_state(first.profile_id).unwrap(),
-        Some(claude_account_adapter::RuntimeState::Ready { .. })
-    ));
-    let (prompted, _) = create_claude_session(&boot).await;
-    let (_, failover) = create_claude_session(&boot).await;
-    let (_, recovery) = create_claude_session(&boot).await;
-    crate::provider_conversation_submission::submit_provider_prompt(
-        &boot.client,
-        collaboration_protocol::ConversationPromptRequest {
-            operation_id: collaboration_protocol::OperationId::generate(),
-            target: prompted,
-            generation: None,
-            requested_by: human(),
-            approver: human(),
-            prompt: collaboration_protocol::MessageContent::HumanUser {
-                text: collaboration_protocol::MessageText::try_from("go".to_owned()).unwrap(),
-            },
-            delivery: collaboration_protocol::MessageDelivery::Queue,
-            input_id: None,
-        },
-    )
-    .await
-    .unwrap();
-    // The report travels from the worker through the hub to the controller on its
-    // own task; nothing here calls the rate-limit entry point.
-    let mut blocked = false;
-    for _ in 0..10_000 {
-        if accounts
-            .controller()
-            .quota_health(first.profile_id)
-            .unwrap()
-            .is_some_and(|health| health.ordinary_usage_allowed == Some(false))
-        {
-            blocked = true;
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    assert!(
-        blocked,
-        "the worker's rate-limit report never reached the controller"
-    );
-    let scope = claude_scope(&boot, &owner());
-    let owner = owner();
-    let active = [failover.clone(), recovery.clone()];
-    let request = PoolRequest {
-        scope: &scope,
-        requester: &owner,
-        limit_id: None,
-        active_sessions: &active,
-    };
-    let (chosen, _, _guard) = accounts
-        .select_and_pin_claude_session(&request, &failover, None)
+    let controller = accounts.controller();
+    // Only the first profile is eligible for the first session.
+    controller
+        .set_admin_status(second.profile_id, ProfileAdminStatus::Disabled)
         .await
         .unwrap();
-    assert_eq!(chosen, second.profile_id);
-    // From the reset instant the first profile serves again; with the second
-    // disabled, a new session lands on it.
+    let (one_target, one) = create_claude_session(&boot).await;
+    assert_eq!(
+        accounts.pinned_profile_for_test(&one).await,
+        Some(first.profile_id)
+    );
+    assert!(
+        prompt_and_wait(&boot, &one_target, &first).await,
+        "the turn never ran under the profile it is pinned to"
+    );
+    assert!(
+        wait_until_blocked(accounts, first.profile_id).await,
+        "the worker's rate-limit report never reached the controller"
+    );
+
+    controller
+        .set_admin_status(second.profile_id, ProfileAdminStatus::Enabled)
+        .await
+        .unwrap();
+    let (two_target, two) = create_claude_session(&boot).await;
+    assert_eq!(
+        accounts.pinned_profile_for_test(&two).await,
+        Some(second.profile_id)
+    );
+    assert!(
+        prompt_and_wait(&boot, &two_target, &second).await,
+        "the turn never ran under the profile it is pinned to"
+    );
+    assert!(!turns_under(&boot, &first).contains(&String::from(two_target.session_id.clone())));
+
+    // The first session never moves: its next turn still runs under its own profile.
+    assert_eq!(
+        accounts.pinned_profile_for_test(&one).await,
+        Some(first.profile_id)
+    );
+    assert!(
+        prompt_and_wait(&boot, &one_target, &first).await,
+        "the turn never ran under the profile it is pinned to"
+    );
+    assert!(!turns_under(&boot, &second).contains(&String::from(one_target.session_id.clone())));
+
+    // From the reset instant the first profile serves new sessions again.
     let reset_ms = RATE_LIMIT_RESET_SECONDS * 1000;
     let now_ms = boot.clock.utc_now().timestamp_millis();
     boot.clock
@@ -592,15 +647,18 @@ async fn a_reported_rate_limit_fails_new_sessions_over_and_recovers_at_its_reset
             u64::try_from(reset_ms - now_ms).unwrap(),
         ))
         .unwrap();
-    accounts
-        .controller()
+    controller
         .set_admin_status(second.profile_id, ProfileAdminStatus::Disabled)
         .await
         .unwrap();
-    let (recovered, _, _guard) = accounts
-        .select_and_pin_claude_session(&request, &recovery, None)
-        .await
-        .unwrap();
-    assert_eq!(recovered, first.profile_id);
+    let (three_target, three) = create_claude_session(&boot).await;
+    assert_eq!(
+        accounts.pinned_profile_for_test(&three).await,
+        Some(first.profile_id)
+    );
+    assert!(
+        prompt_and_wait(&boot, &three_target, &first).await,
+        "the turn never ran under the profile it is pinned to"
+    );
     boot.runtime.shutdown().await.unwrap();
 }

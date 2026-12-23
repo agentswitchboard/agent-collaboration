@@ -7,17 +7,16 @@ use crate::{
 };
 use acp_client_runtime::{ExternalProviderLaunch, LaunchEnvPolicy};
 use claude_account_adapter::{
-    ClaudeAdapterError, ClaudeEpochLivenessHandle, ClaudeLaunchSpec, ClaudeSessionPool,
-    PreparedClaudeSession, RuntimeState,
+    ClaudeAdapterError, ClaudeEpochLivenessHandle, ClaudeLaunchSpec, ClaudeQuotaReport,
+    ClaudeQuotaSink, ClaudeSessionPool, PreparedClaudeSession, RuntimeState, claude_model_limit_id,
+    claude_owner_scope,
 };
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
     AccountRouterHookPort, DoorEpoch, ExhaustionScope, PersonId, ProfileQuotaHealth,
-    QuotaUpdateKind,
+    QuotaUpdateKind, SessionPinStorePort,
 };
-use switchboard_account_controller::{
-    AccountAdapterRegistry, ControllerError, PoolRequest, ReservationGuard,
-};
+use switchboard_account_controller::{AccountAdapterRegistry, PoolRequest, ReservationGuard};
 use workspace_ids::SessionRef;
 
 type ClaudeLaunch = PreparedClaudeSession<ReservationGuard>;
@@ -77,6 +76,83 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> ClaudeSessionPool
             .observe_quota(self.request, id, health, kind, is_load_bearing)
             .await?;
         Ok(())
+    }
+    async fn select_for_create(
+        &self,
+    ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
+        self.runtime
+            .controller()
+            .select_for_new_session(self.request)
+            .await
+            .map_err(|err| selection_refusal(self.request, err))
+    }
+    async fn pin_created(
+        &self,
+        session: &SessionRef,
+        id: AccountProfileId,
+        guard: &ReservationGuard,
+    ) -> Result<(), HarnessAccountsError> {
+        Ok(self
+            .runtime
+            .controller()
+            .pin_created_session(self.request, session, id, guard)
+            .await?)
+    }
+}
+
+/// A Claude worker's usage reports, sent to the controller on the owner's behalf.
+struct UsageSink<'a, R, H> {
+    runtime: &'a HarnessAccountsRuntime<R, H>,
+    owner: &'a PersonId,
+}
+impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> ClaudeQuotaSink for UsageSink<'_, R, H> {
+    type Error = HarnessAccountsError;
+    fn machine_id(&self) -> &workspace_ids::MachineId {
+        &self.runtime.pins.machine
+    }
+    async fn load_profile(
+        &self,
+        id: AccountProfileId,
+    ) -> Result<Option<AccountProfile>, HarnessAccountsError> {
+        Ok(self.runtime.controller().store().load_profile(id).await?)
+    }
+    async fn observe(&self, report: ClaudeQuotaReport<'_>) -> Result<(), HarnessAccountsError> {
+        let request = PoolRequest {
+            scope: &report.scope,
+            requester: self.owner,
+            limit_id: report.limit_id,
+            active_sessions: report.affected_sessions,
+        };
+        self.runtime
+            .controller()
+            .observe_quota(
+                &request,
+                report.profile_id,
+                report.health,
+                report.kind,
+                report.is_load_bearing,
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+/// The owner's request for a new Claude session: their own Claude profiles on
+/// this machine, the requested model's limit, and every Claude session live now.
+struct OwnerCreate<'a> {
+    scope: ExhaustionScope,
+    owner: &'a PersonId,
+    limit_id: Option<&'static str>,
+    active: Vec<SessionRef>,
+}
+impl OwnerCreate<'_> {
+    fn request(&self) -> PoolRequest<'_> {
+        PoolRequest {
+            scope: &self.scope,
+            requester: self.owner,
+            limit_id: self.limit_id,
+            active_sessions: &self.active,
+        }
     }
 }
 
@@ -190,33 +266,97 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .await
     }
 
-    /// A usage report from the boot Claude worker, which runs under profile `id`
-    /// on the owner's behalf: the request is the owner's, scoped to that profile.
-    pub async fn observe_claude_usage_update(
+    fn owner_create<'a>(
+        &self,
+        owner: &'a PersonId,
+        model: Option<&str>,
+    ) -> Result<OwnerCreate<'a>, HarnessAccountsError> {
+        Ok(OwnerCreate {
+            scope: claude_owner_scope(self.pins.machine.clone(), owner),
+            owner,
+            limit_id: model.and_then(claude_model_limit_id),
+            active: self.claude.active_sessions()?,
+        })
+    }
+
+    /// The profile a new Claude session for `owner` will be created under.
+    pub async fn select_claude_profile_for_create(
+        &self,
+        owner: &PersonId,
+        model: Option<&str>,
+    ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
+        let create = self.owner_create(owner, model)?;
+        let request = create.request();
+        self.claude
+            .select_for_create(&SessionPool::scoped(self, &request))
+            .await
+    }
+
+    /// The worker `id` needs when none is running for it.
+    pub async fn prepare_claude_worker_launch(
         &self,
         owner: &PersonId,
         id: AccountProfileId,
+    ) -> Result<ClaudeLaunchSpec, HarnessAccountsError> {
+        let create = self.owner_create(owner, None)?;
+        let request = create.request();
+        self.claude
+            .prepare_worker_launch(&SessionPool::scoped(self, &request), id)
+            .await
+    }
+
+    /// Pin a session just created on the worker for `id` at `epoch`.
+    pub async fn pin_created_claude_session(
+        &self,
+        owner: &PersonId,
+        session: &SessionRef,
+        (id, epoch): (AccountProfileId, DoorEpoch),
+        guard: &ReservationGuard,
+    ) -> Result<(), HarnessAccountsError> {
+        let create = self.owner_create(owner, None)?;
+        let request = create.request();
+        self.claude
+            .pin_created_session(
+                &SessionPool::scoped(self, &request),
+                session,
+                (id, epoch),
+                guard,
+            )
+            .await
+    }
+
+    /// Admit work for a session pinned to `id`, on that profile's worker at `epoch`.
+    pub fn admit_claude_pinned_dispatch(
+        &self,
+        session: &SessionRef,
+        id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), ClaudeAdapterError> {
+        self.claude.admit_pinned_dispatch(session, id, epoch)
+    }
+
+    /// A usage report from `reporter`, a Claude session the owner's worker runs.
+    /// It counts against the profile the session is pinned to; a session with no
+    /// pin has no profile to report against.
+    pub async fn observe_claude_usage_update(
+        &self,
+        owner: &PersonId,
+        reporter: &SessionRef,
         usage_json: &str,
     ) -> Result<(), HarnessAccountsError> {
-        let profile = self
-            .controller()
-            .store()
-            .load_profile(id)
-            .await?
-            .ok_or(ControllerError::OutsideScope)?;
-        let scope = ExhaustionScope {
-            harness: AccountHarnessKind::Claude,
-            machine_id: self.pins.machine.clone(),
-            eligibility: profile.credential,
-        };
-        let request = PoolRequest {
-            scope: &scope,
-            requester: owner,
-            limit_id: None,
-            active_sessions: &[],
+        let Some(id) = self.pins.pinned_profile(reporter).await? else {
+            return Ok(());
         };
         self.claude
-            .observe_usage_update(&SessionPool::scoped(self, &request), id, usage_json)
+            .observe_usage_update(
+                &UsageSink {
+                    runtime: self,
+                    owner,
+                },
+                id,
+                reporter,
+                usage_json,
+            )
             .await
     }
 }

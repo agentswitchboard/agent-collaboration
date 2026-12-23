@@ -24,11 +24,9 @@ pub fn open_platform_keychain_custody_for_production(
     }
     #[cfg(not(any(test, feature = "keychain-test-guard")))]
     {
+        // A Host without a platform Keychain refuses before writing any marker.
+        let backend = crate::keychain_backend::production_platform_keychain_backend()?;
         let store_id = load_or_create_store_id(root.as_ref(), now_ms)?;
-        let backend: Arc<dyn SecretCustodyBackend> =
-            Arc::new(crate::keychain_backend::KeychainSecretCustodyBackend::new(
-                crate::keychain_backend::PlatformKeychainAccess,
-            ));
         Ok((backend, store_id))
     }
 }

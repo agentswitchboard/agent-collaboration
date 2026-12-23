@@ -1,7 +1,6 @@
 use super::*;
 use crate::test_support::campaign;
 use hegel::generators as gs;
-use reach_test_support::ReachTracker;
 
 fn rate_only_capacity(quota: &ProfileQuotaHealth, now_ms: i64) -> Result<BurnDown, Reason> {
     assess_burn_down(
@@ -47,6 +46,42 @@ fn only_a_timed_windowless_rejection_can_expire() {
         rate_only_capacity(&quota, 61_101),
         Err(Reason::SpendControlReached)
     );
+}
+
+#[test]
+fn an_exhausted_model_bucket_refuses_its_model_until_its_exact_reset() {
+    let quota = ProfileQuotaHealth {
+        buckets: BTreeMap::from([(
+            "model".to_owned(),
+            switchboard_account_contracts::BucketQuotaHealth::new(
+                "model".into(),
+                Some(100),
+                Some(0),
+                Some(60_000),
+            )
+            .unwrap(),
+        )]),
+        ..ProfileQuotaHealth::default()
+    };
+    let capacity = |limit_id, now_ms| {
+        assess_burn_down(
+            Some(&quota),
+            None,
+            ProfileLoadSnapshot::default(),
+            &BTreeMap::new(),
+            limit_id,
+            now_ms,
+        )
+    };
+    assert_eq!(
+        capacity(Some("model"), 59_999),
+        Err(Reason::BucketExhausted)
+    );
+    assert!(capacity(Some("other"), 59_999).is_ok());
+    assert!(capacity(None, 59_999).is_ok());
+    for now_ms in [60_000, 60_001] {
+        assert!(capacity(Some("model"), now_ms).is_ok(), "at {now_ms}");
+    }
 }
 
 #[test]
@@ -427,7 +462,6 @@ enum ResetOracle {
 
 fn reset_case(
     case: &hegel::TestCase,
-    reach: &mut ReachTracker,
     short_reset: i64,
     weekly_reset: i64,
 ) -> (
@@ -466,11 +500,6 @@ fn reset_case(
         ),
         1 => {
             let windows_exhausted = case.draw(gs::booleans());
-            reach.mark(if windows_exhausted {
-                "independent refusal over exhausted windows"
-            } else {
-                "independent refusal over open windows"
-            });
             let windows = if windows_exhausted {
                 exhausted
             } else {
@@ -570,7 +599,7 @@ fn a_timed_window_block_ends_at_its_last_reset_and_no_other_block_does() {
         |case, reach| {
             let short_reset = case.draw(gs::integers::<i64>().min_value(1).max_value(1_000_000));
             let weekly_reset = case.draw(gs::integers::<i64>().min_value(1).max_value(1_000_000));
-            let (quota, floor, oracle, label) = reset_case(case, reach, short_reset, weekly_reset);
+            let (quota, floor, oracle, label) = reset_case(case, short_reset, weekly_reset);
             let last = quota
                 .windows
                 .iter()
@@ -622,6 +651,11 @@ fn a_timed_window_block_ends_at_its_last_reset_and_no_other_block_does() {
                     assert!(outcome.is_err(), "{label} now {now} last {last}");
                     if label == "independent refusal" {
                         assert_eq!(outcome, Err(Reason::OrdinaryUsageDisallowed));
+                        reach.mark(if quota.windows.iter().all(QuotaWindow::exhausted) {
+                            "independent refusal over exhausted windows"
+                        } else {
+                            "independent refusal over open windows"
+                        });
                     }
                     if now > last {
                         reach.mark(match label {

@@ -19,6 +19,7 @@ mod claude_accounts;
 mod claude_launch_environment;
 mod claude_provider_binding;
 mod claude_startup;
+mod claude_usage_notice;
 mod cursor_startup;
 mod delivery;
 mod managed_profiles;

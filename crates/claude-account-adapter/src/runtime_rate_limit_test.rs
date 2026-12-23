@@ -47,10 +47,9 @@ fn a_model_scoped_rejection_exhausts_only_its_bucket() {
     assert!(health.windows.is_empty());
     assert_eq!(health.ordinary_usage_allowed, None);
     assert!(health.buckets["seven_day_opus"].exhausted());
-    assert_eq!(
-        health.rate_limit_reached_type,
-        Some(RateLimitReachedType::ModelBucket)
-    );
+    assert_eq!(health.buckets["seven_day_opus"].resets_at_ms, Some(60_000));
+    assert_eq!(health.rate_limit_reached_type, None);
+    assert_eq!(health.reset_at_ms, None);
 }
 
 #[test]
@@ -139,5 +138,133 @@ fn a_usage_update_carries_its_rate_limit_status_under_the_claude_meta_key() {
             parse_claude_usage_update_rate_limit(malformed, 5),
             Err(Error::MalformedUsage { .. })
         ));
+    }
+}
+
+mod selection {
+    //! Rejections through actual candidate selection, at the injected instant.
+    use super::*;
+    use switchboard_account_contracts::{
+        AccountHarnessKind, AccountProfileId, CredentialClass, PersonId, ProfileAdminStatus,
+        ProfileIneligibilityReason as Reason, ProfileLabel,
+    };
+    use switchboard_account_machines::{
+        PrincipalHealth, SelectionCandidate, SelectionError, WeightedDeficitSelector,
+        select_for_new_session,
+    };
+
+    fn owner() -> PersonId {
+        String::from(AccountProfileId::new_v7(9, [9; 10]))
+            .parse()
+            .unwrap()
+    }
+
+    fn candidate(index: u8, quota: Option<ProfileQuotaHealth>) -> SelectionCandidate {
+        SelectionCandidate {
+            profile_id: AccountProfileId::new_v7(u64::from(index), [index; 10]),
+            harness: AccountHarnessKind::Claude,
+            label: ProfileLabel::try_from(format!("P{index}")).unwrap(),
+            weekly_quota_floor_bps: None,
+            load_snapshot: Default::default(),
+            run_rate: Default::default(),
+            credential: CredentialClass::Personal {
+                owner_person_id: owner(),
+            },
+            admin_status: ProfileAdminStatus::Enabled,
+            principal: PrincipalHealth::Authenticated,
+            runtime_alive: true,
+            cooldown_until_ms: None,
+            quota_unavailable: false,
+            quota,
+        }
+    }
+
+    fn select(
+        candidates: &[SelectionCandidate],
+        now_ms: i64,
+        model: Option<&str>,
+    ) -> Result<AccountProfileId, SelectionError> {
+        select_for_new_session(
+            AccountHarnessKind::Claude,
+            candidates,
+            owner(),
+            now_ms,
+            model.and_then(claude_model_limit_id),
+            &mut WeightedDeficitSelector::default(),
+        )
+    }
+
+    fn refusal(result: Result<AccountProfileId, SelectionError>, id: AccountProfileId) -> Reason {
+        let Err(SelectionError::NoHealthyProfile {
+            per_profile_reasons,
+            ..
+        }) = result
+        else {
+            panic!("expected a refusal, got {result:?}")
+        };
+        per_profile_reasons[&id]
+    }
+
+    #[test]
+    fn an_untyped_or_overage_timed_rejection_releases_at_its_exact_reset() {
+        for payload in [
+            &br#"{"status":"rejected","resetsAt":60}"#[..],
+            br#"{"status":"rejected","resetsAt":60,"rateLimitType":"overage"}"#,
+        ] {
+            let health = parse_claude_rate_limit_info(payload, 1).unwrap();
+            assert!(health.windows.is_empty());
+            assert_eq!(health.reset_at_ms, Some(60_000));
+            let p1 = candidate(1, Some(health));
+            let id = p1.profile_id;
+            let pool = [p1];
+            assert_eq!(
+                refusal(select(&pool, 59_999, None), id),
+                Reason::OrdinaryUsageDisallowed
+            );
+            for now_ms in [60_000, 60_001] {
+                assert_eq!(select(&pool, now_ms, None).unwrap(), id, "at {now_ms}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rejected_model_limit_refuses_only_that_model_until_its_reset() {
+        let rejected = parse_claude_rate_limit_info(
+            br#"{"status":"rejected","resetsAt":60,"rateLimitType":"seven_day_opus"}"#,
+            1,
+        )
+        .unwrap();
+        let p1 = candidate(1, Some(rejected));
+        let p2 = candidate(2, None);
+        let (first, second) = (p1.profile_id, p2.profile_id);
+        let alone = [p1.clone()];
+        assert_eq!(
+            refusal(select(&alone, 1_000, Some("claude-opus-4-6")), first),
+            Reason::BucketExhausted
+        );
+        assert_eq!(
+            select(&[p1, p2], 1_000, Some("claude-opus-4-6")).unwrap(),
+            second
+        );
+        for other in [Some("claude-sonnet-4-6"), Some("claude-haiku-4-5"), None] {
+            assert_eq!(select(&alone, 1_000, other).unwrap(), first, "{other:?}");
+        }
+        assert_eq!(
+            select(&alone, 60_000, Some("claude-opus-4-6")).unwrap(),
+            first
+        );
+    }
+
+    #[test]
+    fn each_claude_model_draws_on_its_family_limit() {
+        for (model, limit) in [
+            ("claude-opus-4-6", Some("seven_day_opus")),
+            ("Opus", Some("seven_day_opus")),
+            ("claude-sonnet-4-6", Some("seven_day_sonnet")),
+            ("claude-haiku-4-5", None),
+            ("default", None),
+        ] {
+            assert_eq!(claude_model_limit_id(model), limit, "{model}");
+        }
     }
 }

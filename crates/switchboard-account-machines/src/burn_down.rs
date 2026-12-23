@@ -111,7 +111,11 @@ pub fn assess_burn_down(
     let mut drain = false;
     let mut conserve = false;
     if let Some(q) = quota {
-        if let Some(bucket) = limit_id.and_then(|id| q.buckets.get(id)) {
+        // A bucket past its reset has started over, like a window.
+        if let Some(bucket) = limit_id
+            .and_then(|id| q.buckets.get(id))
+            .filter(|bucket| !bucket.resets_at_ms.is_some_and(|reset| now_ms >= reset))
+        {
             if bucket.exhausted() {
                 return Err(Reason::BucketExhausted);
             }

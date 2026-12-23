@@ -32,7 +32,7 @@ pub(super) struct EndpointAttachments {
 
 // Publication and hook installation share one lock. A door receives only
 // observers appended since it was last visited.
-fn apply_attachments_to_door(hooks: &EndpointAttachments, door: &RuntimeBinding) {
+pub(super) fn apply_attachments_to_door(hooks: &EndpointAttachments, door: &RuntimeBinding) {
     if let Some(attach) = &hooks.approval_hook {
         door.approval_installed.get_or_init(|| attach(door));
     }
@@ -56,6 +56,7 @@ enum EndpointTopology {
         join_failed: Arc<AtomicBool>,
         exit_watchers: TaskTracker,
     },
+    ClaudeManaged(Arc<super::claude_managed_doors::ClaudeManagedTopology>),
 }
 
 pub(super) struct EndpointEntry {
@@ -98,6 +99,10 @@ impl EndpointEntry {
                 join_failed,
                 exit_watchers: TaskTracker::new(),
             }
+        } else if let Some(boot) = &door.claude {
+            EndpointTopology::ClaudeManaged(Arc::new(
+                super::claude_managed_doors::ClaudeManagedTopology::new(boot, door.clone()),
+            ))
         } else {
             EndpointTopology::Single {
                 door: door.clone(),
@@ -147,32 +152,43 @@ impl EndpointEntry {
     }
     pub(super) fn pool(&self) -> Option<&Arc<AntigravityAccountPool>> {
         match &self.topology {
-            EndpointTopology::Single { .. } => None,
+            EndpointTopology::Single { .. } | EndpointTopology::ClaudeManaged(_) => None,
             EndpointTopology::MultiAccount { pool, .. } => Some(pool),
         }
     }
     pub(super) fn table(&self) -> Option<&Arc<DoorTable>> {
         match &self.topology {
-            EndpointTopology::Single { .. } => None,
+            EndpointTopology::Single { .. } | EndpointTopology::ClaudeManaged(_) => None,
             EndpointTopology::MultiAccount { table, .. } => Some(table),
+        }
+    }
+    /// The managed Claude topology, when this endpoint runs sessions under accounts.
+    pub(super) fn claude(
+        &self,
+    ) -> Option<&Arc<super::claude_managed_doors::ClaudeManagedTopology>> {
+        match &self.topology {
+            EndpointTopology::ClaudeManaged(topology) => Some(topology),
+            EndpointTopology::Single { .. } | EndpointTopology::MultiAccount { .. } => None,
         }
     }
     pub(super) fn is_active(&self) -> bool {
         match &self.topology {
             EndpointTopology::Single { door, .. } => !door.retirement.is_cancelled(),
             EndpointTopology::MultiAccount { pool, .. } => !pool.is_endpoint_retired(),
+            EndpointTopology::ClaudeManaged(topology) => topology.is_active(),
         }
     }
     pub(super) fn single(&self) -> Option<&Arc<RuntimeBinding>> {
         match &self.topology {
             EndpointTopology::Single { door, .. } => Some(door),
-            EndpointTopology::MultiAccount { .. } => None,
+            EndpointTopology::MultiAccount { .. } | EndpointTopology::ClaudeManaged(_) => None,
         }
     }
     pub(super) fn live_doors(&self) -> Vec<Arc<RuntimeBinding>> {
         let mut doors = match &self.topology {
             EndpointTopology::Single { door, .. } => vec![door.clone()],
             EndpointTopology::MultiAccount { table, .. } => table.live_doors(),
+            EndpointTopology::ClaudeManaged(topology) => topology.live_doors(),
         };
         doors.retain(|d| !d.retirement.is_cancelled());
         doors
@@ -187,6 +203,7 @@ impl EndpointEntry {
                 }
             }
             EndpointTopology::MultiAccount { table, .. } => table.install_attachment(record),
+            EndpointTopology::ClaudeManaged(topology) => topology.install_attachment(record),
         }
     }
     fn with_hooks<T>(&self, read: impl FnOnce(&EndpointAttachments) -> T) -> T {
@@ -195,6 +212,7 @@ impl EndpointEntry {
                 read(&hooks.lock().unwrap_or_else(PoisonError::into_inner))
             }
             EndpointTopology::MultiAccount { table, .. } => table.with_hooks(read),
+            EndpointTopology::ClaudeManaged(topology) => topology.with_hooks(read),
         }
     }
     pub(super) fn work_roots(&self) -> ProviderWorkRoots {
@@ -222,6 +240,7 @@ impl EndpointEntry {
                     super::ConnectionShutdown::Stopped
                 }
             }
+            EndpointTopology::ClaudeManaged(topology) => topology.shutdown().await,
         }
     }
 
@@ -317,6 +336,7 @@ pub(super) fn compose_door(
     Arc::new(RuntimeBinding {
         identity: binding.identity,
         profile: binding.profile,
+        claude: binding.claude,
         connection: binding.connection,
         retirement: binding.retirement,
         session_setup: requested_modes,
@@ -333,6 +353,9 @@ impl SupervisorInner {
         let entry = self.endpoints.get(&target.endpoint)?;
         if let Some(door) = entry.single() {
             return Some(door.clone());
+        }
+        if let Some(claude) = entry.claude() {
+            return claude.for_session(target);
         }
         entry.table()?.get(self.pin(target)?)
     }
@@ -438,6 +461,10 @@ impl ExternalProviderSupervisor {
         if let Some(door) = entry.single() {
             return entry.is_active().then(|| (door.clone(), None));
         }
+        // A managed Claude session warms only on its own pinned profile's live worker.
+        if let Some(claude) = entry.claude() {
+            return claude.for_session(target).map(|door| (door, None));
+        }
         let id = self.inner.pin(target)?;
         let table = entry.table()?;
         let (revision, epoch, _) = table.passive_live_door(id)?;
@@ -457,6 +484,9 @@ impl ExternalProviderSupervisor {
         target: &SessionRef,
         operation: &OperationId,
     ) -> Result<(), ConversationOperationFailure> {
+        if self.fence_claude_session(target, operation).await? {
+            return Ok(());
+        }
         self.inner
             .ensure_session_pin(target)
             .await
@@ -516,6 +546,9 @@ impl ExternalProviderSupervisor {
         target: &SessionRef,
         operation: &OperationId,
     ) -> Result<Option<DispatchLease>, ConversationOperationFailure> {
+        if self.fence_claude_session(target, operation).await? {
+            return Ok(None);
+        }
         let refusal = |error| pool_failure(error, operation, Some(target.clone()));
         let Some(id) = self
             .inner
@@ -560,6 +593,38 @@ impl ExternalProviderSupervisor {
         Ok(Some(lease))
     }
 }
+impl ExternalProviderSupervisor {
+    /// A managed Claude session reaches only its pinned profile's worker. False
+    /// when the endpoint does not run sessions under accounts.
+    #[expect(clippy::result_large_err, reason = "Retain the typed dispatch refusal")]
+    async fn fence_claude_session(
+        &self,
+        target: &SessionRef,
+        operation: &OperationId,
+    ) -> Result<bool, ConversationOperationFailure> {
+        let Some(entry) = self.inner.endpoints.get(&target.endpoint) else {
+            return Ok(false);
+        };
+        let Some(claude) = entry.claude() else {
+            return Ok(false);
+        };
+        self.inner
+            .fence_claude_session(entry, claude, target)
+            .await
+            .map_err(|reason| {
+                failure(
+                    ConversationOperationFailureKind::Unavailable,
+                    ConversationOperationFailureStage::Validation,
+                    ProviderOperationEffect::None,
+                    &reason,
+                    operation.clone(),
+                    Some(target.clone()),
+                )
+            })?;
+        Ok(true)
+    }
+}
+
 pub(super) fn pool_failure(
     error: PoolError,
     operation: &OperationId,

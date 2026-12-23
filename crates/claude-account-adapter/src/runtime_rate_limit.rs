@@ -6,6 +6,30 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use switchboard_account_contracts::{BucketQuotaHealth, ProfileQuotaHealth, RateLimitReachedType};
 
+/// The weekly model limits Claude reports by name, and the model family each covers.
+const MODEL_LIMITS: [(&str, &str); 2] =
+    [("seven_day_opus", "opus"), ("seven_day_sonnet", "sonnet")];
+
+/// The model limit a Claude model draws on: the bucket a model-scoped rejection
+/// names, which selection checks for that model. A model outside every named
+/// family draws only on the profile-wide limits.
+#[must_use]
+pub fn claude_model_limit_id(model: &str) -> Option<&'static str> {
+    let model = model.to_ascii_lowercase();
+    MODEL_LIMITS
+        .iter()
+        .find(|(_, family)| model.contains(family))
+        .map(|(limit, _)| *limit)
+}
+
+/// The model limit a bucket of this name records, when it is one Claude names.
+pub(crate) fn claude_model_limit_named(name: &str) -> Option<&'static str> {
+    MODEL_LIMITS
+        .iter()
+        .find(|(limit, _)| *limit == name)
+        .map(|(limit, _)| *limit)
+}
+
 /// Where the Claude ACP adapter puts the SDK's rate-limit status on a usage update.
 pub const CLAUDE_RATE_LIMIT_META_KEY: &str = "_claude/rateLimit";
 
@@ -49,6 +73,8 @@ fn reset_ms(seconds: Option<i64>) -> Result<Option<i64>, Error> {
         .transpose()
 }
 
+/// A rejection of one model's weekly limit exhausts that bucket alone: the profile
+/// stays usable for every other model, and the bucket recovers at its reset.
 fn model_bucket(
     name: &str,
     resets_at_ms: Option<i64>,
@@ -58,12 +84,13 @@ fn model_bucket(
         .map_err(|_| malformed("invalid model bucket"))?;
     Ok(ProfileQuotaHealth {
         observed_at_ms,
-        rate_limit_reached_type: Some(RateLimitReachedType::ModelBucket),
         buckets: BTreeMap::from([(name.to_owned(), bucket)]),
         ..ProfileQuotaHealth::default()
     })
 }
 
+/// A rejection of one model's weekly limit exhausts that bucket alone: the profile
+/// stays usable for every other model, and the bucket recovers at its reset.
 /// Parse one runtime rate-limit status into the health it implies for this profile.
 /// A rejection blocks the profile (or one model bucket) until its reset. An allowed
 /// status is only a hint: sent as a sparse update it never clears an earlier block.
@@ -95,7 +122,7 @@ pub fn parse_claude_rate_limit_info(
                     rejection(RateLimitReachedType::WeeklyWindow, Some(SEVEN_DAY_MINUTES))
                 }
                 Some("overage") => rejection(RateLimitReachedType::SpendLimit, None),
-                Some(name @ ("seven_day_opus" | "seven_day_sonnet")) => {
+                Some(name) if MODEL_LIMITS.iter().any(|(limit, _)| *limit == name) => {
                     return model_bucket(name, resets_at_ms, observed_at_ms);
                 }
                 Some(_) => return Err(malformed("unknown rate-limit type")),

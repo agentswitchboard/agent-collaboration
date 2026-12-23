@@ -425,6 +425,13 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         &self.pins.machine
     }
 
+    /// The profile a session is durably pinned to, as a test reads it.
+    #[cfg(feature = "runtime-test-support")]
+    pub async fn pinned_profile_for_test(&self, session: &SessionRef) -> Option<AccountProfileId> {
+        use switchboard_account_contracts::SessionPinStorePort;
+        self.pins.pinned_profile(session).await.ok().flatten()
+    }
+
     pub fn controller(
         &self,
     ) -> &AccountController<AccountStore, ProviderSessionAccountPinStore, H, R> {
