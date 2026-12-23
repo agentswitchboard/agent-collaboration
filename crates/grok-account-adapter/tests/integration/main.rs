@@ -67,6 +67,15 @@ fn adapter_with_cli<V: AccountCredentialCustodyPort + Send + Sync, C: GrokCliPor
     vault: V,
     cli: C,
 ) -> GrokAccountAdapter<C, V> {
+    adapter_with_executable(root, vault, cli, Path::new("/usr/bin/false"))
+}
+
+fn adapter_with_executable<V: AccountCredentialCustodyPort + Send + Sync, C: GrokCliPort>(
+    root: &Path,
+    vault: V,
+    cli: C,
+    executable: &Path,
+) -> GrokAccountAdapter<C, V> {
     let backend = Arc::new(SealedFileCustodyBackend::open(root.join("custody"), 100).unwrap());
     let sealer = HarnessTokenSealer::from_key(
         CoreDataKeyCustody::new(backend.as_ref(), backend.store_id())
@@ -78,7 +87,7 @@ fn adapter_with_cli<V: AccountCredentialCustodyPort + Send + Sync, C: GrokCliPor
         Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp_millis(100).unwrap(),
         )),
-        "/usr/bin/false".into(),
+        executable.to_owned(),
         cli,
         vault,
         backend,
@@ -199,6 +208,48 @@ async fn headless_refusal_is_distinct_from_invalid_quota_json() {
         .await
         .unwrap();
     assert_eq!(health.windows.first().unwrap().used_percent(), 27);
+}
+
+#[tokio::test]
+async fn system_cli_distinguishes_headless_usage_refusal_from_other_exit_one_errors() {
+    const REFUSAL: &str = "Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.";
+    let (_dir, root) = fixture();
+    let profile = profile();
+    for (case, message, stream, expected) in [
+        ("stderr-refusal", REFUSAL, 2, AdapterPortError::NotSupported),
+        (
+            "stderr-timeout",
+            "Error: network timeout",
+            2,
+            AdapterPortError::Unavailable,
+        ),
+        ("stdout-refusal", REFUSAL, 1, AdapterPortError::NotSupported),
+    ] {
+        let executable = root.join(case);
+        // Single-quote the diagnostic so the shell never evaluates the backticks.
+        let quoted = message.replace('\'', "'\\''");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" \"$2\" > \"$0.args\"\nprintf '%s\\n' '{quoted}' >&{stream}\nexit 1\n"
+        );
+        std::fs::write(&executable, script).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter =
+            adapter_with_executable(&root, HeldVaultCustodyPort, SystemGrokCliPort, &executable);
+
+        let quota = adapter.probe_quota(&profile).await;
+
+        assert_eq!(
+            std::fs::read_to_string(root.join(format!("{case}.args"))).unwrap(),
+            "usage\n--json\n",
+            "{case}"
+        );
+        assert_eq!(quota, Err(expected), "{case}");
+        assert_eq!(
+            adapter.probe_auth(&profile).await.unwrap(),
+            switchboard_account_contracts::AuthProbeResult::Unavailable,
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
