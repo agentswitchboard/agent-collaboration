@@ -219,6 +219,7 @@ fn each_independent_summary_signal_requires_its_own_refresh() {
         },
         ProfileQuotaHealth {
             rate_limit_reached_type: Some(RateLimitReachedType::SpendLimit),
+            reset_at_ms: Some(45_000),
             ..sample(1, 1)
         },
     ] {
@@ -232,11 +233,14 @@ fn each_independent_summary_signal_requires_its_own_refresh() {
             }
         );
         assert_eq!(effects, [AccountHealthEffect::RefreshRateLimits]);
+        let cleared = merge_quota_health(Some(&merged), &recovery, Kind::AuthoritativeFull).0;
+        assert_eq!(cleared.reset_at_ms, None);
         let null = ProfileQuotaHealth {
             observed_at_ms: 3,
             ..Default::default()
         };
         let preserved = merge_quota_health(Some(&merged), &null, Kind::AuthoritativeFull).0;
+        assert_eq!(preserved.reset_at_ms, merged.reset_at_ms);
         assert_eq!(
             preserved.ordinary_usage_allowed == Some(false),
             merged.ordinary_usage_allowed == Some(false)

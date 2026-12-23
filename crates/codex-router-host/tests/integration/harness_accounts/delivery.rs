@@ -6,9 +6,9 @@ use std::sync::Mutex;
 use switchboard_coordination_ports::message_tools::*;
 
 #[derive(Default)]
-struct Observations {
-    events: Mutex<Vec<AccountRouterHookEvent>>,
-    local: Mutex<Vec<(SessionRef, String)>>,
+pub(super) struct Observations {
+    pub(super) events: Mutex<Vec<AccountRouterHookEvent>>,
+    pub(super) local: Mutex<Vec<(SessionRef, String)>>,
     writes: Mutex<Vec<DirectMessageWrite>>,
     human: Mutex<Vec<String>>,
 }
@@ -58,10 +58,10 @@ impl MessageUnitPort for Observations {
     }
 }
 
-struct Routes {
-    pins: ProviderSessionAccountPinStore,
-    observed: Arc<Observations>,
-    remote: MessageUnitExhaustionDelivery,
+pub(super) struct Routes {
+    pub(super) pins: ProviderSessionAccountPinStore,
+    pub(super) observed: Arc<Observations>,
+    pub(super) remote: MessageUnitExhaustionDelivery,
 }
 impl ExhaustionRoutes for Routes {
     async fn parent_of(&self, delegate: &SessionRef) -> Result<DelegateParent, AdapterPortError> {

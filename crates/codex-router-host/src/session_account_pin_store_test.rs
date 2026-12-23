@@ -92,6 +92,7 @@ async fn each_session_reports_the_harness_its_endpoint_runs() {
         ("codex-local", AccountHarnessKind::Codex),
         ("claude-local", AccountHarnessKind::Claude),
         ("cursor-local", AccountHarnessKind::Cursor),
+        ("grok-local", AccountHarnessKind::GrokBuild),
     ] {
         let session = f.record(endpoint, endpoint).await;
         assert_eq!(f.pins.session_harness(&session).await, Ok(harness));

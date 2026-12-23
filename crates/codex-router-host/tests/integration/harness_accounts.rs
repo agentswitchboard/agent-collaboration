@@ -19,7 +19,9 @@ mod claude_accounts;
 mod claude_launch_environment;
 mod claude_provider_binding;
 mod claude_startup;
+mod cursor_startup;
 mod delivery;
+mod managed_profiles;
 mod warm_scope;
 
 fn key(value: u8) -> AccountProfileId {
@@ -170,7 +172,7 @@ impl Fixture {
             AccountHarnessKind::Claude => "claude-local",
             AccountHarnessKind::Cursor => "cursor-local",
             AccountHarnessKind::Antigravity => "antigravity-local",
-            AccountHarnessKind::GrokBuild => "grok-build-local",
+            AccountHarnessKind::GrokBuild => "grok-local",
         };
         self.record_on(endpoint, name, parent).await
     }

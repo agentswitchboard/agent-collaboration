@@ -37,7 +37,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> WarmAccountPinGate
             else {
                 return Ok(None);
             };
-            self.validate_warm_dispatch_for(&session, id)
+            self.validate_warm_dispatch(&session, id)
                 .await
                 .map_err(|_| WarmPromptRefused)?;
             Ok(Some(guard))

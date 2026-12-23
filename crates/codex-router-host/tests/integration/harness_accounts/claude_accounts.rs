@@ -333,7 +333,7 @@ async fn personal_claude_profiles_refuse_other_people_on_create_and_restore() {
 }
 
 #[tokio::test]
-async fn the_host_registry_dispatches_codex_and_claude_and_refuses_the_rest() {
+async fn the_host_registry_dispatches_codex_and_claude_and_refuses_antigravity() {
     let f = claude_fixture().await;
     let captured = Arc::new(std::sync::Mutex::new(None));
     let runtime = HarnessAccountsRuntime::compose(
@@ -369,18 +369,18 @@ async fn the_host_registry_dispatches_codex_and_claude_and_refuses_the_rest() {
         registry.runtime_status(&codex).await,
         Err(AdapterPortError::Unavailable)
     ));
-    for harness in [
-        AccountHarnessKind::Antigravity,
-        AccountHarnessKind::GrokBuild,
-        AccountHarnessKind::Cursor,
-    ] {
-        let mut other = f.profile(5);
-        other.harness = harness;
-        assert!(matches!(
-            registry.runtime_status(&other).await,
-            Err(AdapterPortError::NotSupported)
-        ));
-    }
+    // Grok and Cursor dispatch to their own coordinators (managed_profiles);
+    // Antigravity has no managed account runtime.
+    let mut antigravity = f.profile(5);
+    antigravity.harness = AccountHarnessKind::Antigravity;
+    assert!(matches!(
+        registry.runtime_status(&antigravity).await,
+        Err(AdapterPortError::NotSupported)
+    ));
+    assert!(matches!(
+        registry.initial_quota(&antigravity).await,
+        Err(AdapterPortError::NotSupported)
+    ));
     let mut default_home = commercial.clone();
     default_home.home = ProfileHomeKind::DefaultHome;
     assert!(matches!(

@@ -1,0 +1,38 @@
+[package]
+name = "grok-account-adapter"
+autotests = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["alloc", "non-fips"] }
+chrono.workspace = true
+router-clock.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+state-machine-core.workspace = true
+switchboard-account-contracts.workspace = true
+switchboard-account-machines.workspace = true
+switchboard-credential-custody.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+workspace-ids.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+reach-test-support.workspace = true
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+router-clock = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+switchboard-credential-custody = { workspace = true, features = ["keychain-test-guard"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

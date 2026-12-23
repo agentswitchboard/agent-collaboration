@@ -5,6 +5,24 @@ use crate::{
 };
 
 #[test]
+fn account_endpoints_round_trip_only_canonical_ids() {
+    use AccountHarnessKind as Kind;
+    for (endpoint, kind) in [
+        ("codex-local", Kind::Codex),
+        ("claude-local", Kind::Claude),
+        ("antigravity-local", Kind::Antigravity),
+        ("grok-local", Kind::GrokBuild),
+        ("cursor-local", Kind::Cursor),
+    ] {
+        assert_eq!(kind.canonical_endpoint_id(), endpoint);
+        assert_eq!(Kind::from_canonical_endpoint_id(endpoint), Some(kind));
+    }
+    for unknown in ["", "other-local", "Grok-local", "cursor-local ", "codex"] {
+        assert_eq!(Kind::from_canonical_endpoint_id(unknown), None);
+    }
+}
+
+#[test]
 fn commercial_delivery_and_lease_outcome_are_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<CommercialCredentialDelivery>();

@@ -1519,10 +1519,12 @@ dependencies = [
  "collaboration-protocol",
  "collaboration-runtime",
  "collaboration-service",
+ "cursor-account-adapter",
  "fleet-identity-protocol",
  "fleet-runtime",
  "futures-util",
  "getrandom 0.4.3",
+ "grok-account-adapter",
  "hegeltest",
  "httparse",
  "interactive-session-token-file",
@@ -2491,6 +2493,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "12218662ccac37d9714f2191252553d67585b97df8c839cbe49e0bde278dc865"
 dependencies = [
  "cmov",
+]
+
+[[package]]
+name = "cursor-account-adapter"
+version = "0.1.253"
+dependencies = [
+ "chrono",
+ "hegeltest",
+ "reach-test-support",
+ "router-clock",
+ "rustix",
+ "serde",
+ "serde_json",
+ "state-machine-core",
+ "switchboard-account-contracts",
+ "switchboard-account-machines",
+ "switchboard-credential-custody",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "url",
+ "workspace-ids",
+ "zeroize",
 ]
 
 [[package]]
@@ -3656,6 +3681,30 @@ name = "grid"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be136d9dacc2a13cc70bb6c8f902b414fb2641f8db1314637c6b7933411a8f82"
+
+[[package]]
+name = "grok-account-adapter"
+version = "0.1.253"
+dependencies = [
+ "aws-lc-rs",
+ "chrono",
+ "hegeltest",
+ "reach-test-support",
+ "router-clock",
+ "rustix",
+ "serde",
+ "serde_json",
+ "state-machine-core",
+ "switchboard-account-contracts",
+ "switchboard-account-machines",
+ "switchboard-credential-custody",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "url",
+ "workspace-ids",
+ "zeroize",
+]
 
 [[package]]
 name = "h2"

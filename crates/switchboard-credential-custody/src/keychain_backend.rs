@@ -103,6 +103,66 @@ pub fn with_platform_keychain_for_production<T>(
 #[cfg(not(any(test, feature = "keychain-test-guard")))]
 pub(crate) struct PlatformKeychainAccess;
 
+pub fn production_platform_keychain_backend()
+-> Result<std::sync::Arc<dyn SecretCustodyBackend>, CustodyError> {
+    #[cfg(any(test, feature = "keychain-test-guard"))]
+    {
+        Err(CustodyError::TestKeychainAccessForbidden)
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(any(test, feature = "keychain-test-guard"))
+    ))]
+    {
+        Err(KeychainAccessError::Unavailable.into())
+    }
+    #[cfg(all(target_os = "macos", not(any(test, feature = "keychain-test-guard"))))]
+    {
+        Ok(std::sync::Arc::new(KeychainSecretCustodyBackend::new(
+            PlatformKeychainAccess,
+        )))
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_harness_keychain(
+    root: &std::path::Path,
+    now_ms: i64,
+) -> Result<
+    (
+        std::sync::Arc<dyn SecretCustodyBackend>,
+        crate::CustodyStoreId,
+    ),
+    CustodyError,
+> {
+    #[cfg(any(test, feature = "keychain-test-guard"))]
+    {
+        let _ = (root, now_ms);
+        Err(CustodyError::TestKeychainAccessForbidden)
+    }
+    #[cfg(not(any(test, feature = "keychain-test-guard")))]
+    {
+        use crate::{CustodyStoreId, DataKeyCreation, private_directory::PrivateDirectory};
+        let directory = PrivateDirectory::open(root, now_ms, DataKeyCreation::MayCreate)?;
+        let _lock = directory.lock(DataKeyCreation::MayCreate)?;
+        let id = match directory.read("store-id")? {
+            Some(bytes) => CustodyStoreId::parse_canonical(
+                std::str::from_utf8(&bytes).map_err(|_| CustodyError::InvalidStoreId)?,
+            )?,
+            None => {
+                let id = CustodyStoreId::generate(now_ms)?;
+                if directory.publish("store-id", id.to_string().as_bytes(), false)?
+                    != WriteOutcome::Created
+                {
+                    return Err(CustodyError::StorageFailure);
+                }
+                id
+            }
+        };
+        Ok((production_platform_keychain_backend()?, id))
+    }
+}
+
 #[cfg(all(
     not(target_os = "macos"),
     not(any(test, feature = "keychain-test-guard"))

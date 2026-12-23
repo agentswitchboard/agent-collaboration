@@ -3,6 +3,123 @@ use crate::test_support::campaign;
 use hegel::generators as gs;
 use reach_test_support::ReachTracker;
 
+fn rate_only_capacity(quota: &ProfileQuotaHealth, now_ms: i64) -> Result<BurnDown, Reason> {
+    assess_burn_down(
+        Some(quota),
+        None,
+        ProfileLoadSnapshot::default(),
+        &BTreeMap::new(),
+        None,
+        now_ms,
+    )
+}
+
+#[test]
+fn only_a_timed_windowless_rejection_can_expire() {
+    let mut quota = ProfileQuotaHealth {
+        ordinary_usage_allowed: Some(false),
+        ..Default::default()
+    };
+    assert_eq!(
+        rate_only_capacity(&quota, i64::MAX),
+        Err(Reason::OrdinaryUsageDisallowed)
+    );
+    quota.ordinary_usage_allowed = None;
+    quota.spend_control_reached = Some(true);
+    assert_eq!(
+        rate_only_capacity(&quota, i64::MAX),
+        Err(Reason::SpendControlReached)
+    );
+    quota.reset_at_ms = Some(61_100);
+    assert_eq!(
+        rate_only_capacity(&quota, 61_099),
+        Err(Reason::SpendControlReached)
+    );
+    assert_eq!(
+        rate_only_capacity(&quota, 61_100),
+        Ok(BurnDown {
+            tier: CapacityTier::Normal,
+            weight: 1
+        })
+    );
+    quota.windows.push(window(300, 0, 120_000));
+    assert_eq!(
+        rate_only_capacity(&quota, 61_101),
+        Err(Reason::SpendControlReached)
+    );
+}
+
+#[test]
+fn mixed_refusals_preserve_the_untimed_block() {
+    use switchboard_account_contracts::QuotaUpdateKind;
+    let timed = ProfileQuotaHealth {
+        rate_limit_reached_type: Some(RateLimitReachedType::AccountQuota),
+        ordinary_usage_allowed: Some(false),
+        reset_at_ms: Some(20),
+        ..Default::default()
+    };
+    for untimed in [
+        ProfileQuotaHealth {
+            ordinary_usage_allowed: Some(false),
+            ..Default::default()
+        },
+        ProfileQuotaHealth {
+            spend_control_reached: Some(true),
+            ..Default::default()
+        },
+    ] {
+        for (first, second) in [(&untimed, &timed), (&timed, &untimed)] {
+            let (merged, _) =
+                crate::merge_quota_health(Some(first), second, QuotaUpdateKind::SparseIncremental);
+            assert_eq!(merged.reset_at_ms, None);
+            assert!(rate_only_capacity(&merged, 20).is_err());
+        }
+    }
+}
+
+#[test]
+fn rate_only_deadlines_release_at_the_exact_injected_millisecond() {
+    campaign(
+        &[
+            "rate", "spend", "before", "equal", "after", "untimed", "windowed",
+        ],
+        |case, reach| {
+            let reset = case.draw(gs::integers::<i64>().min_value(1).max_value(i64::MAX - 1));
+            let spend = case.draw(gs::booleans());
+            let mut quota = ProfileQuotaHealth {
+                ordinary_usage_allowed: Some(false),
+                spend_control_reached: Some(spend),
+                rate_limit_reached_type: Some(if spend {
+                    RateLimitReachedType::SpendLimit
+                } else {
+                    RateLimitReachedType::AccountQuota
+                }),
+                reset_at_ms: Some(reset),
+                ..Default::default()
+            };
+            let blocked = Err(Reason::OrdinaryUsageDisallowed);
+            let released = Ok(BurnDown {
+                tier: CapacityTier::Normal,
+                weight: 1,
+            });
+            assert_eq!(rate_only_capacity(&quota, reset - 1), blocked);
+            reach.mark("before");
+            assert_eq!(rate_only_capacity(&quota, reset), released);
+            reach.mark("equal");
+            assert_eq!(rate_only_capacity(&quota, reset + 1), released);
+            reach.mark("after");
+            reach.mark(if spend { "spend" } else { "rate" });
+            quota.windows.push(window(300, 0, reset));
+            assert_eq!(rate_only_capacity(&quota, reset + 1), blocked);
+            reach.mark("windowed");
+            quota.windows.clear();
+            quota.reset_at_ms = None;
+            assert_eq!(rate_only_capacity(&quota, i64::MAX), blocked);
+            reach.mark("untimed");
+        },
+    );
+}
+
 fn capacity(windows: Vec<QuotaWindow>, floor: Option<u16>, burn: u32) -> Result<BurnDown, Reason> {
     let rates = windows
         .iter()

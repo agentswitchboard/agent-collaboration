@@ -106,16 +106,27 @@ pub enum AccountHarnessKind {
 }
 
 impl AccountHarnessKind {
-    /// The harness whose sessions a Router endpoint holds, by its canonical id.
-    /// Grok Build has no Router endpoint yet, so no id names it.
-    pub fn from_canonical_endpoint_id(endpoint_id: &str) -> Option<Self> {
-        match endpoint_id {
-            "codex-local" => Some(Self::Codex),
-            "claude-local" => Some(Self::Claude),
-            "antigravity-local" => Some(Self::Antigravity),
-            "cursor-local" => Some(Self::Cursor),
-            _ => None,
+    pub const fn canonical_endpoint_id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex-local",
+            Self::Claude => "claude-local",
+            Self::Antigravity => "antigravity-local",
+            Self::GrokBuild => "grok-local",
+            Self::Cursor => "cursor-local",
         }
+    }
+
+    /// The harness whose sessions a Router endpoint holds, by its canonical id.
+    pub fn from_canonical_endpoint_id(endpoint_id: &str) -> Option<Self> {
+        [
+            Self::Codex,
+            Self::Claude,
+            Self::Antigravity,
+            Self::GrokBuild,
+            Self::Cursor,
+        ]
+        .into_iter()
+        .find(|kind| kind.canonical_endpoint_id() == endpoint_id)
     }
 }
 

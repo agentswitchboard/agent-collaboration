@@ -198,6 +198,23 @@ const APPROVAL_HOLDER: (&str, &[&str]) = (
     ],
 );
 
+const MANAGED_ACCOUNT_EDGES: &[&str] = &[
+    "router-clock",
+    "state-machine-core",
+    ACCOUNT_CONTRACTS.0,
+    ACCOUNT_MACHINES.0,
+    CREDENTIAL_CUSTODY.0,
+    "workspace-ids",
+];
+pub(super) const GROK_ACCOUNT_ADAPTER: (&str, &[&str]) =
+    ("grok-account-adapter", MANAGED_ACCOUNT_EDGES);
+pub(super) const CURSOR_ACCOUNT_ADAPTER: (&str, &[&str]) =
+    ("cursor-account-adapter", MANAGED_ACCOUNT_EDGES);
+
+#[cfg(test)]
+#[path = "grok_cursor_account_boundaries.rs"]
+mod grok_cursor_account_boundaries;
+
 pub(super) const CODEX_ACCOUNT_ADAPTER: (&str, &[&str]) = (
     "codex-account-adapter",
     &[
@@ -325,7 +342,9 @@ pub(super) use checks::{
     check_harness_layers, is_effectful,
 };
 
-const ACCOUNT_LAYERS: [(&str, &[&str]); 7] = [
+const ACCOUNT_LAYERS: [(&str, &[&str]); 9] = [
+    GROK_ACCOUNT_ADAPTER,
+    CURSOR_ACCOUNT_ADAPTER,
     CREDENTIAL_CUSTODY,
     ACCOUNT_CONTRACTS,
     ACCOUNT_MACHINES,

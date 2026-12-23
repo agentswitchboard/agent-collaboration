@@ -118,6 +118,17 @@ impl StoredProviderRegistration {
         target: &SessionRef,
     ) -> Result<ProviderRegistrationState, ProviderOperationStoreError> {
         let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
+        // Grok's local pin has no Central registration payload. Never decode a
+        // registration for an endpoint that has no registered harness kind.
+        if endpoint_id == "grok-local"
+            && self.registration_phase.is_none()
+            && self.registration_attachment_json.is_none()
+            && self.registration_launch_json.is_none()
+            && self.central_session_id.is_none()
+            && self.central_settlement_json.is_none()
+        {
+            return Ok(ProviderRegistrationState::Legacy);
+        }
         let endpoint = ManagedEndpoint::parse(&endpoint_id)
             .ok_or(ProviderOperationStoreError::InvalidRecord)?;
         match (

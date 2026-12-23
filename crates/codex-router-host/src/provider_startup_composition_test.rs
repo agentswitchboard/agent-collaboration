@@ -1,6 +1,175 @@
 use super::*;
 
 #[test]
+fn managed_executable_search_prefers_the_first_executable_then_local_bin() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let first = home.join("first");
+    let second = home.join("second");
+    let local = home.join(".local/bin");
+    let path = std::env::join_paths([&first, &second]).unwrap();
+    let lookup = || resolve_account_executable(Path::new("agent"), Some(&path), Some(home));
+    for directory in [&first, &second, &local] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    std::fs::create_dir(first.join("agent")).unwrap();
+    std::fs::write(second.join("agent"), b"fixture").unwrap();
+    std::fs::set_permissions(second.join("agent"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(lookup(), None);
+    let make_executable = |path: &Path| {
+        std::fs::write(path, b"fixture").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    make_executable(&local.join("agent"));
+    assert_eq!(lookup(), Some(local.join("agent")));
+    make_executable(&second.join("agent"));
+    assert_eq!(lookup(), Some(second.join("agent")));
+    let absolute = home.join("configured-agent");
+    assert_eq!(
+        resolve_account_executable(&absolute, None, None),
+        Some(absolute)
+    );
+}
+
+#[test]
+fn account_harness_endpoints_match_every_acp_provider() {
+    use switchboard_account_contracts::AccountHarnessKind;
+    for provider in ProviderKind::ALL {
+        let harness = match provider {
+            ProviderKind::ClaudeCode => AccountHarnessKind::Claude,
+            ProviderKind::Antigravity => AccountHarnessKind::Antigravity,
+            ProviderKind::Cursor => AccountHarnessKind::Cursor,
+        };
+        assert_eq!(
+            harness.canonical_endpoint_id(),
+            provider.canonical_endpoint_id()
+        );
+    }
+}
+
+#[tokio::test]
+async fn managed_cursor_keeps_the_resolved_executable_when_the_launch_path_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    use switchboard_account_contracts::{
+        AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
+        CredentialClass, PrincipalSlotId, ProfileAdminStatus, ProfileHomeKind,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let executable = root.join("agent");
+    let receipt = root.join("launch.json");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/integration/harness_accounts/cursor-agent.ts");
+    node_test_fixture::write_node_fixture(
+        &executable,
+        fixture.to_str().unwrap(),
+        &serde_json::json!(receipt),
+    )
+    .unwrap();
+    let mut binding =
+        ExternalProviderLaunchBinding::cursor("agent".into(), vec!["acp".into()]).unwrap();
+    binding
+        .launch
+        .environment
+        .push(("PATH".into(), root.to_str().unwrap().to_owned()));
+    let mut providers = vec![ExternalProviderStartup::Launch(binding)];
+    let identity = new_service_uuid().unwrap();
+    let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
+    let store = Arc::new(Mutex::new(
+        ProviderOperationStore::open(&root.join("sessions.sqlite"))
+            .await
+            .unwrap(),
+    ));
+    let pins = crate::ProviderSessionAccountPinStore::new(
+        store.clone(),
+        identity.clone(),
+        String::from(identity.clone()).parse().unwrap(),
+    );
+    let accounts = crate::harness_accounts_composition::compose_host_accounts(
+        &root,
+        &root.join("codex"),
+        clock.clone(),
+        pins,
+        Arc::default(),
+        crate::provider_startup_composition::resolve_account_cli_paths(&mut providers).unwrap(),
+    )
+    .await
+    .unwrap();
+    let id = AccountProfileId::new_v7(10, [1; 10]);
+    let owner: workspace_ids::PersonId = String::from(AccountProfileId::new_v7(10, [2; 10]))
+        .parse()
+        .unwrap();
+    accounts
+        .controller()
+        .store()
+        .save_profile(&AccountProfile {
+            profile_id: id,
+            label: "managed".to_owned().try_into().unwrap(),
+            harness: AccountHarnessKind::Cursor,
+            home: ProfileHomeKind::ManagedIsolated,
+            credential: CredentialClass::Personal {
+                owner_person_id: owner.clone(),
+            },
+            admin_status: ProfileAdminStatus::Enabled,
+            weekly_quota_floor_bps: None,
+            created_at_ms: 10,
+            updated_at_ms: 10,
+            principal_slot_id: Some(PrincipalSlotId::new_v7(10, [3; 10])),
+        })
+        .await
+        .unwrap();
+    let [ExternalProviderStartup::Launch(prepared)] = providers.as_mut_slice() else {
+        panic!("managed Cursor must resolve before account probing")
+    };
+    assert_eq!(prepared.launch.executable, executable);
+    prepared.launch.environment = vec![(
+        "PATH".into(),
+        root.join("empty").to_str().unwrap().to_owned(),
+    )];
+    let session_log = switchboard_session_events::SessionLogWriter::open_running_for_test(
+        &root.join(switchboard_session_events::SESSION_LOG_FILE_NAME),
+        clock.clone(),
+    )
+    .await
+    .unwrap();
+    let startup = compose_provider_startup(
+        providers,
+        Some(accounts),
+        Some(owner),
+        session_log,
+        Some(store),
+        &identity,
+        &identity,
+        &[],
+        None,
+        None,
+        Arc::new(collaboration_service::SessionMcpTokenRegistry::new()),
+        clock,
+    )
+    .await
+    .unwrap();
+    let endpoint = startup.endpoints.first().unwrap();
+    assert!(
+        matches!(
+            endpoint.availability,
+            EndpointAvailability::Available { .. }
+        ),
+        "{:?}",
+        endpoint.availability
+    );
+    let received: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(receipt).unwrap()).unwrap();
+    assert_eq!(
+        received["HOME"],
+        serde_json::json!(root.join("harness-profiles/cursor").join(String::from(id)))
+    );
+    startup.supervisor.unwrap().shutdown().await.unwrap();
+}
+
+#[test]
 fn endpoint_startup_reason_preserves_sanitized_failure_metadata() {
     let account_sentinel = "synthetic-account-sentinel@example.invalid";
     let token_sentinel = "synthetic-token-sentinel-7f4e";
@@ -139,8 +308,9 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
         .expect("publish initial availability");
     let mut retirements = startup.retirements;
     let (retired, description) = retirements.pop().expect("retirement registration");
+    let retire_signal = retired.signal.clone();
     let mut publication = Box::pin(publish_provider_retirement(
-        retired.clone(),
+        retired,
         description,
         directory.clone(),
         clock.clone(),
@@ -151,7 +321,7 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
     clock
         .advance(std::time::Duration::from_millis(1_234))
         .expect("retirement instant");
-    retired.cancel();
+    retire_signal.cancel();
     let result = publication
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()));

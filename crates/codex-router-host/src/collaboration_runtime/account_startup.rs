@@ -25,9 +25,9 @@ pub(super) struct StartupAccountInputs<'a> {
     pub(super) service_id: &'a UuidIdentity,
     pub(super) provider_store: Option<&'a Arc<Mutex<ProviderOperationStore>>>,
     pub(super) clock: Arc<dyn router_clock::RuntimeClock>,
-    /// The global Claude executable the boot Claude worker binds, when one is
-    /// configured: account sign-in probes run the same one.
-    pub(super) claude_cli: Option<std::path::PathBuf>,
+    /// The executables the boot Claude and Cursor workers bind: account sign-in
+    /// probes run the same ones.
+    pub(super) cli: crate::HarnessCliPaths,
     /// An isolated fixture's stand-in machine and owner when this Mac is not
     /// enrolled; `None` outside fixtures without session authentication.
     pub(super) unenrolled_fixture: Option<(MachineId, Option<PersonId>)>,
@@ -75,7 +75,7 @@ pub(super) async fn compose_startup_accounts(
         inputs.clock,
         pins,
         notices.clone(),
-        inputs.claude_cli,
+        inputs.cli,
     )
     .await?;
     Ok(StartupAccounts {

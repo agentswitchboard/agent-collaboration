@@ -80,14 +80,15 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> ClaudeSessionPool
     }
 }
 
-impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime<R, H> {
-    fn claude_pool<'a>(&'a self, request: &'a PoolRequest<'a>) -> SessionPool<'a, R, H> {
-        SessionPool {
-            runtime: self,
-            request,
-        }
+impl<'a, R, H> SessionPool<'a, R, H> {
+    // A free constructor, not a runtime method: a method on the runtime that
+    // named this module's type would tie the two modules into a cycle.
+    fn scoped(runtime: &'a HarnessAccountsRuntime<R, H>, request: &'a PoolRequest<'a>) -> Self {
+        Self { runtime, request }
     }
+}
 
+impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime<R, H> {
     /// The specification the Host's boot Claude worker runs under: one of the
     /// owner's Claude profiles, its door left Starting. No session pin is written.
     pub async fn prepare_claude_startup_launch(
@@ -131,7 +132,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         previous: Option<AccountProfileId>,
     ) -> Result<ClaudeLaunch, HarnessAccountsError> {
         self.claude
-            .select_and_pin(&self.claude_pool(request), session, previous)
+            .select_and_pin(&SessionPool::scoped(self, request), session, previous)
             .await
     }
 
@@ -141,7 +142,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         session: &SessionRef,
     ) -> Result<ClaudeLaunch, HarnessAccountsError> {
         self.claude
-            .restore_pinned(&self.claude_pool(request), session)
+            .restore_pinned(&SessionPool::scoped(self, request), session)
             .await
     }
 
@@ -185,7 +186,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         payload: &[u8],
     ) -> Result<(), HarnessAccountsError> {
         self.claude
-            .record_rate_limit_response(&self.claude_pool(request), id, payload)
+            .record_rate_limit_response(&SessionPool::scoped(self, request), id, payload)
             .await
     }
 
@@ -215,7 +216,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             active_sessions: &[],
         };
         self.claude
-            .observe_usage_update(&self.claude_pool(&request), id, usage_json)
+            .observe_usage_update(&SessionPool::scoped(self, &request), id, usage_json)
             .await
     }
 }

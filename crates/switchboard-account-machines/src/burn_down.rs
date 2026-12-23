@@ -62,7 +62,11 @@ pub(crate) fn uses_credit_reserve(
     floor: Option<WeeklyQuotaFloorBps>,
     now_ms: i64,
 ) -> Result<bool, Reason> {
-    if window_block_has_elapsed(quota, now_ms) {
+    // A windowless provider supplies its own retry deadline. A windowed block that
+    // came only from timed windows ends once every window has reset.
+    if (quota.windows.is_empty() && quota.reset_at_ms.is_some_and(|at| now_ms >= at))
+        || window_block_has_elapsed(quota, now_ms)
+    {
         return Ok(false);
     }
     if quota.ordinary_usage_allowed == Some(false) {
