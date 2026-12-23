@@ -15,6 +15,32 @@ Check every migration and SQLite read/write path against `AGENTS.md` ("SQLite An
   - Do not remove existing constraints or rewrite unrelated historical migrations outside the requested scope.
 - **Atomicity & foreign keys.** Multi-row state transitions must execute inside a single transaction/atomic boundary so partial writes cannot be observed on crash or retry, with foreign-key enforcement intact.
 
+### SQLite query-cost goalpost (Blocking)
+
+For each match in the [sqlite-query-cost row](../../../../VERIFICATION.md#changed-paths-and-mandatory-verification),
+the 🔎 Reviewer checks both the code and the [🔬 Verifier's receipt](../../verify-codex-router/references/sqlite-query-cost.md#return-the-receipt).
+
+1. Trace the full call. A `while read_page()` loop can walk an entire inventory.
+   A query per item in a `for` loop can turn one lookup into N+1 queries.
+   Inspect `DELETE` without a bounded key selection, unindexed `json_each`
+   over stored rows, missing keyset or covering indexes and role histories
+   sorted or deduplicated before `LIMIT`.
+2. Match each changed statement to its raw `EXPLAIN QUERY PLAN` output on
+   the migrated schema. Check the 100 and 5,000 row counts for unrelated
+   and matching histories on both first and cursor pages. With page size
+   and active target count fixed, require `work[5000] < 2 * work[100]` for
+   unrelated history, other authors' matching posts (including held roles),
+   point lookups and bounded prunes. Verify any claimed table bound.
+
+Block a missing receipt, an unexplained `SCAN` (including an index walk),
+work proportional to unrelated or other users' history, an unbounded
+held-role sort or a failed budget. For a joined filter, [SQLITE-COST-01](../../../../REVIEW.md#sqlite-cost-01-blocking-manual-rule)
+allows O(K) additional work only for a contiguous run of K excluded writes
+by the caller. Check that separate measurements isolate those visits, the
+receipt and PR description both disclose the figures and bound, and the
+🦁 Lead or owner explicitly accepts it. A nightly result cannot establish
+the cost of a different query or caller.
+
 ## 2. SQLx offline query metadata
 
 - `.cargo/config.toml` sets `SQLX_OFFLINE = "true"`, so workspace builds compile against committed offline descriptions in `.sqlx/**` rather than a live database.

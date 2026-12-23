@@ -1,0 +1,52 @@
+name: Nightly SQLite query-cost and 50k-row DO perf guard
+
+on:
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: 'Number of background rows to seed per benchmark table'
+        required: false
+        default: '50000'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sqlite-cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - run: pnpm --dir verification install --frozen-lockfile
+      - name: Measure SQLite and Durable Object work
+        env:
+          ROWS: ${{ inputs.rows || '50000' }}
+        run: node verification/tooling/nightly-sqlite-perf-do-cost.ts --rows "$ROWS" --json > sqlite-cost.json
+      - name: Check for surviving workerd processes
+        if: always()
+        shell: bash
+        run: |
+          if pgrep -x workerd; then
+            echo "workerd survived the benchmark" >&2
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sqlite-query-cost-${{ github.sha }}
+          path: sqlite-cost.json
+          if-no-files-found: error
+          retention-days: 14

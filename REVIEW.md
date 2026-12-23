@@ -184,6 +184,7 @@ covering shared crates such as `agent-automation`, `fleet-*`,
 
 | Changed path | Review lenses | Proof gate the author must report |
 | --- | --- | --- |
+| All SQL, migration, store and inventory paths in the [sqlite-query-cost row](VERIFICATION.md#changed-paths-and-mandatory-verification) | [SQLite query-cost goalpost](.agents/skills/review-codex-router/references/storage-and-central-parity.md#sqlite-query-cost-goalpost-blocking). Inspect the caller for scans and N+1 queries. | Require the 🔬 Verifier's plans and 100 versus 5,000 row measurements for each affected path. |
 | `crates/collaboration-central-core/**`, `crates/collaboration-central-tokio/**`, `crates/collaboration-central-cloudflare/**`, `crates/collaboration-central-conformance/**`, `crates/sqlx-durable-object-core/**`, `crates/sqlx-durable-object/**` | Tokio vs Cloudflare Worker/DO dual-host parity; shared async core native + `wasm32-unknown-unknown`; `worker-release` profile; `check-central-worker-bundle.ts` (`production` on `build` and `build-link`); `check-central-native-artifacts.ts <temp-dir>`; `wire-export` TS parity with `specta` out of production graphs; `R001`–`R003` | Affected package tests + `collaboration-central-conformance`; **production build & artifact gates** (`wasm32-unknown-unknown` check/clippy, `worker-release` on both `build` and `build-link`, `check-central-worker-bundle.ts production`, `check-central-native-artifacts.ts <temp-dir>`) apply whenever a changed file or feature edge is consumed by those production builds or artifact guards (production `src/**`, `build.rs`, embedded migrations/assets, `Cargo.toml` normal/build deps or enabled production features, `Cargo.lock`, Worker configs, or production guard scripts), independent of whether a behavioral parity claim changed (isolated test-only/doc-only edits do not trigger production bundle receipts); **dual-host behavioral parity** (`collaboration-central-conformance` on both Tokio and `workerd`, `Build Central Worker WASM bundles` + `Central Worker workerd (1-6/6)` with zero `LEAK`) applies whenever a change alters shared Central behavior or a dual-host behavioral contract on **either** host — including a Tokio-only production change (such as `crates/collaboration-central-tokio/src/workspace_alarm_owner.rs`) that can alter externally visible timing or delivery semantics across hosts; pure Tokio test-fixture edits (such as `crates/collaboration-central-tokio/src/test_support.rs`, changing no shared Central behavior contract) require Tokio/conformance proof without an unrelated Worker bundle/`workerd` run; `prepare-sqlx.ts --check` when SQLx queries change; `Keep Specta out of production dependency graphs` when `wire-export` changes |
 | `crates/fleet-*/**`, `crates/central-storage/**`, `crates/central-engine-model/**`, `crates/workspace-ids/**`, `crates/workspace-model/**`, `crates/workspace-rules/**`, `crates/workspace-capability-ticket/**`, `crates/message-board/**` | Check [DTO portability, signatures and rollout](.agents/skills/review-codex-router/references/di-and-pq-cryptography.md) (D175, D130). Pure domain state machines & Hegel PBT reachability; SQLite boolean-only `CHECK` + ingress/decode validation; clean-start migrations (`crates/fleet-storage-schema/migrations/`); `.sqlx/**` metadata; UUIDv7 PKs + `created_at`/`updated_at`; `crate_layer_policy.rs`; `wasm32-unknown-unknown` for shared core crates; production Worker closure hygiene for crates included by `collaboration-central-cloudflare`; `wire-export` TS parity where enabled | Affected crate unit/PBT (`hegel`/`proptest`) and integration tests; `node verification/tooling/prepare-sqlx.ts --check` when SQL/migrations change; native + `wasm32-unknown-unknown` check/clippy for `fleet-runtime-ports`, `fleet-contracts`, `fleet-runtime`, `fleet-storage-schema`, `fleet-workspace-access`, `fleet-engine`; **production Worker artifact gates** (`worker-release` on `build` and `build-link`, `check-central-worker-bundle.ts production`, `check-central-native-artifacts.ts <temp-dir>`) whenever a changed file or feature edge in a closure crate is consumed by those production builds (e.g., `crates/fleet-engine/Cargo.toml` normal/build edges or production `src/**` — isolated test-only/doc-only edits do not trigger production bundle receipts), since wasm compiles and test-feature `workerd` bundles do not prove production bundles stay clean; doc-tests for `fleet-actor-identity`, `fleet-mail` (`AdmittedReceipt`), `fleet-signin`, `fleet-runtime-ports` (deterministic-nonce seal must not compile without `test-support`) |
 | `crates/central-link-*/**`, `crates/central-person-link/**`, `crates/central-person-link-client/**`, `crates/central-tool-port/**`, `crates/approval-request-protocol/**`, `crates/state-machine-core/**`, `crates/switchboard-*/**` | Check [protocol purity and peer rollout](.agents/skills/review-codex-router/references/di-and-pq-cryptography.md) for D175, D130, `mac_call_capabilities.rs` and operator `deny_unknown_fields`. Link/approval/coordination contracts & state machines; `crate_layer_policy.rs` & policy modules in `workspace-architecture-check`; `wire-export` TS parity (`approval-request-protocol`, `central-link-protocol`); SQLite/SQLx rules for `switchboard-credentials-store`, `switchboard-machine-core-store`, `switchboard-machine-enrollment-store`, `switchboard-session-store`, `switchboard-session-log` (`crates/switchboard-session-log/**`, runtime `sqlx::query` with its own migrations; not a `prepare-sqlx.ts` target); `turmoil` sim for `switchboard-approval-holder` and `switchboard-central-link-test`; clean-start/no stand-ins; `R001`–`R003` | Affected crate unit/Hegel/Turmoil/integration suites; `prepare-sqlx.ts --check` for SQLite store changes; `wire-export` TS tests + `Keep Specta out of production dependency graphs` when protocol wire types change; behavioral red/restore (`verify-approval-guards.ts` or scratch mutant) for high-risk approval/custody/lease guards |
@@ -273,6 +274,11 @@ Apply the reference checklists at `<merge-base>` to the affected paths.
   `collaboration-central-core` (`wasm32-unknown-unknown`, `workerd` conformance,
   zero `LEAK`), production bundles strip all test-support/fixture SQL, and
   `specta` never enters production graphs.
+- The [SQLite query-cost goalpost](.agents/skills/review-codex-router/references/storage-and-central-parity.md#sqlite-query-cost-goalpost-blocking)
+  applies to each matching path in [VERIFICATION.md](VERIFICATION.md).
+  Trace the complete call for unbounded reads, deletes, sorts and queries
+  repeated per item. Apply [SQLITE-COST-01](#sqlite-cost-01-blocking-manual-rule)
+  to the plans, measurements and any claimed exclusion.
 - **Build, feature-unification, signing & production safety.**
   `crates/codex-router-cli/Cargo.toml` sets `default = []` with opt-in
   `keychain-test-support` and dev-deps enabling `keychain-test-guard`, while
@@ -306,6 +312,14 @@ Apply the reference checklists at `<merge-base>` to the affected paths.
 
 ## What the author's proof report must contain
 
+- For `sqlite-query-cost` paths, include the 🔬 Verifier's
+  [query-cost receipt](.agents/skills/verify-codex-router/references/sqlite-query-cost.md#return-the-receipt)
+  with raw `EXPLAIN QUERY PLAN` output, scan justifications and work at 100
+  and 5,000 rows for the full operation. Document any accepted cost of skipping
+  the caller's own writes in both the receipt and PR description.
+  The 50,000-row benchmark runs in
+  [nightly-perf-do-cost.yml](.github/workflows/nightly-perf-do-cost.yml)
+  outside per-PR `ci.yml`.
 - The tested commit, exact commands, exit codes, and pass/fail/skip counts
   (plus `node review/src/review-checks.ts` exit code, summary line, and a
   decision for every nudge or unevaluated piece — or, on combined `REVIEW.md`/
@@ -405,6 +419,10 @@ Do not report these unless the change breaks their stated condition:
 
 **Blocking.** The merge waits until fixed or an explicit owner decision is cited.
 
+- A `sqlite-query-cost` path lacks the required receipt, leaves a `SCAN`
+  unexplained, scans unrelated or other users' history, sorts an unbounded
+  role history or fails the two-size cost check. Only the measured exclusion
+  in [SQLITE-COST-01](#sqlite-cost-01-blocking-manual-rule) can qualify.
 - Breaks any core invariant above, `R001`–`R004` (confirmed after reading the
   code), `AGENTS.md` ("Where This Repository Is Going", Rust test layout, SQLite
   validation, signing/production safety), or a public wire/MCP/CLI contract.
@@ -597,6 +615,27 @@ crate's `lib.rs` and test files.
 ### Manual rules and watch items (no automated check)
 
 #### Blocking manual rules (Owner-adopted)
+
+##### SQLITE-COST-01 (blocking manual rule)
+
+- **Source.** Owner ruling of 2026-12-22 on SQLite query cost and the nightly
+  50,000-row Durable Object benchmark.
+- **Trigger.** Any path in the [sqlite-query-cost row](VERIFICATION.md#changed-paths-and-mandatory-verification).
+- **Check (Blocking).** The 🔎 Reviewer traces the full call for scans and
+  N+1 queries. Compare the 🔬 Verifier's raw `EXPLAIN QUERY PLAN` output
+  with measured work at 100 and 5,000 rows. Block missing receipts,
+  unexplained scans, work proportional to unrelated or other users' rows,
+  and sorts over an entire held-role history. Require
+  `work[5000] < 2 * work[100]` for point lookups, unrelated history,
+  other authors' matching posts and bounded prunes.
+
+  When a join filters out the caller's own writes, measure a contiguous run
+  of K such rows separately. An O(K) cost qualifies only if the extra work
+  visits solely those excluded writes, the receipt and PR description give
+  the measurements and bound, and the 🦁 Lead or owner explicitly accepts it.
+  Block any other budget failure.
+- **Basis.** Durable Object SQLite charges for rows read. A local inventory
+  lookup that walks every page also delays caller admission.
 
 ##### CENTRAL-SEC-01 (blocking manual rule)
 
