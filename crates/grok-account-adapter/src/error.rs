@@ -8,6 +8,8 @@ pub enum GrokAdapterError {
     Locked,
     #[error("provider unavailable")]
     Unavailable,
+    #[error("Grok CLI execution failed")]
+    CliFailed,
     #[error("invalid provider quota data")]
     InvalidQuota,
     #[error("commercial lease expired")]

@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, watch, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 export async function runFixture(receipt: string): Promise<void> {
@@ -39,6 +39,13 @@ export async function runFixture(receipt: string): Promise<void> {
   if (args.includes("fail")) {
     process.exitCode = 4;
     return;
+  }
+  if (args.includes("enabled")) {
+    const doorbell = `${receipt}.doorbell`;
+    writeFileSync(doorbell, "");
+    watch(doorbell, { persistent: false }, (): void => {
+      if (existsSync(`${receipt}.retire`)) process.exit(0);
+    });
   }
   for await (const line of createInterface({ input: process.stdin })) {
     const request: unknown = JSON.parse(line);

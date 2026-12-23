@@ -14,8 +14,7 @@ pub struct ProviderSessionAccountPinStore {
     pub(crate) store: Arc<Mutex<ProviderOperationStore>>,
     pub(crate) service_id: UuidIdentity,
     pub(crate) machine: MachineId,
-    accounts:
-        Arc<tokio::sync::OnceCell<(std::path::PathBuf, switchboard_account_store::AccountStore)>>,
+    accounts: Arc<std::sync::Mutex<std::sync::Weak<switchboard_account_store::AccountStore>>>,
 }
 impl ProviderSessionAccountPinStore {
     pub fn new(
@@ -30,20 +29,15 @@ impl ProviderSessionAccountPinStore {
             accounts: Arc::default(),
         }
     }
-    pub(crate) async fn bind_accounts(&self, path: &std::path::Path) -> Result<(), Error> {
-        let path = path.canonicalize().map_err(|_| Error::Unavailable)?;
-        let (bound, _) = self
-            .accounts
-            .get_or_try_init(|| async {
-                let store = switchboard_account_store::AccountStore::open(&path)
-                    .await
-                    .map_err(|_| Error::Unavailable)?;
-                Ok::<_, Error>((path.clone(), store))
-            })
-            .await?;
-        if *bound != path {
+    pub(crate) fn bind_accounts(
+        &self,
+        store: std::sync::Weak<switchboard_account_store::AccountStore>,
+    ) -> Result<(), Error> {
+        let mut bound = self.accounts.lock().map_err(|_| Error::Unavailable)?;
+        if bound.upgrade().is_some() {
             return Err(Error::Unavailable);
         }
+        *bound = store;
         Ok(())
     }
     async fn validate_profile(
@@ -51,14 +45,13 @@ impl ProviderSessionAccountPinStore {
         target: &ProviderRef,
         id: AccountProfileId,
     ) -> Result<AccountProfileId, Error> {
-        let profile = self
+        let accounts = self
             .accounts
-            .get()
-            .ok_or(Error::Unavailable)?
-            .1
-            .load_profile(id)
-            .await?
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .upgrade()
             .ok_or(Error::Unavailable)?;
+        let profile = accounts.load_profile(id).await?.ok_or(Error::Unavailable)?;
         if profile.harness != endpoint_harness(target)? {
             return Err(Error::NotSupported);
         }
@@ -95,14 +88,10 @@ impl ProviderSessionAccountPinStore {
 }
 
 fn endpoint_harness(target: &ProviderRef) -> Result<AccountHarnessKind, Error> {
-    match String::from(target.endpoint.endpoint_id.clone()).as_str() {
-        "codex-local" => Ok(AccountHarnessKind::Codex),
-        "cursor-local" => Ok(AccountHarnessKind::Cursor),
-        "grok-local" => Ok(AccountHarnessKind::GrokBuild),
-        "claude-local" => Ok(AccountHarnessKind::Claude),
-        "antigravity-local" => Ok(AccountHarnessKind::Antigravity),
-        _ => Err(Error::NotSupported),
-    }
+    AccountHarnessKind::from_canonical_endpoint_id(&String::from(
+        target.endpoint.endpoint_id.clone(),
+    ))
+    .ok_or(Error::NotSupported)
 }
 impl SessionPinStorePort for ProviderSessionAccountPinStore {
     async fn pinned_profile(

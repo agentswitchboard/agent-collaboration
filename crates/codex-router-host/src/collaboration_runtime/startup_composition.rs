@@ -366,8 +366,7 @@ impl CollaborationRuntime {
                     .iter()
                     .find_map(|provider| match provider {
                         crate::ExternalProviderStartup::Launch(binding)
-                            if binding.provider == collaboration_protocol::ProviderKind::Cursor
-                                && binding.launch.executable.is_absolute() =>
+                            if binding.provider == collaboration_protocol::ProviderKind::Cursor =>
                         {
                             Some(binding.launch.executable.clone())
                         }

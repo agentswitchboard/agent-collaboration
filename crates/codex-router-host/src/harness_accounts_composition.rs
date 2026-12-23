@@ -185,9 +185,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
             .await
             .map_err(std::io::Error::other)?;
-        pins.bind_accounts(&root.join(HARNESS_ACCOUNTS_DATABASE))
-            .await
-            .map_err(std::io::Error::other)?;
         let ambient =
             std::env::home_dir().ok_or_else(|| std::io::Error::other("missing ambient home"))?;
         let managed_root = root.canonicalize()?;
@@ -253,6 +250,8 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             }),
             300_000,
         );
+        pins.bind_accounts(controller.store_handle())
+            .map_err(std::io::Error::other)?;
         Ok(Self {
             controller,
             grok,

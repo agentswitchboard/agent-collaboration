@@ -70,11 +70,24 @@ impl ExternalProviderStartup {
     }
 }
 
+#[derive(Clone)]
+struct CursorStartupDoor {
+    accounts: std::sync::Weak<crate::HarnessAccountsRuntime>,
+    profile: switchboard_account_contracts::AccountProfileId,
+    epoch: switchboard_account_contracts::DoorEpoch,
+}
+
+#[derive(Clone)]
+pub(crate) struct ProviderRetirement {
+    signal: CancellationToken,
+    cursor_door: Option<CursorStartupDoor>,
+}
+
 pub(crate) struct ProviderStartupComposition {
     pub supervisor: Option<Arc<ExternalProviderSupervisor>>,
     pub hub: Option<Arc<ProviderSessionEventHub>>,
     pub endpoints: Vec<EndpointDescription>,
-    pub retirements: Vec<(CancellationToken, EndpointDescription)>,
+    pub retirements: Vec<(ProviderRetirement, EndpointDescription)>,
     /// Started keep-warm endpoints and any local fallback setting.
     pub cache_warm_endpoints: Vec<(ProviderKind, EndpointRef, Option<crate::CacheWarmSetting>)>,
 }
@@ -224,11 +237,6 @@ pub(crate) async fn compose_provider_startup(
                 let cursor_start = if let (ProviderKind::Cursor, Some(runtime)) =
                     (binding.provider, harness_accounts.as_ref())
                 {
-                    if launch.executable == std::path::Path::new("agent")
-                        && let Some(home) = std::env::home_dir()
-                    {
-                        launch.executable = home.join(".local/bin/agent");
-                    }
                     let spec = match &account_owner {
                         Some(person) => runtime
                             .prepare_cursor_startup_launch(person, &launch.executable)
@@ -291,11 +299,21 @@ pub(crate) async fn compose_provider_startup(
                     )
                     .await
                 };
-                if let Some((accounts, spec)) = &cursor_start {
-                    if runtime.is_ok() {
-                        if accounts.confirm_cursor_startup_door_ready(spec).is_err() {
-                            let _ =
-                                accounts.fail_cursor_door_start(spec.profile_id(), spec.door_epoch);
+                let cursor_door = if let Some((accounts, spec)) = cursor_start {
+                    if runtime.is_ok() && accounts.confirm_cursor_startup_door_ready(&spec).is_ok()
+                    {
+                        Some(CursorStartupDoor {
+                            accounts: Arc::downgrade(accounts),
+                            profile: spec.profile_id(),
+                            epoch: spec.door_epoch,
+                        })
+                    } else {
+                        if let Err(error) =
+                            accounts.fail_cursor_door_start(spec.profile_id(), spec.door_epoch)
+                        {
+                            tracing::warn!(%error, "could not mark failed Cursor startup unhealthy");
+                        }
+                        if runtime.is_ok() {
                             endpoints.push(unavailable_endpoint(
                                 service_id,
                                 binding.provider,
@@ -305,12 +323,11 @@ pub(crate) async fn compose_provider_startup(
                             )?);
                             continue;
                         }
-                    } else {
-                        accounts
-                            .fail_cursor_door_start(spec.profile_id(), spec.door_epoch)
-                            .map_err(io::Error::other)?;
+                        None
                     }
-                }
+                } else {
+                    None
+                };
                 match runtime {
                     Ok(runtime) => {
                         runtime
@@ -402,7 +419,13 @@ pub(crate) async fn compose_provider_startup(
                             || runtime.retirement(),
                             ProfileLaunch::endpoint_retirement,
                         );
-                        retirements.push((retirement, description.clone()));
+                        retirements.push((
+                            ProviderRetirement {
+                                signal: retirement,
+                                cursor_door,
+                            },
+                            description.clone(),
+                        ));
                         endpoints.push(description);
                         let mut primary = runtime.into_binding(identity.clone());
                         primary.profile = first;
@@ -497,12 +520,18 @@ fn observed_at(clock: &dyn router_clock::RuntimeClock) -> io::Result<Observation
 }
 
 pub(crate) async fn publish_provider_retirement(
-    retirement: CancellationToken,
+    retirement: ProviderRetirement,
     mut description: EndpointDescription,
     directory: collaboration_runtime::EndpointDirectory,
     clock: Arc<dyn router_clock::RuntimeClock>,
 ) -> io::Result<()> {
-    retirement.cancelled().await;
+    retirement.signal.cancelled().await;
+    if let Some(door) = retirement.cursor_door
+        && let Some(accounts) = door.accounts.upgrade()
+        && let Err(error) = accounts.on_cursor_door_crashed(door.profile, door.epoch)
+    {
+        tracing::warn!(%error, "could not mark retired Cursor startup door unhealthy");
+    }
     description.availability = EndpointAvailability::Unavailable {
         observed_at: observed_at(clock.as_ref())?,
         reason: text("provider process retired")?,

@@ -30,8 +30,14 @@ fn confirms_recovery(old: &ProfileQuotaHealth, read: &ProfileQuotaHealth) -> boo
             .all(|(key, b)| !b.exhausted() || read.buckets.contains_key(key))
 }
 
-/// Only a coherent full read releases a block. Sparse notifications can add
-/// blocks immediately, but a recovery hint must be confirmed by the adapter.
+fn reports_refusal(quota: &ProfileQuotaHealth) -> bool {
+    quota.ordinary_usage_allowed == Some(false)
+        || quota.spend_control_reached == Some(true)
+        || quota.rate_limit_reached_type.is_some()
+}
+
+/// Sparse notifications can add blocks. Only a coherent full read clears the
+/// recorded refusal. Selection separately evaluates a provider's retry deadline.
 pub fn merge_quota_health(
     current: Option<&ProfileQuotaHealth>,
     incoming: &ProfileQuotaHealth,
@@ -49,7 +55,10 @@ pub fn merge_quota_health(
     }
 
     let mut merged = incoming.clone();
-    if incoming.rate_limit_reached_type.is_none() {
+    // An untimed refusal must never inherit a different refusal's expiry.
+    if reports_refusal(old) && old.reset_at_ms.is_none() {
+        merged.reset_at_ms = None;
+    } else if !reports_refusal(incoming) {
         merged.reset_at_ms = old.reset_at_ms;
     }
     let mut refresh = false;

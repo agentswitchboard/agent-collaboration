@@ -149,6 +149,33 @@ async fn cursor_startup_observes_real_child_environment_and_initialization() {
                 );
             }
         }
+        if case == "enabled" {
+            node_test_fixture::release_fixture(&receipt, ".retire").unwrap();
+            // Endpoint retirement is the observable completion of the Host's exit handler.
+            let mut retired = false;
+            for _ in 0..100 {
+                let inventory = client.list_endpoints().await.unwrap();
+                if inventory.endpoints.iter().any(|e| {
+                    e.endpoint == endpoint.endpoint
+                        && matches!(e.availability, EndpointAvailability::Unavailable { .. })
+                }) {
+                    retired = true;
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert!(retired, "Cursor child exit was not published");
+            let accounts = runtime.harness_accounts().unwrap();
+            assert!(
+                !accounts
+                    .is_cursor_epoch_alive(p.profile_id, DoorEpoch::initial().next().unwrap())
+                    .unwrap()
+            );
+            assert_eq!(
+                accounts.cursor_runtime_status(p.profile_id).unwrap(),
+                (false, Some(1100))
+            );
+        }
         runtime.shutdown().await.unwrap();
     }
 }

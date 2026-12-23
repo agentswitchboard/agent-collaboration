@@ -151,7 +151,7 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
     clock
         .advance(std::time::Duration::from_millis(1_234))
         .expect("retirement instant");
-    retired.cancel();
+    retired.signal.cancel();
     let result = publication
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()));

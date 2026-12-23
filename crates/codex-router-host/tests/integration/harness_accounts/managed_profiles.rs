@@ -224,7 +224,65 @@ async fn cursor_pins_restore_and_parser_driven_exhaustion_reaches_the_delegate_p
                 && body.contains("time_until_earliest_reset_ms=60000")
         );
     }
-    runtime.record_cursor_turn_ok(&request, b).await.unwrap();
+    let retry = f.record("retry", None).await;
+    f.clock.advance(Duration::from_millis(59_999)).unwrap();
+    assert!(matches!(
+        runtime
+            .select_and_pin_cursor_session(&request, &retry, None)
+            .await,
+        Err(codex_router_host::HarnessAccountsError::Controller(
+            ControllerError::Selection(SelectionError::NoHealthyProfile {
+                earliest_reset_at_ms: Some(61_100),
+                time_until_earliest_reset_ms: Some(1),
+                ..
+            })
+        ))
+    ));
+    assert_eq!(f.pins.pinned_profile(&retry).await.unwrap(), None);
+    assert_eq!(observed.events.lock().unwrap().len(), 2);
+    f.clock.advance(Duration::from_millis(1)).unwrap();
+    let (winner, launch, _reservation) = runtime
+        .select_and_pin_cursor_session(&request, &retry, None)
+        .await
+        .unwrap();
+    assert_eq!(winner, a);
+    runtime.confirm_cursor_door_ready(&retry, &launch).unwrap();
+    assert_eq!(f.pins.pinned_profile(&retry).await.unwrap(), Some(a));
+    let events = observed.events.lock().unwrap();
+    assert!(
+        matches!(events.as_slice(), [Event::AccountFailoverTriggered{..},
+        Event::AllAccountsExhausted{episode_id: exhausted,..},Event::PoolRecovered{episode_id: recovered,healthy_count:1,observed_at_ms:61_100,..}] if exhausted==recovered)
+    );
+}
+
+#[tokio::test]
+async fn verified_cursor_turn_recovers_before_the_deadline() {
+    let mut f = Fixture::new().await;
+    f.scope.harness = AccountHarnessKind::Cursor;
+    let observed = Arc::new(Observations::default());
+    let runtime = managed_runtime(&f, observed.clone()).await;
+    let p = enrolled(&f, 4);
+    runtime.controller().store().save_profile(&p).await.unwrap();
+    let request = f.request(&[]);
+    runtime
+        .record_cursor_rate_limit_response(
+            &request,
+            p.profile_id,
+            br#"{"status":429,"retry_after_secs":60}"#,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        observed.events.lock().unwrap().as_slice(),
+        [Event::AllAccountsExhausted {
+            earliest_reset_at_ms: Some(60_100),
+            ..
+        }]
+    ));
+    runtime
+        .record_cursor_turn_ok(&request, p.profile_id)
+        .await
+        .unwrap();
     assert!(matches!(
         observed.events.lock().unwrap().last(),
         Some(Event::PoolRecovered {

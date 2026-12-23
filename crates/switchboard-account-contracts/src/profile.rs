@@ -105,6 +105,30 @@ pub enum AccountHarnessKind {
     Cursor,
 }
 
+impl AccountHarnessKind {
+    pub const fn canonical_endpoint_id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex-local",
+            Self::Claude => "claude-local",
+            Self::Antigravity => "antigravity-local",
+            Self::GrokBuild => "grok-local",
+            Self::Cursor => "cursor-local",
+        }
+    }
+
+    pub fn from_canonical_endpoint_id(endpoint_id: &str) -> Option<Self> {
+        [
+            Self::Codex,
+            Self::Claude,
+            Self::Antigravity,
+            Self::GrokBuild,
+            Self::Cursor,
+        ]
+        .into_iter()
+        .find(|kind| kind.canonical_endpoint_id() == endpoint_id)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum CredentialClass {

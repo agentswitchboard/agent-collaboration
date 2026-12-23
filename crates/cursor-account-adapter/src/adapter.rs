@@ -71,10 +71,11 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync> CursorAcco
         };
         let sealer = self.sealer.clone();
         let now_ms = self.now_ms();
+        let router_root = self.homes.router_root().to_owned();
         let status = tokio::task::spawn_blocking(move || {
             auth_status::parse_with_principal(&bytes, |subject, observed| {
                 match sealer.bind_or_check_principal(
-                    home.root(),
+                    &router_root,
                     home.profile_id(),
                     "cursor",
                     subject,

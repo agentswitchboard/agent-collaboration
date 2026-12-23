@@ -194,12 +194,12 @@ impl HarnessTokenSealer {
         Self { key }
     }
 
-    /// Bind once under the profile lock. The backend's harness-token slot
-    /// belongs to the personal API key, so the sealed principal lives separately.
+    /// Keep the binding outside the CLI home so removing login state cannot
+    /// reset the Router's expectation for an existing profile.
     #[cfg(unix)]
     pub fn bind_or_check_principal(
         &self,
-        home: &std::path::Path,
+        router_root: &std::path::Path,
         profile_id: AccountProfileId,
         harness: &str,
         observed: &str,
@@ -210,7 +210,10 @@ impl HarnessTokenSealer {
 
         const BINDING: &str = ".switchboard-principal.sealed.v1";
         let context = HarnessTokenContext::new(profile_id, harness, "local-principal", 1)?;
-        let directory = PrivateDirectory::open(home, now_ms, DataKeyCreation::MustExist)?;
+        let directory = PrivateDirectory::open(router_root, now_ms, DataKeyCreation::MustExist)?
+            .child("harness-principal-bindings")?
+            .child(harness)?
+            .child(&String::from(profile_id))?;
         let _lock = directory.lock(DataKeyCreation::MayCreate)?;
         let sealed = match directory.read(BINDING)? {
             Some(sealed) => sealed,

@@ -110,11 +110,20 @@ async fn principal_mismatch_preserves_the_first_binding_across_reopen() {
     let probe = |bytes| adapter_with_cli(&root, HeldVaultCustodyPort, PrincipalCli(bytes));
     let original = probe(alice);
     let first = original.probe_auth(&profile).await.unwrap();
-    let binding = homes(&root)
-        .prepare_profile_home(&profile)
-        .unwrap()
-        .root()
-        .join(".switchboard-principal.sealed.v1");
+    let cli_home = homes(&root).prepare_profile_home(&profile).unwrap();
+    let file_name = ".switchboard-principal.sealed.v1";
+    assert!(!cli_home.root().join(file_name).exists());
+    let bindings = root.join("harness-principal-bindings/cursor");
+    let binding = bindings
+        .join(String::from(profile.profile_id))
+        .join(file_name);
+    for dir in [
+        root.join("harness-principal-bindings"),
+        bindings.clone(),
+        bindings.join(String::from(profile.profile_id)),
+    ] {
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o7777, 0o700);
+    }
     let ciphertext = std::fs::read(&binding).unwrap();
     assert_eq!(
         binding.metadata().unwrap().permissions().mode() & 0o7777,
@@ -129,6 +138,8 @@ async fn principal_mismatch_preserves_the_first_binding_across_reopen() {
     );
     assert_eq!(original.probe_auth(&profile).await.unwrap(), first);
     drop(original);
+    std::fs::remove_dir_all(cli_home.root()).unwrap();
+    assert!(binding.is_file());
 
     let switched = probe(bob);
     let mismatch = switched.probe_auth(&profile).await.unwrap();
@@ -144,11 +155,9 @@ async fn principal_mismatch_preserves_the_first_binding_across_reopen() {
         switched.probe_auth(&sibling).await.unwrap(),
         Auth::Authenticated { .. }
     ));
-    let sibling_binding = homes(&root)
-        .prepare_profile_home(&sibling)
-        .unwrap()
-        .root()
-        .join(".switchboard-principal.sealed.v1");
+    let sibling_binding = bindings
+        .join(String::from(sibling.profile_id))
+        .join(file_name);
     std::fs::copy(&sibling_binding, &binding).unwrap();
     assert_eq!(
         switched.probe_auth(&profile).await.unwrap(),

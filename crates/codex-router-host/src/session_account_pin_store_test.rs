@@ -26,7 +26,13 @@ async fn multi_endpoint_pins_are_write_once_and_missing_rows_fail_closed() {
     let accounts = switchboard_account_store::AccountStore::open(&path)
         .await
         .unwrap();
-    pins.bind_accounts(&path).await.unwrap();
+    let accounts = Arc::new(accounts);
+    pins.bind_accounts(Arc::downgrade(&accounts)).unwrap();
+    assert!(Arc::ptr_eq(
+        &accounts,
+        &pins.accounts.lock().unwrap().upgrade().unwrap()
+    ));
+    assert!(pins.bind_accounts(Arc::downgrade(&accounts)).is_err());
     for (index, endpoint, harness) in [
         (1, "codex-local", AccountHarnessKind::Codex),
         (2, "cursor-local", AccountHarnessKind::Cursor),

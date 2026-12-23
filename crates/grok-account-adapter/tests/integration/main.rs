@@ -95,7 +95,7 @@ impl GrokCliPort for PrincipalCli {
     }
 
     async fn probe_usage_json(&self, _: &GrokProfileHome, _: &Path) -> CliOutput {
-        Err(Error::Unavailable)
+        Ok(Zeroizing::new(self.0.to_vec()))
     }
 
     async fn start_device_login(&self, _: &GrokProfileHome, _: &Path) -> CliOutput {
@@ -114,11 +114,20 @@ async fn principal_mismatch_preserves_the_first_binding_across_reopen() {
     let probe = |bytes| adapter_with_cli(&root, HeldVaultCustodyPort, PrincipalCli(bytes));
     let original = probe(alice);
     let first = original.probe_auth(&profile).await.unwrap();
-    let binding = homes(&root)
-        .prepare_profile_home(&profile)
-        .unwrap()
-        .root()
-        .join(".switchboard-principal.sealed.v1");
+    let cli_home = homes(&root).prepare_profile_home(&profile).unwrap();
+    let file_name = ".switchboard-principal.sealed.v1";
+    assert!(!cli_home.root().join(file_name).exists());
+    let bindings = root.join("harness-principal-bindings/grok");
+    let binding = bindings
+        .join(String::from(profile.profile_id))
+        .join(file_name);
+    for dir in [
+        root.join("harness-principal-bindings"),
+        bindings.clone(),
+        bindings.join(String::from(profile.profile_id)),
+    ] {
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o7777, 0o700);
+    }
     let ciphertext = std::fs::read(&binding).unwrap();
     assert_eq!(
         binding.metadata().unwrap().permissions().mode() & 0o7777,
@@ -133,6 +142,8 @@ async fn principal_mismatch_preserves_the_first_binding_across_reopen() {
     );
     assert_eq!(original.probe_auth(&profile).await.unwrap(), first);
     drop(original);
+    std::fs::remove_dir_all(cli_home.root()).unwrap();
+    assert!(binding.is_file());
 
     let switched = probe(bob);
     let mismatch = switched.probe_auth(&profile).await.unwrap();
@@ -148,16 +159,46 @@ async fn principal_mismatch_preserves_the_first_binding_across_reopen() {
         switched.probe_auth(&sibling).await.unwrap(),
         Auth::Authenticated { .. }
     ));
-    let sibling_binding = homes(&root)
-        .prepare_profile_home(&sibling)
-        .unwrap()
-        .root()
-        .join(".switchboard-principal.sealed.v1");
+    let sibling_binding = bindings
+        .join(String::from(sibling.profile_id))
+        .join(file_name);
     std::fs::copy(&sibling_binding, &binding).unwrap();
     assert_eq!(
         switched.probe_auth(&profile).await.unwrap(),
         Auth::Unavailable
     );
+}
+
+#[tokio::test]
+async fn headless_refusal_is_distinct_from_invalid_quota_json() {
+    let (_dir, root) = fixture();
+    let p = profile();
+    let probe = |bytes| adapter_with_cli(&root, HeldVaultCustodyPort, PrincipalCli(bytes));
+    let refusal=probe(b"Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.");
+    assert_eq!(
+        refusal.probe_quota(&p).await,
+        Err(AdapterPortError::NotSupported)
+    );
+    assert!(!refusal.policy().supports_quota_telemetry);
+    assert_eq!(
+        refusal.probe_auth(&p).await.unwrap(),
+        switchboard_account_contracts::AuthProbeResult::Unavailable
+    );
+    for bytes in [
+        b"{".as_slice(),
+        br#"{"weekly":{}}"#,
+        br#"{"error":"can't show your plan's usage here yet"}"#,
+    ] {
+        assert_eq!(
+            probe(bytes).probe_quota(&p).await,
+            Err(AdapterPortError::Unavailable)
+        );
+    }
+    let health = probe(br#"{"weekly":{"used_percent":27}}"#)
+        .probe_quota(&p)
+        .await
+        .unwrap();
+    assert_eq!(health.windows.first().unwrap().used_percent(), 27);
 }
 
 #[tokio::test]
@@ -171,6 +212,7 @@ async fn quota_alone_cannot_authenticate_a_principal() {
         switchboard_account_contracts::AuthProbeResult::Unavailable
     );
     let home = homes(&root).prepare_profile_home(&profile).unwrap();
+    assert!(!root.join("harness-principal-bindings").exists());
     assert!(
         !home
             .root()
@@ -357,7 +399,7 @@ async fn personal_keys_are_sealed_and_never_use_commercial_custody() {
         reopened.probe_auth(&p).await.unwrap(),
         switchboard_account_contracts::AuthProbeResult::Unavailable
     );
-    assert!(reopened.policy().supports_quota_telemetry);
+    assert!(!reopened.policy().supports_quota_telemetry);
     assert_eq!(
         reopened.probe_quota(&p).await,
         Err(AdapterPortError::Unavailable)

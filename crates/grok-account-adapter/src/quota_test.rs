@@ -44,6 +44,13 @@ fn usage_requires_a_bounded_numeric_observation() {
     let mut reach = ReachTracker::new(&["valid", "invalid", "malformed"]);
     hegel::Hegel::new(|case| {
         let used = case.draw(gs::integers::<i16>());
+        if case.draw(gs::booleans()) {
+            assert!(parse_grok_usage_json(&used.to_le_bytes(), 1).is_err());
+            let truncated = format!(r#"{{"weekly":{{"used_percent":{used}"#);
+            assert!(parse_grok_usage_json(truncated.as_bytes(), 1).is_err());
+            reach.mark("malformed");
+            return;
+        }
         let reset = case.draw(gs::integers::<i64>().min_value(0));
         let wire = json!({"weekly":{"used_percent":used,"resets_at_ms":reset}}).to_string();
         let result = parse_grok_usage_json(wire.as_bytes(), 1);
@@ -61,8 +68,6 @@ fn usage_requires_a_bounded_numeric_observation() {
             assert!(result.is_err());
             reach.mark("invalid");
         }
-        assert!(parse_grok_usage_json(&used.to_le_bytes(), 1).is_err());
-        reach.mark("malformed");
     })
     .settings(hegel::Settings::new().test_cases(300))
     .run();

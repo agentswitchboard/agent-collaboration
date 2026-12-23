@@ -38,6 +38,10 @@ pub struct GrokProfileHomeManager {
     root: PathBuf,
 }
 impl GrokProfileHomeManager {
+    pub(crate) fn router_root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn new(root: &Path, ambient: &Path) -> Result<Self, Error> {
         if !root.is_absolute()
             || !ambient.is_absolute()

@@ -173,7 +173,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
     }
 }
 
-pub fn apply_cursor_launch_spec(
+pub(crate) fn apply_cursor_launch_spec(
     launch: &mut crate::ExternalProviderLaunch,
     spec: &CursorLaunchSpec,
 ) {

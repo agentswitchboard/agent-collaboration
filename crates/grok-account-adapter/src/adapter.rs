@@ -132,7 +132,7 @@ impl<C: GrokCliPort, V: AccountCredentialCustodyPort + Send + Sync> HarnessAccou
     }
     fn policy(&self) -> ProviderPolicyDescriptor {
         ProviderPolicyDescriptor {
-            supports_quota_telemetry: true,
+            supports_quota_telemetry: false,
             supports_device_code_onboarding: true,
             supports_extension_projection: false,
         }
@@ -178,10 +178,11 @@ impl<C: GrokCliPort, V: AccountCredentialCustodyPort + Send + Sync> HarnessAccou
         };
         let sealer = self.sealer.clone();
         let now_ms = self.now_ms();
+        let router_root = self.homes.router_root().to_owned();
         let status = tokio::task::spawn_blocking(move || {
             auth_status::parse_with_principal(&bytes, |subject, observed| {
                 match sealer.bind_or_check_principal(
-                    home.root(),
+                    &router_root,
                     home.profile_id(),
                     "grok",
                     subject,
@@ -202,14 +203,21 @@ impl<C: GrokCliPort, V: AccountCredentialCustodyPort + Send + Sync> HarnessAccou
         p: &AccountProfile,
     ) -> Result<ProfileQuotaHealth, AdapterPortError> {
         let home = self.homes.prepare_profile_home(p)?;
-        let bytes = router_clock::timeout(
+        let result = router_clock::timeout(
             self.clock.as_ref(),
             Duration::from_secs(10),
             self.cli.probe_usage_json(&home, &self.executable),
         )
         .await
-        .map_err(|_| AdapterPortError::Unavailable)??;
-        Ok(crate::parse_grok_usage_json(&bytes, self.now_ms())?)
+        .map_err(|_| AdapterPortError::Unavailable)?;
+        match result {
+            Err(Error::Unavailable) => Err(AdapterPortError::NotSupported),
+            Ok(bytes) if crate::cli_port::headless_usage_refusal(&bytes) => {
+                Err(AdapterPortError::NotSupported)
+            }
+            Ok(bytes) => Ok(crate::parse_grok_usage_json(&bytes, self.now_ms())?),
+            Err(_) => Err(AdapterPortError::Unavailable),
+        }
     }
     async fn launch_spec(
         &self,

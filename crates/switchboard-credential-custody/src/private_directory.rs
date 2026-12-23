@@ -53,6 +53,14 @@ fn storage_error(_: impl std::fmt::Debug) -> CustodyError {
 }
 
 impl PrivateDirectory {
+    pub(crate) fn child(&self, name: &str) -> Result<Self, CustodyError> {
+        self.verify_root()?;
+        Ok(Self {
+            directory: ensure_private_child(&self.directory, name)?,
+            opened_at_ms: self.opened_at_ms,
+        })
+    }
+
     pub(crate) fn open(
         root: &Path,
         now_ms: i64,
