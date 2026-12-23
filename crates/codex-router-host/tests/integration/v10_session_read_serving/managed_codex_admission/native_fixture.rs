@@ -17,7 +17,7 @@ use tokio::{
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 use tokio_util::sync::CancellationToken;
 
-use super::{FIRST_MANAGED_CHAT, SECOND_MANAGED_CHAT};
+use super::{DEPTH_TWO_MANAGED_CHAT, FIRST_MANAGED_CHAT, SECOND_MANAGED_CHAT};
 
 pub(super) struct NativeFixture {
     pub(super) export: Arc<NativeSchemaExport>,
@@ -169,7 +169,8 @@ async fn serve_peer(
             Some("thread/start") => {
                 let session = match started {
                     0 => FIRST_MANAGED_CHAT,
-                    1 => SECOND_MANAGED_CHAT,
+                    1 => DEPTH_TWO_MANAGED_CHAT,
+                    2 => SECOND_MANAGED_CHAT,
                     _ => panic!("an extra native start was dispatched"),
                 };
                 assert_stdio_token(params, &service);

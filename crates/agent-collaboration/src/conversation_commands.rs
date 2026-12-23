@@ -101,8 +101,9 @@ struct CreateArguments {
     approver_owner: bool,
     #[arg(long)]
     root_message_id: Option<String>,
-    /// A folder this ACP agent session, started in auto, may also work
-    /// in without asking, on top of the Router's work roots. Repeatable.
+    /// Additional folder passed to the agent's own auto mode (for example
+    /// Claude additionalDirectories) on top of the Router's configured work
+    /// roots; the Router allows nothing in it on its own. Repeatable.
     #[arg(long = "work-root")]
     work_roots: Vec<PathBuf>,
     #[arg(long)]
@@ -166,8 +167,9 @@ struct PromptArguments {
     /// Board root message ID used to share owner-private scratch across sessions.
     #[arg(long)]
     root_message_id: Option<String>,
-    /// With --new: a folder this ACP agent session, started in auto,
-    /// may also work in without asking, on top of the Router work roots.
+    /// With --new: additional folder passed to the agent's own auto mode
+    /// (for example Claude additionalDirectories) on top of the Router's
+    /// configured work roots; the Router allows nothing in it on its own.
     /// Repeatable.
     #[arg(long = "work-root", requires = "new_session")]
     work_roots: Vec<PathBuf>,

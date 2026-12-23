@@ -167,7 +167,7 @@ async fn a_restore_mode_deadline_publishes_load_catalogue_before_the_late_reply(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_restore_mode_reply_accepted_before_the_deadline_can_grant_auto() {
+async fn a_restore_mode_reply_accepted_before_the_deadline_adopts_auto_mode() {
     assert_restore_mode_reply(RestoreModeReplyTiming::BeforeDeadline, "agent", None).await;
 }
 
@@ -281,12 +281,23 @@ async fn assert_restore_mode_reply(
     host.prompt(rig.prompt_request(input.clone(), &edit.to_string()))
         .await
         .expect("prompt admitted");
-    host.wait(wait_request(input)).await.expect("edit settles");
+    let refusal = host
+        .wait(wait_request(input))
+        .await
+        .expect_err("the restored Cursor edit requires approval");
+    assert_eq!(
+        refusal.kind,
+        collaboration_protocol::ConversationOperationFailureKind::PermissionRejected
+    );
+    assert_eq!(
+        String::from(refusal.message),
+        "approvals are not available on this build"
+    );
     assert_eq!(
         rig.wire_receipt()
             .pointer("/permissionAnswers/0/answer/outcome"),
-        Some(&serde_json::json!({"outcome":"selected","optionId":"allow"})),
-        "the active run has the requested Auto and an owner-confirmed mode",
+        Some(&serde_json::json!({"outcome":"cancelled"})),
+        "adopting auto mode must not auto-allow a scratch edit",
     );
     host.shutdown().await.expect("fixture shutdown");
 }

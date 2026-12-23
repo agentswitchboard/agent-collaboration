@@ -74,7 +74,7 @@ export const section: LedgerSection = {
     {
       file: `${R}agent_session_client/provider_connection_task.rs`,
       disposition: { kind: "sends", owners: ["acp", "cursor-extra", "claude-extra"] },
-      note: "builds the ACP client connection and handler chain (:186-274); in-folder auto reply (:201); NewSessionRequest built (:503); reads _meta.steering.supported (:311)",
+      note: "builds the ACP client connection and handler chain (:186-274); Router MCP tool auto reply (:201); NewSessionRequest built (:503); reads _meta.steering.supported (:311)",
     },
     {
       file: `${R}agent_session_client/provider_cursor_create_plan.rs`,
@@ -390,11 +390,11 @@ export const section: LedgerSection = {
       file: `${R}agent_session_client/provider_connection_task.rs`,
       line: 236,
       edge: "acp-agent",
-      sends: "reply to session/request_permission (in-folder auto allow)",
+      sends: "reply to session/request_permission (Router MCP tool allow)",
       owner: N6,
       origin: "product",
       coverage: noTap(
-        "the approval tap answers through the broker stand-in, not the in-folder rule",
+        "the approval tap answers through the broker stand-in, not the Router MCP tool allow rule",
       ),
     },
     {
