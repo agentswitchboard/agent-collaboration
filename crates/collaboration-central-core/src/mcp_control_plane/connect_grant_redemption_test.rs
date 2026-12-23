@@ -1,0 +1,437 @@
+use super::test_fixtures::{MANAGER, QUINN, W, World, at, person, workspace};
+use central_link_protocol::mcp_control_plane_rpc::{
+    AccountOwnership, McpPersonOp, McpPersonRefusal, McpPersonReply,
+};
+use central_storage::StoreFailure;
+use fleet_identity_protocol::UnixSeconds;
+use fleet_signin::mcp_connect_grant_token::VerifiedMcpConnectGrant;
+use fleet_workspace_access::ActorIdentityPlan;
+use workspace_model::mcp_control_plane::McpConnectorId;
+
+const OP: &str = "019f0000-0000-7000-8000-00000000ca01";
+const OTHER_OP: &str = "019f0000-0000-7000-8000-00000000ca02";
+const JTI: &str = "019f0000-0000-7000-8000-00000000ca03";
+const INVALID: McpPersonReply = McpPersonReply::Refused {
+    reason: McpPersonRefusal::InvalidConnectGrant,
+};
+
+fn request(connector: &McpConnectorId, operation: &str) -> McpPersonOp {
+    McpPersonOp::StartAccountConnect {
+        operation_id: operation.parse().unwrap(),
+        connector_id: connector.clone(),
+        ownership: AccountOwnership::OrgShared {},
+        reconnect_account_id: None,
+        connect_grant_token: "synthetic-grant".into(),
+    }
+}
+
+async fn start(
+    world: &World,
+    connector: &McpConnectorId,
+    operation: &str,
+    scope: Option<&str>,
+    elapsed_ms: i64,
+) -> Result<McpPersonReply, StoreFailure> {
+    start_grant(world, connector, operation, JTI, scope, elapsed_ms).await
+}
+
+async fn start_grant(
+    world: &World,
+    connector: &McpConnectorId,
+    operation: &str,
+    jti: &str,
+    scope: Option<&str>,
+    elapsed_ms: i64,
+) -> Result<McpPersonReply, StoreFailure> {
+    let proof = VerifiedMcpConnectGrant::for_test(
+        jti.parse().unwrap(),
+        person(QUINN),
+        world.organization.clone(),
+        scope.map(workspace),
+        UnixSeconds(at(0).timestamp() + 60),
+    );
+    let actor = ActorIdentityPlan {
+        actor: "019f0000-0000-7000-8000-0000000ac701".parse().unwrap(),
+        statements: Vec::new(),
+    };
+    world
+        .plane()
+        .execute_person_write(
+            &person(QUINN),
+            MANAGER,
+            request(connector, operation),
+            actor,
+            at(elapsed_ms),
+            Some(Ok(proof)),
+        )
+        .await
+}
+
+async fn assert_counts(world: &World, n: i64) {
+    for sql in [
+        "SELECT count(*) FROM mcp_connect_grant_redemptions",
+        "SELECT count(*) FROM mcp_connected_accounts",
+        "SELECT count(*) FROM runtime_request_log",
+    ] {
+        assert_eq!(world.store.count(sql).await, n, "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn connect_grant_is_required_even_for_direct_dispatch() {
+    let world = World::new().await;
+    let connector = world.org_connector().await;
+    let operation = request(&connector, OP);
+    let mut wire = serde_json::to_value(&operation).unwrap();
+    assert_eq!(
+        wire.as_object_mut()
+            .unwrap()
+            .remove("connectGrantToken")
+            .unwrap(),
+        "synthetic-grant"
+    );
+    assert!(serde_json::from_value::<McpPersonOp>(wire).is_err());
+    assert_eq!(
+        world
+            .plane()
+            .execute_person_op(&person(QUINN), MANAGER, operation, at(0))
+            .await
+            .unwrap(),
+        INVALID
+    );
+    assert_counts(&world, 0).await;
+}
+
+#[tokio::test]
+async fn connect_grant_scope_and_in_turn_expiry_precede_redemption() {
+    let world = World::new().await;
+    let connector = world.org_connector().await;
+    assert_eq!(
+        start(&world, &connector, OP, Some(W), 0).await.unwrap(),
+        INVALID
+    );
+    assert_eq!(
+        start(&world, &connector, OP, None, 60_000).await.unwrap(),
+        INVALID
+    );
+    assert_counts(&world, 0).await;
+    assert!(matches!(
+        start(&world, &connector, OP, None, 59_999).await.unwrap(),
+        McpPersonReply::CeremonyPrepared { .. }
+    ));
+    assert_counts(&world, 1).await;
+}
+
+#[tokio::test]
+async fn connect_grant_rollback_lost_answer_and_new_operation_replay() {
+    let world = World::new().await;
+    let connector = world.org_connector().await;
+    world.store.fail_next_before_commit();
+    assert_eq!(
+        start(&world, &connector, OP, None, 0).await,
+        Err(StoreFailure::Unavailable)
+    );
+    assert_counts(&world, 0).await;
+    world.store.lose_next_answer_after_commit();
+    assert_eq!(
+        start(&world, &connector, OP, None, 1).await,
+        Err(StoreFailure::AnswerLost)
+    );
+    assert_counts(&world, 1).await;
+    assert_eq!(
+        start(&world, &connector, OTHER_OP, None, 2).await.unwrap(),
+        INVALID
+    );
+    let McpPersonReply::CeremonyPrepared { ceremony } =
+        start(&world, &connector, OP, None, 60_000).await.unwrap()
+    else {
+        panic!("lost answer not recovered")
+    };
+    assert_eq!(
+        world
+            .store
+            .text("SELECT ceremony_id FROM mcp_connect_grant_redemptions")
+            .await,
+        ceremony.ceremony_id.to_string()
+    );
+    assert_eq!(
+        world
+            .store
+            .text("SELECT pending_ceremony_id FROM mcp_connected_accounts")
+            .await,
+        ceremony.ceremony_id.to_string()
+    );
+    assert_counts(&world, 1).await;
+}
+
+#[tokio::test]
+async fn connect_grant_racing_redemption_rolls_back_the_loser() {
+    let world = World::new().await;
+    let connector = world.org_connector().await;
+    let loser = Box::pin(
+        world
+            .store
+            .interleaved(start(&world, &connector, OP, None, 1), async {
+                assert!(matches!(
+                    start(&world, &connector, OTHER_OP, None, 2).await.unwrap(),
+                    McpPersonReply::CeremonyPrepared { .. }
+                ));
+            }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(loser, INVALID);
+    assert_eq!(
+        world
+            .store
+            .text("SELECT operation_id FROM mcp_connect_grant_redemptions")
+            .await,
+        OTHER_OP
+    );
+    assert_counts(&world, 1).await;
+}
+
+/// Receipts `RCPT-n` with the given expiries, seeded below the plane.
+async fn seed_receipts(world: &World, expiries: impl IntoIterator<Item = i64>) {
+    let values = expiries
+        .into_iter()
+        .enumerate()
+        .map(|(n, expires_at)| {
+            format!(
+                "('019f0000-0000-7000-8000-{n:012x}','{QUINN}','{OTHER_OP}','019f0000-0000-7000-8000-00000000cb00',{expires_at},'2026-12-10T09:00:00.000Z')"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    world
+        .store
+        .seed(&format!(
+            "INSERT INTO mcp_connect_grant_redemptions(jti,person_id,operation_id,ceremony_id,expires_at,redeemed_at) VALUES {values}"
+        ))
+        .await;
+}
+
+async fn receipt_expiries(world: &World) -> Vec<i64> {
+    let mut expiries = Vec::new();
+    for n in 0..world
+        .store
+        .count("SELECT count(*) FROM mcp_connect_grant_redemptions")
+        .await
+    {
+        expiries.push(
+            world
+                .store
+                .count(&format!(
+                    "SELECT expires_at FROM mcp_connect_grant_redemptions ORDER BY expires_at, jti LIMIT 1 OFFSET {n}"
+                ))
+                .await,
+        );
+    }
+    expiries
+}
+
+/// Each redemption removes at most 64 receipts that can no longer verify,
+/// oldest first. A receipt expiring exactly now is dead (`now < exp` fails);
+/// one second later it still guards a live grant and stays.
+#[tokio::test]
+async fn redemption_prunes_at_most_64_dead_receipts_oldest_first() {
+    let world = World::new().await;
+    let now = at(0).timestamp();
+    // 70 dead receipts (now-70 ..= now-1), one at the boundary, three live.
+    let dead = (now - 70..now).chain([now]).collect::<Vec<_>>();
+    let live = [now + 1, now + 30, now + 3600];
+    seed_receipts(&world, dead.iter().copied().chain(live)).await;
+
+    let connector = world.org_connector().await;
+    assert!(matches!(
+        start(&world, &connector, OP, None, 0).await.unwrap(),
+        McpPersonReply::CeremonyPrepared { .. }
+    ));
+    // The 64 oldest are gone; the 7 youngest dead, the live ones and the new
+    // receipt (now + 60) remain.
+    let mut expected = dead[64..].to_vec();
+    expected.extend([now + 1, now + 30, now + 60, now + 3600]);
+    assert_eq!(receipt_expiries(&world).await, expected);
+
+    let second = world.org_connector().await;
+    assert!(matches!(
+        start_grant(
+            &world,
+            &second,
+            OTHER_OP,
+            "019f0000-0000-7000-8000-00000000ca04",
+            None,
+            0
+        )
+        .await
+        .unwrap(),
+        McpPersonReply::CeremonyPrepared { .. }
+    ));
+    assert_eq!(
+        receipt_expiries(&world).await,
+        [now + 1, now + 30, now + 60, now + 60, now + 3600]
+    );
+    // The surviving receipt still refuses its grant.
+    assert_eq!(
+        start(
+            &world,
+            &connector,
+            "019f0000-0000-7000-8000-00000000ca05",
+            None,
+            0
+        )
+        .await
+        .unwrap(),
+        INVALID
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod query_cost {
+    use super::super::connect_grant_redemption::{
+        plan_prune_expired_redemptions, plan_redemption, redeemed_lookup,
+    };
+    use super::*;
+    use central_storage::{SqlValue, Statement};
+    use sqlx::{Connection, Executor, SqliteConnection};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const MISS: &str = "019f0000-0000-7000-8000-00000000cc01";
+    const LATE: &str = "019f0000-0000-7000-8000-00000000cc02";
+
+    fn bound(
+        statement: Statement,
+    ) -> sqlx::query::Query<'static, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+        let mut query = sqlx::query(statement.sql);
+        for value in statement.args {
+            query = match value {
+                SqlValue::Null => query.bind(Option::<String>::None),
+                SqlValue::Integer(value) => query.bind(value.get()),
+                SqlValue::Text(value) => query.bind(value),
+                SqlValue::Blob(value) => query.bind(value),
+            };
+        }
+        query
+    }
+
+    async fn run(db: &mut SqliteConnection, statement: Statement) -> u64 {
+        bound(statement).execute(db).await.unwrap().rows_affected()
+    }
+
+    async fn found(db: &mut SqliteConnection, statement: Statement) -> usize {
+        bound(statement).fetch_all(db).await.unwrap().len()
+    }
+
+    /// `size` dead receipts, then one live receipt inserted last.
+    async fn receipts(size: i64, now: i64) -> SqliteConnection {
+        let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        fleet_storage_schema::workspace_migrations::central_migrator()
+            .run(&mut db)
+            .await
+            .unwrap();
+        let mut tx = db.begin().await.unwrap();
+        for n in 0..size {
+            sqlx::query("INSERT INTO mcp_connect_grant_redemptions VALUES (?,?,?,?,?,?)")
+                .bind(format!("019f0000-0000-7000-8000-{n:012x}"))
+                .bind(QUINN)
+                .bind(OTHER_OP)
+                .bind("019f0000-0000-7000-8000-00000000cb00")
+                .bind(now - 1 - (n % 600))
+                .bind("2026-12-10T09:00:00.000Z")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO mcp_connect_grant_redemptions VALUES (?,?,?,?,?,?)")
+            .bind(LATE)
+            .bind(QUINN)
+            .bind(OP)
+            .bind("019f0000-0000-7000-8000-00000000cb01")
+            .bind(now + 60)
+            .bind("2026-12-10T10:00:00.000Z")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        db
+    }
+
+    async fn metered<T>(
+        db: &mut SqliteConnection,
+        measured: impl AsyncFnOnce(&mut SqliteConnection) -> T,
+    ) -> (usize, T) {
+        let steps = Arc::new(AtomicUsize::new(0));
+        let meter = steps.clone();
+        db.lock_handle()
+            .await
+            .unwrap()
+            .set_progress_handler(1, move || {
+                meter.fetch_add(1, Ordering::Relaxed);
+                true
+            });
+        let outcome = measured(db).await;
+        db.lock_handle().await.unwrap().remove_progress_handler();
+        (steps.load(Ordering::Relaxed), outcome)
+    }
+
+    /// The receipt lookup (late hit and miss) and the prune + redeem batch
+    /// cost the same with 100 or 5,000 dead receipts behind them.
+    #[tokio::test]
+    async fn receipt_lookup_and_bounded_prune_do_not_grow_with_the_backlog() {
+        let now = at(0);
+        let grant = VerifiedMcpConnectGrant::for_test(
+            "019f0000-0000-7000-8000-00000000cc03".parse().unwrap(),
+            person(QUINN),
+            "019f0000-0000-7000-8000-000000000001"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+            None,
+            UnixSeconds(now.timestamp() + 60),
+        );
+        let (mut hit, mut miss, mut write) = (Vec::new(), Vec::new(), Vec::new());
+        for size in [100, 5000] {
+            let mut db = receipts(size, now.timestamp()).await;
+            let (work, rows) =
+                metered(&mut db, async |db| found(db, redeemed_lookup(LATE)).await).await;
+            assert_eq!(rows, 1);
+            hit.push(work);
+            let (work, rows) =
+                metered(&mut db, async |db| found(db, redeemed_lookup(MISS)).await).await;
+            assert_eq!(rows, 0);
+            miss.push(work);
+            let (work, affected) = metered(&mut db, async |db| {
+                db.execute("BEGIN IMMEDIATE").await.unwrap();
+                let pruned = run(db, plan_prune_expired_redemptions(now).unwrap().statement).await;
+                let redeemed = run(
+                    db,
+                    plan_redemption(
+                        &grant,
+                        &OP.parse().unwrap(),
+                        &"019f0000-0000-7000-8000-00000000cb02".parse().unwrap(),
+                        now,
+                    )
+                    .unwrap()
+                    .statement,
+                )
+                .await;
+                db.execute("COMMIT").await.unwrap();
+                (pruned, redeemed)
+            })
+            .await;
+            assert_eq!(affected, (64, 1));
+            write.push(work);
+            let remaining: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM mcp_connect_grant_redemptions")
+                    .fetch_one(&mut db)
+                    .await
+                    .unwrap();
+            assert_eq!(remaining, size - 64 + 2);
+        }
+        eprintln!("connect grant VM steps hit {hit:?} miss {miss:?} prune+redeem {write:?}");
+        for work in [&hit, &miss, &write] {
+            assert!(work[0] > 0 && work[1] < work[0] * 2, "{work:?}");
+        }
+    }
+}

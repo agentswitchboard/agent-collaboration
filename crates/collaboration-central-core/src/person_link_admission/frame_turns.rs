@@ -36,7 +36,6 @@ pub(super) fn person_frame_needs_central_turn(frame: &PersonFrame) -> bool {
         ),
         PersonFrame::EngineRepair { request, .. } => !request.body.is_read(),
         PersonFrame::PersonSessionApproval { request, .. } => !request.body.is_read(),
-        PersonFrame::McpPerson { request, .. } => request.body.mutates(),
         PersonFrame::Approval { operation, .. } => {
             matches!(operation, ApprovalPersonOperation::Decide(_))
         }
@@ -47,6 +46,7 @@ pub(super) fn person_frame_needs_central_turn(frame: &PersonFrame) -> bool {
         | PersonFrame::OrganizationTicketSigningKeys { .. }
         | PersonFrame::IssueMachineCapabilityTicket { .. }
         | PersonFrame::SubscribeTicketAuthority(_)
+        | PersonFrame::McpPerson { .. }
         | PersonFrame::Board { .. } => false,
     }
 }

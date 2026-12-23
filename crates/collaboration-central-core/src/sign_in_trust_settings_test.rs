@@ -68,10 +68,12 @@ fn every_pair_of_the_five_audiences_must_differ() {
         |settings| &mut settings.cli_link_audience,
     ];
     for (index, first) in fields.iter().enumerate() {
-        let mut reserved = link_settings();
-        *first(&mut reserved) = "switchboard-mcp-portal".into();
-        assert!(!reserved.audiences_are_distinct());
-        assert!(!reserved.link_trust_is_valid());
+        for audience in ["switchboard-mcp-portal", "switchboard-mcp-connect"] {
+            let mut reserved = link_settings();
+            *first(&mut reserved) = audience.into();
+            assert!(!reserved.audiences_are_distinct());
+            assert!(!reserved.link_trust_is_valid());
+        }
         for second in fields.iter().skip(index + 1) {
             let mut settings = link_settings();
             let shared = first(&mut settings).clone();

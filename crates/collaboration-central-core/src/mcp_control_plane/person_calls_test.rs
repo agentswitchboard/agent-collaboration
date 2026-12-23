@@ -63,7 +63,14 @@ async fn write(
 ) -> Result<McpPersonReply, StoreFailure> {
     world
         .plane()
-        .execute_person_write(&person(who), ORG_MANAGER, operation, actor(actor_id), at(5))
+        .execute_person_write(
+            &person(who),
+            ORG_MANAGER,
+            operation,
+            actor(actor_id),
+            at(5),
+            None,
+        )
         .await
 }
 
@@ -142,7 +149,8 @@ async fn a_retry_after_lost_standing_is_refused_not_replayed() {
                 demoted,
                 register(RETRIED, "Linear"),
                 actor(QUINN_ACTOR),
-                at(6)
+                at(6),
+                None
             )
             .await
             .unwrap(),

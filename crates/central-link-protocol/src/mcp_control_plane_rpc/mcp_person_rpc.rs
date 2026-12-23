@@ -101,6 +101,7 @@ pub enum McpPersonOp {
     /// Start a connect (or reconnect) ceremony and return what Vault seals.
     StartAccountConnect {
         operation_id: RequestId,
+        connect_grant_token: String,
         connector_id: McpConnectorId,
         ownership: AccountOwnership,
         reconnect_account_id: Option<McpAccountId>,
@@ -304,5 +305,7 @@ pub enum McpPersonRefusal {
     InvalidBinding,
     AlreadyTerminal,
     OperationConflict,
+    InvalidConnectGrant,
+    ConnectGrantUnavailable,
     InvalidRequest,
 }

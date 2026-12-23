@@ -4,6 +4,7 @@
 //! plane's own calls, so the person always gets a typed refusal. Every write
 //! goes through the organization request log (DA-R7): a retry with the same
 //! `operationId` replays the committed answer instead of applying twice.
+use super::connect_grant_redemption::GrantedConnect;
 use super::control_plane::{McpControlPlane, PersonWrite};
 use super::governance_attachments::AttachRequest;
 use super::governance_catalog::{CatalogAuthority, ConnectorRegistration};
@@ -11,6 +12,7 @@ use crate::organization_request_replay::{Retained, digest, retained_answer};
 use central_link_protocol::mcp_control_plane_rpc::{McpPersonOp, McpPersonRefusal, McpPersonReply};
 use central_storage::StoreFailure;
 use fleet_runtime_ports::CentralStore;
+use fleet_signin::mcp_connect_grant_token::{McpConnectGrantRefusal, VerifiedMcpConnectGrant};
 use fleet_workspace_access::ActorIdentityPlan;
 use workspace_ids::PersonId;
 use workspace_model::Timestamp;
@@ -21,13 +23,14 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
     /// and intent under a known `operationId` answer as before, another actor
     /// or intent under it is `OperationConflict`, and a fresh one runs and
     /// commits its answer in its own batch. A read runs as it is.
-    pub async fn execute_person_write(
+    pub(crate) async fn execute_person_write(
         &self,
         person: &PersonId,
         authority: CatalogAuthority,
         operation: McpPersonOp,
         actor: ActorIdentityPlan,
         now: Timestamp,
+        grant: Option<Result<VerifiedMcpConnectGrant, McpConnectGrantRefusal>>,
     ) -> Result<McpPersonReply, StoreFailure> {
         let Some(operation_id) = operation.operation_id().cloned() else {
             return self
@@ -67,9 +70,43 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             now,
             answer: None,
         }))?;
-        let answer = self
-            .execute_person_op(person, authority, operation, now)
-            .await;
+        let answer = match operation {
+            McpPersonOp::StartAccountConnect {
+                operation_id,
+                connector_id,
+                ownership,
+                reconnect_account_id,
+                ..
+            } => match grant {
+                Some(Ok(proof)) => {
+                    self.prepare_account_ceremony(
+                        person,
+                        authority,
+                        GrantedConnect {
+                            operation_id,
+                            connector_id,
+                            ownership,
+                            reconnect_account_id,
+                            proof,
+                        },
+                        now,
+                    )
+                    .await
+                }
+                Some(Err(McpConnectGrantRefusal::Unavailable)) => Ok(McpPersonReply::Refused {
+                    reason: McpPersonRefusal::ConnectGrantUnavailable,
+                }),
+                None
+                | Some(Err(
+                    McpConnectGrantRefusal::Rejected
+                    | McpConnectGrantRefusal::WrongPerson
+                    | McpConnectGrantRefusal::WrongOrganization,
+                )) => Ok(McpPersonReply::Refused {
+                    reason: McpPersonRefusal::InvalidConnectGrant,
+                }),
+            },
+            other => self.execute_person_op(person, authority, other, now).await,
+        };
         self.set_person_write(None)?;
         answer
     }
@@ -132,22 +169,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             McpPersonOp::ListConnectors { workspace_id } => {
                 self.list_connectors(person, workspace_id.as_ref()).await
             }
-            McpPersonOp::StartAccountConnect {
-                operation_id: _,
-                connector_id,
-                ownership,
-                reconnect_account_id,
-            } => {
-                self.start_account_connect(
-                    person,
-                    authority,
-                    &connector_id,
-                    ownership,
-                    reconnect_account_id.as_ref(),
-                    now,
-                )
-                .await
-            }
+            // Only the retained write path can provide a verified grant.
+            McpPersonOp::StartAccountConnect { .. } => Ok(McpPersonReply::Refused {
+                reason: McpPersonRefusal::InvalidConnectGrant,
+            }),
             McpPersonOp::DisconnectAccount {
                 operation_id: _,
                 account_id,

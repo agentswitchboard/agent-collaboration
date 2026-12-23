@@ -8,11 +8,14 @@ use super::catalog_rows::{
     plan_insert_account, plan_insert_connector, plan_update_tools, read_account,
     read_accounts_visible_to, read_connector, read_live_connectors,
 };
+use super::connect_grant_redemption::{
+    GrantedConnect, grant_redeemed, plan_prune_expired_redemptions, plan_redemption,
+};
 use super::control_plane::{Committed, McpControlPlane};
 use super::person_write_authority::may_write_account;
 use central_link_protocol::mcp_control_plane_rpc::{
-    AccountOwnership, AccountView, ConnectorDefaults, ConnectorScope, ConnectorView,
-    McpPersonRefusal, McpPersonReply, McpPortalRefusal, McpPortalReply, PreparedCeremony,
+    AccountView, ConnectorDefaults, ConnectorScope, ConnectorView, McpPersonRefusal,
+    McpPersonReply, McpPortalRefusal, McpPortalReply, PreparedCeremony,
 };
 use central_storage::StoreFailure;
 use fleet_runtime_ports::CentralStore;
@@ -257,15 +260,28 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
 
     /// Start a connect or reconnect ceremony: Central records the one ceremony
     /// allowed to activate and tells Vault the generations it fences.
-    pub async fn start_account_connect(
+    pub(super) async fn prepare_account_ceremony(
         &self,
         person: &PersonId,
         authority: CatalogAuthority,
-        connector: &McpConnectorId,
-        ownership: AccountOwnership,
-        reconnect: Option<&McpAccountId>,
+        request: GrantedConnect,
         now: Timestamp,
     ) -> Result<McpPersonReply, StoreFailure> {
+        let GrantedConnect {
+            operation_id,
+            connector_id,
+            ownership,
+            reconnect_account_id,
+            proof,
+        } = request;
+        let connector = &connector_id;
+        let reconnect = reconnect_account_id.as_ref();
+        if proof.person_id() != person
+            || proof.organization_id() != self.organization
+            || now.timestamp() >= proof.expires_at().0
+        {
+            return Ok(refused(McpPersonRefusal::InvalidConnectGrant));
+        }
         let Some(connector_row) = read_connector(self.host, connector).await? else {
             return Ok(refused(McpPersonRefusal::NotFound));
         };
@@ -274,6 +290,13 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             .await?
         {
             return Ok(refused(McpPersonRefusal::NotPermitted));
+        }
+        let expected_workspace = match connector_row.scope() {
+            ConnectorScope::WorkspacePrivate { workspace_id } => Some(workspace_id),
+            ConnectorScope::Org {} | ConnectorScope::Personal { .. } => None,
+        };
+        if proof.workspace_id() != expected_workspace || grant_redeemed(self.host, &proof).await? {
+            return Ok(refused(McpPersonRefusal::InvalidConnectGrant));
         }
         // A no-auth connector has no account at all.
         if connector_row.view.auth_mode == ConnectorAuthMode::NoAuth
@@ -346,6 +369,8 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                 now,
             )?,
         };
+        let prune = plan_prune_expired_redemptions(now)?;
+        let redeem = plan_redemption(&proof, &operation_id, &ceremony, now)?;
         let answer = McpPersonReply::CeremonyPrepared {
             ceremony: PreparedCeremony {
                 account_id,
@@ -355,7 +380,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             },
         };
         self.stage_person_answer(&answer)?;
-        if self.commit(vec![statement], false).await? == Committed::Raced {
+        if self.commit(vec![prune, redeem, statement], false).await? == Committed::Raced {
+            if grant_redeemed(self.host, &proof).await? {
+                return Ok(refused(McpPersonRefusal::InvalidConnectGrant));
+            }
             return Ok(refused(McpPersonRefusal::StaleRevision));
         }
         Ok(answer)
