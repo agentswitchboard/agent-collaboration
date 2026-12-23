@@ -82,6 +82,18 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
         let mut transport = self
             .mutation_transport(profile, confirm_default_home)
             .await?;
+        Ok(self
+            .start_connected_device_login(&mut transport, ceremony)
+            .await?
+            .1)
+    }
+
+    /// The caller keeps this connection open for the matching completion notification.
+    pub async fn start_connected_device_login(
+        &self,
+        transport: &mut C::Transport,
+        ceremony: CeremonyId,
+    ) -> Result<(String, OnboardingChallenge), Error> {
         let params =
             LoginAccountParams::ChatgptDeviceCode(Box::new(ChatgptDeviceCodeLoginAccountParams {}));
         wire::validate_login_start_params(&params)?;
@@ -95,8 +107,16 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
             .timestamp_millis()
             .checked_add(ttl)
             .ok_or_else(|| wire::invalid("challenge expiry overflow"))?;
-        let response = request_typed(&mut transport, params).await?;
-        wire::map_device_code_login_response(response, expires_at_ms, ceremony)
+        let response = request_typed(transport, params).await?;
+        let vendor_protocol::codex::LoginAccountResponse::ChatgptDeviceCode(code) = &response
+        else {
+            return Err(wire::invalid("unexpected login response"));
+        };
+        let login_id = code.login_id.clone();
+        Ok((
+            login_id,
+            wire::map_device_code_login_response(response, expires_at_ms, ceremony)?,
+        ))
     }
 
     pub async fn logout(

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE provider_session_records SET parent_central_session_id=?\n             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?\n               AND parent_central_session_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "24c7db7dedafdb66fda49e717f1b138f46e9a86cfb0b001620421cf76f9c2111"
+}

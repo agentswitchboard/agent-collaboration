@@ -539,6 +539,10 @@ const LAYER_POLICY: [(&str, &[&str]); 74] = [
     (
         "codex-router-host",
         &[
+            "switchboard-account-contracts",
+            "switchboard-account-store",
+            "switchboard-account-controller",
+            "codex-account-adapter",
             "switchboard-rex-delivery",
             "switchboard-router-broker",
             "switchboard-machine-core-store",
@@ -572,6 +576,10 @@ const LAYER_POLICY: [(&str, &[&str]); 74] = [
     (
         "codex-router-cli",
         &[
+            "switchboard-account-contracts",
+            "switchboard-account-store",
+            "switchboard-account-controller",
+            "codex-account-adapter",
             // The enroll and enrollment-status commands compose the machine identity and the enrollment store.
             "switchboard-credentials-store",
             // The enroll and enrollment-status commands compose the machine identity and the enrollment store.

@@ -17,7 +17,7 @@ pub use provider_operation_store::{
 };
 pub use provider_session_record::{
     ProviderRegistrationRead, ProviderSessionRecord, ProviderSessionResumeInputs,
-    ReadableProviderRegistration,
+    ReadableProviderRegistration, StoredDelegateParent,
 };
 pub use provider_session_registration::{
     ManagedEndpoint, ProviderRegistrationAttachment, ProviderRegistrationCreator,

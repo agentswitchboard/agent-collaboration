@@ -277,3 +277,60 @@ async fn existing_database_permissions_are_enforced_and_aliases_refused() {
     fs::hard_link(&path, dir.path().join("other")).unwrap();
     assert!(AccountStore::open(&path).await.is_err());
 }
+
+#[tokio::test]
+async fn pruning_only_removes_observations_strictly_before_cutoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(&dir.path().join(HARNESS_ACCOUNTS_DATABASE))
+        .await
+        .unwrap();
+    let profile = profile();
+    store.save_profile(&profile).await.unwrap();
+    for observed_at_ms in [2, 1, 3, 4] {
+        let observation = QuotaRunRateObservation {
+            observed_at_ms,
+            reset_at_ms: 500,
+            window_minutes: 300,
+            remaining_bps: 1234,
+        };
+        store
+            .record_run_rate_observation(
+                ObservationId::new_v7(observed_at_ms.unsigned_abs(), [3; 10]),
+                profile.profile_id,
+                observation,
+                5,
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store.prune_run_rate_observations(-1, 1).await,
+        Err(switchboard_account_contracts::AdapterPortError::Unavailable)
+    );
+    assert_eq!(
+        store.prune_run_rate_observations(3, 0).await,
+        Err(switchboard_account_contracts::AdapterPortError::Unavailable)
+    );
+    assert_eq!(store.prune_run_rate_observations(3, 1).await.unwrap(), 1);
+    let page = store
+        .load_run_rate_observations(profile.profile_id, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.iter().map(|o| o.observed_at_ms).collect::<Vec<_>>(),
+        [2, 3, 4]
+    );
+    assert_eq!(store.prune_run_rate_observations(3, 2).await.unwrap(), 1);
+    assert_eq!(store.prune_run_rate_observations(3, 1).await.unwrap(), 0);
+    let remaining = store
+        .load_run_rate_observations(profile.profile_id, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        remaining
+            .iter()
+            .map(|o| o.observed_at_ms)
+            .collect::<Vec<_>>(),
+        [3, 4]
+    );
+}

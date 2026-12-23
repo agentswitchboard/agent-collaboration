@@ -325,3 +325,17 @@ fn host_subcommands_reject_start_only_flags_instead_of_silently_discarding_them(
         "foreground typo should not emit subcommand guidance: {typo_error}"
     );
 }
+
+#[test]
+fn harness_accounts_v2_is_only_an_explicit_start_option() {
+    assert!(!HostCommand::parse(vec![]).unwrap().harness_accounts_v2);
+    assert!(
+        HostCommand::parse(vec!["--harness-accounts-v2".into()])
+            .unwrap()
+            .harness_accounts_v2
+    );
+    for action in ["status", "stop", "restart"] {
+        assert!(HostCommand::parse(vec![action.into(), "--harness-accounts-v2".into()]).is_err());
+        assert!(HostCommand::parse(vec!["--harness-accounts-v2".into(), action.into()]).is_err());
+    }
+}

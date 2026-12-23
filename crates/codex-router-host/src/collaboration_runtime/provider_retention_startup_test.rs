@@ -98,6 +98,7 @@ async fn started_host_retention_wakes_on_its_supervisor_and_store() {
                 },
                 router_proxy_endpoint: "127.0.0.1:1".parse().expect("unused Router endpoint"),
                 remote_access: None,
+                harness_accounts_v2: false,
                 provider_operation_retention_days: NonZeroU32::new(30),
             },
             vec![configured],

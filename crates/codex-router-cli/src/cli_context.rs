@@ -172,6 +172,7 @@ commands:
   account login --provider <openai|claude> --label <name>  Add a provider OAuth account
   account list                  Show configured router accounts
   account set-weekly-floor      Set or disable an account weekly quota floor
+  harness-account codex|floor   Manage isolated Codex profiles and weekly floors
   quota                         Show quota, refresh state, and next account
   quota refresh                 Refresh quota data now
   host                           Run the foreground shared Codex host

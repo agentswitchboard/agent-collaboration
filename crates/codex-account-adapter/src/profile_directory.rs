@@ -141,6 +141,17 @@ fn probe_host_lock(path: &Path) -> Result<(), Error> {
 }
 
 impl CodexHomeManager {
+    /// The Router owns the parent directory and lock. Account commands only create managed homes.
+    pub fn for_router_root(root: &Path, default_home: PathBuf) -> Result<Self, Error> {
+        reject_parent_traversal(root)?;
+        let locks = default_home
+            .parent()
+            .map(|home| home.join(".codex-router/host.lock"))
+            .into_iter()
+            .collect();
+        Ok(Self::new(root.to_owned(), default_home, locks))
+    }
+
     pub fn new(
         state_root: PathBuf,
         default_codex_home: PathBuf,

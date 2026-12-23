@@ -26,6 +26,7 @@ pub(super) enum CliCommand {
     Token(TokenCommand),
     Profile(ProfileCommand),
     Account(AccountCommand),
+    HarnessAccount(crate::harness_account_command::HarnessAccountCommand),
     Quota(QuotaCommand),
     Live(LiveCommand),
     Host(HostCommand),
@@ -97,6 +98,11 @@ impl CliCommand {
                 }
             }
             "token" => Ok(Self::Token(TokenCommand::parse(parser)?)),
+            "harness-account" => {
+                crate::harness_account_command::parse(parser.remaining_arguments())
+                    .map(Self::HarnessAccount)
+                    .map_err(CliError::HarnessAccount)
+            }
             "account" => Ok(Self::Account(AccountCommand::parse(parser)?)),
             "quota" => Ok(Self::Quota(QuotaCommand::parse(parser)?)),
             "live" => Ok(Self::Live(LiveCommand::parse(parser)?)),

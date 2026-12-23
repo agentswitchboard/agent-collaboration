@@ -13,6 +13,7 @@ mod provider_conversation_contract;
 mod provider_identity;
 mod provider_settings_contract;
 pub use conversation_create_outcome::ConversationCreateOutcome;
+pub use message_board::HumanId;
 pub use provider_conversation_contract::{
     AppliedProviderSetting, CodexPermissionModeReport, ConversationAdmissionState,
     ConversationBindingIdentity, ConversationCancelRequest, ConversationCloseRequest,

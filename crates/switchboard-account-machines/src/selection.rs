@@ -69,6 +69,12 @@ fn check_pin(
     {
         return Err(refuse(Reason::PersonalCrossPersonForbidden));
     }
+    check_runtime(candidate)
+}
+
+fn check_runtime(candidate: &SelectionCandidate) -> Result<AccountProfileId, PinnedProfileError> {
+    let profile_id = candidate.profile_id;
+    let refuse = |reason| PinnedProfileError { profile_id, reason };
     match candidate.admin_status {
         ProfileAdminStatus::Disabled => return Err(refuse(Reason::Disabled)),
         ProfileAdminStatus::Retired => return Err(refuse(Reason::Retired)),
@@ -124,6 +130,27 @@ pub fn evaluate_candidate(
         ProfileAdminStatus::Enabled => {}
     }
     check_pin(candidate, requester).map_err(|e| e.reason)?;
+    check_capacity(candidate, now_ms, limit_id)
+}
+
+/// A warm turn uses an existing session's durable pin, never a new caller's authority.
+pub fn evaluate_pinned_warm(
+    candidate: &SelectionCandidate,
+    now_ms: i64,
+    limit_id: Option<&str>,
+) -> Result<BurnDown, Reason> {
+    if candidate.admin_status == ProfileAdminStatus::Draining {
+        return Err(Reason::Draining);
+    }
+    check_runtime(candidate).map_err(|error| error.reason)?;
+    check_capacity(candidate, now_ms, limit_id)
+}
+
+fn check_capacity(
+    candidate: &SelectionCandidate,
+    now_ms: i64,
+    limit_id: Option<&str>,
+) -> Result<BurnDown, Reason> {
     if candidate
         .cooldown_until_ms
         .is_some_and(|until| until > now_ms)
@@ -162,6 +189,7 @@ impl SelectionCandidate {
             .map(|w| WindowExhaustionSummary {
                 kind: w.kind,
                 window_minutes: w.window_minutes,
+                remaining_bps: w.remaining_basis_points(),
                 remaining_percent: u8::try_from(w.remaining_basis_points() / 100).unwrap_or(100),
                 resets_at_ms: w.resets_at_ms,
                 time_until_reset_ms: time_left(w.resets_at_ms, now_ms),

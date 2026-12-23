@@ -289,3 +289,31 @@ fn lifecycle_histories_restore_only_the_pinned_home_on_the_current_generation() 
     reach.assert_all_reached();
     eprintln!("{reach:?}");
 }
+
+#[test]
+fn only_successful_device_completion_clears_signed_out_state() {
+    use crate::wire::{JsonRpcFrame, decode_json_rpc_response};
+    let id = AccountProfileId::new_v7(1, [2; 10]);
+    let mut owner = AppServerLifecycleOwner::new(
+        Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap())),
+        Duration::from_secs(1),
+    );
+    owner
+        .apply_notification(
+            id,
+            CodexWireNotification::Account(AccountUpdateSignal::SignedOut),
+            1,
+        )
+        .unwrap();
+    for success in [false, true] {
+        let message = serde_json::json!({"method":"account/login/completed","params":{"loginId":"fixture","success":success}});
+        let JsonRpcFrame::Notification(event) =
+            decode_json_rpc_response(&serde_json::to_vec(&message).unwrap()).unwrap()
+        else {
+            panic!("expected completion")
+        };
+        assert!(matches!(event, CodexWireNotification::LoginCompleted(_)));
+        assert!(owner.apply_notification(id, event, 2).unwrap().is_empty());
+        assert_eq!(owner.is_signed_out(id), !success);
+    }
+}

@@ -215,6 +215,76 @@ impl AppServerLifecycleOwner {
         Ok(&door.home)
     }
 
+    /// Bind a door whose live transport was just confirmed by the account registry.
+    pub fn bind_probed_door(&mut self, home: &ProfileHomeSpec) -> Result<DoorEpoch, Error> {
+        if let Some(door) = self.doors.get(&home.profile_id) {
+            let epoch = door.state.current_epoch();
+            if door.state.is_epoch_alive(epoch) && &door.home == home {
+                return Ok(epoch);
+            }
+        }
+        let epoch = self.start_door(home)?;
+        self.mark_ready(home.profile_id, epoch)?;
+        Ok(epoch)
+    }
+
+    /// Register a durable pin after a cold Host start. Never replace a live or conflicting pin.
+    fn require_pinned_restore(
+        &mut self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+    ) -> Result<(), Error> {
+        let expected = SessionPin::NeedsRestorePinned { profile_id };
+        let pin = self
+            .sessions
+            .entry(session.clone())
+            .or_insert(SessionPin::NeedsRestorePinned { profile_id });
+        if *pin != expected {
+            return Err(fenced(session, profile_id));
+        }
+        Ok(())
+    }
+
+    /// Apply the specification only to its probed door and exact session.
+    pub fn bind_session_launch(
+        &mut self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        spec: CodexLaunchSpec,
+    ) -> Result<CodexLaunchSpec, Error> {
+        let epoch = spec.door_epoch;
+        match &spec.mode {
+            LaunchMode::Create => {
+                if !spec.matches_home_spec(self.ready_home(profile_id, epoch)?) {
+                    return Err(fenced(session, profile_id));
+                }
+                self.attach_pinned_session(session.clone(), profile_id, epoch)?;
+                Ok(spec)
+            }
+            LaunchMode::RestorePinned { session: expected } => {
+                if session != expected {
+                    return Err(fenced(session, profile_id));
+                }
+                self.require_pinned_restore(session, profile_id)?;
+                self.restore_pinned_session(session, profile_id, epoch, |_| Ok(spec))
+            }
+        }
+    }
+
+    pub fn validate_warm_dispatch(
+        &self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+    ) -> Result<(), Error> {
+        let epoch = self
+            .doors
+            .get(&profile_id)
+            .ok_or_else(|| fenced(session, profile_id))?
+            .state
+            .current_epoch();
+        self.validate_prompt_dispatch(session, profile_id, epoch)
+    }
+
     pub fn attach_pinned_session(
         &mut self,
         session: SessionRef,
@@ -285,6 +355,12 @@ impl AppServerLifecycleOwner {
         observed_at_ms: i64,
     ) -> Result<Vec<AccountHealthEffect>, Error> {
         match notification {
+            CodexWireNotification::LoginCompleted(done) => {
+                if done.success && done.error.is_none() {
+                    self.mark_auth_observed(profile_id);
+                }
+                Ok(Vec::new())
+            }
             CodexWireNotification::RateLimits(update) => self.observe(
                 profile_id,
                 map_rate_limits_updated(*update, observed_at_ms)?,

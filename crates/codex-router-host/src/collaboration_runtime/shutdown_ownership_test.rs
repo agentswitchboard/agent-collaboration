@@ -99,6 +99,7 @@ async fn pause_retired_queue_settlement() -> PausedQueueSettlement {
     let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let runtime = Box::pin(
         CollaborationRuntime::start_with_optional_router_proxy_endpoint(
+            None,
             CollaborationRuntimeInputs {
                 mcp_stdio_bridge: None,
                 directory: root.path().to_owned(),

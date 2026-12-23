@@ -18,6 +18,8 @@ use switchboard_account_contracts::{
 use switchboard_account_machines::{AccountHealthEffect, PrincipalHealth, SelectionError};
 use workspace_ids::SessionRef;
 
+type RuntimeOverride = (PrincipalHealth, bool, Option<i64>);
+
 #[derive(Default)]
 struct Fixture {
     profiles: Mutex<BTreeMap<Id, AccountProfile>>,
@@ -25,6 +27,8 @@ struct Fixture {
     samples: Mutex<Vec<(Id, Observation)>>,
     events: Mutex<Vec<Event>>,
     probe_errors: Mutex<BTreeMap<Id, Error>>,
+    runtime_override: Mutex<BTreeMap<Id, RuntimeOverride>>,
+    entropy_failure: AtomicBool,
     pause_hook: AtomicBool,
     reject: AtomicBool,
     sequence: AtomicU64,
@@ -89,6 +93,21 @@ impl AccountProfileStorePort for Ports {
         self.0.samples.lock().unwrap().push((id, obs));
         Ok(())
     }
+    async fn prune_run_rate_observations(&self, cutoff: i64, limit: u32) -> Result<u64, Error> {
+        let mut samples = self.0.samples.lock().unwrap();
+        let before = samples.len();
+        if cutoff < 0 || limit == 0 {
+            return Err(Error::Unavailable);
+        }
+        samples.sort_by_key(|(_, sample)| sample.observed_at_ms);
+        let count = samples
+            .iter()
+            .take(limit as usize)
+            .take_while(|(_, sample)| sample.observed_at_ms < cutoff)
+            .count();
+        samples.drain(..count);
+        Ok((before - samples.len()) as u64)
+    }
     async fn load_run_rate_observations(
         &self,
         id: Id,
@@ -140,10 +159,18 @@ impl AccountAdapterRegistry for SixthHarness {
         if matches!(profile.admin_status, Admin::Disabled | Admin::Retired) {
             return Err(Error::Unavailable);
         }
+        let (principal, runtime_alive, cooldown_until_ms) = self
+            .fixture
+            .runtime_override
+            .lock()
+            .unwrap()
+            .get(&profile.profile_id)
+            .copied()
+            .unwrap_or((PrincipalHealth::Authenticated, true, None));
         Ok(RuntimeStatus {
-            principal: PrincipalHealth::Authenticated,
-            runtime_alive: true,
-            cooldown_until_ms: None,
+            principal,
+            runtime_alive,
+            cooldown_until_ms,
         })
     }
     async fn initial_quota(&self, profile: &AccountProfile) -> Result<ProfileQuotaHealth, Error> {
@@ -178,10 +205,13 @@ fn controller(
             chrono::DateTime::from_timestamp_millis(100).unwrap(),
         )),
         move || {
+            if state.entropy_failure.load(Ordering::SeqCst) {
+                return Err(Error::Unavailable);
+            }
             let mut bytes = [0; 10];
             bytes[2..]
                 .copy_from_slice(&state.sequence.fetch_add(1, Ordering::Relaxed).to_be_bytes());
-            bytes
+            Ok(bytes)
         },
         ports.clone(),
         ports.clone(),
@@ -231,6 +261,9 @@ async fn add(ports: &Ports, scope: &ExhaustionScope, key: u8) -> Id {
         .unwrap();
     id
 }
+
+#[path = "cache_warm_test.rs"]
+mod cache_warm_tests;
 
 #[tokio::test]
 async fn sixth_harness_balances_concurrent_creates_and_never_reselects_a_pin() {

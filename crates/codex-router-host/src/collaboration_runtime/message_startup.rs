@@ -37,6 +37,7 @@ use switchboard_session_registration::{
 };
 
 pub(super) struct HostMessageInventory {
+    pub(super) harness_accounts_v2: bool,
     pub(super) codex_home: PathBuf,
     pub(super) registration: super::managed_codex_composition::RegistrationSlot,
     pub(super) unmaterialized_threads: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
@@ -68,6 +69,10 @@ pub(super) struct HostMessageInventory {
 /// The services `start_message_services` composes for the collaboration application.
 #[derive(Default)]
 pub(super) struct HostMessageServices {
+    pub(super) account_machine: Option<workspace_ids::MachineId>,
+    pub(super) account_credentials: crate::external_provider_supervisor::NoticeCredentials,
+    pub(super) account_messages:
+        Option<crate::account_exhaustion_notice_bridge::MessageUnitExhaustionDelivery>,
     pub(super) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     pub(super) broker: Option<super::broker_composition::BrokerServing>,
     pub(super) system: Option<MessageSystem>,
@@ -248,7 +253,7 @@ pub(super) async fn start_message_services(
     });
     events = events.with_approval_notice_delivery(Arc::new(
         crate::composite_approval_notice_delivery::CompositeApprovalNoticeDeliveryPort::new(
-            enrolled_machine,
+            enrolled_machine.clone(),
             notice_credentials.clone(),
             push.clone(),
         ),
@@ -413,6 +418,14 @@ pub(super) async fn start_message_services(
         }
     }
     Ok(HostMessageServices {
+        account_machine: enrolled_machine,
+        account_credentials: notice_credentials,
+        account_messages: inventories.harness_accounts_v2.then(|| {
+            crate::account_exhaustion_notice_bridge::MessageUnitExhaustionDelivery::new(
+                admission.clone(),
+                Arc::new(front.clone()),
+            )
+        }),
         broker,
         system: Some(system),
         messages: MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),
