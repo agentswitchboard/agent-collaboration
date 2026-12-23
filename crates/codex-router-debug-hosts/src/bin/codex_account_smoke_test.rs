@@ -76,7 +76,10 @@ fn snapshot_detects_auth_changes_even_when_size_and_mtime_match() {
     assert_eq!(after.modified().unwrap(), before_modified);
     assert_eq!(after.len(), metadata.len());
     assert_eq!(after.ino(), metadata.ino());
-    assert!(before != fingerprint(&path).unwrap());
+    assert!(
+        before != fingerprint(&path).unwrap(),
+        "SHA-512 must distinguish equal metadata"
+    );
     let rewritten = snapshot();
     assert!(original.verify(&rewritten).is_err());
 

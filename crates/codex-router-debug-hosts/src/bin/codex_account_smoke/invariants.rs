@@ -1,5 +1,5 @@
 #![deny(clippy::wildcard_enum_match_arm)]
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha512};
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -53,7 +53,6 @@ pub(super) struct Fingerprint {
     len: u64,
     mtime: (i64, i64),
     identity: (u64, u64, u64),
-    sha256: [u8; 32],
     sha512: [u8; 64],
 }
 pub(super) fn fingerprint(path: &Path) -> io::Result<Option<Fingerprint>> {
@@ -91,7 +90,6 @@ pub(super) fn fingerprint(path: &Path) -> io::Result<Option<Fingerprint>> {
         len: meta.len(),
         mtime: (meta.mtime(), meta.mtime_nsec()),
         identity: (meta.dev(), meta.ino(), meta.nlink()),
-        sha256: Sha256::digest(&*bytes).into(),
         sha512: Sha512::digest(&*bytes).into(),
     }))
 }

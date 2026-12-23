@@ -62,7 +62,7 @@ impl Drop for ReservationGuard {
 
 pub struct AccountController<Store, Pins, Hooks, Adapters> {
     clock: Arc<dyn RuntimeClock>,
-    entropy: Box<dyn Fn() -> [u8; 10] + Send + Sync>,
+    entropy: Box<dyn Fn() -> Result<[u8; 10], AdapterPortError> + Send + Sync>,
     store: Store,
     pins: Pins,
     hooks: Hooks,
@@ -82,7 +82,7 @@ impl<
 {
     pub fn new(
         clock: Arc<dyn RuntimeClock>,
-        entropy: impl Fn() -> [u8; 10] + Send + Sync + 'static,
+        entropy: impl Fn() -> Result<[u8; 10], AdapterPortError> + Send + Sync + 'static,
         store: Store,
         pins: Pins,
         hooks: Hooks,
@@ -114,18 +114,25 @@ impl<
     pub async fn prune_run_rate_observations(
         &self,
         retention_ms: i64,
+        limit: u32,
     ) -> Result<u64, ControllerError> {
-        if retention_ms < 0 {
+        if retention_ms < 0 || limit == 0 {
             return Err(AdapterPortError::Unavailable.into());
         }
         let cutoff = self.now().saturating_sub(retention_ms).max(0);
-        Ok(self.store.prune_run_rate_observations(cutoff).await?)
+        Ok(self
+            .store
+            .prune_run_rate_observations(cutoff, limit)
+            .await?)
     }
     fn now(&self) -> i64 {
         self.clock.utc_now().timestamp_millis()
     }
-    fn event_id(&self, at: i64) -> AccountRouterHookEventId {
-        AccountRouterHookEventId::new_v7(at.unsigned_abs(), (self.entropy)())
+    fn event_id(&self, at: i64) -> Result<AccountRouterHookEventId, AdapterPortError> {
+        Ok(AccountRouterHookEventId::new_v7(
+            at.unsigned_abs(),
+            (self.entropy)()?,
+        ))
     }
     fn lock(&self) -> Result<MutexGuard<'_, Balancer>, ControllerError> {
         self.balancer
@@ -158,104 +165,104 @@ impl<
             return Err(ControllerError::OutsideScope);
         }
         let profiles = self.store.list_profiles(request.scope.harness).await?;
-        self.candidates(request, now, profiles).await
-    }
-    async fn candidates(
-        &self,
-        request: &PoolRequest<'_>,
-        now: i64,
-        profiles: Vec<switchboard_account_contracts::AccountProfile>,
-    ) -> Result<Vec<SelectionCandidate>, ControllerError> {
         let mut candidates = Vec::new();
         for profile in profiles.into_iter().filter(|p| request.allows(p)) {
-            let id = profile.profile_id;
-            // An administratively closed profile may already have no runtime.
-            // Its absence must not prevent a healthy sibling from serving.
-            let runtime = if matches!(
-                profile.admin_status,
-                ProfileAdminStatus::Disabled | ProfileAdminStatus::Retired
-            ) {
-                None
-            } else {
-                self.adapters.runtime_status(&profile).await.ok()
-            };
-            let runtime = runtime.unwrap_or(RuntimeStatus {
-                principal: PrincipalHealth::Unavailable,
-                runtime_alive: false,
-                cooldown_until_ms: None,
-            });
-            let previous = self
-                .health
-                .lock()
-                .map_err(|_| AdapterPortError::Unavailable)?
-                .get(&id)
-                .and_then(|h| h.quota.clone());
-            let (quota, quota_unavailable) = match previous {
-                Some(health) => (Some(health), false),
-                None if runtime.principal != PrincipalHealth::Authenticated
-                    || !runtime.runtime_alive =>
-                {
-                    (None, false)
-                }
-                None => match self.adapters.initial_quota(&profile).await {
-                    Err(AdapterPortError::NotSupported) => (None, false),
-                    Err(AdapterPortError::Unavailable) => (None, true),
-                    Ok(quota) => {
-                        let (initial, _) = AccountHealthAndSelectionMachine::observe(
-                            &AccountHealth::default(),
-                            HealthEvent::Observe {
-                                quota,
-                                kind: QuotaUpdateKind::AuthoritativeFull,
-                            },
-                        )
-                        .ok_or(ControllerError::Stale)?;
-                        let cached = self
-                            .health
-                            .lock()
-                            .map_err(|_| AdapterPortError::Unavailable)?
-                            .entry(id)
-                            .or_insert(initial)
-                            .quota
-                            .clone();
-                        (cached, false)
-                    }
-                },
-            };
-            let mut run_rate = BTreeMap::new();
-            if let Some(quota) = &quota
-                && let Some(longest) = quota.windows.iter().map(|w| w.window_minutes).max()
-            {
-                let observations = self
-                    .store
-                    .load_run_rate_observations(id, now.saturating_sub(i64::from(longest) * 60_000))
-                    .await?;
-                for w in &quota.windows {
-                    if let Some(reset) = w.resets_at_ms {
-                        run_rate.insert(
-                            w.window_minutes,
-                            self.estimator
-                                .estimate(now, w.window_minutes, reset, &observations),
-                        );
-                    }
-                }
-            }
-            candidates.push(SelectionCandidate {
-                profile_id: id,
-                harness: profile.harness,
-                label: profile.label,
-                credential: profile.credential,
-                admin_status: profile.admin_status,
-                weekly_quota_floor_bps: profile.weekly_quota_floor_bps,
-                principal: runtime.principal,
-                runtime_alive: runtime.runtime_alive,
-                cooldown_until_ms: runtime.cooldown_until_ms,
-                quota_unavailable,
-                quota,
-                load_snapshot: Default::default(),
-                run_rate,
-            });
+            candidates.push(self.candidate(profile, now).await?);
         }
         Ok(candidates)
+    }
+
+    async fn candidate(
+        &self,
+        profile: switchboard_account_contracts::AccountProfile,
+        now: i64,
+    ) -> Result<SelectionCandidate, ControllerError> {
+        let id = profile.profile_id;
+        // An administratively closed profile may already have no runtime.
+        // Its absence must not prevent a healthy sibling from serving.
+        let runtime = if matches!(
+            profile.admin_status,
+            ProfileAdminStatus::Disabled | ProfileAdminStatus::Retired
+        ) {
+            None
+        } else {
+            self.adapters.runtime_status(&profile).await.ok()
+        };
+        let runtime = runtime.unwrap_or(RuntimeStatus {
+            principal: PrincipalHealth::Unavailable,
+            runtime_alive: false,
+            cooldown_until_ms: None,
+        });
+        let previous = self
+            .health
+            .lock()
+            .map_err(|_| AdapterPortError::Unavailable)?
+            .get(&id)
+            .and_then(|h| h.quota.clone());
+        let (quota, quota_unavailable) = match previous {
+            Some(health) => (Some(health), false),
+            None if runtime.principal != PrincipalHealth::Authenticated
+                || !runtime.runtime_alive =>
+            {
+                (None, false)
+            }
+            None => match self.adapters.initial_quota(&profile).await {
+                Err(AdapterPortError::NotSupported) => (None, false),
+                Err(AdapterPortError::Unavailable) => (None, true),
+                Ok(quota) => {
+                    let (initial, _) = AccountHealthAndSelectionMachine::observe(
+                        &AccountHealth::default(),
+                        HealthEvent::Observe {
+                            quota,
+                            kind: QuotaUpdateKind::AuthoritativeFull,
+                        },
+                    )
+                    .ok_or(ControllerError::Stale)?;
+                    let cached = self
+                        .health
+                        .lock()
+                        .map_err(|_| AdapterPortError::Unavailable)?
+                        .entry(id)
+                        .or_insert(initial)
+                        .quota
+                        .clone();
+                    (cached, false)
+                }
+            },
+        };
+        let mut run_rate = BTreeMap::new();
+        if let Some(quota) = &quota
+            && let Some(longest) = quota.windows.iter().map(|w| w.window_minutes).max()
+        {
+            let observations = self
+                .store
+                .load_run_rate_observations(id, now.saturating_sub(i64::from(longest) * 60_000))
+                .await?;
+            for w in &quota.windows {
+                if let Some(reset) = w.resets_at_ms {
+                    run_rate.insert(
+                        w.window_minutes,
+                        self.estimator
+                            .estimate(now, w.window_minutes, reset, &observations),
+                    );
+                }
+            }
+        }
+        Ok(SelectionCandidate {
+            profile_id: id,
+            harness: profile.harness,
+            label: profile.label,
+            credential: profile.credential,
+            admin_status: profile.admin_status,
+            weekly_quota_floor_bps: profile.weekly_quota_floor_bps,
+            principal: runtime.principal,
+            runtime_alive: runtime.runtime_alive,
+            cooldown_until_ms: runtime.cooldown_until_ms,
+            quota_unavailable,
+            quota,
+            load_snapshot: Default::default(),
+            run_rate,
+        })
     }
 
     fn sample_load(balancer: &mut Balancer, pool: &mut [SelectionCandidate], now: i64) {
@@ -276,8 +283,11 @@ impl<
         now: i64,
         bearing: bool,
     ) -> Result<ReservationGuard, ControllerError> {
-        let reservation =
-            bearing.then(|| ReservationId::new_v7(now.unsigned_abs(), (self.entropy)()));
+        let reservation = if bearing {
+            Some(ReservationId::new_v7(now.unsigned_abs(), (self.entropy)()?))
+        } else {
+            None
+        };
         if let Some(key) = reservation
             && !balancer.book.reserve(key, id, true)
         {
@@ -362,7 +372,7 @@ impl<
             let _ = self
                 .hooks
                 .emit(Event::AccountFailoverTriggered {
-                    event_id: self.event_id(now),
+                    event_id: self.event_id(now)?,
                     harness: request.scope.harness,
                     from_profile_id: from,
                     to_profile_id: id,
@@ -412,18 +422,56 @@ impl<
             .await?
             .filter(|p| p.profile_id == id && request.allows(p))
             .ok_or(ControllerError::OutsideScope)?;
-        let now = self.now();
-        let candidate = self
-            .candidates(request, now, vec![profile])
+        self.warm_guard(profile, request.limit_id).await
+    }
+
+    pub async fn acquire_cache_warm_pin_for_pinned(
+        &self,
+        machine_id: &workspace_ids::MachineId,
+        session: &SessionRef,
+    ) -> Result<Option<(AccountProfileId, ReservationGuard)>, ControllerError> {
+        if &session.machine_id != machine_id {
+            return Err(ControllerError::OutsideScope);
+        }
+        let Some(pin) = self.pins.pinned_profile(session).await? else {
+            return Ok(None);
+        };
+        let profile = self
+            .store
+            .load_profile(pin)
             .await?
-            .pop()
+            .filter(|p| p.profile_id == pin)
             .ok_or(ControllerError::OutsideScope)?;
-        request
-            .health(&candidate, now)
-            .map_err(|reason| PinnedProfileError {
-                profile_id: id,
-                reason,
-            })?;
+        self.warm_guard(profile, None).await.map(Some)
+    }
+
+    async fn warm_guard(
+        &self,
+        profile: switchboard_account_contracts::AccountProfile,
+        limit: Option<&str>,
+    ) -> Result<(AccountProfileId, ReservationGuard), ControllerError> {
+        use switchboard_account_contracts::CredentialClass;
+        let id = profile.profile_id;
+        let now = self.now();
+        let candidate = self.candidate(profile, now).await?;
+        match &candidate.credential {
+            CredentialClass::Personal { owner_person_id } => {
+                switchboard_account_machines::evaluate_candidate(
+                    candidate.harness,
+                    &candidate,
+                    owner_person_id,
+                    now,
+                    limit,
+                )
+            }
+            CredentialClass::OrgCommercial { .. } => {
+                switchboard_account_machines::evaluate_pinned_warm(&candidate, now, limit)
+            }
+        }
+        .map_err(|reason| PinnedProfileError {
+            profile_id: id,
+            reason,
+        })?;
         Ok((
             id,
             ReservationGuard {
@@ -462,7 +510,7 @@ impl<
             let _ = self
                 .hooks
                 .emit(Event::SessionPinnedAccountExhausted {
-                    event_id: self.event_id(now),
+                    event_id: self.event_id(now)?,
                     harness: request.scope.harness,
                     session: session.clone(),
                     profile_id: id,
@@ -510,9 +558,12 @@ impl<
         }
         self.episodes
             .dispatch(request.scope, &self.hooks, |current| {
-                current.is_none().then(|| Event::AllAccountsExhausted {
-                    event_id: self.event_id(now),
-                    episode_id: ExhaustionEpisodeId::new_v7(now.unsigned_abs(), (self.entropy)()),
+                if current.is_some() {
+                    return Ok(None);
+                }
+                Ok(Some(Event::AllAccountsExhausted {
+                    event_id: self.event_id(now)?,
+                    episode_id: ExhaustionEpisodeId::new_v7(now.unsigned_abs(), (self.entropy)()?),
                     scope: request.scope.clone(),
                     per_profile_breakdowns: per_profile_breakdowns.clone(),
                     load_snapshot: loads(pool),
@@ -520,7 +571,7 @@ impl<
                     time_until_earliest_reset_ms: *time_until_earliest_reset_ms,
                     affected_sessions: affected.iter().cloned().collect(),
                     observed_at_ms: now,
-                })
+                }))
             })
             .await?;
         Ok(())
@@ -574,7 +625,7 @@ impl<
                     };
                     self.store
                         .record_run_rate_observation(
-                            ObservationId::new_v7(now.unsigned_abs(), (self.entropy)()),
+                            ObservationId::new_v7(now.unsigned_abs(), (self.entropy)()?),
                             id,
                             observation,
                             now,
@@ -605,13 +656,16 @@ impl<
         if healthy > 0 {
             self.episodes
                 .dispatch(request.scope, &self.hooks, |current| {
-                    current.map(|episode_id| Event::PoolRecovered {
-                        event_id: self.event_id(now),
+                    let Some(episode_id) = current else {
+                        return Ok(None);
+                    };
+                    Ok(Some(Event::PoolRecovered {
+                        event_id: self.event_id(now)?,
                         episode_id,
                         scope: request.scope.clone(),
                         healthy_count: u32::try_from(healthy).unwrap_or(u32::MAX),
                         observed_at_ms: now,
-                    })
+                    }))
                 })
                 .await?;
         }

@@ -87,3 +87,43 @@ async fn never_routes_to_self_retries_failure_and_forgets_recovered_episodes() {
     dispatch.emit(event).await.unwrap();
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
 }
+
+#[test]
+fn message_ids_are_stable_per_episode_sender_and_parent() {
+    let key = String::from(AccountProfileId::new_v7(1, [1; 10]));
+    let scope = ExhaustionScope {
+        machine_id: key.parse().unwrap(),
+        harness: AccountHarnessKind::Codex,
+        eligibility: CredentialClass::Personal {
+            owner_person_id: key.parse().unwrap(),
+        },
+    };
+    let session = |id: &str| SessionRef {
+        machine_id: scope.machine_id.clone(),
+        session_id: id.parse().unwrap(),
+    };
+    let mut notice = RenderedExhaustionNotice {
+        episode_id: ExhaustionEpisodeId::new_v7(10, [1; 10]),
+        observed_at_ms: 10,
+        scope: scope.clone(),
+        earliest_reset_at_ms: None,
+        time_until_earliest_reset_ms: None,
+        summary_text: "exhausted".into(),
+    };
+    let id = |from: &str, to: &str, notice: &RenderedExhaustionNotice| {
+        notice_request_id(&session(from), &session(to), notice).unwrap()
+    };
+    let original = id("a", "bc", &notice);
+    assert_eq!(original, id("a", "bc", &notice));
+    assert_ne!(original, id("ab", "c", &notice));
+    assert_ne!(original, id("a", "other", &notice));
+    assert_ne!(original, id("other", "bc", &notice));
+    assert_eq!(
+        uuid::Uuid::parse_str(original.as_str())
+            .unwrap()
+            .get_version_num(),
+        7
+    );
+    notice.episode_id = ExhaustionEpisodeId::new_v7(10, [2; 10]);
+    assert_ne!(original, id("a", "bc", &notice));
+}

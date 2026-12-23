@@ -4,9 +4,8 @@ use crate::{
     claude_peer_notice_delivery::ClaudePeerTerminals,
     codex_app_server_notice_delivery::CodexAppServerNoticeAdapter,
 };
-use collaboration_protocol::ProviderIdentity;
 use collaboration_service::collaboration_application::message_operations::MessageCallerAdmission;
-use router_clock::RuntimeClock;
+use sha2::{Digest, Sha512};
 use std::sync::{Arc, Weak};
 use switchboard_account_contracts::{AccountRouterHookEvent as Event, AdapterPortError as Error};
 use switchboard_account_controller::{
@@ -15,31 +14,61 @@ use switchboard_account_controller::{
 use switchboard_coordination_ports::message_tools::{
     DirectMessageWrite, MessageUnitPort, PostText, SessionRef,
 };
-use switchboard_message_custody::handover_notice::NoticeAttemptId;
 use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
+use switchboard_session_store::StoredDelegateParent;
+use workspace_ids::RequestId;
+
+fn notice_request_id(
+    sender: &SessionRef,
+    parent: &SessionRef,
+    notice: &RenderedExhaustionNotice,
+) -> Result<RequestId, Error> {
+    let mut hash = Sha512::new();
+    hash.update(b"switchboard.exhaustion.notice.v1");
+    hash.update(notice.episode_id.as_uuid().as_bytes());
+    for address in [sender, parent] {
+        hash.update(address.machine_id.as_str().as_bytes());
+        let session = address.session_id.as_str().as_bytes();
+        hash.update(
+            u64::try_from(session.len())
+                .map_err(|_| Error::Unavailable)?
+                .to_be_bytes(),
+        );
+        hash.update(session);
+    }
+    let stamp = u64::try_from(notice.observed_at_ms).map_err(|_| Error::Unavailable)?;
+    let mut bytes = [0; 10];
+    bytes.copy_from_slice(
+        hash.finalize()
+            .first_chunk::<10>()
+            .ok_or(Error::Unavailable)?,
+    );
+    uuid::Builder::from_unix_timestamp_millis(stamp, &bytes)
+        .into_uuid()
+        .to_string()
+        .parse()
+        .map_err(|_| Error::Unavailable)
+}
 
 pub struct MessageUnitExhaustionDelivery {
     admission: Arc<dyn MessageCallerAdmission>,
     messages: Arc<dyn MessageUnitPort>,
-    clock: Arc<dyn RuntimeClock>,
 }
 impl MessageUnitExhaustionDelivery {
     pub fn new(
         admission: Arc<dyn MessageCallerAdmission>,
         messages: Arc<dyn MessageUnitPort>,
-        clock: Arc<dyn RuntimeClock>,
     ) -> Self {
         Self {
             admission,
             messages,
-            clock,
         }
     }
     pub async fn deliver(
         &self,
         sender: &SessionRef,
         parent: &SessionRef,
-        text: &str,
+        notice: &RenderedExhaustionNotice,
     ) -> Result<(), Error> {
         let caller = self
             .admission
@@ -49,13 +78,12 @@ impl MessageUnitExhaustionDelivery {
         if caller.address() != sender || sender == parent {
             return Err(Error::Unavailable);
         }
-        let request_id = String::from(NoticeAttemptId::mint(self.clock.utc_now()))
-            .parse()
-            .map_err(|_| Error::Unavailable)?;
+        let request_id = notice_request_id(sender, parent, notice)?;
         let write = DirectMessageWrite {
             request_id,
             to: parent.clone(),
-            body: PostText::try_from(text.to_owned()).map_err(|_| Error::Unavailable)?,
+            body: PostText::try_from(notice.summary_text.clone())
+                .map_err(|_| Error::Unavailable)?,
         };
         self.messages
             .submit(&caller, write)
@@ -83,44 +111,32 @@ impl ProviderSessionAccountPinStore {
         F: Future<Output = Result<SessionRef, Error>> + Send,
     {
         let target = self.target(session).await?;
-        let record = self
+        let creator = self
             .store
             .lock()
             .await
-            .session_record(&target)
+            .delegate_parent(&target)
             .await
             .map_err(|_| Error::Unavailable)?
             .ok_or(Error::Unavailable)?;
-        match record.created_by {
-            ProviderIdentity::Human { human_id } => {
-                let label = String::from(human_id);
-                let Some(id) = label.strip_prefix("central-parent:") else {
-                    return Ok(DelegateParent::Human);
-                };
-                let central: workspace_ids::CentralSessionId =
-                    id.parse().map_err(|_| Error::Unavailable)?;
-                Ok(DelegateParent::Session(resolve(central).await?))
-            }
-            ProviderIdentity::Session(parent) => {
-                if parent == target {
-                    tracing::warn!("refused self-directed exhaustion notice");
-                    return Err(Error::Unavailable);
-                }
-                let machine_id = if parent.endpoint.service_id == self.service_id {
-                    self.machine.clone()
-                } else {
-                    String::from(parent.endpoint.service_id)
-                        .parse()
-                        .map_err(|_| Error::Unavailable)?
-                };
-                Ok(DelegateParent::Session(SessionRef {
-                    machine_id,
-                    session_id: String::from(parent.session_id)
-                        .parse()
-                        .map_err(|_| Error::Unavailable)?,
-                }))
-            }
+        let parent = match creator {
+            StoredDelegateParent::Human { .. } => return Ok(DelegateParent::Human),
+            StoredDelegateParent::RemoteCentralSession(id) => resolve(id).await?,
+            StoredDelegateParent::LocalSession(parent) => SessionRef {
+                machine_id: self.machine.clone(),
+                session_id: String::from(parent.session_id)
+                    .parse()
+                    .map_err(|_| Error::Unavailable)?,
+            },
+        };
+        if parent == *session
+            || (parent.machine_id == self.machine
+                && parent.session_id.as_str() == String::from(target.session_id))
+        {
+            tracing::warn!("refused self-directed exhaustion notice");
+            return Err(Error::Unavailable);
         }
+        Ok(DelegateParent::Session(parent))
     }
 }
 
@@ -192,7 +208,7 @@ impl ExhaustionRoutes for AccountExhaustionNoticeBridge {
         self.messages
             .as_ref()
             .ok_or(Error::Unavailable)?
-            .deliver(sender, parent, &notice.summary_text)
+            .deliver(sender, parent, notice)
             .await
     }
     fn human(&self, _: &SessionRef, notice: &RenderedExhaustionNotice) {

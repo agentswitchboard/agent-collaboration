@@ -49,7 +49,7 @@ impl ExhaustionEpisodeTracker {
         &self,
         scope: &ExhaustionScope,
         hooks: &impl AccountRouterHookPort,
-        edge: impl Fn(Option<ExhaustionEpisodeId>) -> Option<Event>,
+        edge: impl Fn(Option<ExhaustionEpisodeId>) -> Result<Option<Event>, AdapterPortError>,
     ) -> Result<(), AdapterPortError> {
         use ExhaustionEpisodeState::{Available, Closing, Exhausted, Opening, RetryOpening};
         let (mut guard, event, delivered) = {
@@ -63,12 +63,12 @@ impl ExhaustionEpisodeTracker {
                 Exhausted(episode) => Some(episode.episode_id),
                 Opening(_) | Closing(_) => return Ok(()),
             };
-            let mut event = if let Some(event) = edge(current) {
+            let mut event = if let Some(event) = edge(current)? {
                 event
             } else if let RetryOpening(episode) = *state {
                 // A partial delivery may have reached some parents before recovery.
                 // Closing the same episode also clears their deduplication entries.
-                let Some(recovery) = edge(Some(episode.episode_id)) else {
+                let Some(recovery) = edge(Some(episode.episode_id))? else {
                     return Ok(());
                 };
                 recovery
@@ -83,6 +83,7 @@ impl ExhaustionEpisodeTracker {
                 } if matches!(*state, Available | RetryOpening(_)) => {
                     if let RetryOpening(previous) = *state {
                         *episode_id = previous.episode_id;
+                        *observed_at_ms = previous.opened_at_ms;
                     }
                     let episode = Episode {
                         episode_id: *episode_id,

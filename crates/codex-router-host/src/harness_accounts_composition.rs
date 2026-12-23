@@ -67,7 +67,7 @@ pub struct HarnessAccountsRuntime<R = HostAccountAdapterRegistry, H = Hooks> {
     pub(crate) pins: ProviderSessionAccountPinStore,
     homes: CodexHomeManager,
     adapter: Arc<Adapter>,
-    lifecycle: Mutex<AppServerLifecycleOwner>,
+    pub(crate) lifecycle: Mutex<AppServerLifecycleOwner>,
 }
 
 impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime<R, H> {
@@ -113,6 +113,11 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             adapter,
             lifecycle,
         })
+    }
+
+    #[cfg(feature = "runtime-test-support")]
+    pub fn enrolled_machine_for_test(&self) -> &workspace_ids::MachineId {
+        &self.pins.machine
     }
 
     pub fn controller(
@@ -228,19 +233,18 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
     pub async fn prune_run_rate_observations(
         &self,
         retention_ms: i64,
+        limit: u32,
     ) -> Result<u64, ControllerError> {
         self.controller
-            .prune_run_rate_observations(retention_ms)
+            .prune_run_rate_observations(retention_ms, limit)
             .await
     }
 }
 
-fn entropy() -> [u8; 10] {
-    // The controller takes raw entropy, not an ambient UUID timestamp.
-    let random = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, 0, 0));
+fn entropy() -> Result<[u8; 10], AdapterPortError> {
     let mut bytes = [0; 10];
-    bytes.copy_from_slice(&random.as_bytes()[6..]);
-    bytes
+    getrandom::fill(&mut bytes).map_err(|_| AdapterPortError::Unavailable)?;
+    Ok(bytes)
 }
 
 pub(crate) async fn compose_host_accounts(

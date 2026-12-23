@@ -38,18 +38,15 @@ impl ProviderSessionAccountPinStore {
         {
             Some(target) => target,
             None => {
-                let central = session.session_id.as_str();
+                let central = workspace_ids::CentralSessionId::try_from(
+                    session.session_id.as_str().to_owned(),
+                )
+                .map_err(|_| Error::Unavailable)?;
                 store
-                    .list_registered_scopes()
+                    .session_target_by_central_id(&central, &self.machine)
                     .await
                     .map_err(|_| Error::Unavailable)?
-                    .into_iter()
-                    .find(|row| {
-                        row.binding.central_session_id.as_str() == central
-                            && row.attachment.machine_id == self.machine
-                    })
                     .ok_or(Error::Unavailable)?
-                    .target
             }
         };
         if target.endpoint.service_id != self.service_id {

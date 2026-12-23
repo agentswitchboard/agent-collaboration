@@ -26,8 +26,9 @@ cannot prove preservation of the owner's normal home.
 
 Require exit 0 and the JSON receipt. Every original Router must retain its
 PID, birth time and command. The auth file's existence, size, mtime, inode,
-link count and digests must stay identical. Require a 0600 database, a
-0700 managed home, refusal of default-home mutation, native provider
+link count and SHA-512 digest must stay identical. D130 supersedes the
+earlier SHA-256 wording in V5. Require a 0600 database, a 0700 managed
+home, refusal of default-home mutation, native provider
 configuration without Router injection, and a typed `account/read` result.
 The initialized epoch must be live and then dead after the probe reaps its
 own child. A missing Router, timeout, decode error or changed invariant fails

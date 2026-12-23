@@ -87,6 +87,7 @@ pub trait AccountProfileStorePort {
     fn prune_run_rate_observations(
         &self,
         older_than_ms: i64,
+        limit: u32,
     ) -> impl Future<Output = Result<u64, AdapterPortError>> + Send;
     fn load_run_rate_observations(
         &self,

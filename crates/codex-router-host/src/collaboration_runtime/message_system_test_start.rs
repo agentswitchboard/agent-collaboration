@@ -55,7 +55,7 @@ impl CollaborationRuntime {
         start: MessageSystemTestStart,
         worker_clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> io::Result<Self> {
-        Self::start_message_fixture(inputs, providers, start, worker_clock, false).await
+        Self::start_message_fixture(inputs, providers, start, worker_clock, false, false).await
     }
 
     /// Serves the same authenticated callers and raw ACP refusal as a production Host.
@@ -65,7 +65,15 @@ impl CollaborationRuntime {
         start: MessageSystemTestStart,
         worker_clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> io::Result<Self> {
-        Self::start_message_fixture(inputs, providers, start, worker_clock, true).await
+        Self::start_message_fixture(inputs, providers, start, worker_clock, true, false).await
+    }
+
+    pub async fn start_authenticated_account_fixture(
+        inputs: CollaborationRuntimeInputs,
+        start: MessageSystemTestStart,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+    ) -> io::Result<Self> {
+        Self::start_message_fixture(inputs, Vec::new(), start, clock, true, true).await
     }
 
     async fn start_message_fixture(
@@ -74,6 +82,7 @@ impl CollaborationRuntime {
         start: MessageSystemTestStart,
         worker_clock: Arc<dyn router_clock::RuntimeClock>,
         enforce_mcp_session_auth: bool,
+        harness_accounts_v2: bool,
     ) -> io::Result<Self> {
         let MessageSystemTestStart {
             router_root,
@@ -110,7 +119,7 @@ impl CollaborationRuntime {
             None => None,
         };
         Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            None,
+            harness_accounts_v2.then_some(router_root),
             inputs,
             providers,
             Arc::new(collaboration_mcp::FixedRouterExecutableRelation(

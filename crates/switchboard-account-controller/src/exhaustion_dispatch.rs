@@ -38,7 +38,12 @@ pub trait ExhaustionRoutes: Send + Sync {
     fn observe(&self, event: &Event);
 }
 
-type Key = (ExhaustionEpisodeId, SessionRef);
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Recipient {
+    Human(SessionRef),
+    Parent(SessionRef),
+}
+type Key = (ExhaustionEpisodeId, Recipient);
 #[derive(Clone, Copy, PartialEq)]
 enum Delivery {
     Sending,
@@ -81,17 +86,12 @@ impl<R: ExhaustionRoutes> ExhaustionDispatch<R> {
         if delegate.machine_id != self.machine || notice.scope.machine_id != self.machine {
             return Err(Error::Unavailable);
         }
-        let parent = match self.routes.parent_of(delegate).await? {
-            DelegateParent::Human => {
-                self.routes.human(delegate, notice);
-                return Ok(());
-            }
-            DelegateParent::Session(parent) => parent,
+        let recipient = match self.routes.parent_of(delegate).await? {
+            DelegateParent::Human => Recipient::Human(delegate.clone()),
+            DelegateParent::Session(parent) if parent == *delegate => return Ok(()),
+            DelegateParent::Session(parent) => Recipient::Parent(parent),
         };
-        if parent == *delegate {
-            return Ok(());
-        }
-        let key = (notice.episode_id, parent.clone());
+        let key = (notice.episode_id, recipient);
         {
             let mut map = self.deliveries.lock().map_err(|_| Error::Unavailable)?;
             match map.get(&key) {
@@ -106,15 +106,20 @@ impl<R: ExhaustionRoutes> ExhaustionDispatch<R> {
             deliveries: &self.deliveries,
             key,
         };
-        let outcome = if parent.machine_id == self.machine {
-            self.routes.local(&parent, notice).await
-        } else {
-            LocalDelivery::NotHere
-        };
-        match outcome {
-            LocalDelivery::Failed => return Err(Error::Unavailable),
-            LocalDelivery::Delivered => {}
-            LocalDelivery::NotHere => self.routes.remote(delegate, &parent, notice).await?,
+        match &claim.key.1 {
+            Recipient::Human(session) => self.routes.human(session, notice),
+            Recipient::Parent(parent) => {
+                let outcome = if parent.machine_id == self.machine {
+                    self.routes.local(parent, notice).await
+                } else {
+                    LocalDelivery::NotHere
+                };
+                match outcome {
+                    LocalDelivery::Failed => return Err(Error::Unavailable),
+                    LocalDelivery::Delivered => {}
+                    LocalDelivery::NotHere => self.routes.remote(delegate, parent, notice).await?,
+                }
+            }
         }
         if let Some(entry) = self
             .deliveries
@@ -158,3 +163,7 @@ impl<R: ExhaustionRoutes> AccountRouterHookPort for ExhaustionDispatch<R> {
         self.dispatch(event).await
     }
 }
+
+#[cfg(test)]
+#[path = "exhaustion_dispatch_test.rs"]
+mod tests;

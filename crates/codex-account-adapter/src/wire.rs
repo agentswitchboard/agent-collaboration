@@ -7,10 +7,10 @@ use switchboard_account_contracts::{
     RateLimitReachedType,
 };
 use vendor_protocol::codex::{
-    self, Account, AccountRateLimitsUpdatedNotification, AccountUpdatedNotification,
-    CodexServerNotification, GetAccountParams, GetAccountRateLimitsResponse, GetAccountResponse,
-    LoginAccountParams, LoginAccountResponse, NullableGetAccountRateLimitsParams,
-    RateLimitSnapshot, RateLimitWindow,
+    self, Account, AccountLoginCompletedNotification, AccountRateLimitsUpdatedNotification,
+    AccountUpdatedNotification, CodexServerNotification, GetAccountParams,
+    GetAccountRateLimitsResponse, GetAccountResponse, LoginAccountParams, LoginAccountResponse,
+    NullableGetAccountRateLimitsParams, RateLimitSnapshot, RateLimitWindow,
 };
 use zeroize::Zeroizing;
 
@@ -32,6 +32,7 @@ pub enum AccountUpdateSignal {
 }
 
 pub enum CodexWireNotification {
+    LoginCompleted(Box<AccountLoginCompletedNotification>),
     Account(AccountUpdateSignal),
     RateLimits(Box<AccountRateLimitsUpdatedNotification>),
     Other,
@@ -61,6 +62,12 @@ pub fn decode_json_rpc_response(frame: &[u8]) -> Result<JsonRpcFrame, Error> {
             .filter(Value::is_object)
             .ok_or_else(|| invalid("notification params"))?;
         let event = match method.as_str().ok_or_else(|| invalid("method"))? {
+            AccountLoginCompletedNotification::METHOD => {
+                CodexWireNotification::LoginCompleted(Box::new(
+                    serde_json::from_value(params)
+                        .map_err(|_| invalid("account/login/completed"))?,
+                ))
+            }
             AccountUpdatedNotification::METHOD => {
                 CodexWireNotification::Account(map_account_updated(
                     serde_json::from_value(params).map_err(|_| invalid("account/updated"))?,

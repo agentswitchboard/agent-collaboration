@@ -355,6 +355,12 @@ impl AppServerLifecycleOwner {
         observed_at_ms: i64,
     ) -> Result<Vec<AccountHealthEffect>, Error> {
         match notification {
+            CodexWireNotification::LoginCompleted(done) => {
+                if done.success && done.error.is_none() {
+                    self.mark_auth_observed(profile_id);
+                }
+                Ok(Vec::new())
+            }
             CodexWireNotification::RateLimits(update) => self.observe(
                 profile_id,
                 map_rate_limits_updated(*update, observed_at_ms)?,

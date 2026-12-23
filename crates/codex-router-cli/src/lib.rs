@@ -34,6 +34,7 @@ mod enrollment_process;
 #[cfg(unix)]
 mod enrollment_status;
 mod harness_account_command;
+pub use harness_account_command::HarnessAccountCommandError;
 mod host_command;
 mod live;
 mod mcp_stdio_bridge_command;
@@ -591,7 +592,7 @@ where
         CliCommand::Live(command) => live::run_live_command(stdout, command)?,
         CliCommand::HarnessAccount(_) => {
             return Err(CliError::HarnessAccount(
-                "harness-account requires asynchronous dispatch".into(),
+                HarnessAccountCommandError::AsyncDispatchRequired,
             ));
         }
         CliCommand::Host(_) | CliCommand::Session(_) => {

@@ -5,11 +5,9 @@ use switchboard_account_contracts::{AccountProfileId, AccountProfileStorePort};
 
 #[tokio::test]
 async fn compiled_harness_account_floor_persists_and_refuses_out_of_range_without_writing() {
-    let dir = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in(".")
-        .unwrap();
-    let root = std::path::Path::new(dir.path().file_name().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_codex-router"))
             .arg("harness-account")
@@ -94,4 +92,173 @@ async fn compiled_harness_account_floor_persists_and_refuses_out_of_range_withou
         ok(&["codex", "retire", "--profile", id])["admin_status"],
         "Retired"
     );
+}
+
+#[tokio::test]
+async fn device_login_waits_for_completion_and_reaps_the_owned_server() {
+    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+    use std::{
+        fs,
+        io::{BufRead, BufReader},
+        os::unix::net::UnixStream,
+        process::Stdio,
+    };
+    if let Some(socket) = std::env::var_os("MOCK_LOGIN_SOCKET") {
+        serve_login(std::path::Path::new(&socket)).await.unwrap();
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_codex-router"));
+        cmd.env("HOME", root)
+            .args(["harness-account", "--router-root"])
+            .arg(root)
+            .args(["--json", "codex"]);
+        cmd
+    };
+    let owner = String::from(AccountProfileId::new_v7(3, [1; 10]));
+    let out = command()
+        .args(["add", "--label", "test", "--owner-person-id", &owner])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let id = row["profile_id"].as_str().unwrap();
+    let executable = root.join("mock-codex.ts");
+    let module = module_path!().split_once("::").unwrap().1;
+    let selector =
+        format!("{module}::device_login_waits_for_completion_and_reaps_the_owned_server");
+    // Exec preserves the PID, so the Rust WebSocket peer is the CLI's own child.
+    fs::write(&executable,format!(r#"#!{}
+const socket = process.argv[process.argv.indexOf("--listen") + 1];
+if (!socket.startsWith("unix://") || !process.argv.includes("app-server")) process.exit(2);
+const binary = {};
+process.execve(binary, [binary, "--exact", "{}"], {{...process.env, MOCK_LOGIN_SOCKET:socket.slice(7)}});
+"#,node_test_fixture::node_executable().unwrap().display(),serde_json::to_string(&std::env::current_exe().unwrap()).unwrap(),selector)).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    for result in ["success", "refusal", "error", "closed"] {
+        let ready = root.join(result);
+        let mut child = command()
+            .args(["login", "--profile", id, "--codex-executable"])
+            .arg(&executable)
+            .env("MOCK_RESULT", result)
+            .env("OPENAI_API_KEY", "fixture")
+            .env("OPENAI_BASE_URL", "fixture")
+            .env("CODEX_API_KEY", "fixture")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        if line.is_empty() {
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "no challenge for {result}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let challenge: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            challenge["verification_uri"],
+            "https://example.invalid/device"
+        );
+        assert_eq!(challenge["user_code"], "ABCD-EFGH");
+        let pid = Pid::from_raw(
+            fs::read_to_string(root.join("pid"))
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        let _release = UnixStream::connect(ready).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(
+            output.status.success(),
+            result == "success",
+            "{result}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            kill(pid, None),
+            Err(Errno::ESRCH),
+            "login server not reaped"
+        );
+    }
+}
+
+async fn serve_login(socket: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::json;
+    use tokio::net::UnixListener;
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").ok_or("missing HOME")?);
+    if !std::path::PathBuf::from(std::env::var_os("CODEX_HOME").ok_or("missing CODEX_HOME")?)
+        .starts_with(home.join("harness-profiles"))
+    {
+        return Err("wrong child home".into());
+    }
+    for var in ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"] {
+        if std::env::var_os(var).is_some() {
+            return Err("unexpected credential environment".into());
+        }
+    }
+    let result = std::env::var("MOCK_RESULT")?;
+    let release = UnixListener::bind(home.join(&result))?;
+    std::fs::write(home.join("pid"), std::process::id().to_string())?;
+    if !socket.starts_with(home.join("s")) {
+        return Err("not an isolated socket".into());
+    }
+    if socket.exists() {
+        std::fs::remove_file(socket)?;
+    }
+    let listener = UnixListener::bind(socket)?;
+    let mut peer = accept_async(listener.accept().await?.0).await?;
+    for method in ["initialize", "initialized", "account/login/start"] {
+        let frame = peer.next().await.ok_or("missing request")??;
+        let input: Value = serde_json::from_slice(&frame.into_data())?;
+        if input.get("method").and_then(Value::as_str) != Some(method) {
+            return Err("wrong method".into());
+        }
+        if method == "initialized" {
+            continue;
+        }
+        let response = if method == "initialize" {
+            json!({})
+        } else {
+            if input.get("params") != Some(&json!({"type":"chatgptDeviceCode"})) {
+                return Err("wrong login method".into());
+            }
+            json!({"type":"chatgptDeviceCode","loginId":"login","verificationUrl":"https://example.invalid/device","userCode":"ABCD-EFGH"})
+        };
+        peer.send(Message::text(
+            json!({"id":input.get("id").ok_or("missing request ID")?,"result":response})
+                .to_string(),
+        ))
+        .await?;
+    }
+    release.accept().await?;
+    if result == "closed" {
+        peer.close(None).await?;
+    } else {
+        let mut params = json!({"loginId":"login","success":result!="refusal"});
+        if result == "error" {
+            params
+                .as_object_mut()
+                .ok_or("params")?
+                .insert("error".into(), json!("failed"));
+        }
+        peer.send(Message::text(
+            json!({"method":"account/login/completed","params":params}).to_string(),
+        ))
+        .await?;
+    }
+    std::future::pending().await
 }

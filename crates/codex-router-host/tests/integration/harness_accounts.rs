@@ -1,4 +1,8 @@
 #![deny(clippy::wildcard_enum_match_arm)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Fixture setup and port assertions abort on unexpected errors."
+)]
 use codex_router_host::{
     CollaborationRuntime, CollaborationRuntimeInputs, HarnessAccountsRuntime,
     ProviderSessionAccountPinStore,
@@ -12,6 +16,7 @@ use switchboard_account_store::HARNESS_ACCOUNTS_DATABASE;
 use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
 use workspace_ids::SessionRef;
 mod delivery;
+mod warm_scope;
 
 fn key(value: u8) -> AccountProfileId {
     AccountProfileId::new_v7(1, [value; 10])
@@ -22,11 +27,9 @@ fn clock() -> Arc<ManualClock> {
     ))
 }
 fn isolated() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in(".")
-        .unwrap();
-    let root = PathBuf::from(dir.path().file_name().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let root = dir.path().to_path_buf();
     (dir, root)
 }
 
@@ -35,17 +38,7 @@ async fn only_opt_in_composes_account_storage() {
     for enabled in [false, true] {
         let (root_dir, _) = isolated();
         let root = root_dir.path().canonicalize().unwrap();
-        // Keep the longest service socket within Darwin's 103-byte path budget.
-        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap();
-        let service = tempfile::Builder::new()
-            .prefix("")
-            .rand_bytes(2)
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in(workspace)
-            .unwrap();
+        let (service, _) = isolated();
         let directory = service.path().to_owned();
         let runtime = CollaborationRuntime::start_with_harness_accounts(
             CollaborationRuntimeInputs {
@@ -192,13 +185,7 @@ impl Fixture {
                 },
                 created_by: parent.map_or_else(
                     || human.clone(),
-                    |name| {
-                        if name.starts_with("central-parent:") {
-                            ProviderIdentity::try_human(name.into()).unwrap()
-                        } else {
-                            ProviderIdentity::Session(target(name))
-                        }
-                    },
+                    |name| ProviderIdentity::Session(target(name)),
                 ),
                 approver: human,
                 updated_at_ms: 100,
@@ -358,7 +345,7 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
             .await
             .is_err()
     );
-    assert_eq!(ctrl.prune_run_rate_observations(2000).await.unwrap(), 0);
-    assert_eq!(ctrl.prune_run_rate_observations(1999).await.unwrap(), 1);
-    assert!(ctrl.prune_run_rate_observations(-1).await.is_err());
+    assert_eq!(ctrl.prune_run_rate_observations(2000, 1).await.unwrap(), 0);
+    assert_eq!(ctrl.prune_run_rate_observations(1999, 1).await.unwrap(), 1);
+    assert!(ctrl.prune_run_rate_observations(-1, 1).await.is_err());
 }

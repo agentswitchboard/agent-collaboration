@@ -80,3 +80,6 @@ fn secure_file(path: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod prune_test;

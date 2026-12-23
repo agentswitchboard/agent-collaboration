@@ -18,6 +18,8 @@ use switchboard_account_contracts::{
 use switchboard_account_machines::{AccountHealthEffect, PrincipalHealth, SelectionError};
 use workspace_ids::SessionRef;
 
+type RuntimeOverride = (PrincipalHealth, bool, Option<i64>);
+
 #[derive(Default)]
 struct Fixture {
     profiles: Mutex<BTreeMap<Id, AccountProfile>>,
@@ -25,6 +27,8 @@ struct Fixture {
     samples: Mutex<Vec<(Id, Observation)>>,
     events: Mutex<Vec<Event>>,
     probe_errors: Mutex<BTreeMap<Id, Error>>,
+    runtime_override: Mutex<BTreeMap<Id, RuntimeOverride>>,
+    entropy_failure: AtomicBool,
     pause_hook: AtomicBool,
     reject: AtomicBool,
     sequence: AtomicU64,
@@ -89,10 +93,19 @@ impl AccountProfileStorePort for Ports {
         self.0.samples.lock().unwrap().push((id, obs));
         Ok(())
     }
-    async fn prune_run_rate_observations(&self, cutoff: i64) -> Result<u64, Error> {
+    async fn prune_run_rate_observations(&self, cutoff: i64, limit: u32) -> Result<u64, Error> {
         let mut samples = self.0.samples.lock().unwrap();
         let before = samples.len();
-        samples.retain(|(_, sample)| sample.observed_at_ms >= cutoff);
+        if cutoff < 0 || limit == 0 {
+            return Err(Error::Unavailable);
+        }
+        samples.sort_by_key(|(_, sample)| sample.observed_at_ms);
+        let count = samples
+            .iter()
+            .take(limit as usize)
+            .take_while(|(_, sample)| sample.observed_at_ms < cutoff)
+            .count();
+        samples.drain(..count);
         Ok((before - samples.len()) as u64)
     }
     async fn load_run_rate_observations(
@@ -146,10 +159,18 @@ impl AccountAdapterRegistry for SixthHarness {
         if matches!(profile.admin_status, Admin::Disabled | Admin::Retired) {
             return Err(Error::Unavailable);
         }
+        let (principal, runtime_alive, cooldown_until_ms) = self
+            .fixture
+            .runtime_override
+            .lock()
+            .unwrap()
+            .get(&profile.profile_id)
+            .copied()
+            .unwrap_or((PrincipalHealth::Authenticated, true, None));
         Ok(RuntimeStatus {
-            principal: PrincipalHealth::Authenticated,
-            runtime_alive: true,
-            cooldown_until_ms: None,
+            principal,
+            runtime_alive,
+            cooldown_until_ms,
         })
     }
     async fn initial_quota(&self, profile: &AccountProfile) -> Result<ProfileQuotaHealth, Error> {
@@ -184,10 +205,13 @@ fn controller(
             chrono::DateTime::from_timestamp_millis(100).unwrap(),
         )),
         move || {
+            if state.entropy_failure.load(Ordering::SeqCst) {
+                return Err(Error::Unavailable);
+            }
             let mut bytes = [0; 10];
             bytes[2..]
                 .copy_from_slice(&state.sequence.fetch_add(1, Ordering::Relaxed).to_be_bytes());
-            bytes
+            Ok(bytes)
         },
         ports.clone(),
         ports.clone(),
@@ -238,61 +262,8 @@ async fn add(ports: &Ports, scope: &ExhaustionScope, key: u8) -> Id {
     id
 }
 
-#[tokio::test]
-async fn cache_warm_preserves_load_and_refuses_an_unavailable_pin_without_failover_or_hooks() {
-    let ports = Ports::default();
-    let (person, scope) = scope(1);
-    let req = personal_pool(&person, &scope);
-    let ctrl = controller(&ports, 0);
-    let session = session(&scope, "warm");
-    let a = add(&ports, &scope, 1).await;
-    let (selected, _active) = ctrl
-        .select_and_pin_new_session(&req, &session, None, true)
-        .await
-        .unwrap();
-    assert_eq!(selected, a);
-    let b = add(&ports, &scope, 2).await;
-    let loads = || [a, b].map(|id| ctrl.load_snapshot_for(id).unwrap());
-    let baseline = loads();
-    assert_eq!(baseline[0].active_sessions, 1);
-    assert_eq!(baseline[1], Default::default());
-    let assert_neutral = || {
-        assert_eq!(loads(), baseline);
-        assert!(ports.0.events.lock().unwrap().is_empty());
-    };
-
-    let (pin, guard) = ctrl.acquire_cache_warm_pin(&req, &session).await.unwrap();
-    assert_eq!(pin, a);
-    assert_neutral();
-    drop(guard);
-    assert_neutral();
-
-    let assert_refused = async |reason| {
-        assert!(
-            matches!(
-                ctrl.acquire_cache_warm_pin(&req, &session).await,
-                Err(ControllerError::Pinned(error)) if error.profile_id == a && error.reason == reason
-            ),
-            "expected the warm pin on A to be refused for {reason:?}"
-        );
-        assert_eq!(ports.pinned_profile(&session).await.unwrap(), Some(a));
-        assert_neutral();
-    };
-    for (status, reason) in [
-        (Admin::Draining, Reason::Draining),
-        (Admin::Disabled, Reason::Disabled),
-        (Admin::Retired, Reason::Retired),
-    ] {
-        ctrl.set_admin_status(a, status).await.unwrap();
-        assert_refused(reason).await;
-    }
-
-    ctrl.set_admin_status(a, Admin::Enabled).await.unwrap();
-    ctrl.observe_quota(&req, a, quota(100), Kind::AuthoritativeFull, false)
-        .await
-        .unwrap();
-    assert_refused(Reason::RateLimitReached).await;
-}
+#[path = "cache_warm_test.rs"]
+mod cache_warm_tests;
 
 #[tokio::test]
 async fn sixth_harness_balances_concurrent_creates_and_never_reselects_a_pin() {

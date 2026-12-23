@@ -10,6 +10,7 @@ use switchboard_account_contracts::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderedExhaustionNotice {
     pub episode_id: ExhaustionEpisodeId,
+    pub observed_at_ms: i64,
     pub scope: ExhaustionScope,
     pub earliest_reset_at_ms: Option<i64>,
     pub time_until_earliest_reset_ms: Option<i64>,
@@ -123,6 +124,7 @@ pub fn format_exhaustion_notice(event: &Event) -> Option<RenderedExhaustionNotic
     }
     Some(RenderedExhaustionNotice {
         episode_id: *episode_id,
+        observed_at_ms: *observed_at_ms,
         scope: scope.clone(),
         earliest_reset_at_ms: *earliest_reset_at_ms,
         time_until_earliest_reset_ms: *time_until_earliest_reset_ms,

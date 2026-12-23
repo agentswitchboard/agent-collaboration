@@ -286,7 +286,7 @@ async fn pruning_only_removes_observations_strictly_before_cutoff() {
         .unwrap();
     let profile = profile();
     store.save_profile(&profile).await.unwrap();
-    for observed_at_ms in [2, 3, 4] {
+    for observed_at_ms in [2, 1, 3, 4] {
         let observation = QuotaRunRateObservation {
             observed_at_ms,
             reset_at_ms: 500,
@@ -304,11 +304,24 @@ async fn pruning_only_removes_observations_strictly_before_cutoff() {
             .unwrap();
     }
     assert_eq!(
-        store.prune_run_rate_observations(-1).await,
+        store.prune_run_rate_observations(-1, 1).await,
         Err(switchboard_account_contracts::AdapterPortError::Unavailable)
     );
-    assert_eq!(store.prune_run_rate_observations(3).await.unwrap(), 1);
-    assert_eq!(store.prune_run_rate_observations(3).await.unwrap(), 0);
+    assert_eq!(
+        store.prune_run_rate_observations(3, 0).await,
+        Err(switchboard_account_contracts::AdapterPortError::Unavailable)
+    );
+    assert_eq!(store.prune_run_rate_observations(3, 1).await.unwrap(), 1);
+    let page = store
+        .load_run_rate_observations(profile.profile_id, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.iter().map(|o| o.observed_at_ms).collect::<Vec<_>>(),
+        [2, 3, 4]
+    );
+    assert_eq!(store.prune_run_rate_observations(3, 2).await.unwrap(), 1);
+    assert_eq!(store.prune_run_rate_observations(3, 1).await.unwrap(), 0);
     let remaining = store
         .load_run_rate_observations(profile.profile_id, 0)
         .await

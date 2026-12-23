@@ -92,9 +92,7 @@ impl ExhaustionRoutes for Routes {
         parent: &SessionRef,
         notice: &RenderedExhaustionNotice,
     ) -> Result<(), AdapterPortError> {
-        self.remote
-            .deliver(sender, parent, &notice.summary_text)
-            .await
+        self.remote.deliver(sender, parent, notice).await
     }
     fn human(&self, _: &SessionRef, notice: &RenderedExhaustionNotice) {
         self.observed
@@ -119,23 +117,28 @@ async fn scoped_exhaustion_notifies_each_parent_once_and_rearms_on_restart_and_r
             Routes {
                 pins: f.pins.clone(),
                 observed: observed.clone(),
-                remote: MessageUnitExhaustionDelivery::new(
-                    observed.clone(),
-                    observed.clone(),
-                    f.clock.clone(),
-                ),
+                remote: MessageUnitExhaustionDelivery::new(observed.clone(), observed.clone()),
             },
         )
     };
+    let remote = f.record("remote-child", None).await;
+    {
+        let mut store = f.store.lock().await;
+        let target = store
+            .session_target(&remote.session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .set_parent_central_session_id(&target, &String::from(key(9)).parse().unwrap())
+            .await
+            .unwrap();
+    }
     let sessions = [
         f.record("first", Some("parent")).await,
         f.record("second", Some("parent")).await,
         f.record("offline-child", Some("offline")).await,
-        f.record(
-            "remote-child",
-            Some(&format!("central-parent:{}", String::from(key(9)))),
-        )
-        .await,
+        remote,
         f.record("human", None).await,
     ];
     let req = f.request(&sessions);

@@ -543,6 +543,7 @@ impl CollaborationRuntime {
         let harness_accounts = if let Some(root) = account_root {
             let machine = match message_services.account_machine {
                 Some(machine) => machine,
+                #[cfg(feature = "runtime-test-support")]
                 None if !enforce_mcp_session_auth => String::from(service_id.clone())
                     .parse()
                     .map_err(io::Error::other)?,

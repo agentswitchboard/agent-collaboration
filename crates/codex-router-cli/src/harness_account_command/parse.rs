@@ -54,6 +54,8 @@ pub(crate) enum Codex {
         profile: AccountProfileId,
         #[arg(long)]
         confirm_default_home: bool,
+        #[arg(long)]
+        codex_executable: Option<PathBuf>,
     },
     Disable {
         #[arg(long,value_parser=profile_id)]
@@ -75,13 +77,17 @@ pub(crate) enum Codex {
 fn profile_id(raw: &str) -> Result<AccountProfileId, String> {
     AccountProfileId::try_from(raw.to_owned()).map_err(|e| e.to_string())
 }
-pub(crate) fn parse(args: Vec<OsString>) -> Result<HarnessAccountCommand, String> {
+pub(crate) fn parse(
+    args: Vec<OsString>,
+) -> Result<HarnessAccountCommand, super::HarnessAccountCommandError> {
     match Arguments::try_parse_from(std::iter::once(OsString::from("harness-account")).chain(args))
     {
         Ok(args) => Ok(HarnessAccountCommand::Run(args)),
         Err(err) if err.kind() == clap::error::ErrorKind::DisplayHelp => {
             Ok(HarnessAccountCommand::Help(err.to_string()))
         }
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(super::HarnessAccountCommandError::Arguments(
+            err.to_string(),
+        )),
     }
 }
