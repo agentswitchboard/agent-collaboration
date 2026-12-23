@@ -63,7 +63,7 @@ impl Drop for ReservationGuard {
 pub struct AccountController<Store, Pins, Hooks, Adapters> {
     clock: Arc<dyn RuntimeClock>,
     entropy: Box<dyn Fn() -> Result<[u8; 10], AdapterPortError> + Send + Sync>,
-    store: Store,
+    store: Arc<Store>,
     pins: Pins,
     hooks: Hooks,
     adapters: Adapters,
@@ -92,7 +92,7 @@ impl<
         Self {
             clock,
             entropy: Box::new(entropy),
-            store,
+            store: Arc::new(store),
             pins,
             hooks,
             adapters,
@@ -104,6 +104,11 @@ impl<
     }
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// Pin validation shares the controller's connection for this runtime's lifetime.
+    pub fn store_handle(&self) -> std::sync::Weak<Store> {
+        Arc::downgrade(&self.store)
     }
     pub fn load_snapshot_for(
         &self,

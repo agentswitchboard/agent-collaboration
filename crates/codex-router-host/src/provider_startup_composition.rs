@@ -14,7 +14,12 @@ use collaboration_protocol::{
     ProviderTransport, UuidIdentity,
 };
 use collaboration_runtime::new_service_uuid;
-use std::{io, sync::Arc};
+use std::{
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use switchboard_session_events::ProviderSessionEventHub;
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
@@ -34,7 +39,74 @@ pub enum ExternalProviderStartup {
     },
 }
 
+fn resolve_account_executable(
+    executable: &Path,
+    search_path: Option<&OsStr>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    if executable.is_absolute() {
+        return Some(executable.to_owned());
+    }
+    let mut directories = search_path
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute())
+        .collect::<Vec<_>>();
+    if let Some(local) = home
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(".local/bin"))
+        && !directories.contains(&local)
+    {
+        directories.push(local);
+    }
+    directories
+        .into_iter()
+        .map(|dir| dir.join(executable))
+        .find(|path| {
+            path.metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
 impl ExternalProviderStartup {
+    /// Resolve before the CLI probe clears its environment. The account registry
+    /// and ACP launch then share the same absolute executable.
+    pub(crate) fn resolve_managed_cursor(&mut self) -> io::Result<()> {
+        let Self::Launch(binding) = self else {
+            return Ok(());
+        };
+        if binding.provider != ProviderKind::Cursor || binding.launch.executable.is_absolute() {
+            return Ok(());
+        }
+        let launch = &mut binding.launch;
+        let path = launch
+            .environment
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "PATH")
+            .map(|(_, value)| std::ffi::OsString::from(value))
+            .or_else(|| std::env::var_os("PATH"));
+        match resolve_account_executable(
+            &launch.executable,
+            path.as_deref(),
+            std::env::home_dir().as_deref(),
+        ) {
+            Some(executable) => launch.executable = executable,
+            None => {
+                *self = Self::Unavailable {
+                    provider: ProviderKind::Cursor,
+                    reason: text(&format!(
+                        "Cursor executable '{}' was not found on PATH",
+                        launch.executable.display()
+                    ))?,
+                    fix: text(built_in_provider_profile(ProviderKind::Cursor).install_fix)?,
+                };
+            }
+        }
+        Ok(())
+    }
+
     /// A launch that starts its auto sessions with these work roots (D1 R18);
     /// an unavailable provider is unchanged.
     #[must_use]
@@ -70,11 +142,24 @@ impl ExternalProviderStartup {
     }
 }
 
+#[derive(Clone)]
+struct CursorStartupDoor {
+    accounts: std::sync::Weak<crate::HarnessAccountsRuntime>,
+    profile: switchboard_account_contracts::AccountProfileId,
+    epoch: switchboard_account_contracts::DoorEpoch,
+}
+
+#[derive(Clone)]
+pub(crate) struct ProviderRetirement {
+    signal: CancellationToken,
+    cursor_door: Option<CursorStartupDoor>,
+}
+
 pub(crate) struct ProviderStartupComposition {
     pub supervisor: Option<Arc<ExternalProviderSupervisor>>,
     pub hub: Option<Arc<ProviderSessionEventHub>>,
     pub endpoints: Vec<EndpointDescription>,
-    pub retirements: Vec<(CancellationToken, EndpointDescription)>,
+    pub retirements: Vec<(ProviderRetirement, EndpointDescription)>,
     /// Started keep-warm endpoints and any local fallback setting.
     pub cache_warm_endpoints: Vec<(ProviderKind, EndpointRef, Option<crate::CacheWarmSetting>)>,
 }
@@ -85,6 +170,8 @@ pub(crate) struct ProviderStartupComposition {
 )]
 pub(crate) async fn compose_provider_startup(
     configured: Vec<ExternalProviderStartup>,
+    harness_accounts: Option<Arc<crate::HarnessAccountsRuntime>>,
+    account_owner: Option<workspace_ids::PersonId>,
     session_log: Arc<switchboard_session_events::SessionLogWriter>,
     store: Option<Arc<Mutex<ProviderOperationStore>>>,
     service_id: &UuidIdentity,
@@ -107,7 +194,10 @@ pub(crate) async fn compose_provider_startup(
     let mut cache_warm_endpoints = Vec::new();
     let mut work_roots = Vec::new();
     let mut installed_hook = None;
-    for provider in configured {
+    for mut provider in configured {
+        if harness_accounts.is_some() {
+            provider.resolve_managed_cursor()?;
+        }
         match provider {
             ExternalProviderStartup::Unavailable {
                 provider,
@@ -219,6 +309,31 @@ pub(crate) async fn compose_provider_startup(
                     hub.as_ref()
                         .ok_or_else(|| io::Error::other("provider session hub unavailable"))?,
                 );
+                let cursor_start = if let (ProviderKind::Cursor, Some(runtime)) =
+                    (binding.provider, harness_accounts.as_ref())
+                {
+                    let spec = match &account_owner {
+                        Some(person) => runtime
+                            .prepare_cursor_startup_launch(person, &launch.executable)
+                            .await
+                            .ok(),
+                        None => None,
+                    };
+                    let Some(spec) = spec else {
+                        endpoints.push(unavailable_endpoint(
+                            service_id,
+                            binding.provider,
+                            text("No eligible managed Cursor account")?,
+                            text("Sign in to an isolated Cursor profile for this machine owner")?,
+                            clock.as_ref(),
+                        )?);
+                        continue;
+                    };
+                    crate::apply_cursor_launch_spec(&mut launch, &spec);
+                    Some((runtime, spec))
+                } else {
+                    None
+                };
                 let mut accounts = Vec::new();
                 let mut first = None;
                 let runtime = if binding.provider == ProviderKind::Antigravity {
@@ -258,6 +373,35 @@ pub(crate) async fn compose_provider_startup(
                         clock.clone(),
                     )
                     .await
+                };
+                let cursor_door = if let Some((accounts, spec)) = cursor_start {
+                    if runtime.is_ok() && accounts.confirm_cursor_startup_door_ready(&spec).is_ok()
+                    {
+                        Some(CursorStartupDoor {
+                            accounts: Arc::downgrade(accounts),
+                            profile: spec.profile_id(),
+                            epoch: spec.door_epoch,
+                        })
+                    } else {
+                        if let Err(error) =
+                            accounts.fail_cursor_door_start(spec.profile_id(), spec.door_epoch)
+                        {
+                            tracing::warn!(%error, "could not mark failed Cursor startup unhealthy");
+                        }
+                        if runtime.is_ok() {
+                            endpoints.push(unavailable_endpoint(
+                                service_id,
+                                binding.provider,
+                                text("Cursor account initialization expired")?,
+                                text("Restart the Host")?,
+                                clock.as_ref(),
+                            )?);
+                            continue;
+                        }
+                        None
+                    }
+                } else {
+                    None
                 };
                 match runtime {
                     Ok(runtime) => {
@@ -350,7 +494,13 @@ pub(crate) async fn compose_provider_startup(
                             || runtime.retirement(),
                             ProfileLaunch::endpoint_retirement,
                         );
-                        retirements.push((retirement, description.clone()));
+                        retirements.push((
+                            ProviderRetirement {
+                                signal: retirement,
+                                cursor_door,
+                            },
+                            description.clone(),
+                        ));
                         endpoints.push(description);
                         let mut primary = runtime.into_binding(identity.clone());
                         primary.profile = first;
@@ -445,12 +595,18 @@ fn observed_at(clock: &dyn router_clock::RuntimeClock) -> io::Result<Observation
 }
 
 pub(crate) async fn publish_provider_retirement(
-    retirement: CancellationToken,
+    retirement: ProviderRetirement,
     mut description: EndpointDescription,
     directory: collaboration_runtime::EndpointDirectory,
     clock: Arc<dyn router_clock::RuntimeClock>,
 ) -> io::Result<()> {
-    retirement.cancelled().await;
+    retirement.signal.cancelled().await;
+    if let Some(door) = retirement.cursor_door
+        && let Some(accounts) = door.accounts.upgrade()
+        && let Err(error) = accounts.on_cursor_door_crashed(door.profile, door.epoch)
+    {
+        tracing::warn!(%error, "could not mark retired Cursor startup door unhealthy");
+    }
     description.availability = EndpointAvailability::Unavailable {
         observed_at: observed_at(clock.as_ref())?,
         reason: text("provider process retired")?,

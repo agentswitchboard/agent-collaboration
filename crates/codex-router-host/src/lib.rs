@@ -294,6 +294,9 @@ pub use account_exhaustion_notice_bridge::{
     AccountExhaustionNoticeBridge, MessageUnitExhaustionDelivery,
 };
 mod harness_accounts_composition;
+mod harness_accounts_cursor;
+mod harness_accounts_grok;
+pub(crate) use harness_accounts_cursor::apply_cursor_launch_spec;
 mod harness_warm_account_pin_gate;
 pub use harness_accounts_composition::{
     HarnessAccountsError, HarnessAccountsRuntime, HostAccountAdapterRegistry,

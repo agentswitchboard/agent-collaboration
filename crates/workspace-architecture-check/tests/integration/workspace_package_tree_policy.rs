@@ -1,9 +1,10 @@
 //! Package-scoped native and Wasm checks for backend and runtime dependencies.
 use super::{
     ACCOUNT_CONTRACTS, ACCOUNT_CONTROLLER, ACCOUNT_MACHINES, ACCOUNT_STORE, CENTRAL_WORKER,
-    CREDENTIAL_CUSTODY, FLEET_ACCESS, FLEET_DIRECTORY, FLEET_ENGINE, FLEET_MAIL, FLEET_NOTICES,
-    FLEET_PURE_CRATES, FLEET_SCHEDULES, FLEET_TIMER_POLICY, FLEET_WAKES, LENT_TRANSACTION,
-    PURE_CRATES, REQUEST_LOG, SESSION_READ_CRATES, TIMER_CRATES, WORKSPACE_SERVICE, is_effectful,
+    CREDENTIAL_CUSTODY, CURSOR_ACCOUNT_ADAPTER, FLEET_ACCESS, FLEET_DIRECTORY, FLEET_ENGINE,
+    FLEET_MAIL, FLEET_NOTICES, FLEET_PURE_CRATES, FLEET_SCHEDULES, FLEET_TIMER_POLICY, FLEET_WAKES,
+    GROK_ACCOUNT_ADAPTER, LENT_TRANSACTION, PURE_CRATES, REQUEST_LOG, SESSION_READ_CRATES,
+    TIMER_CRATES, WORKSPACE_SERVICE, is_effectful,
 };
 use std::{collections::BTreeSet, path::Path, process::Command};
 
@@ -36,6 +37,8 @@ pub(in crate::crate_layers) fn check_workspace_package_trees(
         .chain([
             ACCOUNT_CONTROLLER.0,
             CREDENTIAL_CUSTODY.0,
+            GROK_ACCOUNT_ADAPTER.0,
+            CURSOR_ACCOUNT_ADAPTER.0,
             LENT_TRANSACTION,
             FLEET_ACCESS,
             FLEET_ENGINE,
@@ -163,6 +166,23 @@ pub(super) fn check_package_tree_output(
         let Some(dependency_name) = package_identity.split_whitespace().next() else {
             continue;
         };
+        if [GROK_ACCOUNT_ADAPTER.0, CURSOR_ACCOUNT_ADAPTER.0].contains(&package_name) {
+            let features = parse_cargo_tree_features(enabled_features);
+            if dependency_name.starts_with("codex-router-")
+                || dependency_name == "acp-provider-adapters"
+                || (dependency_name != package_name
+                    && dependency_name.ends_with("-account-adapter"))
+                || (dependency_name == CREDENTIAL_CUSTODY.0
+                    && (features.contains("keychain-test-guard")
+                        || features.contains("test-support")))
+            {
+                return Err(format!(
+                    "{package_name} reaches forbidden dependency or feature {package_line}"
+                )
+                .into());
+            }
+            continue;
+        }
         if package_name == CREDENTIAL_CUSTODY.0 {
             let features = parse_cargo_tree_features(enabled_features);
             if matches!(

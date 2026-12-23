@@ -29,7 +29,13 @@ pub struct BurnDown {
 pub(crate) fn uses_credit_reserve(
     quota: &ProfileQuotaHealth,
     floor: Option<WeeklyQuotaFloorBps>,
+    now_ms: i64,
 ) -> Result<bool, Reason> {
+    // A windowless provider supplies its own retry deadline. Plan windows
+    // still require a coherent quota read, even after their reset times.
+    if quota.windows.is_empty() && quota.reset_at_ms.is_some_and(|at| now_ms >= at) {
+        return Ok(false);
+    }
     if quota.ordinary_usage_allowed == Some(false) {
         return Err(Reason::OrdinaryUsageDisallowed);
     }
@@ -67,7 +73,7 @@ pub fn assess_burn_down(
     limit_id: Option<&str>,
     now_ms: i64,
 ) -> Result<BurnDown, Reason> {
-    let reserve = quota.map_or(Ok(false), |q| uses_credit_reserve(q, floor))?;
+    let reserve = quota.map_or(Ok(false), |q| uses_credit_reserve(q, floor, now_ms))?;
     let mut headroom = 10_000_u32;
     let mut drain = false;
     let mut conserve = false;

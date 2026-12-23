@@ -45,13 +45,25 @@ pub enum LaunchEnvPolicy {
     ClearAndAllowlist,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct ExternalProviderLaunch {
     pub env_policy: LaunchEnvPolicy,
     pub executable: PathBuf,
     pub arguments: Vec<String>,
     pub environment: Vec<(String, String)>,
     pub persistence_target: crate::ProviderPersistenceTarget,
+}
+
+impl std::fmt::Debug for ExternalProviderLaunch {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalProviderLaunch")
+            .field("env_policy", &self.env_policy)
+            .field("executable", &self.executable)
+            .field("arguments", &"[redacted]")
+            .field("environment", &"[redacted]")
+            .field("persistence_target", &self.persistence_target)
+            .finish()
+    }
 }
 
 impl ExternalProviderLaunch {

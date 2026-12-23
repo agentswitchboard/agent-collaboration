@@ -19,7 +19,50 @@ async fn multi_endpoint_pins_are_write_once_and_missing_rows_fail_closed() {
         service.clone().try_into().unwrap(),
         machine,
     );
-    for endpoint in ["codex-local", "cursor-local"] {
+    use switchboard_account_contracts::{
+        AccountProfile, CredentialClass, ProfileAdminStatus, ProfileHomeKind,
+    };
+    let path = dir.path().join("accounts.sqlite");
+    let accounts = switchboard_account_store::AccountStore::open(&path)
+        .await
+        .unwrap();
+    let accounts = Arc::new(accounts);
+    pins.bind_accounts(Arc::downgrade(&accounts)).unwrap();
+    assert!(Arc::ptr_eq(
+        &accounts,
+        &pins.accounts.lock().unwrap().upgrade().unwrap()
+    ));
+    assert!(pins.bind_accounts(Arc::downgrade(&accounts)).is_err());
+    for (index, endpoint, harness) in [
+        (1, "codex-local", AccountHarnessKind::Codex),
+        (2, "cursor-local", AccountHarnessKind::Cursor),
+        (3, "grok-local", AccountHarnessKind::GrokBuild),
+        (4, "claude-local", AccountHarnessKind::Claude),
+        (5, "antigravity-local", AccountHarnessKind::Antigravity),
+    ] {
+        let id = AccountProfileId::new_v7(5, [index; 10]);
+        let second = AccountProfileId::new_v7(6, [index; 10]);
+        for profile_id in [id, second] {
+            accounts
+                .save_profile(&AccountProfile {
+                    profile_id,
+                    label: format!("profile-{}", profile_id.as_uuid())
+                        .try_into()
+                        .unwrap(),
+                    harness,
+                    home: ProfileHomeKind::ManagedIsolated,
+                    credential: CredentialClass::Personal {
+                        owner_person_id: service.parse().unwrap(),
+                    },
+                    admin_status: ProfileAdminStatus::Enabled,
+                    weekly_quota_floor_bps: None,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                    principal_slot_id: None,
+                })
+                .await
+                .unwrap();
+        }
         let target:ProviderRef=serde_json::from_value(serde_json::json!({"endpoint":{"serviceId":service,"endpointId":endpoint},"sessionId":endpoint})).unwrap();
         let human = ProviderIdentity::try_human("fixture".into()).unwrap();
         let session = SessionRef {
@@ -32,7 +75,8 @@ async fn multi_endpoint_pins_are_write_once_and_missing_rows_fail_closed() {
             .await
             .record_session(&ProviderSessionRecord {
                 target,
-                antigravity_account_id: None,
+                antigravity_account_id: (harness == AccountHarnessKind::Antigravity)
+                    .then_some(id.as_uuid()),
                 working_directory: "/fixture".to_owned().try_into().unwrap(),
                 requested_policy: ProviderRequestedPolicy {
                     access: RouterAccess::WriteRestricted,
@@ -46,12 +90,7 @@ async fn multi_endpoint_pins_are_write_once_and_missing_rows_fail_closed() {
             .unwrap();
         assert_eq!(pins.pinned_profile(&session).await.unwrap(), None);
         assert_eq!(pins.pin_if_absent(&session, id).await.unwrap(), id);
-        assert_eq!(
-            pins.pin_if_absent(&session, AccountProfileId::new_v7(6, [3; 10]))
-                .await
-                .unwrap(),
-            id
-        );
+        assert_eq!(pins.pin_if_absent(&session, second).await.unwrap(), id);
         assert_eq!(pins.pinned_profile(&session).await.unwrap(), Some(id));
     }
 }

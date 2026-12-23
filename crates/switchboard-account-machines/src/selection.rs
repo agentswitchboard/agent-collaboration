@@ -95,7 +95,7 @@ fn check_runtime(candidate: &SelectionCandidate) -> Result<AccountProfileId, Pin
 
 pub(crate) fn summary_block(quota: &ProfileQuotaHealth) -> Option<Reason> {
     // Health is provider telemetry. The profile floor applies during selection.
-    crate::burn_down::uses_credit_reserve(quota, None).err()
+    crate::burn_down::uses_credit_reserve(quota, None, quota.observed_at_ms).err()
 }
 
 pub fn quota_capacity(
@@ -174,6 +174,7 @@ impl SelectionCandidate {
             .windows
             .iter()
             .filter_map(|w| w.resets_at_ms)
+            .chain(quota.reset_at_ms)
             .chain(
                 limit_id
                     .and_then(|id| quota.buckets.get(id))

@@ -3,6 +3,15 @@ use crate::{CustodyStoreId, DeterministicTestKeychainAccess};
 
 #[test]
 fn production_access_is_compiled_out() {
+    assert!(matches!(
+        production_platform_keychain_backend(),
+        Err(CustodyError::TestKeychainAccessForbidden)
+    ));
+    #[cfg(target_os = "macos")]
+    assert!(matches!(
+        open_harness_keychain(std::path::Path::new("/unused"), 0),
+        Err(CustodyError::TestKeychainAccessForbidden)
+    ));
     assert_eq!(
         with_platform_keychain_for_production(|_| Ok(())),
         Err(CustodyError::TestKeychainAccessForbidden)
