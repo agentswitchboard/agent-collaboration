@@ -1,12 +1,28 @@
 #![deny(clippy::wildcard_enum_match_arm)]
+use collaboration_protocol::ProviderKind;
 use collaboration_protocol::{SessionRef as ProviderRef, UuidIdentity};
 use std::sync::Arc;
 use switchboard_account_contracts::{
-    AccountProfileId, AdapterPortError as Error, SessionPinStorePort,
+    AccountHarnessKind, AccountProfileId, AdapterPortError as Error, SessionPinStorePort,
 };
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
 use workspace_ids::{MachineId, SessionRef};
+
+/// Codex sessions live under the native endpoint, not a provider endpoint.
+const CODEX_ENDPOINT_ID: &str = "codex-local";
+
+/// The harness whose sessions a canonical endpoint holds, if it holds account sessions.
+fn endpoint_harness(endpoint_id: &str) -> Option<AccountHarnessKind> {
+    if endpoint_id == CODEX_ENDPOINT_ID {
+        return Some(AccountHarnessKind::Codex);
+    }
+    ProviderKind::from_canonical_endpoint_id(endpoint_id).map(|provider| match provider {
+        ProviderKind::ClaudeCode => AccountHarnessKind::Claude,
+        ProviderKind::Cursor => AccountHarnessKind::Cursor,
+        ProviderKind::Antigravity => AccountHarnessKind::Antigravity,
+    })
+}
 
 #[derive(Clone)]
 pub struct ProviderSessionAccountPinStore {
@@ -53,6 +69,21 @@ impl ProviderSessionAccountPinStore {
             return Err(Error::Unavailable);
         }
         Ok(target)
+    }
+
+    /// A session takes profiles only from the harness its own endpoint runs. A
+    /// Claude profile never pins onto a Codex session, nor the reverse.
+    pub(crate) async fn require_session_harness(
+        &self,
+        session: &SessionRef,
+        harness: AccountHarnessKind,
+    ) -> Result<(), Error> {
+        let target = self.target(session).await?;
+        if endpoint_harness(&String::from(target.endpoint.endpoint_id)) == Some(harness) {
+            Ok(())
+        } else {
+            Err(Error::NotSupported)
+        }
     }
 }
 

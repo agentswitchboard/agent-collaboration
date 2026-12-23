@@ -17,6 +17,7 @@ use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
 use workspace_ids::SessionRef;
 mod claude_accounts;
 mod claude_launch_environment;
+mod claude_provider_binding;
 mod delivery;
 mod warm_scope;
 
@@ -161,7 +162,18 @@ impl Fixture {
         .await
         .unwrap()
     }
+    /// A session on the endpoint of the fixture's own harness.
     async fn record(&self, name: &str, parent: Option<&str>) -> SessionRef {
+        let endpoint = match self.scope.harness {
+            AccountHarnessKind::Codex => "codex-local",
+            AccountHarnessKind::Claude => "claude-local",
+            AccountHarnessKind::Cursor => "cursor-local",
+            AccountHarnessKind::Antigravity => "antigravity-local",
+            AccountHarnessKind::GrokBuild => "grok-build-local",
+        };
+        self.record_on(endpoint, name, parent).await
+    }
+    async fn record_on(&self, endpoint: &str, name: &str, parent: Option<&str>) -> SessionRef {
         let human = ProviderIdentity::try_human("human".into()).unwrap();
         let target = |id: &str| collaboration_protocol::SessionRef {
             endpoint: collaboration_protocol::EndpointRef {
@@ -172,7 +184,7 @@ impl Fixture {
                     .to_owned()
                     .try_into()
                     .unwrap(),
-                endpoint_id: "codex-local".to_owned().try_into().unwrap(),
+                endpoint_id: endpoint.to_owned().try_into().unwrap(),
             },
             session_id: id.to_owned().try_into().unwrap(),
         };

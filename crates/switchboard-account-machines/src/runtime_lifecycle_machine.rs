@@ -44,6 +44,35 @@ impl RuntimeState {
     pub fn is_epoch_alive(self, expected: DoorEpoch) -> bool {
         matches!(self, Self::Ready { epoch } if epoch == expected)
     }
+
+    /// Whether a new session may be placed on this door now. A stopped door
+    /// starts on demand; a crashed door waits out its backoff; a stopping door
+    /// takes nothing new.
+    pub fn new_session_availability(self, now_ms: i64) -> DoorAvailability {
+        match self {
+            Self::Stopped { .. } | Self::Starting { .. } | Self::Ready { .. } => DoorAvailability {
+                serves_new_sessions: true,
+                cooldown_until_ms: None,
+            },
+            Self::Unhealthy {
+                backoff_until_ms, ..
+            } => DoorAvailability {
+                serves_new_sessions: now_ms >= backoff_until_ms,
+                cooldown_until_ms: (backoff_until_ms > now_ms).then_some(backoff_until_ms),
+            },
+            Self::Stopping { .. } => DoorAvailability {
+                serves_new_sessions: false,
+                cooldown_until_ms: None,
+            },
+        }
+    }
+}
+
+/// What selection may assume about one profile's door at one instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoorAvailability {
+    pub serves_new_sessions: bool,
+    pub cooldown_until_ms: Option<i64>,
 }
 
 impl StateTag for RuntimeState {

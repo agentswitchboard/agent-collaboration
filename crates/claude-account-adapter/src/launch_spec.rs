@@ -117,6 +117,13 @@ pub(crate) fn validate_variable_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Credentials never set the isolated directory or any variable the Host controls:
+/// a lease that moved `HOME`, `PATH` or `CLAUDE_CODE_EXECUTABLE` could redirect the
+/// profile home or swap the executable.
+pub(crate) fn is_protected_launch_variable(name: &str) -> bool {
+    name == CLAUDE_CONFIG_DIR_ENV || LAUNCH_ENV_ALLOWLIST.contains(&name)
+}
+
 fn set(environment: &mut Vec<(String, String)>, name: &str, value: &str) {
     environment.retain(|(existing, _)| existing != name);
     environment.push((name.to_owned(), value.to_owned()));
@@ -134,7 +141,7 @@ pub(crate) fn build_launch_spec(
     let mut env_overrides = Vec::with_capacity(credentials.len() + 1);
     for (name, value) in credentials {
         validate_variable_name(&name)?;
-        if name == CLAUDE_CONFIG_DIR_ENV || env_overrides.iter().any(|(n, _)| *n == name) {
+        if is_protected_launch_variable(&name) || env_overrides.iter().any(|(n, _)| *n == name) {
             return Err(Error::InvalidLeaseVariable);
         }
         env_overrides.push((name, value));

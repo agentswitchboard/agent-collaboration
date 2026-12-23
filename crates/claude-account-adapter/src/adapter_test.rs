@@ -95,21 +95,30 @@ fn vars(pairs: &[(&str, &str)]) -> Zeroizing<Vec<(String, String)>> {
 
 fn adapter<V: AccountCredentialCustodyPort + Send + Sync>(
     vault: V,
+) -> (tempfile::TempDir, ClaudeAccountAdapter<ScriptedCli, V>) {
+    let (dir, adapter, _) = adapter_with_custody(vault);
+    (dir, adapter)
+}
+
+fn adapter_with_custody<V: AccountCredentialCustodyPort + Send + Sync>(
+    vault: V,
 ) -> (
     tempfile::TempDir,
-    ClaudeAccountAdapter<ScriptedCli, MemorySecretCustodyBackend, V>,
+    ClaudeAccountAdapter<ScriptedCli, V>,
+    Arc<MemorySecretCustodyBackend>,
 ) {
     let (dir, root, default_home) = private_root();
     let homes = ClaudeHomeManager::for_router_root(&root, default_home).unwrap();
+    let custody = Arc::new(MemorySecretCustodyBackend::default());
     let adapter = ClaudeAccountAdapter::new(
         homes,
         ScriptedCli::default(),
-        Arc::new(MemorySecretCustodyBackend::default()),
+        custody.clone(),
         CustodyStoreId::new_v7_from(1, [5; 10]),
         vault,
         manual_clock(),
     );
-    (dir, adapter)
+    (dir, adapter, custody)
 }
 
 fn epoch() -> DoorEpoch {
@@ -128,12 +137,14 @@ async fn onboarding_offers_official_flows_by_credential_class() {
         ]
     );
     let ceremony = CeremonyId::new_v7(1, [1; 10]);
+    let setup: &[&str] = &["claude setup-token"];
+    let login: &[&str] = &[
+        "claude auth login --claudeai",
+        "claude auth login --console",
+    ];
     for (method, expected) in [
-        (OnboardingMethod::SetupToken, "claude setup-token"),
-        (
-            OnboardingMethod::BrowserCodePaste,
-            "claude auth login --claudeai",
-        ),
+        (OnboardingMethod::SetupToken, setup),
+        (OnboardingMethod::BrowserCodePaste, login),
     ] {
         let Ok(OnboardingChallenge::LocalCliInstruction { command_hint }) = adapter
             .begin_onboarding(&personal(1, 1), ceremony, method)
@@ -145,7 +156,19 @@ async fn onboarding_offers_official_flows_by_credential_class() {
             command_hint.starts_with("CLAUDE_CONFIG_DIR='"),
             "{command_hint}"
         );
-        assert!(command_hint.ends_with(expected), "{command_hint}");
+        for command in expected {
+            assert!(command_hint.contains(command), "{command_hint}");
+        }
+        // Every command in the hint runs inside the profile's own directory.
+        let directory = command_hint.split_whitespace().next().unwrap();
+        assert_eq!(
+            command_hint.matches("CLAUDE_CONFIG_DIR=").count(),
+            command_hint.matches(directory).count()
+        );
+        assert_eq!(
+            command_hint.matches("CLAUDE_CONFIG_DIR=").count(),
+            expected.len()
+        );
         assert!(!command_hint.contains("--bare"));
     }
     let Ok(OnboardingChallenge::CloudVaultBind { vault_account_id }) = adapter
@@ -347,7 +370,7 @@ async fn all_three_commercial_deliveries_become_in_memory_overrides() {
         ),
     ];
     for (delivery, kind, expected) in cases {
-        let (dir, adapter) = adapter(lease(now + 60_000, delivery));
+        let (dir, adapter, custody) = adapter_with_custody(lease(now + 60_000, delivery));
         let spec = adapter
             .launch_spec(&commercial(2), epoch(), LaunchMode::Create)
             .await
@@ -369,7 +392,74 @@ async fn all_three_commercial_deliveries_become_in_memory_overrides() {
             spec.config_dir.to_str()
         );
         assert!(!format!("{spec:?}").contains("canary"));
-        assert_eq!(adapter.custody.account_count(), 0, "no local custody write");
+        assert_eq!(custody.account_count(), 0, "no local custody write");
         assert!(!crate::test_fixtures::tree_contains(dir.path(), b"canary"));
+    }
+}
+
+/// An active lease is usable strictly before its expiry instant and never at it.
+#[tokio::test]
+async fn a_lease_expiring_at_the_current_instant_fails_closed() {
+    let now = manual_clock().utc_now().timestamp_millis();
+    let direct = || CommercialCredentialDelivery::DirectApiKeyLease {
+        env_vars: vars(&[("ANTHROPIC_API_KEY", "boundary-canary")]),
+    };
+    for (expires_at_ms, usable) in [(now - 1, false), (now, false), (now + 1, true)] {
+        let (dir, adapter) = adapter(lease(expires_at_ms, direct));
+        let launch = adapter
+            .launch_spec_for_requester(&commercial(2), &person(9), epoch(), LaunchMode::Create)
+            .await;
+        if usable {
+            assert_eq!(
+                launch.unwrap().override_value("ANTHROPIC_API_KEY"),
+                Some("boundary-canary")
+            );
+        } else {
+            assert!(
+                matches!(launch, Err(Error::CommercialLeaseExpired)),
+                "expires_at {expires_at_ms} now {now}"
+            );
+            assert!(!crate::test_fixtures::tree_contains(
+                dir.path(),
+                b"boundary-canary"
+            ));
+        }
+    }
+}
+
+/// A commercial lease that names `HOME` is refused like one that names the
+/// isolated directory: the lease never relocates the profile.
+#[tokio::test]
+async fn a_lease_that_moves_home_is_refused() {
+    let now = manual_clock().utc_now().timestamp_millis();
+    for name in [
+        "HOME",
+        "CLAUDE_CONFIG_DIR",
+        "PATH",
+        "CLAUDE_CODE_EXECUTABLE",
+    ] {
+        let (_dir, adapter) = adapter(ScriptedVault(Box::new(move || {
+            CommercialLeaseOutcome::Active {
+                lease_id: LeaseId::new_v7(1, [8; 10]),
+                delivery: CommercialCredentialDelivery::DirectApiKeyLease {
+                    env_vars: vars(&[("ANTHROPIC_API_KEY", "k"), (name, "/home/user")]),
+                },
+                expires_at_ms: now + 60_000,
+            }
+        })));
+        assert!(
+            matches!(
+                adapter
+                    .launch_spec_for_requester(
+                        &commercial(2),
+                        &person(9),
+                        epoch(),
+                        LaunchMode::Create
+                    )
+                    .await,
+                Err(Error::InvalidLeaseVariable)
+            ),
+            "{name}"
+        );
     }
 }

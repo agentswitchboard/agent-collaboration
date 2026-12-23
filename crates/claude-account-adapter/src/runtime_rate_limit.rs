@@ -1,0 +1,110 @@
+//! The rate-limit status Claude reports while a turn runs: the SDK's
+//! `rate_limit_event.rate_limit_info`, which the Claude ACP adapter forwards on a
+//! `usage_update` under `_meta["_claude/rateLimit"]`.
+use crate::{ClaudeAdapterError as Error, ClaudeRateLimitRejection, rate_limit_health};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use switchboard_account_contracts::{BucketQuotaHealth, ProfileQuotaHealth, RateLimitReachedType};
+
+/// Where the Claude ACP adapter puts the SDK's rate-limit status on a usage update.
+pub const CLAUDE_RATE_LIMIT_META_KEY: &str = "_claude/rateLimit";
+
+const FIVE_HOUR_MINUTES: u32 = 300;
+const SEVEN_DAY_MINUTES: u32 = 10_080;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawStatus {
+    Allowed,
+    AllowedWarning,
+    Rejected,
+}
+
+/// Only the fields the account controller acts on. The SDK adds utilization and
+/// overage detail that selection does not need.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRateLimitInfo {
+    status: RawStatus,
+    /// Unix seconds.
+    #[serde(default)]
+    resets_at: Option<i64>,
+    #[serde(default)]
+    rate_limit_type: Option<String>,
+}
+
+fn malformed(reason: &'static str) -> Error {
+    Error::MalformedUsage { reason }
+}
+
+fn reset_ms(seconds: Option<i64>) -> Result<Option<i64>, Error> {
+    seconds
+        .map(|at| {
+            if at < 0 {
+                return Err(malformed("resetsAt is negative"));
+            }
+            at.checked_mul(1000)
+                .ok_or_else(|| malformed("resetsAt out of range"))
+        })
+        .transpose()
+}
+
+fn model_bucket(
+    name: &str,
+    resets_at_ms: Option<i64>,
+    observed_at_ms: i64,
+) -> Result<ProfileQuotaHealth, Error> {
+    let bucket = BucketQuotaHealth::new(name.to_owned(), Some(100), Some(0), resets_at_ms)
+        .map_err(|_| malformed("invalid model bucket"))?;
+    Ok(ProfileQuotaHealth {
+        observed_at_ms,
+        rate_limit_reached_type: Some(RateLimitReachedType::ModelBucket),
+        buckets: BTreeMap::from([(name.to_owned(), bucket)]),
+        ..ProfileQuotaHealth::default()
+    })
+}
+
+/// Parse one runtime rate-limit status into the health it implies for this profile.
+/// A rejection blocks the profile (or one model bucket) until its reset. An allowed
+/// status is only a hint: sent as a sparse update it never clears an earlier block.
+pub fn parse_claude_rate_limit_info(
+    bytes: &[u8],
+    observed_at_ms: i64,
+) -> Result<ProfileQuotaHealth, Error> {
+    let raw: RawRateLimitInfo =
+        serde_json::from_slice(bytes).map_err(|_| malformed("not a rate-limit status"))?;
+    let resets_at_ms = reset_ms(raw.resets_at)?;
+    match raw.status {
+        RawStatus::Allowed | RawStatus::AllowedWarning => Ok(ProfileQuotaHealth {
+            observed_at_ms,
+            ordinary_usage_allowed: Some(true),
+            ..ProfileQuotaHealth::default()
+        }),
+        RawStatus::Rejected => {
+            let rejection = |kind, window_minutes| ClaudeRateLimitRejection {
+                kind,
+                window_minutes,
+                resets_at_ms,
+            };
+            let rejection = match raw.rate_limit_type.as_deref() {
+                None => rejection(RateLimitReachedType::AccountQuota, None),
+                Some("five_hour") => {
+                    rejection(RateLimitReachedType::ShortWindow, Some(FIVE_HOUR_MINUTES))
+                }
+                Some("seven_day") => {
+                    rejection(RateLimitReachedType::WeeklyWindow, Some(SEVEN_DAY_MINUTES))
+                }
+                Some("overage") => rejection(RateLimitReachedType::SpendLimit, None),
+                Some(name @ ("seven_day_opus" | "seven_day_sonnet")) => {
+                    return model_bucket(name, resets_at_ms, observed_at_ms);
+                }
+                Some(_) => return Err(malformed("unknown rate-limit type")),
+            };
+            rate_limit_health(rejection, observed_at_ms)
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "runtime_rate_limit_test.rs"]
+mod tests;

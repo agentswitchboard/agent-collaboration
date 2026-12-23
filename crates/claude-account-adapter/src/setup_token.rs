@@ -21,8 +21,8 @@ fn context(profile_id: AccountProfileId) -> Result<HarnessTokenContext, Error> {
     )?)
 }
 
-pub(crate) fn seal<K: SecretCustodyBackend>(
-    backend: &K,
+pub(crate) fn seal(
+    backend: &dyn SecretCustodyBackend,
     store: CustodyStoreId,
     profile_id: AccountProfileId,
     token: &HarnessToken,
@@ -34,8 +34,8 @@ pub(crate) fn seal<K: SecretCustodyBackend>(
 
 /// `Ok(None)` only when no record exists. A record that cannot be opened, or a
 /// record without its data key, fails closed.
-pub(crate) fn load<K: SecretCustodyBackend>(
-    backend: &K,
+pub(crate) fn load(
+    backend: &dyn SecretCustodyBackend,
     store: CustodyStoreId,
     profile_id: AccountProfileId,
 ) -> Result<Option<HarnessToken>, Error> {
@@ -53,8 +53,8 @@ pub(crate) fn load<K: SecretCustodyBackend>(
     }
 }
 
-pub(crate) fn delete<K: SecretCustodyBackend>(
-    backend: &K,
+pub(crate) fn delete(
+    backend: &dyn SecretCustodyBackend,
     profile_id: AccountProfileId,
 ) -> Result<bool, Error> {
     Ok(backend.delete_secret(&CustodyAccountKey::harness_token(profile_id))?)

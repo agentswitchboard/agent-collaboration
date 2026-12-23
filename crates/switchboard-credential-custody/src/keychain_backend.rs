@@ -101,7 +101,7 @@ pub fn with_platform_keychain_for_production<T>(
 }
 
 #[cfg(not(any(test, feature = "keychain-test-guard")))]
-struct PlatformKeychainAccess;
+pub(crate) struct PlatformKeychainAccess;
 
 #[cfg(all(
     not(target_os = "macos"),

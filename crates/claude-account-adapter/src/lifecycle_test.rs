@@ -159,9 +159,9 @@ fn check_wrong_profile(r: &mut Restore<'_>, sibling: &Sibling, reach: &mut Reach
         matches!(restore, Err(Error::PinnedProfileMismatch { pinned, requested, .. })
         if pinned == r.home.profile_id && requested == wrong)
     );
-    let bind =
-        r.owner
-            .bind_session_launch(r.session, wrong, build(&sibling.home, sibling.epoch, mode));
+    let bind = r
+        .owner
+        .prepare_session_door(&sibling.home, r.session, &mode);
     assert!(matches!(bind, Err(Error::PinnedProfileMismatch { .. })));
     assert!(
         r.owner
@@ -179,19 +179,21 @@ fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
     let clock = manual_clock();
     let backoff = case.draw(gs::integers::<u64>().min_value(1).max_value(10_000));
     let mut owner = ClaudeDoorLifecycleOwner::new(clock.clone(), Duration::from_millis(backoff));
-    let sibling_epoch = owner.bind_probed_door(&sibling_home).unwrap();
+    let sibling_session = session(&sibling_home, "sibling");
+    let sibling_epoch = owner
+        .prepare_session_door(&sibling_home, &sibling_session, &LaunchMode::Create)
+        .unwrap();
+    owner
+        .confirm_door_ready(
+            &sibling_session,
+            &build(&sibling_home, sibling_epoch, LaunchMode::Create),
+        )
+        .unwrap();
     let sibling = Sibling {
-        session: session(&sibling_home, "sibling"),
+        session: sibling_session,
         home: sibling_home,
         epoch: sibling_epoch,
     };
-    owner
-        .attach_pinned_session(
-            sibling.session.clone(),
-            sibling.home.profile_id,
-            sibling.epoch,
-        )
-        .unwrap();
     let session = session(&primary, "primary");
     let mut model = PinModel::default();
     let mut previous = DoorEpoch::initial();

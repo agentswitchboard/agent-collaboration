@@ -27,10 +27,11 @@ type Credentials = Vec<(String, Zeroizing<String>)>;
 
 /// Claude accounts: isolated homes, personal setup tokens in local custody and
 /// commercial credentials only through the vault seam.
-pub struct ClaudeAccountAdapter<C, K, V> {
+pub struct ClaudeAccountAdapter<C, V> {
     homes: ClaudeHomeManager,
     cli: C,
-    custody: Arc<K>,
+    /// Keychain on macOS, a sealed file store on Linux, chosen by the composition root.
+    custody: Arc<dyn SecretCustodyBackend>,
     custody_store: CustodyStoreId,
     vault: V,
     clock: Arc<dyn RuntimeClock>,
@@ -84,16 +85,15 @@ fn delivery_credentials(
     }
 }
 
-impl<C, K, V> ClaudeAccountAdapter<C, K, V>
+impl<C, V> ClaudeAccountAdapter<C, V>
 where
     C: ClaudeCliPort,
-    K: SecretCustodyBackend + 'static,
     V: AccountCredentialCustodyPort + Send + Sync,
 {
     pub fn new(
         homes: ClaudeHomeManager,
         cli: C,
-        custody: Arc<K>,
+        custody: Arc<dyn SecretCustodyBackend>,
         custody_store: CustodyStoreId,
         vault: V,
         clock: Arc<dyn RuntimeClock>,
@@ -115,7 +115,7 @@ where
         router_root: &Path,
         default_claude_home: PathBuf,
         cli: C,
-        custody: Arc<K>,
+        custody: Arc<dyn SecretCustodyBackend>,
         custody_store: CustodyStoreId,
         vault: V,
         clock: Arc<dyn RuntimeClock>,
@@ -144,11 +144,13 @@ where
 
     async fn custody<T: Send + 'static>(
         &self,
-        operation: impl FnOnce(&K, CustodyStoreId) -> Result<T, Error> + Send + 'static,
+        operation: impl FnOnce(&dyn SecretCustodyBackend, CustodyStoreId) -> Result<T, Error>
+        + Send
+        + 'static,
     ) -> Result<T, Error> {
         let custody = self.custody.clone();
         let store = self.custody_store;
-        tokio::task::spawn_blocking(move || operation(&custody, store))
+        tokio::task::spawn_blocking(move || operation(custody.as_ref(), store))
             .await
             .map_err(|_| Error::DoorUnavailable)?
     }
@@ -310,10 +312,9 @@ where
     }
 }
 
-impl<C, K, V> HarnessAccountAdapter for ClaudeAccountAdapter<C, K, V>
+impl<C, V> HarnessAccountAdapter for ClaudeAccountAdapter<C, V>
 where
     C: ClaudeCliPort,
-    K: SecretCustodyBackend + 'static,
     V: AccountCredentialCustodyPort + Send + Sync,
 {
     type LaunchSpec = ClaudeLaunchSpec;
@@ -356,10 +357,12 @@ where
             }
             (CredentialClass::Personal { .. }, OnboardingMethod::BrowserCodePaste) => {
                 let home = self.prepare_door(profile).await?;
+                let config_dir = shell_quote(&home.config_dir.to_string_lossy());
                 Ok(OnboardingChallenge::LocalCliInstruction {
                     command_hint: format!(
-                        "CLAUDE_CONFIG_DIR={} claude auth login --claudeai",
-                        shell_quote(&home.config_dir.to_string_lossy())
+                        "CLAUDE_CONFIG_DIR={config_dir} claude auth login --claudeai \
+                         (Claude subscription; for an Anthropic Console account run \
+                         CLAUDE_CONFIG_DIR={config_dir} claude auth login --console)"
                     ),
                 })
             }

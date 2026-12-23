@@ -150,3 +150,38 @@ fn ambient_filter_keeps_only_the_allowlist() {
     ]);
     assert_eq!(kept, vec![pair("PATH", "/bin"), pair("TMPDIR", "/tmp")]);
 }
+
+/// A credential source cannot redirect the isolated directory or any variable the
+/// Host controls, whatever its value; an unprotected variable still passes.
+#[test]
+fn credentials_never_override_the_directory_or_host_controlled_variables() {
+    for name in [
+        "CLAUDE_CONFIG_DIR",
+        "HOME",
+        "PATH",
+        "TMPDIR",
+        "CLAUDE_CODE_EXECUTABLE",
+        "LANG",
+        "LC_ALL",
+        "TERM",
+    ] {
+        let refused = spec(vec![(
+            name.to_owned(),
+            Zeroizing::new("/home/user".to_owned()),
+        )]);
+        assert!(
+            matches!(refused, Err(Error::InvalidLeaseVariable)),
+            "{name}: {refused:?}"
+        );
+    }
+    let allowed = spec(vec![(
+        "AWS_SESSION_TOKEN".to_owned(),
+        Zeroizing::new("sts".to_owned()),
+    )])
+    .unwrap();
+    assert_eq!(allowed.override_value("AWS_SESSION_TOKEN"), Some("sts"));
+    assert_eq!(
+        allowed.override_value("CLAUDE_CONFIG_DIR"),
+        home().config_dir.to_str()
+    );
+}

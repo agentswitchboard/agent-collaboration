@@ -123,7 +123,7 @@ fi
         custody: Arc<SealedFileCustodyBackend>,
         clock: Arc<router_clock::ManualClock>,
         ambient: Vec<(String, String)>,
-    ) -> ClaudeAccountAdapter<NativeClaudeCli, SealedFileCustodyBackend, HeldVaultCustodyPort> {
+    ) -> ClaudeAccountAdapter<NativeClaudeCli, HeldVaultCustodyPort> {
         let store = custody.store_id();
         ClaudeAccountAdapter::new(
             self.homes(),

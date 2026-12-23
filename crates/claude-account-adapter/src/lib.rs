@@ -14,6 +14,8 @@ mod launch_spec;
 mod lifecycle;
 mod profile_directory;
 mod quota;
+mod runtime_rate_limit;
+mod session_coordinator;
 mod setup_token;
 #[cfg(test)]
 mod test_fixtures;
@@ -31,4 +33,6 @@ pub use launch_spec::{
 pub use lifecycle::{ClaudeDoorLifecycleOwner, ClaudeEpochLivenessHandle};
 pub use profile_directory::{ClaudeDirectoryLockGuard, ClaudeHomeManager, ClaudeProfileHome};
 pub use quota::{ClaudeRateLimitRejection, parse_claude_usage_json, rate_limit_health};
+pub use runtime_rate_limit::{CLAUDE_RATE_LIMIT_META_KEY, parse_claude_rate_limit_info};
+pub use session_coordinator::ClaudeSessionCoordinator;
 pub use setup_token::{SETUP_TOKEN_HARNESS_TAG, SETUP_TOKEN_KIND, SETUP_TOKEN_SCHEMA_REVISION};

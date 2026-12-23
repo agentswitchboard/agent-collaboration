@@ -143,3 +143,41 @@ fn repeated_restarts_never_revive_a_handle() {
         },
     );
 }
+
+/// Selection may place a session on a door exactly when the machine would let it
+/// start one now, or when one is already starting or ready; a cooldown is reported
+/// only while a crash backoff is still in the future.
+#[test]
+fn new_session_availability_follows_the_spawn_rule() {
+    hegel::Hegel::new(|case| {
+        let epoch = DoorEpoch::initial().next().unwrap();
+        let backoff_until_ms = case.draw(gs::integers::<i64>().min_value(0).max_value(10_000));
+        let now_ms = case.draw(gs::integers::<i64>().min_value(0).max_value(10_000));
+        let state = match case.draw(gs::integers::<u8>().max_value(4)) {
+            0 => S::initial(),
+            1 => S::Starting { epoch },
+            2 => S::Ready { epoch },
+            3 => S::Stopping { epoch },
+            _ => S::Unhealthy {
+                last_epoch: epoch,
+                backoff_until_ms,
+            },
+        };
+        let availability = state.new_session_availability(now_ms);
+        let expected = match state {
+            S::Stopped { .. } | S::Unhealthy { .. } => {
+                Machine::transition(&state, E::Spawn { now_ms }).is_ok()
+            }
+            S::Starting { .. } | S::Ready { .. } => true,
+            S::Stopping { .. } => false,
+        };
+        assert_eq!(availability.serves_new_sessions, expected);
+        let cooling = matches!(state, S::Unhealthy { .. }) && backoff_until_ms > now_ms;
+        assert_eq!(
+            availability.cooldown_until_ms,
+            cooling.then_some(backoff_until_ms)
+        );
+    })
+    .settings(hegel::Settings::new().test_cases(300))
+    .run();
+}

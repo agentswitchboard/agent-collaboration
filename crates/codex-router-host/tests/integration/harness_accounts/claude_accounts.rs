@@ -11,6 +11,11 @@ async fn claude_fixture() -> Fixture {
     f
 }
 
+/// What the Claude ACP adapter forwards under `_claude/rateLimit` when the SDK
+/// reports a rejected weekly window; it resets at 201 s (201_000 ms).
+const WEEKLY_REJECTION: &[u8] =
+    br#"{"status":"rejected","resetsAt":201,"rateLimitType":"seven_day","utilization":1.0}"#;
+
 fn exhausted_window_events(events: &[AccountRouterHookEvent]) -> usize {
     events
         .iter()
@@ -60,15 +65,10 @@ async fn claude_failover_is_sticky_per_session_and_stays_on_the_provider() {
             .iter()
             .all(|(n, _)| !n.starts_with("ANTHROPIC_"))
     );
-    ctrl.observe_quota(
-        &req,
-        a,
-        quota(100),
-        QuotaUpdateKind::AuthoritativeFull,
-        true,
-    )
-    .await
-    .unwrap();
+    runtime
+        .record_claude_rate_limit_response(&req, a, WEEKLY_REJECTION)
+        .await
+        .unwrap();
     assert!(
         runtime
             .restore_pinned_claude_session(&req, one)
@@ -82,15 +82,10 @@ async fn claude_failover_is_sticky_per_session_and_stays_on_the_provider() {
         .unwrap();
     assert_eq!(second, b);
     assert_ne!(second_spec.config_dir, spec.config_dir);
-    ctrl.observe_quota(
-        &req,
-        b,
-        quota(100),
-        QuotaUpdateKind::AuthoritativeFull,
-        true,
-    )
-    .await
-    .unwrap();
+    runtime
+        .record_claude_rate_limit_response(&req, b, WEEKLY_REJECTION)
+        .await
+        .unwrap();
     let refused = runtime
         .select_and_pin_claude_session(&req, three, None)
         .await;
@@ -107,8 +102,8 @@ async fn claude_failover_is_sticky_per_session_and_stays_on_the_provider() {
     assert!(events.iter().any(|event| matches!(event,
         AccountRouterHookEvent::AllAccountsExhausted { scope, earliest_reset_at_ms, time_until_earliest_reset_ms, .. }
             if scope.harness == AccountHarnessKind::Claude
-                && *earliest_reset_at_ms == Some(200_100)
-                && *time_until_earliest_reset_ms == Some(200_000))));
+                && *earliest_reset_at_ms == Some(201_000)
+                && *time_until_earliest_reset_ms == Some(200_900))));
     assert!(!events.iter().any(|event| matches!(event,
         AccountRouterHookEvent::AccountFailoverTriggered { to_profile_id, .. } if *to_profile_id == key(5))));
 }
@@ -130,9 +125,21 @@ async fn a_claude_crash_fences_prompts_until_the_pinned_profile_restores() {
         .select_and_pin_claude_session(&req, &session, None)
         .await
         .unwrap();
+    assert!(
+        runtime
+            .validate_claude_prompt_dispatch(&session, a, spec.epoch)
+            .is_err(),
+        "a prepared launch must not dispatch before its worker confirms"
+    );
+    assert!(
+        runtime
+            .acquire_cache_warm_pin(&req, &session)
+            .await
+            .is_err()
+    );
+    runtime.confirm_claude_launch(&session, &spec).unwrap();
     runtime
         .validate_claude_prompt_dispatch(&session, a, spec.epoch)
-        .await
         .unwrap();
     drop(
         runtime
@@ -140,12 +147,11 @@ async fn a_claude_crash_fences_prompts_until_the_pinned_profile_restores() {
             .await
             .unwrap(),
     );
-    runtime.on_claude_door_crashed(a, spec.epoch).await.unwrap();
+    runtime.on_claude_door_crashed(a, spec.epoch).unwrap();
     drop(guard);
     assert!(
         runtime
             .validate_claude_prompt_dispatch(&session, a, spec.epoch)
-            .await
             .is_err()
     );
     assert!(
@@ -174,20 +180,23 @@ async fn a_claude_crash_fences_prompts_until_the_pinned_profile_restores() {
     );
     assert_eq!(next.config_dir, spec.config_dir);
     assert!(next.epoch > spec.epoch);
+    assert!(
+        runtime
+            .validate_claude_prompt_dispatch(&session, a, next.epoch)
+            .is_err()
+    );
+    runtime.confirm_claude_launch(&session, &next).unwrap();
     runtime
         .validate_claude_prompt_dispatch(&session, a, next.epoch)
-        .await
         .unwrap();
     assert!(
         runtime
             .validate_claude_prompt_dispatch(&session, a, spec.epoch)
-            .await
             .is_err()
     );
     assert!(
         runtime
             .validate_claude_prompt_dispatch(&session, key(4), next.epoch)
-            .await
             .is_err()
     );
     drop(

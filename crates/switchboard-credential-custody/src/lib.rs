@@ -22,6 +22,8 @@ mod error;
 mod handoff_identity;
 mod held_vault;
 mod keychain_backend;
+#[cfg(unix)]
+mod keychain_custody_store;
 mod onboarding_handoff;
 #[cfg(unix)]
 mod private_directory;
@@ -38,6 +40,8 @@ pub use error::*;
 pub use handoff_identity::*;
 pub use held_vault::HeldVaultCustodyPort;
 pub use keychain_backend::*;
+#[cfg(unix)]
+pub use keychain_custody_store::open_platform_keychain_custody_for_production;
 pub use onboarding_handoff::*;
 pub use sealed_envelope::encode_lp_fields;
 #[cfg(unix)]
