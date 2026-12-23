@@ -130,7 +130,7 @@ fn seeded_reordering_malformed_frame_and_lost_reply_require_recovery() {
         let lost = Arc::new(AtomicBool::new(false));
         let clock = manual_clock();
         let connector = SimulatedConnector(clock.clone());
-        let mut owner = AppServerLifecycleOwner::new(clock.clone());
+        let mut owner = AppServerLifecycleOwner::new(clock.clone(), Duration::from_secs(1));
         let sent = lost.clone();
         let (ready, mut restarted) = tokio::sync::watch::channel(false);
         let (bounce, mut restart_request) = tokio::sync::oneshot::channel();
@@ -144,7 +144,7 @@ fn seeded_reordering_malformed_frame_and_lost_reply_require_recovery() {
                 root_dir: "fixture".into(),
                 socket_path: "sim".into(),
             };
-            let epoch = owner.start_door(id)?;
+            let epoch = owner.start_door(&home)?;
             let mut rpc = connector.connect(&home).await?;
             let old = owner.mark_ready(id, epoch)?;
             let mut refresh = Vec::new();
@@ -156,6 +156,16 @@ fn seeded_reordering_malformed_frame_and_lost_reply_require_recovery() {
                     Some(true)
                 );
             }
+            assert!(owner.is_signed_out(id));
+            assert!(!owner.is_signed_out(profile(2).profile_id));
+            owner.apply_notification(
+                id,
+                CodexWireNotification::Account(wire::AccountUpdateSignal::AuthChanged),
+                4,
+            )?;
+            assert!(owner.is_signed_out(id));
+            owner.mark_auth_observed(id);
+            assert!(!owner.is_signed_out(id));
             assert_eq!(refresh, [AccountHealthEffect::RefreshRateLimits]);
             assert!(matches!(
                 rpc.next_notification().await,
@@ -168,11 +178,12 @@ fn seeded_reordering_malformed_frame_and_lost_reply_require_recovery() {
             ));
             assert!(lost.load(Ordering::Acquire));
             owner.on_door_crashed(id, epoch)?;
+            assert!(owner.start_door(&home).is_err());
             drop(rpc);
             bounce.send(()).unwrap();
             restarted.wait_for(|ready| *ready).await?;
             turmoil::repair_oneway("door", "client");
-            let next = owner.start_door(id)?;
+            let next = owner.start_door(&home)?;
             let mut rpc = connector.connect(&home).await?;
             let current = owner.mark_ready(id, next)?;
             assert!(current.is_alive() && !old.is_alive());
@@ -191,6 +202,7 @@ fn seeded_reordering_malformed_frame_and_lost_reply_require_recovery() {
         while !sim.step().unwrap() {
             if restart_request.try_recv().is_ok() {
                 sim.crash("door");
+                clock.advance(Duration::from_secs(1)).unwrap();
                 sim.bounce("door");
             }
             clock.advance(Duration::from_millis(1)).unwrap();

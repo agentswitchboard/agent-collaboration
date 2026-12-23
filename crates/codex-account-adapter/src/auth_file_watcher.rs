@@ -1,11 +1,11 @@
 use crate::{
-    CodexAdapterError as Error, CodexRpcTransport, profile_directory::check_ancestors,
+    CodexAdapterError as Error, CodexRpcTransport, profile_directory::check_auth_path,
     transport::request_typed, wire::encode_account_read_params,
 };
 use rustix::fs::{Mode, OFlags, open};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::{fmt, fs::File, io::Read, os::unix::fs::MetadataExt, path::Path};
 use vendor_protocol::codex::Account;
 use zeroize::Zeroizing;
@@ -14,8 +14,8 @@ const MAX_AUTH_BYTES: usize = 1024 * 1024;
 
 pub struct AuthFileFingerprint {
     account_id: String,
-    file_revision: Zeroizing<[u8; 32]>,
-    access_digest: Zeroizing<[u8; 32]>,
+    file_revision: Zeroizing<[u8; 64]>,
+    access_digest: Zeroizing<[u8; 64]>,
 }
 impl fmt::Debug for AuthFileFingerprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -52,9 +52,7 @@ fn failed(reason: &'static str) -> Error {
 }
 
 pub fn read_auth_file_fingerprint(path: &Path) -> Result<AuthFileFingerprint, Error> {
-    if let Some(parent) = path.parent() {
-        check_ancestors(parent)?;
-    }
+    check_auth_path(path)?;
     let file = File::from(
         open(
             path,
@@ -73,8 +71,12 @@ pub fn read_auth_file_fingerprint(path: &Path) -> Result<AuthFileFingerprint, Er
     if bytes.len() > MAX_AUTH_BYTES {
         return Err(failed("oversized auth file"));
     }
+    fingerprint_document(&bytes)
+}
+
+fn fingerprint_document(bytes: &[u8]) -> Result<AuthFileFingerprint, Error> {
     let document: Document<'_> =
-        serde_json::from_slice(&bytes).map_err(|_| failed("invalid auth file"))?;
+        serde_json::from_slice(bytes).map_err(|_| failed("invalid auth file"))?;
     let tokens = document.tokens;
     if document.auth_mode != "chatgpt"
         || tokens.account_id.trim().is_empty()
@@ -85,8 +87,8 @@ pub fn read_auth_file_fingerprint(path: &Path) -> Result<AuthFileFingerprint, Er
     let token = Zeroizing::new(tokens.access_token.to_owned());
     Ok(AuthFileFingerprint {
         account_id: tokens.account_id.to_owned(),
-        file_revision: Zeroizing::new(Sha256::digest(&bytes).into()),
-        access_digest: Zeroizing::new(Sha256::digest(token.as_bytes()).into()),
+        file_revision: Zeroizing::new(Sha512::digest(bytes).into()),
+        access_digest: Zeroizing::new(Sha512::digest(token.as_bytes()).into()),
     })
 }
 
@@ -135,7 +137,7 @@ pub async fn verify_auth_reload_adoption(
         if token.trim().is_empty() {
             return Err(failed("empty cached token"));
         }
-        Zeroizing::<[u8; 32]>::new(Sha256::digest(token.as_bytes()).into())
+        Zeroizing::<[u8; 64]>::new(Sha512::digest(token.as_bytes()).into())
     };
     let after = fingerprint(auth_path).await?;
     if after.account_id != before.account_id {
@@ -146,3 +148,7 @@ pub async fn verify_auth_reload_adoption(
     }
     Ok(AuthAdoptionOutcome::Adopted)
 }
+
+#[cfg(test)]
+#[path = "auth_file_watcher_test.rs"]
+mod tests;

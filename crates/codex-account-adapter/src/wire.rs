@@ -1,6 +1,6 @@
 use crate::CodexAdapterError as Error;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfileId, AuthProbeResult, BucketQuotaHealth, CeremonyId,
     LocalPrincipalDigest, OnboardingChallenge, PrincipalSlotId, ProfileQuotaHealth, QuotaWindow,
@@ -126,7 +126,7 @@ pub fn map_account_read(
         .flatten()
         .filter(|r| !r.chatgpt_account_id.trim().is_empty())
         .ok_or_else(|| invalid("missing account identity"))?;
-    let digest = Sha256::new()
+    let digest = Sha512::new()
         .chain_update(b"chatgpt:")
         .chain_update(route.chatgpt_account_id)
         .chain_update(b":")

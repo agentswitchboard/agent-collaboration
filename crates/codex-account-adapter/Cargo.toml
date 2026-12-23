@@ -17,6 +17,7 @@ rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+state-machine-core.workspace = true
 switchboard-account-contracts.workspace = true
 switchboard-account-machines.workspace = true
 thiserror.workspace = true

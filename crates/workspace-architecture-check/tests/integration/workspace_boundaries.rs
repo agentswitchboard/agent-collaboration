@@ -203,6 +203,7 @@ pub(super) const CODEX_ACCOUNT_ADAPTER: (&str, &[&str]) = (
     &[
         "codex-native-integration",
         "router-clock",
+        "state-machine-core",
         ACCOUNT_CONTRACTS.0,
         ACCOUNT_MACHINES.0,
         "vendor-protocol",

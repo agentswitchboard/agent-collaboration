@@ -3,7 +3,7 @@ use fs2::FileExt;
 use rustix::fs::{Mode, OFlags, open};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, Metadata},
+    fs::{self, File, Metadata, TryLockError},
     io::ErrorKind,
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
     path::{Component, Path, PathBuf},
@@ -41,6 +41,7 @@ fn short_name(id: AccountProfileId) -> String {
 }
 
 pub fn socket_path_for(state_root: &Path, profile_id: AccountProfileId) -> Result<PathBuf, Error> {
+    reject_parent_traversal(state_root)?;
     let path = state_root
         .join("s")
         .join(format!("{}.sock", short_name(profile_id)));
@@ -76,43 +77,42 @@ fn ensure_directory(path: &Path) -> Result<(), Error> {
     {
         return Err(e.into());
     }
+    check_directory_path(path)
+}
+
+fn reject_parent_traversal(path: &Path) -> Result<(), Error> {
+    if path.components().any(|part| part == Component::ParentDir) {
+        return Err(invalid("parent traversal"));
+    }
+    Ok(())
+}
+
+// Validate the owned components from the outside in. Above the state root,
+// platform aliases such as /var and /tmp are part of the configured location.
+fn check_directory_path(path: &Path) -> Result<(), Error> {
     check_directory(&fs::symlink_metadata(path)?)
 }
 
-pub(crate) fn check_ancestors(path: &Path) -> Result<(), Error> {
-    let mut prefix = PathBuf::new();
-    for component in path.components() {
-        if component == Component::ParentDir {
-            return Err(invalid("parent traversal"));
-        }
-        prefix.push(component);
-        if let Some(meta) = existing(&prefix)?
-            && !meta.is_dir()
-        {
-            return Err(invalid("redirected directory"));
-        }
+pub(crate) fn check_auth_path(path: &Path) -> Result<(), Error> {
+    reject_parent_traversal(path)?;
+    let Some(home) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    if let Some(profiles) = home.parent().filter(|p| p.ends_with("harness-profiles")) {
+        let state_root = profiles
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| invalid("missing state root"))?;
+        check_directory_path(state_root)?;
+        check_directory_path(profiles)?;
+        check_directory_path(home)?;
+    } else if !fs::symlink_metadata(home)?.is_dir() {
+        return Err(invalid("redirected auth directory"));
     }
     Ok(())
 }
 
-fn verify_tree(root: &Path) -> Result<(), Error> {
-    let mut pending = vec![root.to_owned()];
-    while let Some(dir) = pending.pop() {
-        check_directory(&fs::symlink_metadata(&dir)?)?;
-        for child in fs::read_dir(dir)? {
-            let child = child?;
-            let meta = child.metadata()?;
-            if meta.is_dir() {
-                pending.push(child.path());
-            } else if !meta.is_file() || meta.nlink() != 1 {
-                return Err(invalid("linked or special entry"));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn lock_file(path: &Path, create: bool, busy: Error) -> Result<File, Error> {
+fn open_lock_file(path: &Path, create: bool) -> Result<File, Error> {
     if let Some(meta) = existing(path)?
         && (!meta.is_file() || meta.nlink() != 1)
     {
@@ -128,10 +128,15 @@ fn lock_file(path: &Path, create: bool, busy: Error) -> Result<File, Error> {
     if !meta.is_file() || meta.nlink() != 1 || (create && meta.mode() & 0o7777 != 0o600) {
         return Err(invalid("unsafe lock file"));
     }
-    match file.try_lock_exclusive() {
-        Ok(()) => Ok(file),
-        Err(e) if e.kind() == ErrorKind::WouldBlock => Err(busy),
-        Err(e) => Err(e.into()),
+    Ok(file)
+}
+
+fn probe_host_lock(path: &Path) -> Result<(), Error> {
+    let file = open_lock_file(path, false)?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(Error::HostLockHeld),
+        Err(TryLockError::Error(error)) => Err(error.into()),
     }
 }
 
@@ -150,7 +155,8 @@ impl CodexHomeManager {
     }
 
     fn private_root(&self) -> Result<(), Error> {
-        check_ancestors(&self.state_root)?;
+        reject_parent_traversal(&self.state_root)?;
+        reject_parent_traversal(&self.default_codex_home)?;
         if self.state_root.starts_with(&self.default_codex_home) {
             return Err(invalid("state overlaps default home"));
         }
@@ -161,6 +167,7 @@ impl CodexHomeManager {
         if profile.harness != AccountHarnessKind::Codex {
             return Err(invalid("wrong harness"));
         }
+        reject_parent_traversal(&self.default_codex_home)?;
         let profile_id = profile.profile_id;
         let socket_path = socket_path_for(&self.state_root, profile_id)?;
         let root_dir = match profile.home {
@@ -197,14 +204,44 @@ impl CodexHomeManager {
             if create {
                 ensure_directory(&dir)?;
             } else {
-                check_directory(&fs::symlink_metadata(&dir)?)?;
+                check_directory_path(&dir)?;
             }
         }
-        verify_tree(&spec.root_dir)?;
-        if let Some(meta) = existing(&spec.socket_path)?
+        // Codex owns the subtree (including package symlinks). We only consume auth.json.
+        if let Some(meta) = existing(&spec.root_dir.join("auth.json"))?
+            && (!meta.is_file() || meta.nlink() != 1)
+        {
+            return Err(invalid("unsafe auth file"));
+        }
+        Self::check_socket(&spec.socket_path)
+    }
+
+    fn check_socket(path: &Path) -> Result<(), Error> {
+        if let Some(meta) = existing(path)?
             && (!meta.file_type().is_socket() || meta.nlink() != 1)
         {
             return Err(invalid("unsafe socket entry"));
+        }
+        Ok(())
+    }
+
+    fn check_existing_state_path(&self, path: &Path) -> Result<(), Error> {
+        reject_parent_traversal(path)?;
+        if let Ok(relative) = path.strip_prefix(&self.state_root) {
+            let mut current = self.state_root.clone();
+            if let Some(meta) = existing(&current)? {
+                check_directory(&meta)?;
+            }
+            for part in relative.components() {
+                current.push(part);
+                if let Some(meta) = existing(&current)? {
+                    check_directory(&meta)?;
+                }
+            }
+        } else if let Some(meta) = existing(path)?
+            && !meta.is_dir()
+        {
+            return Err(invalid("redirected lock directory"));
         }
         Ok(())
     }
@@ -213,6 +250,9 @@ impl CodexHomeManager {
         let spec = self.paths(profile)?;
         if profile.home == ProfileHomeKind::ManagedIsolated {
             self.verify_managed_paths(&spec, true)?;
+        } else {
+            self.check_existing_state_path(&self.state_root.join("s"))?;
+            Self::check_socket(&spec.socket_path)?;
         }
         Ok(spec)
     }
@@ -236,11 +276,12 @@ impl CodexHomeManager {
             return Err(Error::DefaultHomeConfirmationRequired);
         }
         for path in &self.host_lock_paths {
+            reject_parent_traversal(path)?;
             if let Some(parent) = path.parent() {
-                check_ancestors(parent)?;
+                self.check_existing_state_path(parent)?;
             }
             if existing(path)?.is_some() {
-                drop(lock_file(path, false, Error::HostLockHeld)?);
+                probe_host_lock(path)?;
             }
         }
         Ok(())
@@ -254,9 +295,12 @@ impl CodexHomeManager {
         }
         ensure_directory(&locks)?;
         let path = locks.join(format!("{}.lock", short_name(id)));
-        Ok(DirectoryLockGuard {
-            _file: lock_file(&path, true, Error::DirectoryLockBusy)?,
-        })
+        let file = open_lock_file(&path, true)?;
+        match file.try_lock_exclusive() {
+            Ok(()) => Ok(DirectoryLockGuard { _file: file }),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Err(Error::DirectoryLockBusy),
+            Err(e) => Err(e.into()),
+        }
     }
 }
 

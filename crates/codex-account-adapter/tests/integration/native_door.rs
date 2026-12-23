@@ -41,7 +41,7 @@ async fn crash_mid_request_and_rebind_fences_every_pin_until_exact_restore() {
     let home = homes.prepare_profile_home(&profile(1)).unwrap();
     let sibling = homes.prepare_profile_home(&profile(2)).unwrap();
     let id = home.profile_id;
-    let mut owner = AppServerLifecycleOwner::new(clock.clone());
+    let mut owner = AppServerLifecycleOwner::new(clock.clone(), Duration::from_secs(1));
     let connector = UnixSocketCodexConnector::new(clock.clone(), Duration::from_secs(5));
     let mut session = SessionRef {
         machine_id: String::from(id).parse().unwrap(),
@@ -49,8 +49,8 @@ async fn crash_mid_request_and_rebind_fences_every_pin_until_exact_restore() {
     };
     let other = session.clone();
     session.session_id = "second".parse().unwrap();
-    let old = owner.start_door(id).unwrap();
-    let sibling_epoch = owner.start_door(sibling.profile_id).unwrap();
+    let old = owner.start_door(&home).unwrap();
+    let sibling_epoch = owner.start_door(&sibling).unwrap();
     let sibling_handle = owner.mark_ready(sibling.profile_id, sibling_epoch).unwrap();
     let listener = UnixListener::bind(&home.socket_path).unwrap();
     let server = async {
@@ -75,7 +75,7 @@ async fn crash_mid_request_and_rebind_fences_every_pin_until_exact_restore() {
     drop(listener);
     fs::remove_file(&home.socket_path).unwrap();
     clock.advance(Duration::from_secs(2)).unwrap();
-    let next = owner.start_door(id).unwrap();
+    let next = owner.start_door(&home).unwrap();
     assert_eq!(next, old.next().unwrap());
     let listener = UnixListener::bind(&home.socket_path).unwrap();
     let (_server, client) = tokio::join!(initialized(&listener), connector.connect(&home));
@@ -171,6 +171,11 @@ async fn native_account_ports_negotiate_and_preserve_direct_launch() {
         false,
         Duration::from_secs(600),
     );
+    assert!(!adapter.policy().supports_extension_projection);
+    assert!(matches!(
+        adapter.project_extensions(&account, 1, "fixture").await,
+        Err(AdapterPortError::NotSupported)
+    ));
     let epoch = DoorEpoch::initial().next().unwrap();
     let spec = adapter
         .launch_spec(&account, epoch, LaunchMode::Create)
@@ -281,7 +286,7 @@ async fn native_account_ports_negotiate_and_preserve_direct_launch() {
             Err(Error::DefaultHomeConfirmationRequired)
         ));
         let lock = fs::File::create(root.join("host.lock")).unwrap();
-        fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+        lock.try_lock().unwrap();
         assert!(matches!(
             adapter.begin_device_login(&account, ceremony, true).await,
             Err(Error::HostLockHeld)
@@ -330,7 +335,7 @@ async fn native_notifications_and_stalled_request_respect_the_injected_deadline(
             Err(Error::ForbiddenAuthTokenInjection)
         ));
         rpc.request("account/read", json!({})).await.unwrap();
-        let mut owner = AppServerLifecycleOwner::new(clock.clone());
+        let mut owner = AppServerLifecycleOwner::new(clock.clone(), Duration::from_secs(1));
         for at in [3, 4] {
             let notification = rpc.next_notification().await.unwrap().unwrap();
             owner
@@ -372,4 +377,78 @@ async fn native_framing_refuses_corrupt_json_and_unrelated_responses() {
         };
         tokio::join!(server, client);
     }
+}
+
+#[test]
+fn restore_rejects_default_sibling_even_with_the_pinned_socket() {
+    restore_with_wrong_home(ProfileHomeKind::DefaultHome, false);
+}
+
+#[test]
+fn restore_rejects_managed_sibling_even_with_the_pinned_socket() {
+    restore_with_wrong_home(ProfileHomeKind::ManagedIsolated, false);
+}
+
+#[test]
+fn restore_rejects_the_same_profile_in_a_foreign_root() {
+    restore_with_wrong_home(ProfileHomeKind::ManagedIsolated, true);
+}
+
+fn restore_with_wrong_home(kind: ProfileHomeKind, foreign: bool) {
+    let (_guard, root) = fixture_root();
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"), vec![]);
+    let home = homes.prepare_profile_home(&profile(1)).unwrap();
+    let id = home.profile_id;
+    let session = SessionRef {
+        machine_id: String::from(id).parse().unwrap(),
+        session_id: "pinned".parse().unwrap(),
+    };
+    let clock = manual_clock();
+    let mut owner = AppServerLifecycleOwner::new(clock.clone(), Duration::from_secs(1));
+    let old = owner.start_door(&home).unwrap();
+    owner.mark_ready(id, old).unwrap();
+    owner
+        .attach_pinned_session(session.clone(), id, old)
+        .unwrap();
+    owner.on_door_crashed(id, old).unwrap();
+    clock.advance(Duration::from_secs(2)).unwrap();
+    let next = owner.start_door(&home).unwrap();
+    owner.mark_ready(id, next).unwrap();
+    let candidate = if foreign {
+        CodexHomeManager::new(root.join("foreign"), root.join("default"), vec![])
+            .prepare_profile_home(&profile(1))
+            .unwrap()
+    } else {
+        let mut sibling = profile(2);
+        sibling.home = kind;
+        let mut spec = homes.prepare_profile_home(&sibling).unwrap();
+        spec.socket_path = home.socket_path.clone();
+        spec
+    };
+    let result = owner.restore_pinned_session(&session, id, next, |mode| {
+        Ok(build_launch_spec(
+            Path::new("codex"),
+            &candidate,
+            next,
+            mode,
+            false,
+        ))
+    });
+    assert!(
+        matches!(result, Err(Error::PinnedSessionFenced { .. })),
+        "foreign launch accepted"
+    );
+    assert!(owner.validate_prompt_dispatch(&session, id, next).is_err());
+    owner
+        .restore_pinned_session(&session, id, next, |mode| {
+            Ok(build_launch_spec(
+                Path::new("codex"),
+                &home,
+                next,
+                mode,
+                false,
+            ))
+        })
+        .unwrap();
+    owner.validate_prompt_dispatch(&session, id, next).unwrap();
 }

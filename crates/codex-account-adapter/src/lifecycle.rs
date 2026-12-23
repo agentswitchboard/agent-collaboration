@@ -1,21 +1,24 @@
 use crate::{
-    CodexAdapterError as Error, CodexLaunchSpec,
-    wire::{CodexWireNotification, invalid, map_rate_limits_updated},
+    CodexAdapterError as Error, CodexLaunchSpec, ProfileHomeSpec,
+    wire::{AccountUpdateSignal, CodexWireNotification, invalid, map_rate_limits_updated},
 };
 use router_clock::RuntimeClock;
+use state_machine_core::{StateMachine, TransitionError};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 use switchboard_account_contracts::{
     AccountProfileId, DoorEpoch, EpochBoundAppServerLiveness, LaunchMode, ProfileQuotaHealth,
     QuotaUpdateKind,
 };
 use switchboard_account_machines::{
-    AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, HealthEvent, RuntimeState,
+    AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, HealthEvent,
+    ProfileRuntimeLifecycleMachine, RuntimeEvent, RuntimeState,
 };
 use workspace_ids::SessionRef;
 
@@ -33,9 +36,43 @@ impl EpochBoundAppServerLiveness for CodexEpochLivenessHandle {
 }
 
 struct Door {
+    home: ProfileHomeSpec,
     state: RuntimeState,
     ready: Arc<AtomicU64>,
 }
+impl Door {
+    fn transition(&mut self, event: RuntimeEvent) -> Result<(), Error> {
+        let (next, _) = ProfileRuntimeLifecycleMachine::transition(&self.state, event).map_err(
+            |failure| match (failure, event) {
+                (
+                    TransitionError::Stale,
+                    RuntimeEvent::Started { epoch }
+                    | RuntimeEvent::Crash { epoch, .. }
+                    | RuntimeEvent::Stop { epoch }
+                    | RuntimeEvent::Stopped { epoch },
+                ) => Error::StaleDoorEpoch {
+                    expected: self.state.current_epoch(),
+                    observed: epoch,
+                },
+                (TransitionError::Stale, RuntimeEvent::Spawn { .. })
+                | (TransitionError::Domain(_) | TransitionError::NotAllowed { .. }, _) => {
+                    Error::TransportUnavailable
+                }
+            },
+        )?;
+        self.state = next;
+        let ready = match next {
+            RuntimeState::Ready { epoch } => epoch.value(),
+            RuntimeState::Starting { .. }
+            | RuntimeState::Stopping { .. }
+            | RuntimeState::Stopped { .. }
+            | RuntimeState::Unhealthy { .. } => 0,
+        };
+        self.ready.store(ready, Ordering::Release);
+        Ok(())
+    }
+}
+
 impl Drop for Door {
     fn drop(&mut self) {
         self.ready.store(0, Ordering::Release);
@@ -54,6 +91,8 @@ enum SessionPin {
 
 pub struct AppServerLifecycleOwner {
     clock: Arc<dyn RuntimeClock>,
+    crash_backoff_ms: i64,
+    signed_out: BTreeSet<AccountProfileId>,
     doors: BTreeMap<AccountProfileId, Door>,
     sessions: BTreeMap<SessionRef, SessionPin>,
     health: BTreeMap<AccountProfileId, AccountHealth>,
@@ -67,53 +106,43 @@ fn fenced(session: &SessionRef, profile_id: AccountProfileId) -> Error {
 }
 
 impl AppServerLifecycleOwner {
-    pub fn new(clock: Arc<dyn RuntimeClock>) -> Self {
+    pub fn new(clock: Arc<dyn RuntimeClock>, crash_backoff: Duration) -> Self {
         Self {
             clock,
+            // The reducer works in milliseconds. A positive sub-millisecond wait
+            // must still fence an immediate restart.
+            crash_backoff_ms: i64::try_from(crash_backoff.as_millis())
+                .unwrap_or(i64::MAX)
+                .max(1),
+            signed_out: BTreeSet::new(),
             doors: BTreeMap::new(),
             sessions: BTreeMap::new(),
             health: BTreeMap::new(),
         }
     }
 
-    pub fn start_door(&mut self, profile_id: AccountProfileId) -> Result<DoorEpoch, Error> {
-        let door = self.doors.entry(profile_id).or_insert_with(|| Door {
+    /// Register the prepared home once. A restart cannot change its location or kind.
+    pub fn start_door(&mut self, home: &ProfileHomeSpec) -> Result<DoorEpoch, Error> {
+        let door = self.doors.entry(home.profile_id).or_insert_with(|| Door {
+            home: home.clone(),
             state: RuntimeState::initial(),
             ready: Arc::default(),
         });
-        match door.state {
-            RuntimeState::Stopped { .. } => {}
-            RuntimeState::Unhealthy {
-                backoff_until_ms, ..
-            } if self.clock.utc_now().timestamp_millis() >= backoff_until_ms => {}
-            RuntimeState::Starting { .. }
-            | RuntimeState::Ready { .. }
-            | RuntimeState::Stopping { .. }
-            | RuntimeState::Unhealthy { .. } => return Err(Error::TransportUnavailable),
+        if &door.home != home {
+            return Err(Error::InvalidProfileDirectory {
+                reason: "profile home changed on restart",
+            });
         }
-        let epoch = door
-            .state
-            .current_epoch()
-            .next()
-            .ok_or(Error::TransportUnavailable)?;
-        door.state = RuntimeState::Starting { epoch };
-        Ok(epoch)
+        door.transition(RuntimeEvent::Spawn {
+            now_ms: self.clock.utc_now().timestamp_millis(),
+        })?;
+        Ok(door.state.current_epoch())
     }
 
-    fn door_at(
-        &mut self,
-        profile_id: AccountProfileId,
-        observed: DoorEpoch,
-    ) -> Result<&mut Door, Error> {
-        let door = self
-            .doors
+    fn door_mut(&mut self, profile_id: AccountProfileId) -> Result<&mut Door, Error> {
+        self.doors
             .get_mut(&profile_id)
-            .ok_or(Error::TransportUnavailable)?;
-        let expected = door.state.current_epoch();
-        if expected != observed {
-            return Err(Error::StaleDoorEpoch { expected, observed });
-        }
-        Ok(door)
+            .ok_or(Error::TransportUnavailable)
     }
 
     pub fn mark_ready(
@@ -121,12 +150,8 @@ impl AppServerLifecycleOwner {
         profile_id: AccountProfileId,
         epoch: DoorEpoch,
     ) -> Result<CodexEpochLivenessHandle, Error> {
-        let door = self.door_at(profile_id, epoch)?;
-        if !matches!(door.state, RuntimeState::Starting { .. }) {
-            return Err(Error::TransportUnavailable);
-        }
-        door.state = RuntimeState::Ready { epoch };
-        door.ready.store(epoch.value(), Ordering::Release);
+        let door = self.door_mut(profile_id)?;
+        door.transition(RuntimeEvent::Started { epoch })?;
         Ok(CodexEpochLivenessHandle {
             expected: epoch,
             ready: door.ready.clone(),
@@ -138,30 +163,45 @@ impl AppServerLifecycleOwner {
         profile_id: AccountProfileId,
         epoch: DoorEpoch,
     ) -> Result<(), Error> {
-        let backoff_until_ms = self.clock.utc_now().timestamp_millis();
-        let door = self.door_at(profile_id, epoch)?;
-        if !matches!(
-            door.state,
-            RuntimeState::Starting { .. }
-                | RuntimeState::Ready { .. }
-                | RuntimeState::Stopping { .. }
-        ) {
-            return Err(Error::TransportUnavailable);
-        }
-        door.ready.store(0, Ordering::Release);
-        door.state = RuntimeState::Unhealthy {
-            last_epoch: epoch,
+        let backoff_until_ms = self
+            .clock
+            .utc_now()
+            .timestamp_millis()
+            .saturating_add(self.crash_backoff_ms);
+        self.door_mut(profile_id)?.transition(RuntimeEvent::Crash {
+            epoch,
             backoff_until_ms,
-        };
+        })?;
+        self.fence_sessions(profile_id, epoch);
+        Ok(())
+    }
+
+    /// Record a clean shutdown once the supervisor has stopped the child.
+    pub fn stop_door(
+        &mut self,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        let door = self.door_mut(profile_id)?;
+        door.transition(RuntimeEvent::Stop { epoch })?;
+        door.transition(RuntimeEvent::Stopped { epoch })?;
+        self.fence_sessions(profile_id, epoch);
+        Ok(())
+    }
+
+    fn fence_sessions(&mut self, profile_id: AccountProfileId, epoch: DoorEpoch) {
         for pin in self.sessions.values_mut() {
             if *pin == (SessionPin::Live { profile_id, epoch }) {
                 *pin = SessionPin::NeedsRestorePinned { profile_id };
             }
         }
-        Ok(())
     }
 
-    fn require_ready(&self, profile_id: AccountProfileId, epoch: DoorEpoch) -> Result<(), Error> {
+    fn ready_home(
+        &self,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<&ProfileHomeSpec, Error> {
         let door = self
             .doors
             .get(&profile_id)
@@ -172,7 +212,7 @@ impl AppServerLifecycleOwner {
                 observed: epoch,
             });
         }
-        Ok(())
+        Ok(&door.home)
     }
 
     pub fn attach_pinned_session(
@@ -181,7 +221,7 @@ impl AppServerLifecycleOwner {
         profile_id: AccountProfileId,
         epoch: DoorEpoch,
     ) -> Result<(), Error> {
-        self.require_ready(profile_id, epoch)?;
+        self.ready_home(profile_id, epoch)?;
         if self.sessions.contains_key(&session) {
             return Err(fenced(&session, profile_id));
         }
@@ -199,7 +239,7 @@ impl AppServerLifecycleOwner {
         if self.sessions.get(session) != Some(&SessionPin::Live { profile_id, epoch }) {
             return Err(fenced(session, profile_id));
         }
-        self.require_ready(profile_id, epoch)
+        self.ready_home(profile_id, epoch).map(|_| ())
     }
 
     pub fn restore_pinned_session(
@@ -209,23 +249,29 @@ impl AppServerLifecycleOwner {
         epoch: DoorEpoch,
         build: impl FnOnce(LaunchMode) -> Result<CodexLaunchSpec, Error>,
     ) -> Result<CodexLaunchSpec, Error> {
-        self.require_ready(profile_id, epoch)?;
-        let pin = self
-            .sessions
-            .get_mut(session)
-            .ok_or_else(|| fenced(session, profile_id))?;
-        if *pin != (SessionPin::NeedsRestorePinned { profile_id }) {
+        let home = self.ready_home(profile_id, epoch)?;
+        if self.sessions.get(session) != Some(&SessionPin::NeedsRestorePinned { profile_id }) {
             return Err(fenced(session, profile_id));
         }
         let mode = LaunchMode::RestorePinned {
             session: session.clone(),
         };
         let spec = build(mode.clone())?;
-        if spec.door_epoch != epoch || spec.mode != mode || !spec.matches_profile(profile_id) {
+        if spec.door_epoch != epoch || spec.mode != mode || !spec.matches_home_spec(home) {
             return Err(fenced(session, profile_id));
         }
-        *pin = SessionPin::Live { profile_id, epoch };
+        self.sessions
+            .insert(session.clone(), SessionPin::Live { profile_id, epoch });
         Ok(spec)
+    }
+
+    pub fn is_signed_out(&self, profile_id: AccountProfileId) -> bool {
+        self.signed_out.contains(&profile_id)
+    }
+
+    /// Only a confirmed authenticated probe clears sign-out. A change hint cannot.
+    pub fn mark_auth_observed(&mut self, profile_id: AccountProfileId) {
+        self.signed_out.remove(&profile_id);
     }
 
     pub fn quota_health(&self, profile_id: AccountProfileId) -> Option<&ProfileQuotaHealth> {
@@ -244,7 +290,12 @@ impl AppServerLifecycleOwner {
                 map_rate_limits_updated(*update, observed_at_ms)?,
                 QuotaUpdateKind::SparseIncremental,
             ),
-            CodexWireNotification::Account(_) | CodexWireNotification::Other => Ok(Vec::new()),
+            CodexWireNotification::Account(AccountUpdateSignal::SignedOut) => {
+                self.signed_out.insert(profile_id);
+                Ok(Vec::new())
+            }
+            CodexWireNotification::Account(AccountUpdateSignal::AuthChanged)
+            | CodexWireNotification::Other => Ok(Vec::new()),
         }
     }
 
@@ -272,3 +323,7 @@ impl AppServerLifecycleOwner {
         Ok(effects)
     }
 }
+
+#[cfg(test)]
+#[path = "lifecycle_test.rs"]
+mod tests;

@@ -114,7 +114,8 @@ fn principal_requires_routing_and_matches_account_and_email() {
     assert!(probe(&body, None).is_err());
     body["workspaceRouting"] = json!({"chatgptAccountId":"one","backendOrigin":"https://example.invalid","accountRoutingOverride":"NO_CONSTRAINT"});
     let expected =
-        LocalPrincipalDigest::try_from(format!("{:x}", Sha256::digest(b"chatgpt:one:"))).unwrap();
+        LocalPrincipalDigest::try_from(format!("{:x}", sha2::Sha512::digest(b"chatgpt:one:")))
+            .unwrap();
     assert!(
         matches!(probe(&body,Some(&expected)).unwrap(),AuthProbeResult::Authenticated{local_digest,..} if local_digest==expected)
     );

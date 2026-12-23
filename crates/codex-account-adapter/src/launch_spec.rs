@@ -54,40 +54,17 @@ pub fn build_launch_spec(
 impl CodexLaunchSpec {
     // The supervisor consumes argv and environment. Checking only the metadata
     // would let a sibling's CODEX_HOME survive an otherwise correct restore.
-    pub(crate) fn matches_profile(
-        &self,
-        profile_id: switchboard_account_contracts::AccountProfileId,
-    ) -> bool {
-        use switchboard_account_contracts::ProfileHomeKind;
-        let Some(root) = self.socket_path.parent().and_then(Path::parent) else {
-            return false;
-        };
-        if !crate::socket_path_for(root, profile_id).is_ok_and(|path| path == self.socket_path) {
-            return false;
-        }
-        let profiles = root.join("harness-profiles");
-        let kind = if self.codex_home.starts_with(&profiles) {
-            if self.codex_home != profiles.join(String::from(profile_id)) {
-                return false;
-            }
-            ProfileHomeKind::ManagedIsolated
-        } else {
-            ProfileHomeKind::DefaultHome
-        };
-        let home = ProfileHomeSpec {
-            profile_id,
-            kind,
-            root_dir: self.codex_home.clone(),
-            socket_path: self.socket_path.clone(),
-        };
+    pub(crate) fn matches_home_spec(&self, expected: &ProfileHomeSpec) -> bool {
         let remote_control = self.arguments.iter().any(|arg| arg == "--remote-control");
-        *self
-            == build_launch_spec(
-                &self.executable,
-                &home,
-                self.door_epoch,
-                self.mode.clone(),
-                remote_control,
-            )
+        self.codex_home == expected.root_dir
+            && self.socket_path == expected.socket_path
+            && *self
+                == build_launch_spec(
+                    &self.executable,
+                    expected,
+                    self.door_epoch,
+                    self.mode.clone(),
+                    remote_control,
+                )
     }
 }

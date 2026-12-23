@@ -121,7 +121,7 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
         ProviderPolicyDescriptor {
             supports_quota_telemetry: true,
             supports_device_code_onboarding: true,
-            supports_extension_projection: true,
+            supports_extension_projection: false,
         }
     }
     fn onboarding_methods(

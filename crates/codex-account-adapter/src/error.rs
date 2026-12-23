@@ -25,10 +25,6 @@ pub enum CodexAdapterError {
     RequestTimedOut,
     #[error("authentication adoption failed: {reason}")]
     AdoptionFailed { reason: &'static str },
-    #[error("file reload cannot establish first login")]
-    RefusedFirstLogin,
-    #[error("principal mismatch")]
-    PrincipalMismatch,
     #[error("stale door epoch: expected {expected:?}, observed {observed:?}")]
     StaleDoorEpoch {
         expected: DoorEpoch,
@@ -57,8 +53,6 @@ impl From<CodexAdapterError> for AdapterPortError {
             | E::TransportUnavailable
             | E::RequestTimedOut
             | E::AdoptionFailed { .. }
-            | E::RefusedFirstLogin
-            | E::PrincipalMismatch
             | E::StaleDoorEpoch { .. }
             | E::PinnedSessionFenced { .. }
             | E::Io(_) => Self::Unavailable,
