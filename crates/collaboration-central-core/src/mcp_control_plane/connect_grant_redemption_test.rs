@@ -434,4 +434,103 @@ mod query_cost {
             assert!(work[0] > 0 && work[1] < work[0] * 2, "{work:?}");
         }
     }
+
+    /// `size` dead receipts, then one live receipt `LATE` inserted last,
+    /// seeded through the store before any metering starts.
+    async fn seed_backlog(world: &World, size: usize, now: i64) {
+        let rows = (0..size)
+            .map(|n| {
+                let expires_at = now - 1 - i64::try_from(n % 600).unwrap();
+                format!(
+                    "('019f0000-0000-7000-8000-{n:012x}','{QUINN}','{OTHER_OP}','019f0000-0000-7000-8000-00000000cb00',{expires_at},'2026-12-10T09:00:00.000Z')"
+                )
+            })
+            .collect::<Vec<_>>();
+        for chunk in rows.chunks(500) {
+            world
+                .store
+                .seed(&format!(
+                    "INSERT INTO mcp_connect_grant_redemptions(jti,person_id,operation_id,ceremony_id,expires_at,redeemed_at) VALUES {}",
+                    chunk.join(",")
+                ))
+                .await;
+        }
+        world
+            .store
+            .seed(&format!(
+                "INSERT INTO mcp_connect_grant_redemptions(jti,person_id,operation_id,ceremony_id,expires_at,redeemed_at) VALUES ('{LATE}','{QUINN}','{OTHER_OP}','019f0000-0000-7000-8000-00000000cb01',{},'2026-12-10T10:00:00.000Z')",
+                now + 60
+            ))
+            .await;
+    }
+
+    async fn written_rows(world: &World) -> (i64, i64, i64) {
+        (
+            world
+                .store
+                .count("SELECT count(*) FROM mcp_connect_grant_redemptions")
+                .await,
+            world
+                .store
+                .count("SELECT count(*) FROM mcp_connected_accounts")
+                .await,
+            world
+                .store
+                .count("SELECT count(*) FROM runtime_request_log")
+                .await,
+        )
+    }
+
+    /// The whole person write, from live authority through replay lookup,
+    /// connector and receipt reads to the one committed batch, costs the same
+    /// with 100 or 5,000 dead receipts behind it. So does a replay refused
+    /// against the late live receipt, which writes nothing.
+    #[tokio::test]
+    async fn whole_connect_call_cost_does_not_grow_with_the_backlog() {
+        let now = at(0).timestamp();
+        let (mut redeem, mut replay) = (Vec::new(), Vec::new());
+        for size in [100, 5000] {
+            let world = World::new().await;
+            let connector = world.org_connector().await;
+            seed_backlog(&world, size, now).await;
+            let (seeded, _, _) = written_rows(&world).await;
+
+            let (work, reply) = world
+                .store
+                .vm_steps(start_grant(&world, &connector, OP, JTI, None, 0))
+                .await;
+            assert!(
+                matches!(reply.unwrap(), McpPersonReply::CeremonyPrepared { .. }),
+                "{size}"
+            );
+            // 64 dead receipts pruned, one redeemed, in the same batch.
+            assert_eq!(written_rows(&world).await.0, seeded - 64 + 1);
+            redeem.push(work);
+
+            let batches = world.store.committed_batches.load(Ordering::SeqCst);
+            let before = written_rows(&world).await;
+            let (work, reply) = world
+                .store
+                .vm_steps(start_grant(
+                    &world,
+                    &connector,
+                    "019f0000-0000-7000-8000-00000000ca06",
+                    LATE,
+                    None,
+                    0,
+                ))
+                .await;
+            assert_eq!(reply.unwrap(), INVALID, "{size}");
+            assert_eq!(
+                world.store.committed_batches.load(Ordering::SeqCst),
+                batches
+            );
+            assert_eq!(written_rows(&world).await, before);
+            replay.push(work);
+        }
+        eprintln!("whole connect call VM steps redeem {redeem:?} replay refusal {replay:?}");
+        for work in [&redeem, &replay] {
+            assert!(work[0] > 0 && work[1] < work[0] * 2, "{work:?}");
+        }
+    }
 }
