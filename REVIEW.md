@@ -277,7 +277,8 @@ Apply the reference checklists at `<merge-base>` to the affected paths.
 - The [SQLite query-cost goalpost](.agents/skills/review-codex-router/references/storage-and-central-parity.md#sqlite-query-cost-goalpost-blocking)
   applies to each matching path in [VERIFICATION.md](VERIFICATION.md).
   Trace the complete call for unbounded reads, deletes, sorts and queries
-  repeated per item. Check the plans and measured cost together.
+  repeated per item. Apply [SQLITE-COST-01](#sqlite-cost-01-blocking-manual-rule)
+  to the plans, measurements and any claimed exclusion.
 - **Build, feature-unification, signing & production safety.**
   `crates/codex-router-cli/Cargo.toml` sets `default = []` with opt-in
   `keychain-test-support` and dev-deps enabling `keychain-test-guard`, while
@@ -314,7 +315,9 @@ Apply the reference checklists at `<merge-base>` to the affected paths.
 - For `sqlite-query-cost` paths, include the 🔬 Verifier's
   [query-cost receipt](.agents/skills/verify-codex-router/references/sqlite-query-cost.md#return-the-receipt)
   with raw `EXPLAIN QUERY PLAN` output, scan justifications and work at 100
-  and 5,000 rows for the full operation. The 50,000-row benchmark runs in
+  and 5,000 rows for the full operation. Document any accepted cost of skipping
+  the caller's own writes in both the receipt and PR description.
+  The 50,000-row benchmark runs in
   [nightly-perf-do-cost.yml](.github/workflows/nightly-perf-do-cost.yml)
   outside per-PR `ci.yml`.
 - The tested commit, exact commands, exit codes, and pass/fail/skip counts
@@ -417,7 +420,9 @@ Do not report these unless the change breaks their stated condition:
 **Blocking.** The merge waits until fixed or an explicit owner decision is cited.
 
 - A `sqlite-query-cost` path lacks the required receipt, leaves a `SCAN`
-  unexplained, performs unbounded work or fails the two-size cost check.
+  unexplained, scans unrelated or other users' history, sorts an unbounded
+  role history or fails the two-size cost check. Only the measured exclusion
+  in [SQLITE-COST-01](#sqlite-cost-01-blocking-manual-rule) can qualify.
 - Breaks any core invariant above, `R001`–`R004` (confirmed after reading the
   code), `AGENTS.md` ("Where This Repository Is Going", Rust test layout, SQLite
   validation, signing/production safety), or a public wire/MCP/CLI contract.
@@ -610,6 +615,27 @@ crate's `lib.rs` and test files.
 ### Manual rules and watch items (no automated check)
 
 #### Blocking manual rules (Owner-adopted)
+
+##### SQLITE-COST-01 (blocking manual rule)
+
+- **Source.** Owner ruling of 2026-12-22 on SQLite query cost and the nightly
+  50,000-row Durable Object benchmark.
+- **Trigger.** Any path in the [sqlite-query-cost row](VERIFICATION.md#changed-paths-and-mandatory-verification).
+- **Check (Blocking).** The 🔎 Reviewer traces the full call for scans and
+  N+1 queries. Compare the 🔬 Verifier's raw `EXPLAIN QUERY PLAN` output
+  with measured work at 100 and 5,000 rows. Block missing receipts,
+  unexplained scans, work proportional to unrelated or other users' rows,
+  and sorts over an entire held-role history. Require
+  `work[5000] < 2 * work[100]` for point lookups, unrelated history,
+  other authors' matching posts and bounded prunes.
+
+  When a join filters out the caller's own writes, measure a contiguous run
+  of K such rows separately. An O(K) cost qualifies only if the extra work
+  visits solely those excluded writes, the receipt and PR description give
+  the measurements and bound, and the 🦁 Lead or owner explicitly accepts it.
+  Block any other budget failure.
+- **Basis.** Durable Object SQLite charges for rows read. A local inventory
+  lookup that walks every page also delays caller admission.
 
 ##### CENTRAL-SEC-01 (blocking manual rule)
 

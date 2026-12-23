@@ -27,12 +27,18 @@ the 🔎 Reviewer checks both the code and the [🔬 Verifier's receipt](../../v
    sorted or deduplicated before `LIMIT`.
 2. Match each changed statement to its raw `EXPLAIN QUERY PLAN` output on
    the migrated schema. Check the 100 and 5,000 row counts for unrelated
-   and matching histories on both first and cursor pages. Require
-   `work[5000] < 2 * work[100]` for fixed page size and active target count.
-   Verify any bounded-table claim against the constraint that enforces it.
+   and matching histories on both first and cursor pages. With page size
+   and active target count fixed, require `work[5000] < 2 * work[100]` for
+   unrelated history, other authors' matching posts (including held roles),
+   point lookups and bounded prunes. Verify any claimed table bound.
 
-Block on a missing receipt, an unexplained `SCAN` (including an index walk),
-unbounded work or a failed cost budget. A nightly result cannot establish
+Block a missing receipt, an unexplained `SCAN` (including an index walk),
+work proportional to unrelated or other users' history, an unbounded
+held-role sort or a failed budget. For a joined filter, [SQLITE-COST-01](../../../../REVIEW.md#sqlite-cost-01-blocking-manual-rule)
+allows O(K) additional work only for a contiguous run of K excluded writes
+by the caller. Check that separate measurements isolate those visits, the
+receipt and PR description both disclose the figures and bound, and the
+🦁 Lead or owner explicitly accepts it. A nightly result cannot establish
 the cost of a different query or caller.
 
 ## 2. SQLx offline query metadata

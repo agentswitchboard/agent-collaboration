@@ -34,8 +34,8 @@ Grow each relevant history from 100 to 5,000 rows.
   page (`after = None`) and a page below the cursor.
 - Grow matching rows independently. For `board_inbox.rs`, give the reader a
   project role and a deliverable role. Address posts to both and overlap
-  direct recipients. Include long stretches of self-authored or otherwise
-  filtered posts. Check exact IDs, order, duplicates and continuation.
+  direct recipients. Grow the history of posts by other authors. Check
+  exact IDs, order, duplicates and continuation.
 - For point lookups exercise a late hit and a miss. For pruning in
   `workspace_request_log.rs`, grow the expired backlog and check which
   rows survive the batch.
@@ -48,10 +48,22 @@ the caller issues. An indexed `StoredThreadCatalog::contains_active_thread`
 lookup alone cannot catch an `admit_caller()` loop that repeatedly calls
 `read_page()`.
 
-Require positive work and `work[5000] < 2 * work[100]` on each measured
-path. Check for O(1) work per point lookup and O(page size) per active
-target or prune batch. Report any failure even if every plan uses indexes.
-Two sizes test the stated workloads and cannot prove a bound for all inputs.
+Require positive work and `work[5000] < 2 * work[100]` for every point
+lookup, unrelated history, matching history by other authors (including
+held roles) and bounded prune. Check for O(1) work per point lookup and
+O(page size) per active target or prune batch. Report every failure even
+if all queries use indexes.
+
+When a joined table supplies the filter that excludes the caller's own
+writes, measure that cost separately. Put K consecutive self-authored rows
+before the same visible results. Hold other users' rows fixed, vary K, then
+hold K fixed and grow unrelated and other-author histories. Record both
+counts and plans for each comparison. An O(K) cost qualifies only if the
+extra visits are confined to the caller's excluded writes. Disclose the
+measurements and bound in both the receipt and PR description and obtain
+explicit acceptance from the 🦁 Lead or owner. Otherwise report a failure.
+This exception never covers scanning other users' rows or sorting the
+entire history of a role.
 
 ## Return the receipt
 
@@ -71,5 +83,7 @@ node verification/tooling/nightly-sqlite-perf-do-cost.ts --rows 50000
 Use `--json` for the workflow receipt. The runner compares local SQLite
 and local workerd using synthetic data. An inbox result of
 `pending_migration_0004_workspace_post_addressees` means the indexed inbox
-has no measurement on that schema. The nightly sample covers selected SQL.
+has no measurement on that schema. A prune result of
+`pending_pr1_bounded_request_log_prune` means the source still ships the
+unbounded delete. Neither pending result counts as measured coverage.
 Run the two-size check above on the change's actual caller as well.

@@ -15,10 +15,6 @@ const project = "019a0000-0000-7000-8002-000000000001";
 const deliverable = "019a0000-0000-7000-8003-000000000001";
 const cutoff = "2026-01-02T00:00:00Z";
 const admission = "SELECT 1 FROM threads WHERE id = ? AND archived = 0 LIMIT 1";
-const posts =
-  "SELECT post_id, author, body, addressees, created_at FROM workspace_posts WHERE thread_id = ? ORDER BY post_id DESC LIMIT ?";
-const prune = `DELETE FROM workspace_request_log WHERE rowid IN (
- SELECT rowid FROM workspace_request_log WHERE created_at <= ? ORDER BY created_at ASC LIMIT ${pruneLimit})`;
 const core = "crates/collaboration-central-core/src/";
 const board = core + "person_link_admission/";
 const optionsSchema = z
@@ -32,14 +28,15 @@ const optionsSchema = z
       .int()
       .min(page + 1),
     skipWorkerd: z.boolean(),
+    enforceLatencyBudget: z.boolean().default(true),
   })
   .refine(({ rows, smallRows }) => rows > smallRows, "rows must exceed small-rows");
-type Options = z.infer<typeof optionsSchema>;
+type Options = z.input<typeof optionsSchema>;
 type StoreName = "central" | "workspace" | "kek_ledger";
 type Args = readonly (string | number)[];
 const counters = z.object({ rowsRead: z.int().nonnegative(), rowsWritten: z.int().nonnegative() });
 const measurement = counters.extend({
-  plan: z.array(z.string()).nonempty(),
+  plan: z.array(z.string()),
   rowCount: z.int().nonnegative(),
   elapsedMs: z.number().nonnegative(),
 });
@@ -60,12 +57,15 @@ interface Query {
   readonly expected?: number;
 }
 interface CheckedResult extends Result {
+  readonly seeks: readonly string[];
+  readonly expected: number | undefined;
   readonly allowedScans: Readonly<Record<string, string>>;
 }
 interface Sample {
   readonly rows: number;
   readonly migrations: Record<StoreName, string[]>;
   readonly probes: Record<string, CheckedResult>;
+  readonly workspace_request_log_prune_probe: "measured" | "pending_pr1_bounded_request_log_prune";
   readonly board_inbox_indexed_probe:
     | "measured"
     | "pending_migration_0004_workspace_post_addressees";
@@ -83,10 +83,10 @@ interface SizeReceipt {
 }
 interface Receipt {
   readonly violations: readonly string[];
-  readonly samples: readonly SizeReceipt[];
-  readonly lookupLatencyRatio: number;
+  readonly samples: readonly [SizeReceipt, SizeReceipt];
+  readonly lookupLatencyRatio: number | null;
   readonly lookupBudgetMs: number;
-  readonly rowsReadRatios: Readonly<Record<string, number>>;
+  readonly rowsReadRatios: Readonly<Record<string, number | null>>;
 }
 
 function source(path: string): string {
@@ -110,15 +110,16 @@ export function assertQueryPlanHasNoForbiddenScan(
   allowed: Readonly<Record<string, string>> = {},
 ): void {
   if (plan.length === 0) throw new Error("No query plan");
+  const scans: string[] = [];
   for (const raw of plan) {
     const step = raw.trim();
     if (!/^SCAN\b/i.test(step)) continue;
     const normalized = step
       .replace(/\(subquery-\d+\)/, "(subquery)")
       .replace(/ VIRTUAL TABLE INDEX \d+:.*$/, " VIRTUAL TABLE");
-    if (!Object.hasOwn(allowed, normalized) || !allowed[normalized])
-      throw new Error(`Unexplained ${step}`);
+    if (!Object.hasOwn(allowed, normalized) || !allowed[normalized]) scans.push(step);
   }
+  if (scans.length) throw new Error(`Unexplained ${scans.join(" | ")}`);
 }
 
 function nativeStore(db: DatabaseSync): Store {
@@ -239,7 +240,7 @@ async function migrate(store: Store, name: StoreName): Promise<string[]> {
   return files;
 }
 
-function measureAdmission(rows: number): Timing {
+function measureAdmission(rows: number, violations: string[]): Timing {
   const db = new DatabaseSync(":memory:");
   try {
     db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER, rollout_path TEXT,
@@ -260,23 +261,26 @@ function measureAdmission(rows: number): Timing {
       .prepare("EXPLAIN QUERY PLAN " + admission)
       .all(id)
       .map((r): string => z.string().parse(r.detail));
-    assertQueryPlanHasNoForbiddenScan(plan);
+    collect(violations, `state_5 at ${rows}`, () => assertQueryPlanHasNoForbiddenScan(plan));
     if (
       !plan.some(
         (step) => step.startsWith("SEARCH threads USING INDEX ") && step.includes("(id=?)"),
       )
     )
-      throw new Error("No active thread seek");
+      violations.push(`state_5 at ${rows}: No active thread seek`);
     const lookup = db.prepare(admission);
-    if (!lookup.get(id) || lookup.get("missing")) throw new Error("Incorrect thread lookup");
+    if (!lookup.get(id) || lookup.get("missing"))
+      violations.push(`state_5 at ${rows}: Incorrect thread lookup`);
     // Median of five warmed batches reduces scheduler noise without hiding scans.
     const lookups = 200;
+    let missing = 0;
     const samples = Array.from({ length: 5 }, (): number => {
       const start = performance.now();
-      for (let n = 0; n < lookups; n++) if (!lookup.get(id)) throw new Error("Lost active thread");
+      for (let n = 0; n < lookups; n++) if (!lookup.get(id)) missing++;
       return performance.now() - start;
     }).sort((a, b) => a - b);
-    return { plan, lookups, elapsedMs: z.number().positive().parse(samples[2]) };
+    if (missing) violations.push(`state_5 at ${rows}: missed ${missing} lookups`);
+    return { plan, lookups, elapsedMs: z.number().nonnegative().parse(samples[2]) };
   } finally {
     db.close();
   }
@@ -339,7 +343,56 @@ function centralQueries(): Query[] {
   ];
 }
 
-function workspaceQueries(rows: number): Query[] {
+// Only decode the continuation escapes used by these Rust literals.
+// Reject unfamiliar syntax instead of benchmarking a different statement.
+function rustSql(literal: string | undefined, owner: string): string {
+  const sql = literal?.replace(/\\\r?\n\s*/gu, "");
+  if (!sql?.trim() || sql.includes("\\")) throw new Error("Missing or unsupported SQL in " + owner);
+  return sql;
+}
+
+export function postsByThreadSql(rust: string): string {
+  const [literal, ...others] = rust.matchAll(
+    /^\s*const\s+POSTS_DESCENDING_FIRST_PAGE_SQL:\s*&str\s*=\s*"([^"]*)"\s*;/gmu,
+  );
+  if (others.length) throw new Error("Ambiguous descending posts query");
+  return rustSql(literal?.[1], "board_reads.rs::POSTS_DESCENDING_FIRST_PAGE_SQL");
+}
+
+export function requestLogPruneSql(rust: string): string | undefined {
+  const body = rust.match(/^pub fn retain_workspace_request\([\s\S]*?^\}/mu)?.[0];
+  const statements = body?.matchAll(
+    /^\s*sql:\s*"(DELETE FROM workspace_request_log\b[^"]*)"\s*,/gmu,
+  );
+  const [first, ...others] = statements ?? [];
+  const sql = rustSql(first?.[1], "workspace_request_log.rs::retain_workspace_request");
+  if (others.length) throw new Error("Ambiguous workspace request prune");
+  const normalized = sql.replace(/\s+/gu, " ").trim();
+  if (/^DELETE FROM workspace_request_log WHERE created_at\s*<=\s*\?$/iu.test(normalized))
+    return undefined;
+  if (
+    !/^DELETE FROM workspace_request_log WHERE rowid IN\s*\(\s*SELECT rowid FROM workspace_request_log WHERE created_at\s*<=\s*\? ORDER BY created_at ASC LIMIT 64\s*\)$/iu.test(
+      normalized,
+    )
+  )
+    throw new Error("Unexpected workspace request prune shape");
+  return sql;
+}
+
+function pruneQuery(sql: string): Query {
+  return {
+    name: "prune",
+    sql,
+    args: [cutoff],
+    seeks: [
+      "SEARCH workspace_request_log USING INTEGER PRIMARY KEY",
+      "USING COVERING INDEX request_log_age",
+    ],
+    expected: 0,
+  };
+}
+
+function workspaceQueries(rows: number, prune: string | undefined): Query[] {
   const seats = { "SCAN m": "Seats for one indexed thread" };
   const pending = "Intermediate rows from the limited change page";
   return [
@@ -387,21 +440,12 @@ function workspaceQueries(rows: number): Query[] {
     },
     {
       name: "posts_by_thread",
-      sql: posts,
+      sql: postsByThreadSql(source(board + "board_reads.rs")),
       args: [thread, page],
       seeks: ["SEARCH workspace_posts USING INDEX posts_by_thread"],
       expected: page,
     },
-    {
-      name: "prune",
-      sql: prune,
-      args: [cutoff],
-      seeks: [
-        "SEARCH workspace_request_log USING INTEGER PRIMARY KEY",
-        "USING COVERING INDEX request_log_age",
-      ],
-      expected: 0,
-    },
+    ...(prune ? [pruneQuery(prune)] : []),
   ];
 }
 
@@ -505,25 +549,39 @@ function checkWalks(plan: readonly string[], cursor: boolean): void {
   }
 }
 
-async function checkQuery(store: Store, query: Query): Promise<CheckedResult> {
-  const { name, sql, args, seeks, scans = {}, expected } = query;
-  const result = await store.probe(sql, args);
+function collect(violations: string[], label: string, check: () => void): void {
   try {
-    assertQueryPlanHasNoForbiddenScan(result.plan, scans);
-    for (const seek of seeks)
-      if (!result.plan.some((line) => line.includes(seek))) throw new Error("Missing " + seek);
-    if (expected !== undefined && result.rowCount !== expected)
-      throw new Error(`Expected ${expected} rows, received ${result.rowCount}`);
-    const inbox = name.startsWith("board_inbox");
-    if (inbox) checkWalks(result.plan, name === "board_inbox_cursor");
-
-    if (result.rowsRead === 0 && (expected ?? 0) > 0) throw new Error("Missing read count");
-    if (name === "prune" && result.plan.some((step) => step.includes("TEMP B-TREE")))
-      throw new Error("Prune must follow index order");
-    return { ...result, allowedScans: scans };
-  } catch (cause) {
-    throw new Error(`${name}: ${String(cause)} ${JSON.stringify(result)}`, { cause });
+    check();
+  } catch (error: unknown) {
+    violations.push(`${label}: ${String(error)}`);
   }
+}
+
+async function measureQuery(store: Store, query: Query): Promise<CheckedResult> {
+  const result = await store.probe(query.sql, query.args);
+  return {
+    ...result,
+    allowedScans: query.scans ?? {},
+    seeks: query.seeks,
+    expected: query.expected,
+  };
+}
+
+function checkQuery(name: string, result: CheckedResult, violations: string[]): void {
+  const { plan, allowedScans, seeks, expected, rowCount, rowsRead, rowsWritten } = result;
+  collect(violations, name, () => assertQueryPlanHasNoForbiddenScan(plan, allowedScans));
+  for (const seek of seeks) {
+    if (!plan.some((line) => line.includes(seek))) violations.push(`${name}: Missing ${seek}`);
+  }
+  if (expected !== undefined && rowCount !== expected)
+    violations.push(`${name}: Expected ${expected} rows, received ${rowCount}`);
+  if (name.startsWith("board_inbox"))
+    collect(violations, name, () => checkWalks(plan, name === "board_inbox_cursor"));
+  if (name === "prune" && plan.some((step) => step.includes("TEMP B-TREE")))
+    violations.push("Prune must follow index order");
+  if (rowsRead === 0 && (expected ?? 0) > 0) violations.push(`${name}: Missing read count`);
+  if (rowsRead !== null)
+    collect(violations, name, () => assertRowBudget(name, rowsRead, rowsWritten));
 }
 
 async function inboxPages(
@@ -546,7 +604,7 @@ async function inboxPages(
     "deliverable_roles_active_by_holder",
     "RECURSIVE STEP",
   ];
-  const first = await checkQuery(store, {
+  const first = await measureQuery(store, {
     name: "board_inbox",
     sql: sql(false),
     args: [reader, page],
@@ -554,7 +612,7 @@ async function inboxPages(
     scans,
     expected: page,
   });
-  const cursor = await checkQuery(store, {
+  const cursor = await measureQuery(store, {
     name: "board_inbox_cursor",
     sql: sql(true),
     args: [reader, before, page],
@@ -594,13 +652,44 @@ export async function runBoardInboxProbeOnSyntheticSchema(
       CREATE INDEX deliverable_roles_active_by_holder ON workspace_deliverable_roles(holder,deliverable_id,role) WHERE ended_at IS NULL;`);
     await seedWorkspace(store, rows);
     await seedInbox(store, rows);
-    return await inboxPages(store, rows, synthetic);
+    const pages = await inboxPages(store, rows, synthetic);
+    const violations: string[] = [];
+    checkQuery("board_inbox", pages.first, violations);
+    checkQuery("board_inbox_cursor", pages.cursor, violations);
+    if (violations.length) throw new Error(violations.join("\n"));
+    return pages;
   } finally {
     db.close();
   }
 }
 
-async function measureStores(rows: number, runtime?: Miniflare): Promise<Sample> {
+export async function runBoundedPruneProbeOnSyntheticSql(
+  sql: string,
+  rows: number,
+): Promise<CheckedResult> {
+  z.int().positive().parse(rows);
+  const db = new DatabaseSync(":memory:");
+  try {
+    const store = nativeStore(db);
+    await migrate(store, "workspace");
+    await seedWorkspace(store, rows);
+    const result = await measureQuery(store, pruneQuery(sql));
+    const violations: string[] = [];
+    checkQuery("prune", result, violations);
+    if (result.rowsWritten !== Math.min(rows, pruneLimit)) violations.push("Incorrect prune count");
+    if (violations.length) throw new Error(violations.join("\n"));
+    return result;
+  } finally {
+    db.close();
+  }
+}
+
+async function measureStores(
+  rows: number,
+  violations: string[],
+  runtime?: Miniflare,
+): Promise<Sample> {
+  const prune = requestLogPruneSql(source("crates/fleet-runtime/src/workspace_request_log.rs"));
   const probes: Record<string, CheckedResult> = {};
   const migrations: Record<StoreName, string[]> = { central: [], workspace: [], kek_ledger: [] };
   let indexed = false;
@@ -616,7 +705,7 @@ async function measureStores(rows: number, runtime?: Miniflare): Promise<Sample>
         await store.exec(
           `INSERT INTO organization_roster VALUES ('${reader}','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
         );
-        probes.roster = await checkQuery(store, {
+        probes.roster = await measureQuery(store, {
           name: "roster",
           sql: "SELECT created_at FROM organization_roster WHERE id=?",
           args: [reader],
@@ -639,16 +728,18 @@ async function measureStores(rows: number, runtime?: Miniflare): Promise<Sample>
           throw new Error("Migration 0004 did not install the inbox index");
         }
       }
-      const queries = name === "central" ? centralQueries() : workspaceQueries(rows);
-      for (const query of queries) probes[query.name] = await checkQuery(store, query);
+      const queries = name === "central" ? centralQueries() : workspaceQueries(rows, prune);
+      for (const query of queries) probes[query.name] = await measureQuery(store, query);
       if (name === "workspace") {
-        const removed = Math.min(rows, pruneLimit);
+        const removed = prune ? Math.min(rows, pruneLimit) : 0;
         const counts = await store.probe(
           "SELECT 1 WHERE (SELECT count(*) FROM workspace_posts)=? AND (SELECT count(*) FROM workspace_request_log)=?",
           [indexed ? 2 * rows : rows, rows - removed],
         );
         if (counts.rowCount !== 1 || (probes.prune?.rowsWritten ?? 0) < removed)
-          throw new Error("Incorrect seed or prune count");
+          violations.push(
+            `${runtime ? "workerd" : "native"} at ${rows}: Incorrect seed or prune count`,
+          );
       }
     } finally {
       db?.close();
@@ -658,23 +749,28 @@ async function measureStores(rows: number, runtime?: Miniflare): Promise<Sample>
     rows,
     migrations,
     probes,
+    workspace_request_log_prune_probe: prune ? "measured" : "pending_pr1_bounded_request_log_prune",
     board_inbox_indexed_probe: indexed
       ? "measured"
       : "pending_migration_0004_workspace_post_addressees",
   };
 }
 
-function readRatios(small?: Sample, large?: Sample): Record<string, number> {
-  const ratios: Record<string, number> = {};
-  if (!small || !large) return ratios;
-  for (const [name, result] of Object.entries(large.probes)) {
-    const baseline = small.probes[name]?.rowsRead ?? 0;
-    const measured = result.rowsRead ?? 0;
-    try {
-      ratios[name] = assertScalingWithinBudget(baseline, measured);
-    } catch (cause) {
-      throw new Error(`${name}: ${String(cause)}`, { cause });
-    }
+function readRatios(samples: Receipt["samples"], violations: string[]): Receipt["rowsReadRatios"] {
+  const [small, large] = samples;
+  const ratios: Record<string, number | null> = {};
+  if (!small.workerd && !large.workerd) return ratios;
+  const names = new Set([
+    ...Object.keys(small.workerd?.probes ?? {}),
+    ...Object.keys(large.workerd?.probes ?? {}),
+  ]);
+  for (const name of names) {
+    const baseline = small.workerd?.probes[name]?.rowsRead ?? 0;
+    const measured = large.workerd?.probes[name]?.rowsRead ?? 0;
+    ratios[name] = baseline > 0 ? measured / baseline : null;
+    collect(violations, name, () => {
+      assertScalingWithinBudget(baseline, measured);
+    });
   }
   return ratios;
 }
@@ -689,44 +785,57 @@ export function assertRowBudget(name: string, rowsRead: number, rowsWritten: num
   }
 }
 
+// Keep the observations even if several independent checks reject the same query.
+export function evaluateSamples(
+  samples: Receipt["samples"],
+  enforceLatencyBudget: boolean,
+  prior: readonly string[] = [],
+): Receipt {
+  const violations = [...prior];
+  const [small, large] = samples;
+  const lookupLatencyRatio =
+    small.state_5.elapsedMs > 0 ? large.state_5.elapsedMs / small.state_5.elapsedMs : null;
+  // A warmed batch of 200 lookups can take a fraction of a millisecond.
+  const lookupBudgetMs = Math.max(2, 2 * small.state_5.elapsedMs);
+  if (enforceLatencyBudget && large.state_5.elapsedMs >= lookupBudgetMs)
+    violations.push("Active-thread latency exceeded its budget");
+  for (const sample of samples) {
+    for (const host of ["native", "workerd"] as const) {
+      const hostSample = sample[host];
+      if (!hostSample) continue;
+      const problems: string[] = [];
+      for (const [name, result] of Object.entries(hostSample.probes)) {
+        if (host === "workerd" && result.rowsRead === null)
+          problems.push(`${name}: Missing workerd rowsRead`);
+        checkQuery(name, result, problems);
+      }
+      violations.push(...problems.map((message) => `${host} at ${sample.rows} rows: ${message}`));
+    }
+  }
+  const rowsReadRatios = readRatios(samples, violations);
+  return { violations, lookupBudgetMs, samples, lookupLatencyRatio, rowsReadRatios };
+}
+
 export async function runBenchmarks(input: Options): Promise<Receipt> {
   const options = optionsSchema.parse(input);
+  const violations: string[] = [];
   const runtime = options.skipWorkerd ? undefined : await startWorker();
   try {
     const measure = async (rows: number): Promise<SizeReceipt> => {
-      const state_5 = measureAdmission(rows);
-      const native = await measureStores(rows);
+      const state_5 = measureAdmission(rows, violations);
+      const native = await measureStores(rows, violations);
       if (!runtime) return { rows, state_5, native };
-      const workerd = await measureStores(rows, runtime);
-      if (native.board_inbox_indexed_probe !== workerd.board_inbox_indexed_probe)
-        throw new Error("Migration mismatch");
+      const workerd = await measureStores(rows, violations, runtime);
+      if (
+        native.board_inbox_indexed_probe !== workerd.board_inbox_indexed_probe ||
+        native.workspace_request_log_prune_probe !== workerd.workspace_request_log_prune_probe
+      )
+        violations.push(`Migration or query mismatch at ${rows} rows`);
       return { rows, state_5, native, workerd };
     };
     const small = await measure(options.smallRows);
     const large = await measure(options.rows);
-    const lookupLatencyRatio = large.state_5.elapsedMs / small.state_5.elapsedMs;
-    // A 200-lookup batch can finish in a fraction of one millisecond.
-    const lookupBudgetMs = Math.max(2, 2 * small.state_5.elapsedMs);
-    const violations: string[] = [];
-    if (large.state_5.elapsedMs >= lookupBudgetMs)
-      violations.push("Active-thread latency exceeded its budget");
-    for (const sample of [small, large]) {
-      for (const [name, result] of Object.entries(sample.workerd?.probes ?? {})) {
-        if (result.rowsRead === null) throw new Error("Missing workerd rowsRead for " + name);
-        try {
-          assertRowBudget(name, result.rowsRead, result.rowsWritten);
-        } catch (error) {
-          violations.push(`At ${sample.rows} rows: ${String(error)}`);
-        }
-      }
-    }
-    return {
-      violations,
-      lookupBudgetMs,
-      samples: [small, large],
-      lookupLatencyRatio,
-      rowsReadRatios: readRatios(small.workerd, large.workerd),
-    };
+    return evaluateSamples([small, large], options.enforceLatencyBudget, violations);
   } finally {
     await runtime?.dispose();
   }
@@ -746,6 +855,7 @@ async function main(): Promise<void> {
       rows: values.rows,
       smallRows: values["small-rows"],
       skipWorkerd: values["skip-workerd"],
+      enforceLatencyBudget: true,
     }),
   );
   console.log(JSON.stringify(report, null, values.json ? undefined : 2));
