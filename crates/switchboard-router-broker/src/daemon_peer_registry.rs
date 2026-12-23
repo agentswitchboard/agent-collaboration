@@ -4,7 +4,6 @@ use crate::{
         Algorithm, BrokerPeerRecord, FeedRefusal, PeerDirectoryBrokerEvent as Event,
         RegistrationReply,
     },
-    cdhash_manifest::lowercase_hex,
     peer_pop,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -144,6 +143,15 @@ impl DirectorySubscription {
             },
         })
     }
+}
+
+fn lowercase_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 pub(crate) struct Challenge {

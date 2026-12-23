@@ -1,4 +1,4 @@
-use super::{Check, PeerAuthError::Rejected, PeerPolicy, VerifiedPeer};
+use super::{Check, PeerAuthError::Rejected, PeerPolicy, ReleaseVersion, VerifiedPeer};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::ptr::{null, null_mut};
 type Ref = *const std::ffi::c_void;
@@ -14,6 +14,7 @@ unsafe extern "C" {
     static kSecCodeInfoUnique: Ref;
     static kSecCodeInfoEntitlements: Ref;
     static kSecCodeInfoEntitlementsDict: Ref;
+    static kSecCodeInfoPList: Ref;
     fn SecCodeCopyGuestWithAttributes(host: Ref, attrs: Ref, flags: u32, out: Output) -> i32;
     fn SecCodeCheckValidityWithErrors(code: Ref, flags: u32, req: Ref, error: Output) -> i32;
     fn SecStaticCodeCreateWithPath(url: Ref, flags: u32, out: Output) -> i32;
@@ -33,6 +34,10 @@ unsafe extern "C" {
     fn CFNumberGetValue(n: Ref, kind: isize, out: *mut i64) -> u8;
     fn CFDataGetLength(d: Ref) -> isize;
     fn CFDataGetBytePtr(d: Ref) -> *const Hash;
+    fn CFGetTypeID(value: Ref) -> usize;
+    fn CFDictionaryGetTypeID() -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFStringGetCString(s: Ref, buf: *mut std::ffi::c_char, n: isize, enc: u32) -> u8;
 }
 struct Owned(Ref);
 impl Drop for Owned {
@@ -55,12 +60,33 @@ fn copied(call: impl FnOnce(Output) -> i32) -> Check<Owned> {
 fn require(valid: bool) -> Check<()> {
     valid.then_some(()).ok_or(Rejected)
 }
+const UTF8: u32 = 0x0800_0100;
 fn string(text: &str) -> Check<Owned> {
     #[expect(unsafe_code, reason = "copies UTF-8 slice")]
     unsafe {
         let key = std::ffi::CString::new(text).map_err(|_| Rejected)?;
-        owned(CFStringCreateWithCString(null(), key.as_ptr(), 0x08000100))
+        owned(CFStringCreateWithCString(null(), key.as_ptr(), UTF8))
     }
+}
+/// Reads `CFBundleShortVersionString` from the signing dictionary's
+/// `kSecCodeInfoPList`, which the signature's Info.plist slot seals.
+fn sealed_bundle_version(info: &Owned) -> Check<ReleaseVersion> {
+    let mut text = [0u8; 64];
+    #[expect(unsafe_code, reason = "CF values borrowed from info; text copied")]
+    unsafe {
+        let plist = CFDictionaryGetValue(info.0, kSecCodeInfoPList);
+        require(!plist.is_null() && CFGetTypeID(plist) == CFDictionaryGetTypeID())?;
+        let key = string("CFBundleShortVersionString")?;
+        let raw = CFDictionaryGetValue(plist, key.0);
+        require(!raw.is_null() && CFGetTypeID(raw) == CFStringGetTypeID())?;
+        let (buf, n) = (text.as_mut_ptr().cast(), text.len().cast_signed());
+        require(CFStringGetCString(raw, buf, n, UTF8) != 0)?;
+    }
+    let text = std::ffi::CStr::from_bytes_until_nul(&text).map_err(|_| Rejected)?;
+    text.to_str()
+        .map_err(|_| Rejected)?
+        .parse()
+        .map_err(|_| Rejected)
 }
 fn requirement(id: &str, team: &str) -> Check<Owned> {
     let valid_id = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
@@ -167,9 +193,15 @@ fn signing_identity(code: &Owned, live: bool, rule: &PeerPolicy<'_>) -> Check<Ha
         let hash = *CFDataGetBytePtr(digest).as_ref().ok_or(Rejected)?;
         let pins = rule.allowed_cdhashes;
         require(pins.is_none_or(|set| set.contains(&hash)))?;
+        if let Some(min) = rule.min_version {
+            require(sealed_bundle_version(&info)? >= min)?;
+        }
         Ok(hash)
     }
 }
+#[cfg(test)]
+#[path = "sealed_bundle_version_test.rs"]
+mod sealed_bundle_version_tests;
 #[cfg(test)]
 #[path = "macos_security_test.rs"]
 mod tests;

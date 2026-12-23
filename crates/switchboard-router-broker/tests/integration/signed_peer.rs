@@ -5,6 +5,7 @@ fn policy() -> PeerPolicy<'static> {
         identifier: "dev.shravansunder.test.integration",
         team_id: "974QD84WVC",
         allowed_cdhashes: None,
+        min_version: None,
         require_hardened_runtime: true,
         require_empty_entitlements: true,
         allowed_entitlements: &[],

@@ -100,8 +100,27 @@ impl PersonMintService {
                 .ok()
                 .filter(|target| target.matches_enrollment(&organization.to_string(), &deployment))
                 .and_then(|target| {
-                    let home = switchboard_local_peer_auth::current_user_home().ok()?;
-                    let store = Arc::new(LoginKeychainCredential::for_target(&target, &home));
+                    #[cfg(debug_assertions)]
+                    use central_person_link_client::FleetCredentialStore;
+                    #[cfg(all(target_os = "macos", debug_assertions))]
+                    let store: Arc<dyn FleetCredentialStore> = {
+                        use crate::debug_file_credential::{
+                            DebugCredentialLookup, DebugFileFleetCredentialStore,
+                        };
+                        match DebugFileFleetCredentialStore::try_for_isolated_root(root) {
+                            DebugCredentialLookup::Ready(store) => Arc::new(store),
+                            DebugCredentialLookup::Rejected => return None,
+                            DebugCredentialLookup::Absent => {
+                                let home = switchboard_local_peer_auth::current_user_home().ok()?;
+                                Arc::new(LoginKeychainCredential::for_target(&target, &home))
+                            }
+                        }
+                    };
+                    #[cfg(all(target_os = "macos", not(debug_assertions)))]
+                    let store = {
+                        let home = switchboard_local_peer_auth::current_user_home().ok()?;
+                        Arc::new(LoginKeychainCredential::for_target(&target, &home))
+                    };
                     let client = PersonLinkClient::new(target, store, clock.clone()).ok()?;
                     Some(Arc::new(client) as Arc<dyn PersonMintPort>)
                 })
