@@ -1,139 +1,74 @@
 use super::*;
-use std::{
-    fs,
-    os::unix::fs::{PermissionsExt, symlink},
-};
-
-fn private_dir() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    dir
-}
-#[test]
-fn trust_is_unprovisioned_or_verified_with_the_supplied_public_key() {
-    let (mut raw, sig, key) = crate::cdhash_manifest::tests::signed_fixture();
-    let dir = private_dir();
-    let load = |key| load_release_authenticator(dir.path(), key);
-    assert!(matches!(
-        load(None),
-        Err(ReleaseTrustError::UnprovisionedKey)
-    ));
-    assert!(matches!(
-        load(Some(&key)),
-        Err(ReleaseTrustError::MissingManifest)
-    ));
-    let path = dir.path().join(TUI_CDHASH_MANIFEST_FILE);
-    std::fs::write(&path, &raw).unwrap();
-    std::fs::write(dir.path().join(TUI_CDHASH_MANIFEST_SIG_FILE), sig).unwrap();
-    assert!(load(Some(&key)).is_ok());
-    raw.push(b' ');
-    std::fs::write(path, raw).unwrap();
-    assert!(matches!(
-        load(Some(&key)),
-        Err(ReleaseTrustError::InvalidManifest)
-    ));
-}
 
 #[test]
-fn manifest_and_signature_require_private_directories_and_bounded_regular_files() {
-    let (raw, sig, key) = crate::cdhash_manifest::tests::signed_fixture();
-    for (name, data) in [
-        (TUI_CDHASH_MANIFEST_FILE, &raw),
-        (TUI_CDHASH_MANIFEST_SIG_FILE, &sig),
+fn release_policies_pin_team_identity_and_each_peers_own_floor_without_cdhashes() {
+    let expected = [
+        (
+            PeerBinary::Gateway,
+            "dev.shravansunder.agentstudio-gateway",
+            MIN_GATEWAY_VERSION,
+        ),
+        (
+            PeerBinary::Daemon,
+            "dev.shravansunder.agentstudio-daemon",
+            MIN_DAEMON_VERSION,
+        ),
+    ];
+    for (peer, identifier, floor) in expected {
+        let policy = release_policy_for(peer);
+        assert_eq!(policy.identifier, identifier);
+        assert_eq!(policy.team_id, "974QD84WVC");
+        assert!(policy.allowed_cdhashes.is_none());
+        assert_eq!(policy.min_version, Some(floor));
+        assert!(policy.require_hardened_runtime);
+        assert!(policy.require_empty_entitlements);
+        assert!(policy.allowed_entitlements.is_empty());
+
+        let release = MacOsPeerAuthenticator::for_release();
+        let built = release.policy_for(peer);
+        assert_eq!(built.identifier, identifier);
+        assert_eq!(built.min_version, Some(floor));
+        assert!(built.allowed_cdhashes.is_none());
+    }
+    assert_eq!(MIN_GATEWAY_VERSION, ReleaseVersion::new(0, 1, 0));
+    assert_eq!(MIN_DAEMON_VERSION, ReleaseVersion::new(0, 1, 0));
+    assert_eq!(
+        PeerBinary::ALL.map(PeerBinary::role),
+        [BrokerRole::Gateway, BrokerRole::Daemon]
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn debug_policies_use_debug_identifiers_without_a_version_floor() {
+    let debug = MacOsPeerAuthenticator::for_debug();
+    for (peer, identifier) in [
+        (
+            PeerBinary::Gateway,
+            "dev.shravansunder.agentstudio-gateway.debug",
+        ),
+        (
+            PeerBinary::Daemon,
+            "dev.shravansunder.agentstudio-daemon.debug",
+        ),
     ] {
-        let dir = private_dir();
-        let load = |path: &std::path::Path| load_release_authenticator(path, Some(&key));
-        let missing = || {
-            assert!(matches!(
-                load(dir.path()),
-                Err(ReleaseTrustError::MissingManifest)
-            ))
-        };
-        fs::write(dir.path().join(TUI_CDHASH_MANIFEST_FILE), &raw).unwrap();
-        fs::write(dir.path().join(TUI_CDHASH_MANIFEST_SIG_FILE), &sig).unwrap();
-        assert!(load(dir.path()).is_ok());
-
-        let alias = dir.path().join("alias");
-        symlink(dir.path(), &alias).unwrap();
-        assert!(matches!(
-            load(&alias),
-            Err(ReleaseTrustError::MissingManifest)
-        ));
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-        missing();
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-
-        let path = dir.path().join(name);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
-        missing();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::write(
-            &path,
-            vec![0; crate::cdhash_manifest::MAX_MANIFEST_FILE_BYTES + 1],
-        )
-        .unwrap();
-        missing();
-        let target = dir.path().join("real");
-        fs::write(&target, data).unwrap();
-        fs::remove_file(&path).unwrap();
-        symlink(&target, &path).unwrap();
-        missing();
-        fs::remove_file(&path).unwrap();
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&path)
-                .status()
-                .unwrap()
-                .success()
-        );
-        missing();
+        let policy = debug.policy_for(peer);
+        assert_eq!(policy.identifier, identifier);
+        assert_eq!(policy.team_id, TEAM);
+        assert!(policy.allowed_cdhashes.is_none());
+        assert!(policy.min_version.is_none());
+        assert!(policy.require_hardened_runtime);
+        assert!(policy.require_empty_entitlements);
     }
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 #[test]
-fn manifest_accepts_the_apple_tmp_alias_but_rejects_a_nested_symlink() {
-    let root = tempfile::tempdir_in("/tmp").unwrap();
-    let parent = root.path().join("real");
-    let directory = parent.join("broker");
-    fs::create_dir_all(&directory).unwrap();
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
-    let (raw, sig, key) = crate::cdhash_manifest::tests::signed_fixture();
-    fs::write(directory.join(TUI_CDHASH_MANIFEST_FILE), raw).unwrap();
-    fs::write(directory.join(TUI_CDHASH_MANIFEST_SIG_FILE), sig).unwrap();
-    let alias = root.path().join("alias");
-    symlink(&parent, &alias).unwrap();
-
-    assert!(directory.starts_with("/tmp"));
-    assert!(load_release_authenticator(&directory, Some(&key)).is_ok());
-    assert!(matches!(
-        load_release_authenticator(&alias.join("broker"), Some(&key)),
-        Err(ReleaseTrustError::MissingManifest)
-    ));
-}
-
-#[test]
-fn shared_install_directory_accepts_the_exact_byte_limit_but_rejects_group_writes() {
-    use crate::cdhash_manifest::MAX_MANIFEST_FILE_BYTES;
-    let dir = private_dir();
-    let file = dir.path().join(TUI_CDHASH_MANIFEST_FILE);
-    let bytes = vec![42; MAX_MANIFEST_FILE_BYTES];
-    fs::write(&file, &bytes).unwrap();
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-    let access = ManifestDirAccess::SameUserOrRootNonWritableDir;
-    let opened = access.open_directory(dir.path()).unwrap();
-    assert_eq!(
-        access
-            .read_bounded_manifest_file(&opened, TUI_CDHASH_MANIFEST_FILE)
-            .unwrap(),
-        bytes
-    );
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o664)).unwrap();
-    assert!(
-        access
-            .read_bounded_manifest_file(&opened, TUI_CDHASH_MANIFEST_FILE)
-            .is_err()
-    );
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o775)).unwrap();
-    assert!(access.open_directory(dir.path()).is_err());
+fn signed_test_profile_pins_the_cdhash_without_a_version_floor() {
+    let pin = [7; 20];
+    let signed = MacOsPeerAuthenticator::signed_test_peer(pin);
+    let policy = signed.policy_for(PeerBinary::Daemon);
+    assert_eq!(policy.identifier, "dev.shravansunder.test.integration");
+    assert_eq!(policy.allowed_cdhashes, Some([pin].as_slice()));
+    assert!(policy.min_version.is_none());
 }

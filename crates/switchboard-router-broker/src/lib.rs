@@ -5,7 +5,6 @@ mod broker_sockets;
 mod broker_stream;
 pub mod broker_transport;
 pub mod broker_wire;
-pub mod cdhash_manifest;
 pub mod daemon_mcp_listener;
 pub mod daemon_peer_registry;
 #[cfg(all(unix, debug_assertions))]
@@ -14,7 +13,6 @@ mod peer_authentication;
 mod peer_pop;
 pub mod person_mint;
 mod rate_limiter;
-mod release_verifying_key;
 pub mod session_binding;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

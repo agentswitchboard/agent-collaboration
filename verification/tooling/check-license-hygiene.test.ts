@@ -7,7 +7,6 @@ import { checkLicenseFile, checkLicenseHygiene } from "./check-license-hygiene.t
 const repoRoot = resolve(import.meta.dirname, "../..");
 const template = ".github/PULL_REQUEST_TEMPLATE.md";
 const notices = "THIRD_PARTY_NOTICES.md";
-const rubric = ".agents/skills/review-codex-router/references/di-and-pq-cryptography.md";
 const manifests = [
   "providers/claude-acp/package.json",
   "review/package.json",
@@ -29,7 +28,7 @@ test("each required input is checked, while root license files are optional", ()
   const missing = checkLicenseHygiene(
     join(repoRoot, "verification/tooling/check-license-hygiene.test.ts.missing"),
   );
-  const required = ["CLA.md", template, "CONTRIBUTING.md", notices, rubric, ...manifests];
+  const required = ["CLA.md", template, "CONTRIBUTING.md", notices, ...manifests];
   assert.deepEqual(
     missing.sort(),
     required.map((path) => `${path}: missing repository file`).sort(),
@@ -99,14 +98,6 @@ for (const [path, original, replacement, finding] of mutations) {
 test("a template without the assent section fails", () => {
   assert.deepEqual(checkLicenseFile(repoRoot, template, "## Summary\n"), [
     "restore exact CLA assent",
-  ]);
-});
-
-test("the signing rubric rejects the obsolete manifest debt sentence", () => {
-  const stale =
-    "The Ed25519 and SHA-256 in `switchboard-router-broker`'s `cdhash_manifest.rs` are debt pending ML-DSA-65 replacement.";
-  assert.deepEqual(checkLicenseFile(repoRoot, rubric, contents(rubric) + stale), [
-    "obsolete manifest signing debt",
   ]);
 });
 

@@ -19,8 +19,8 @@ use crate::{
 pub use crate::{
     broker_sockets::BrokerSocketPaths,
     peer_authentication::{
-        LocalPeerAuthenticator, MacOsPeerAuthenticator, RELEASE_TUI_MANIFEST_VERIFYING_KEY,
-        ReleaseTrustError, load_release_authenticator,
+        LocalPeerAuthenticator, MIN_DAEMON_VERSION, MIN_GATEWAY_VERSION, MacOsPeerAuthenticator,
+        ReleaseVersion, TEAM,
     },
 };
 use router_clock::{ClockInstant, RuntimeClock, timeout_at};

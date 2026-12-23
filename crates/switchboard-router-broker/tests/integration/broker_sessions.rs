@@ -27,7 +27,6 @@ use switchboard_router_broker::{
         PeerDirectoryBrokerEvent as Event, RegistrationProof, RegistrationReply, read_control,
         read_feed, read_secret_frame, write_control,
     },
-    cdhash_manifest::decode_hex,
     daemon_peer_registry::DaemonPeerRegistry,
     person_mint::{MintFuture, PersonMintPort, PersonMintService},
     session_binding::SessionBindingHub,
@@ -55,6 +54,14 @@ pub(super) fn private_root() -> TempDir {
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
     root
 }
+/// Decodes the challenge nonce independently of the broker's encoder.
+fn decode_nonce(hex: &str) -> [u8; 32] {
+    assert!(hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    let byte = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    let bytes: Vec<u8> = hex.as_bytes().chunks(2).map(byte).collect();
+    bytes.try_into().unwrap()
+}
+
 fn machine() -> Uuid {
     MACHINE.parse().unwrap()
 }
@@ -221,7 +228,7 @@ impl Pair {
         else {
             panic!()
         };
-        let nonce = decode_hex::<32>(&nonce_hex).unwrap();
+        let nonce = decode_nonce(&nonce_hex);
         let message = [
             b"switchboard-daemon-peer-pop-v1\0".as_slice(),
             machine().as_bytes(),

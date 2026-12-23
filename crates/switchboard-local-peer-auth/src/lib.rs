@@ -4,12 +4,17 @@ use std::path::{Path, PathBuf};
 type Check<T> = Result<T, PeerAuthError>;
 #[cfg(target_os = "macos")]
 mod macos_security;
+mod release_version;
 #[cfg(target_os = "macos")]
 pub use macos_security::verify_connected_peer;
+pub use release_version::{MalformedReleaseVersion, ReleaseVersion};
 pub struct PeerPolicy<'a> {
     pub identifier: &'a str,
     pub team_id: &'a str,
     pub allowed_cdhashes: Option<&'a [[u8; 20]]>,
+    /// Lowest sealed `Info.plist` `CFBundleShortVersionString` accepted. `Some`
+    /// refuses a peer whose signature seals no version or a malformed one.
+    pub min_version: Option<ReleaseVersion>,
     pub require_hardened_runtime: bool,
     pub require_empty_entitlements: bool,
     pub allowed_entitlements: &'a [&'a str],

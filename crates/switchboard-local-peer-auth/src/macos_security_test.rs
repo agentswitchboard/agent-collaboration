@@ -348,6 +348,7 @@ extendedKeyUsage=codeSigning
             identifier: "dev.shravansunder.test.untrusted",
             team_id: "974QD84WVC",
             allowed_cdhashes: None,
+            min_version: None,
             require_empty_entitlements: true,
             require_hardened_runtime: true,
             allowed_entitlements: &[],

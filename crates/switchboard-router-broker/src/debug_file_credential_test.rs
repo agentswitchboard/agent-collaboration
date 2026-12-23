@@ -157,6 +157,31 @@ fn permissions_and_file_type_are_rechecked_after_selection() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn fifo_at_credential_path_is_rejected_without_blocking() -> TestResult {
+    let root = private_root()?;
+    let path = write_item(root.path(), b"first")?;
+    let store = ready_store(root.path())?;
+    fs::remove_file(&path)?;
+    let made = std::process::Command::new("/usr/bin/mkfifo")
+        .args(["-m", "600"])
+        .arg(&path)
+        .status()?;
+    if !made.success() || fs::symlink_metadata(&path)?.mode() & 0o777 != 0o600 {
+        return Err("owner-only FIFO fixture was not created".into());
+    }
+    assert_rejected(root.path());
+    // A blocking open of a FIFO with no writer never returns; run the load on
+    // its own thread so a regression fails here instead of hanging the suite.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(store.load()));
+    match receiver.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(Err(FleetCredentialError::Read)) => Ok(()),
+        Ok(other) => Err(format!("FIFO load was not refused: {other:?}").into()),
+        Err(_) => Err("loading a FIFO credential blocked".into()),
+    }
+}
+
 fn assert_inaccessible(root: &Path, store: &DebugFileFleetCredentialStore) {
     assert_rejected(root);
     assert!(matches!(store.load(), Err(FleetCredentialError::Read)));

@@ -25,20 +25,6 @@ pub(super) struct BrokerServing {
     pub(super) directory: Arc<StoredSessionReadDirectory>,
 }
 
-#[cfg(not(debug_assertions))]
-async fn authenticator(root: &Path) -> Option<MacOsPeerAuthenticator> {
-    use switchboard_router_broker::broker_transport::{
-        RELEASE_TUI_MANIFEST_VERIFYING_KEY, load_release_authenticator,
-    };
-    let dir = root.join("broker");
-    tokio::task::spawn_blocking(move || {
-        load_release_authenticator(&dir, RELEASE_TUI_MANIFEST_VERIFYING_KEY)
-    })
-    .await
-    .ok()?
-    .ok()
-}
-
 pub(super) async fn bind_broker(
     root: &Path,
     enrollment: &super::session_read_composition::ReadEnrollment,
@@ -50,9 +36,7 @@ pub(super) async fn bind_broker(
     #[cfg(debug_assertions)]
     let auth = MacOsPeerAuthenticator::for_debug();
     #[cfg(not(debug_assertions))]
-    let Some(auth) = authenticator(root).await else {
-        return Ok(None);
-    };
+    let auth = MacOsPeerAuthenticator::for_release();
     let auth = Arc::new(auth);
     let paths = BrokerSocketPaths::for_router_root(root)?;
     let store = Arc::new(Mutex::new(
