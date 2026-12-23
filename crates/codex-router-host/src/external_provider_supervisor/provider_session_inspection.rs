@@ -132,8 +132,7 @@ fn effective_work_roots(
 }
 
 /// The folders among `roots` that exist on this computer, canonical, once
-/// each in order: what the in-folder grant checks against and the agent is
-/// told. A missing root, or one that is not a folder, is left out.
+/// each in order. A missing root, or one that is not a folder, is left out.
 fn existing_folders_once(roots: impl Iterator<Item = std::path::PathBuf>) -> Vec<String> {
     let mut folders = Vec::new();
     for folder in roots

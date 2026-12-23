@@ -135,20 +135,20 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.253"
+version = "0.1.254"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-grok-account-adapter = { path = "crates/grok-account-adapter", version = "0.1.253" }
-cursor-account-adapter = { path = "crates/cursor-account-adapter", version = "0.1.253" }
-codex-account-adapter = { path = "crates/codex-account-adapter", version = "0.1.253" }
-switchboard-account-contracts = { path = "crates/switchboard-account-contracts", version = "0.1.253" }
-switchboard-account-machines = { path = "crates/switchboard-account-machines", version = "0.1.253" }
-switchboard-credential-custody = { path = "crates/switchboard-credential-custody", version = "0.1.253" }
-switchboard-account-store = { path = "crates/switchboard-account-store", version = "0.1.253" }
-switchboard-account-controller = { path = "crates/switchboard-account-controller", version = "0.1.253" }
+grok-account-adapter = { path = "crates/grok-account-adapter", version = "0.1.254" }
+cursor-account-adapter = { path = "crates/cursor-account-adapter", version = "0.1.254" }
+codex-account-adapter = { path = "crates/codex-account-adapter", version = "0.1.254" }
+switchboard-account-contracts = { path = "crates/switchboard-account-contracts", version = "0.1.254" }
+switchboard-account-machines = { path = "crates/switchboard-account-machines", version = "0.1.254" }
+switchboard-credential-custody = { path = "crates/switchboard-credential-custody", version = "0.1.254" }
+switchboard-account-store = { path = "crates/switchboard-account-store", version = "0.1.254" }
+switchboard-account-controller = { path = "crates/switchboard-account-controller", version = "0.1.254" }
 approval-request-protocol = { path = "crates/approval-request-protocol", version = "0.1.158" }
 switchboard-approval-holder = { path = "crates/switchboard-approval-holder", version = "0.1.158" }
 switchboard-approval-custody = { path = "crates/switchboard-approval-custody", version = "0.1.179" }
@@ -204,7 +204,7 @@ fleet-store-sqlx = { path = "crates/fleet-store-sqlx", version = "0.1.156" }
 router-clock = { path = "crates/router-clock", version = "0.1.136" }
 switchboard-credentials-store = { path = "crates/switchboard-credentials-store", version = "0.1.179" }
 switchboard-machine-core-store = { path = "crates/switchboard-machine-core-store", version = "0.1.158" }
-switchboard-rex-delivery = { path = "crates/switchboard-rex-delivery", version = "0.1.253" }
+switchboard-rex-delivery = { path = "crates/switchboard-rex-delivery", version = "0.1.254" }
 switchboard-message-custody = { path = "crates/switchboard-message-custody", version = "0.1.158" }
 switchboard-session-events = { path = "crates/switchboard-session-events", version = "0.1.158" }
 switchboard-session-log = { path = "crates/switchboard-session-log", version = "0.1.181" }

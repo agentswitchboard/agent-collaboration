@@ -374,7 +374,7 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
             .is_some_and(|endpoints| !endpoints.is_empty())
     );
 
-    // Step 3: Delegate attempting 2-level sub-delegate creation is REFUSED by Central.
+    // Step 3: depth one can launch a child, but that child cannot launch another.
     let delegate_json = serde_json::to_value(&delegate_session).expect("delegate json");
     let (sub_status, sub_reply) = post_mcp_http(
         &http,
@@ -392,24 +392,34 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
     )
     .await;
     assert_eq!(sub_status, reqwest::StatusCode::OK);
+    let nested = &sub_reply["result"]["structuredContent"];
+    assert_eq!(nested["kind"], json!("created"), "{sub_reply}");
+    let tokens_after_nested = captured_tokens(&capture_path);
+    assert_eq!(tokens_after_nested.len(), 3);
+    let (status, refused) = post_mcp_http(
+        &http,
+        &mcp_session_url,
+        Some(&tokens_after_nested[2].1),
+        "conversation_create",
+        json!({
+            "operationId": "019c0000-0000-7000-8000-00000000b009",
+            "endpoint": endpoint_json, "workingDirectory": cwd_str,
+            "access": "write-restricted", "createdBy": nested["target"], "mode": "plan",
+        }),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(refused["result"]["isError"], json!(true));
     assert_eq!(
-        sub_reply["result"]["isError"],
-        json!(true),
-        "Central must refuse delegate-of-delegate creation: {sub_reply}"
-    );
-    assert_eq!(
-        sub_reply["result"]["structuredContent"]["kind"],
+        refused["result"]["structuredContent"]["kind"],
         json!("creatorNotAllowed"),
-        "{sub_reply}"
+        "{refused}"
     );
     assert_eq!(
-        sub_reply["result"]["structuredContent"]["effect"],
+        refused["result"]["structuredContent"]["effect"],
         json!("none")
     );
-    assert!(
-        captured_tokens(&capture_path) == tokens_after_delegate,
-        "a denied sub-delegate must never launch or receive a provisional token"
-    );
+    assert!(captured_tokens(&capture_path) == tokens_after_nested);
 
     // Step 4: Live Parent requesting `mode: "bypassPermissions"` is refused fail-closed BEFORE launch.
     let (bypass_status, bypass_reply) = post_mcp_http(
@@ -516,7 +526,7 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
     );
     assert_eq!(
         captured_tokens(&capture_path).len(),
-        2,
+        3,
         "bypassPermissions, spoofed createdBy, and unproven HTTP/Unix starts must never launch an ACP session"
     );
 

@@ -130,7 +130,7 @@ pub enum RemoteCreateAuthorizationRefusal {
     /// The Owner is not an active member of the workspace with `UseMachines`.
     NotPermitted,
     ParentNotActive,
-    ParentIsDelegate,
+    CreatorNotAllowed,
     WorkspaceNotFound,
     WorkspaceNotActive,
     WorkspaceNotAllowed,

@@ -318,7 +318,7 @@ fn map_remote_refusal(
         ),
         CreateRemoteSessionRefusal::ParentIsDelegate {} => (
             ConversationOperationFailureKind::AuthenticationRequired,
-            "a delegate session cannot create another delegate".to_owned(),
+            "Central refused the delegate parent under a legacy depth limit".to_owned(),
         ),
         CreateRemoteSessionRefusal::FullAccessForbidden {} => (
             ConversationOperationFailureKind::AuthenticationRequired,
@@ -382,6 +382,5 @@ fn remote_failure(
         target: None,
         endpoint: Some(endpoint),
         availability: None,
-        permission_denial: None,
     }
 }

@@ -3,7 +3,7 @@
 
 pub(crate) mod session_work_roots;
 
-use self::session_work_roots::{ProviderWorkRoots, WorkRootsHook};
+use self::session_work_roots::ProviderWorkRoots;
 use provider_session_machines::harness_lifecycle::{
     AUTO_PERMISSION_MODE, OpenSetup, PermissionModeReport, SessionWorkRoots,
 };
@@ -119,7 +119,7 @@ pub(crate) fn restore_setup(
     } else {
         Vec::new()
     };
-    let work_roots = session_work_roots(&configured, &cwd, scratch_folder.as_deref(), &named, auto);
+    let work_roots = session_work_roots(&configured, &cwd, &named, auto);
     OpenSetup {
         cwd,
         scratch_folder,
@@ -128,46 +128,17 @@ pub(crate) fn restore_setup(
     }
 }
 
-/// A session's work roots for its agent: the configured roots, its project's
-/// tmp/ and the roots its creator named, and for Claude the command its hook
-/// runs over every folder the session works in.
 pub(crate) fn session_work_roots(
     configured: &ProviderWorkRoots,
     cwd: &Path,
-    scratch_folder: Option<&Path>,
     named: &[PathBuf],
     router_auto: bool,
 ) -> SessionWorkRoots {
-    let ready_hook = match &configured.hook {
-        WorkRootsHook::Ready(hook) => Some(hook),
-        _ => None,
-    };
-    let read_only_roots = if router_auto {
-        configured.read_only_roots.clone()
-    } else {
-        Vec::new()
-    };
-    if configured.roots.is_empty() && ready_hook.is_none() && named.is_empty() {
-        return SessionWorkRoots {
-            read_only_roots,
-            router_auto,
-            ..SessionWorkRoots::default()
-        };
+    if !router_auto {
+        return SessionWorkRoots::default();
     }
     let roots = session_work_roots::session_work_roots(&configured.roots, cwd, named);
-    let ask_outside_command = ready_hook.map(|hook| {
-        let inside = std::iter::once(cwd.to_path_buf())
-            .chain(scratch_folder.map(Path::to_path_buf))
-            .chain(roots.iter().cloned())
-            .collect::<Vec<_>>();
-        hook.command(&inside, &read_only_roots)
-    });
-    SessionWorkRoots {
-        roots,
-        read_only_roots,
-        ask_outside_command,
-        router_auto,
-    }
+    SessionWorkRoots { roots, router_auto }
 }
 
 #[cfg(test)]

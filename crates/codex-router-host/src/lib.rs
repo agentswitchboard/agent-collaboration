@@ -52,7 +52,6 @@ mod provider_session_scratch;
 mod provider_session_setup;
 #[cfg(any(test, feature = "test-support"))]
 pub mod provider_test_support;
-mod provider_work_roots;
 pub mod session_close_evidence;
 mod session_command_adapter;
 pub mod session_owner_calls;
@@ -91,8 +90,6 @@ mod external_provider_approval_context;
 mod provider_acp_session_loading;
 /// The command that carries an agent without HTTP MCP to the Router's MCP endpoints.
 pub use acp_client_runtime::McpStdioBridge;
-/// The agent skill folders a session in auto may read but never write (D1 R18).
-pub use acp_provider_adapters::agent_skill_read_only_roots;
 /// The Claude ACP adapter release this Router qualifies, and a read-only look at
 /// the installed one, for `codex-router doctor`.
 pub use acp_provider_adapters::{

@@ -160,6 +160,7 @@ async fn a_session_loaded_after_a_restart_gets_its_created_work_roots_back() {
     let created = router_layer(&created_receipt, "session/new");
     let restored = router_layer(&loaded_receipt, "session/load");
     assert_eq!(restored["startMode"], "auto", "{restored}");
+    assert!(restored["workRootSettings"].get("hooks").is_none());
     let directories = restored["workRootSettings"]["permissions"]["additionalDirectories"]
         .as_array()
         .expect("the restored layer names its directories")
@@ -186,7 +187,7 @@ async fn a_session_loaded_after_a_restart_gets_its_created_work_roots_back() {
 }
 
 /// Oracle: design 2.3, inspect reports the session's effective work roots in
-/// order, canonical as the in-folder grant holds them: the working folder,
+/// order, using canonical paths for the working folder,
 /// the scratch folder the agent was told about, the configured root (from
 /// `extraWorkRoots`), the project's `tmp/`, then the named root. The wrong
 /// build reports none, drops one, or reports a path as configured rather

@@ -17,8 +17,6 @@ use tokio::{
     clippy::expect_used,
     reason = "A fixture that cannot be written must fail its test."
 )]
-/// The Claude permission-mode fixture launched by Node itself, so the Host
-/// knows the Node that runs Claude's work-roots hook (D1 R18).
 fn claude_permission_fixture(root: &std::path::Path) -> (std::path::PathBuf, Vec<String>) {
     let program = node_test_fixture::fixture_program("permission-mode-agent.ts")
         .canonicalize()

@@ -139,7 +139,8 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
     let org = &target.organization_id;
     let workspace_id: WorkspaceId = SESSION_WORKSPACE.parse()?;
     let mut socket = fixture.connect_without_capabilities().await?;
-    let (parent_id, parent_secret) = register_session(&mut socket, org, "remote-parent").await?;
+    let (mut parent_id, mut parent_secret) =
+        register_session(&mut socket, org, "remote-parent").await?;
 
     // Before advertising MacCallKind::CreateSession, Central refuses as MachineDoesNotHandleCreate.
     let no_cap_reply = call::<CreateSessionRpc>(
@@ -186,13 +187,233 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
         }
     );
 
-    // Step 2: Authorized Parent->Delegate remote create dispatches CallMac(CreateSession).
-    let create_corr = send_create_session(
+    for (correlation, operation, agent) in [
+        (
+            "019f0000-0000-7000-8000-00000000e102",
+            "019f0000-0000-7000-8000-00000000e103",
+            "remote-delegate-conformance-1",
+        ),
+        (
+            "019f0000-0000-7000-8000-00000000e106",
+            "019f0000-0000-7000-8000-00000000e107",
+            "remote-delegate-conformance-2",
+        ),
+    ] {
+        // Step 2: Authorized Parent->Delegate remote create dispatches CallMac(CreateSession).
+        let create_corr = send_create_session(
+            &mut socket,
+            correlation,
+            org,
+            parent_delegate_request(
+                operation,
+                target.machine_id.clone(),
+                workspace_id.clone(),
+                &parent_id,
+                &parent_secret,
+                "acceptEdits",
+            ),
+        )
+        .await?;
+
+        let (mac_corr, exec_env) = recv_execute_create(&mut socket).await?;
+        assert_eq!(exec_env.body.operation_id, operation);
+        assert_eq!(exec_env.body.workspace_id, workspace_id);
+
+        // The original call is still waiting. Check the binding and try invalid
+        // presentations on this same socket before spending the one valid grant.
+        use central_link_protocol::session_lifecycle_rpc::CheckSessionStartEligibilityRpc;
+        use fleet_identity_protocol::{
+            CheckSessionStartEligibility, RegisterSessionRefusal as Denial,
+            SessionStartEligibility, StartAuthority,
+        };
+        let execution = fleet_identity_protocol::SessionStartExecution::new(
+            exec_env.body.operation_id.clone(),
+            exec_env.body.mode.clone(),
+            exec_env.body.access,
+        )?;
+        let proposal = CheckSessionStartEligibility {
+            execution: execution.clone(),
+            workspace_id: workspace_id.clone(),
+            agent_program: HarnessKind::Claude,
+            authority: StartAuthority::ParentGrant {
+                grant: exec_env.body.grant.clone(),
+                parent: parent_id.clone(),
+            },
+        };
+        let other: WorkspaceId = "019f0000-0000-7000-8000-00000000eeee".parse()?;
+        let mut wrong = proposal.clone();
+        wrong.workspace_id = other.clone();
+        let preflight = call::<CheckSessionStartEligibilityRpc>(&mut socket, org, wrong).await?;
+        assert_eq!(
+            answer::<CheckSessionStartEligibilityRpc>(preflight, org)?,
+            SessionStartEligibility::Refused {
+                reason: Denial::CrossWorkspaceDelegateDenied {}
+            }
+        );
+        for (kind, workspace, reason) in [
+            (
+                SessionKind::Ordinary {},
+                workspace_id.clone(),
+                Denial::CreatorNotAllowed {},
+            ),
+            (
+                SessionKind::Ordinary {},
+                other.clone(),
+                Denial::CreatorNotAllowed {},
+            ),
+            (
+                SessionKind::Delegate {
+                    parent: parent_id.clone(),
+                },
+                other,
+                Denial::CrossWorkspaceDelegateDenied {},
+            ),
+        ] {
+            let bad = RegisterFleetSession {
+                agent_session_id: "forbidden-delegate".parse()?,
+                workspace_id: Some(workspace),
+                agent_program: HarnessKind::Claude,
+                session_kind: kind,
+                creator: SessionCreator::CentralGrant {
+                    execution: execution.clone(),
+                    grant: exec_env.body.grant.clone(),
+                },
+                mode: RegisterMode::Initial {},
+                title: None,
+            };
+            let reply = call::<RegisterFleetSessionRpc>(&mut socket, org, bad).await?;
+            assert_eq!(
+                answer::<RegisterFleetSessionRpc>(reply, org)?,
+                RegisterFleetSessionReply::Refused { reason }
+            );
+        }
+        let answer_check =
+            call::<CheckSessionStartEligibilityRpc>(&mut socket, org, proposal.clone()).await?;
+        assert_eq!(
+            answer::<CheckSessionStartEligibilityRpc>(answer_check, org)?,
+            SessionStartEligibility::Eligible {
+                workspace_id: workspace_id.clone(),
+                binding: proposal.binding()?
+            }
+        );
+
+        // Target Mac consumes the single-use CentralGrant via RegisterFleetSession.
+        let child_agent_id: SessionId = agent.parse()?;
+        let reg_result = call::<RegisterFleetSessionRpc>(
+            &mut socket,
+            org,
+            RegisterFleetSession {
+                agent_session_id: child_agent_id.clone(),
+                workspace_id: Some(workspace_id.clone()),
+                agent_program: HarnessKind::Claude,
+                session_kind: SessionKind::Delegate {
+                    parent: parent_id.clone(),
+                },
+                creator: SessionCreator::CentralGrant {
+                    execution: execution.clone(),
+                    grant: exec_env.body.grant.clone(),
+                },
+                mode: RegisterMode::Initial {},
+                title: None,
+            },
+        )
+        .await?;
+        let RegisterFleetSessionReply::Registered {
+            central_session_id: child_central_id,
+            secret: child_secret,
+            ..
+        } = answer::<RegisterFleetSessionRpc>(reg_result, org)?
+        else {
+            return Err("CentralGrant RegisterFleetSession did not succeed".into());
+        };
+
+        // Single-use grant replay MUST be refused with WrongSecret.
+        let replay_result = call::<RegisterFleetSessionRpc>(
+            &mut socket,
+            org,
+            RegisterFleetSession {
+                agent_session_id: "remote-delegate-replay".parse()?,
+                workspace_id: Some(workspace_id.clone()),
+                agent_program: HarnessKind::Claude,
+                session_kind: SessionKind::Delegate {
+                    parent: parent_id.clone(),
+                },
+                creator: SessionCreator::CentralGrant {
+                    execution: execution.clone(),
+                    grant: exec_env.body.grant.clone(),
+                },
+                mode: RegisterMode::Initial {},
+                title: None,
+            },
+        )
+        .await?;
+        assert!(matches!(
+            answer::<RegisterFleetSessionRpc>(replay_result, org)?,
+            RegisterFleetSessionReply::WrongSecret {}
+        ));
+
+        // Target Mac replies Created with its distinct authoritative provider_endpoint.
+        let child_session_ref = SessionRef {
+            machine_id: target.machine_id.clone(),
+            session_id: child_agent_id,
+        };
+        let provider_endpoint = RemoteProviderEndpoint {
+            service_id: DISTINCT_SERVICE_ID.to_owned(),
+            endpoint_id: "claude-local".to_owned(),
+        };
+        send_frame(
+            &mut socket,
+            LinkFrame::Data(DataFrame::MacCallReply {
+                correlation_id: mac_corr,
+                result: Box::new(TypedCallResult::Answered {
+                    reply: ExecuteCreateSessionRpc::reply(Envelope {
+                        target: exec_env.target,
+                        body: ExecuteCreateSessionReply::Created {
+                            session: child_session_ref.clone(),
+                            central_session_id: child_central_id.clone(),
+                            provider_endpoint: provider_endpoint.clone(),
+                        },
+                    }),
+                }),
+            }),
+        )
+        .await?;
+
+        // Caller receives Created with exact committed central_session_id & authoritative providerEndpoint.
+        let created = recv_create_reply(&mut socket, &create_corr, org).await?;
+        assert_eq!(
+            created,
+            CreateRemoteSessionReply::Created {
+                target: child_session_ref,
+                central_session_id: child_central_id.clone(),
+                provider_endpoint,
+            }
+        );
+
+        // Verify Central's owning SQLite store persisted the actor_delegates edge.
+        let rows = fixture
+        .read(Statement {
+            sql: "SELECT delegate_session_id, parent_session_id FROM actor_delegates WHERE delegate_session_id = ?",
+            args: vec![SqlValue::Text(child_central_id.to_string())],
+        })
+        .await?
+        .rows;
+        assert_eq!(
+            rows,
+            vec![vec![
+                SqlValue::Text(child_central_id.to_string()),
+                SqlValue::Text(parent_id.to_string()),
+            ]]
+        );
+
+        parent_id = child_central_id;
+        parent_secret = child_secret;
+    }
+    let refused = call::<CreateSessionRpc>(
         &mut socket,
-        "019f0000-0000-7000-8000-00000000e102",
         org,
         parent_delegate_request(
-            "019f0000-0000-7000-8000-00000000e103",
+            "019f0000-0000-7000-8000-00000000e108",
             target.machine_id.clone(),
             workspace_id.clone(),
             &parent_id,
@@ -201,199 +422,14 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
         ),
     )
     .await?;
-
-    let (mac_corr, exec_env) = recv_execute_create(&mut socket).await?;
     assert_eq!(
-        exec_env.body.operation_id,
-        "019f0000-0000-7000-8000-00000000e103"
-    );
-    assert_eq!(exec_env.body.workspace_id, workspace_id);
-
-    // The original call is still waiting. Check the binding and try invalid
-    // presentations on this same socket before spending the one valid grant.
-    use central_link_protocol::session_lifecycle_rpc::CheckSessionStartEligibilityRpc;
-    use fleet_identity_protocol::{
-        CheckSessionStartEligibility, RegisterSessionRefusal as Denial, SessionStartEligibility,
-        StartAuthority,
-    };
-    let execution = fleet_identity_protocol::SessionStartExecution::new(
-        exec_env.body.operation_id.clone(),
-        exec_env.body.mode.clone(),
-        exec_env.body.access,
-    )?;
-    let proposal = CheckSessionStartEligibility {
-        execution: execution.clone(),
-        workspace_id: workspace_id.clone(),
-        agent_program: HarnessKind::Claude,
-        authority: StartAuthority::ParentGrant {
-            grant: exec_env.body.grant.clone(),
-            parent: parent_id.clone(),
-        },
-    };
-    let other: WorkspaceId = "019f0000-0000-7000-8000-00000000eeee".parse()?;
-    let mut wrong = proposal.clone();
-    wrong.workspace_id = other.clone();
-    let preflight = call::<CheckSessionStartEligibilityRpc>(&mut socket, org, wrong).await?;
-    assert_eq!(
-        answer::<CheckSessionStartEligibilityRpc>(preflight, org)?,
-        SessionStartEligibility::Refused {
-            reason: Denial::CrossWorkspaceDelegateDenied {}
+        answer::<CreateSessionRpc>(refused, org)?,
+        CreateRemoteSessionReply::Refused {
+            reason: CreateRemoteSessionRefusal::CreatorNotAllowed {},
         }
     );
-    for (kind, workspace, reason) in [
-        (
-            SessionKind::Ordinary {},
-            workspace_id.clone(),
-            Denial::CreatorNotAllowed {},
-        ),
-        (
-            SessionKind::Ordinary {},
-            other.clone(),
-            Denial::CreatorNotAllowed {},
-        ),
-        (
-            SessionKind::Delegate {
-                parent: parent_id.clone(),
-            },
-            other,
-            Denial::CrossWorkspaceDelegateDenied {},
-        ),
-    ] {
-        let bad = RegisterFleetSession {
-            agent_session_id: "forbidden-delegate".parse()?,
-            workspace_id: Some(workspace),
-            agent_program: HarnessKind::Claude,
-            session_kind: kind,
-            creator: SessionCreator::CentralGrant {
-                execution: execution.clone(),
-                grant: exec_env.body.grant.clone(),
-            },
-            mode: RegisterMode::Initial {},
-            title: None,
-        };
-        let reply = call::<RegisterFleetSessionRpc>(&mut socket, org, bad).await?;
-        assert_eq!(
-            answer::<RegisterFleetSessionRpc>(reply, org)?,
-            RegisterFleetSessionReply::Refused { reason }
-        );
-    }
-    let answer_check =
-        call::<CheckSessionStartEligibilityRpc>(&mut socket, org, proposal.clone()).await?;
-    assert_eq!(
-        answer::<CheckSessionStartEligibilityRpc>(answer_check, org)?,
-        SessionStartEligibility::Eligible {
-            workspace_id: workspace_id.clone(),
-            binding: proposal.binding()?
-        }
-    );
-
-    // Target Mac consumes the single-use CentralGrant via RegisterFleetSession.
-    let child_agent_id: SessionId = "remote-delegate-conformance-1".parse()?;
-    let reg_result = call::<RegisterFleetSessionRpc>(
-        &mut socket,
-        org,
-        RegisterFleetSession {
-            agent_session_id: child_agent_id.clone(),
-            workspace_id: Some(workspace_id.clone()),
-            agent_program: HarnessKind::Claude,
-            session_kind: SessionKind::Delegate {
-                parent: parent_id.clone(),
-            },
-            creator: SessionCreator::CentralGrant {
-                execution: execution.clone(),
-                grant: exec_env.body.grant.clone(),
-            },
-            mode: RegisterMode::Initial {},
-            title: None,
-        },
-    )
-    .await?;
-    let RegisterFleetSessionReply::Registered {
-        central_session_id: child_central_id,
-        ..
-    } = answer::<RegisterFleetSessionRpc>(reg_result, org)?
-    else {
-        return Err("CentralGrant RegisterFleetSession did not succeed".into());
-    };
-
-    // Single-use grant replay MUST be refused with WrongSecret.
-    let replay_result = call::<RegisterFleetSessionRpc>(
-        &mut socket,
-        org,
-        RegisterFleetSession {
-            agent_session_id: "remote-delegate-replay".parse()?,
-            workspace_id: Some(workspace_id.clone()),
-            agent_program: HarnessKind::Claude,
-            session_kind: SessionKind::Delegate {
-                parent: parent_id.clone(),
-            },
-            creator: SessionCreator::CentralGrant {
-                execution: execution.clone(),
-                grant: exec_env.body.grant.clone(),
-            },
-            mode: RegisterMode::Initial {},
-            title: None,
-        },
-    )
-    .await?;
-    assert!(matches!(
-        answer::<RegisterFleetSessionRpc>(replay_result, org)?,
-        RegisterFleetSessionReply::WrongSecret {}
-    ));
-
-    // Target Mac replies Created with its distinct authoritative provider_endpoint.
-    let child_session_ref = SessionRef {
-        machine_id: target.machine_id.clone(),
-        session_id: child_agent_id,
-    };
-    let provider_endpoint = RemoteProviderEndpoint {
-        service_id: DISTINCT_SERVICE_ID.to_owned(),
-        endpoint_id: "claude-local".to_owned(),
-    };
-    send_frame(
-        &mut socket,
-        LinkFrame::Data(DataFrame::MacCallReply {
-            correlation_id: mac_corr,
-            result: Box::new(TypedCallResult::Answered {
-                reply: ExecuteCreateSessionRpc::reply(Envelope {
-                    target: exec_env.target,
-                    body: ExecuteCreateSessionReply::Created {
-                        session: child_session_ref.clone(),
-                        central_session_id: child_central_id.clone(),
-                        provider_endpoint: provider_endpoint.clone(),
-                    },
-                }),
-            }),
-        }),
-    )
-    .await?;
-
-    // Caller receives Created with exact committed central_session_id & authoritative providerEndpoint.
-    let created = recv_create_reply(&mut socket, &create_corr, org).await?;
-    assert_eq!(
-        created,
-        CreateRemoteSessionReply::Created {
-            target: child_session_ref,
-            central_session_id: child_central_id.clone(),
-            provider_endpoint,
-        }
-    );
-
-    // Verify Central's owning SQLite store persisted the actor_delegates edge.
-    let rows = fixture
-        .read(Statement {
-            sql: "SELECT delegate_session_id, parent_session_id FROM actor_delegates WHERE delegate_session_id = ?",
-            args: vec![SqlValue::Text(child_central_id.to_string())],
-        })
-        .await?
-        .rows;
-    assert_eq!(
-        rows,
-        vec![vec![
-            SqlValue::Text(child_central_id.to_string()),
-            SqlValue::Text(parent_id.to_string()),
-        ]]
-    );
+    let child_central_id = parent_id;
+    let (parent_id, parent_secret) = register_session(&mut socket, org, "spoof-parent").await?;
 
     // Step 3 (H3): Replying Created WITHOUT consuming the grant MUST be refused by Central.
     let spoof_corr = send_create_session(

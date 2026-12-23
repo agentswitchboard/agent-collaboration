@@ -312,7 +312,6 @@ impl ConversationClient {
                                 target: None,
                                 endpoint: None,
                                 availability: None,
-                                permission_denial: None,
                             },
                         )));
                     }

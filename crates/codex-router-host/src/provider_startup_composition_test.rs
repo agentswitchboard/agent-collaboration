@@ -145,7 +145,6 @@ async fn managed_cursor_keeps_the_resolved_executable_when_the_launch_path_chang
         &identity,
         &[],
         None,
-        None,
         Arc::new(collaboration_service::SessionMcpTokenRegistry::new()),
         clock,
     )
@@ -217,7 +216,6 @@ async fn unavailable_provider_start_uses_host_timestamp() {
         &identity,
         &identity,
         &[],
-        None,
         None,
         Arc::new(collaboration_service::SessionMcpTokenRegistry::new()),
         clock,
@@ -292,7 +290,6 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
         &identity,
         &identity,
         &[],
-        None,
         None,
         Arc::new(collaboration_service::SessionMcpTokenRegistry::new()),
         clock.clone(),

@@ -283,18 +283,11 @@ fn handover_holds_transport_lock_across_pauses_and_orders_following_frames() {
 
 #[test]
 fn new_turn_callback_rejected_while_offered_and_accepted_with_approval_after_take() {
-    use agent_client_protocol::schema::v1::{
-        PermissionOption, PermissionOptionKind, ToolCallLocation, ToolCallUpdate,
-        ToolCallUpdateFields, ToolKind,
-    };
     let (transport, mut writer) = transport();
     let run = run();
     let turn = TurnId("019ac19f-aa00-7000-8000-000000000003".parse().unwrap());
     transport.open_route(run, "session".into());
     assert!(transport.activate_route(run));
-    let root = tempfile::tempdir().unwrap();
-    let folder = root.path().canonicalize().unwrap();
-    transport.install_folders(run, InFolderGrant::new(&folder, &folder, &[]).unwrap());
     transport.accept_settings(run, accepted_auto_settings());
     let approvals = transport_approval_bindings();
     let _approval_lease = approvals.install("session".into(), run, turn, ()).unwrap();
@@ -308,29 +301,6 @@ fn new_turn_callback_rejected_while_offered_and_accepted_with_approval_after_tak
     };
     assert_eq!(approval_scope(), Some(ExactTurn { run, turn }));
     let tool_id = "edit-file";
-    let tool = ToolCallUpdate::new(
-        tool_id,
-        ToolCallUpdateFields::new()
-            .kind(ToolKind::Edit)
-            .locations(vec![ToolCallLocation::new(folder.join("note.txt"))]),
-    );
-    let offered = [PermissionOption::new(
-        "allow",
-        "Allow",
-        PermissionOptionKind::AllowOnce,
-    )];
-    let check_approval = || {
-        transport.select_in_folder_permission(
-            "session",
-            tool_id,
-            (run, turn),
-            InFolderPermission::from_offer(&tool, &offered, &|_, _| None),
-            crate::AutoPermissionMode {
-                realized_by: Some("auto"),
-                ..crate::AutoPermissionMode::UNREALIZED
-            },
-        )
-    };
     let key = DispatchAuthorization {
         target: AuthorizationTarget::NewTurn,
         ..authorization(run, "prompt")
@@ -354,10 +324,6 @@ fn new_turn_callback_rejected_while_offered_and_accepted_with_approval_after_tak
         }
     );
     assert!(!transport.allows_explicit_tool_request("session", tool_id));
-    assert_eq!(
-        check_approval().unwrap_err().reason(),
-        PermissionDenialReason::NoInFolderGrant
-    );
     assert!(matches!(writer.try_recv(), Err(TryRecvError::Empty)));
 
     assert_eq!(transport.take(&key), Ok(DispatchResult::Taken(key)));
@@ -372,7 +338,6 @@ fn new_turn_callback_rejected_while_offered_and_accepted_with_approval_after_tak
     );
     assert_eq!(approval_scope(), Some(ExactTurn { run, turn }));
     assert!(transport.allows_explicit_tool_request("session", tool_id));
-    assert_eq!(check_approval(), Ok(PermissionOptionId::new("allow")));
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "test-observation")))]

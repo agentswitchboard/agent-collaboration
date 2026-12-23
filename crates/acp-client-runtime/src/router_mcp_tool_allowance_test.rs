@@ -116,7 +116,7 @@ fn a_provider_without_an_mcp_matcher_always_asks() {
         &call,
         &allow_and_deny(),
         &catalog(),
-        &crate::test_behavior::TestProviderBehavior,
+        &crate::test_behavior::ClaudeLikeAutoBehavior,
     );
 
     assert_eq!(option, None);

@@ -201,13 +201,14 @@ test("Workerd orders creator authentication first and keeps a delegate in its pa
     (
       await command(
         object,
-        registerCommand("grandchild", 102, 3, {
+        registerCommand("ordinary-from-delegate", 102, 3, {
           creator: creator(delegate.centralSessionId, presentedSecret(delegate.secret)),
         }),
       )
     ).reply,
     { result: "refused", reason: { kind: "creatorNotAllowed" } },
   );
+  await checkDelegateDepth(object, delegate);
   await command(
     object,
     endCommand({
@@ -318,7 +319,7 @@ const measuredBudgetsBySize = new Map<number, readonly number[]>();
 for (const size of [20, 10_000]) {
   test(`Workerd row ceilings with ${size} actor sessions`, async (context) => {
     const object = `session-budget-${size}`;
-    await command(object, { kind: "seed", unrelatedSessions: size - 2 });
+    await command(object, { kind: "seed", unrelatedSessions: size - 3 });
     const firstRegister = await command(object, registerCommand("budget-first", 100, 1));
     const first = registeredSchema.parse(firstRegister.reply);
     const addressMiss = measuredRows(firstRegister, true);
@@ -342,6 +343,8 @@ for (const size of [20, 10_000]) {
       parent: { sessionId: first.centralSessionId, machineId, enrollmentId },
     });
     const delegateReads = measuredRows(liveDelegate);
+    const { nestedReads, registrationReads } = await measureNestedRegistration(object, second);
+    context.diagnostic(`nested facts/register = ${nestedReads}/${registrationReads}`);
     const live = await command(object, { kind: "facts", sessionId: first.centralSessionId });
     assert.deepEqual(live.reply, { state: "live" });
     await command(
@@ -379,6 +382,8 @@ for (const size of [20, 10_000]) {
       admission[1],
       admission[2],
       delegateReads,
+      nestedReads,
+      registrationReads,
       endedDelegateReads,
     ] as const;
     measuredBudgetsBySize.set(size, vector);
@@ -406,4 +411,64 @@ for (const size of [20, 10_000]) {
       }
     }
   });
+}
+
+async function checkDelegateDepth(
+  object: string,
+  delegate: Awaited<ReturnType<typeof register>>,
+): Promise<void> {
+  const grandchild = await register(
+    object,
+    registerCommand("grandchild", 102, 3, {
+      creator: creator(delegate.centralSessionId, presentedSecret(delegate.secret)),
+      sessionKind: { kind: "delegate", parent: delegate.centralSessionId },
+    }),
+  );
+  const directParent = { machineId, enrollmentId, sessionId: delegate.centralSessionId };
+  assert.deepEqual(
+    (
+      await command(object, {
+        kind: "approvalFacts",
+        requestedOrganization: sessionId(700),
+        sessionId: grandchild.centralSessionId,
+      })
+    ).reply,
+    { live: true, route: { kind: "delegate", parent: directParent } },
+  );
+  assert.deepEqual(
+    (
+      await command(
+        object,
+        registerCommand("too-deep", 103, 4, {
+          creator: creator(grandchild.centralSessionId, presentedSecret(grandchild.secret)),
+          sessionKind: { kind: "delegate", parent: grandchild.centralSessionId },
+        }),
+      )
+    ).reply,
+    refusal("creatorNotAllowed"),
+  );
+}
+
+async function measureNestedRegistration(
+  object: string,
+  second: Awaited<ReturnType<typeof register>>,
+) {
+  const nested = await command(
+    object,
+    registerCommand("budget-grandchild", 102, 3, {
+      creator: creator(second.centralSessionId, presentedSecret(second.secret)),
+      sessionKind: { kind: "delegate", parent: second.centralSessionId },
+    }),
+  );
+  const third = registeredSchema.parse(nested.reply);
+  const nestedFacts = await command(object, { kind: "facts", sessionId: third.centralSessionId });
+  assert.deepEqual(nestedFacts.reply, {
+    state: "live",
+    parent: { sessionId: second.centralSessionId, machineId, enrollmentId },
+  });
+  const nestedReads = measuredRows(nestedFacts);
+  const registrationReads = measuredRows(nested);
+  assert.ok(nestedReads <= 7, JSON.stringify(nestedFacts.reads));
+  assert.ok(registrationReads > 0 && registrationReads <= 32, JSON.stringify(nested.reads));
+  return { nestedReads, registrationReads };
 }
