@@ -14,6 +14,7 @@ pub enum ProfileIneligibilityReason {
     SignedOut,
     ReauthRequired,
     AuthUnavailable,
+    QuotaUnavailable,
     OrdinaryUsageDisallowed,
     SpendControlReached,
     RateLimitReached,

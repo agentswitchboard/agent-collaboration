@@ -4,14 +4,19 @@ use switchboard_account_contracts::{
     ExhaustionScope,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Episode {
+    episode_id: ExhaustionEpisodeId,
+    opened_at_ms: i64,
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum ExhaustionEpisodeState {
     #[default]
     Available,
-    Exhausted {
-        episode_id: ExhaustionEpisodeId,
-        opened_at_ms: i64,
-    },
+    Opening(Episode),
+    Exhausted(Episode),
+    Closing(Episode),
 }
 
 #[derive(Default)]
@@ -19,19 +24,21 @@ pub(crate) struct ExhaustionEpisodeTracker {
     states: Mutex<BTreeMap<ExhaustionScope, ExhaustionEpisodeState>>,
 }
 
-// Roll back the edge on dispatch failure or cancellation, so the next check can retry.
+// Only the dispatch that reserved this edge can settle it. Cancellation and
+// failure restore the previous state so a subsequent check can retry.
 struct Dispatch<'a> {
     tracker: &'a ExhaustionEpisodeTracker,
     scope: &'a ExhaustionScope,
-    before: ExhaustionEpisodeState,
-    committed: bool,
+    pending: ExhaustionEpisodeState,
+    on_drop: ExhaustionEpisodeState,
 }
 impl Drop for Dispatch<'_> {
     fn drop(&mut self) {
-        if !self.committed
-            && let Ok(mut states) = self.tracker.states.lock()
+        if let Ok(mut states) = self.tracker.states.lock()
+            && let Some(state) = states.get_mut(self.scope)
+            && *state == self.pending
         {
-            states.insert(self.scope.clone(), self.before);
+            *state = self.on_drop;
         }
     }
 }
@@ -43,8 +50,8 @@ impl ExhaustionEpisodeTracker {
         hooks: &impl AccountRouterHookPort,
         edge: impl FnOnce(Option<ExhaustionEpisodeId>) -> Option<Event>,
     ) -> Result<(), AdapterPortError> {
-        use ExhaustionEpisodeState::{Available, Exhausted};
-        let (before, event) = {
+        use ExhaustionEpisodeState::{Available, Closing, Exhausted, Opening};
+        let (mut guard, event, delivered) = {
             let mut states = self
                 .states
                 .lock()
@@ -52,37 +59,50 @@ impl ExhaustionEpisodeTracker {
             let state = states.entry(scope.clone()).or_default();
             let current = match *state {
                 Available => None,
-                Exhausted { episode_id, .. } => Some(episode_id),
+                Exhausted(episode) => Some(episode.episode_id),
+                Opening(_) | Closing(_) => return Ok(()),
             };
             let Some(event) = edge(current) else {
                 return Ok(());
             };
-            let before = *state;
-            *state = match &event {
+            let (pending, delivered) = match &event {
                 Event::AllAccountsExhausted {
                     episode_id,
                     observed_at_ms,
                     ..
-                } => Exhausted {
-                    episode_id: *episode_id,
-                    opened_at_ms: *observed_at_ms,
-                },
-                Event::PoolRecovered { .. } => Available,
-                Event::SessionPinnedAccountExhausted { .. }
+                } if *state == Available => {
+                    let episode = Episode {
+                        episode_id: *episode_id,
+                        opened_at_ms: *observed_at_ms,
+                    };
+                    (Opening(episode), Exhausted(episode))
+                }
+                Event::PoolRecovered { episode_id, .. } => {
+                    let Exhausted(episode) = *state else {
+                        return Err(AdapterPortError::NotSupported);
+                    };
+                    if episode.episode_id != *episode_id {
+                        return Err(AdapterPortError::NotSupported);
+                    }
+                    (Closing(episode), Available)
+                }
+                Event::AllAccountsExhausted { .. }
+                | Event::SessionPinnedAccountExhausted { .. }
                 | Event::AccountFailoverTriggered { .. } => {
                     return Err(AdapterPortError::NotSupported);
                 }
             };
-            (before, event)
-        };
-        let mut guard = Dispatch {
-            tracker: self,
-            scope,
-            before,
-            committed: false,
+            let guard = Dispatch {
+                tracker: self,
+                scope,
+                pending,
+                on_drop: *state,
+            };
+            *state = pending;
+            (guard, event, delivered)
         };
         hooks.emit(event).await?;
-        guard.committed = true;
+        guard.on_drop = delivered;
         Ok(())
     }
 }

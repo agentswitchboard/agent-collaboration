@@ -128,7 +128,7 @@ pub fn assess_burn_down(
             {
                 conserve = true;
             }
-            if left <= DRAIN_POOL_RESET_HORIZON_MS {
+            if weekly && left <= DRAIN_POOL_RESET_HORIZON_MS {
                 drain = true;
             }
         }

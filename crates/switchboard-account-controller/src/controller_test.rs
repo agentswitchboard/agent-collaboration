@@ -11,10 +11,11 @@ use switchboard_account_contracts::{
     AccountHarnessKind as Harness, AccountProfile, AccountProfileId as Id, AccountProfileStorePort,
     AccountRouterHookEvent as Event, AccountRouterHookPort, AdapterPortError as Error,
     CredentialClass, ExhaustionScope, ObservationId, PersonId, ProfileAdminStatus as Admin,
-    ProfileHomeKind, ProfileLabel, ProfileQuotaHealth, QuotaRunRateObservation as Observation,
-    QuotaUpdateKind as Kind, QuotaWindow, SessionPinStorePort, WeeklyQuotaFloorBps,
+    ProfileHomeKind, ProfileIneligibilityReason as Reason, ProfileLabel, ProfileQuotaHealth,
+    QuotaRunRateObservation as Observation, QuotaUpdateKind as Kind, QuotaWindow,
+    SessionPinStorePort, WeeklyQuotaFloorBps,
 };
-use switchboard_account_machines::{AccountHealthEffect, PrincipalHealth};
+use switchboard_account_machines::{AccountHealthEffect, PrincipalHealth, SelectionError};
 use workspace_ids::SessionRef;
 
 #[derive(Default)]
@@ -23,6 +24,8 @@ struct Fixture {
     pins: Mutex<BTreeMap<SessionRef, Id>>,
     samples: Mutex<Vec<(Id, Observation)>>,
     events: Mutex<Vec<Event>>,
+    probe_errors: Mutex<BTreeMap<Id, Error>>,
+    pause_hook: AtomicBool,
     reject: AtomicBool,
     sequence: AtomicU64,
 }
@@ -118,6 +121,9 @@ impl SessionPinStorePort for Ports {
 }
 impl AccountRouterHookPort for Ports {
     async fn emit(&self, event: Event) -> Result<(), Error> {
+        if self.0.pause_hook.swap(false, Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
         if self.0.reject.swap(false, Ordering::SeqCst) {
             return Err(Error::Unavailable);
         }
@@ -127,6 +133,7 @@ impl AccountRouterHookPort for Ports {
 }
 struct SixthHarness {
     initial_used: u8,
+    fixture: Arc<Fixture>,
 }
 impl AccountAdapterRegistry for SixthHarness {
     async fn runtime_status(&self, profile: &AccountProfile) -> Result<RuntimeStatus, Error> {
@@ -139,7 +146,16 @@ impl AccountAdapterRegistry for SixthHarness {
             cooldown_until_ms: None,
         })
     }
-    async fn initial_quota(&self, _: &AccountProfile) -> Result<ProfileQuotaHealth, Error> {
+    async fn initial_quota(&self, profile: &AccountProfile) -> Result<ProfileQuotaHealth, Error> {
+        if let Some(error) = self
+            .fixture
+            .probe_errors
+            .lock()
+            .unwrap()
+            .get(&profile.profile_id)
+        {
+            return Err(*error);
+        }
         Ok(quota(self.initial_used))
     }
 }
@@ -170,7 +186,10 @@ fn controller(
         ports.clone(),
         ports.clone(),
         ports.clone(),
-        SixthHarness { initial_used },
+        SixthHarness {
+            initial_used,
+            fixture: ports.0.clone(),
+        },
         10_000,
     )
 }
@@ -217,12 +236,7 @@ async fn add(ports: &Ports, scope: &ExhaustionScope, key: u8) -> Id {
 async fn sixth_harness_balances_concurrent_creates_and_never_reselects_a_pin() {
     let ports = Ports::default();
     let (person, scope) = scope(1);
-    let request = PoolRequest {
-        scope: &scope,
-        requester: &person,
-        limit_id: None,
-        active_sessions: &[],
-    };
+    let request = personal_pool(&person, &scope);
     let first = add(&ports, &scope, 1).await;
     let second = add(&ports, &scope, 2).await;
     let controller = controller(&ports, 0);
@@ -447,12 +461,7 @@ async fn failed_exhaustion_dispatch_remains_retryable() {
     let ports = Ports::default();
     let (person, scope) = scope(5);
     let id = add(&ports, &scope, 1).await;
-    let req = PoolRequest {
-        scope: &scope,
-        requester: &person,
-        limit_id: None,
-        active_sessions: &[],
-    };
+    let req = personal_pool(&person, &scope);
     let ctrl = controller(&ports, 0);
     ports.0.reject.store(true, Ordering::SeqCst);
     assert!(matches!(
@@ -474,12 +483,7 @@ async fn a_contended_create_uses_the_durable_winner_and_releases_the_losing_rese
     let ports = Ports::default();
     let (person, own) = scope(1);
     let (_, foreign) = scope(2);
-    let request = PoolRequest {
-        scope: &own,
-        requester: &person,
-        limit_id: None,
-        active_sessions: &[],
-    };
+    let request = personal_pool(&person, &own);
     let first = add(&ports, &own, 1).await;
     let second = add(&ports, &own, 2).await;
     let forbidden = add(&ports, &foreign, 3).await;
@@ -538,12 +542,7 @@ async fn shared_controller_observes_quota_and_publishes_health_to_other_handles(
     let controller = Arc::new(controller(&ports, 0));
     let observer = Arc::clone(&controller);
     let target = session(&own, "after-observation");
-    let request = PoolRequest {
-        scope: &own,
-        requester: &person,
-        limit_id: None,
-        active_sessions: &[],
-    };
+    let request = personal_pool(&person, &own);
     let observed = observer.observe_quota(&request, id, quota(100), Kind::AuthoritativeFull, true);
     fn assert_send<T: Send>(_: &T) {}
     assert_send(&observed);
@@ -556,4 +555,312 @@ async fn shared_controller_observes_quota_and_publishes_health_to_other_handles(
         Err(ControllerError::Selection(_))
     ));
     assert_eq!(ports.0.events.lock().unwrap().len(), 1);
+}
+
+fn personal_pool<'a>(person: &'a PersonId, own: &'a ExhaustionScope) -> PoolRequest<'a> {
+    PoolRequest {
+        scope: own,
+        requester: person,
+        limit_id: None,
+        active_sessions: &[],
+    }
+}
+
+#[tokio::test]
+async fn failed_probe_is_local_to_one_profile_during_selection_and_observation() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let req = personal_pool(&person, &own);
+    let unavailable = add(&ports, &own, 1).await;
+    let healthy = add(&ports, &own, 2).await;
+    ports
+        .0
+        .probe_errors
+        .lock()
+        .unwrap()
+        .insert(unavailable, Error::Unavailable);
+    let ctrl = controller(&ports, 0);
+    let target = session(&own, "healthy-sibling");
+    let (winner, _guard) = ctrl
+        .select_and_pin_new_session(&req, &target, None, true)
+        .await
+        .unwrap();
+    assert_eq!(winner, healthy);
+    assert_eq!(ports.pinned_profile(&target).await.unwrap(), Some(healthy));
+    ctrl.observe_quota(&req, healthy, quota(25), Kind::AuthoritativeFull, true)
+        .await
+        .unwrap();
+    assert_eq!(ports.0.samples.lock().unwrap().len(), 1);
+    assert!(ports.0.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failed_probes_report_each_profile_and_allow_a_later_retry() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let req = personal_pool(&person, &own);
+    let ids = [add(&ports, &own, 1).await, add(&ports, &own, 2).await];
+    ports
+        .0
+        .probe_errors
+        .lock()
+        .unwrap()
+        .extend(ids.map(|id| (id, Error::Unavailable)));
+    let ctrl = controller(&ports, 0);
+    let target = session(&own, "retry");
+    let Err(ControllerError::Selection(SelectionError::NoHealthyProfile {
+        per_profile_reasons,
+        earliest_reset_at_ms,
+        ..
+    })) = ctrl
+        .select_and_pin_new_session(&req, &target, None, true)
+        .await
+    else {
+        panic!("expected scoped selection refusal");
+    };
+    assert_eq!(
+        per_profile_reasons,
+        BTreeMap::from(ids.map(|id| (id, Reason::QuotaUnavailable)))
+    );
+    assert_eq!(earliest_reset_at_ms, None);
+    assert_eq!(ports.pinned_profile(&target).await.unwrap(), None);
+    {
+        let events = ports.0.events.lock().unwrap();
+        let [
+            Event::AllAccountsExhausted {
+                per_profile_breakdowns,
+                ..
+            },
+        ] = events.as_slice()
+        else {
+            panic!("missing exhaustion hook")
+        };
+        assert_eq!(per_profile_breakdowns.len(), 2);
+        assert!(
+            per_profile_breakdowns
+                .iter()
+                .all(|b| b.reason == Reason::QuotaUnavailable && b.windows.is_empty())
+        );
+    }
+    ports.0.probe_errors.lock().unwrap().remove(&ids[1]);
+    assert_eq!(
+        ctrl.select_and_pin_new_session(&req, &target, None, true)
+            .await
+            .unwrap()
+            .0,
+        ids[1]
+    );
+}
+
+#[tokio::test]
+async fn unsupported_probe_allows_a_session_until_an_explicit_429() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let req = personal_pool(&person, &own);
+    let id = add(&ports, &own, 1).await;
+    ports
+        .0
+        .probe_errors
+        .lock()
+        .unwrap()
+        .insert(id, Error::NotSupported);
+    let ctrl = controller(&ports, 0);
+    let target = session(&own, "unmetered");
+    assert_eq!(
+        ctrl.select_and_pin_new_session(&req, &target, None, true)
+            .await
+            .unwrap()
+            .0,
+        id
+    );
+    let blocked = ProfileQuotaHealth {
+        observed_at_ms: 100,
+        rate_limit_reached_type: Some(
+            switchboard_account_contracts::RateLimitReachedType::AccountQuota,
+        ),
+        ..Default::default()
+    };
+    ctrl.observe_quota(&req, id, blocked, Kind::SparseIncremental, true)
+        .await
+        .unwrap();
+    assert!(matches!(
+        ctrl.select_and_pin_new_session(&req, &session(&own, "after-429"), None, true)
+            .await,
+        Err(ControllerError::Selection(_))
+    ));
+}
+
+#[tokio::test]
+async fn hook_failure_keeps_selection_details_and_retries_the_exhaustion_notice() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let req = personal_pool(&person, &own);
+    add(&ports, &own, 1).await;
+    let ctrl = controller(&ports, 100);
+    let target = session(&own, "blocked");
+    ports.0.reject.store(true, Ordering::SeqCst);
+    for expected_count in [0, 1] {
+        assert!(matches!(
+            ctrl.select_and_pin_new_session(&req, &target, None, true)
+                .await,
+            Err(ControllerError::Selection(
+                SelectionError::NoHealthyProfile {
+                    earliest_reset_at_ms: Some(1100),
+                    time_until_earliest_reset_ms: Some(1000),
+                    ..
+                }
+            ))
+        ));
+        assert_eq!(ports.0.events.lock().unwrap().len(), expected_count);
+    }
+}
+
+#[tokio::test]
+async fn hook_failures_keep_failover_and_sticky_acquisition_successful() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let req = personal_pool(&person, &own);
+    let old = add(&ports, &own, 1).await;
+    let healthy = add(&ports, &own, 2).await;
+    let ctrl = controller(&ports, 0);
+    let pinned = session(&own, "sticky");
+    let target = session(&own, "failover");
+    ports.pin_if_absent(&pinned, old).await.unwrap();
+    ctrl.observe_quota(&req, old, quota(100), Kind::AuthoritativeFull, true)
+        .await
+        .unwrap();
+    ports.0.reject.store(true, Ordering::SeqCst);
+    let (winner, _new) = ctrl
+        .select_and_pin_new_session(&req, &target, Some(old), true)
+        .await
+        .unwrap();
+    assert_eq!(winner, healthy);
+    assert_eq!(ports.pinned_profile(&target).await.unwrap(), Some(healthy));
+    assert!(!ports.0.reject.load(Ordering::SeqCst));
+    ports.0.reject.store(true, Ordering::SeqCst);
+    let (pin, _existing) = ctrl
+        .acquire_pinned_session(&req, &pinned, true)
+        .await
+        .unwrap();
+    assert_eq!(pin, old);
+    assert!(!ports.0.reject.load(Ordering::SeqCst));
+    ctrl.set_admin_status(healthy, Admin::Disabled)
+        .await
+        .unwrap();
+    ports.0.reject.store(true, Ordering::SeqCst);
+    assert_eq!(
+        ctrl.acquire_pinned_session(&req, &pinned, false)
+            .await
+            .unwrap()
+            .0,
+        old
+    );
+    assert!(matches!(
+        ports.0.events.lock().unwrap().as_slice(),
+        [Event::SessionPinnedAccountExhausted {
+            failover_headroom_available: false,
+            ..
+        }]
+    ));
+}
+
+#[tokio::test]
+async fn pending_exhaustion_cannot_be_overtaken_by_recovery() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let req = personal_pool(&person, &own);
+    let id = add(&ports, &own, 1).await;
+    let ctrl = controller(&ports, 0);
+    let observe = |used| ctrl.observe_quota(&req, id, quota(used), Kind::AuthoritativeFull, true);
+    let pause = |used| {
+        ports.0.pause_hook.store(true, Ordering::SeqCst);
+        let mut future = Box::pin(observe(used));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        assert!(!ports.0.pause_hook.load(Ordering::SeqCst));
+        future
+    };
+
+    // A cancelled opening releases its claim so the same observation can retry.
+    drop(pause(100));
+    let opening = pause(100);
+    observe(100).await.unwrap();
+    observe(0).await.unwrap();
+    assert!(ports.0.events.lock().unwrap().is_empty());
+    opening.await.unwrap();
+
+    // Neither edge can overtake a pending close. Cancellation preserves the episode.
+    let closing = pause(0);
+    observe(0).await.unwrap();
+    observe(100).await.unwrap();
+    assert_eq!(ports.0.events.lock().unwrap().len(), 1);
+    drop(closing);
+    ports.0.reject.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        observe(0).await,
+        Err(ControllerError::Port(Error::Unavailable))
+    ));
+    observe(0).await.unwrap();
+    let events = ports.0.events.lock().unwrap();
+    let [
+        Event::AllAccountsExhausted {
+            episode_id: first, ..
+        },
+        Event::PoolRecovered {
+            episode_id: second, ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("expected ordered open and recovery");
+    };
+    assert_eq!(first, second);
+}
+
+#[tokio::test]
+async fn selection_after_floor_clear_rearms_the_next_episode() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let req = personal_pool(&person, &own);
+    let id = add(&ports, &own, 1).await;
+    let ctrl = controller(&ports, 90);
+    ctrl.set_weekly_floor(id, Some(1500)).await.unwrap();
+    let target = session(&own, "new");
+    assert!(matches!(
+        ctrl.select_and_pin_new_session(&req, &target, None, true)
+            .await,
+        Err(ControllerError::Selection(_))
+    ));
+    ctrl.set_weekly_floor(id, None).await.unwrap();
+    assert_eq!(
+        ctrl.select_and_pin_new_session(&req, &target, None, true)
+            .await
+            .unwrap()
+            .0,
+        id
+    );
+    ctrl.set_weekly_floor(id, Some(1500)).await.unwrap();
+    assert!(matches!(
+        ctrl.select_and_pin_new_session(&req, &session(&own, "another"), None, true)
+            .await,
+        Err(ControllerError::Selection(_))
+    ));
+    let events = ports.0.events.lock().unwrap();
+    let [
+        Event::AllAccountsExhausted {
+            episode_id: first, ..
+        },
+        Event::PoolRecovered {
+            episode_id: recovered,
+            healthy_count: 1,
+            ..
+        },
+        Event::AllAccountsExhausted {
+            episode_id: second, ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("expected two exhaustion episodes separated by recovery");
+    };
+    assert_eq!(first, recovered);
+    assert_ne!(first, second);
 }

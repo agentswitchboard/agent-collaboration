@@ -51,6 +51,7 @@ fn drain_requires_runway_in_each_present_window() {
             "short_100",
             "weekly_200",
             "horizon",
+            "dual_normal_horizon",
             "floor",
             "cushion",
             "refused",
@@ -87,13 +88,7 @@ fn drain_requires_runway_in_each_present_window() {
                 CapacityTier::Conserve
             );
             reach.mark("weekly_200");
-            assert_eq!(
-                capacity(vec![window(2880, 9000, 3_600_000)], None, rate)
-                    .unwrap()
-                    .tier,
-                CapacityTier::Drain
-            );
-            reach.mark("rolling");
+            let short_reset = case.draw(gs::integers::<i64>().min_value(1).max_value(18_000_000));
             for (reset, tier) in [
                 (172_800_000, CapacityTier::Drain),
                 (172_800_001, CapacityTier::Normal),
@@ -104,8 +99,24 @@ fn drain_requires_runway_in_each_present_window() {
                         .tier,
                     tier
                 );
+                let dual = vec![window(300, 9000, short_reset), window(10080, 9000, reset)];
+                assert_eq!(
+                    capacity(dual, None, 0).unwrap().tier,
+                    tier,
+                    "weekly reset {reset}"
+                );
             }
             reach.mark("horizon");
+            reach.mark("dual_normal_horizon");
+            for (buffer, tier) in [(100, CapacityTier::Normal), (99, CapacityTier::Conserve)] {
+                assert_eq!(
+                    capacity(vec![window(2880, rate + buffer, 3_600_000)], None, rate)
+                        .unwrap()
+                        .tier,
+                    tier
+                );
+            }
+            reach.mark("rolling");
             let floor = case.draw(gs::integers::<u16>().max_value(1500));
             let min = u32::from(floor);
             if min > 0 {
@@ -146,16 +157,22 @@ fn drain_requires_runway_in_each_present_window() {
                 Some(Reason::RateLimitReached)
             );
             reach.mark("no_windows");
-            let quota = ProfileQuotaHealth {
-                windows: vec![weekly],
-                ..Default::default()
-            };
-            for (runout, tier) in [
-                (899_999, CapacityTier::Conserve),
-                (900_000, CapacityTier::Drain),
+            for (tested_window, runout, tier) in [
+                (weekly, 899_999, CapacityTier::Conserve),
+                (weekly, 900_000, CapacityTier::Drain),
+                (
+                    window(2880, 9000, 3_600_000),
+                    899_999,
+                    CapacityTier::Conserve,
+                ),
+                (window(2880, 9000, 3_600_000), 900_000, CapacityTier::Normal),
             ] {
+                let quota = ProfileQuotaHealth {
+                    windows: vec![tested_window],
+                    ..Default::default()
+                };
                 let rates = BTreeMap::from([(
-                    10080,
+                    tested_window.window_minutes,
                     QuotaRunRateEstimate {
                         projected_exhaustion_ms: Some(runout),
                         ..Default::default()

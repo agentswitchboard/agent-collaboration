@@ -24,6 +24,7 @@ fn candidate(owner: &PersonId, index: u8, used: u8) -> SelectionCandidate {
         principal: PrincipalHealth::Authenticated,
         runtime_alive: true,
         cooldown_until_ms: None,
+        quota_unavailable: false,
         quota: Some(ProfileQuotaHealth {
             windows: vec![QuotaWindow::from_minutes(300, used, None).unwrap()],
             ..Default::default()
@@ -111,6 +112,7 @@ fn all_candidates_receive_reasons_and_pins_enforce_their_own_fences() {
             "reauth",
             "mismatch",
             "unavailable",
+            "quota_unavailable",
             "runtime",
             "cross_person",
             "ordinary",
@@ -141,7 +143,7 @@ fn all_candidates_receive_reasons_and_pins_enforce_their_own_fences() {
             let mut pool = Vec::new();
             let mut expected = BTreeMap::new();
             let mut labels = Vec::new();
-            for index in 0..17 {
+            for index in 0..18 {
                 let mut c = candidate(
                     &requester,
                     index,
@@ -243,6 +245,11 @@ fn all_candidates_receive_reasons_and_pins_enforce_their_own_fences() {
                             vec![QuotaWindow::from_minutes(10080, 90, Some(now + 25)).unwrap()];
                         (Reason::BelowWeeklyQuotaFloor, "floor", false)
                     }
+                    16 => {
+                        c.quota = None;
+                        c.quota_unavailable = true;
+                        (Reason::QuotaUnavailable, "quota_unavailable", false)
+                    }
                     _ => {
                         c.cooldown_until_ms = Some(now + 1);
                         assert_eq!(select(std::slice::from_ref(&c), now + 1), Ok(c.profile_id));
@@ -269,7 +276,7 @@ fn all_candidates_receive_reasons_and_pins_enforce_their_own_fences() {
                 labels.push(label);
                 pool.push(c);
             }
-            pool.rotate_left(case.draw(gs::integers::<usize>().max_value(16)));
+            pool.rotate_left(case.draw(gs::integers::<usize>().max_value(17)));
             let SelectionError::NoHealthyProfile {
                 per_profile_reasons,
                 per_profile_breakdowns,

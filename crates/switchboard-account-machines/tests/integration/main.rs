@@ -102,6 +102,7 @@ impl SixthHarness {
             principal: PrincipalHealth::Authenticated,
             runtime_alive: runtime.is_epoch_alive(epoch),
             cooldown_until_ms: None,
+            quota_unavailable: false,
             quota: health.quota,
         }
     }

@@ -168,31 +168,36 @@ impl<
                 .map_err(|_| AdapterPortError::Unavailable)?
                 .get(&id)
                 .and_then(|h| h.quota.clone());
-            let quota = match previous {
-                Some(health) => Some(health),
+            let (quota, quota_unavailable) = match previous {
+                Some(health) => (Some(health), false),
                 None if runtime.principal != PrincipalHealth::Authenticated
                     || !runtime.runtime_alive =>
                 {
-                    None
+                    (None, false)
                 }
-                None => {
-                    let quota = self.adapters.initial_quota(&profile).await?;
-                    let (initial, _) = AccountHealthAndSelectionMachine::observe(
-                        &AccountHealth::default(),
-                        HealthEvent::Observe {
-                            quota,
-                            kind: QuotaUpdateKind::AuthoritativeFull,
-                        },
-                    )
-                    .ok_or(ControllerError::Stale)?;
-                    self.health
-                        .lock()
-                        .map_err(|_| AdapterPortError::Unavailable)?
-                        .entry(id)
-                        .or_insert(initial)
-                        .quota
-                        .clone()
-                }
+                None => match self.adapters.initial_quota(&profile).await {
+                    Err(AdapterPortError::NotSupported) => (None, false),
+                    Err(AdapterPortError::Unavailable) => (None, true),
+                    Ok(quota) => {
+                        let (initial, _) = AccountHealthAndSelectionMachine::observe(
+                            &AccountHealth::default(),
+                            HealthEvent::Observe {
+                                quota,
+                                kind: QuotaUpdateKind::AuthoritativeFull,
+                            },
+                        )
+                        .ok_or(ControllerError::Stale)?;
+                        let cached = self
+                            .health
+                            .lock()
+                            .map_err(|_| AdapterPortError::Unavailable)?
+                            .entry(id)
+                            .or_insert(initial)
+                            .quota
+                            .clone();
+                        (cached, false)
+                    }
+                },
             };
             let mut run_rate = BTreeMap::new();
             if let Some(quota) = &quota
@@ -222,6 +227,7 @@ impl<
                 principal: runtime.principal,
                 runtime_alive: runtime.runtime_alive,
                 cooldown_until_ms: runtime.cooldown_until_ms,
+                quota_unavailable,
                 quota,
                 load_snapshot: Default::default(),
                 run_rate,
@@ -307,23 +313,32 @@ impl<
         let (id, guard) = match selected {
             Ok(winner) => winner,
             Err(error) => {
-                self.exhausted(request, &pool, &error, now).await?;
+                // A failed notice must preserve the selection refusal and its reset details.
+                let _ = self.exhausted(request, &pool, &error, now).await;
                 return Err(error.into());
             }
         };
         let winner = self.pins.pin_if_absent(session, id).await?;
-        if winner != id {
+        let result = if winner != id {
             drop(guard);
-            return self
-                .acquire(request, session, winner, is_load_bearing)
-                .await;
-        }
-        self.activate(&guard)?;
-        if let Some(from) = previous
+            self.acquire(request, session, winner, is_load_bearing)
+                .await?
+        } else {
+            self.activate(&guard)?;
+            (id, guard)
+        };
+        let healthy = pool
+            .iter()
+            .filter(|c| request.health(c, now).is_ok())
+            .count();
+        let _ = self.emit_recovery_if_exhausted(request, healthy, now).await;
+        if winner == id
+            && let Some(from) = previous
             && let Some(old) = pool.iter().find(|c| c.profile_id == from)
             && let Err(reason) = request.health(old, now)
         {
-            self.hooks
+            let _ = self
+                .hooks
                 .emit(Event::AccountFailoverTriggered {
                     event_id: self.event_id(now),
                     harness: request.scope.harness,
@@ -333,9 +348,9 @@ impl<
                     load_snapshot: loads(&pool),
                     observed_at_ms: now,
                 })
-                .await?;
+                .await;
         }
-        Ok((id, guard))
+        Ok(result)
     }
 
     pub async fn acquire_pinned_session(
@@ -379,9 +394,10 @@ impl<
                 .iter()
                 .any(|c| c.profile_id != id && request.health(c, now).is_ok());
             if !headroom {
-                self.report_if_empty(request, &pool, now).await?;
+                let _ = self.report_if_empty(request, &pool, now).await;
             }
-            self.hooks
+            let _ = self
+                .hooks
                 .emit(Event::SessionPinnedAccountExhausted {
                     event_id: self.event_id(now),
                     harness: request.scope.harness,
@@ -392,7 +408,7 @@ impl<
                     failover_headroom_available: headroom,
                     observed_at_ms: now,
                 })
-                .await?;
+                .await;
         }
         let guard = {
             let mut balancer = self.lock()?;
@@ -508,7 +524,20 @@ impl<
             Self::sample_load(&mut balancer, &mut pool, now);
         }
         let healthy = self.report_if_empty(request, &pool, now).await?;
-        if healthy > 0 && kind == QuotaUpdateKind::AuthoritativeFull {
+        if kind == QuotaUpdateKind::AuthoritativeFull {
+            self.emit_recovery_if_exhausted(request, healthy, now)
+                .await?;
+        }
+        Ok(effects)
+    }
+
+    async fn emit_recovery_if_exhausted(
+        &self,
+        request: &PoolRequest<'_>,
+        healthy: usize,
+        now: i64,
+    ) -> Result<(), ControllerError> {
+        if healthy > 0 {
             self.episodes
                 .dispatch(request.scope, &self.hooks, |current| {
                     current.map(|episode_id| Event::PoolRecovered {
@@ -521,7 +550,7 @@ impl<
                 })
                 .await?;
         }
-        Ok(effects)
+        Ok(())
     }
 
     async fn report_if_empty(

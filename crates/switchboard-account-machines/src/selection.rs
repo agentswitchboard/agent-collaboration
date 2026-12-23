@@ -28,6 +28,8 @@ pub struct SelectionCandidate {
     pub principal: PrincipalHealth,
     pub runtime_alive: bool,
     pub cooldown_until_ms: Option<i64>,
+    /// The first read failed. A provider with no telemetry leaves this false.
+    pub quota_unavailable: bool,
     pub quota: Option<ProfileQuotaHealth>,
 }
 
@@ -127,6 +129,9 @@ pub fn evaluate_candidate(
         .is_some_and(|until| until > now_ms)
     {
         return Err(Reason::CooldownActive);
+    }
+    if candidate.quota_unavailable {
+        return Err(Reason::QuotaUnavailable);
     }
     quota_capacity(candidate, now_ms, limit_id)
 }
