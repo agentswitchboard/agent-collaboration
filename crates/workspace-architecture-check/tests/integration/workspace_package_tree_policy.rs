@@ -1,9 +1,9 @@
 //! Package-scoped native and Wasm checks for backend and runtime dependencies.
 use super::{
     ACCOUNT_CONTRACTS, ACCOUNT_CONTROLLER, ACCOUNT_MACHINES, ACCOUNT_STORE, CENTRAL_WORKER,
-    FLEET_ACCESS, FLEET_DIRECTORY, FLEET_ENGINE, FLEET_MAIL, FLEET_NOTICES, FLEET_PURE_CRATES,
-    FLEET_SCHEDULES, FLEET_TIMER_POLICY, FLEET_WAKES, LENT_TRANSACTION, PURE_CRATES, REQUEST_LOG,
-    SESSION_READ_CRATES, TIMER_CRATES, WORKSPACE_SERVICE, is_effectful,
+    CREDENTIAL_CUSTODY, FLEET_ACCESS, FLEET_DIRECTORY, FLEET_ENGINE, FLEET_MAIL, FLEET_NOTICES,
+    FLEET_PURE_CRATES, FLEET_SCHEDULES, FLEET_TIMER_POLICY, FLEET_WAKES, LENT_TRANSACTION,
+    PURE_CRATES, REQUEST_LOG, SESSION_READ_CRATES, TIMER_CRATES, WORKSPACE_SERVICE, is_effectful,
 };
 use std::{collections::BTreeSet, path::Path, process::Command};
 
@@ -35,6 +35,7 @@ pub(in crate::crate_layers) fn check_workspace_package_trees(
         .map(|(package_name, _)| package_name)
         .chain([
             ACCOUNT_CONTROLLER.0,
+            CREDENTIAL_CUSTODY.0,
             LENT_TRANSACTION,
             FLEET_ACCESS,
             FLEET_ENGINE,
@@ -148,6 +149,11 @@ pub(super) fn check_package_tree_output(
     allowed_support_packages: &[&str],
     package_name: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if package_name == CREDENTIAL_CUSTODY.0
+        && dependency_tree.split_whitespace().next() != Some(package_name)
+    {
+        return Err("missing custody dependency tree root".into());
+    }
     let private_read_root = SESSION_READ_CRATES
         .iter()
         .any(|(name, _)| *name == package_name);
@@ -157,6 +163,21 @@ pub(super) fn check_package_tree_output(
         let Some(dependency_name) = package_identity.split_whitespace().next() else {
             continue;
         };
+        if package_name == CREDENTIAL_CUSTODY.0 {
+            let features = parse_cargo_tree_features(enabled_features);
+            if matches!(
+                dependency_name,
+                "codex-router-secret-store" | "codex-router-proxy" | "ring" | "sha2" | "tokio"
+            ) || dependency_name.starts_with("sqlx")
+                || features.contains("keychain-test-guard")
+                || features.contains("test-support")
+            {
+                return Err(
+                    format!("forbidden custody dependency or features: {package_line}").into(),
+                );
+            }
+            continue;
+        }
         if private_read_root {
             check_session_read_tree_features(package_name, dependency_name, enabled_features)?;
         }

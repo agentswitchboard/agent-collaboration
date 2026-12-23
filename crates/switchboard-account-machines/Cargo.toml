@@ -13,6 +13,7 @@ workspace = true
 # The caller samples RuntimeClock into events. Linking router-clock here pulls in Tokio.
 state-machine-core.workspace = true
 switchboard-account-contracts.workspace = true
+workspace-ids.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
