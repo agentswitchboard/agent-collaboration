@@ -495,10 +495,12 @@ mod query_cost {
             seed_backlog(&world, size, now).await;
             let (seeded, _, _) = written_rows(&world).await;
 
-            let (work, reply) = world
-                .store
-                .vm_steps(start_grant(&world, &connector, OP, JTI, None, 0))
-                .await;
+            let (work, reply) = Box::pin(
+                world
+                    .store
+                    .vm_steps(start_grant(&world, &connector, OP, JTI, None, 0)),
+            )
+            .await;
             assert!(
                 matches!(reply.unwrap(), McpPersonReply::CeremonyPrepared { .. }),
                 "{size}"
@@ -509,17 +511,15 @@ mod query_cost {
 
             let batches = world.store.committed_batches.load(Ordering::SeqCst);
             let before = written_rows(&world).await;
-            let (work, reply) = world
-                .store
-                .vm_steps(start_grant(
-                    &world,
-                    &connector,
-                    "019f0000-0000-7000-8000-00000000ca06",
-                    LATE,
-                    None,
-                    0,
-                ))
-                .await;
+            let (work, reply) = Box::pin(world.store.vm_steps(start_grant(
+                &world,
+                &connector,
+                "019f0000-0000-7000-8000-00000000ca06",
+                LATE,
+                None,
+                0,
+            )))
+            .await;
             assert_eq!(reply.unwrap(), INVALID, "{size}");
             assert_eq!(
                 world.store.committed_batches.load(Ordering::SeqCst),
