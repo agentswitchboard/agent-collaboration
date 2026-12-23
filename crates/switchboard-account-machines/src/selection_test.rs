@@ -2,7 +2,7 @@ use super::*;
 use crate::test_support::campaign;
 use AccountHarnessKind as Harness;
 use hegel::generators as gs;
-use switchboard_account_contracts::{BucketQuotaHealth, RateLimitReachedType};
+use switchboard_account_contracts::{BucketQuotaHealth, QuotaWindow, RateLimitReachedType};
 
 fn person(seed: u32) -> PersonId {
     let id = uuid::Builder::from_unix_timestamp_millis(u64::from(seed), &[0xab; 10]).into_uuid();
@@ -293,6 +293,8 @@ fn reserves_follow_included_capacity_and_pressure_changes_the_pick() {
         &[
             "credit",
             "included",
+            "included_exhausted",
+            "healthy_credit",
             "credit_floor",
             "pressure",
             "rate",
@@ -321,14 +323,28 @@ fn reserves_follow_included_capacity_and_pressure_changes_the_pick() {
             assert_eq!(select(&a, &b), Ok(b.profile_id));
             reach.mark("rate");
             b.quota.as_mut().unwrap().credits_unlimited = Some(true);
+            assert_eq!(select(&a, &b), Ok(b.profile_id));
+            reach.mark("healthy_credit");
+            b.quota.as_mut().unwrap().windows =
+                vec![QuotaWindow::from_minutes(300, 100, None).unwrap()];
             assert_eq!(select(&a, &b), Ok(a.profile_id));
             reach.mark("included");
+            a.quota.as_mut().unwrap().windows =
+                vec![QuotaWindow::from_minutes(300, 100, None).unwrap()];
+            assert_eq!(select(&a, &b), Ok(b.profile_id));
+            reach.mark("included_exhausted");
+            a = candidate(&owner, 1, used);
             a.admin_status = ProfileAdminStatus::Draining;
             assert_eq!(select(&a, &b), Ok(b.profile_id));
             reach.mark("credit");
             b.weekly_quota_floor_bps = Some(WeeklyQuotaFloorBps::try_from(1500).unwrap());
+            assert_eq!(quota_capacity(&b, 0, None), Err(Reason::RateLimitReached));
             b.quota.as_mut().unwrap().windows =
                 vec![QuotaWindow::from_minutes(10080, 90, None).unwrap()];
+            assert_eq!(
+                quota_capacity(&b, 0, None),
+                Err(Reason::BelowWeeklyQuotaFloor)
+            );
             assert!(select(&a, &b).is_err());
             reach.mark("credit_floor");
             b.harness = Harness::Claude;
@@ -337,4 +353,55 @@ fn reserves_follow_included_capacity_and_pressure_changes_the_pick() {
             reach.mark("cross_provider");
         },
     );
+}
+
+#[test]
+fn reset_time_excludes_foreign_and_closed_profiles_but_keeps_their_reasons() {
+    let owner = person(1);
+    let exhausted = |index, reset| {
+        let mut profile = candidate(&owner, index, 100);
+        profile.quota.as_mut().unwrap().windows[0].resets_at_ms = Some(reset);
+        profile
+    };
+    let mut pool = [
+        exhausted(1, 101),
+        exhausted(2, 102),
+        exhausted(3, 103),
+        exhausted(4, 104),
+        exhausted(5, 200),
+    ];
+    pool[0].harness = Harness::Claude;
+    pool[1].credential = CredentialClass::Personal {
+        owner_person_id: person(2),
+    };
+    pool[2].admin_status = ProfileAdminStatus::Disabled;
+    pool[3].admin_status = ProfileAdminStatus::Retired;
+    for (count, expected) in [(5, Some(200)), (4, None)] {
+        let SelectionError::NoHealthyProfile {
+            per_profile_reasons,
+            earliest_reset_at_ms,
+            time_until_earliest_reset_ms,
+            ..
+        } = select_for_new_session(
+            Harness::Codex,
+            &pool[..count],
+            owner.clone(),
+            100,
+            None,
+            &mut WeightedDeficitSelector::default(),
+        )
+        .unwrap_err();
+        assert_eq!(per_profile_reasons.len(), count);
+        for (profile, reason) in pool[..count].iter().zip([
+            Reason::HarnessMismatch,
+            Reason::PersonalCrossPersonForbidden,
+            Reason::Disabled,
+            Reason::Retired,
+            Reason::RateLimitReached,
+        ]) {
+            assert_eq!(per_profile_reasons[&profile.profile_id], reason);
+        }
+        assert_eq!(earliest_reset_at_ms, expected);
+        assert_eq!(time_until_earliest_reset_ms, expected.map(|at| at - 100));
+    }
 }

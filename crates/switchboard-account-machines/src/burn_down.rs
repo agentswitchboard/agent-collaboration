@@ -2,7 +2,8 @@ use crate::run_rate::{HOUR_MS, QuotaRunRateEstimate};
 use std::collections::BTreeMap;
 use switchboard_account_contracts::{
     ProfileIneligibilityReason as Reason, ProfileLoadSnapshot, ProfileQuotaHealth, QuotaFreshness,
-    QuotaWindowKind, WEEKLY_QUOTA_FLOOR_CUSHION_BPS, WeeklyQuotaFloorBps,
+    QuotaWindow, QuotaWindowKind, RateLimitReachedType, WEEKLY_QUOTA_FLOOR_CUSHION_BPS,
+    WeeklyQuotaFloorBps,
 };
 
 pub const DRAIN_POOL_RESET_HORIZON_MS: i64 = 172_800_000;
@@ -24,6 +25,40 @@ pub struct BurnDown {
     pub weight: u32,
 }
 
+/// Window exhaustion can switch the source of capacity. Account-wide limits cannot.
+pub(crate) fn uses_credit_reserve(
+    quota: &ProfileQuotaHealth,
+    floor: Option<WeeklyQuotaFloorBps>,
+) -> Result<bool, Reason> {
+    if quota.ordinary_usage_allowed == Some(false) {
+        return Err(Reason::OrdinaryUsageDisallowed);
+    }
+    if quota.spend_control_reached == Some(true) {
+        return Err(Reason::SpendControlReached);
+    }
+    if matches!(
+        quota.rate_limit_reached_type,
+        Some(
+            RateLimitReachedType::SpendLimit
+                | RateLimitReachedType::ModelBucket
+                | RateLimitReachedType::AccountQuota
+        )
+    ) {
+        return Err(Reason::RateLimitReached);
+    }
+    let exhausted = quota.windows.iter().any(QuotaWindow::exhausted);
+    if quota.credits_unlimited == Some(true) && (quota.windows.is_empty() || exhausted) {
+        return floor
+            .is_none()
+            .then_some(true)
+            .ok_or(Reason::RateLimitReached);
+    }
+    if exhausted || quota.rate_limit_reached_type.is_some() {
+        return Err(Reason::RateLimitReached);
+    }
+    Ok(false)
+}
+
 pub fn assess_burn_down(
     quota: Option<&ProfileQuotaHealth>,
     floor: Option<WeeklyQuotaFloorBps>,
@@ -32,6 +67,7 @@ pub fn assess_burn_down(
     limit_id: Option<&str>,
     now_ms: i64,
 ) -> Result<BurnDown, Reason> {
+    let reserve = quota.map_or(Ok(false), |q| uses_credit_reserve(q, floor))?;
     let mut headroom = 10_000_u32;
     let mut drain = false;
     let mut conserve = false;
@@ -97,7 +133,7 @@ pub fn assess_burn_down(
             }
         }
     }
-    let tier = if quota.is_some_and(|q| q.credits_unlimited == Some(true)) {
+    let tier = if reserve {
         CapacityTier::CreditReserve
     } else if conserve {
         CapacityTier::Conserve

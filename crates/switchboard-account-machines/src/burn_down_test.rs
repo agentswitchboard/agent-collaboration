@@ -1,7 +1,6 @@
 use super::*;
 use crate::test_support::campaign;
 use hegel::generators as gs;
-use switchboard_account_contracts::{QuotaWindow, RateLimitReachedType};
 
 fn capacity(windows: Vec<QuotaWindow>, floor: Option<u16>, burn: u32) -> Result<BurnDown, Reason> {
     let rates = windows
@@ -177,6 +176,107 @@ fn drain_requires_runway_in_each_present_window() {
                 );
             }
             reach.mark("runway");
+        },
+    );
+}
+
+#[test]
+fn unlimited_credits_only_back_overflow_and_never_bypass_refusals() {
+    use RateLimitReachedType as Limit;
+    use switchboard_account_contracts::BucketQuotaHealth;
+
+    campaign(
+        &[
+            "included",
+            "exhausted",
+            "absent",
+            "floor",
+            "ordinary",
+            "spend",
+            "limit",
+            "bucket",
+        ],
+        |case, reach| {
+            let remaining = case.draw(gs::integers::<u32>().min_value(201).max_value(10_000));
+            let assess = |quota: &ProfileQuotaHealth, floor| {
+                assess_burn_down(
+                    Some(quota),
+                    floor,
+                    ProfileLoadSnapshot::default(),
+                    &BTreeMap::new(),
+                    Some("requested"),
+                    0,
+                )
+            };
+            let mut quota = ProfileQuotaHealth {
+                credits_unlimited: Some(true),
+                ..Default::default()
+            };
+            assert_eq!(
+                assess(&quota, None).unwrap().tier,
+                CapacityTier::CreditReserve
+            );
+            reach.mark("absent");
+            for (bps, reset, tier) in [
+                (remaining, 3_600_000, CapacityTier::Drain),
+                (remaining, 172_800_001, CapacityTier::Normal),
+                (199, 3_600_000, CapacityTier::Conserve),
+            ] {
+                quota.windows = vec![window(10080, bps, reset)];
+                let included = assess(&quota, None).unwrap();
+                assert_eq!(included.tier, tier);
+                assert_eq!(included, capacity(quota.windows.clone(), None, 0).unwrap());
+            }
+            reach.mark("included");
+            quota.windows = vec![window(10080, remaining, 3_600_000), window(300, 0, 900_000)];
+            for limit in [
+                None,
+                Some(Limit::ShortWindow),
+                Some(Limit::WeeklyWindow),
+                Some(Limit::RollingWindow),
+            ] {
+                quota.rate_limit_reached_type = limit;
+                assert_eq!(
+                    assess(&quota, None).unwrap().tier,
+                    CapacityTier::CreditReserve
+                );
+                assert_eq!(crate::selection::summary_block(&quota), None);
+            }
+            reach.mark("exhausted");
+            quota.rate_limit_reached_type = None;
+            let floor =
+                WeeklyQuotaFloorBps::try_from(case.draw(gs::integers::<u16>().max_value(1500)))
+                    .unwrap();
+            assert_eq!(assess(&quota, Some(floor)), Err(Reason::RateLimitReached));
+            reach.mark("floor");
+            quota.ordinary_usage_allowed = Some(false);
+            assert_eq!(assess(&quota, None), Err(Reason::OrdinaryUsageDisallowed));
+            reach.mark("ordinary");
+            quota.ordinary_usage_allowed = Some(true);
+            quota.spend_control_reached = Some(true);
+            assert_eq!(assess(&quota, None), Err(Reason::SpendControlReached));
+            reach.mark("spend");
+            quota.spend_control_reached = Some(false);
+            for limit in [Limit::SpendLimit, Limit::ModelBucket, Limit::AccountQuota] {
+                quota.rate_limit_reached_type = Some(limit);
+                assert_eq!(assess(&quota, None), Err(Reason::RateLimitReached));
+            }
+            reach.mark("limit");
+            quota.rate_limit_reached_type = None;
+            for name in ["other", "requested"] {
+                quota.buckets.insert(
+                    name.into(),
+                    BucketQuotaHealth::new(name.into(), None, Some(0), None).unwrap(),
+                );
+                if name == "other" {
+                    assert_eq!(
+                        assess(&quota, None).unwrap().tier,
+                        CapacityTier::CreditReserve
+                    );
+                }
+            }
+            assert_eq!(assess(&quota, None), Err(Reason::BucketExhausted));
+            reach.mark("bucket");
         },
     );
 }

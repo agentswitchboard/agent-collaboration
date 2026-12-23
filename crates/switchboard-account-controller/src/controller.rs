@@ -446,7 +446,7 @@ impl<
     }
 
     pub async fn observe_quota(
-        &mut self,
+        &self,
         request: &PoolRequest<'_>,
         id: AccountProfileId,
         quota: ProfileQuotaHealth,
@@ -463,19 +463,23 @@ impl<
         if quota.observed_at_ms > now {
             return Err(ControllerError::Stale);
         }
-        let states = self
-            .health
-            .get_mut()
-            .map_err(|_| AdapterPortError::Unavailable)?;
-        let (health, effects) = AccountHealthAndSelectionMachine::observe(
-            states.entry(id).or_default(),
-            HealthEvent::Observe {
-                quota: quota.clone(),
-                kind,
-            },
-        )
-        .ok_or(ControllerError::Stale)?;
-        states.insert(profile.profile_id, health);
+        let effects = {
+            let mut states = self
+                .health
+                .lock()
+                .map_err(|_| AdapterPortError::Unavailable)?;
+            let state = states.entry(profile.profile_id).or_default();
+            let (health, effects) = AccountHealthAndSelectionMachine::observe(
+                state,
+                HealthEvent::Observe {
+                    quota: quota.clone(),
+                    kind,
+                },
+            )
+            .ok_or(ControllerError::Stale)?;
+            *state = health;
+            effects
+        };
         if is_load_bearing {
             for window in &quota.windows {
                 if let Some(reset_at_ms) = window.resets_at_ms

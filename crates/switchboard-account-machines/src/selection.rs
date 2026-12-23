@@ -3,8 +3,7 @@ use std::collections::BTreeMap;
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfileId, CredentialClass, PersonId, ProfileAdminStatus,
     ProfileExhaustionBreakdown, ProfileIneligibilityReason as Reason, ProfileLabel,
-    ProfileLoadSnapshot, ProfileQuotaHealth, QuotaWindow, WeeklyQuotaFloorBps,
-    WindowExhaustionSummary,
+    ProfileLoadSnapshot, ProfileQuotaHealth, WeeklyQuotaFloorBps, WindowExhaustionSummary,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,17 +86,8 @@ fn check_pin(
 }
 
 pub(crate) fn summary_block(quota: &ProfileQuotaHealth) -> Option<Reason> {
-    if quota.ordinary_usage_allowed == Some(false) {
-        Some(Reason::OrdinaryUsageDisallowed)
-    } else if quota.spend_control_reached == Some(true) {
-        Some(Reason::SpendControlReached)
-    } else if quota.rate_limit_reached_type.is_some()
-        || quota.windows.iter().any(QuotaWindow::exhausted)
-    {
-        Some(Reason::RateLimitReached)
-    } else {
-        None
-    }
+    // Health is provider telemetry. The profile floor applies during selection.
+    crate::burn_down::uses_credit_reserve(quota, None).err()
 }
 
 pub fn quota_capacity(
@@ -105,9 +95,6 @@ pub fn quota_capacity(
     now_ms: i64,
     limit_id: Option<&str>,
 ) -> Result<BurnDown, Reason> {
-    if let Some(reason) = candidate.quota.as_ref().and_then(summary_block) {
-        return Err(reason);
-    }
     assess_burn_down(
         candidate.quota.as_ref(),
         candidate.weekly_quota_floor_bps,
@@ -236,6 +223,17 @@ impl SelectionError {
         let earliest_reset_at_ms = candidates
             .iter()
             .filter(|c| c.harness == requested_harness)
+            .filter(|c| {
+                !matches!(
+                    per_profile_reasons.get(&c.profile_id),
+                    Some(
+                        Reason::HarnessMismatch
+                            | Reason::PersonalCrossPersonForbidden
+                            | Reason::Disabled
+                            | Reason::Retired
+                    )
+                )
+            })
             .filter_map(|c| c.earliest_reset(limit_id))
             .min();
         let per_profile_breakdowns = candidates

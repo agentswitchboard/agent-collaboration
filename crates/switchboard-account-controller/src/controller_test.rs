@@ -225,7 +225,7 @@ async fn sixth_harness_balances_concurrent_creates_and_never_reselects_a_pin() {
     };
     let first = add(&ports, &scope, 1).await;
     let second = add(&ports, &scope, 2).await;
-    let mut controller = controller(&ports, 0);
+    let controller = controller(&ports, 0);
     let a = session(&scope, "a");
     let b = session(&scope, "b");
     let (x, y) = tokio::join!(
@@ -354,7 +354,7 @@ async fn exercise_scope(
         limit_id: None,
         active_sessions: &active,
     };
-    let mut initial = controller(&ports, 0);
+    let initial = controller(&ports, 0);
     assert!(initial.set_weekly_floor(id, Some(1501)).await.is_err());
     reach.mark("refused");
     initial.set_weekly_floor(id, Some(1500)).await.unwrap();
@@ -391,7 +391,7 @@ async fn exercise_scope(
     }
     reach.mark("floor");
     reach.mark("isolated");
-    let mut restarted = controller(&ports, 100);
+    let restarted = controller(&ports, 100);
     for _ in 0..repeats {
         let result = restarted
             .select_and_pin_new_session(&req, &session(&own, "new"), None, true)
@@ -453,7 +453,7 @@ async fn failed_exhaustion_dispatch_remains_retryable() {
         limit_id: None,
         active_sessions: &[],
     };
-    let mut ctrl = controller(&ports, 0);
+    let ctrl = controller(&ports, 0);
     ports.0.reject.store(true, Ordering::SeqCst);
     assert!(matches!(
         ctrl.observe_quota(&req, id, quota(100), Kind::AuthoritativeFull, true)
@@ -483,7 +483,7 @@ async fn a_contended_create_uses_the_durable_winner_and_releases_the_losing_rese
     let first = add(&ports, &own, 1).await;
     let second = add(&ports, &own, 2).await;
     let forbidden = add(&ports, &foreign, 3).await;
-    let mut ctrl = controller(&ports, 0);
+    let ctrl = controller(&ports, 0);
     let target = session(&own, "race");
     {
         let create = ctrl.select_and_pin_new_session(&request, &target, None, true);
@@ -528,4 +528,32 @@ async fn a_contended_create_uses_the_durable_winner_and_releases_the_losing_rese
         assert_eq!(load.active_sessions, 0);
         assert_eq!(load.five_min_load_units, u32::from(*id == second));
     }
+}
+
+#[tokio::test]
+async fn shared_controller_observes_quota_and_publishes_health_to_other_handles() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let id = add(&ports, &own, 1).await;
+    let controller = Arc::new(controller(&ports, 0));
+    let observer = Arc::clone(&controller);
+    let target = session(&own, "after-observation");
+    let request = PoolRequest {
+        scope: &own,
+        requester: &person,
+        limit_id: None,
+        active_sessions: &[],
+    };
+    let observed = observer.observe_quota(&request, id, quota(100), Kind::AuthoritativeFull, true);
+    fn assert_send<T: Send>(_: &T) {}
+    assert_send(&observed);
+    observed.await.unwrap();
+    assert_eq!(ports.0.samples.lock().unwrap().len(), 1);
+    assert!(matches!(
+        controller
+            .select_and_pin_new_session(&request, &target, None, true)
+            .await,
+        Err(ControllerError::Selection(_))
+    ));
+    assert_eq!(ports.0.events.lock().unwrap().len(), 1);
 }
