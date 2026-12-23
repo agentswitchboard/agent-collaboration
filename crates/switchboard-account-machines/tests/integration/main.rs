@@ -2,15 +2,14 @@
 
 use state_machine_core::StateMachine;
 use switchboard_account_contracts::{
-    AccountProfileId, CeremonyId, CredentialClass, FailoverPolicyMode, PersonId,
-    ProfileAdminStatus, ProfileIneligibilityReason, ProfileQuotaHealth, ProviderPolicyDescriptor,
-    QuotaUpdateKind, QuotaWindow,
+    AccountHarnessKind, AccountProfileId, CeremonyId, CredentialClass, PersonId,
+    ProfileAdminStatus, ProfileLabel, ProfileQuotaHealth, QuotaUpdateKind, QuotaWindow,
 };
 use switchboard_account_machines::{
     AccountHealth, AccountHealthAndSelectionMachine, CeremonyAction, CeremonyEvent, CeremonyState,
     ExtensionProjection, HealthEvent, HealthState, OnboardingCeremonyMachine, PrincipalHealth,
     ProfileRuntimeLifecycleMachine, ProjectionEvent, RuntimeEvent, RuntimeState,
-    SelectionCandidate, SelectionError, WorkspaceExtensionProjectionMachine,
+    SelectionCandidate, WeightedDeficitSelector, WorkspaceExtensionProjectionMachine,
     acquire_pinned_profile, select_for_new_session,
 };
 
@@ -19,15 +18,6 @@ use switchboard_account_machines::{
 struct SixthHarness;
 
 impl SixthHarness {
-    fn policy(&self, failover_mode: FailoverPolicyMode) -> ProviderPolicyDescriptor {
-        ProviderPolicyDescriptor {
-            failover_mode,
-            supports_quota_telemetry: true,
-            supports_device_code_onboarding: true,
-            supports_extension_projection: true,
-        }
-    }
-
     fn candidate(&self, owner: &PersonId, index: u8, used: u8) -> SelectionCandidate {
         let mut ceremony = CeremonyState::Idle;
         for (now_ms, action) in [
@@ -65,7 +55,7 @@ impl SixthHarness {
                     observed_at_ms: 5,
                     ordinary_usage_allowed: Some(true),
                     spend_control_reached: Some(false),
-                    primary: Some(QuotaWindow::new(used, None, None).unwrap()),
+                    windows: vec![QuotaWindow::from_minutes(300, used, None).unwrap()],
                     ..Default::default()
                 },
                 kind: QuotaUpdateKind::AuthoritativeFull,
@@ -100,6 +90,11 @@ impl SixthHarness {
         );
         SelectionCandidate {
             profile_id: AccountProfileId::new_v7(1, [index; 10]),
+            label: ProfileLabel::try_from(index.to_string()).unwrap(),
+            harness: AccountHarnessKind::Codex,
+            weekly_quota_floor_bps: None,
+            load_snapshot: Default::default(),
+            run_rate: Default::default(),
             credential: CredentialClass::Personal {
                 owner_person_id: owner.clone(),
             },
@@ -107,36 +102,30 @@ impl SixthHarness {
             principal: PrincipalHealth::Authenticated,
             runtime_alive: runtime.is_epoch_alive(epoch),
             cooldown_until_ms: None,
+            quota_unavailable: false,
             quota: health.quota,
         }
     }
 }
 
 #[test]
-fn a_sixth_harness_can_change_policy_without_changing_the_core() {
+fn a_sixth_harness_can_balance_without_changing_the_core() {
     let adapter = SixthHarness;
     let owner: PersonId = "00000000-0001-7000-8000-000000000001".parse().unwrap();
     let candidates = [
         adapter.candidate(&owner, 1, 80),
         adapter.candidate(&owner, 2, 10),
     ];
-    let select =
-        |mode| select_for_new_session(&adapter.policy(mode), &candidates, owner.clone(), 6, None);
     assert_eq!(
-        select(FailoverPolicyMode::MultiAccountFailover),
+        select_for_new_session(
+            candidates[0].harness,
+            &candidates,
+            owner.clone(),
+            6,
+            None,
+            &mut WeightedDeficitSelector::default()
+        ),
         Ok(candidates[1].profile_id)
-    );
-    assert_eq!(
-        select(FailoverPolicyMode::SingleAccountOnly),
-        Err(SelectionError::NoHealthyProfile {
-            per_profile_reasons: candidates
-                .iter()
-                .map(|candidate| (
-                    candidate.profile_id,
-                    ProfileIneligibilityReason::SingleAccountRotationForbidden
-                ))
-                .collect()
-        })
     );
     assert_eq!(
         acquire_pinned_profile(&candidates[0], owner),

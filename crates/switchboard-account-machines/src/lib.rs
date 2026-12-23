@@ -1,19 +1,27 @@
-//! One reducer per profile or projection. Callers sample their injected clock into events.
+//! Portable account reducers and balancing. The caller supplies every clock sample.
 #![deny(clippy::wildcard_enum_match_arm)]
 
+mod burn_down;
 mod health_selector_machine;
 mod onboarding_machine;
 mod projection_machine;
 mod quota_merge;
+mod reservation;
+mod run_rate;
 mod runtime_lifecycle_machine;
 mod selection;
+mod weighted_deficit;
 
+pub use burn_down::*;
 pub use health_selector_machine::*;
 pub use onboarding_machine::*;
 pub use projection_machine::*;
 pub use quota_merge::*;
+pub use reservation::*;
+pub use run_rate::*;
 pub use runtime_lifecycle_machine::*;
 pub use selection::*;
+pub use weighted_deficit::*;
 
 use state_machine_core::{EventTag, RefusalTag, StateTag, Transition, TransitionError};
 
@@ -21,7 +29,6 @@ use state_machine_core::{EventTag, RefusalTag, StateTag, Transition, TransitionE
 pub enum AccountRefusal {
     RestartBackoff,
     EpochExhausted,
-    SessionsRemain,
     ConflictingRevision,
 }
 
@@ -30,7 +37,6 @@ impl RefusalTag for AccountRefusal {
         match self {
             Self::RestartBackoff => "restart_backoff",
             Self::EpochExhausted => "epoch_exhausted",
-            Self::SessionsRemain => "sessions_remain",
             Self::ConflictingRevision => "conflicting_revision",
         }
     }

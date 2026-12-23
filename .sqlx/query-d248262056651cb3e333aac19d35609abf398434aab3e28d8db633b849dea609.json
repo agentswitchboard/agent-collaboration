@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE provider_session_records SET account_profile_id=?\n                     WHERE central_session_id=? AND account_profile_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d248262056651cb3e333aac19d35609abf398434aab3e28d8db633b849dea609"
+}

@@ -45,12 +45,33 @@ fn labels_are_bounded_and_local_fingerprints_stay_redacted() {
 #[test]
 fn quota_constructor_boundaries() {
     for used in 0..=u8::MAX {
-        assert_eq!(QuotaWindow::new(used, None, None).is_ok(), used <= 100);
+        assert_eq!(
+            QuotaWindow::from_minutes(300, used, None).is_ok(),
+            used <= 100
+        );
         for (usage, remaining) in [(Some(used), None), (None, Some(used))] {
             assert_eq!(
                 BucketQuotaHealth::new("limit".into(), usage, remaining, None).is_ok(),
                 used <= 100
             );
         }
+    }
+}
+
+#[test]
+fn duration_and_basis_point_boundaries() {
+    use crate::{QuotaWindowKind as K, WeeklyQuotaFloorBps};
+    for (minutes, kind) in [
+        (1440, K::Short),
+        (1441, K::Rolling),
+        (10079, K::Rolling),
+        (10080, K::Weekly),
+    ] {
+        assert_eq!(K::from_minutes(minutes), kind);
+        assert!(QuotaWindow::new(minutes, kind, 0, 10_001, None).is_err());
+    }
+    assert!(QuotaWindow::from_minutes(0, 0, None).is_err());
+    for value in 0..=u16::MAX {
+        assert_eq!(WeeklyQuotaFloorBps::try_from(value).is_ok(), value <= 1500);
     }
 }

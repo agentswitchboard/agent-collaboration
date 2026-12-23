@@ -1,5 +1,6 @@
 //! SQLite persistence for provider operations and saved provider sessions.
 
+mod account_profile_pin;
 mod conversation_operation_projection;
 mod provider_operation_record;
 mod provider_operation_store;

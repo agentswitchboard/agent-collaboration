@@ -205,6 +205,24 @@ pub(super) const ACCOUNT_MACHINES: (&str, &[&str]) = (
     &["state-machine-core", ACCOUNT_CONTRACTS.0],
 );
 
+pub(super) const ACCOUNT_STORE: (&str, &[&str]) = (
+    "switchboard-account-store",
+    &[
+        "sqlite-storage-maintenance",
+        ACCOUNT_CONTRACTS.0,
+        "workspace-ids",
+    ],
+);
+pub(super) const ACCOUNT_CONTROLLER: (&str, &[&str]) = (
+    "switchboard-account-controller",
+    &[
+        "router-clock",
+        ACCOUNT_CONTRACTS.0,
+        ACCOUNT_MACHINES.0,
+        "workspace-ids",
+    ],
+);
+
 const PURE_CRATES: [(&str, &[&str]); 13] = [
     ACCOUNT_CONTRACTS,
     ACCOUNT_MACHINES,
@@ -299,6 +317,33 @@ fn account_layers_reject_drivers_and_adapters_even_through_another_package() {
             let violation = check_package_tree_output(&tree, &[], root).unwrap_err();
             assert!(violation.to_string().contains(forbidden), "{violation}");
         }
+    }
+}
+
+#[test]
+fn account_controller_accepts_clock_but_rejects_transitive_storage_and_adapters() {
+    let root = ACCOUNT_CONTROLLER.0;
+    let clock = "router-clock v1\ntokio v1\nruntime-primitives v1";
+    check_package_tree_output(clock, &[], root).unwrap();
+    for forbidden in [
+        "sqlx",
+        "sqlx-core",
+        "sqlx-sqlite",
+        ACCOUNT_STORE.0,
+        "switchboard-session-store",
+        "codex-router-host",
+        "message-board",
+        "fleet-identity-protocol",
+        "sixth-account-adapter",
+        "switchboard-harness-contracts",
+    ] {
+        let tree = format!("{root} v1\n{clock}\n{forbidden} v1");
+        assert!(
+            check_package_tree_output(&tree, &[], root)
+                .unwrap_err()
+                .to_string()
+                .contains(forbidden)
+        );
     }
 }
 

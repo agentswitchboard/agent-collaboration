@@ -1,0 +1,24 @@
+[package]
+name = "switchboard-account-controller"
+autotests = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+switchboard-account-contracts.workspace = true
+workspace-ids.workspace = true
+thiserror.workspace = true
+switchboard-account-machines.workspace = true
+router-clock.workspace = true
+
+[dev-dependencies]
+router-clock = { workspace = true, features = ["test-support"] }
+tokio.workspace = true
+chrono.workspace = true
+reach-test-support.workspace = true
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

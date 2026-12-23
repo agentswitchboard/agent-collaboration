@@ -2,6 +2,7 @@
 //!
 //! This store intentionally has no request, prompt, reply, diagnostic, or transcript input.
 
+use crate::account_profile_pin::{self, Address as PinAddress};
 use crate::{ProviderOperationStoreError, provider_operation_record::ProviderOperationRecord};
 use collaboration_protocol::{
     ConversationBindingIdentity, OperationId, ProviderBindingIdentity, ProviderOperationEffect,
@@ -392,6 +393,55 @@ impl ProviderOperationStore {
             .filter(|(_, held_target)| held_target.is_none() || held_target.as_ref() == target)
             .map(|(operation, _)| operation)
             .collect())
+    }
+}
+
+impl ProviderOperationStore {
+    pub async fn account_profile_pin(
+        &mut self,
+        target: &SessionRef,
+    ) -> Result<Option<uuid::Uuid>, ProviderOperationStoreError> {
+        account_profile_pin::read_pin(&mut self.connection, PinAddress::Provider(target)).await
+    }
+
+    pub async fn account_profile_pin_by_central_session(
+        &mut self,
+        central_session_id: uuid::Uuid,
+    ) -> Result<Option<uuid::Uuid>, ProviderOperationStoreError> {
+        account_profile_pin::read_pin(
+            &mut self.connection,
+            PinAddress::Central(central_session_id),
+        )
+        .await
+    }
+
+    pub async fn pin_account_profile_if_absent(
+        &mut self,
+        target: &SessionRef,
+        profile_id: uuid::Uuid,
+    ) -> Result<uuid::Uuid, ProviderOperationStoreError> {
+        self.pin_once(PinAddress::Provider(target), profile_id)
+            .await
+    }
+
+    pub async fn pin_account_profile_by_central_session_if_absent(
+        &mut self,
+        central_session_id: uuid::Uuid,
+        profile_id: uuid::Uuid,
+    ) -> Result<uuid::Uuid, ProviderOperationStoreError> {
+        self.pin_once(PinAddress::Central(central_session_id), profile_id)
+            .await
+    }
+
+    async fn pin_once(
+        &mut self,
+        address: PinAddress<'_>,
+        profile_id: uuid::Uuid,
+    ) -> Result<uuid::Uuid, ProviderOperationStoreError> {
+        let mut transaction = self.transaction(TransactionStart::Immediate).await?;
+        let winner = account_profile_pin::pin_once(&mut transaction, address, profile_id).await?;
+        transaction.commit().await?;
+        Ok(winner)
     }
 }
 

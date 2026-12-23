@@ -5,8 +5,8 @@ pub enum AccountHealthEffect {
     RefreshRateLimits,
 }
 
-pub(crate) fn exhausted(window: Option<QuotaWindow>) -> bool {
-    window.is_some_and(|w| w.used_percent() == 100)
+fn same_window(a: &QuotaWindow, b: &QuotaWindow) -> bool {
+    a.kind == b.kind && a.window_minutes == b.window_minutes
 }
 
 // A missing window or bucket cannot clear a previously observed exhaustion.
@@ -15,10 +15,12 @@ fn confirms_recovery(old: &ProfileQuotaHealth, read: &ProfileQuotaHealth) -> boo
     read.ordinary_usage_allowed == Some(true)
         && read.spend_control_reached == Some(false)
         && read.rate_limit_reached_type.is_none()
-        && !exhausted(read.primary)
-        && !exhausted(read.secondary)
-        && (!exhausted(old.primary) || read.primary.is_some())
-        && (!exhausted(old.secondary) || read.secondary.is_some())
+        && !read.windows.iter().any(QuotaWindow::exhausted)
+        && old
+            .windows
+            .iter()
+            .filter(|w| w.exhausted())
+            .all(|previous| read.windows.iter().any(|w| same_window(w, previous)))
         && read.buckets.values().all(|b| {
             !b.exhausted() && (b.used_percent().is_some() || b.remaining_percent().is_some())
         })
@@ -60,17 +62,18 @@ pub fn merge_quota_health(
         refresh = true;
         merged.rate_limit_reached_type = old.rate_limit_reached_type;
     }
-    for (previous, next) in [
-        (old.primary, &mut merged.primary),
-        (old.secondary, &mut merged.secondary),
-    ] {
-        if exhausted(previous) && !exhausted(*next) {
-            refresh |= next.is_some();
-            *next = previous;
-        } else if sparse && next.is_none() {
-            *next = previous;
+    for previous in &old.windows {
+        let next = merged.windows.iter_mut().find(|w| same_window(previous, w));
+        match next {
+            Some(window) if previous.exhausted() && !window.exhausted() => {
+                *window = *previous;
+                refresh = true;
+            }
+            None if sparse || previous.exhausted() => merged.windows.push(*previous),
+            Some(_) | None => {}
         }
     }
+    merged.windows.sort_by_key(|w| w.window_minutes);
     for (key, previous) in &old.buckets {
         let next = merged.buckets.get(key);
         if previous.exhausted() && !next.is_some_and(|b| b.exhausted()) {

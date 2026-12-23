@@ -17,8 +17,9 @@ pub enum OnboardingChallenge {
     },
     SealedMachineHandoff {
         ceremony_id: CeremonyId,
-        ephemeral_pubkey_spki_b64: String,
-        machine_key_signature_b64: String,
+        kid: String,
+        ephemeral_ml_kem_768_ek_b64: String,
+        ml_dsa_65_signature_b64: String,
         algorithm: String,
         method: OnboardingMethod,
         expires_at_ms: i64,
@@ -29,4 +30,12 @@ pub enum OnboardingChallenge {
     CloudVaultBind {
         vault_account_id: String,
     },
+}
+
+pub struct SealedHandoffEnvelope {
+    pub ceremony_id: CeremonyId,
+    pub algorithm: String,
+    pub kem_ciphertext_b64: String,
+    pub nonce_b64: String,
+    pub aead_ciphertext_b64: String,
 }

@@ -1,8 +1,8 @@
 //! Package-scoped native and Wasm checks for backend and runtime dependencies.
 use super::{
-    ACCOUNT_CONTRACTS, ACCOUNT_MACHINES, CENTRAL_WORKER, FLEET_ACCESS, FLEET_DIRECTORY,
-    FLEET_ENGINE, FLEET_MAIL, FLEET_NOTICES, FLEET_PURE_CRATES, FLEET_SCHEDULES,
-    FLEET_TIMER_POLICY, FLEET_WAKES, LENT_TRANSACTION, PURE_CRATES, REQUEST_LOG,
+    ACCOUNT_CONTRACTS, ACCOUNT_CONTROLLER, ACCOUNT_MACHINES, ACCOUNT_STORE, CENTRAL_WORKER,
+    FLEET_ACCESS, FLEET_DIRECTORY, FLEET_ENGINE, FLEET_MAIL, FLEET_NOTICES, FLEET_PURE_CRATES,
+    FLEET_SCHEDULES, FLEET_TIMER_POLICY, FLEET_WAKES, LENT_TRANSACTION, PURE_CRATES, REQUEST_LOG,
     SESSION_READ_CRATES, TIMER_CRATES, WORKSPACE_SERVICE, is_effectful,
 };
 use std::{collections::BTreeSet, path::Path, process::Command};
@@ -34,6 +34,7 @@ pub(in crate::crate_layers) fn check_workspace_package_trees(
         .chain(SESSION_READ_CRATES)
         .map(|(package_name, _)| package_name)
         .chain([
+            ACCOUNT_CONTROLLER.0,
             LENT_TRANSACTION,
             FLEET_ACCESS,
             FLEET_ENGINE,
@@ -159,14 +160,30 @@ pub(super) fn check_package_tree_output(
         if private_read_root {
             check_session_read_tree_features(package_name, dependency_name, enabled_features)?;
         }
-        if [ACCOUNT_CONTRACTS.0, ACCOUNT_MACHINES.0].contains(&package_name)
+        if [
+            ACCOUNT_CONTRACTS.0,
+            ACCOUNT_MACHINES.0,
+            ACCOUNT_CONTROLLER.0,
+        ]
+        .contains(&package_name)
             && (matches!(dependency_name, "fleet-identity-protocol" | "message-board")
+                || dependency_name == ACCOUNT_STORE.0
+                || matches!(
+                    dependency_name,
+                    "switchboard-session-store" | "sqlx" | "collaboration-protocol"
+                )
+                || dependency_name.starts_with("sqlx-")
                 || dependency_name.starts_with("codex-router-")
                 || dependency_name.contains("harness")
                 || dependency_name.ends_with("-adapter")
                 || dependency_name.ends_with("-adapters"))
         {
             return Err(format!("BD1: {package_name} reaches {dependency_name}").into());
+        }
+        // The controller composes RuntimeClock, whose native implementation uses Tokio.
+        // Only the two portable account crates have the pure and Wasm obligations.
+        if package_name == ACCOUNT_CONTROLLER.0 {
+            continue;
         }
         if package_name == LENT_TRANSACTION {
             if dependency_name.starts_with("sqlx-") && dependency_name != "sqlx-core" {
