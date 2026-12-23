@@ -307,20 +307,47 @@ const ROUTER_RUN: &str = "019f0000-0000-7000-8000-00000000c7ab";
 async fn seed_portal_session(f: &Fixture) -> Result {
     f.seed_machine().await?;
     let text = |s: &str| SqlValue::Text(s.to_owned());
-    for (sql,args) in [
-        ("INSERT INTO login_machine_allowances(allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at,allowance_generation)
-          VALUES ('019f0000-0000-7000-8000-00000000c7ac',?,?,'active','019f0000-0000-7000-8000-00000000c7ad','person','2030-03-17T17:46:40.000Z','2030-03-17T17:46:40.000Z',1)",
-          vec![text(MACHINE),text(SPACE)]),
-        ("INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at)
-          VALUES (?,'session','2030-03-17T17:46:40.000Z','2030-03-17T17:46:40.000Z')",vec![text(CENTRAL_SESSION)]),
-        ("INSERT INTO actor_machine_sessions(central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation)
-          VALUES (?1,?2,?3,'portal-session',?4,'claude','ordinary','operator','hash','confirmed','active','2030-03-17T17:46:40.000Z','2030-03-17T17:46:40.000Z','2030-03-17T17:46:40.000Z',?2,?3,'portal-session',1)",
-          vec![text(CENTRAL_SESSION),text(MACHINE),text(ENROLLMENT),text(SPACE)]),
-        ("INSERT INTO approval_router_runs(router_run_id,organization_id,machine_id,enrollment_id,registration_order,registered_at,created_at,updated_at)
-          VALUES (?,?,?,?,1,'2030-03-17T17:46:40.000Z','2030-03-17T17:46:40.000Z','2030-03-17T17:46:40.000Z')",
-          vec![text(ROUTER_RUN),text(A),text(MACHINE),text(ENROLLMENT)]),
+    const ALLOWANCE: &str = "INSERT INTO login_machine_allowances(
+        allowance_id, machine_id, workspace_id, state, change_request_id, change_origin,
+        created_at, updated_at, allowance_generation)
+        VALUES ('019f0000-0000-7000-8000-00000000c7ac', ?, ?, 'active',
+                '019f0000-0000-7000-8000-00000000c7ad', 'person',
+                '2030-03-17T17:46:40.000Z', '2030-03-17T17:46:40.000Z', 1)";
+    const ACTOR: &str = "INSERT INTO actor_identities(
+        actor_id, actor_kind, created_at, updated_at)
+        VALUES (?, 'session', '2030-03-17T17:46:40.000Z', '2030-03-17T17:46:40.000Z')";
+    const SESSION: &str = "INSERT INTO actor_machine_sessions(
+        central_session_id, launch_machine_id, launch_enrollment_id, launch_agent_session_id,
+        workspace_id, agent_program, session_kind, creator_kind, secret_hash,
+        secret_binding_state, session_state, registered_at, created_at, updated_at,
+        current_machine_id, current_enrollment_id, current_agent_session_id, attachment_generation)
+        VALUES (?1, ?2, ?3, 'portal-session', ?4, 'claude', 'ordinary', 'operator',
+                'hash', 'confirmed', 'active', '2030-03-17T17:46:40.000Z',
+                '2030-03-17T17:46:40.000Z', '2030-03-17T17:46:40.000Z',
+                ?2, ?3, 'portal-session', 1)";
+    const RUN: &str = "INSERT INTO approval_router_runs(
+        router_run_id, organization_id, machine_id, enrollment_id, registration_order,
+        registered_at, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 1, '2030-03-17T17:46:40.000Z', '2030-03-17T17:46:40.000Z',
+                '2030-03-17T17:46:40.000Z')";
+    for (sql, args) in [
+        (ALLOWANCE, vec![text(MACHINE), text(SPACE)]),
+        (ACTOR, vec![text(CENTRAL_SESSION)]),
+        (
+            SESSION,
+            vec![
+                text(CENTRAL_SESSION),
+                text(MACHINE),
+                text(ENROLLMENT),
+                text(SPACE),
+            ],
+        ),
+        (
+            RUN,
+            vec![text(ROUTER_RUN), text(A), text(MACHINE), text(ENROLLMENT)],
+        ),
     ] {
-        f.apply(A,sql,args).await?;
+        f.apply(A, sql, args).await?;
     }
     Ok(())
 }
@@ -349,8 +376,12 @@ async fn signed_session_dispatch_requires_the_original_attachment_and_run() -> R
         seed_portal_session(&f).await?;
         let mut payload = claims(signed::OWNER, f.clock_time());
         payload["sub"] = json!(format!("machine_session:{CENTRAL_SESSION}"));
-        payload["caller"] = json!({"kind":"machine_session","machine_id":MACHINE,
-            "central_session_id":CENTRAL_SESSION,"router_run_id":ROUTER_RUN});
+        payload["caller"] = json!({
+            "kind": "machine_session",
+            "machine_id": MACHINE,
+            "central_session_id": CENTRAL_SESSION,
+            "router_run_id": ROUTER_RUN
+        });
         let token = bearer(&payload)?;
         let (status, direct) = portal(&f, evaluate(&token, "docs__read")).await?;
         assert_eq!(status, 200);
@@ -360,24 +391,43 @@ async fn signed_session_dispatch_requires_the_original_attachment_and_run() -> R
         assert_eq!(pending["result"], "pending", "{pending}");
 
         let owner = signed::Person::owner(A, f.clock_time())?;
-        let decided = f.person_answer(&owner,"mcpPerson",json!({
-            "operation":"decideMcpToolApproval","operationId":"019f0000-0000-7000-8000-00000000c7ae",
-            "approvalId":pending["approvalId"],"decision":"approve"
-        })).await?;
+        let approval = json!({
+            "operation": "decideMcpToolApproval",
+            "operationId": "019f0000-0000-7000-8000-00000000c7ae",
+            "approvalId": pending["approvalId"],
+            "decision": "approve"
+        });
+        let decided = f.person_answer(&owner, "mcpPerson", approval).await?;
         assert_eq!(decided["approval"]["state"], "approved", "{decided}");
         assert_eq!(decided["approval"]["operationId"], pending["operationId"]);
         match change {
             SessionChange::None => {}
             SessionChange::Reattached => {
-                f.apply(A,"UPDATE actor_machine_sessions SET attachment_generation=attachment_generation+1 WHERE central_session_id=?",vec![SqlValue::Text(CENTRAL_SESSION.into())]).await?;
+                f.apply(
+                    A,
+                    "UPDATE actor_machine_sessions
+                     SET attachment_generation = attachment_generation + 1
+                     WHERE central_session_id = ?",
+                    vec![SqlValue::Text(CENTRAL_SESSION.into())],
+                )
+                .await?;
             }
             SessionChange::RunRetired => {
-                f.apply(A,"UPDATE approval_router_runs SET retired_at=registered_at WHERE router_run_id=?",vec![SqlValue::Text(ROUTER_RUN.into())]).await?;
+                f.apply(
+                    A,
+                    "UPDATE approval_router_runs SET retired_at = registered_at
+                     WHERE router_run_id = ?",
+                    vec![SqlValue::Text(ROUTER_RUN.into())],
+                )
+                .await?;
             }
         }
-        let (status,reply) = portal(&f,json!({"organizationId":A,"call":{
-            "operation":"pollDecision","operationId":pending["operationId"],"centralPollToken":pending["centralPollToken"]
-        }})).await?;
+        let poll = json!({"organizationId": A, "call": {
+            "operation": "pollDecision",
+            "operationId": pending["operationId"],
+            "centralPollToken": pending["centralPollToken"]
+        }});
+        let (status, reply) = portal(&f, poll).await?;
         assert_eq!(status, 200);
         if matches!(change, SessionChange::None) {
             assert_eq!(reply["result"], "armed", "{reply}");
@@ -398,7 +448,9 @@ async fn signed_session_dispatch_requires_the_original_attachment_and_run() -> R
                 )
             );
         }
-        let sql = "SELECT o.operation_id, o.state_kind, d.consumed_at IS NOT NULL FROM mcp_operations o JOIN mcp_tool_approval_details d ON d.operation_id=o.operation_id";
+        let sql = "SELECT o.operation_id, o.state_kind, d.consumed_at IS NOT NULL
+                   FROM mcp_operations o JOIN mcp_tool_approval_details d
+                     ON d.operation_id = o.operation_id";
         let rows = f.rows(A, sql, vec![]).await?;
         let armed = matches!(change, SessionChange::None);
         assert_eq!(

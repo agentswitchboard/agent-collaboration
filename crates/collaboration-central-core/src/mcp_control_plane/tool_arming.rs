@@ -38,6 +38,28 @@ use workspace_rules::mcp_tool_approval_machine::{
     McpToolApprovalRefusal, McpToolApprovalStatus,
 };
 
+macro_rules! session_guard {
+    ($run:expr) => {
+        concat!(
+            "UPDATE login_machine_allowances SET updated_at=updated_at
+             WHERE machine_id=? AND workspace_id=? AND state='active' AND allowance_generation=?
+               AND EXISTS (
+                 SELECT 1 FROM actor_machine_sessions s
+                 INDEXED BY sqlite_autoindex_actor_machine_sessions_1
+                 JOIN login_machine_approvals e
+                 INDEXED BY sqlite_autoindex_login_machine_approvals_1
+                   ON e.approval_id=s.current_enrollment_id
+                  AND e.machine_id=s.current_machine_id AND e.state='enrolled'
+                 WHERE s.central_session_id=? AND s.current_machine_id=? AND s.workspace_id=?
+                   AND s.session_state='active' AND s.attachment_generation=?",
+            $run,
+            ")"
+        )
+    };
+}
+#[cfg(test)]
+pub(super) use session_guard;
+
 fn refused(reason: McpPortalRefusal) -> McpPortalReply {
     McpPortalReply::Refused { reason }
 }
@@ -394,7 +416,9 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         }
         guards.push(match &caller.identity {
             McpCallerIdentity::Person { person_id } => exact(
-                "UPDATE workspace_members SET updated_at=updated_at WHERE workspace_id=? AND person_id=? AND state='active' AND membership_generation=?",
+                "UPDATE workspace_members SET updated_at=updated_at
+                 WHERE workspace_id=? AND person_id=? AND state='active'
+                   AND membership_generation=?",
                 vec![
                     text_value(&caller.workspace),
                     text_value(person_id),
@@ -410,24 +434,13 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                     .attachment_generation
                     .filter(|generation| *generation >= 1)
                     .ok_or_else(|| corrupt("admission_revisions.attachment_generation"))?;
-                macro_rules! session_guard {
-                    ($run:expr) => { concat!(
-                        "UPDATE login_machine_allowances SET updated_at=updated_at
-                         WHERE machine_id=? AND workspace_id=? AND state='active' AND allowance_generation=?
-                         AND EXISTS (SELECT 1 FROM actor_machine_sessions s INDEXED BY sqlite_autoindex_actor_machine_sessions_1
-                         JOIN login_machine_approvals e INDEXED BY sqlite_autoindex_login_machine_approvals_1 ON e.approval_id=s.current_enrollment_id
-                           AND e.machine_id=s.current_machine_id AND e.state='enrolled'
-                         WHERE s.central_session_id=? AND s.current_machine_id=? AND s.workspace_id=?
-                           AND s.session_state='active' AND s.attachment_generation=?",
-                         $run, ")"
-                    )};
-                }
                 let mut args = vec![
                     text_value(machine_id),
                     text_value(&caller.workspace),
                     integer_value(revisions.membership_generation, "allowance_generation")?,
                     text_value(central_session_id),
-                    text_value(machine_id),text_value(&caller.workspace),
+                    text_value(machine_id),
+                    text_value(&caller.workspace),
                     integer_value(generation, "attachment_generation")?,
                 ];
                 let sql = if let Some(run) = router_run_id {
@@ -437,9 +450,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                     session_guard!("")
                 };
                 exact(sql, args)
-            },
+            }
             McpCallerIdentity::WorkspaceBot { bot_id } => exact(
-                "UPDATE actor_workspace_bots SET updated_at=updated_at WHERE bot_id=? AND workspace_id=? AND bot_state='active'",
+                "UPDATE actor_workspace_bots SET updated_at=updated_at
+                 WHERE bot_id=? AND workspace_id=? AND bot_state='active'",
                 vec![text_value(bot_id), text_value(&caller.workspace)],
             ),
         });

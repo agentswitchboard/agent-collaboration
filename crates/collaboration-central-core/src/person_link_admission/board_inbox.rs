@@ -23,38 +23,49 @@ use fleet_workspace_access::DisplayActorRecord;
 use workspace_ids::{ActorIdentityId, PostId, ThreadId, WorkspaceId};
 use workspace_model::{Identity, PostText};
 
-// CROSS JOIN keeps the reader's current roles outside each target seek.
-// Take distinct IDs before limiting each walk so overlap cannot shorten a page.
-// The independent last branch checks marks even when no post survives.
+// Seek one eligible post at a time in each target's descending index range.
+// Once a target has supplied a full page plus lookahead, every remaining post
+// has that many newer distinct posts ahead of it, regardless of overlap.
 macro_rules! inbox_page {
     ($predicate:literal, $limit:literal) => {
         concat!(
-            "WITH candidate_posts(post_id) AS (
-              SELECT post_id FROM (
-                SELECT a.post_id FROM workspace_post_addressees a
-                CROSS JOIN workspace_posts p ON p.post_id = a.post_id
-                WHERE a.target_kind = 'actor' AND a.target_id = ?1 AND a.target_role = ''
-                  AND p.author <> ?1 ", $predicate, "
-                ORDER BY a.post_id DESC LIMIT ", $limit, "
-              )
-              UNION
-              SELECT post_id FROM (
-                SELECT DISTINCT a.post_id FROM workspace_project_roles r
-                CROSS JOIN workspace_post_addressees a
-                  ON a.target_kind = 'projectRole' AND a.target_id = r.project_id AND a.target_role = r.role
-                CROSS JOIN workspace_posts p ON p.post_id = a.post_id
-                WHERE r.holder = ?1 AND r.ended_at IS NULL AND p.author <> ?1 ", $predicate, "
-                ORDER BY a.post_id DESC LIMIT ", $limit, "
-              )
-              UNION
-              SELECT post_id FROM (
-                SELECT DISTINCT a.post_id FROM workspace_deliverable_roles r
-                CROSS JOIN workspace_post_addressees a
-                  ON a.target_kind = 'deliverableRole' AND a.target_id = r.deliverable_id AND a.target_role = r.role
-                CROSS JOIN workspace_posts p ON p.post_id = a.post_id
-                WHERE r.holder = ?1 AND r.ended_at IS NULL AND p.author <> ?1 ", $predicate, "
-                ORDER BY a.post_id DESC LIMIT ", $limit, "
-              )
+            "WITH RECURSIVE active_targets(target_kind, target_id, target_role) AS (
+                SELECT 'actor', ?1, ''
+                UNION
+                SELECT 'projectRole', r.project_id, r.role
+                FROM workspace_project_roles r
+                WHERE r.holder = ?1 AND r.ended_at IS NULL
+                UNION
+                SELECT 'deliverableRole', r.deliverable_id, r.role
+                FROM workspace_deliverable_roles r
+                WHERE r.holder = ?1 AND r.ended_at IS NULL
+            ),
+            target_walks(target_kind, target_id, target_role, post_id, remaining) AS (
+                SELECT t.target_kind, t.target_id, t.target_role,
+                       (SELECT a.post_id FROM workspace_post_addressees a
+                        CROSS JOIN workspace_posts p ON p.post_id = a.post_id
+                        WHERE a.target_kind = t.target_kind
+                          AND a.target_id = t.target_id
+                          AND a.target_role = t.target_role
+                          AND p.author <> ?1 ", $predicate, "
+                        ORDER BY a.post_id DESC LIMIT 1),
+                       ", $limit, " - 1
+                FROM active_targets t WHERE ", $limit, " > 0
+                UNION ALL
+                SELECT w.target_kind, w.target_id, w.target_role,
+                       (SELECT a.post_id FROM workspace_post_addressees a
+                        CROSS JOIN workspace_posts p ON p.post_id = a.post_id
+                        WHERE a.target_kind = w.target_kind
+                          AND a.target_id = w.target_id
+                          AND a.target_role = w.target_role
+                          AND a.post_id < w.post_id
+                          AND p.author <> ?1
+                        ORDER BY a.post_id DESC LIMIT 1),
+                       w.remaining - 1
+                FROM target_walks w WHERE w.post_id IS NOT NULL AND w.remaining > 0
+            ),
+            candidate_posts(post_id) AS (
+                SELECT DISTINCT post_id FROM target_walks WHERE post_id IS NOT NULL
             ) ",
             r#"SELECT * FROM (
               SELECT 'post' AS row_kind, p.post_id, p.thread_id, p.author, p.body, p.created_at,

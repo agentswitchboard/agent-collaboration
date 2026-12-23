@@ -178,13 +178,34 @@ pub(crate) async fn read_caller_standing(
 // session's current enrollment. A caller without a run claim omits this clause.
 macro_rules! live_router_run {
     () => {
-        " AND EXISTS (SELECT 1 FROM approval_router_runs r INDEXED BY sqlite_autoindex_approval_router_runs_1
+        " AND EXISTS (SELECT 1 FROM approval_router_runs r
+         INDEXED BY sqlite_autoindex_approval_router_runs_1
          WHERE r.router_run_id=? AND r.organization_id=?
          AND r.machine_id=s.current_machine_id AND r.enrollment_id=s.current_enrollment_id
          AND r.retired_at IS NULL)"
     };
 }
 pub(super) use live_router_run;
+
+// The enrolled owner is the person behind this session's call.
+macro_rules! standing_sql {
+    ($run:expr) => {
+        concat!(
+            "SELECT a.allowance_generation, s.attachment_generation, e.approved_by_person_id
+             FROM actor_machine_sessions s INDEXED BY sqlite_autoindex_actor_machine_sessions_1
+             JOIN login_machine_allowances a
+               ON a.machine_id=s.current_machine_id AND a.workspace_id=s.workspace_id
+             JOIN login_machine_approvals e INDEXED BY sqlite_autoindex_login_machine_approvals_1
+               ON e.approval_id=s.current_enrollment_id
+              AND e.machine_id=s.current_machine_id AND e.state='enrolled'
+             WHERE s.central_session_id=? AND s.current_machine_id=? AND s.workspace_id=?
+               AND s.session_state='active' AND a.state='active'",
+            $run
+        )
+    };
+}
+#[cfg(test)]
+pub(super) use standing_sql;
 
 /// The live machine-session fence: the session is active in this workspace
 /// on this machine, and the machine's allowance into the workspace stands.
@@ -196,18 +217,6 @@ async fn machine_session_standing(
     machine: &MachineId,
     run: Option<&workspace_ids::RouterRunId>,
 ) -> Result<Option<CallerStanding>, StoreFailure> {
-    // The machine's enrolled owner, under the session's own standing
-    // enrollment, is the person behind a session's call.
-    macro_rules! standing_sql {
-        ($run:expr) => { concat!(
-            "SELECT a.allowance_generation,s.attachment_generation,e.approved_by_person_id
-             FROM actor_machine_sessions s INDEXED BY sqlite_autoindex_actor_machine_sessions_1
-             JOIN login_machine_allowances a ON a.machine_id=s.current_machine_id AND a.workspace_id=s.workspace_id
-             JOIN login_machine_approvals e INDEXED BY sqlite_autoindex_login_machine_approvals_1 ON e.approval_id=s.current_enrollment_id AND e.machine_id=s.current_machine_id AND e.state='enrolled'
-             WHERE s.central_session_id=? AND s.current_machine_id=? AND s.workspace_id=? AND s.session_state='active' AND a.state='active'",
-             $run
-        )};
-    }
     let mut args = vec![
         text_value(session),
         text_value(machine),

@@ -401,3 +401,65 @@ async fn direct_allow_with_a_live_run_and_no_change_arms() {
     assert!(matches!(control.reply, McpPortalReply::Armed { .. }));
     assert_eq!(armed_count(&world).await, 1);
 }
+
+#[tokio::test]
+async fn session_standing_and_commit_guards_seek_live_identity_indexes() {
+    use super::caller_standing::{live_router_run, standing_sql};
+    use super::tool_arming::session_guard;
+    use sqlx::{Connection, Row, SqliteConnection};
+
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    fleet_storage_schema::workspace_migrations::central_migrator()
+        .run(&mut db)
+        .await
+        .unwrap();
+    for (phase, allowance, queries) in [
+        (
+            "standing",
+            "a",
+            [standing_sql!(""), standing_sql!(live_router_run!())],
+        ),
+        (
+            "commit",
+            "login_machine_allowances",
+            [session_guard!(""), session_guard!(live_router_run!())],
+        ),
+    ] {
+        for (with_run, sql) in [false, true].into_iter().zip(queries) {
+            let plan = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+                .fetch_all(&mut db)
+                .await
+                .unwrap();
+            let steps = plan
+                .iter()
+                .map(|row| row.get::<&str, _>("detail"))
+                .collect::<Vec<_>>();
+            let details = steps.join(" | ");
+            eprintln!("session {phase} with_run={with_run}: {details}");
+            assert!(
+                !steps.iter().any(|step| step.starts_with("SCAN ")),
+                "{details}"
+            );
+            let allowance_seek = format!(
+                "SEARCH {allowance} USING INDEX login_machine_allowances_machine_workspace \
+                 (machine_id=? AND workspace_id=?)"
+            );
+            for seek in [
+                allowance_seek.as_str(),
+                "SEARCH s USING INDEX sqlite_autoindex_actor_machine_sessions_1 \
+                 (central_session_id=?)",
+                "SEARCH e USING INDEX sqlite_autoindex_login_machine_approvals_1 (approval_id=?)",
+            ] {
+                assert!(steps.contains(&seek), "missing {seek}: {details}");
+            }
+            let run_seek =
+                "SEARCH r USING INDEX sqlite_autoindex_approval_router_runs_1 (router_run_id=?)";
+            assert_eq!(steps.contains(&run_seek), with_run, "{details}");
+            assert_eq!(
+                details.contains("approval_router_runs"),
+                with_run,
+                "{details}"
+            );
+        }
+    }
+}
