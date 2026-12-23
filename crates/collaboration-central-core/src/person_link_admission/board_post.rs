@@ -225,7 +225,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             change_id,
             now,
         };
+        let post_addressee_ids = addressees
+            .iter()
+            .map(|_| self.execution.mint())
+            .collect::<Result<Vec<_>, _>>()?;
         let reads = |caller_member| workspace_rules::ThreadReads {
+            post_addressee_ids: &post_addressee_ids,
             area: None,
             thread,
             caller_member,

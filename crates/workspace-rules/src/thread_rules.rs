@@ -1,17 +1,21 @@
 use crate::organization_rules::require_area;
+use crate::role_rules::{deliverable_role_name, project_role_name};
 use crate::statement_plans::{
     RulePlan, WriteContext, change_metadata, change_row, exact, not_found, plan, text, unchanged,
 };
 use central_storage::{AlarmUpdate, GuardedStatement, StatementBatch};
+use std::collections::BTreeSet;
 use workspace_model::{
     Addressee, Area, AssignmentState, DeliverableRoleAssignment, ItemRef, MemberRole,
-    MembershipState, NotificationSetting, ProjectRoleAssignment, RefusalReason, RuleAnswer, Thread,
-    ThreadCommand, ThreadId, ThreadMember, ThreadPostDraft, ThreadState, encode_json,
+    MembershipState, NotificationSetting, PostAddresseeId, ProjectRoleAssignment, RefusalReason,
+    RuleAnswer, Thread, ThreadCommand, ThreadId, ThreadMember, ThreadPostDraft, ThreadState,
+    encode_json,
 };
 
 /// Role rows are needed only to validate role addressees, not to select recipients.
 #[derive(Default)]
 pub struct ThreadReads<'a> {
+    pub post_addressee_ids: &'a [PostAddresseeId],
     pub area: Option<&'a Area>,
     pub thread: Option<&'a Thread>,
     pub caller_member: Option<&'a ThreadMember>,
@@ -61,7 +65,12 @@ pub fn change_thread(
             ),
             change_row(context, &context.change_id, "created", &item),
         ];
-        statements.extend(post_statements(context, thread_id, first_post)?);
+        statements.extend(post_statements(
+            context,
+            thread_id,
+            first_post,
+            reads.post_addressee_ids,
+        )?);
         return Ok(RulePlan {
             batch: StatementBatch {
                 statements,
@@ -110,7 +119,7 @@ pub fn change_thread(
                 Some(post) => {
                     require_participant(current, thread_id)?;
                     require_held_addressees(&post.addressees, &reads)?;
-                    post_statements(context, thread_id, post)?
+                    post_statements(context, thread_id, post, reads.post_addressee_ids)?
                 }
                 None => vec![],
             };
@@ -265,7 +274,14 @@ pub fn change_thread(
                 ItemRef::Post(post_id.clone()),
                 "posted",
                 None,
-                post_and_activity(context, thread_id, post_id, body, addressees)?,
+                post_and_activity(
+                    context,
+                    thread_id,
+                    post_id,
+                    body,
+                    addressees,
+                    reads.post_addressee_ids,
+                )?,
             )
         }
     };
@@ -329,6 +345,7 @@ fn post_statements(
     context: &WriteContext,
     thread_id: &ThreadId,
     post: &ThreadPostDraft,
+    ids: &[PostAddresseeId],
 ) -> Result<Vec<GuardedStatement>, RefusalReason> {
     let mut statements = post_and_activity(
         context,
@@ -336,6 +353,7 @@ fn post_statements(
         &post.post_id,
         &post.body,
         &post.addressees,
+        ids,
     )?;
     let mut change = change_row(
         context,
@@ -366,6 +384,7 @@ fn post_and_activity(
     post_id: &workspace_model::PostId,
     body: &workspace_model::PostText,
     addressees: &[Addressee],
+    ids: &[PostAddresseeId],
 ) -> Result<Vec<GuardedStatement>, RefusalReason> {
     let encoded = encode_json(&addressees).map_err(|error| RefusalReason::InvalidInput {
         field: error.field.to_owned(),
@@ -376,7 +395,7 @@ fn post_and_activity(
         .chars()
         .take(LAST_POST_PREVIEW_CHARS)
         .collect();
-    Ok(vec![
+    let mut statements = vec![
         exact(
             "INSERT INTO workspace_posts (post_id,thread_id,author,body,addressees,created_at,updated_at,created_position) VALUES (?,?,?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM workspace_changes))",
             vec![
@@ -399,7 +418,38 @@ fn post_and_activity(
                 text(thread_id),
             ],
         ),
-    ])
+    ];
+    // A post retains its original addressees. Its index needs each target
+    // only once, in first-seen order, independent of who holds a role today.
+    let mut seen = BTreeSet::new();
+    let mut ids = ids.iter();
+    for target in addressees {
+        let (kind, target_id, role) = match target {
+            Addressee::Actor { actor_identity_id } => ("actor", actor_identity_id.as_str(), ""),
+            Addressee::ProjectRole { project_id, role } => {
+                ("projectRole", project_id.as_str(), project_role_name(*role))
+            }
+            Addressee::DeliverableRole {
+                deliverable_id,
+                role,
+            } => (
+                "deliverableRole",
+                deliverable_id.as_str(),
+                deliverable_role_name(*role),
+            ),
+        };
+        if !seen.insert((kind, target_id, role)) {
+            continue;
+        }
+        let id = ids.next().ok_or_else(|| RefusalReason::InvalidInput {
+            field: "postAddresseeIds".to_owned(),
+        })?;
+        statements.push(exact(
+            "INSERT INTO workspace_post_addressees (post_addressee_id,post_id,target_kind,target_id,target_role,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+            vec![text(id),text(post_id),text(kind),text(target_id),text(role),now(),now()],
+        ));
+    }
+    Ok(statements)
 }
 
 const fn member_role_name(role: MemberRole) -> &'static str {

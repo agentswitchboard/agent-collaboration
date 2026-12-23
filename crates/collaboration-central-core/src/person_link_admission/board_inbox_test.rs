@@ -151,6 +151,7 @@ async fn addressed_board() -> SqliteConnection {
         seed.push_str(&format!(
             " INSERT INTO workspace_posts (post_id, thread_id, author, body, addressees, created_at, updated_at, created_position) \
               VALUES ('{post_id}', '{thread}', '{AUTHOR}', 'p', '{addressees}', '2026-12-09T00:00:00Z', 't', {position}); \
+              INSERT INTO workspace_post_addressees VALUES ('019a0000-0000-7000-8006-{position:012x}', '{post_id}', 'actor','{READER}','','t','t'); \
               INSERT INTO workspace_changes (change_id, position, change_kind, item_kind, item_id, thread_id, \
                                              project_id, actor, subject_actor, role, created_at, updated_at) \
               VALUES ('019a0000-0000-7000-8001-{position:012x}', {position}, 'posted', 'post', '{post_id}', \

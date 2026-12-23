@@ -86,7 +86,10 @@ async fn populated_workspace_survives_eviction_and_continues_positions() {
         .inspect_workspace(&f.workspace, query(VERSIONS))
         .await
         .unwrap();
-    assert_eq!(history.rows, [[number(1)], [number(2)], [number(3)]]);
+    assert_eq!(
+        history.rows,
+        [[number(1)], [number(2)], [number(3)], [number(4)]]
+    );
     for table in TABLES {
         let rows = runtime
             .inspect_workspace(&f.workspace, query(table.read))

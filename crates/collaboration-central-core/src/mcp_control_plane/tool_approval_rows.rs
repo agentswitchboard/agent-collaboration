@@ -350,6 +350,20 @@ fn decode_approval(row: &StoredRow<'_>) -> Result<ToolApprovalRow, StoreFailure>
         return Err(corrupt("durable_action_approvals.kind"));
     }
     let caller = decode_caller(row)?;
+    let revisions: AdmissionRevisions = row.json("admission_revisions_json")?;
+    let valid_attachment = match &caller {
+        McpCallerProvenance::MachineSession { .. } => revisions
+            .attachment_generation
+            .is_some_and(|generation| generation >= 1),
+        McpCallerProvenance::PersonOauth { .. } | McpCallerProvenance::WorkspaceBot { .. } => {
+            revisions.attachment_generation.is_none()
+        }
+    };
+    if !valid_attachment {
+        return Err(corrupt(
+            "mcp_tool_approval_details.admission_revisions_json",
+        ));
+    }
     let requester = match (
         row.optional_parsed("requester_person_id")?,
         row.optional_integer("requester_org_revision")?,
@@ -398,7 +412,7 @@ fn decode_approval(row: &StoredRow<'_>) -> Result<ToolApprovalRow, StoreFailure>
         account_generation: row.counter("account_generation")?,
         tool_name: row.validated("tool_name")?,
         intent_digest: row.text("intent_digest")?.to_owned(),
-        revisions: row.json("admission_revisions_json")?,
+        revisions,
         required_approver,
         status,
         decided_by,

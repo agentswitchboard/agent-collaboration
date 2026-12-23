@@ -162,19 +162,32 @@ impl Case {
         }
     }
 
+    fn inputs<'a>(&'a self, name: &'a McpToolName) -> PolicyInputs<'a> {
+        PolicyInputs {
+            subject: &self.subject,
+            attachment: &self.attachment,
+            grants: &self.grants,
+            connector: &self.connector,
+            account: self.account.as_ref(),
+            rule: self.rule.as_ref(),
+            tool: name,
+            personal_owner_active: self.owner_active,
+        }
+    }
+
+    fn effective(&self, grant: Option<ToolRuleMode>) -> ToolRuleMode {
+        super::effective_mode(
+            &self.inputs(&tool("create_issue")),
+            self.rule.as_ref().unwrap(),
+            grant,
+        )
+    }
+
     fn verdict(&self) -> PolicyVerdict {
         evaluate_tool_call(
-            &PolicyInputs {
-                subject: &self.subject,
-                attachment: &self.attachment,
-                grants: &self.grants,
-                connector: &self.connector,
-                account: self.account.as_ref(),
-                rule: self.rule.as_ref(),
-                tool: &tool("create_issue"),
-                personal_owner_active: self.owner_active,
-            },
+            &self.inputs(&tool("create_issue")),
             1,
+            matches!(self.subject, PolicySubject::Machine(_)).then_some(1),
         )
     }
 }
@@ -325,7 +338,39 @@ fn a_personal_attachment_pins_its_owner_and_stops_when_the_owner_leaves() {
     assert_eq!(case.verdict(), PolicyVerdict::AccountUnavailable);
 }
 
-const MONOTONIC_REACH: [&str; 4] = ["allow", "ask", "denied", "not permitted"];
+#[test]
+fn exact_effective_mode_at_every_rule_and_ceiling_combination() {
+    use ToolRuleMode::{Allow, Ask, AutoDecide, Deny};
+    let mut case = Case::org();
+    let mut checked = 0;
+    for &mode in ToolRuleMode::ALL {
+        case.rule = Some(rule(ToolRuleSetting::Explicit { mode }, 1));
+        for &manager in ToolRuleMode::ALL {
+            case.attachment.view.workspace_manager_ceiling = manager;
+            for org in std::iter::once(None).chain(ToolRuleMode::ALL.iter().copied().map(Some)) {
+                case.connector.view.org_hard_ceiling = org;
+                for cap in [None, Some(Ask), Some(Deny)] {
+                    let values = [Some(mode), Some(manager), org, cap];
+                    let expected = [Deny, Ask, AutoDecide, Allow]
+                        .into_iter()
+                        .find(|value| values.contains(&Some(*value)))
+                        .unwrap();
+                    assert_eq!(case.effective(cap), expected, "{values:?}");
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 240);
+}
+
+const MONOTONIC_REACH: [&str; 5] = [
+    "auto tightened to ask",
+    "allow",
+    "ask",
+    "denied",
+    "not permitted",
+];
 
 /// R2/R3 campaign: tightening any one input (rule, manager ceiling, org
 /// ceiling, grant ceiling) never loosens the verdict.
@@ -333,7 +378,7 @@ const MONOTONIC_REACH: [&str; 4] = ["allow", "ask", "denied", "not permitted"];
 fn tightening_any_input_never_loosens_the_verdict() {
     let mut reach = ReachTracker::new(&MONOTONIC_REACH);
     hegel::Hegel::new(|case| tightening_is_monotonic(&case, &mut reach))
-        .settings(hegel::Settings::new().test_cases(400))
+        .settings(hegel::Settings::new().test_cases(2000))
         .run();
     eprintln!("mcp policy monotonic reach: {reach:?}");
     reach.assert_all_reached();
@@ -353,7 +398,7 @@ fn strictness(verdict: &PolicyVerdict) -> u8 {
 
 fn tightening_is_monotonic(case: &hegel::TestCase, reach: &mut ReachTracker) {
     use hegel::generators as gs;
-    let modes = vec![ToolRuleMode::Allow, ToolRuleMode::Ask, ToolRuleMode::Deny];
+    let modes = ToolRuleMode::ALL.to_vec();
     let ceilings = vec![
         GrantCeilingMode::Inherit,
         GrantCeilingMode::Ask,
@@ -377,9 +422,13 @@ fn tightening_is_monotonic(case: &hegel::TestCase, reach: &mut ReachTracker) {
         case.draw(gs::sampled_from(ceilings)),
     )];
     let before = base.verdict();
-    // Tighten exactly one input by one step.
+    let prior_mode = base.effective(base.grants[0].ceiling.cap());
+    // Tighten one input, preserving an existing denial.
     let which = case.draw(gs::integers::<u8>().min_value(0).max_value(3));
-    let tighter = |mode: ToolRuleMode| mode.strictest(ToolRuleMode::Ask).strictest(mode);
+    let tighter = |mode: ToolRuleMode| match mode {
+        ToolRuleMode::Allow | ToolRuleMode::AutoDecide => ToolRuleMode::Ask,
+        ToolRuleMode::Ask | ToolRuleMode::Deny => ToolRuleMode::Deny,
+    };
     match which {
         0 => {
             if let Some(ToolRuleView {
@@ -387,11 +436,7 @@ fn tightening_is_monotonic(case: &hegel::TestCase, reach: &mut ReachTracker) {
                 ..
             }) = &mut base.rule
             {
-                *mode = if *mode == ToolRuleMode::Allow {
-                    ToolRuleMode::Ask
-                } else {
-                    ToolRuleMode::Deny
-                };
+                *mode = tighter(*mode);
             }
         }
         1 => {
@@ -406,6 +451,14 @@ fn tightening_is_monotonic(case: &hegel::TestCase, reach: &mut ReachTracker) {
         strictness(&after) >= strictness(&before),
         "{before:?} -> {after:?}"
     );
+    if prior_mode == ToolRuleMode::AutoDecide && which <= 1 {
+        assert_eq!(
+            base.effective(base.grants[0].ceiling.cap()),
+            ToolRuleMode::Ask
+        );
+        assert!(is_ask(&after));
+        reach.mark("auto tightened to ask");
+    }
     reach.mark(match before {
         PolicyVerdict::Allow { .. } => "allow",
         PolicyVerdict::Ask { .. } => "ask",

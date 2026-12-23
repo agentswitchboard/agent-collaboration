@@ -112,6 +112,7 @@ pub(crate) fn run_rule(
                 context,
                 command,
                 rules::ThreadReads {
+                    post_addressee_ids: &resolved.post_addressee_ids,
                     area: rows.areas.first(),
                     thread: rows.threads.first(),
                     caller_member: rows.members.iter().find(|row| {

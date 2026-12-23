@@ -9,7 +9,7 @@
 //!    current descriptor `schema_revision`; anything else fails closed.
 //! 3. Account health: connected, every required scope granted, credential
 //!    active (degraded is retryable).
-//! 4. Effective mode, purely monotonic `deny > ask > allow`: the strictest of
+//! 4. Effective mode, purely monotonic `deny > ask > auto_decide > allow`: the strictest of
 //!    the org ceiling, the manager ceiling, the rule (or its inherited
 //!    default) and the subject's grant ceiling.
 //! 5. A personal account's approval is pinned to its owner (F-35).
@@ -91,6 +91,9 @@ pub(crate) struct AdmissionRevisions {
     /// The caller's own fence: a person's membership generation, a machine's
     /// allowance generation, or 1 for a Workspace Bot.
     pub membership_generation: i64,
+    /// A portable session can return to the same machine on a later attachment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_generation: Option<i64>,
 }
 
 /// Gate 1's subject-grant ceiling: `None` when the subject may not use the
@@ -180,10 +183,27 @@ fn account_gate(
     Ok(account.view.account_generation)
 }
 
-/// Evaluate one call; `membership_generation` is the caller's live fence.
+fn effective_mode(
+    inputs: &PolicyInputs<'_>,
+    rule: &ToolRuleView,
+    grant_ceiling: Option<ToolRuleMode>,
+) -> ToolRuleMode {
+    let mut mode =
+        rule_mode(inputs, rule).strictest(inputs.attachment.view.workspace_manager_ceiling);
+    if let Some(ceiling) = inputs.connector.view.org_hard_ceiling {
+        mode = mode.strictest(ceiling);
+    }
+    if let Some(ceiling) = grant_ceiling {
+        mode = mode.strictest(ceiling);
+    }
+    mode
+}
+
+/// Pin the caller's live generations to the evaluated policy.
 pub(crate) fn evaluate_tool_call(
     inputs: &PolicyInputs<'_>,
     membership_generation: i64,
+    attachment_generation: Option<i64>,
 ) -> PolicyVerdict {
     // Gate 1: belonging and grants.
     let attachment = &inputs.attachment.view;
@@ -216,14 +236,7 @@ pub(crate) fn evaluate_tool_call(
         Ok(generation) => generation,
         Err(verdict) => return verdict,
     };
-    // Gate 4: monotonic effective mode.
-    let mut mode = rule_mode(inputs, rule).strictest(attachment.workspace_manager_ceiling);
-    if let Some(ceiling) = inputs.connector.view.org_hard_ceiling {
-        mode = mode.strictest(ceiling);
-    }
-    if let Some(ceiling) = grant_ceiling {
-        mode = mode.strictest(ceiling);
-    }
+    let mode = effective_mode(inputs, rule, grant_ceiling);
     let revisions = AdmissionRevisions {
         workspace_policy_revision: attachment.workspace_policy_revision,
         catalog_revision: inputs.connector.view.catalog_revision,
@@ -231,6 +244,7 @@ pub(crate) fn evaluate_tool_call(
         attachment_revision: attachment.attachment_revision,
         account_generation,
         membership_generation,
+        attachment_generation,
     };
     match mode {
         ToolRuleMode::Allow => PolicyVerdict::Allow { revisions },

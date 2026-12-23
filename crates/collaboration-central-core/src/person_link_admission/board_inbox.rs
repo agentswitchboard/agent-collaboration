@@ -23,11 +23,50 @@ use fleet_workspace_access::DisplayActorRecord;
 use workspace_ids::{ActorIdentityId, PostId, ThreadId, WorkspaceId};
 use workspace_model::{Identity, PostText};
 
-// Keep the range constraint visible to SQLite. The independent last branch
-// checks the reader's marks even when no addressed post survives the cursor.
+// Seek one eligible post at a time in each target's descending index range.
+// Once a target has supplied a full page plus lookahead, every remaining post
+// has that many newer distinct posts ahead of it, regardless of overlap.
 macro_rules! inbox_page {
     ($predicate:literal, $limit:literal) => {
         concat!(
+            "WITH RECURSIVE active_targets(target_kind, target_id, target_role) AS (
+                SELECT 'actor', ?1, ''
+                UNION
+                SELECT 'projectRole', r.project_id, r.role
+                FROM workspace_project_roles r
+                WHERE r.holder = ?1 AND r.ended_at IS NULL
+                UNION
+                SELECT 'deliverableRole', r.deliverable_id, r.role
+                FROM workspace_deliverable_roles r
+                WHERE r.holder = ?1 AND r.ended_at IS NULL
+            ),
+            target_walks(target_kind, target_id, target_role, post_id, remaining) AS (
+                SELECT t.target_kind, t.target_id, t.target_role,
+                       (SELECT a.post_id FROM workspace_post_addressees a
+                        CROSS JOIN workspace_posts p ON p.post_id = a.post_id
+                        WHERE a.target_kind = t.target_kind
+                          AND a.target_id = t.target_id
+                          AND a.target_role = t.target_role
+                          AND p.author <> ?1 ", $predicate, "
+                        ORDER BY a.post_id DESC LIMIT 1),
+                       ", $limit, " - 1
+                FROM active_targets t WHERE ", $limit, " > 0
+                UNION ALL
+                SELECT w.target_kind, w.target_id, w.target_role,
+                       (SELECT a.post_id FROM workspace_post_addressees a
+                        CROSS JOIN workspace_posts p ON p.post_id = a.post_id
+                        WHERE a.target_kind = w.target_kind
+                          AND a.target_id = w.target_id
+                          AND a.target_role = w.target_role
+                          AND a.post_id < w.post_id
+                          AND p.author <> ?1
+                        ORDER BY a.post_id DESC LIMIT 1),
+                       w.remaining - 1
+                FROM target_walks w WHERE w.post_id IS NOT NULL AND w.remaining > 0
+            ),
+            candidate_posts(post_id) AS (
+                SELECT DISTINCT post_id FROM target_walks WHERE post_id IS NOT NULL
+            ) ",
             r#"SELECT * FROM (
               SELECT 'post' AS row_kind, p.post_id, p.thread_id, p.author, p.body, p.created_at,
                 p.created_position AS position,
@@ -36,16 +75,7 @@ macro_rules! inbox_page {
                 COALESCE((SELECT m.through_position FROM workspace_read_marks m
                    WHERE m.actor_identity_id = ?1
                      AND m.scope = json_object('kind', 'thread', 'thread_id', p.thread_id)), 0) AS thread_mark
-              FROM workspace_posts p "#,
-            $predicate,
-            r#" AND EXISTS (SELECT 1 FROM json_each(p.addressees) a WHERE
-                (json_extract(a.value, '$.kind') = 'actor' AND json_extract(a.value, '$.actorIdentityId') = ?1)
-                OR (json_extract(a.value, '$.kind') = 'projectRole' AND EXISTS (SELECT 1 FROM workspace_project_roles r
-                  WHERE r.project_id = json_extract(a.value, '$.projectId') AND r.role = json_extract(a.value, '$.role')
-                    AND r.holder = ?1 AND r.ended_at IS NULL))
-                OR (json_extract(a.value, '$.kind') = 'deliverableRole' AND EXISTS (SELECT 1 FROM workspace_deliverable_roles r
-                  WHERE r.deliverable_id = json_extract(a.value, '$.deliverableId') AND r.role = json_extract(a.value, '$.role')
-                    AND r.holder = ?1 AND r.ended_at IS NULL)))
+              FROM candidate_posts c CROSS JOIN workspace_posts p ON p.post_id = c.post_id
               ORDER BY p.post_id DESC LIMIT "#,
             $limit,
             r#")
@@ -62,8 +92,8 @@ macro_rules! inbox_page {
     };
 }
 
-const INBOX_FIRST_PAGE_SQL: &str = inbox_page!("WHERE p.author <> ?1", "?2");
-const INBOX_AFTER_CURSOR_SQL: &str = inbox_page!("WHERE p.post_id < ?2 AND p.author <> ?1", "?3");
+const INBOX_FIRST_PAGE_SQL: &str = inbox_page!("", "?2");
+const INBOX_AFTER_CURSOR_SQL: &str = inbox_page!("AND a.post_id < ?2", "?3");
 
 /// One addressed post before its author is described.
 struct StoredInboxPost {

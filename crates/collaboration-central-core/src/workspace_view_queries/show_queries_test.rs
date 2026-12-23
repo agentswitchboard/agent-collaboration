@@ -67,6 +67,7 @@ impl History<'_> {
         let resolved = ResolvedOperation {
             command,
             tag_ids,
+            post_addressee_ids: vec![],
             read_mark_id: id(3000 + self.next),
         };
         let batch = crate::workspace_rule_inputs::run_rule(&ctx, &resolved, &rows)
