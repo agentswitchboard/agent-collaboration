@@ -57,24 +57,26 @@ fn closed_codes_store_their_documented_spellings_and_refuse_others() {
     }
 }
 
-/// Precedence is purely monotonic, `deny > ask > allow`, and the reserved
-/// `auto_decide` never counts as looser than a human ask.
 #[test]
 fn strictest_is_monotonic_and_auto_decide_is_never_v1() {
     use ToolRuleMode::{Allow, Ask, AutoDecide, Deny};
-    for (left, right, expected) in [
-        (Allow, Allow, Allow),
-        (Allow, Ask, Ask),
-        (Ask, Allow, Ask),
-        (Ask, Deny, Deny),
-        (Deny, Allow, Deny),
-        (Allow, AutoDecide, AutoDecide),
-    ] {
-        assert_eq!(
-            left.strictest(right).strictness(),
-            expected.strictness(),
-            "{left:?} {right:?}"
-        );
+    assert_eq!(AutoDecide.strictest(Ask), Ask);
+    assert_eq!(Ask.strictest(AutoDecide), Ask);
+    let ordered = [Allow, AutoDecide, Ask, Deny];
+    assert_eq!(ordered.map(ToolRuleMode::strictness), [0, 1, 2, 3]);
+    assert_eq!(ordered.len(), ToolRuleMode::ALL.len());
+    for (i, left) in ordered.into_iter().enumerate() {
+        assert_eq!(left.strictest(left), left);
+        for (j, right) in ordered.into_iter().enumerate() {
+            assert_eq!(left.strictest(right), ordered[i.max(j)]);
+            assert_eq!(left.strictest(right), right.strictest(left));
+            for third in ordered {
+                assert_eq!(
+                    left.strictest(right).strictest(third),
+                    left.strictest(right.strictest(third))
+                );
+            }
+        }
     }
     assert!(!AutoDecide.is_v1());
     assert!([Allow, Ask, Deny].iter().all(|mode| mode.is_v1()));
@@ -82,15 +84,25 @@ fn strictest_is_monotonic_and_auto_decide_is_never_v1() {
     assert_eq!(GrantCeilingMode::Deny.cap(), Some(Deny));
 }
 
-/// For any two modes, the strictest never loosens either side.
-#[hegel::test(test_cases = 200)]
-fn strictest_never_loosens(case: hegel::TestCase) {
+#[test]
+fn strictest_never_loosens() {
+    use ToolRuleMode::{Ask, AutoDecide};
     use hegel::generators as gs;
-    let modes = ToolRuleMode::ALL.to_vec();
-    let left = case.draw(gs::sampled_from(modes.clone()));
-    let right = case.draw(gs::sampled_from(modes));
-    let chosen = left.strictest(right);
-    assert!(chosen.strictness() >= left.strictness());
-    assert!(chosen.strictness() >= right.strictness());
-    assert!(chosen == left || chosen == right);
+    let mut hits = [0_usize; 2];
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        let left = case.draw(gs::sampled_from(ToolRuleMode::ALL.to_vec()));
+        let right = case.draw(gs::sampled_from(ToolRuleMode::ALL.to_vec()));
+        let chosen = left.strictest(right);
+        assert!(chosen.strictness() >= left.strictness());
+        assert!(chosen.strictness() >= right.strictness());
+        assert!(chosen == left || chosen == right);
+        if matches!((left, right), (AutoDecide, Ask) | (Ask, AutoDecide)) {
+            assert_eq!(chosen, Ask);
+            hits[usize::from(left == Ask)] += 1;
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(2000))
+    .run();
+    eprintln!("(auto,ask) and (ask,auto) reach {hits:?}");
+    assert!(hits.into_iter().all(|count| count > 0));
 }

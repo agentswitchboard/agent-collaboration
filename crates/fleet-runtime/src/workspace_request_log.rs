@@ -91,7 +91,10 @@ pub fn retain_workspace_request(
         },
         GuardedStatement {
             statement: Statement {
-                sql: "DELETE FROM workspace_request_log WHERE created_at<=?",
+                sql: "DELETE FROM workspace_request_log WHERE rowid IN (
+                    SELECT rowid FROM workspace_request_log WHERE created_at <= ?
+                    ORDER BY created_at ASC LIMIT 64
+                )",
                 args: vec![text(cutoff)],
             },
             expect: RowExpectation::Any,

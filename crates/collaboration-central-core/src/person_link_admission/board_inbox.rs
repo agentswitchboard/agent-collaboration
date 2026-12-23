@@ -23,11 +23,39 @@ use fleet_workspace_access::DisplayActorRecord;
 use workspace_ids::{ActorIdentityId, PostId, ThreadId, WorkspaceId};
 use workspace_model::{Identity, PostText};
 
-// Keep the range constraint visible to SQLite. The independent last branch
-// checks the reader's marks even when no addressed post survives the cursor.
+// CROSS JOIN keeps the reader's current roles outside each target seek.
+// Take distinct IDs before limiting each walk so overlap cannot shorten a page.
+// The independent last branch checks marks even when no post survives.
 macro_rules! inbox_page {
     ($predicate:literal, $limit:literal) => {
         concat!(
+            "WITH candidate_posts(post_id) AS (
+              SELECT post_id FROM (
+                SELECT a.post_id FROM workspace_post_addressees a
+                CROSS JOIN workspace_posts p ON p.post_id = a.post_id
+                WHERE a.target_kind = 'actor' AND a.target_id = ?1 AND a.target_role = ''
+                  AND p.author <> ?1 ", $predicate, "
+                ORDER BY a.post_id DESC LIMIT ", $limit, "
+              )
+              UNION
+              SELECT post_id FROM (
+                SELECT DISTINCT a.post_id FROM workspace_project_roles r
+                CROSS JOIN workspace_post_addressees a
+                  ON a.target_kind = 'projectRole' AND a.target_id = r.project_id AND a.target_role = r.role
+                CROSS JOIN workspace_posts p ON p.post_id = a.post_id
+                WHERE r.holder = ?1 AND r.ended_at IS NULL AND p.author <> ?1 ", $predicate, "
+                ORDER BY a.post_id DESC LIMIT ", $limit, "
+              )
+              UNION
+              SELECT post_id FROM (
+                SELECT DISTINCT a.post_id FROM workspace_deliverable_roles r
+                CROSS JOIN workspace_post_addressees a
+                  ON a.target_kind = 'deliverableRole' AND a.target_id = r.deliverable_id AND a.target_role = r.role
+                CROSS JOIN workspace_posts p ON p.post_id = a.post_id
+                WHERE r.holder = ?1 AND r.ended_at IS NULL AND p.author <> ?1 ", $predicate, "
+                ORDER BY a.post_id DESC LIMIT ", $limit, "
+              )
+            ) ",
             r#"SELECT * FROM (
               SELECT 'post' AS row_kind, p.post_id, p.thread_id, p.author, p.body, p.created_at,
                 p.created_position AS position,
@@ -36,16 +64,7 @@ macro_rules! inbox_page {
                 COALESCE((SELECT m.through_position FROM workspace_read_marks m
                    WHERE m.actor_identity_id = ?1
                      AND m.scope = json_object('kind', 'thread', 'thread_id', p.thread_id)), 0) AS thread_mark
-              FROM workspace_posts p "#,
-            $predicate,
-            r#" AND EXISTS (SELECT 1 FROM json_each(p.addressees) a WHERE
-                (json_extract(a.value, '$.kind') = 'actor' AND json_extract(a.value, '$.actorIdentityId') = ?1)
-                OR (json_extract(a.value, '$.kind') = 'projectRole' AND EXISTS (SELECT 1 FROM workspace_project_roles r
-                  WHERE r.project_id = json_extract(a.value, '$.projectId') AND r.role = json_extract(a.value, '$.role')
-                    AND r.holder = ?1 AND r.ended_at IS NULL))
-                OR (json_extract(a.value, '$.kind') = 'deliverableRole' AND EXISTS (SELECT 1 FROM workspace_deliverable_roles r
-                  WHERE r.deliverable_id = json_extract(a.value, '$.deliverableId') AND r.role = json_extract(a.value, '$.role')
-                    AND r.holder = ?1 AND r.ended_at IS NULL)))
+              FROM candidate_posts c CROSS JOIN workspace_posts p ON p.post_id = c.post_id
               ORDER BY p.post_id DESC LIMIT "#,
             $limit,
             r#")
@@ -62,8 +81,8 @@ macro_rules! inbox_page {
     };
 }
 
-const INBOX_FIRST_PAGE_SQL: &str = inbox_page!("WHERE p.author <> ?1", "?2");
-const INBOX_AFTER_CURSOR_SQL: &str = inbox_page!("WHERE p.post_id < ?2 AND p.author <> ?1", "?3");
+const INBOX_FIRST_PAGE_SQL: &str = inbox_page!("", "?2");
+const INBOX_AFTER_CURSOR_SQL: &str = inbox_page!("AND a.post_id < ?2", "?3");
 
 /// One addressed post before its author is described.
 struct StoredInboxPost {

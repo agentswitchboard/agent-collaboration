@@ -99,6 +99,7 @@ async fn a_poller_that_loses_the_commit_race_is_already_consumed() {
 #[derive(Clone, Copy, Debug)]
 enum CallerKind {
     Session,
+    SessionWithRun,
     AlicePerson,
 }
 
@@ -153,15 +154,70 @@ async fn change_admission(world: &World, change: AdmissionChange) {
     }
 }
 
-/// The liveness fence (session, allowance) and all six admission revision
+async fn caller_for(world: &World, kind: CallerKind) -> (VerifiedMcpCaller, &'static str) {
+    match kind {
+        CallerKind::Session => (world.session_caller(), ALICE),
+        CallerKind::AlicePerson => (world.person_caller(ALICE, W), QUINN),
+        CallerKind::SessionWithRun => {
+            let mut caller = world.session_caller();
+            world.store.seed("INSERT INTO approval_router_runs(router_run_id,organization_id,machine_id,enrollment_id,registration_order,registered_at,retired_at,created_at,updated_at)
+                SELECT '019f0000-0000-7000-8000-00000000cafe',id,current_machine_id,current_enrollment_id,1,
+                registered_at,NULL,registered_at,registered_at FROM actor_machine_sessions CROSS JOIN signin_authorization_floors").await;
+            let super::McpCallerIdentity::MachineSession { router_run_id, .. } =
+                &mut caller.identity
+            else {
+                panic!("expected session")
+            };
+            *router_run_id = Some("019f0000-0000-7000-8000-00000000cafe".parse().unwrap());
+            (caller, ALICE)
+        }
+    }
+}
+
+/// The liveness fence and all admission revision
 /// fields, each moved before the poll and, separately, inside the window
 /// between the poll's reads and its commit: refused `StaleAdmission`, and
 /// nothing armed or consumed.
-#[tokio::test]
-async fn the_liveness_fence_and_every_admission_revision_hold_in_sql() {
+fn admission_changes() -> [(&'static str, CallerKind, AdmissionChange); 15] {
     use AdmissionChange::{Sql, ToolSchema};
-    use CallerKind::{AlicePerson, Session};
-    let cases: [(&str, CallerKind, AdmissionChange); 9] = [
+    use CallerKind::{AlicePerson, Session, SessionWithRun};
+    [
+        (
+            "portable reattachment",
+            Session,
+            Sql("UPDATE actor_machine_sessions SET attachment_generation=attachment_generation+1"),
+        ),
+        (
+            "router run retired",
+            SessionWithRun,
+            Sql("UPDATE approval_router_runs SET retired_at='2026-12-10T10:00:15.000Z'"),
+        ),
+        (
+            "run belongs to a different organization",
+            SessionWithRun,
+            Sql(
+                "UPDATE approval_router_runs SET organization_id='019f0000-0000-7000-8000-000000000002'",
+            ),
+        ),
+        (
+            "run belongs to another machine",
+            SessionWithRun,
+            Sql(
+                "UPDATE approval_router_runs SET machine_id='019f0000-0000-7000-8000-00000000aac1'",
+            ),
+        ),
+        (
+            "run belongs to a different enrollment",
+            SessionWithRun,
+            Sql(
+                "UPDATE approval_router_runs SET enrollment_id='019f0000-0000-7000-8000-00000000eeef'",
+            ),
+        ),
+        (
+            "enrollment ended",
+            Session,
+            Sql("UPDATE login_machine_approvals SET state='ended'"),
+        ),
         (
             "session ended",
             Session,
@@ -207,14 +263,15 @@ async fn the_liveness_fence_and_every_admission_revision_hold_in_sql() {
             ),
         ),
         ("reviewed_tool_schema_revision", Session, ToolSchema),
-    ];
-    for (name, caller_kind, change) in cases {
+    ]
+}
+
+#[tokio::test]
+async fn the_liveness_fence_and_every_admission_revision_hold_in_sql() {
+    for (name, caller_kind, change) in admission_changes() {
         for moment in [Moment::BeforeThePoll, Moment::AfterItsReads] {
             let world = org_world().await;
-            let (caller, approver) = match caller_kind {
-                CallerKind::Session => (world.session_caller(), ALICE),
-                CallerKind::AlicePerson => (world.person_caller(ALICE, W), QUINN),
-            };
+            let (caller, approver) = caller_for(&world, caller_kind).await;
             let call = approved_call(&world, &caller, approver).await;
             let reply = match moment {
                 Moment::BeforeThePoll => {
@@ -258,12 +315,13 @@ async fn the_liveness_fence_and_every_admission_revision_hold_in_sql() {
 /// refusal above is the change's, not the seam's.
 #[tokio::test]
 async fn a_held_poll_with_nothing_moved_arms() {
-    for caller_kind in [CallerKind::Session, CallerKind::AlicePerson] {
+    for caller_kind in [
+        CallerKind::Session,
+        CallerKind::SessionWithRun,
+        CallerKind::AlicePerson,
+    ] {
         let world = org_world().await;
-        let (caller, approver) = match caller_kind {
-            CallerKind::Session => (world.session_caller(), ALICE),
-            CallerKind::AlicePerson => (world.person_caller(ALICE, W), QUINN),
-        };
+        let (caller, approver) = caller_for(&world, caller_kind).await;
         let call = approved_call(&world, &caller, approver).await;
         let reply = Box::pin(poll_interleaved(&world, &call, async {})).await;
         assert!(
@@ -272,4 +330,74 @@ async fn a_held_poll_with_nothing_moved_arms() {
         );
         assert_eq!(armed_count(&world).await, 1, "{caller_kind:?}");
     }
+}
+
+#[tokio::test]
+async fn direct_allow_rechecks_admission_after_its_reads() {
+    for (name, kind, change) in admission_changes() {
+        let world = org_world().await;
+        let (caller, _) = caller_for(&world, kind).await;
+        let plane = world.plane();
+        let call = plane.evaluate_and_start(&caller, "linear__list", json!({}), None, at(10));
+        let started = Box::pin(
+            world
+                .store
+                .interleaved(call, change_admission(&world, change)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            started.reply,
+            McpPortalReply::Refused {
+                reason: McpPortalRefusal::StaleAdmission
+            },
+            "{name}"
+        );
+        assert_eq!(armed_count(&world).await, 0, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn direct_allow_distinguishes_a_duplicate_from_stale_admission() {
+    let world = org_world().await;
+    let (caller, _) = caller_for(&world, CallerKind::SessionWithRun).await;
+    let plane = world.plane();
+    let start = || {
+        plane.evaluate_and_start(
+            &caller,
+            "linear__list",
+            json!({}),
+            Some(super::call_fixtures::KEY.parse().unwrap()),
+            at(10),
+        )
+    };
+    let competing = async {
+        assert!(matches!(
+            start().await.unwrap().reply,
+            McpPortalReply::Armed { .. }
+        ));
+    };
+    let loser = Box::pin(world.store.interleaved(start(), competing))
+        .await
+        .unwrap();
+    assert_eq!(
+        loser.reply,
+        McpPortalReply::Refused {
+            reason: McpPortalRefusal::OperationConflict
+        }
+    );
+    assert_eq!(armed_count(&world).await, 1);
+}
+
+#[tokio::test]
+async fn direct_allow_with_a_live_run_and_no_change_arms() {
+    let world = org_world().await;
+    let (caller, _) = caller_for(&world, CallerKind::SessionWithRun).await;
+    let plane = world.plane();
+    let start = plane.evaluate_and_start(&caller, "linear__list", json!({}), None, at(10));
+    let control = Box::pin(world.store.interleaved(start, async {}))
+        .await
+        .unwrap();
+    assert!(matches!(control.reply, McpPortalReply::Armed { .. }));
+    assert_eq!(armed_count(&world).await, 1);
 }

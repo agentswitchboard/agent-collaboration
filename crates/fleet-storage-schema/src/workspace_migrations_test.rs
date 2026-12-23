@@ -128,7 +128,7 @@ async fn workspace_activity_on_empty_and_populated_workspaces() {
     let migrations = super::workspace_migrator();
     assert_eq!(
         migrations.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3]
+        [1, 2, 3, 4]
     );
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     migrations.run(&mut db).await.unwrap();
