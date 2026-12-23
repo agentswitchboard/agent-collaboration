@@ -36,6 +36,14 @@ Concurrent pull requests can queue when the runner pool is smaller.
 | CI Gate | Always | Reject invalid plans, missing Rust coverage for Worker or tests, and unsuccessful required jobs in both waves. |
 | Prune superseded main caches | Rust pushes to main after writers and gate | Check writer start times, replacement keys and the repository-wide 10 GB budget. |
 
+## Nightly SQLite query cost
+
+[Nightly SQLite query-cost and 50k-row DO perf guard](.github/workflows/nightly-perf-do-cost.yml)
+runs at 07:17 UTC or on manual dispatch. The default is 50,000 rows. Inspect
+the JSON artifact (14 days) for plans, local workerd row counts and latency.
+Use the [SQLite query-cost recipe](.agents/skills/verify-codex-router/references/sqlite-query-cost.md)
+to reproduce failures. Local counters cannot establish hosted billing.
+
 ## Workspace test runner and spending guard
 
 **Build workspace tests** (`test-builder`) defaults to GitHub Free

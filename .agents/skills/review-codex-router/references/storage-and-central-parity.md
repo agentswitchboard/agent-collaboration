@@ -15,6 +15,26 @@ Check every migration and SQLite read/write path against `AGENTS.md` ("SQLite An
   - Do not remove existing constraints or rewrite unrelated historical migrations outside the requested scope.
 - **Atomicity & foreign keys.** Multi-row state transitions must execute inside a single transaction/atomic boundary so partial writes cannot be observed on crash or retry, with foreign-key enforcement intact.
 
+### SQLite query-cost goalpost (Blocking)
+
+For each match in the [sqlite-query-cost row](../../../../VERIFICATION.md#changed-paths-and-mandatory-verification),
+the 🔎 Reviewer checks both the code and the [🔬 Verifier's receipt](../../verify-codex-router/references/sqlite-query-cost.md#return-the-receipt).
+
+1. Trace the full call. A `while read_page()` loop can walk an entire inventory.
+   A query per item in a `for` loop can turn one lookup into N+1 queries.
+   Inspect `DELETE` without a bounded key selection, unindexed `json_each`
+   over stored rows, missing keyset or covering indexes and role histories
+   sorted or deduplicated before `LIMIT`.
+2. Match each changed statement to its raw `EXPLAIN QUERY PLAN` output on
+   the migrated schema. Check the 100 and 5,000 row counts for unrelated
+   and matching histories on both first and cursor pages. Require
+   `work[5000] < 2 * work[100]` for fixed page size and active target count.
+   Verify any bounded-table claim against the constraint that enforces it.
+
+Block on a missing receipt, an unexplained `SCAN` (including an index walk),
+unbounded work or a failed cost budget. A nightly result cannot establish
+the cost of a different query or caller.
+
 ## 2. SQLx offline query metadata
 
 - `.cargo/config.toml` sets `SQLX_OFFLINE = "true"`, so workspace builds compile against committed offline descriptions in `.sqlx/**` rather than a live database.

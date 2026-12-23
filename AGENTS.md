@@ -12,6 +12,8 @@ Before judging any diff, every reviewer (Claude, OpenAI, Gemini or human) must l
 from the destination commit before the change's own commits (`<merge-base>`).
 Follow “Where the rules are read from” in that copy of `REVIEW.md`.
 
+- Read [VERIFICATION.md](VERIFICATION.md) to match changed paths to mandatory
+  verification checks and their recipes.
 - Read [REVIEW.md](REVIEW.md) before opening a PR, preparing proof, or
   reviewing any diff. It defines the merge bar, the automated `R001`–`R004`
   rulebook, the blocking invariants, and the changed-path routing to
@@ -21,7 +23,7 @@ Follow “Where the rules are read from” in that copy of `REVIEW.md`.
   CI or release failure, editing `.github/workflows/`, or deciding which
   evidence CI supplies and what still needs local Apple Silicon or
   live-target proof.
-- `AGENTS.md` and `AUTOMATIONS.md` stay thin. Verification, review and
+- `AGENTS.md`, `AUTOMATIONS.md` and `VERIFICATION.md` stay thin. Verification, review and
   diagnostic procedures live in `.agents/skills/` (`verify-codex-router`,
   `review-codex-router`, `sunstack-review-checks`) and in
   `sunstack-dev:debug-investigation`.
