@@ -1,6 +1,6 @@
 use crate::{
     GrokAdapterError as Error, GrokCliPort, GrokLaunchSpec, GrokProfileHomeManager,
-    SystemGrokCliPort, parse_grok_status,
+    SystemGrokCliPort, auth_status,
 };
 use router_clock::RuntimeClock;
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -176,20 +176,25 @@ impl<C: GrokCliPort, V: AccountCredentialCustodyPort + Send + Sync> HarnessAccou
         let Some(slot) = p.principal_slot_id else {
             return Ok(AuthProbeResult::Unavailable);
         };
-        let status = parse_grok_status(&bytes, slot);
-        if status == AuthProbeResult::Unavailable
-            && crate::parse_grok_usage_json(&bytes, self.now_ms()).is_ok()
-        {
-            return Ok(AuthProbeResult::Authenticated {
-                local_digest: switchboard_account_contracts::LocalPrincipalDigest::try_from(
-                    String::from(slot),
-                )
-                .map_err(|_| AdapterPortError::Unavailable)?,
-                principal_slot_id: slot,
-                auth_mode: "usage".into(),
-                plan_type: None,
-            });
-        }
+        let sealer = self.sealer.clone();
+        let now_ms = self.now_ms();
+        let status = tokio::task::spawn_blocking(move || {
+            auth_status::parse_with_principal(&bytes, |subject, observed| {
+                match sealer.bind_or_check_principal(
+                    home.root(),
+                    home.profile_id(),
+                    "grok",
+                    subject,
+                    now_ms,
+                ) {
+                    Ok(None) => auth_status::authenticated(slot, observed),
+                    Ok(Some(expected)) => AuthProbeResult::PrincipalMismatch { expected, observed },
+                    Err(_) => AuthProbeResult::Unavailable,
+                }
+            })
+        })
+        .await
+        .map_err(|_| AdapterPortError::Unavailable)?;
         Ok(status)
     }
     async fn probe_quota(

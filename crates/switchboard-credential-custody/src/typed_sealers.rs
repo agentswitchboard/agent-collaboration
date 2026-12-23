@@ -193,6 +193,50 @@ impl HarnessTokenSealer {
     pub fn from_key(key: CoreDataKey) -> Self {
         Self { key }
     }
+
+    /// Bind once under the profile lock. The backend's harness-token slot
+    /// belongs to the personal API key, so the sealed principal lives separately.
+    #[cfg(unix)]
+    pub fn bind_or_check_principal(
+        &self,
+        home: &std::path::Path,
+        profile_id: AccountProfileId,
+        harness: &str,
+        observed: &str,
+        now_ms: i64,
+    ) -> Result<Option<switchboard_account_contracts::LocalPrincipalDigest>, CustodyError> {
+        use crate::private_directory::PrivateDirectory;
+        use switchboard_account_contracts::LocalPrincipalDigest;
+
+        const BINDING: &str = ".switchboard-principal.sealed.v1";
+        let context = HarnessTokenContext::new(profile_id, harness, "local-principal", 1)?;
+        let directory = PrivateDirectory::open(home, now_ms, DataKeyCreation::MustExist)?;
+        let _lock = directory.lock(DataKeyCreation::MayCreate)?;
+        let sealed = match directory.read(BINDING)? {
+            Some(sealed) => sealed,
+            None => {
+                let ciphertext =
+                    sealed_envelope::seal(&self.key.0, &context.aad, observed.as_bytes())?;
+                directory.publish(BINDING, &ciphertext, false)?;
+                directory
+                    .read(BINDING)?
+                    .ok_or(CustodyError::StorageFailure)?
+            }
+        };
+        let expected = open_text(&self.key, &context.aad, &sealed)?;
+        if aws_lc_rs::constant_time::verify_slices_are_equal(
+            expected.as_bytes(),
+            observed.as_bytes(),
+        )
+        .is_ok()
+        {
+            return Ok(None);
+        }
+        LocalPrincipalDigest::try_from(expected.as_str().to_owned())
+            .map(Some)
+            .map_err(|_| CustodyError::InvalidSecret)
+    }
+
     pub fn seal(
         &self,
         context: &HarnessTokenContext,

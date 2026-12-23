@@ -1,6 +1,6 @@
 use crate::{
     CursorAdapterError as Error, CursorCliPort, CursorLaunchSpec, CursorProfileHomeManager,
-    SystemCursorCliPort, parse_cursor_status,
+    SystemCursorCliPort, auth_status,
 };
 use router_clock::RuntimeClock;
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -69,8 +69,25 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync> CursorAcco
         let Some(slot) = p.principal_slot_id else {
             return Ok(AuthProbeResult::Unavailable);
         };
-        let status = parse_cursor_status(&bytes, slot);
-
+        let sealer = self.sealer.clone();
+        let now_ms = self.now_ms();
+        let status = tokio::task::spawn_blocking(move || {
+            auth_status::parse_with_principal(&bytes, |subject, observed| {
+                match sealer.bind_or_check_principal(
+                    home.root(),
+                    home.profile_id(),
+                    "cursor",
+                    subject,
+                    now_ms,
+                ) {
+                    Ok(None) => auth_status::authenticated(slot, observed),
+                    Ok(Some(expected)) => AuthProbeResult::PrincipalMismatch { expected, observed },
+                    Err(_) => AuthProbeResult::Unavailable,
+                }
+            })
+        })
+        .await
+        .map_err(|_| AdapterPortError::Unavailable)?;
         Ok(status)
     }
     pub fn now_ms(&self) -> i64 {

@@ -3,8 +3,8 @@
     reason = "Abort the fixture on invalid setup or unexpected results."
 )]
 use cursor_account_adapter::{
-    CursorAccountAdapter, CursorAdapterError as Error, CursorCliPort, CursorProfileHomeManager,
-    SystemCursorCliPort,
+    CliOutput, CursorAccountAdapter, CursorAdapterError as Error, CursorCliPort, CursorProfileHome,
+    CursorProfileHomeManager, SystemCursorCliPort,
 };
 use router_clock::ManualClock;
 use std::{
@@ -59,6 +59,14 @@ fn adapter<V: AccountCredentialCustodyPort + Send + Sync>(
     root: &Path,
     vault: V,
 ) -> CursorAccountAdapter<SystemCursorCliPort, V> {
+    adapter_with_cli(root, vault, SystemCursorCliPort)
+}
+
+fn adapter_with_cli<V: AccountCredentialCustodyPort + Send + Sync, C: CursorCliPort>(
+    root: &Path,
+    vault: V,
+    cli: C,
+) -> CursorAccountAdapter<C, V> {
     let backend = Arc::new(SealedFileCustodyBackend::open(root.join("custody"), 100).unwrap());
     let sealer = HarnessTokenSealer::from_key(
         CoreDataKeyCustody::new(backend.as_ref(), backend.store_id())
@@ -71,13 +79,83 @@ fn adapter<V: AccountCredentialCustodyPort + Send + Sync>(
             chrono::DateTime::from_timestamp_millis(100).unwrap(),
         )),
         "/usr/bin/false".into(),
-        SystemCursorCliPort,
+        cli,
         vault,
         backend,
         Arc::new(sealer),
     )
     .with_requester(owner())
 }
+
+struct PrincipalCli(&'static [u8]);
+
+impl CursorCliPort for PrincipalCli {
+    async fn probe_status_json(&self, _: &CursorProfileHome, _: &Path) -> CliOutput {
+        Ok(Zeroizing::new(self.0.to_vec()))
+    }
+
+    async fn start_login(&self, _: &CursorProfileHome, _: &Path) -> CliOutput {
+        Err(Error::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn principal_mismatch_preserves_the_first_binding_across_reopen() {
+    use switchboard_account_contracts::{AuthProbeResult as Auth, LocalPrincipalDigest};
+    let (_dir, root) = fixture();
+    let profile = profile();
+    let alice =
+        br#"{"status":"authenticated","isAuthenticated":true,"email":"alice@example.invalid"}"#;
+    let bob = br#"{"status":"authenticated","isAuthenticated":true,"email":"bob@example.invalid"}"#;
+    let probe = |bytes| adapter_with_cli(&root, HeldVaultCustodyPort, PrincipalCli(bytes));
+    let original = probe(alice);
+    let first = original.probe_auth(&profile).await.unwrap();
+    let binding = homes(&root)
+        .prepare_profile_home(&profile)
+        .unwrap()
+        .root()
+        .join(".switchboard-principal.sealed.v1");
+    let ciphertext = std::fs::read(&binding).unwrap();
+    assert_eq!(
+        binding.metadata().unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+    assert!(!String::from_utf8_lossy(&ciphertext).contains("alice@example.invalid"));
+    let expected = LocalPrincipalDigest::try_from("alice@example.invalid".to_owned()).unwrap();
+    let observed = LocalPrincipalDigest::try_from("bob@example.invalid".to_owned()).unwrap();
+    assert_ne!(expected, observed);
+    assert!(
+        matches!(&first, Auth::Authenticated { local_digest, .. } if local_digest == &expected)
+    );
+    assert_eq!(original.probe_auth(&profile).await.unwrap(), first);
+    drop(original);
+
+    let switched = probe(bob);
+    let mismatch = switched.probe_auth(&profile).await.unwrap();
+    assert_eq!(mismatch, Auth::PrincipalMismatch { expected, observed });
+    assert!(!format!("{mismatch:?}").contains("@example.invalid"));
+    assert_eq!(switched.probe_auth(&profile).await.unwrap(), mismatch);
+    assert_eq!(std::fs::read(&binding).unwrap(), ciphertext);
+    assert_eq!(probe(alice).probe_auth(&profile).await.unwrap(), first);
+
+    let mut sibling = profile.clone();
+    sibling.profile_id = id(7);
+    assert!(matches!(
+        switched.probe_auth(&sibling).await.unwrap(),
+        Auth::Authenticated { .. }
+    ));
+    let sibling_binding = homes(&root)
+        .prepare_profile_home(&sibling)
+        .unwrap()
+        .root()
+        .join(".switchboard-principal.sealed.v1");
+    std::fs::copy(&sibling_binding, &binding).unwrap();
+    assert_eq!(
+        switched.probe_auth(&profile).await.unwrap(),
+        Auth::Unavailable
+    );
+}
+
 #[tokio::test]
 async fn only_managed_homes_are_private_and_exclusively_locked() {
     let (_dir, root) = fixture();
@@ -207,6 +285,12 @@ async fn personal_keys_are_sealed_and_never_use_commercial_custody() {
         .await
         .unwrap();
     assert_eq!(spec.door_epoch, epoch);
+    assert!(
+        spec.environment
+            .entries()
+            .iter()
+            .any(|(key, value)| key == "NO_OPEN_BROWSER" && value == "1")
+    );
     assert_eq!(
         spec.arguments,
         vec![
