@@ -1,0 +1,199 @@
+use crate::{
+    CodexAdapterError as Error, CodexHomeManager, CodexLaunchSpec, CodexTransportConnector,
+    ProfileHomeSpec, build_launch_spec, transport::request_typed, wire,
+};
+use router_clock::RuntimeClock;
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use switchboard_account_contracts::{
+    AccountHarnessKind, AccountProfile, AdapterPortError, AuthProbeResult, CeremonyId, DoorEpoch,
+    HarnessAccountAdapter, LaunchMode, LocalPrincipalDigest, OnboardingChallenge, OnboardingMethod,
+    PrincipalSlotId, ProfileHomeKind, ProfileQuotaHealth, ProjectionReport,
+    ProviderPolicyDescriptor,
+};
+use vendor_protocol::codex::{
+    ChatgptDeviceCodeLoginAccountParams, LoginAccountParams, LogoutAccountParams,
+};
+
+pub struct CodexAccountAdapter<C> {
+    homes: CodexHomeManager,
+    connector: C,
+    clock: Arc<dyn RuntimeClock>,
+    executable: PathBuf,
+    remote_control: bool,
+    device_code_lifetime: Duration,
+    expected: BTreeMap<PrincipalSlotId, LocalPrincipalDigest>,
+}
+
+impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
+    pub fn new(
+        homes: CodexHomeManager,
+        connector: C,
+        clock: Arc<dyn RuntimeClock>,
+        executable: PathBuf,
+        remote_control: bool,
+        device_code_lifetime: Duration,
+    ) -> Self {
+        Self {
+            homes,
+            connector,
+            clock,
+            executable,
+            remote_control,
+            device_code_lifetime,
+            expected: BTreeMap::new(),
+        }
+    }
+
+    pub fn set_expected_principal(&mut self, slot: PrincipalSlotId, digest: LocalPrincipalDigest) {
+        self.expected.insert(slot, digest);
+    }
+
+    async fn prepare(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
+        let homes = self.homes.clone();
+        let profile = profile.clone();
+        tokio::task::spawn_blocking(move || homes.prepare_profile_home(&profile))
+            .await
+            .map_err(|_| Error::TransportUnavailable)?
+    }
+
+    async fn mutation_transport(
+        &self,
+        profile: &AccountProfile,
+        confirm_default_home: bool,
+    ) -> Result<C::Transport, Error> {
+        let spec = self.prepare(profile).await?;
+        if spec.kind == ProfileHomeKind::DefaultHome {
+            let homes = self.homes.clone();
+            tokio::task::spawn_blocking(move || {
+                homes.authorize_default_home_mutation(confirm_default_home)
+            })
+            .await
+            .map_err(|_| Error::TransportUnavailable)??;
+        }
+        self.connector.connect(&spec).await
+    }
+
+    pub async fn begin_device_login(
+        &self,
+        profile: &AccountProfile,
+        ceremony: CeremonyId,
+        confirm_default_home: bool,
+    ) -> Result<OnboardingChallenge, Error> {
+        let mut transport = self
+            .mutation_transport(profile, confirm_default_home)
+            .await?;
+        let params =
+            LoginAccountParams::ChatgptDeviceCode(Box::new(ChatgptDeviceCodeLoginAccountParams {}));
+        wire::validate_login_start_params(&params)?;
+        let ttl = i64::try_from(self.device_code_lifetime.as_millis())
+            .ok()
+            .filter(|ttl| *ttl > 0)
+            .ok_or_else(|| wire::invalid("invalid challenge lifetime"))?;
+        let expires_at_ms = self
+            .clock
+            .utc_now()
+            .timestamp_millis()
+            .checked_add(ttl)
+            .ok_or_else(|| wire::invalid("challenge expiry overflow"))?;
+        let response = request_typed(&mut transport, params).await?;
+        wire::map_device_code_login_response(response, expires_at_ms, ceremony)
+    }
+
+    pub async fn logout(
+        &self,
+        profile: &AccountProfile,
+        confirm_default_home: bool,
+    ) -> Result<(), Error> {
+        let mut transport = self
+            .mutation_transport(profile, confirm_default_home)
+            .await?;
+        request_typed(&mut transport, LogoutAccountParams).await?;
+        Ok(())
+    }
+}
+
+impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C> {
+    type LaunchSpec = CodexLaunchSpec;
+    fn harness_kind(&self) -> AccountHarnessKind {
+        AccountHarnessKind::Codex
+    }
+    fn policy(&self) -> ProviderPolicyDescriptor {
+        ProviderPolicyDescriptor {
+            supports_quota_telemetry: true,
+            supports_device_code_onboarding: true,
+            supports_extension_projection: true,
+        }
+    }
+    fn onboarding_methods(
+        &self,
+    ) -> impl Future<Output = Result<Vec<OnboardingMethod>, AdapterPortError>> + Send {
+        std::future::ready(Ok(vec![OnboardingMethod::DeviceCode]))
+    }
+    async fn begin_onboarding(
+        &self,
+        profile: &AccountProfile,
+        ceremony: CeremonyId,
+        method: OnboardingMethod,
+    ) -> Result<OnboardingChallenge, AdapterPortError> {
+        if method != OnboardingMethod::DeviceCode {
+            return Err(AdapterPortError::NotSupported);
+        }
+        self.begin_device_login(profile, ceremony, false)
+            .await
+            .map_err(Into::into)
+    }
+    async fn probe_auth(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<AuthProbeResult, AdapterPortError> {
+        let mut transport = self
+            .connector
+            .connect(&self.prepare(profile).await?)
+            .await?;
+        let response =
+            request_typed(&mut transport, wire::encode_account_read_params(false)).await?;
+        if response.account.as_ref().and_then(Option::as_ref).is_none() {
+            return Ok(AuthProbeResult::SignedOut);
+        }
+        let slot = profile
+            .principal_slot_id
+            .ok_or(AdapterPortError::Unavailable)?;
+        wire::map_account_read(response, self.expected.get(&slot), slot).map_err(Into::into)
+    }
+    async fn probe_quota(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<ProfileQuotaHealth, AdapterPortError> {
+        let mut transport = self
+            .connector
+            .connect(&self.prepare(profile).await?)
+            .await?;
+        let response =
+            request_typed(&mut transport, wire::encode_rate_limits_read_params()).await?;
+        wire::map_rate_limits_read(response, self.clock.utc_now().timestamp_millis())
+            .map_err(Into::into)
+    }
+    async fn launch_spec(
+        &self,
+        profile: &AccountProfile,
+        epoch: DoorEpoch,
+        mode: LaunchMode,
+    ) -> Result<Self::LaunchSpec, AdapterPortError> {
+        let home = self.prepare(profile).await?;
+        Ok(build_launch_spec(
+            &self.executable,
+            &home,
+            epoch,
+            mode,
+            self.remote_control,
+        ))
+    }
+    fn project_extensions(
+        &self,
+        _profile: &AccountProfile,
+        _revision: u64,
+        _digest: &str,
+    ) -> impl Future<Output = Result<ProjectionReport, AdapterPortError>> + Send {
+        std::future::ready(Err(AdapterPortError::NotSupported))
+    }
+}

@@ -198,6 +198,18 @@ const APPROVAL_HOLDER: (&str, &[&str]) = (
     ],
 );
 
+pub(super) const CODEX_ACCOUNT_ADAPTER: (&str, &[&str]) = (
+    "codex-account-adapter",
+    &[
+        "codex-native-integration",
+        "router-clock",
+        ACCOUNT_CONTRACTS.0,
+        ACCOUNT_MACHINES.0,
+        "vendor-protocol",
+        "workspace-ids",
+    ],
+);
+
 pub(super) const ACCOUNT_CONTRACTS: (&str, &[&str]) =
     ("switchboard-account-contracts", &["workspace-ids"]);
 pub(super) const ACCOUNT_MACHINES: (&str, &[&str]) = (
@@ -323,6 +335,12 @@ fn account_layers_reject_drivers_and_adapters_even_through_another_package() {
 #[test]
 fn account_controller_accepts_clock_but_rejects_transitive_storage_and_adapters() {
     let root = ACCOUNT_CONTROLLER.0;
+    for kind in [DependencyKind::Normal, DependencyKind::Build] {
+        let error = graph(&[(root, CODEX_ACCOUNT_ADAPTER.0, kind)])
+            .check_policy()
+            .unwrap_err();
+        assert_eq!(error.destination_name, CODEX_ACCOUNT_ADAPTER.0);
+    }
     let clock = "router-clock v1\ntokio v1\nruntime-primitives v1";
     check_package_tree_output(clock, &[], root).unwrap();
     for forbidden in [
@@ -334,6 +352,7 @@ fn account_controller_accepts_clock_but_rejects_transitive_storage_and_adapters(
         "codex-router-host",
         "message-board",
         "fleet-identity-protocol",
+        CODEX_ACCOUNT_ADAPTER.0,
         "sixth-account-adapter",
         "switchboard-harness-contracts",
     ] {
